@@ -107,6 +107,10 @@ MASKED = {
         "connect to " + url("librarian", "Zx9/Qw+k7=") + " failed",
         "connect to " + url("librarian", MASK) + " failed",
     ),
+    "a signed URL's bare sig parameter": (
+        "https://acct.blob.core.windows.net/c/b?sv=2024-01-01&sig=" + "Qw8Zx9" * 4,
+        "https://acct.blob.core.windows.net/c/b?sv=2024-01-01&sig=" + MASK,
+    ),
     "a jdbc URL after a label": (
         "dsn=" + url("librarian", "Qw8Zx9", scheme="jdbc:postgresql"),
         "dsn=" + url("librarian", MASK, scheme="jdbc:postgresql"),

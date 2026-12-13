@@ -187,6 +187,7 @@ _GITHUB_TOKEN_RE = re.compile(r"\bgh[oprsu]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-
 # Anthropic must run before OpenAI: ``sk-ant-...`` is a strict prefix of
 # the looser OpenAI ``sk-...`` shape, so the more specific pattern goes
 # first to keep the redacted span tight.
+_SIGNED_URL_SIG_RE = re.compile(r"(?i)(?<=[?&]sig=)[A-Za-z0-9%_\-]{16,256}")
 _TELEGRAM_BOT_TOKEN_RE = re.compile(r"\bbot[0-9]{6,12}:[A-Za-z0-9_\-]{30,64}")
 _PROVIDER_KEY_RES = (
     re.compile(r"\bsk-ant-[A-Za-z0-9-]{30,}"),  # Anthropic
@@ -228,7 +229,7 @@ _PROVIDER_KEY_RES = (
     # A signed URL's signature (``sig=``): it alone lets the holder post to a Teams Workflows
     # webhook (``*.logic.azure.com/workflows/...``, ``*.api.powerplatform.com/...``) or read an
     # Azure SAS URL. The URL around it is kept.
-    re.compile(r"(?i)(?<=[?&]sig=)[A-Za-z0-9%_\-]{16,256}"),
+    _SIGNED_URL_SIG_RE,
     # An AWS Signature Version 4 ``Authorization`` value: the access key id, the signed headers
     # and the signature, which a request object's ``repr`` prints with the header.
     re.compile(
@@ -1144,7 +1145,9 @@ def _redact_distortion_key(text: str, *, placeholder: str) -> str:
     )
     # a Telegram bot token, which the path of a Bot API URL holds: the provider layers run
     # this one function for the shapes the global layer knows by name
-    return _TELEGRAM_BOT_TOKEN_RE.sub(placeholder, text)
+    text = _TELEGRAM_BOT_TOKEN_RE.sub(placeholder, text)
+    # and a signed URL's ``sig=`` (an Azure SAS URL)
+    return _SIGNED_URL_SIG_RE.sub(placeholder, text)
 
 
 def redact_secret_text(
