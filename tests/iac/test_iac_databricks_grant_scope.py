@@ -41,11 +41,17 @@ def _two_exposes() -> Dict[str, Any]:
     return contract
 
 
-def _scoped(contract: Dict[str, Any], *resources: str) -> Dict[str, Any]:
+def _raw_scope(contract: Dict[str, Any], raw: Any) -> Dict[str, Any]:
+    """A read grant to ``PRINCIPAL`` whose ``resources`` is ``raw`` as written (the schema
+    refuses anything but a list, but ``fluid generate iac`` does not run the schema)."""
     contract["accessPolicy"]["grants"].append(
-        {"principal": PRINCIPAL, "permissions": ["read"], "resources": list(resources)}
+        {"principal": PRINCIPAL, "permissions": ["read"], "resources": raw}
     )
     return contract
+
+
+def _scoped(contract: Dict[str, Any], *resources: str) -> Dict[str, Any]:
+    return _raw_scope(contract, list(resources))
 
 
 def _tables_granted(contract: Dict[str, Any], principal: str = "auditors") -> List[str]:
@@ -162,3 +168,18 @@ def test_the_grant_model_parses_the_scope_once():
     assert grant.scope.expose_ids == frozenset({"refunds"})
     assert not grant.scope.all_exposes and grant.scope.unevaluable == ()
     assert grant.scope.covers("refunds") and not grant.scope.covers("orders")
+
+
+@pytest.mark.parametrize(
+    "raw", ["", {}, False, 0, 5], ids=["blank", "mapping", "false", "zero", "number"]
+)
+def test_a_resources_value_that_is_not_a_list_is_refused_not_widened(raw):
+    """A blank string, an empty mapping or false used to read as every table; a number
+    raised a TypeError instead of a refusal."""
+    refusal = _refusal(_raw_scope(_two_exposes(), raw))
+    assert refusal.kind == "databricks-grant-scope-unmapped"
+
+
+def test_a_scope_written_as_one_string_lands_on_its_table():
+    contract = _raw_scope(_two_exposes(), "$.exposes[?(@.exposeId=='refunds')]")
+    assert _tables_granted(contract) == ["main.sales.refunds"]

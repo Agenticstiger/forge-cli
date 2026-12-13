@@ -180,7 +180,8 @@ class TestScope:
         ]
         bindings, warnings = compile_policy(_contract(*grants, exposes=exposes))
         assert _lakekeeper(bindings) == []
-        named = [w for w in warnings if "$.exposes[0]" in w]
+        # The IAM compiler skips each such grant with its own warning; these are Lakekeeper's.
+        named = [w for w in warnings if "$.exposes[0]" in w and w.startswith("Lakekeeper:")]
         assert len(named) == 2  # one per grant, not one per resources text
         assert "group:a" in named[0] and "group:b" in named[1]
         assert all("leaves every Lakekeeper table's grants as they are" in w for w in named)

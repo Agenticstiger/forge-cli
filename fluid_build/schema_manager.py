@@ -1641,25 +1641,6 @@ class FluidSchemaManager:
         ]
 
     @staticmethod
-    def _grant_scope(grant: Dict[str, Any]) -> Any:
-        """The :class:`~fluid_build.providers._access_grants.GrantScope` of a grant's
-        ``resources``: one written as a string is that one resource, and one that is neither a
-        string nor a list of strings is kept as written, so it reads as unevaluable rather than
-        as every expose."""
-        # Imported where used, as ``streaming.rules`` does, so a validate that meets no grant
-        # does not import ``fluid_build.providers``.
-        from fluid_build.providers._access_grants import parse_grant_scope
-
-        resources = grant.get("resources")
-        if resources is None:
-            return parse_grant_scope(())
-        if isinstance(resources, str):
-            return parse_grant_scope((resources,))
-        if isinstance(resources, list) and all(isinstance(r, str) for r in resources):
-            return parse_grant_scope(resources)
-        return parse_grant_scope((repr(resources),))
-
-    @staticmethod
     def _is_kafka_topic_expose(expose: Any) -> bool:
         """The shape the policy compiler reports as unsupported: it routes on the platform first,
         so an aws binding that names the topic format, or a kafka binding with a file format, is
@@ -1676,7 +1657,7 @@ class FluidSchemaManager:
         """A read grant over a Kafka topic: nothing enforces it.
 
         A grant covers the exposes its ``resources`` name (every expose when it names none,
-        read by :func:`~fluid_build.providers._access_grants.parse_grant_scope`, as the IaC
+        read by :func:`~fluid_build.providers._access_grants.read_grant_scope`, as the IaC
         emitters read it), and no provider grants anything on a Kafka topic (``fluid
         policy-compile`` reports ``Unsupported platform/format: kafka/kafka_topic`` and writes
         no binding), so a grant covering a topic reads as declared while the broker decides who
@@ -1689,7 +1670,11 @@ class FluidSchemaManager:
         grants = self._read_grants(contract)
         if not grants or not isinstance(exposes, list):
             return
-        scoped = [(g["principal"], self._grant_scope(g)) for g in grants]
+        # Imported where used, as ``streaming.rules`` does, so a validate that meets no grant
+        # does not import ``fluid_build.providers``.
+        from fluid_build.providers._access_grants import read_grant_scope
+
+        scoped = [(g["principal"], read_grant_scope(g.get("resources"))) for g in grants]
         for i, expose in enumerate(exposes):
             if not self._is_kafka_topic_expose(expose):
                 continue

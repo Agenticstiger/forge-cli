@@ -45,7 +45,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Optional, Tuple
 
-from ..providers._access_grants import GrantScope, parse_grant_scope
+from ..providers._access_grants import GrantScope, grant_resources, parse_grant_scope
 
 #: Principal type prefixes the ``accessPolicy`` schema documents.
 USER = "user"
@@ -146,9 +146,11 @@ def _from_access_policy(contract: Mapping[str, Any]) -> Tuple[AccessGrant, ...]:
         if not split:
             continue
         principal, principal_type = split
-        # A blank entry is kept: dropped, it would leave an empty list, which means every
-        # expose; kept, ``parse_grant_scope`` reports it as unevaluable.
-        resources = tuple(str(r) for r in (entry.get("resources") or ()))
+        # Read with ``grant_resources``, as policy compile, validate and the gateway read
+        # it: a blank entry, a blank string and any value that is not a list of strings are
+        # kept, so ``parse_grant_scope`` reports them as unevaluable; dropped, they would
+        # read as every expose. A string is one resource.
+        resources = grant_resources(entry.get("resources"))
         grants.append(
             AccessGrant(
                 principal=principal,
