@@ -321,7 +321,7 @@ def cmd_opds_import(args: argparse.Namespace, logger: logging.Logger) -> int:
     spec = resolve_spec(args)
     if spec == SPEC_ODPS_4_1:
         console_error(
-            "ODPS v4.1 (LF/ODPI) is export-only; import is supported only for --spec bitol-1.0.0"
+            "the Open Data Product Specification v4.1 (Linux Foundation) is export-only; import is supported only for --spec bitol-1.0.0"
         )
         return 2
 

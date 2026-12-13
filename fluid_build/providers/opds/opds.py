@@ -39,9 +39,10 @@ import logging
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
+from urllib.parse import unquote
 
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
 
@@ -83,11 +84,16 @@ def _now_date() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
-def _to_date(value: str) -> str:
-    """Truncate an ISO datetime or date string to date-only (YYYY-MM-DD)."""
-    if value and len(value) >= 10:
+def _to_date(value: Any) -> str:
+    """Truncate an ISO datetime or date string to date-only (YYYY-MM-DD). A YAML
+    date or datetime (``created_at: 2024-01-01`` loads as one) is read as it is."""
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, str) and len(value) >= 10:
         return value[:10]
-    return value or _now_date()
+    return value if isinstance(value, str) and value else _now_date()
 
 
 def _safe_get(obj: Any, *keys: str, default: Any = None) -> Any:
@@ -237,20 +243,40 @@ _FILE_FORMATS = frozenset(
 
 _URL_START = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*)://(.*)", re.DOTALL)
 _URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://\S+")
-#: A key names a secret when one of its words is one of these (``db_password``,
-#: ``PGPASSWORD``, ``client_secret``, ``authToken``) or two of its words are a pair
-#: below (``api_key``, ``secretAccessKey``). ``key`` alone (a stream's message key, an
-#: object key) and ``author`` do not.
+_TRAILING_PUNCTUATION = ".,;:!)]}>'\""
+
+#: A key names a secret when one of its words is one of these, a word holds one of
+#: ``_SECRET_IN_WORD``, or two or three of its words are a sequence below. ``key`` alone (a
+#: stream's message key, an object key), ``author`` and ``authentication`` do not.
 _SECRET_IN_WORD = ("password", "passwd", "passphrase", "secret", "credential")
-_SECRET_WORDS = frozenset({"pwd", "token", "apikey", "accesskey", "privatekey", "sas"})
-_SECRET_PAIRS = frozenset({("api", "key"), ("access", "key"), ("private", "key")})
+_SECRET_WORDS = frozenset(
+    {
+        "pwd", "pw", "pass", "token", "apikey", "accesskey", "privatekey", "sas", "auth",
+        "authorization", "bearer", "cookie", "jwt", "sig", "signature", "dsn", "keyfile",
+        "sharedaccesssignature", "connectionstring", "connstr",
+    }
+)  # fmt: skip
+_SECRET_SEQUENCES = frozenset(
+    {
+        ("api", "key"), ("access", "key"), ("private", "key"), ("account", "key"),
+        ("master", "key"), ("storage", "key"), ("ssh", "key"), ("signing", "key"),
+        ("hmac", "key"), ("encryption", "key"), ("routing", "key"), ("integration", "key"),
+        ("shared", "access", "key"), ("shared", "access", "signature"),
+        ("connection", "string"), ("conn", "str"), ("service", "account", "json"),
+        ("service", "account", "key"), ("key", "file"),
+    }
+)  # fmt: skip
 #: A key whose last word is one of these names where a secret lives (``secretRefs``,
-#: ``password_env``, ``secretArn``), not the secret itself, so it stays.
+#: ``password_env``, ``secretArn``), not the secret itself: it stays when its value is
+#: a reference, and goes when its value is a literal.
 _REFERENCE_WORDS = frozenset({"ref", "refs", "name", "names", "env", "arn", "id", "ids", "manager"})
 #: A value that only points at an environment variable is not a secret either.
 _ENV_PLACEHOLDER = re.compile(
     r"\s*(?:\{\{\s*env\.[A-Za-z_][A-Za-z0-9_]*\s*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})\s*"
 )
+_ENV_VAR_NAME = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
+_K8S_NAME = re.compile(r"[a-z0-9][-a-z0-9.]*[a-z0-9]")
+_URI_REFERENCE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s@]*")
 
 
 def _key_words(name: str) -> List[str]:
@@ -258,45 +284,94 @@ def _key_words(name: str) -> List[str]:
     return [w for w in re.split(r"[^a-z0-9]+", spaced.lower()) if w]
 
 
-def is_secret_key(name: str) -> bool:
-    """True when the dict key ``name`` names a secret value (see ``_SECRET_WORDS``)."""
-    words = _key_words(name)
-    if not words or words[-1] in _REFERENCE_WORDS:
-        return False
+def _words_name_a_secret(words: List[str]) -> bool:
     if any(part in w for w in words for part in _SECRET_IN_WORD):
         return True
     if any(w in _SECRET_WORDS for w in words):
         return True
-    return any(pair in _SECRET_PAIRS for pair in zip(words, words[1:], strict=False))
+    return any(
+        tuple(words[i : i + n]) in _SECRET_SEQUENCES
+        for n in (2, 3)
+        for i in range(len(words) - n + 1)
+    )
+
+
+def is_secret_key(name: str) -> bool:
+    """True when the dict key ``name`` names a secret value."""
+    words = _key_words(name)
+    return bool(words) and words[-1] not in _REFERENCE_WORDS and _words_name_a_secret(words)
+
+
+def is_secret_reference_key(name: str) -> bool:
+    """True when ``name`` names where a secret lives (``secretRef``, ``password_env``)."""
+    words = _key_words(name)
+    return len(words) > 1 and words[-1] in _REFERENCE_WORDS and _words_name_a_secret(words[:-1])
+
+
+def _looks_like_reference(value: Any) -> bool:
+    """Whether every value is a pointer to a secret, not a secret: an env
+    placeholder, a ``scheme://`` reference without userinfo, an ARN, an environment
+    variable name, or a Kubernetes-style name (it holds a ``-`` or ``.``)."""
+    if isinstance(value, (list, tuple)):
+        return bool(value) and all(_looks_like_reference(v) for v in value)
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if _ENV_PLACEHOLDER.fullmatch(text) or _ENV_VAR_NAME.fullmatch(text):
+        return True
+    if _URI_REFERENCE.fullmatch(text):
+        return _redacted(text) == text
+    if re.fullmatch(r"arn:[a-z0-9-]+:[a-z0-9-]+:[a-z0-9-]*:[0-9]*:\S+", text):
+        return True
+    return bool(_K8S_NAME.fullmatch(text)) and ("-" in text or "." in text)
+
+
+def _redacted(text: str) -> str:
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    return redact_secret_text(text)
+
+
+_HOST = r"[A-Za-z0-9._~\-]+|\[[0-9A-Fa-f:.]+(?:%25[A-Za-z0-9._~\-]+)?\]"
+_AUTHORITY = re.compile(rf"(?:{_HOST})(?::[0-9]{{1,5}})?")
+#: A BigQuery authority is a project id, which may be ``domain:project``.
+_BIGQUERY_AUTHORITY = re.compile(r"[A-Za-z0-9._:~\-]+")
 
 
 def safe_url(text: str) -> Optional[str]:
     """``text`` as scheme, host, port and path only, or ``None``.
 
     An allowlist: userinfo, query, ``;params`` and fragment are dropped, so a
-    password, signature or token cannot ride along. The authority starts after
-    the LAST ``@``; if what precedes that ``@`` holds a ``/`` the URL is
-    ambiguous (a password with an unescaped ``/``) and fails closed. ``None``
-    for no ``scheme://`` (a relative path, ``urn:``, ``mailto:``), for ``file:``,
-    an empty host, and anything that is not a URI.
+    password, signature or token cannot ride along, and so is a path that holds a
+    token the secret redactor knows. It fails closed: ``None`` for text with
+    whitespace, a control character or a backslash, for an ``@`` that follows a
+    ``/``, ``?``, ``#`` or ``;`` (a password or query that bends the host), for a port
+    that is not digits, for a host with anything but host characters, for no
+    ``scheme://`` (a relative path, ``urn:``, ``mailto:``), for ``file:``, an empty
+    host, and anything that is not a URI. The authority starts after the LAST ``@``.
     """
     match = _URL_START.fullmatch(text.strip())
     if not match:
         return None
     scheme, rest = match.group(1).lower(), match.group(2)
-    if scheme == "file" or len(scheme) < 2:
+    if scheme == "file" or len(scheme) < 2 or re.search(r"[\s\\\x00-\x1f\x7f]", rest):
         return None
     if "@" in rest:
         before, _, rest = rest.rpartition("@")
-        if "/" in before:
+        if any(c in before for c in "/?#;"):
             return None
     for mark in "?#;":
         rest = rest.split(mark, 1)[0]
     authority, slash, path = rest.partition("/")
-    if not re.sub(r":\d*$", "", authority):
+    pattern = _BIGQUERY_AUTHORITY if scheme == "bigquery" else _AUTHORITY
+    if not pattern.fullmatch(authority):
         return None
     result = f"{scheme}://{authority}{slash}{path}"
-    return result if is_uri(result) else None
+    # The path is read as written and as decoded: ``x%3Fpassword=...`` is a query.
+    decoded = unquote(result)
+    if not is_uri(result) or _redacted(result) != result or _redacted(decoded) != decoded:
+        return None
+    return result
 
 
 _DROP = object()
@@ -309,34 +384,77 @@ def _scrub_text(text: str) -> Any:
         return text
     if _URL_START.fullmatch(text.strip()):
         return safe_url(text) or _DROP
-    return _URL_IN_TEXT.sub(lambda m: safe_url(m.group(0)) or "", text)
+
+    def replace(found: "re.Match[str]") -> str:
+        url = found.group(0)
+        bare = url.rstrip(_TRAILING_PUNCTUATION)
+        return (safe_url(bare) or "") + url[len(bare) :]
+
+    return _URL_IN_TEXT.sub(replace, text)
 
 
-def scrub_urls(value: Any, *, drop_secret_keys: bool = False) -> Any:
-    """``value`` with every URL-valued string reduced by :func:`safe_url`.
+_QUERY_PAIR = re.compile(r"(?:^|[?&])([A-Za-z0-9_.\-]{1,64})=")
 
-    A URL that fails it is removed from its dict or list. With
-    ``drop_secret_keys``, dict keys named like a secret are removed as well.
+
+def _query_names_a_secret(text: str) -> bool:
+    """Whether ``text`` is query-string shaped and one of its parameters names a
+    secret (``sv=1&sig=...``): the redactor knows only a long ``sig=`` value."""
+    return " " not in text and any(is_secret_key(n) for n in _QUERY_PAIR.findall(text))
+
+
+def _argv_without_secrets(items: List[str]) -> List[str]:
+    """``items`` without a secret flag's value (``--password X`` goes whole,
+    ``--token=X`` goes), by the flag rules ``fluid auth`` uses to clean a command line."""
+    from fluid_build.cli.auth import _REDACTED, _sanitize_argv
+
+    cleaned = _sanitize_argv(items)
+    drop = {
+        i for i, (kept, original) in enumerate(zip(cleaned, items, strict=True)) if kept != original
+    }
+    drop |= {i - 1 for i in drop if cleaned[i] == _REDACTED and i > 0}
+    return [item for i, item in enumerate(items) if i not in drop]
+
+
+def sanitize(value: Any) -> Any:
+    """``value`` as the export may write it, or ``_DROP``.
+
+    Every string is reduced by :func:`safe_url` where it is a URL (or holds one) and
+    dropped where the secret redactor would change it. A dict key that names a secret
+    goes with its value, unless the value is an environment placeholder; a key that
+    names where a secret lives (``secretRef``) stays only for a reference. An item
+    ``{name: DB_PASSWORD, value: x}`` goes when its name names a secret, and the value
+    after a secret flag in an argument list goes.
     """
     if isinstance(value, str):
-        return _scrub_text(value)
+        text = _scrub_text(value)
+        if text is _DROP or _redacted(text) != text or _query_names_a_secret(text):
+            return _DROP
+        return text
     if isinstance(value, Mapping):
+        label = next((value[k] for k in ("name", "key") if isinstance(value.get(k), str)), None)
+        if label is not None and "value" in value and is_secret_key(label):
+            if not (isinstance(value["value"], str) and _ENV_PLACEHOLDER.fullmatch(value["value"])):
+                return _DROP
         out: Dict[Any, Any] = {}
         for key, item in value.items():
-            if (
-                drop_secret_keys
-                and isinstance(key, str)
-                and is_secret_key(key)
-                and not (isinstance(item, str) and _ENV_PLACEHOLDER.fullmatch(item))
-            ):
-                continue
-            cleaned = scrub_urls(item, drop_secret_keys=drop_secret_keys)
+            if isinstance(key, str):
+                if is_secret_key(key):
+                    if not (isinstance(item, str) and _ENV_PLACEHOLDER.fullmatch(item)):
+                        continue
+                elif is_secret_reference_key(key):
+                    if _looks_like_reference(item):
+                        out[key] = item
+                    continue
+            cleaned = sanitize(item)
             if cleaned is not _DROP:
                 out[key] = cleaned
         return out
     if isinstance(value, (list, tuple)):
-        items = [scrub_urls(i, drop_secret_keys=drop_secret_keys) for i in value]
-        return [i for i in items if i is not _DROP]
+        items = list(value)
+        if items and all(isinstance(i, str) for i in items):
+            items = _argv_without_secrets(items)
+        cleaned_items = [sanitize(i) for i in items]
+        return [i for i in cleaned_items if i is not _DROP]
     return value
 
 
@@ -813,14 +931,11 @@ class OdpsProvider(BaseProvider):
         if isinstance(contract.get("description"), Mapping):
             opds_artifact["product"]["x-fluid"]["description"] = dict(contract["description"])
 
-        # A URL in the raw FLUID parts of the document (``_legacy``, ``x-fluid``)
-        # is written as scheme, host, port and path only, as ``accessURL`` is, and a
-        # key that names a secret is left out unless its value only points at an
-        # environment variable.
-        for part in ("_legacy", "x-fluid"):
-            opds_artifact["product"][part] = scrub_urls(
-                opds_artifact["product"][part], drop_secret_keys=True
-            )
+        # Every string of the product is written as a URL reduced to scheme, host, port
+        # and path, and is left out where it is a secret (see :func:`sanitize`). A
+        # required field it takes out makes the document fail validation, which the
+        # export reports.
+        opds_artifact["product"] = sanitize(opds_artifact["product"])
 
         # Remove None values for cleaner output
         return {k: v for k, v in opds_artifact.items() if v is not None}
@@ -882,7 +997,7 @@ class OdpsProvider(BaseProvider):
                 "description": expose.get("description", ""),
                 "type": expose_kind,
                 "format": binding.get("format") if binding else None,
-                "location": scrub_urls(location, drop_secret_keys=True) if location else {},
+                "location": location if location else {},
                 "schema": self._extract_schema_info(schema),
             }
 

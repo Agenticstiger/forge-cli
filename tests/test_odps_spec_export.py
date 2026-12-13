@@ -31,7 +31,7 @@ pytestmark = pytest.mark.unit
 LOG = logging.getLogger("test_odps_spec_export")
 REPO_ROOT = Path(__file__).resolve().parents[1]
 #: Every contract under ``examples/`` and ``fluid_build/templates/``: the corpus the v0.24.0
-#: compat gate (tests/fragments/test_compat_gate.py) compared this export on before #1297.
+#: compat gate (tests/fragments/test_compat_gate.py) compares this export on, byte for byte except the parts that moved to the official schema.
 EXAMPLES = sorted(REPO_ROOT.glob("examples/**/*.fluid.yaml")) + sorted(
     REPO_ROOT.glob("fluid_build/templates/**/*.fluid.yaml")
 )
@@ -540,10 +540,6 @@ def test_a_schedule_alone_gives_no_uptime_dimension() -> None:
     ]
 
 
-# A made-up URL with a password in it, for the test that strips credentials.
-_URL_WITH_PASSWORD = "postgres://user:pass@host:5432/db"  # pragma: allowlist secret
-
-
 _SECRET = "S3CR3T"  # pragma: allowlist secret
 
 _LEAKING_URLS = [
@@ -774,6 +770,267 @@ def test_a_declared_availability_objective_is_an_int_or_a_string(
     assert rendered["validation"]["valid"] is True, rendered["validation"]
     dims = rendered["artifacts"]["product"]["SLA"]["declarative"]["default"]["dimensions"]
     assert dims == [{"dimension": "uptime", "objective": objective, "unit": "percent"}]
+
+
+# ---------------------------------------------------------------------------
+# One allowlist for every string; secrets nowhere (cases from the probes)
+# ---------------------------------------------------------------------------
+
+_ARN = "arn:aws:secretsmanager:eu-west-1:1:secret:x"  # pragma: allowlist secret
+_TOKEN_GHP = "ghp_" + _SECRET * 6
+_TOKEN_AKIA = "AKIA" + (_SECRET * 3)[:16]
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (f"https://api.example.com?user=me@corp.com&api_key={_SECRET}", None),
+        (f"https://h#t=a@b/{_SECRET}", None),
+        (f"https://h/v1/{_TOKEN_GHP}/x", None),
+        (f"https://h/{_TOKEN_AKIA}/x", None),
+        (f"https://hooks.slack.com/services/T0/B0/{_SECRET * 3}", None),
+        (f"https://h/x%3Fpassword={_SECRET}", None),
+        (f"https://u@h:{_SECRET}/x", None),
+        ("https://u:p@h@h2/x", "https://h2/x"),
+        ("https://u:pa ss@h/db", None),
+        (f"https://a:{_SECRET}\\@host/x", None),  # pragma: allowlist secret
+        ("https://h:99999999/x", None),
+        ("https://h:abc/x", None),
+        ("https://h:/x", "https://h/x"[:0] or None),
+        ("https://[::1]:8443/x", "https://[::1]:8443/x"),
+        (f"https://u:{_SECRET}@[::1]:5432/db", "https://[::1]:5432/db"),
+        ("https://[fe80::1%25en0]/x", "https://[fe80::1%25en0]/x"),
+        ("https://\u0435xample.com/x", None),
+        (f"https://h/x\n{_SECRET}", None),
+        ("bigquery://example.com:proj.d.t", "bigquery://example.com:proj.d.t"),
+        ("bigquery://p.d.t", "bigquery://p.d.t"),
+        ("s3://bucket/path", "s3://bucket/path"),
+        ("https://host:8443/v1/x?page=2#top", "https://host:8443/v1/x"),
+        ("file:///tmp/x", None),
+        ("mailto:u@h", None),
+    ],
+)
+def test_safe_url_fails_closed(url: str, expected: Any) -> None:
+    from fluid_build.providers.opds.opds import safe_url
+
+    assert safe_url(url) == expected
+    assert _SECRET not in (safe_url(url) or "")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "password", "PGPASSWORD", "token", "accessToken", "bearer", "authorization", "Authorization",
+        "auth", "cookie", "pass", "pw", "pwd", "sig", "signature", "jwt", "dsn", "connection_string",
+        "connectionString", "accountKey", "AccountKey", "masterKey", "storageKey", "sshKey", "ssh_key",
+        "signingKey", "hmacKey", "encryptionKey", "sharedAccessSignature", "service_account_json",
+        "serviceAccountKey", "keyfile", "routing_key", "integration_key", "client_secret", "api_key",
+    ],
+)  # fmt: skip
+def test_secret_key_names_are_secret(name: str) -> None:
+    from fluid_build.providers.opds.opds import is_secret_key
+
+    assert is_secret_key(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "authenticationMethod", "accessURL", "outputPortType", "productID", "author", "authority",
+        "key", "partition_key", "tokenizer", "name", "description", "specification", "format",
+        "legalName", "email", "secretRef", "password_env", "secretArn",
+    ],
+)  # fmt: skip
+def test_standard_and_reference_names_are_not_secret_values(name: str) -> None:
+    from fluid_build.providers.opds.opds import is_secret_key
+
+    assert not is_secret_key(name)
+
+
+def test_the_standard_odps_keys_survive_the_pass() -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    node = {
+        "authenticationMethod": "OAuth",
+        "accessURL": "s3://b/k",
+        "outputPortType": "file",
+        "productID": "demo.p",
+        "specsURL": "https://h/spec",
+        "documentationURL": "https://h/docs",
+    }
+    assert sanitize(node) == node
+
+
+@pytest.mark.parametrize(
+    ("node", "kept"),
+    [
+        ({"secretRef": "flink-storage"}, True),  # pragma: allowlist secret
+        ({"secretRefs": ["flink-storage", "db.creds"]}, True),
+        ({"password_env": "DB_PASSWORD"}, True),  # pragma: allowlist secret
+        ({"secretArn": _ARN}, True),
+        ({"secretRef": "vault://kv/path#field"}, True),  # pragma: allowlist secret
+        ({"secretRef": "file:///run/secrets/db"}, True),  # pragma: allowlist secret
+        ({"secretRef": "{{ env.DB_PASSWORD }}"}, True),
+        ({"secretRef": _SECRET}, False),
+        ({"password_env": _SECRET}, False),
+        ({"secretArn": _SECRET}, False),
+        ({"token_name": _SECRET}, False),
+        ({"secretRef": f"postgres://u:{_SECRET}@h/db"}, False),
+    ],
+)
+def test_a_reference_key_stays_only_for_a_reference(node: Dict[str, Any], kept: bool) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert (sanitize(node) == node) is kept
+
+
+def test_a_name_value_pair_and_an_argv_secret_are_dropped() -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    node = {
+        "env": [
+            {"name": "DB_PASSWORD", "value": _SECRET},
+            {"name": "DB_PASSWORD", "value": "{{ env.DB_PASSWORD }}"},
+            {"name": "REGION", "value": "eu"},
+        ],
+        "args": ["--host", "h", "--password", _SECRET, "--api-key=" + _SECRET, "--verbose"],
+    }
+    assert sanitize(node) == {
+        "env": [
+            {"name": "DB_PASSWORD", "value": "{{ env.DB_PASSWORD }}"},
+            {"name": "REGION", "value": "eu"},
+        ],
+        "args": ["--host", "h", "--verbose"],
+    }
+
+
+def test_an_unquoted_yaml_date_is_read_as_a_date() -> None:
+    import datetime
+
+    contract = _fixture_contract()
+    contract["metadata"]["created_at"] = datetime.date(2024, 1, 2)
+    contract["metadata"]["updated_at"] = datetime.datetime(2024, 3, 4, 5, 6)
+    details = _export(contract)["artifacts"]["product"]["details"]["en"]
+    assert (details["created"], details["updated"]) == ("2024-01-02", "2024-03-04")
+
+
+def test_a_required_field_the_redactor_would_change_fails_the_export_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    contract = _fixture_contract()
+    contract["name"] = f"password={_SECRET}"
+    rc, out = _run_cli(tmp_path, contract)
+    assert rc == 1
+    assert _SECRET not in out.read_text()
+    assert "does not conform" in capsys.readouterr().err
+
+
+def _planted_contract() -> Dict[str, Any]:
+    url = f"https://u:{_SECRET}@h/x"
+    contract = _fixture_contract()
+    contract["description"] = {"purpose": f"see {url}", "usage": f"Password={_SECRET};"}
+    contract["metadata"].update(
+        {
+            "value_proposition": url,
+            "tags": [url],
+            "owner": {"team": "t", "name": url, "description": url, "email": "a@b.c"},
+            "sla": {
+                "availability": {"target": 99.9},
+                "alerting": {"webhook": f"{url}?token={_SECRET}", "routing_key": _SECRET},
+            },
+        }
+    )
+    contract["secrets"] = {"db": _SECRET}
+    contract["connection"] = {"pass": _SECRET}
+    props = {
+        "connection_string": f"Server=h;User Id=u;Password={_SECRET};",
+        "dsn": f"host=h user=u password={_SECRET}",
+        "azure": f"DefaultEndpointsProtocol=https;AccountName=a;AccountKey={_SECRET};",
+        "env": [{"name": "DB_PASSWORD", "value": _SECRET}],
+        "args": ["--password", _SECRET],
+        "headers": {"Authorization": f"Bearer {_SECRET}"},
+        "secretRef": _SECRET,
+        "secretArn": _SECRET,
+    }
+    contract["builds"] = [
+        {
+            "id": "b",
+            "properties": props,
+            "execution": {"sla": {"pagerduty": {"integration_key": _SECRET}}},
+        }
+    ]
+    locations: List[Any] = [
+        url,
+        f"https://api.example.com?user=me@corp.com&api_key={_SECRET}",
+        f"https://h/v1/{_TOKEN_GHP}/x",
+        f"https://h/{_TOKEN_AKIA}/x",
+        f"https://hooks.slack.com/services/T0/B0/{_SECRET * 3}",
+        f"https://discord.com/api/webhooks/1234567890/{_SECRET * 4}",
+        f"https://h/x%3Fpassword={_SECRET}",
+        {
+            "url": url,
+            "dsn": url,
+            "password": _SECRET,
+            "api_key": _SECRET,
+            "query": f"sv=1&sig={_SECRET}",
+        },
+    ]
+    contract["exposes"] = [
+        {
+            "exposeId": f"e{i}",
+            "kind": "table",
+            "description": url if i == 0 else None,
+            "binding": {"platform": "rest", "location": loc},
+            "contract": {
+                "dq": {
+                    "rules": [
+                        {
+                            "id": "r",
+                            "type": "completeness",
+                            "severity": "error",
+                            "description": url,
+                            "params": {"password": _SECRET},
+                        }
+                    ]
+                }
+            },
+        }
+        for i, loc in enumerate(locations)
+    ]
+    for expose in contract["exposes"]:
+        if expose["description"] is None:
+            del expose["description"]
+    return contract
+
+
+def test_one_secret_planted_in_every_field_kind_is_nowhere_in_the_written_file(
+    tmp_path: Path,
+) -> None:
+    _, out = _run_cli(tmp_path, _planted_contract())
+    text = out.read_text(encoding="utf-8")
+    assert "product" in text
+    assert _SECRET not in text
+    assert _TOKEN_GHP not in text and _TOKEN_AKIA not in text
+
+
+def test_the_key_value_rule_of_the_shared_redactor_catches_a_connection_string() -> None:
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    for text in (
+        f"Server=h;User Id=u;Password={_SECRET};",
+        f"host=h user=u password={_SECRET}",
+        f"DefaultEndpointsProtocol=https;AccountName=a;AccountKey={_SECRET};",
+    ):
+        assert _SECRET not in redact_secret_text(text), text
+
+
+def test_a_url_in_details_and_the_data_holder_is_cut_to_scheme_host_port_and_path() -> None:
+    contract = _fixture_contract()
+    contract["metadata"]["value_proposition"] = "docs at https://u:" + _SECRET + "@h:8443/d?x=1."
+    contract["metadata"]["owner"]["name"] = "https://h/o?t=1"
+    product = _export(contract)["artifacts"]["product"]
+    assert product["details"]["en"]["valueProposition"] == "docs at https://h:8443/d."
+    assert product["dataHolder"]["en"]["contactName"] == "https://h/o"
 
 
 @pytest.mark.parametrize(

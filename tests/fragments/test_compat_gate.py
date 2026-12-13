@@ -18,8 +18,7 @@ ODCS export may differ by the one line the 0.7.6 promotion (#752) moved, and
 only as the default moved (see ``_ODCS_OUTPUTS``), and by its expose's version
 replacing the 1.0.0 default (see ``_expose_version_promoted``), and by the
 differences a merged PR made on purpose, each registered on its own (see
-``_REGISTERED_DIFFERENCES``). The ODPS v4.1 export moved to the official schema's shapes
-with #1297: its document is compared without the parts that moved on purpose (see
+``_REGISTERED_DIFFERENCES``). The ODPS v4.1 export moved to the official schema's shapes: its document is compared without the parts that moved on purpose (see
 ``_ODPS41_MOVED``), and ``tests/test_odps_spec_export.py`` checks the whole of it against
 the official schema and the ODPS SDK.
 
@@ -887,7 +886,7 @@ def _plan_without_attribution(text: Optional[str]) -> Optional[str]:
     return json.dumps(plan, indent=2, sort_keys=True)
 
 
-# The parts of the ODPS v4.1 document #1297 changed on purpose: the official schema's shapes for
+# The parts of the ODPS v4.1 document the move to the official schema changed on purpose: the official schema's shapes for
 # data access, quality, SLA and data holder, and a description object written as its purpose.
 _ODPS41_MOVED = ("dataAccess", "dataQuality", "SLA", "dataHolder")
 _ODPS41_WROTE = (
@@ -897,7 +896,7 @@ _ODPS41_WROTE = (
 
 
 def _odps41_without_moved_parts(text: Optional[str]) -> Optional[str]:
-    """An ``odps-v4.1.json`` read without the parts #1297 moved, written canonically."""
+    """An ``odps-v4.1.json`` read without the parts that moved, written canonically."""
     if text is None:
         return None
     doc = json.loads(text)
@@ -1148,7 +1147,7 @@ _OUTPUT_OF = {name: spec[0] for name, spec in _COMMANDS.items()}
 def test_m01_a_contract_without_refs_exports_as_v0_24_0_did(
     differential: Differential, command: str
 ) -> None:
-    """bundle, ODCS, Bitol ODPS, ODPS v4.1 (without the parts #1297 moved), validate --format json and plan."""
+    """bundle, ODCS, Bitol ODPS, ODPS v4.1 (without the parts that moved), validate --format json and plan."""
     found: List[str] = []
     succeeded = 0
     for index, name in enumerate(differential.corpus):
