@@ -44,12 +44,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   percent-encoded query. A string the redactor would change (a connection string with
   `Password=` or `AccountKey=`, a `key=value` credential) is left out, as is a key that names a
   secret (`password`, `authorization`, `cookie`, `connection_string`, `accountKey` ...), an item
-  `{name: DB_PASSWORD, value: ...}`, and the value after `--password` in an argument list. A
+  `{name: DB_PASSWORD, value: ...}` (also `Name`/`Value`, `ParameterKey`/`ParameterValue`), a
+  secret flag and its value in an argument list (`--password X`, `--client_secret=X`, `/p:X`, also
+  inside a command held as one string), and an ODBC `Pwd=`. The export looks for patterns only, so
+  a `*_PASSWORD` variable in the environment that runs it changes nothing. A
   `secretRef` or `password_env` key stays for an environment placeholder, a `vault://` reference,
   an ARN, a variable name or a Kubernetes secret name, and goes for a literal. A required field
   this takes out makes the document fail validation, and the export exits 1. A `file:` location
   is not an `accessURL`. The redaction layers now also mask an Azure `AccountKey=` and
-  `SharedAccessKey=`, a signed URL's `sig=` and a Telegram bot token. A description object on an
+  `SharedAccessKey=`, a signed URL's `sig=` and a Telegram bot token written with its `bot` prefix. A description object on an
   expose no longer fails validation, and a YAML date in `created_at` is read as a date.
 - An `anomaly_detection` rule that names a `window` is reported as not executed. A window judges
   a load against earlier loads (a volume check: the row count against its 30-day average), and
@@ -123,6 +126,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **Known limit of the ODPS v4.1 export:** the export cannot tell that a value is a secret when it is written as a plain value under a key that does not name one (for example `note: hunter2`). Keep credentials out of contracts and point to them with `secretRef` or an environment placeholder.
 - **ODPS v4.1 documents that 0.49.0 wrote fail `fluid validate-artifacts` now: regenerate the
   `opds/` artifacts.** They carried arrays where the official schema has objects
   (`product.dataAccess … is not of type 'object'`). `fluid validate-artifacts` and

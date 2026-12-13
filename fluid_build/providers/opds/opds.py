@@ -345,13 +345,26 @@ def _looks_like_reference(value: Any) -> bool:
 def _redacted(text: str) -> str:
     from fluid_build.observability.secret_redactor import redact_secret_text
 
-    return redact_secret_text(text)
+    # Patterns only: the export must not depend on the credentials the environment that
+    # runs it holds (a ``POSTGRES_PASSWORD=postgres`` would hide every ``postgres``).
+    return redact_secret_text(text, known_values=False)
 
 
 _HOST = r"[A-Za-z0-9._~\-]+|\[[0-9A-Fa-f:.]+(?:%25[A-Za-z0-9._~\-]+)?\]"
 _AUTHORITY = re.compile(rf"(?:{_HOST})(?::[0-9]{{1,5}})?")
 #: A BigQuery authority is a project id, which may be ``domain:project``.
 _BIGQUERY_AUTHORITY = re.compile(r"[A-Za-z0-9._:~\-]+")
+
+
+def _decoded(text: str) -> str:
+    """``text`` percent-decoded until it stops changing (at most three rounds), so
+    ``%253F`` is read as the ``?`` it hides."""
+    for _ in range(3):
+        again = unquote(text)
+        if again == text:
+            break
+        text = again
+    return text
 
 
 def safe_url(text: str) -> Optional[str]:
@@ -384,11 +397,11 @@ def safe_url(text: str) -> Optional[str]:
         return None
     # An encoded ``?`` or ``#`` in the path (``x%3Fpassword=``, ``x%23token``) is a
     # query or fragment in disguise, so the URL fails closed.
-    if any(mark in unquote(path) for mark in "?#"):
+    if any(mark in _decoded(path) for mark in "?#@;"):
         return None
     result = f"{scheme}://{authority}{slash}{path}"
     # The path is read as written and as decoded: a token the redactor knows fails.
-    decoded = unquote(result)
+    decoded = _decoded(result)
     if not is_uri(result) or _redacted(result) != result or _redacted(decoded) != decoded:
         return None
     return result
@@ -401,13 +414,17 @@ _DROP = object()
 #: never starts right after a ``/``, so the userinfo of a ``scheme://`` URL is left
 #: to :func:`safe_url`, which cuts it.
 _OPAQUE_USERINFO = re.compile(
-    r"(?<![A-Za-z0-9+.\-/])([A-Za-z][A-Za-z0-9+.\-]*):(?!//)([^\s@/]+)@\S"
+    r"(?<![A-Za-z0-9+.\-/])([A-Za-z][A-Za-z0-9+.\-]{0,63}):(?!//)([^\s@/]{1,256})@\S"
 )
+#: ``//user:password@host`` with no scheme.
+_SCHEME_RELATIVE_USERINFO = re.compile(r"(?:^|\s)//[^\s/@]{1,256}@")
 
 
 def _holds_opaque_userinfo(text: str) -> bool:
     """Whether ``text`` holds a ``scheme:userinfo@host`` credential. A plain
     ``mailto:name@host`` address is not one; ``mailto:name:password@host`` is."""
+    if _SCHEME_RELATIVE_USERINFO.search(text):
+        return True
     for found in _OPAQUE_USERINFO.finditer(text):
         if found.group(1).lower() != "mailto" or ":" in found.group(2):
             return True
@@ -425,12 +442,23 @@ def _scrub_text(text: str) -> Any:
     if _URL_START.fullmatch(text.strip()):
         return safe_url(text) or _DROP
 
+    # In longer text a URL that does not parse cleanly, or a ``://`` with an ``@`` after
+    # it (a password with a space in it), puts the whole string in doubt: it is dropped,
+    # not repaired.
+    if re.search(r"://.*@", text, re.DOTALL):
+        return _DROP
+    failed = False
+
     def replace(found: "re.Match[str]") -> str:
+        nonlocal failed
         url = found.group(0)
         bare = url.rstrip(_TRAILING_PUNCTUATION)
-        return (safe_url(bare) or "") + url[len(bare) :]
+        safe = safe_url(bare)
+        failed = failed or safe is None
+        return (safe or "") + url[len(bare) :]
 
-    return _URL_IN_TEXT.sub(replace, text)
+    cut = _URL_IN_TEXT.sub(replace, text)
+    return _DROP if failed else cut
 
 
 _QUERY_PAIR = re.compile(r"(?:^|[?&])([A-Za-z0-9_.\-]{1,64})=")
@@ -442,61 +470,136 @@ def _query_names_a_secret(text: str) -> bool:
     return " " not in text and any(is_secret_key(n) for n in _QUERY_PAIR.findall(text))
 
 
-def _argv_without_secrets(items: List[str]) -> List[str]:
-    """``items`` without a secret flag's value (``--password X`` goes whole,
-    ``--token=X`` goes), by the flag rules ``fluid auth`` uses to clean a command line."""
-    from fluid_build.cli.auth import _REDACTED, _sanitize_argv
+_ODBC_PASSWORD = re.compile(r"(?i)(?:^|[;\s])(?:pwd|pw|pass)\s*=")
+_LOOKS_LIKE_A_COMMAND = re.compile(r"(?:^|\s)(?:--|[-/])[A-Za-z]")
+_LABEL_KEYS = ("name", "key", "parametername", "parameterkey")
+_VALUE_KEYS = ("value", "default", "parametervalue")
 
-    cleaned = _sanitize_argv(items)
-    drop = {
-        i for i, (kept, original) in enumerate(zip(cleaned, items, strict=True)) if kept != original
-    }
-    drop |= {i - 1 for i in drop if cleaned[i] == _REDACTED and i > 0}
-    return [item for i, item in enumerate(items) if i not in drop]
+log = logging.getLogger(__name__)
 
 
-def sanitize(value: Any) -> Any:
+def _is_secret_flag(arg: Any) -> bool:
+    """Whether ``arg`` is a command-line flag (``-x``, ``--x``, ``/x``) that carries a
+    secret: by the flag rules ``fluid auth`` uses to clean a command line, or because its
+    name is a secret key name (``--client_secret``, ``--pwd``, ``/p:x``)."""
+    if not (isinstance(arg, str) and len(arg) > 1 and arg[0] in "-/"):
+        return False
+    from fluid_build.cli.auth import _SENSITIVE_FLAG_SUFFIXES, _SENSITIVE_FLAGS
+
+    bare = arg.lstrip("-/").split("=")[0].split(":")[0]
+    if not bare or (arg[0] == "/" and "/" in bare):
+        return False  # a path, not a flag
+    dashed = f"--{bare}".lower()
+    return (
+        f"-{bare}".lower() in _SENSITIVE_FLAGS
+        or dashed in _SENSITIVE_FLAGS
+        or any(dashed.endswith(suffix) for suffix in _SENSITIVE_FLAG_SUFFIXES)
+        or is_secret_key(bare)
+    )
+
+
+def _argv_without_secrets(items: List[Any]) -> List[Any]:
+    """``items`` without a secret flag and its value (``--password X`` and ``--token=X``
+    go whole). Only an item that starts with ``-`` or ``/`` is read as a flag; every other
+    item stays, whatever its type."""
+    out: List[Any] = []
+    i = 0
+    while i < len(items):
+        item = items[i]
+        if _is_secret_flag(item):
+            inline = "=" in item or ":" in item[1:]
+            i += 1 if inline else 2
+            continue
+        out.append(item)
+        i += 1
+    return out
+
+
+def _command_string_holds_a_secret(text: str) -> bool:
+    """Whether ``text`` is a command line that has a secret flag. One that cannot be
+    split fails closed."""
+    import shlex
+
+    if not _LOOKS_LIKE_A_COMMAND.search(text):
+        return False
+    try:
+        tokens = shlex.split(text)
+    except ValueError:
+        return True
+    return _argv_without_secrets(tokens) != tokens
+
+
+def _text_is_a_secret(text: str) -> bool:
+    return (
+        _redacted(text) != text
+        or _query_names_a_secret(text)
+        or bool(_ODBC_PASSWORD.search(text))
+        or _command_string_holds_a_secret(text)
+    )
+
+
+def _left_out(path: str, what: str) -> Any:
+    """Say that a value was left out (never what it was) and return ``_DROP``."""
+    log.warning("ODPS v4.1 export left out %s at %s", what, path or "the document")
+    return _DROP
+
+
+def _lowered(mapping: Mapping[Any, Any]) -> Dict[str, Any]:
+    return {k.lower(): v for k, v in mapping.items() if isinstance(k, str)}
+
+
+def sanitize(value: Any, path: str = "") -> Any:
     """``value`` as the export may write it, or ``_DROP``.
 
     Every string is reduced by :func:`safe_url` where it is a URL (or holds one) and
-    dropped where the secret redactor would change it. A dict key that names a secret
-    goes with its value, unless the value is an environment placeholder; a key that
-    names where a secret lives (``secretRef``) stays only for a reference. An item
-    ``{name: DB_PASSWORD, value: x}`` goes when its name names a secret, and the value
-    after a secret flag in an argument list goes.
+    dropped where the secret redactor would change it, where it is a connection string
+    with ``Pwd=``, or where it is a command line with a secret flag. A dict key is held
+    to the same checks. A dict key that names a secret goes with its value, unless the
+    value is an environment placeholder; a key that names where a secret lives
+    (``secretRef``) stays only for a reference. An item ``{name: DB_PASSWORD, value: x}``
+    (``Name``/``Value``, ``ParameterKey``/``ParameterValue``, ``name``/``default``) goes
+    when its name names a secret, and a secret flag with its value goes from an argument
+    list. A dropped string is logged with its path and never its value.
     """
     if isinstance(value, str):
         text = _scrub_text(value)
-        if text is _DROP or _redacted(text) != text or _query_names_a_secret(text):
-            return _DROP
+        if text is _DROP or _text_is_a_secret(text):
+            return _left_out(path, "a string")
         return text
     if isinstance(value, Mapping):
-        label = next((value[k] for k in ("name", "key") if isinstance(value.get(k), str)), None)
-        if label is not None and "value" in value and is_secret_key(label):
-            if not (isinstance(value["value"], str) and _ENV_PLACEHOLDER.fullmatch(value["value"])):
-                return _DROP
+        lowered = _lowered(value)
+        label = next((lowered[k] for k in _LABEL_KEYS if isinstance(lowered.get(k), str)), None)
+        paired = next((lowered[k] for k in _VALUE_KEYS if k in lowered), None)
+        if label is not None and any(k in lowered for k in _VALUE_KEYS) and is_secret_key(label):
+            if not (isinstance(paired, str) and _ENV_PLACEHOLDER.fullmatch(paired)):
+                return _left_out(path, "a name and value pair")
         out: Dict[Any, Any] = {}
         for key, item in value.items():
+            here = f"{path}.{key}" if path else str(key)
             if isinstance(key, str):
                 # A key is a string too: one the checks would change is left out.
-                if sanitize(key) != key:
+                if _scrub_text(key) != key or _text_is_a_secret(key):
+                    _left_out(here, "a key")
                     continue
                 if is_secret_key(key):
                     if not (isinstance(item, str) and _ENV_PLACEHOLDER.fullmatch(item)):
+                        _left_out(here, "a secret key")
                         continue
                 elif is_secret_reference_key(key):
                     if _looks_like_reference(item):
                         out[key] = item
+                    else:
+                        _left_out(here, "a reference key")
                     continue
-            cleaned = sanitize(item)
+            cleaned = sanitize(item, here)
             if cleaned is not _DROP:
                 out[key] = cleaned
         return out
     if isinstance(value, (list, tuple)):
         items = list(value)
-        if items and all(isinstance(i, str) for i in items):
+        if any(isinstance(i, str) and i[:1] in ("-", "/") for i in items):
             items = _argv_without_secrets(items)
-        cleaned_items = [sanitize(i) for i in items]
+        cleaned_items = [sanitize(i, f"{path}[{n}]") for n, i in enumerate(items)]
         return [i for i in cleaned_items if i is not _DROP]
     return value
 

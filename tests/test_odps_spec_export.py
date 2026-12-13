@@ -954,6 +954,135 @@ def test_an_expose_id_that_would_change_is_named_by_position() -> None:
     assert _SECRET not in json.dumps(document)
 
 
+# The export does not depend on the environment that runs it, and drops what it must.
+
+_ENV_CASES = [
+    "POSTGRES_PASSWORD=postgres",
+    "MYSQL_ROOT_PASSWORD=admin",
+    "AWS_SECRET_ACCESS_KEY=test",
+]
+
+
+def _register_environment_like_the_cli(monkeypatch: pytest.MonkeyPatch, assignment: str) -> None:
+    from fluid_build.observability import secret_redactor
+
+    name, _, value = assignment.partition("=")
+    monkeypatch.setenv(name, value)
+    secret_redactor.register_secrets_from_environ({name: value})
+
+
+@pytest.mark.parametrize("assignment", _ENV_CASES)
+def test_the_export_does_not_depend_on_the_credentials_the_environment_holds(
+    monkeypatch: pytest.MonkeyPatch, assignment: str
+) -> None:
+    from fluid_build.observability import secret_redactor
+
+    contract = _fixture_contract()
+    contract["name"] = "admin orders"
+    contract["description"] = {"purpose": "A postgres test table for admin use."}
+    contract["exposes"][0]["description"] = "test postgres admin"
+    plain = _export(contract)["artifacts"]
+    try:
+        _register_environment_like_the_cli(monkeypatch, assignment)
+        held = _export(contract)["artifacts"]
+        assert held["product"]["details"]["en"]["name"] == "admin orders"
+    finally:
+        secret_redactor.forget_known_secrets()
+    for document in (plain, held):  # the creation date is the only thing that is not fixed
+        document["product"]["details"]["en"].pop("created", None)
+        document["product"]["details"]["en"].pop("updated", None)
+    assert held == plain
+    assert "test postgres admin" in json.dumps(held)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--port", 5432, "--password", _SECRET],
+        ["--client_secret", _SECRET],
+        ["--api_key", _SECRET],
+        ["--pwd", _SECRET],
+        ["--passwd", _SECRET],
+        ["--auth", _SECRET],
+        ["-P", _SECRET],
+        ["/p:" + _SECRET],
+        ["--password=" + _SECRET],
+        ["sh", "-c", "psql --password " + _SECRET],
+        ["mysql -h h --password " + _SECRET + " sales"],
+        ["mysql -h h --password 'unterminated " + _SECRET],
+    ],
+)
+def test_a_secret_in_an_argument_list_or_a_command_string_is_left_out(args: List[Any]) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert _SECRET not in json.dumps(sanitize({"args": args}))
+
+
+def test_ordinary_lists_and_flags_stay() -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    node = {
+        "tags": ["primary-key", "customers", "pii"],
+        "args": ["--host", "h", "--port", 5432, "--verbose", "/usr/bin/psql", "/etc/passwd"],
+    }
+    assert sanitize(node)["tags"] == node["tags"]
+    assert sanitize(node)["args"][:6] == node["args"][:6]
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        {"Name": "DB_PASSWORD", "Value": _SECRET},
+        {"Key": "DB_PASSWORD", "Value": _SECRET},
+        {"ParameterKey": "DbPassword", "ParameterValue": _SECRET},
+        {"name": "DB_PASSWORD", "default": _SECRET},
+    ],
+)
+def test_name_value_pairs_in_other_spellings_are_dropped(node: Dict[str, Any]) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert _SECRET not in json.dumps(sanitize({"env": [node]}))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"Driver={{X}};Server=h;Uid=u;Pwd={_SECRET};",
+        f"//u:{_SECRET}@h:5432/db",
+        f"see https://admin:hunter {_SECRET}@db.internal/sales now",
+        f"https://h/x%253Fpassword={_SECRET}",
+        f"https://h/x%2523{_SECRET}",
+        f"https://h/p%2540{_SECRET}",
+    ],
+)
+def test_more_credential_shapes_are_dropped(text: str) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert _SECRET not in json.dumps(sanitize({"note": text}))
+
+
+def test_a_dropped_string_is_logged_with_its_path_and_not_its_value(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    with caplog.at_level(logging.WARNING):
+        sanitize({"details": {"note": f"Password: {_SECRET} in Vault"}})
+    messages = " ".join(r.getMessage() for r in caplog.records)
+    assert "details.note" in messages and _SECRET not in messages
+
+
+def test_a_large_string_is_scrubbed_quickly() -> None:
+    import time
+
+    from fluid_build.providers.opds.opds import sanitize
+
+    text = "a:" * 40000
+    started = time.monotonic()
+    sanitize({"note": text})
+    assert time.monotonic() - started < 1.0
+
+
 def test_a_name_value_pair_and_an_argv_secret_are_dropped() -> None:
     from fluid_build.providers.opds.opds import sanitize
 
@@ -1096,7 +1225,7 @@ def test_the_key_value_rule_of_the_shared_redactor_catches_a_connection_string()
 
 def test_a_url_in_details_and_the_data_holder_is_cut_to_scheme_host_port_and_path() -> None:
     contract = _fixture_contract()
-    contract["metadata"]["value_proposition"] = "docs at https://u:" + _SECRET + "@h:8443/d?x=1."
+    contract["metadata"]["value_proposition"] = "docs at https://h:8443/d?x=1."
     contract["metadata"]["owner"]["name"] = "https://h/o?t=1"
     product = _export(contract)["artifacts"]["product"]
     assert product["details"]["en"]["valueProposition"] == "docs at https://h:8443/d."
