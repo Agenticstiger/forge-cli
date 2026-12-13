@@ -789,6 +789,109 @@ class TestTableNamesThatFoldToOneResource:
         assert "google_bigquery_table_iam_member" not in res
 
 
+# ── Exposes written as one table ─────────────────────────────────────────────
+
+
+def _one_table(*expose_ids: str, dataset: str = "library_lib") -> List[Dict[str, Any]]:
+    """Exposes that all name the table ``loans`` of one dataset: one table in the module."""
+    return [_table(expose_id, dataset, table="loans") for expose_id in expose_ids]
+
+
+class TestExposesWrittenAsOneTable:
+    """Exposes that name the same table of one dataset are one table, and a table member
+    reaches the table of each of them: a scoped grant that names only some is refused."""
+
+    PUBLIC = "$.exposes[?(@.exposeId=='public')]"
+    SECRET = "$.exposes[?(@.exposeId=='secret')]"
+
+    def test_a_grant_that_names_one_of_two_is_refused(self):
+        refusal = _refusal(
+            _contract(_one_table("public", "secret"), [_grant(AUDITORS, self.PUBLIC)])
+        )
+        assert refusal.kind == "gcp-grant-scope-shared-table"
+        text = str(refusal)
+        assert AUDITORS in text and "names 'public'" in text
+        assert "table 'loans' is also the table of 'secret', which it does not name" in text
+
+    def test_validate_reports_it(self):
+        contract = _contract(_one_table("public", "secret"), [_grant(AUDITORS, self.PUBLIC)])
+        errors, _ = validate_governance(contract)
+        assert len(errors) == 1
+        assert AUDITORS in errors[0] and "which it does not name" in errors[0]
+
+    def test_a_view_and_a_table_of_one_name_are_checked_too(self):
+        exposes = [_table("public", "library_lib", view="loans"), *_one_table("secret")]
+        refusal = _refusal(_contract(exposes, [_grant(AUDITORS, self.PUBLIC)]))
+        assert refusal.kind == "gcp-grant-scope-shared-table"
+
+    def test_a_grant_that_names_all_but_one_of_three_names_the_one_it_misses(self):
+        exposes = _one_table("public", "secret", "other")
+        grant = _grant(AUDITORS, self.PUBLIC, self.SECRET)
+        text = str(_refusal(_contract(exposes, [grant])))
+        assert "names 'public', 'secret'" in text and "the table of 'other'" in text
+
+    def test_a_grant_that_misses_two_is_named_once(self):
+        exposes = [*_one_table("public", "secret", "other"), _table("clerks", "library_lib")]
+        text = str(_refusal(_contract(exposes, [_grant(AUDITORS, self.PUBLIC)])))
+        assert text.count(AUDITORS) == 1
+        assert "the table of 'secret', 'other'" in text
+
+    def test_an_expose_with_no_id_cannot_be_named_so_it_is_missed(self):
+        nameless = _table("nameless", "library_lib", table="loans")
+        del nameless["exposeId"]
+        refusal = _refusal(
+            _contract([*_one_table("public"), nameless], [_grant(AUDITORS, self.PUBLIC)])
+        )
+        assert "an expose with no exposeId" in str(refusal)
+
+    def test_a_grant_that_names_them_all_is_a_table_member_beside_another_expose(self):
+        exposes = [*_one_table("public", "secret"), _table("other", "library_lib")]
+        res = _resources(_contract(exposes, [_grant(AUDITORS, self.PUBLIC, self.SECRET)]))
+        assert _table_members(res) == {"loans": {(VIEWER, AUDITORS)}}
+        assert "google_bigquery_dataset_iam_member" not in res
+
+    def test_a_grant_that_names_them_all_is_a_dataset_member_when_nothing_else_shares_it(self):
+        exposes = _one_table("public", "secret")
+        res = _resources(_contract(exposes, [_grant(AUDITORS, self.PUBLIC, self.SECRET)]))
+        assert _dataset_members(res) == {"library_lib": {(VIEWER, AUDITORS)}}
+        assert "google_bigquery_table_iam_member" not in res
+
+    @pytest.mark.parametrize("resources", [(), ("$.exposes[*]",), ("$.exposes",)])
+    def test_a_grant_for_every_expose_is_not_refused(self, resources):
+        exposes = [*_one_table("public", "secret"), _table("other", "library_lib")]
+        res = _resources(_contract(exposes, [_grant(AUDITORS, *resources)]))
+        assert _dataset_members(res) == {"library_lib": {(VIEWER, AUDITORS)}}
+        assert "google_bigquery_table_iam_member" not in res
+
+    def test_a_grant_written_on_the_dataset_is_not_refused(self):
+        exposes = [*_one_table("public", "secret"), _table("other", "library_lib")]
+        grant = _grant(AUDITORS, self.PUBLIC, self.SECRET, "$.exposes[?(@.exposeId=='other')]")
+        res = _resources(_contract(exposes, [grant]))
+        assert _dataset_members(res) == {"library_lib": {(VIEWER, AUDITORS)}}
+
+    def test_tables_in_different_datasets_are_not_compared(self):
+        exposes = [
+            _table("public", "library_a", table="loans"),
+            _table("other", "library_a"),
+            _table("secret", "library_b", table="loans"),
+        ]
+        res = _resources(_contract(exposes, [_grant(AUDITORS, self.PUBLIC)]))
+        (member,) = res["google_bigquery_table_iam_member"].values()
+        dataset = _named(res, "google_bigquery_dataset", member["dataset_id"], "dataset_id")
+        assert dataset == "library_a" and member["member"] == AUDITORS
+
+    def test_a_shared_pool_dataset_is_checked_too(self):
+        pool = {"mode": "shared", "pool": "acme-pool"}
+        exposes = _one_table("public", "secret", dataset="library_pool")
+        contract = _contract(exposes, [_grant(AUDITORS, self.PUBLIC)], packaging=pool)
+        assert _refusal(contract).kind == "gcp-grant-scope-shared-table"
+
+    def test_a_grant_with_no_bigquery_role_is_not_refused(self):
+        grant = {"principal": AUDITORS, "permissions": ["usage"], "resources": [self.PUBLIC]}
+        res = _resources(_contract(_one_table("public", "secret"), [grant]))
+        assert "google_bigquery_table_iam_member" not in res
+
+
 # ── Principals are read where the grant lands ────────────────────────────────
 
 

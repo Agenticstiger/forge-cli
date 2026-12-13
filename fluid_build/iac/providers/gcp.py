@@ -1018,6 +1018,20 @@ def _shared_table_problem(grant: AccessGrant, resource_tables: Sequence[Tuple[st
     )
 
 
+def _same_table_problem(grant: AccessGrant, table: str, exposes: Sequence[str]) -> Optional[str]:
+    """What a scoped grant that names only some of the exposes written as one table would
+    reach, if so. ``exposes`` is the ``exposeId`` of each of them."""
+    missed = uncovered_exposes(grant.scope, exposes)
+    if not missed:
+        return None
+    named = [i for i in exposes if i not in missed]
+    return (
+        f"accessPolicy grant to {grant_key(grant)!r} names "
+        f"{', '.join(_expose_label(i) for i in named)} but table {table!r} is also the table "
+        f"of {', '.join(_expose_label(i) for i in missed)}, which it does not name."
+    )
+
+
 def _bq_exposes(
     contract: Mapping[str, Any], validating: bool
 ) -> List[Tuple[Mapping[str, Any], Mapping[str, Any], str]]:
@@ -1041,6 +1055,29 @@ def _folded_tables(
     return {k: v for k, v in tables.items() if len({table for _, table in v}) > 1}
 
 
+def _table_site(
+    binding: Mapping[str, Any], target: str, cid: str, key: str
+) -> Tuple[_Container, str]:
+    """``(dataset, table resource key)``: the one table a member on ``key`` addresses in the
+    dataset the expose is written into."""
+    container = _container_of(binding, target, cid) or ("dataset", "default")
+    return _fold(container, cid), key
+
+
+def _tablemates(
+    exposes: Sequence[Tuple[Mapping[str, Any], Mapping[str, Any], str]], cid: str
+) -> Dict[Tuple[_Container, str], List[str]]:
+    """``{(dataset, table resource key): [exposeId]}`` for each BigQuery table that several
+    exposes are written as: they sit in one dataset and name the same table. A member on
+    it reaches every one of them."""
+    tables: Dict[Tuple[_Container, str], List[str]] = {}
+    for exposure, binding, target in exposes:
+        key, _ = _table_resource(exposure, binding, cid)
+        site = _table_site(binding, target, cid, key)
+        tables.setdefault(site, []).append(expose_id_of(exposure))
+    return {site: ids for site, ids in tables.items() if len(ids) > 1}
+
+
 def _takes_table_member(grant: AccessGrant, placement: _Placement, siblings: Sequence[str]) -> bool:
     """Whether a scoped grant is written as a member of a table: it names some exposes (an
     unscoped grant is meant for every expose), it has a BigQuery role, and its dataset takes
@@ -1055,7 +1092,8 @@ def _takes_table_member(grant: AccessGrant, placement: _Placement, siblings: Seq
 
 def _shared_table_problems(contract: Mapping[str, Any], validating: bool) -> List[str]:
     """One sentence per scoped grant that is written as a table member on a BigQuery table
-    resource that exposes with different table ids share."""
+    resource that several exposes share: table ids that fold to one resource, or one table
+    of one dataset that the grant does not name every expose of."""
     try:
         packaging = resolve_packaging(contract)
     except PackagingError:
@@ -1063,22 +1101,29 @@ def _shared_table_problems(contract: Mapping[str, Any], validating: bool) -> Lis
     cid = safe_ident(contract.get("id") or contract.get("name") or "product")
     exposes = _bq_exposes(contract, validating)
     folded = _folded_tables(exposes, cid)
-    if not folded:
+    mates = _tablemates(exposes, cid)
+    if not folded and not mates:
         return []
     sharing = _exposes_by_container(contract, cid)
     grants = normalize_access_grants(contract)
     problems: List[str] = []
-    checked: set[Tuple[AccessGrant, str]] = set()
     for exposure, binding, target in exposes:
-        key, _ = _table_resource(exposure, binding, cid)
-        if key not in folded:
+        key, table = _table_resource(exposure, binding, cid)
+        site = _table_site(binding, target, cid, key)
+        if key not in folded and site not in mates:
             continue
         siblings = _siblings_of(sharing, _container_of(binding, target, cid), cid)
         placement = _placement(packaging, exposure)
         for grant in grants_covering(grants, exposure):
-            if (grant, key) not in checked and _takes_table_member(grant, placement, siblings):
-                checked.add((grant, key))
-                problems.append(_shared_table_problem(grant, folded[key]))
+            if not _takes_table_member(grant, placement, siblings):
+                continue
+            problem = (
+                _shared_table_problem(grant, folded[key])
+                if key in folded
+                else _same_table_problem(grant, table, mates[site])
+            )
+            if problem and problem not in problems:
+                problems.append(problem)
     return problems
 
 
@@ -1088,17 +1133,21 @@ def refuse_shared_table_grants(contract: Mapping[str, Any], *, validating: bool 
     The emitter files a BigQuery table under ``safe_ident`` of its id, so ``loans-x``,
     ``loans.x`` and ``loans_x`` are one ``google_bigquery_table`` in the module, the last
     expose written, and a table member addresses that one table. A grant that names some
-    exposes cannot be limited to the table of one of them there, so it is refused. An
-    unscoped grant is meant for every expose, and a dataset member addresses no table, so
-    neither is.
+    exposes cannot be limited to the table of one of them there, so it is refused. So is a
+    grant that names some of the exposes written as one table (the same table id in one
+    dataset): a member on it reaches the table of each. An unscoped grant is meant for
+    every expose, and a dataset member addresses no table, so neither is.
     """
     _refuse_grants(
         "gcp-grant-scope-shared-table",
         _shared_table_problems(contract, validating),
         "The module holds one table for them, so a member on it cannot be limited to the "
-        "table the grant names.",
+        "exposes the grant names.",
         (
-            "Rename a table so that the names differ by more than '-', '.' and '_'.",
+            "Give each expose its own table, with names that differ by more than '-', '.' "
+            "and '_'.",
+            "Or, for exposes written as one table, name every one of them in the grant's "
+            "resources.",
             "Or drop resources to grant it on every expose.",
         ),
     )
