@@ -38,7 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written only from what the contract declares and left out otherwise. Every string of the
   document (`details`, `dataAccess`, `dataHolder`, `SLA`, `dataQuality`, `_legacy`, `x-fluid`) is
   written with a URL cut to scheme, host, port and path, so a password, signature or token in the
-  userinfo, query, `;params` or fragment is not exported. A URL that does not parse cleanly (an
+  userinfo, query, `;params` or fragment is not exported. In free text every URL that parses
+  cleanly is replaced by that cut form and the text is kept; if a URL in it does not parse, or
+  anything credential-shaped is still in the result, the whole string is left out, and a container
+  that this empties is left out with it, so the document stays valid. A URL that does not parse cleanly (an
   `@` after a `/` or `?`, a port that is not digits, a space or a backslash) is left out, and so is
   a path that holds a token the secret redactor knows (GitHub, AWS, Slack, Discord, Telegram) or a
   percent-encoded query. A string the redactor would change (a connection string with
@@ -46,8 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   secret (`password`, `authorization`, `cookie`, `connection_string`, `accountKey` ...), an item
   `{name: DB_PASSWORD, value: ...}` (also `Name`/`Value`, `ParameterKey`/`ParameterValue`), a
   secret flag and its value in an argument list (`--password X`, `--client_secret=X`, `/p:X`, also
-  inside a command held as one string), and an ODBC `Pwd=`. The export looks for patterns only, so
-  a `*_PASSWORD` variable in the environment that runs it changes nothing. A
+  inside a command held as one string), and an ODBC `Pwd=`, `-pSECRET`, `curl -u user:secret` and `PGPASSWORD=...`. The export looks for patterns only, so
+  a `*_PASSWORD` variable in the environment that runs it changes nothing in the written file
+  (`--out -` prints through the console mask, as before). A
   `secretRef` or `password_env` key stays for an environment placeholder, a `vault://` reference,
   an ARN, a variable name or a Kubernetes secret name, and goes for a literal. A required field
   this takes out makes the document fail validation, and the export exits 1. A `file:` location

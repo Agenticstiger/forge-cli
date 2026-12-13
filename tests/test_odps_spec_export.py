@@ -808,6 +808,15 @@ def test_a_declared_availability_objective_is_an_int_or_a_string(
 # ---------------------------------------------------------------------------
 
 _ARN = "arn:aws:secretsmanager:eu-west-1:1:secret:x"  # pragma: allowlist secret
+
+
+def _dump(node: Any) -> str:
+    """The JSON of a sanitized node; a node that dropping emptied is dropped, so ``{}``."""
+    from fluid_build.providers.opds import opds
+
+    return json.dumps({} if node is opds._DROP else node)
+
+
 _TOKEN_GHP = "ghp_" + _SECRET * 6
 _TOKEN_AKIA = "AKIA" + (_SECRET * 3)[:16]
 
@@ -1015,7 +1024,7 @@ def test_the_export_does_not_depend_on_the_credentials_the_environment_holds(
 def test_a_secret_in_an_argument_list_or_a_command_string_is_left_out(args: List[Any]) -> None:
     from fluid_build.providers.opds.opds import sanitize
 
-    assert _SECRET not in json.dumps(sanitize({"args": args}))
+    assert _SECRET not in _dump(sanitize({"args": args}))
 
 
 def test_ordinary_lists_and_flags_stay() -> None:
@@ -1041,7 +1050,7 @@ def test_ordinary_lists_and_flags_stay() -> None:
 def test_name_value_pairs_in_other_spellings_are_dropped(node: Dict[str, Any]) -> None:
     from fluid_build.providers.opds.opds import sanitize
 
-    assert _SECRET not in json.dumps(sanitize({"env": [node]}))
+    assert _SECRET not in _dump(sanitize({"env": [node]}))
 
 
 @pytest.mark.parametrize(
@@ -1058,7 +1067,7 @@ def test_name_value_pairs_in_other_spellings_are_dropped(node: Dict[str, Any]) -
 def test_more_credential_shapes_are_dropped(text: str) -> None:
     from fluid_build.providers.opds.opds import sanitize
 
-    assert _SECRET not in json.dumps(sanitize({"note": text}))
+    assert _SECRET not in _dump(sanitize({"note": text}))
 
 
 def test_a_dropped_string_is_logged_with_its_path_and_not_its_value(
@@ -1084,6 +1093,152 @@ def test_a_large_string_is_scrubbed_quickly() -> None:
     started = time.monotonic()
     sanitize({"note": text})
     assert time.monotonic() - started < 1.0
+
+
+def test_the_northwind_lab_contract_keeps_its_description() -> None:
+    """Prose with an apostrophe and a ``/path`` is not a shell line, and is not dropped."""
+    path = REPO_ROOT / "docs/lab/2026-12-northwind/customer_subscriptions/contract.fluid.yaml"
+    contract = _load(path)
+    document = _export(contract)["artifacts"]["product"]
+    from fluid_build.providers.opds.opds import _description_text
+
+    expected = _description_text(contract["description"])
+    assert expected
+    assert document["details"]["en"]["description"] == expected
+    assert document["_legacy"]["dataProductDescription"] == contract["description"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Read the product's notes at /docs/readme.",
+        "The expose's greeting, see /docs/greeting",
+        "It isn't -x or /y",
+    ],
+)
+def test_prose_that_does_not_parse_as_a_shell_line_is_kept(text: str) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert sanitize({"note": text}) == {"note": text}
+
+
+def test_an_expose_description_with_a_greeting_exports_and_validates(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    contract = _fixture_contract()
+    contract["exposes"][0]["description"] = "The expose's greeting, see /docs/greeting"
+    rc, out = _run_cli(tmp_path, contract)
+    assert rc == 0
+    access = json.loads(out.read_text())["product"]["dataAccess"]["default"]
+    assert access["description"] == {"en": "The expose's greeting, see /docs/greeting"}
+
+
+def test_a_url_in_free_text_is_cut_and_the_text_kept() -> None:
+    contract = _fixture_contract()
+    contract["exposes"][0]["description"] = f"Read it at https://u:{_SECRET}@h/docs"
+    document = _export(contract)["artifacts"]
+    assert document["product"]["dataAccess"]["default"]["description"] == {
+        "en": "Read it at https://h/docs"
+    }
+    assert _SECRET not in json.dumps(document)
+
+
+def test_an_expose_whose_only_description_is_unclean_still_validates(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    contract = _fixture_contract()
+    contract["exposes"][0]["description"] = f"see https://admin:hunter {_SECRET}@db.internal/sales"
+    rendered = _export(contract)
+    assert rendered["validation"] == {"valid": True, "errors": []}
+    access = rendered["artifacts"]["product"]["dataAccess"]["default"]
+    assert "description" not in access or access["description"] == {"en": "Data access endpoint"}
+    rc, out = _run_cli(tmp_path, contract)
+    assert rc == 0
+    assert _SECRET not in out.read_text()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        ["mysql", f"-p{_SECRET}"],
+        f"mysql -p{_SECRET} db",
+        ["curl", "-u", f"user:{_SECRET}"],
+        f"curl -u user:{_SECRET} https://h",
+        f"curl --user=user:{_SECRET} https://h",
+        f"PGPASSWORD={_SECRET} psql",
+        f"MYSQL_PWD={_SECRET} mysql",
+        f"export PGPASSWORD={_SECRET}",
+        f"(//u:{_SECRET}@h/db)",
+        f"url=//u:{_SECRET}@h/db",
+        f"x,//u:{_SECRET}@h/db",
+        f'"//u:{_SECRET}@h/db"',
+    ],
+)
+def test_more_command_line_and_scheme_relative_shapes_are_dropped(value: Any) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert _SECRET not in _dump(sanitize({"note": value}))
+
+
+def test_a_port_given_to_a_flag_is_kept() -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    node = {"args": ["--host", "h", "--port", "5432", "-u", "reader"]}
+    assert sanitize(node) == node
+
+
+@pytest.mark.parametrize(
+    "pair",
+    [
+        {"OptionName": "Password", "Value": _SECRET},
+        {"variable": "DB_PASSWORD", "value": _SECRET},
+        {"label": "password", "value": _SECRET},
+        {"name": "DB_PASSWORD", "val": _SECRET},
+    ],
+)
+def test_more_name_value_spellings_are_dropped(pair: Dict[str, Any]) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert _SECRET not in _dump(sanitize({"env": [pair]}))
+
+
+def test_four_rounds_of_percent_encoding_fail_closed() -> None:
+    from fluid_build.providers.opds.opds import safe_url
+
+    assert safe_url(f"https://h/x%25253Fpassword={_SECRET}") is None
+
+
+def test_a_megabyte_of_text_is_scrubbed_in_seconds() -> None:
+    import time
+
+    from fluid_build.providers.opds.opds import sanitize
+
+    for text in ("a" * 1_000_000, "a:" * 500_000, ("https://" + "a" * 60 + " ") * 12_000):
+        started = time.monotonic()
+        sanitize({"note": text})
+        assert time.monotonic() - started < 5.0
+
+
+def test_a_consumes_entry_without_an_id_logs_a_count_and_not_its_keys(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    contract = _fixture_contract()
+    contract["consumes"] = [{f"secret_key_{_SECRET}": "x"}]
+    with caplog.at_level(logging.WARNING):
+        _export(contract)
+    assert _SECRET not in " ".join(r.getMessage() for r in caplog.records)
+
+
+def test_the_export_logs_no_contract_text(caplog: pytest.LogCaptureFixture) -> None:
+    contract = _fixture_contract()
+    contract["id"] = f"demo.{_SECRET}_v1"
+    contract["exposes"][0]["contract"]["dq"]["rules"].append(
+        {"id": f"id-{_SECRET}", "type": f"type-{_SECRET}", "severity": "error"}
+    )
+    with caplog.at_level(logging.DEBUG):
+        _export(contract)
+    logged = " ".join(r.getMessage() + str(r.__dict__) for r in caplog.records)
+    assert _SECRET not in logged
 
 
 def test_a_name_value_pair_and_an_argv_secret_are_dropped() -> None:

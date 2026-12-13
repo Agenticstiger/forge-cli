@@ -242,7 +242,7 @@ _FILE_FORMATS = frozenset(
 
 
 _URL_START = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*)://(.*)", re.DOTALL)
-_URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://\S+")
+_URL_IN_TEXT = re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]{0,63}://\S+")
 _TRAILING_PUNCTUATION = ".,;:!)]}>'\""
 
 #: A key names a secret when one of its words is one of these, a word holds one of
@@ -397,7 +397,8 @@ def safe_url(text: str) -> Optional[str]:
         return None
     # An encoded ``?`` or ``#`` in the path (``x%3Fpassword=``, ``x%23token``) is a
     # query or fragment in disguise, so the URL fails closed.
-    if any(mark in _decoded(path) for mark in "?#@;"):
+    decoded_path = _decoded(path)
+    if any(mark in decoded_path for mark in "?#@;") or "%25" in decoded_path:
         return None
     result = f"{scheme}://{authority}{slash}{path}"
     # The path is read as written and as decoded: a token the redactor knows fails.
@@ -417,7 +418,7 @@ _OPAQUE_USERINFO = re.compile(
     r"(?<![A-Za-z0-9+.\-/])([A-Za-z][A-Za-z0-9+.\-]{0,63}):(?!//)([^\s@/]{1,256})@\S"
 )
 #: ``//user:password@host`` with no scheme.
-_SCHEME_RELATIVE_USERINFO = re.compile(r"(?:^|\s)//[^\s/@]{1,256}@")
+_SCHEME_RELATIVE_USERINFO = re.compile(r"(?<![A-Za-z0-9+.\-:/])//[^\s/@]{1,256}@")
 
 
 def _holds_opaque_userinfo(text: str) -> bool:
@@ -432,9 +433,11 @@ def _holds_opaque_userinfo(text: str) -> bool:
 
 
 def _scrub_text(text: str) -> Any:
-    """A string that is a URL, as :func:`safe_url` (or ``_DROP``); a URL inside
-    longer text is replaced by its safe form, or removed. A string that holds a
-    ``scheme:userinfo@host`` credential is dropped whole."""
+    """A string that is a URL, as :func:`safe_url` (or ``_DROP``). In longer text every
+    URL that :func:`safe_url` accepts is replaced by its cut form (scheme, host, port,
+    path), which keeps the text; a URL it refuses, or a result that still holds a
+    ``scheme:userinfo@host`` credential or a ``://`` with an ``@`` after it, drops the
+    whole string."""
     if _holds_opaque_userinfo(text):
         return _DROP
     if "://" not in text:
@@ -442,11 +445,6 @@ def _scrub_text(text: str) -> Any:
     if _URL_START.fullmatch(text.strip()):
         return safe_url(text) or _DROP
 
-    # In longer text a URL that does not parse cleanly, or a ``://`` with an ``@`` after
-    # it (a password with a space in it), puts the whole string in doubt: it is dropped,
-    # not repaired.
-    if re.search(r"://.*@", text, re.DOTALL):
-        return _DROP
     failed = False
 
     def replace(found: "re.Match[str]") -> str:
@@ -458,7 +456,9 @@ def _scrub_text(text: str) -> Any:
         return (safe or "") + url[len(bare) :]
 
     cut = _URL_IN_TEXT.sub(replace, text)
-    return _DROP if failed else cut
+    if failed or _holds_opaque_userinfo(cut) or re.search(r"://.*@", cut, re.DOTALL):
+        return _DROP
+    return cut
 
 
 _QUERY_PAIR = re.compile(r"(?:^|[?&])([A-Za-z0-9_.\-]{1,64})=")
@@ -472,8 +472,8 @@ def _query_names_a_secret(text: str) -> bool:
 
 _ODBC_PASSWORD = re.compile(r"(?i)(?:^|[;\s])(?:pwd|pw|pass)\s*=")
 _LOOKS_LIKE_A_COMMAND = re.compile(r"(?:^|\s)(?:--|[-/])[A-Za-z]")
-_LABEL_KEYS = ("name", "key", "parametername", "parameterkey")
-_VALUE_KEYS = ("value", "default", "parametervalue")
+_LABEL_KEYS = ("name", "key", "parametername", "parameterkey", "optionname", "variable", "label")
+_VALUE_KEYS = ("value", "val", "default", "parametervalue")
 
 log = logging.getLogger(__name__)
 
@@ -501,14 +501,35 @@ def _is_secret_flag(arg: Any) -> bool:
     )
 
 
+def _carries_a_credential_inline(arg: Any) -> bool:
+    """``-pSECRET`` (mysql's attached password) and ``-uuser:secret`` / ``--user=u:secret``
+    (curl's credential), which have no separate value token."""
+    if not isinstance(arg, str):
+        return False
+    if arg.startswith("-p") and not arg.startswith("--") and len(arg) > 2:
+        return True
+    if arg.startswith("-u") and not arg.startswith("--") and ":" in arg[2:]:
+        return True
+    return arg.lower().startswith("--user=") and ":" in arg
+
+
 def _argv_without_secrets(items: List[Any]) -> List[Any]:
     """``items`` without a secret flag and its value (``--password X`` and ``--token=X``
     go whole). Only an item that starts with ``-`` or ``/`` is read as a flag; every other
-    item stays, whatever its type."""
+    item stays, whatever its type. A ``-u`` or ``--user`` value holding ``:`` is a
+    credential (``curl -u user:secret``)."""
     out: List[Any] = []
     i = 0
     while i < len(items):
         item = items[i]
+        if _carries_a_credential_inline(item):
+            i += 1
+            continue
+        if item in ("-u", "--user"):
+            following = items[i + 1] if i + 1 < len(items) else None
+            if isinstance(following, str) and ":" in following:
+                i += 2
+                continue
         if _is_secret_flag(item):
             inline = "=" in item or ":" in item[1:]
             i += 1 if inline else 2
@@ -519,8 +540,8 @@ def _argv_without_secrets(items: List[Any]) -> List[Any]:
 
 
 def _command_string_holds_a_secret(text: str) -> bool:
-    """Whether ``text`` is a command line that has a secret flag. One that cannot be
-    split fails closed."""
+    """Whether ``text`` is a command line that has a secret flag. Text that does not
+    parse as a shell line is read word by word, never dropped for that alone."""
     import shlex
 
     if not _LOOKS_LIKE_A_COMMAND.search(text):
@@ -528,7 +549,8 @@ def _command_string_holds_a_secret(text: str) -> bool:
     try:
         tokens = shlex.split(text)
     except ValueError:
-        return True
+        # Prose with an apostrophe is not a shell line: read it word by word.
+        tokens = text.split()
     return _argv_without_secrets(tokens) != tokens
 
 
@@ -615,13 +637,16 @@ def sanitize(value: Any, path: str = "") -> Any:
             cleaned = sanitize(item, here)
             if cleaned is not _DROP:
                 out[key] = cleaned
-        return out
+        # A container that dropping emptied goes with its parent key, so a schema that
+        # wants it non-empty (``description: {"en": ...}``) stays valid.
+        return out if out or not value else _DROP
     if isinstance(value, (list, tuple)):
         items = list(value)
         if any(isinstance(i, str) and i[:1] in ("-", "/") for i in items):
             items = _argv_without_secrets(items)
         cleaned_items = [sanitize(i, f"{path}[{n}]") for n, i in enumerate(items)]
-        return [i for i in cleaned_items if i is not _DROP]
+        kept = [i for i in cleaned_items if i is not _DROP]
+        return kept if kept or not value else _DROP
     return value
 
 
@@ -924,13 +949,8 @@ class OdpsProvider(BaseProvider):
                     validated = True
                     validation_result = self._validate_opds_artifact(opds_artifact)
                     if not validation_result["valid"]:
-                        self.logger.warning(
-                            "ODPS v4.1 validation failed",
-                            extra={
-                                "contract_id": contract.get("id", f"contract_{i}"),
-                                "errors": validation_result["errors"],
-                            },
-                        )
+                        # No contract text in the log: the errors are in the payload.
+                        self.logger.warning("ODPS v4.1 validation failed")
                         prefix = (
                             f"{contract.get('id', f'contract_{i}')}: " if len(contracts) > 1 else ""
                         )
@@ -950,7 +970,10 @@ class OdpsProvider(BaseProvider):
                     "error_type": type(e).__name__,
                 }
                 processing_errors.append(error_info)
-                self.logger.error("Failed to process contract", extra=error_info)
+                self.logger.error(
+                    "Failed to process contract",
+                    extra={"contract_index": i, "error_type": error_info["error_type"]},
+                )
 
         # Fail loudly when NOTHING could be mapped. The pre-2026-06 behaviour
         # collected the swallowed exceptions, built a payload whose
@@ -1686,6 +1709,7 @@ class OdpsProvider(BaseProvider):
             return None
 
         dq_dimensions = []
+        left_out = 0
 
         for expose in exposes:
             if not isinstance(expose, dict):
@@ -1705,12 +1729,7 @@ class OdpsProvider(BaseProvider):
                     elif rule_type in _ODPS_DQ_DIMENSIONS:
                         dimension = rule_type
                     else:
-                        self.logger.debug(
-                            "dq rule %r has type %r, which is not an ODPS v4.1 dimension; "
-                            "left out of dataQuality",
-                            rule.get("id"),
-                            rule_type,
-                        )
+                        left_out += 1
                         continue
                     dq_dimensions.append(
                         {
@@ -1721,6 +1740,10 @@ class OdpsProvider(BaseProvider):
                         }
                     )
 
+        if left_out:
+            self.logger.debug(
+                "%d dq rule(s) have no ODPS v4.1 dimension and are left out", left_out
+            )
         if dq_dimensions:
             return {"declarative": {"default": {"dimensions": dq_dimensions}}}
 
