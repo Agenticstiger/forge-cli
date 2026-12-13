@@ -237,10 +237,37 @@ _FILE_FORMATS = frozenset(
 
 _URL_START = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*)://(.*)", re.DOTALL)
 _URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://\S+")
-_SECRET_KEY = re.compile(
-    r"password|passwd|pwd|secret|token|credential|auth|(?:^|[_\-.])key(?:$|[_\-.])|apikey|accesskey",
-    re.IGNORECASE,
+#: A key names a secret when one of its words is one of these (``db_password``,
+#: ``PGPASSWORD``, ``client_secret``, ``authToken``) or two of its words are a pair
+#: below (``api_key``, ``secretAccessKey``). ``key`` alone (a stream's message key, an
+#: object key) and ``author`` do not.
+_SECRET_IN_WORD = ("password", "passwd", "passphrase", "secret", "credential")
+_SECRET_WORDS = frozenset({"pwd", "token", "apikey", "accesskey", "privatekey", "sas"})
+_SECRET_PAIRS = frozenset({("api", "key"), ("access", "key"), ("private", "key")})
+#: A key whose last word is one of these names where a secret lives (``secretRefs``,
+#: ``password_env``, ``secretArn``), not the secret itself, so it stays.
+_REFERENCE_WORDS = frozenset({"ref", "refs", "name", "names", "env", "arn", "id", "ids", "manager"})
+#: A value that only points at an environment variable is not a secret either.
+_ENV_PLACEHOLDER = re.compile(
+    r"\s*(?:\{\{\s*env\.[A-Za-z_][A-Za-z0-9_]*\s*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})\s*"
 )
+
+
+def _key_words(name: str) -> List[str]:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    return [w for w in re.split(r"[^a-z0-9]+", spaced.lower()) if w]
+
+
+def is_secret_key(name: str) -> bool:
+    """True when the dict key ``name`` names a secret value (see ``_SECRET_WORDS``)."""
+    words = _key_words(name)
+    if not words or words[-1] in _REFERENCE_WORDS:
+        return False
+    if any(part in w for w in words for part in _SECRET_IN_WORD):
+        return True
+    if any(w in _SECRET_WORDS for w in words):
+        return True
+    return any(pair in _SECRET_PAIRS for pair in zip(words, words[1:], strict=False))
 
 
 def safe_url(text: str) -> Optional[str]:
@@ -296,7 +323,12 @@ def scrub_urls(value: Any, *, drop_secret_keys: bool = False) -> Any:
     if isinstance(value, Mapping):
         out: Dict[Any, Any] = {}
         for key, item in value.items():
-            if drop_secret_keys and isinstance(key, str) and _SECRET_KEY.search(key):
+            if (
+                drop_secret_keys
+                and isinstance(key, str)
+                and is_secret_key(key)
+                and not (isinstance(item, str) and _ENV_PLACEHOLDER.fullmatch(item))
+            ):
                 continue
             cleaned = scrub_urls(item, drop_secret_keys=drop_secret_keys)
             if cleaned is not _DROP:
@@ -782,9 +814,13 @@ class OdpsProvider(BaseProvider):
             opds_artifact["product"]["x-fluid"]["description"] = dict(contract["description"])
 
         # A URL in the raw FLUID parts of the document (``_legacy``, ``x-fluid``)
-        # is written as scheme, host, port and path only, as ``accessURL`` is.
+        # is written as scheme, host, port and path only, as ``accessURL`` is, and a
+        # key that names a secret is left out unless its value only points at an
+        # environment variable.
         for part in ("_legacy", "x-fluid"):
-            opds_artifact["product"][part] = scrub_urls(opds_artifact["product"][part])
+            opds_artifact["product"][part] = scrub_urls(
+                opds_artifact["product"][part], drop_secret_keys=True
+            )
 
         # Remove None values for cleaner output
         return {k: v for k, v in opds_artifact.items() if v is not None}

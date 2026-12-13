@@ -637,6 +637,62 @@ def test_a_location_dict_keeps_urls_without_secrets_and_drops_secret_keys() -> N
     assert location == {"bucket": "b", "path": "p/", "endpoint": "https://h:9000/x"}
 
 
+@pytest.mark.parametrize(
+    ("name", "secret"),
+    [
+        ("password", True),
+        ("PGPASSWORD", True),
+        ("db_password", True),
+        ("client_secret", True),
+        ("authToken", True),
+        ("api_key", True),
+        ("apiKey", True),
+        ("secretAccessKey", True),
+        ("sas", True),
+        ("key", False),
+        ("author", False),
+        ("secretRefs", False),
+        ("password_env", False),
+        ("secretArn", False),
+        ("tokenizer", False),
+        ("partition_key", False),
+    ],
+)
+def test_is_secret_key(name: str, secret: bool) -> None:
+    from fluid_build.providers.opds.opds import is_secret_key
+
+    assert is_secret_key(name) is secret
+
+
+def test_secret_named_keys_leave_x_fluid_but_references_and_ordinary_keys_stay() -> None:
+    """A literal secret under a build's properties is left out; a placeholder, a
+    secret's name, a stream's message key and a column named ``key`` stay."""
+    contract = _fixture_contract()
+    contract["builds"] = [
+        {
+            "id": "b",
+            "properties": {
+                "connection": {"password": _SECRET, "user": "etl"},
+                "client_secret": _SECRET,
+                "apiKey": _SECRET,
+                "source": {"password": "{{ env.PGPASSWORD }}"},
+                "deployment": {"secretRefs": ["flink-storage"]},
+                "stream": {"key": {"format": "raw"}, "schema": [{"key": {"type": "string"}}]},
+                "author": "data-team",
+            },
+        }
+    ]
+    document = _export(contract)["artifacts"]
+    assert _SECRET not in json.dumps(document)
+    props = document["product"]["x-fluid"]["builds"][0]["properties"]
+    assert props["connection"] == {"user": "etl"}
+    assert "client_secret" not in props and "apiKey" not in props
+    assert props["source"] == {"password": "{{ env.PGPASSWORD }}"}
+    assert props["deployment"] == {"secretRefs": ["flink-storage"]}
+    assert props["stream"] == {"key": {"format": "raw"}, "schema": [{"key": {"type": "string"}}]}
+    assert props["author"] == "data-team"
+
+
 def test_an_expose_description_object_still_validates_and_the_cli_exits_0(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
