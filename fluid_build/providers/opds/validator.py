@@ -90,14 +90,14 @@ def _load_bundled_schema(version: str) -> Optional[Dict[str, Any]]:
 
 
 _URI_RE = re.compile(
-    r"^[A-Za-z][A-Za-z0-9+.\-]*:"  # scheme
-    r"(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?#\[\]]|%[0-9A-Fa-f]{2})*$"  # RFC 3986 characters
+    r"[A-Za-z][A-Za-z0-9+.\-]*:"  # scheme
+    r"(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?#\[\]]|%[0-9A-Fa-f]{2})*"  # RFC 3986 characters
 )
 
 
 def _is_uri(instance: object) -> bool:
     """RFC 3986 URI with a scheme: ``s3://b/k`` is one, ``data/x.parquet`` is not."""
-    return not isinstance(instance, str) or _URI_RE.match(instance) is not None
+    return not isinstance(instance, str) or _URI_RE.fullmatch(instance) is not None
 
 
 def _format_checker() -> Any:
@@ -117,7 +117,7 @@ def _format_checker() -> Any:
 
 def is_uri(value: object) -> bool:
     """True when ``value`` is a string the schema's ``format: uri`` accepts."""
-    return isinstance(value, str) and _URI_RE.match(value) is not None
+    return isinstance(value, str) and _URI_RE.fullmatch(value) is not None
 
 
 def validate_against_opds_schema(

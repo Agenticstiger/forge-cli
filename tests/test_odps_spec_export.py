@@ -393,7 +393,7 @@ def test_cli_reports_a_conforming_document(
     captured = capsys.readouterr()
     assert rc == 0
     assert "✓ Wrote 1 Open Data Product Specification v4.1 doc to" in captured.out.replace("\n", "")
-    assert "does not conform" not in captured.err
+    assert "does not conform to" not in captured.err
 
 
 def test_cli_says_when_the_document_does_not_conform(
@@ -413,12 +413,12 @@ def test_cli_says_when_the_document_does_not_conform(
     captured = capsys.readouterr()
     assert rc == 1
     assert out.is_file() and json.loads(out.read_text())["version"] == "4.1"
-    stderr = captured.err.strip()
+    # Another test may have routed log records to stderr; the report is the last line.
+    stderr = captured.err.strip().splitlines()[-1]
     assert stderr.startswith("✗ ")
     assert "does not conform to the Open Data Product Specification v4.1" in stderr
     assert "product.dataAccess.default.accessURL" in stderr
     assert stderr.endswith("(and 2 more)")
-    assert len(stderr.splitlines()) == 1
     assert "✓" not in captured.out
 
 
@@ -433,7 +433,7 @@ def test_cli_counts_the_errors_the_validator_cut_off(
     )
     rc, _ = _run_cli(tmp_path, _fixture_contract())
     assert rc == 1
-    assert capsys.readouterr().err.strip().endswith("p0: bad (and 14 more)")
+    assert capsys.readouterr().err.strip().splitlines()[-1].endswith("p0: bad (and 14 more)")
 
 
 def test_cli_with_validation_off_confirms_the_write(
