@@ -7,8 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.50.0] - 2026-12-13
-
 ### Fixed
 
 - `fluid generate standard --format odps-v4.1` wrote documents that did not conform to the Open
@@ -60,6 +58,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is not an `accessURL`. The redaction layers now also mask an Azure `AccountKey=` and
   `SharedAccessKey=`, a signed URL's `sig=` and a Telegram bot token written with its `bot` prefix. A description object on an
   expose no longer fails validation, and a YAML date in `created_at` is read as a date.
+
+### Upgrade notes
+
+- **Known limit of the ODPS v4.1 export:** the export cannot tell that a value is a secret when it is written as a plain value under a key that does not name one (for example `note: hunter2`). Keep credentials out of contracts and point to them with `secretRef` or an environment placeholder.
+- **ODPS v4.1 documents that 0.49.0 wrote fail `fluid validate-artifacts` now: regenerate the
+  `opds/` artifacts.** They carried arrays where the official schema has objects
+  (`product.dataAccess … is not of type 'object'`). `fluid validate-artifacts` and
+  `fluid odps validate --spec odps-4.1` check against the official schema with format checks
+  (`uri`, `email`, `date`), so they are stricter than before.
+
+## [0.50.0] - 2026-12-13
+
+### Fixed
+
 - An `anomaly_detection` rule that names a `window` is reported as not executed. A window judges
   a load against earlier loads (a volume check: the row count against its 30-day average), and
   forge keeps no record of earlier loads, so nothing applied it: `fluid test` ran the rule over
@@ -151,12 +163,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
-- **Known limit of the ODPS v4.1 export:** the export cannot tell that a value is a secret when it is written as a plain value under a key that does not name one (for example `note: hunter2`). Keep credentials out of contracts and point to them with `secretRef` or an environment placeholder.
-- **ODPS v4.1 documents that 0.49.0 wrote fail `fluid validate-artifacts` now: regenerate the
-  `opds/` artifacts.** They carried arrays where the official schema has objects
-  (`product.dataAccess … is not of type 'object'`). `fluid validate-artifacts` and
-  `fluid odps validate --spec odps-4.1` check against the official schema with format checks
-  (`uri`, `email`, `date`), so they are stricter than before.
 - **An `error` or `critical` `anomaly_detection` rule that names a `window` now fails `fluid test`
   and `fluid validate --strict`, and so `fluid ship`.** It used to pass without being checked.
   Remove `window` to check the row count, or the column, against `threshold` and `operator` alone.
