@@ -231,6 +231,20 @@ _FILE_FORMATS = frozenset(
 )
 
 
+# A query parameter whose name holds one of these carries a credential.
+_SECRET_QUERY_WORDS = (
+    "sig",
+    "signature",
+    "token",
+    "secret",
+    "password",
+    "credential",
+    "apikey",
+    "api_key",
+    "key",
+)
+
+
 def _present(value: Any) -> bool:
     """False for the values that must not be written: None, "", [] and {}."""
     return value is not None and value != "" and value != [] and value != {}
@@ -916,9 +930,10 @@ class OdpsProvider(BaseProvider):
         if "sla" in metadata:
             sla.update(metadata["sla"])
 
-        # Default availability if not specified
-        if "availability" not in sla:
-            sla["availability"] = {"target": "99.9%", "measurementWindow": "monthly"}
+        # Only what the contract declares is written. No availability is
+        # invented; with nothing declared the caller leaves ``SLA`` out.
+        if not sla:
+            return {}
 
         # ODPS v4.1: ``declarative`` is an object of named SlaDefinition, each
         # with a ``dimensions`` array.
@@ -1216,8 +1231,35 @@ class OdpsProvider(BaseProvider):
         for candidate in candidates:
             # A one-letter scheme is a Windows drive (``C:/data``), not a URI.
             if is_uri(candidate) and candidate.index(":") > 1:
-                return candidate
+                safe = self._without_credentials(candidate)
+                if safe:
+                    return safe
         return None
+
+    @staticmethod
+    def _without_credentials(url: str) -> Optional[str]:
+        """``url`` without ``user:pass@``, or ``None`` when it carries a secret.
+
+        The document goes to catalogs. The userinfo is dropped; if the repo's
+        secret redactor would still change the URL, or a query parameter is a
+        signature or token (the redactor does not know ``X-Amz-Signature``),
+        no URL is written.
+        """
+        from urllib.parse import parse_qsl, urlsplit, urlunsplit
+
+        from fluid_build.observability.secret_redactor import redact_secret_text
+
+        parts = urlsplit(url)
+        if "@" in parts.netloc:
+            parts = parts._replace(netloc=parts.netloc.rsplit("@", 1)[1])
+            url = urlunsplit(parts)
+        if redact_secret_text(url) != url:
+            return None
+        for name, _ in parse_qsl(parts.query, keep_blank_values=True):
+            lowered = name.lower()
+            if any(word in lowered for word in _SECRET_QUERY_WORDS):
+                return None
+        return url
 
     def _extract_data_holder_info(
         self, owner: Mapping[str, Any], lang: str = "en"

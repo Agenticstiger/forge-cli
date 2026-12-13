@@ -316,7 +316,9 @@ def test_no_dimension_left_means_no_data_quality_block() -> None:
 
 
 def test_sla_declarative_is_an_object_of_definitions_with_dimensions() -> None:
-    declarative = _product()["SLA"]["declarative"]
+    contract = _fixture_contract()
+    contract["exposes"][0]["qos"] = {"availability": "99.9%"}
+    declarative = _export(contract)["artifacts"]["product"]["SLA"]["declarative"]
     assert isinstance(declarative, dict)
     assert isinstance(declarative["default"]["dimensions"], list)
 
@@ -498,3 +500,55 @@ def test_the_registry_label_names_the_specification_neutrally() -> None:
 
     labels = {row[0]: row[3] for row in _BUILTINS}
     assert labels["odps-v4.1"] == "Open Data Product Specification v4.1 (Linux Foundation)"
+
+
+# ---------------------------------------------------------------------------
+# SLA only from what the contract declares; no credentials in accessURL
+# ---------------------------------------------------------------------------
+
+
+def test_no_availability_is_invented() -> None:
+    product = _product()
+    assert "SLA" not in product
+
+
+def test_a_declared_availability_still_maps() -> None:
+    contract = _fixture_contract()
+    contract["exposes"][0]["qos"] = {"availability": "99.5%"}
+    sla = _export(contract)["artifacts"]["product"]["SLA"]
+    assert sla["availability"]["target"] == "99.5%"
+    assert sla["declarative"]["default"]["dimensions"] == [
+        {"dimension": "uptime", "objective": "99.5", "unit": "percent"}
+    ]
+
+
+def test_a_schedule_alone_gives_no_uptime_dimension() -> None:
+    contract = _fixture_contract()
+    contract["builds"] = [
+        {"id": "b", "execution": {"trigger": {"type": "schedule", "cron": "0 * * * *"}}}
+    ]
+    sla = _export(contract)["artifacts"]["product"]["SLA"]
+    assert "availability" not in sla
+    assert [d["dimension"] for d in sla["declarative"]["default"]["dimensions"]] == [
+        "updateFrequency"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("location", "expected"),
+    [
+        ("postgres://user:pass@host:5432/db", "postgres://host:5432/db"),
+        ("s3://bucket/path", "s3://bucket/path"),
+        ("https://acct.blob.core.windows.net/c/b?sv=2022-11-02&sig=abc%2Fdef", None),
+        ("https://b.s3.amazonaws.com/k?X-Amz-Signature=0123456789abcdef", None),
+        ("https://api.example.com/v1?token=abc123456789", None),
+        ("https://api.example.com/v1", "https://api.example.com/v1"),
+    ],
+)
+def test_access_url_carries_no_credentials(location: str, expected: Any) -> None:
+    contract = _fixture_contract()
+    contract["exposes"] = [
+        {"exposeId": "e", "kind": "table", "binding": {"platform": "rest", "location": location}}
+    ]
+    item = _export(contract)["artifacts"]["product"]["dataAccess"]["default"]
+    assert item.get("accessURL") == expected

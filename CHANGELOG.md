@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failed". The `--help` and `--list` text and the deprecation message describe Bitol's Open Data
   Product Standard v1.0.0 and the Open Data Product Specification v4.1 (Linux Foundation) by their
   own names, without ranking one over the other.
+  The export no longer invents a 99.9% availability for a contract that declares none: `SLA` is
+  written only from what the contract declares and left out otherwise. An `accessURL` loses the
+  `user:pass@` part of a URL, and is left out when the URL carries a signature or token.
 - An `anomaly_detection` rule that names a `window` is reported as not executed. A window judges
   a load against earlier loads (a volume check: the row count against its 30-day average), and
   forge keeps no record of earlier loads, so nothing applied it: `fluid test` ran the rule over
