@@ -287,17 +287,19 @@ jobs:
               shared state check=tests/iac/test_state_shared_key_guard.py
               shared state per environment moto=tests/iac/test_state_shared_key_per_env_moto.py
           # Governance parity (retention, CMEK, column restrictions, mapped
-          # principals): tofu validate of each governed GCP shape; a real plan
+          # principals, and which exposes a grant's resources reach): tofu validate
+          # of each governed GCP shape; a real plan
           # and apply with terraform-provider-google against an in-process
           # stand-in for the BigQuery REST API (the goccy emulator crashes the
           # provider on apply), which is where the data-loss gate decides; and
           # the Lake Formation excluded columns planned against moto.
           - name: "governance parity (tofu vs BigQuery stand-in and moto, creds-free)"
-            tests: tests/iac/test_iac_gcp_governance_plan.py tests/iac/test_iac_aws_column_restrictions.py tests/iac/test_iac_gcp_governance.py
+            tests: tests/iac/test_iac_gcp_governance_plan.py tests/iac/test_iac_gcp_grant_scope_plan.py tests/iac/test_iac_aws_column_restrictions.py tests/iac/test_iac_gcp_governance.py
             pytest-args: "-p no:randomly"
             junit: governance-parity.xml
             require: |
               GCP governance plan=tests/iac/test_iac_gcp_governance_plan.py
+              GCP grant scope plan=tests/iac/test_iac_gcp_grant_scope_plan.py
               AWS column restrictions=tests/iac/test_iac_aws_column_restrictions.py
               GCP governance validate=tests/iac/test_iac_gcp_governance.py
           # BigQuery table shapes (partitioning, clustering, nested columns,

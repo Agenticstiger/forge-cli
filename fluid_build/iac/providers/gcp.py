@@ -12,6 +12,14 @@ Access grants are read through :mod:`fluid_build.iac.access`, which prefers
 the schema-valid ``accessPolicy`` surface and still accepts the deprecated
 ``metadata.policies`` for back-compat — see that module for why.
 
+**A grant's ``resources`` say which exposes it is for** (``$.exposes[*]``, or
+``$.exposes[?(@.exposeId=='<id>')]`` for one; none means every expose). A grant is
+written for the exposes it covers, and one that cannot be placed on the exposes it names
+is refused (:func:`refuse_unmapped_grant_scopes`, :func:`refuse_shared_bucket_grants`). A
+BigQuery dataset member reaches every table of its dataset, so a grant that names only
+some of the exposes that share a dataset is written as table members on those tables
+(:func:`_split_dataset_grants`).
+
 **Packaging modes (RFC-packaging-modes.md file 4).** ``resolve_packaging``
 decides per container kind whether this contract owns the container:
 
@@ -41,9 +49,12 @@ from .. import column_types
 from ..access import (
     GROUP,
     AccessGrant,
+    expose_id_of,
+    grants_covering,
     grants_from_legacy_policies,
     normalize_access_grants,
     role_grants,
+    uncovered_exposes,
 )
 from ..base import UnsupportedBindingError
 from ..credentials import GCP_ENV_PREFIXES
@@ -56,7 +67,7 @@ from ..packaging import (
     PackagingResolution,
     resolve_packaging,
 )
-from ..principals import gcp_grants
+from ..principals import gcp_grants, grant_key
 from ..provider_match import is_cloud
 from ..versions import required_providers
 from . import gcp_governance as _gov
@@ -681,6 +692,12 @@ def _cel_string(value: Any) -> str:
     return "".join(ch for ch in text if ch >= " " and ch != "\x7f")
 
 
+def _path_prefix(path: Any) -> str:
+    """The object prefix a binding's ``path`` is: the text :func:`_object_prefix_condition`
+    limits a shared pool's bucket member to (empty when there is no usable path)."""
+    return str(path or "").strip().lstrip("/")
+
+
 def _object_prefix_condition(bucket: str, path: Any) -> Optional[Dict[str, str]]:
     """An IAM condition narrowing a bucket-wide grant to one object prefix.
 
@@ -695,7 +712,7 @@ def _object_prefix_condition(bucket: str, path: Any) -> Optional[Dict[str, str]]
     are not evaluated for legacy ACLs) — a documented precondition of shared
     GCS pools.
     """
-    prefix = str(path or "").strip().lstrip("/")
+    prefix = _path_prefix(path)
     if not prefix:
         return None
     resource = f"projects/_/buckets/{_cel_string(bucket)}/objects/{_cel_string(prefix)}"
@@ -704,6 +721,548 @@ def _object_prefix_condition(bucket: str, path: Any) -> Optional[Dict[str, str]]
         "description": f"Limit access to objects under {prefix}",
         "expression": f'resource.name.startsWith("{resource}")',
     }
+
+
+#: Where an exposure's grants are written: ``("dataset", name)`` for a BigQuery table or
+#: view, ``("bucket", name)`` for a bucket or an Iceberg warehouse.
+_Container = Tuple[str, str]
+
+
+def _fold(container: _Container, cid: str) -> _Container:
+    """``container`` as the emitter keys its resource (``safe_ident``), so two names that fold
+    to one resource (``sales`` and ``sales_``, ``data.x`` and ``data-x``) are one container."""
+    kind, name = container
+    return (kind, safe_ident(f"{cid}_{name}"))
+
+
+def _target_of(binding: Mapping[str, Any]) -> Optional[str]:
+    """:func:`resolve_gcp_target` for the walks below, which look at every expose of a
+    contract, whatever its platform. A ``location`` that is not a mapping names no target
+    there: the schema reports it, and a walk over an expose it does not write must not
+    raise on it."""
+    if not isinstance(binding.get("location") or {}, Mapping):
+        return None
+    return resolve_gcp_target(binding)
+
+
+def _expose_label(expose_id: str) -> str:
+    """An ``exposeId`` as a message names it (an expose without one has no name to quote)."""
+    return repr(expose_id) if expose_id else "an expose with no exposeId"
+
+
+def _container_of(
+    binding: Mapping[str, Any], target: Optional[str], cid: str
+) -> Optional[_Container]:
+    """The dataset or bucket ``binding`` is written into, named as :meth:`GcpIacPlugin.emit`
+    names it (``default`` for a binding with no location), or ``None`` for a target that
+    takes no grant."""
+    loc = binding.get("location") or {}
+    if not isinstance(loc, Mapping):
+        return None
+    if target in (BIGQUERY_TABLE, BIGQUERY_VIEW):
+        return ("dataset", str(loc.get("dataset") or "default"))
+    if target == GCS_BUCKET:
+        return ("bucket", str(loc.get("bucket") or f"{cid}-bucket"))
+    if target == ICEBERG_STORAGE:
+        from ...providers._iceberg_catalog import iceberg_bucket_name
+
+        bucket = iceberg_bucket_name(binding)
+        return ("bucket", bucket) if bucket else None
+    return None
+
+
+def _exposes_by_container(
+    contract: Mapping[str, Any], cid: str
+) -> Dict[_Container, Tuple[str, ...]]:
+    """The ``exposeId`` of every expose written into each dataset and bucket of ``contract``
+    (``""`` for an expose without one: no resource names it).
+
+    An Iceberg expose is listed in every dataset as well: its table is built into a BigQuery
+    dataset of the contract, so a dataset member would reach it.
+    """
+    found: Dict[_Container, List[str]] = {}
+    iceberg: List[str] = []
+    for exposure in contract.get("exposes") or []:
+        binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
+        if not isinstance(binding, Mapping):
+            continue
+        target = _target_of(binding)
+        container = _container_of(binding, target, cid)
+        if container is not None:
+            found.setdefault(_fold(container, cid), []).append(expose_id_of(exposure))
+        if target == ICEBERG_STORAGE:
+            iceberg.append(expose_id_of(exposure))
+    for (kind, _), ids in found.items():
+        if kind == "dataset":
+            ids.extend(iceberg)
+    return {container: tuple(ids) for container, ids in found.items()}
+
+
+def _split_dataset_grants(
+    grants: Sequence[AccessGrant], expose_ids: Sequence[str]
+) -> Tuple[Tuple[AccessGrant, ...], Tuple[AccessGrant, ...]]:
+    """``(dataset_wide, table_only)`` for the grants of one BigQuery expose.
+
+    A dataset member reaches every table of its dataset. A grant that covers every expose
+    written into the dataset (``expose_ids``) is a dataset member, as an unscoped grant is;
+    one that names only some of them would reach the others through the dataset, so it is
+    written on the tables it names (the narrowest scope that still grants it, as in a
+    shared pool).
+    """
+    wide: List[AccessGrant] = []
+    narrow: List[AccessGrant] = []
+    for grant in grants:
+        (narrow if uncovered_exposes(grant.scope, expose_ids) else wide).append(grant)
+    return tuple(wide), tuple(narrow)
+
+
+@dataclass(frozen=True)
+class _Placed:
+    """Where the grants of one BigQuery expose are written: on its dataset, on its table."""
+
+    dataset: Tuple[AccessGrant, ...] = ()
+    table: Tuple[AccessGrant, ...] = ()
+
+
+def _place_grants(
+    grants: Sequence[AccessGrant], placement: _Placement, siblings: Sequence[str]
+) -> _Placed:
+    """A shared pool's dataset is not ours to grant on, so its grants are table members; an
+    owned dataset takes :func:`_split_dataset_grants`."""
+    if placement.dataset_referenced:
+        return _Placed(table=tuple(grants))
+    wide, narrow = _split_dataset_grants(grants, siblings)
+    return _Placed(dataset=wide, table=narrow)
+
+
+def _siblings_of(
+    sharing: Mapping[_Container, Tuple[str, ...]], container: Optional[_Container], cid: str
+) -> Tuple[str, ...]:
+    """The ``exposeId`` of every expose written into ``container``."""
+    return sharing.get(_fold(container, cid), ()) if container else ()
+
+
+def _granted_exposes(
+    contract: Mapping[str, Any],
+) -> List[Tuple[Mapping[str, Any], Mapping[str, Any], str]]:
+    """``(expose, binding, target)`` for each expose of ``contract`` whose grants this emitter
+    writes: a BigQuery table or view, a bucket, an Iceberg warehouse. :meth:`GcpIacPlugin.emit`
+    writes an expose whatever its binding's platform."""
+    found = []
+    for exposure in contract.get("exposes") or []:
+        binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
+        if not isinstance(binding, Mapping):
+            continue
+        target = _target_of(binding)
+        if target in _GRANTED_TARGETS:
+            found.append((exposure, binding, target))
+    return found
+
+
+def _emits_here(contract: Mapping[str, Any]) -> bool:
+    """Whether the contract is one this emitter runs for: it has an expose of its own
+    (``gcp_owned``) that resolves to a GCP resource. ``fluid validate`` applies the refusals
+    below to such a contract only, and to every expose the emitter then writes."""
+    exposes = contract.get("exposes") or []
+    bindings = (e.get("binding") for e in exposes if isinstance(e, Mapping))
+    return any(
+        isinstance(b, Mapping) and _gov.gcp_owned(b) and _target_of(b) is not None for b in bindings
+    )
+
+
+def refuse_unmapped_grant_scopes(contract: Mapping[str, Any], *, validating: bool = False) -> None:
+    """Refuse an ``accessPolicy`` grant whose ``resources`` this emitter cannot place.
+
+    ``resources`` is ``$.exposes[*]`` or ``$.exposes`` (every expose) or one
+    ``$.exposes[?(@.exposeId=='<id>')]`` per expose. A grant scoped by anything else could
+    be for any expose, and one scoped to an ``exposeId`` that no expose has names none, so
+    neither can be placed on the exposes it names. Both are refused, as the Databricks
+    emitter refuses them, before anything is emitted: leaving a grant out would remove IAM
+    members an apply has written, and the data-loss gate does not count a member's
+    removal. Applies when an expose of the contract takes a grant here
+    (:func:`_granted_exposes`); ``fluid validate`` reports it too, for a contract this
+    emitter runs for (``validating``, :func:`_emits_here`).
+    """
+    if (validating and not _emits_here(contract)) or not _granted_exposes(contract):
+        return
+    ids = {expose_id_of(e) for e in contract.get("exposes") or [] if isinstance(e, Mapping)}
+    problems: List[str] = []
+    named_unknown = False
+    for grant in normalize_access_grants(contract):
+        scope = grant.scope
+        who = repr(grant_key(grant))
+        if scope.unevaluable:
+            problems.append(
+                f"accessPolicy grant to {who} is scoped by "
+                f"{', '.join(repr(r) for r in scope.unevaluable)}, which the GCP emitter cannot "
+                "evaluate, so it cannot tell which datasets and buckets the grant is for."
+            )
+        unknown = sorted(scope.expose_ids - ids)
+        if unknown:
+            named_unknown = True
+            problems.append(
+                f"accessPolicy grant to {who} is scoped to exposeId "
+                f"{', '.join(repr(i) for i in unknown)}, which no expose of this contract has."
+            )
+    if not problems:
+        return
+    fix = (
+        "Scope the grant with $.exposes[?(@.exposeId=='<id>')] for one expose (repeat it for "
+        "several) or $.exposes[*] for every expose, or drop resources (every expose of the "
+        "product).",
+    )
+    raise UnsupportedBindingError(
+        "gcp-grant-scope-unmapped",
+        " ".join(problems) + " forge-cli refuses a grant it cannot place on the exposes it "
+        "names.",
+        (("Correct the exposeId in resources, or remove that resource.",) if named_unknown else ())
+        + fix,
+    )
+
+
+def _shared_bucket_problem(
+    grant: AccessGrant, container: _Container, siblings: Sequence[str]
+) -> Optional[str]:
+    """What a grant that names only some of the exposes sharing a bucket would reach, if so.
+
+    Only a grant with a permission that has a Cloud Storage role writes a member there."""
+    missed = uncovered_exposes(grant.scope, siblings)
+    if not missed or not role_grants([grant], _GCS_PERMISSION_ROLES):
+        return None
+    named = [i for i in siblings if i not in missed]
+    return (
+        f"accessPolicy grant to {grant_key(grant)!r} names "
+        f"{', '.join(_expose_label(i) for i in named)} but bucket {container[1]!r} also holds "
+        f"{', '.join(_expose_label(i) for i in missed)}, which it does not name."
+    )
+
+
+def _bucket_exposes(
+    contract: Mapping[str, Any], validating: bool
+) -> List[Tuple[Mapping[str, Any], Mapping[str, Any], str]]:
+    """The exposes whose grants are made on a bucket. ``fluid validate`` (``validating``)
+    looks at a contract only when this emitter runs for it (:func:`_emits_here`)."""
+    if validating and not _emits_here(contract):
+        return []
+    return [item for item in _granted_exposes(contract) if item[2] in _BUCKET_TARGETS]
+
+
+def _shared_bucket_problems(contract: Mapping[str, Any], validating: bool) -> List[str]:
+    """One sentence per grant that names some of the exposes sharing a non-pool bucket."""
+    try:
+        packaging = resolve_packaging(contract)
+    except PackagingError:
+        return []  # ``emit`` raises it before this runs, and ``fluid validate`` reports it
+    cid = safe_ident(contract.get("id") or contract.get("name") or "product")
+    sharing = _exposes_by_container(contract, cid)
+    grants = normalize_access_grants(contract)
+    problems: List[str] = []
+    checked: set[Tuple[AccessGrant, _Container]] = set()
+    for exposure, binding, target in _bucket_exposes(contract, validating):
+        container = _container_of(binding, target, cid)
+        if container is None or _placement(packaging, exposure).bucket_referenced:
+            continue
+        folded = _fold(container, cid)
+        for grant in grants_covering(grants, exposure):
+            if (grant, folded) in checked:
+                continue
+            checked.add((grant, folded))
+            problem = _shared_bucket_problem(grant, container, sharing.get(folded, ()))
+            if problem:
+                problems.append(problem)
+    return problems
+
+
+def _pool_prefix_problem(
+    grant: AccessGrant,
+    bucket: str,
+    named: Sequence[Tuple[str, str]],
+    reached: Sequence[Tuple[str, str]],
+) -> str:
+    """Why a scoped grant cannot name some exposes of a shared pool bucket and not others: a
+    path it names is a text prefix of the path of an expose it does not name. ``named`` and
+    ``reached`` are the ``(exposeId, path)`` of each."""
+
+    def label(expose: Tuple[str, str]) -> str:
+        return f"{_expose_label(expose[0])} (path {expose[1]!r})"
+
+    return (
+        f"accessPolicy grant to {grant_key(grant)!r} names {', '.join(map(label, named))}, and "
+        f"in the shared bucket {bucket!r} a path it names is a text prefix of "
+        f"{', '.join(map(label, reached))}, which it does not name."
+    )
+
+
+def _pool_prefix_problems(contract: Mapping[str, Any], validating: bool) -> List[str]:
+    """One sentence per scoped grant that names an expose of a shared pool bucket whose path is
+    a text prefix of the path of an expose it does not name: ``t1`` is a prefix of ``t10``, of
+    ``t1/sub`` and of another ``t1``."""
+    try:
+        packaging = resolve_packaging(contract)
+    except PackagingError:
+        return []  # ``emit`` raises it before this runs, and ``fluid validate`` reports it
+    cid = safe_ident(contract.get("id") or contract.get("name") or "product")
+    pools: Dict[_Container, List[Tuple[str, str]]] = {}
+    for exposure, binding, target in _bucket_exposes(contract, validating):
+        container = _container_of(binding, target, cid)
+        if container is not None and _placement(packaging, exposure).bucket_referenced:
+            path = _path_prefix((binding.get("location") or {}).get("path"))
+            pools.setdefault(container, []).append((expose_id_of(exposure), path))
+    problems: List[str] = []
+    for grant in normalize_access_grants(contract):
+        if grant.scope.all_exposes or not role_grants([grant], _GCS_PERMISSION_ROLES):
+            continue
+        for (_, bucket), exposes in pools.items():
+            missed = uncovered_exposes(grant.scope, [i for i, _ in exposes])
+            named = [(i, p) for i, p in exposes if i not in missed and p]
+            reached = [
+                (i, p) for i, p in exposes if i in missed and any(p.startswith(n) for _, n in named)
+            ]
+            if reached:
+                problems.append(_pool_prefix_problem(grant, bucket, named, reached))
+    return problems
+
+
+def _refuse_grants(kind: str, problems: Sequence[str], why: str, fix: Sequence[str]) -> None:
+    """Refuse with one sentence per problem, then why a grant cannot be placed as it is
+    and how to fix it."""
+    if problems:
+        raise UnsupportedBindingError(kind, " ".join(problems) + " " + why, tuple(fix))
+
+
+def refuse_shared_bucket_grants(contract: Mapping[str, Any], *, validating: bool = False) -> None:
+    """Refuse a grant that names some of the exposes that share a bucket, and not all.
+
+    A Cloud Storage member is made on the bucket, so one for a single expose reads the
+    objects of every other expose in it. (BigQuery has a narrower resource, the table
+    member, :func:`_split_dataset_grants`.) In a shared pool the member carries an object
+    prefix condition, the path of an expose the grant names (``_object_prefix_condition``). A
+    path is a text prefix, so a scoped grant is refused there when a path it names is a
+    prefix of the path of an expose it does not name: ``t1`` is a prefix of ``t10`` and
+    ``t1/sub``, and of another ``t1``.
+    """
+    _refuse_grants(
+        "gcp-grant-scope-shared-bucket",
+        _shared_bucket_problems(contract, validating),
+        "A Cloud Storage grant is made on the bucket, so it would reach the objects of the "
+        "exposes it does not name too.",
+        (
+            "Name every expose that shares the bucket in the grant's resources, or drop "
+            "resources to grant it on every expose.",
+            "Or give each expose its own bucket.",
+        ),
+    )
+    _refuse_grants(
+        "gcp-grant-scope-shared-bucket",
+        _pool_prefix_problems(contract, validating),
+        "A shared pool's grant is limited by the text of the paths it names, so it applies to "
+        "every expose whose path begins with one of them.",
+        (
+            "Name every expose whose path begins with a path the grant names, in the grant's "
+            "resources, or drop resources to grant it on every expose.",
+            "Or give the exposes paths where neither begins with the other (a folder path can "
+            "end with '/').",
+        ),
+    )
+
+
+def _table_resource(
+    exposure: Mapping[str, Any], binding: Mapping[str, Any], cid: str
+) -> Tuple[str, str]:
+    """``(resource key, table id)`` of the BigQuery table or view an expose is written as:
+    the key :func:`_emit_bigquery` files it under (``safe_ident`` of the table id) and the
+    id BigQuery knows it by."""
+    table = str(_bq_table_name(exposure, binding.get("location") or {}))
+    return safe_ident(f"{cid}_{table}"), table
+
+
+def _shared_table_problem(grant: AccessGrant, resource_tables: Sequence[Tuple[str, str]]) -> str:
+    """Why a scoped grant cannot be written as a member of a table resource that several
+    exposes share. ``resource_tables`` is the ``(exposeId, table id)`` of each of them."""
+    exposes = ", ".join(_expose_label(expose_id) for expose_id, _ in resource_tables)
+    tables = ", ".join(repr(t) for t in sorted({table for _, table in resource_tables}))
+    return (
+        f"accessPolicy grant to {grant_key(grant)!r} would be written as a member of a table "
+        f"that {exposes} share: their table names {tables} fold to one table resource."
+    )
+
+
+def _same_table_problem(grant: AccessGrant, table: str, exposes: Sequence[str]) -> Optional[str]:
+    """What a scoped grant that names only some of the exposes written as one table would
+    reach, if so. ``exposes`` is the ``exposeId`` of each of them."""
+    missed = uncovered_exposes(grant.scope, exposes)
+    if not missed:
+        return None
+    named = [i for i in exposes if i not in missed]
+    return (
+        f"accessPolicy grant to {grant_key(grant)!r} names "
+        f"{', '.join(_expose_label(i) for i in named)} but table {table!r} is also the table "
+        f"of {', '.join(_expose_label(i) for i in missed)}, which it does not name."
+    )
+
+
+def _bq_exposes(
+    contract: Mapping[str, Any], validating: bool
+) -> List[Tuple[Mapping[str, Any], Mapping[str, Any], str]]:
+    """The exposes whose grants are made on a BigQuery table or view. ``fluid validate``
+    (``validating``) looks at a contract only when this emitter runs for it
+    (:func:`_emits_here`)."""
+    if validating and not _emits_here(contract):
+        return []
+    return [item for item in _granted_exposes(contract) if item[2] not in _BUCKET_TARGETS]
+
+
+def _folded_tables(
+    exposes: Sequence[Tuple[Mapping[str, Any], Mapping[str, Any], str]], cid: str
+) -> Dict[str, List[Tuple[str, str]]]:
+    """``{table resource key: [(exposeId, table id)]}`` for each BigQuery table resource
+    that exposes with different table ids are written as (their names fold to one key)."""
+    tables: Dict[str, List[Tuple[str, str]]] = {}
+    for exposure, binding, _ in exposes:
+        key, table = _table_resource(exposure, binding, cid)
+        tables.setdefault(key, []).append((expose_id_of(exposure), table))
+    return {k: v for k, v in tables.items() if len({table for _, table in v}) > 1}
+
+
+def _table_site(
+    binding: Mapping[str, Any], target: str, cid: str, key: str
+) -> Tuple[_Container, str]:
+    """``(dataset, table resource key)``: the one table a member on ``key`` addresses in the
+    dataset the expose is written into."""
+    container = _container_of(binding, target, cid) or ("dataset", "default")
+    return _fold(container, cid), key
+
+
+def _tablemates(
+    exposes: Sequence[Tuple[Mapping[str, Any], Mapping[str, Any], str]], cid: str
+) -> Dict[Tuple[_Container, str], List[str]]:
+    """``{(dataset, table resource key): [exposeId]}`` for each BigQuery table that several
+    exposes are written as: they sit in one dataset and name the same table. A member on
+    it reaches every one of them."""
+    tables: Dict[Tuple[_Container, str], List[str]] = {}
+    for exposure, binding, target in exposes:
+        key, _ = _table_resource(exposure, binding, cid)
+        site = _table_site(binding, target, cid, key)
+        tables.setdefault(site, []).append(expose_id_of(exposure))
+    return {site: ids for site, ids in tables.items() if len(ids) > 1}
+
+
+def _takes_table_member(grant: AccessGrant, placement: _Placement, siblings: Sequence[str]) -> bool:
+    """Whether a scoped grant is written as a member of a table: it names some exposes (an
+    unscoped grant is meant for every expose), it has a BigQuery role, and its dataset takes
+    table members (a shared pool's always does, an owned dataset's when the grant does not
+    cover every expose written into it)."""
+    return (
+        not grant.scope.all_exposes
+        and bool(role_grants([grant], _BQ_TABLE_IAM_ROLES))
+        and bool(_place_grants([grant], placement, siblings).table)
+    )
+
+
+def _shared_table_problems(contract: Mapping[str, Any], validating: bool) -> List[str]:
+    """One sentence per scoped grant that is written as a table member on a BigQuery table
+    resource that several exposes share: table ids that fold to one resource, or one table
+    of one dataset that the grant does not name every expose of."""
+    try:
+        packaging = resolve_packaging(contract)
+    except PackagingError:
+        return []  # ``emit`` raises it before this runs, and ``fluid validate`` reports it
+    cid = safe_ident(contract.get("id") or contract.get("name") or "product")
+    exposes = _bq_exposes(contract, validating)
+    folded = _folded_tables(exposes, cid)
+    mates = _tablemates(exposes, cid)
+    if not folded and not mates:
+        return []
+    sharing = _exposes_by_container(contract, cid)
+    grants = normalize_access_grants(contract)
+    problems: List[str] = []
+    for exposure, binding, target in exposes:
+        key, table = _table_resource(exposure, binding, cid)
+        site = _table_site(binding, target, cid, key)
+        if key not in folded and site not in mates:
+            continue
+        siblings = _siblings_of(sharing, _container_of(binding, target, cid), cid)
+        placement = _placement(packaging, exposure)
+        for grant in grants_covering(grants, exposure):
+            if not _takes_table_member(grant, placement, siblings):
+                continue
+            problem = (
+                _shared_table_problem(grant, folded[key])
+                if key in folded
+                else _same_table_problem(grant, table, mates[site])
+            )
+            if problem and problem not in problems:
+                problems.append(problem)
+    return problems
+
+
+def refuse_shared_table_grants(contract: Mapping[str, Any], *, validating: bool = False) -> None:
+    """Refuse a scoped grant that would be written on a table that several exposes share.
+
+    The emitter files a BigQuery table under ``safe_ident`` of its id, so ``loans-x``,
+    ``loans.x`` and ``loans_x`` are one ``google_bigquery_table`` in the module, the last
+    expose written, and a table member addresses that one table. A grant that names some
+    exposes cannot be limited to the table of one of them there, so it is refused. So is a
+    grant that names some of the exposes written as one table (the same table id in one
+    dataset): a member on it reaches the table of each. An unscoped grant is meant for
+    every expose, and a dataset member addresses no table, so neither is.
+    """
+    _refuse_grants(
+        "gcp-grant-scope-shared-table",
+        _shared_table_problems(contract, validating),
+        "The module holds one table for them, so a member on it cannot be limited to the "
+        "exposes the grant names.",
+        (
+            "Give each expose its own table, with names that differ by more than '-', '.' "
+            "and '_'.",
+            "Or, for exposes written as one table, name every one of them in the grant's "
+            "resources.",
+            "Or drop resources to grant it on every expose.",
+        ),
+    )
+
+
+def view_grant_warnings(contract: Mapping[str, Any]) -> List[str]:
+    """A grant written on a BigQuery view alone, in an owned dataset.
+
+    A grant that names some of the exposes sharing a dataset is written as table members,
+    so one for a view reaches the view and no table. BigQuery also checks the grantee's
+    access to the tables a plain view reads, and this emitter authorizes no view, so the
+    grantee may be unable to query it. ``fluid validate`` warns.
+    """
+    try:
+        packaging = resolve_packaging(contract)
+    except PackagingError:
+        return []
+    cid = safe_ident(contract.get("id") or contract.get("name") or "product")
+    sharing = _exposes_by_container(contract, cid)
+    grants = normalize_access_grants(contract)
+    out: List[str] = []
+    for exposure, binding, target in _granted_exposes(contract):
+        if target != BIGQUERY_VIEW or _placement(packaging, exposure).dataset_referenced:
+            continue
+        siblings = _siblings_of(sharing, _container_of(binding, target, cid), cid)
+        for grant in grants_covering(grants, exposure):
+            if uncovered_exposes(grant.scope, siblings):
+                out.append(
+                    f"accessPolicy grant to {grant_key(grant)!r} is written on the BigQuery view "
+                    f"{expose_id_of(exposure)!r} alone, since it does not name every expose of "
+                    "its dataset. BigQuery also checks the grantee's access to the tables the "
+                    "view reads, and forge-cli authorizes no view: name those tables in the "
+                    "grant's resources, or authorize the view in BigQuery."
+                )
+    return out
+
+
+def _placeable_containers(
+    contract: Mapping[str, Any], cid: str
+) -> Dict[_Container, Tuple[str, ...]]:
+    """Refuse a grant that cannot be placed on the exposes it names (never write it on more),
+    then the exposes that share each dataset and bucket."""
+    refuse_unmapped_grant_scopes(contract)
+    refuse_shared_bucket_grants(contract)
+    refuse_shared_table_grants(contract)
+    return _exposes_by_container(contract, cid)
 
 
 class GcpIacPlugin:
@@ -750,15 +1309,16 @@ class GcpIacPlugin:
         # The cost-attribution key set (and the deprecated spellings GCP carried) comes from
         # the registry; fluid's own ``managed_by`` rides beside it.
         base_labels = {"managed_by": "fluid", **tags_for("gcp", contract)}
-        # Contract-global access control applies to every exposure's
-        # resource. Read from the schema-valid `accessPolicy` surface, with
-        # the deprecated (schema-invalid) `metadata.policies` appended for
-        # back-compat — see `iac/access.py` for why that split exists.
+        # Read from the schema-valid `accessPolicy` surface, with the deprecated
+        # (schema-invalid) `metadata.policies` appended for back-compat (see
+        # `iac/access.py` for why that split exists). A grant is written for the
+        # exposures its `resources` cover, and for every exposure when it names none.
         contract_grants = normalize_access_grants(contract)
         packaging = resolve_packaging(contract)
         # One key per dataset: an unkeyed table in a keyed dataset would be
         # replaced on every apply (``gcp_governance.refuse_mixed_dataset_encryption``).
         _gov.refuse_mixed_dataset_encryption(contract)
+        sharing = _placeable_containers(contract, cid)
 
         for index, exposure in enumerate(contract.get("exposes") or []):
             binding = exposure.get("binding") or {}
@@ -771,17 +1331,19 @@ class GcpIacPlugin:
             labels = _labels_for(
                 {**_gov.governance_labels(contract, exposure), **base_labels}, placement
             )
-            # The contract's principals are logical: each GCP expose's binding maps
-            # them to real IAM members (``binding.principals``), and an unmapped or
-            # placeholder principal is refused rather than written into IAM.
+            # The contract's principals are logical: each GCP expose's binding maps them
+            # to real IAM members (``binding.principals``), and an unmapped or placeholder
+            # principal is refused rather than written into IAM; only the grants covering
+            # this expose are mapped.
+            covering = grants_covering(contract_grants, exposure)
             grants = (
                 gcp_grants(
-                    contract_grants,
+                    covering,
                     binding,
                     where=f"exposes[{_expose_id(exposure) or index}] accessPolicy",
                 )
                 if target in _GRANTED_TARGETS
-                else contract_grants
+                else covering
             )
             if target in (BIGQUERY_TABLE, BIGQUERY_VIEW):
                 _emit_bigquery(
@@ -792,7 +1354,11 @@ class GcpIacPlugin:
                     cid,
                     labels,
                     is_view=(target == BIGQUERY_VIEW),
-                    grants=grants,
+                    grants=_place_grants(
+                        grants,
+                        placement,
+                        _siblings_of(sharing, _container_of(binding, target, cid), cid),
+                    ),
                     placement=placement,
                     governance=_bigquery_governance(
                         contract, exposure, index, cid, is_view=(target == BIGQUERY_VIEW)
@@ -1207,6 +1773,8 @@ _NO_GOVERNANCE = _BqGovernance()
 
 #: Targets whose emitters write the contract's access grants.
 _GRANTED_TARGETS = frozenset({"bigquery_table", "bigquery_view", "gcs_bucket", "iceberg"})
+#: The ones whose grants are made on a bucket.
+_BUCKET_TARGETS = frozenset({"gcs_bucket", "iceberg"})
 
 
 def _bigquery_governance(
@@ -1523,6 +2091,53 @@ def _emit_dataset_iam(
         ] = body
 
 
+@dataclass(frozen=True)
+class _TableRef:
+    """How the IAM members written on one table address it."""
+
+    ds_ref: Any
+    tbl_name: str
+    cid: str
+    dataset: str
+    table: str
+    project: Optional[str] = None
+
+
+def _emit_table_iam(
+    resources: Dict[str, Any], grants: Sequence[AccessGrant], ref: _TableRef, *, owned: bool
+) -> None:
+    """One non-authoritative ``google_bigquery_table_iam_member`` per role and member.
+
+    A table (or view) member reaches that table alone, where a dataset member reaches
+    every table of the dataset. BigQuery deletes a table's IAM policy with the table, so
+    each member is recreated with it (:func:`_replaced_with_table`).
+
+    The members of an owned dataset (``owned``) are keyed like its dataset members
+    (:func:`_iam_key`: a hash, so principals that differ only in ``.``, ``-`` or ``_``
+    keep one grant each), the hash covering the dataset and the table too, since dataset
+    ``a_b`` with table ``c`` and dataset ``a`` with table ``b_c`` fold to one name. They
+    name the binding's ``project``. The shared pool's members keep the key and the lack of
+    a project they were applied with.
+    """
+    for role, grant in role_grants(grants, _BQ_TABLE_IAM_ROLES):
+        member = _gcs_member(grant)
+        body: Dict[str, Any] = {
+            "dataset_id": ref.ds_ref,
+            "table_id": tofu_ref(f"google_bigquery_table.{ref.tbl_name}.table_id"),
+            "role": role,
+            "member": member,
+            "lifecycle": _replaced_with_table(ref.tbl_name),
+        }
+        stem = f"{ref.cid}_{ref.dataset}_{ref.table}_{role}"
+        if owned:
+            key = _iam_key(stem, member, role=f"{ref.dataset}\n{ref.table}\n{role}")
+            if ref.project:
+                body["project"] = ref.project
+        else:
+            key = safe_ident(f"{stem}_{member}")
+        resources.setdefault("google_bigquery_table_iam_member", {})[key] = body
+
+
 def _emit_bigquery(
     resources: Dict[str, Any],
     exposure: Mapping[str, Any],
@@ -1532,10 +2147,11 @@ def _emit_bigquery(
     labels: Dict[str, str],
     *,
     is_view: bool,
-    grants: Sequence[AccessGrant],
+    grants: _Placed,
     placement: _Placement = _LEGACY_PLACEMENT,
     governance: Optional[_BqGovernance] = None,
 ) -> None:
+    """One BigQuery table or view, its dataset, and the grants written on them (``grants``)."""
     if not is_view:
         # Refused before anything is written: the same findings ``fluid validate``
         # reports (:func:`validate_bigquery_column_types`).
@@ -1576,7 +2192,7 @@ def _emit_bigquery(
             existing.setdefault("default_encryption_configuration", {"kms_key_name": kms_key})
             existing.setdefault("depends_on", list(kms_deps))
         ds_ref = tofu_ref(f"google_bigquery_dataset.{ds_name}.dataset_id")
-        _emit_dataset_iam(resources, grants, ds_ref, cid, dataset, loc)
+        _emit_dataset_iam(resources, grants.dataset, ds_ref, cid, dataset, loc)
 
     body: Dict[str, Any] = {
         "dataset_id": ds_ref,
@@ -1606,28 +2222,21 @@ def _emit_bigquery(
     resources.setdefault("google_bigquery_table", {})[tbl_name] = body
     _emit_row_policies(resources, gov.row_policies, ds_ref, tbl_name, loc.get("project"))
 
-    # Table-level IAM replaces the dataset grants under shared mode:
-    # the same principals, the same intent, the narrowest scope that still
-    # grants it (RFC §Security — "GCP grants move to table level").
-    if placement.dataset_referenced:
-        for role, grant in role_grants(grants, _BQ_TABLE_IAM_ROLES):
-            member = _gcs_member(grant)
-            resources.setdefault("google_bigquery_table_iam_member", {})[
-                safe_ident(f"{cid}_{dataset}_{table}_{role}_{member}")
-            ] = {
-                "dataset_id": ds_ref,
-                "table_id": tofu_ref(f"google_bigquery_table.{tbl_name}.table_id"),
-                "role": role,
-                "member": member,
-                # BigQuery deletes a table's IAM policy with the table.
-                "lifecycle": _replaced_with_table(tbl_name),
-            }
+    # Table-level IAM replaces the dataset grants under shared mode: the same principals,
+    # the same intent, the narrowest scope that still grants it (RFC §Security, "GCP
+    # grants move to table level"). An owned dataset has them too, for a grant that names
+    # only some of its exposes. The shared pool's members keep the key they were applied
+    # with and name no project: changing either would replace every member already applied.
+    table_ref = _TableRef(ds_ref, tbl_name, cid, dataset, table, loc.get("project"))
+    _emit_table_iam(resources, grants.table, table_ref, owned=not placement.dataset_referenced)
 
     # Cross-project access needs no new schema fields: declare the consumer
     # in ``accessPolicy.grants[]`` as
     # ``serviceAccount:consumer@other-project.iam.gserviceaccount.com`` (or map
     # a logical principal to it in ``binding.principals``) and it becomes a
-    # ``google_bigquery_dataset_iam_member`` on the dataset. (``accessPolicy`` is
+    # ``google_bigquery_dataset_iam_member`` on the dataset, or a table member on each
+    # table its ``resources`` name when they name only some of the dataset's exposes.
+    # (``accessPolicy`` is
     # the schema-valid surface; ``metadata.policies`` also emits but fails
     # ``fluid validate`` — see ``iac/access.py``.)
 
