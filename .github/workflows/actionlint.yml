@@ -113,7 +113,7 @@ jobs:
       # what gates un-reviewed PR code is the `ci:integration-emulated` label,
       # re-earned per push by integration-label-guard.yml.
       # integration-emulated-heavy.yml no longer carries a required-reviewer
-      # rule (it runs nightly and unattended; a reviewer gate there just queues
+      # rule (it runs on a schedule, unattended; a reviewer gate there just queues
       # runs until they are cancelled, which is how the lane sat dead from
       # 2026-07-13). The label is therefore load-bearing and is enforced here.
       #
