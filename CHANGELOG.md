@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A Snowflake binding is now checked against the contract's `sovereignty` policy like an AWS,
+  GCP, Azure or Databricks one. With no `binding.location.region` it is a finding (an error
+  under `strict`), where it passed silently. The region may be written as the Snowflake region
+  id `CURRENT_REGION()` returns (`AWS_EU_CENTRAL_1`, or `PUBLIC.AWS_EU_CENTRAL_1` with its region
+  group) or as the cloud's own code (`eu-central-1`); both read as the cloud's code, so the
+  jurisdiction resolves and an `allowedRegions` or `deniedRegions` entry in either spelling
+  matches. Before, a Snowflake region id resolved to no jurisdiction and only warned, and a
+  denied region written the other way passed.
+
 ## [0.50.1] - 2026-12-14
 
 ### Fixed
