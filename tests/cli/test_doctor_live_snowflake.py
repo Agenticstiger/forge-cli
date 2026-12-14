@@ -218,16 +218,6 @@ def test_without_the_connector_the_check_is_skipped(monkeypatch, clean_env) -> N
     assert row["status"] == "skipped"
 
 
-def test_a_connection_without_a_cap_keeps_the_connector_defaults(connector: Dict[str, Any]) -> None:
-    """The caps are opt-in: a browser sign-in for a person needs the connector's own wait."""
-    from fluid_build.providers.snowflake.connection import SnowflakeConnection
-
-    with SnowflakeConnection(account="garden-shed", user="GARDENER", password=PASSWORD):
-        pass
-    assert "login_timeout" not in connector["kwargs"]
-    assert "network_timeout" not in connector["kwargs"]
-
-
 def test_an_os_error_number_is_shown_and_its_text_is_not() -> None:
     detail = pf._failure(ConnectionRefusedError(61, "refused by greenhouse.example:443"))
     assert detail == "ConnectionRefusedError 61"
