@@ -1638,7 +1638,7 @@ def _mask_container_members(text: str, mark: str) -> str:
 
 #: How many quotes, backslashes and brackets :func:`_mask_container_members` reads in one call.
 _CONTAINER_BUDGET = 65_536
-_CONTAINER_TOKEN_RE = re.compile(r'["\\\[\]{}]')
+_CONTAINER_DELIMITER_RE = re.compile(r'["\\\[\]{}]')
 
 
 def _container_end(text: str, start: int, budget: list[int]) -> int:
@@ -1647,7 +1647,7 @@ def _container_end(text: str, start: int, budget: list[int]) -> int:
     depth = 0
     in_string = False
     skip_to = -1
-    for token in _CONTAINER_TOKEN_RE.finditer(text, start, min(len(text), start + 8192)):
+    for token in _CONTAINER_DELIMITER_RE.finditer(text, start, min(len(text), start + 8192)):
         budget[0] -= 1
         if budget[0] < 0:
             return -1
