@@ -1645,7 +1645,7 @@ _AFTER = " " + _SECRET
         "x ---password",
         "«--password»",
         "x ​--password",
-        "x —--password",
+        "x \u2014--password",
     ],
 )
 def test_a_flag_after_any_punctuation_cannot_hide_a_secret(lead: str) -> None:
