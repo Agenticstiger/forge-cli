@@ -507,6 +507,23 @@ _KEY_VOCABULARY = frozenset(
     + (
         "aws_secret_access_key",
         "bearer",
+        # The key words the patterns and the provider layers anchor on that no part above
+        # holds: a registered value equal to one would rewrite the key and hide its value.
+        "api-key",
+        "basic",
+        "genie-key",
+        "hmac-key",
+        "integration-key",
+        "oauthtoken",
+        "pgpassword",
+        "privatekey",
+        "routing-key",
+        "secret-key",
+        "secret.key",
+        "sessiontoken",
+        "sig",
+        "signing-key",
+        "sv=1&sig",
         "credentials",
         "oauth-token",
         "private-key",
@@ -729,6 +746,8 @@ def register_secrets_from_payload(payload: Any, *, max_depth: int = 12) -> int:
 # whole URL would additionally mask the host, which is safe and useful to log).
 _SECRET_ENV_SUFFIXES = (
     "PASSWORD",
+    # MYSQL_PWD; never ``PWD`` alone, which is the working directory (``PWD``, ``OLDPWD``)
+    "_PWD",
     "PASSWD",
     "PASSPHRASE",
     # ``SECRET`` subsumes CLIENT_SECRET / *_SECRET; ``TOKEN`` subsumes

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An environment variable whose name ends in `_PWD` (`MYSQL_PWD`) is now registered as a secret
+  like `*_PASSWORD`, so a value with commas, brackets or spaces is masked whole; `PWD` and
+  `OLDPWD` (the working directory) are not. A registered value equal to a key word such as
+  `PGPASSWORD`, `basic` or `sig` no longer rewrites the key and shows its value.
 - A value after a password or secret key is now masked to the end of its token in the shared
   redactor, the log filter, the console and the Snowflake logger, including when it starts with a
   known secret value; before, the text after a known value could stay visible. The local logger

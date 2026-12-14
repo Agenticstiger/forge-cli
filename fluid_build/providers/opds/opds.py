@@ -420,6 +420,9 @@ _DROP = object()
 #: starts at the start of a word, and not right after ``://``, where :func:`safe_url` cuts the
 #: userinfo of a real URL.
 _NAME_PASSWORD_AT = re.compile(r"(?<![^\s/@:])([^\s/@:]{1,256}):([^\s/@]{1,256})@\S")
+#: ``image:tag@sha256:<hex>`` (a pinned image) and ``06:00@UTC`` (a clock time) are not credentials.
+_IMAGE_DIGEST = re.compile(r"sha\d+:[0-9a-fA-F]")
+_CLOCK_TIME = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?")
 #: ``//user@host`` with no scheme and no password.
 _SCHEME_RELATIVE_USERINFO = re.compile(r"(?<![A-Za-z0-9+.\-:/])//[^\s/@]{1,256}@")
 
@@ -433,7 +436,12 @@ def _holds_opaque_userinfo(text: str) -> bool:
     for found in _NAME_PASSWORD_AT.finditer(text):
         if text[max(0, found.start() - 3) : found.start()] == "://":
             continue
-        if found.group(1).lower() == "mailto" and ":" not in found.group(2):
+        scheme = re.search(r"[A-Za-z][A-Za-z0-9+.\-]*$", found.group(1))
+        if scheme and scheme.group(0).lower() == "mailto" and ":" not in found.group(2):
+            continue
+        if _IMAGE_DIGEST.match(text, found.end() - 1) or _CLOCK_TIME.fullmatch(
+            f"{found.group(1)}:{found.group(2)}"
+        ):
             continue
         return True
     return False
@@ -478,10 +486,33 @@ def _query_names_a_secret(text: str) -> bool:
 
 
 _ODBC_PASSWORD = re.compile(r"(?i)(?:^|[;\s])(?:pwd|pw|pass)\s*=")
-_LOOKS_LIKE_A_COMMAND = re.compile(r"(?:^|[\s,;:=|])['\"`(\[{<*]*(?:--|[-/])[A-Za-z]")
-#: Words end at whitespace, and at ``,;:=|`` where a flag follows (``x,--password``).
-_WORD_BREAK = re.compile(r"\s+|(?<=[,;:=|])(?=[-/])")
-_WORD_WRAPPING = "'\"`()[]{}<>*"
+_LOOKS_LIKE_A_COMMAND = re.compile(r"(?<![A-Za-z0-9])[-/][A-Za-z]|--[A-Za-z]")
+#: Words end at whitespace, and before a flag: ``--x`` or ``---x`` anywhere, ``-x`` after a
+#: character that is not a letter, a digit or a dash, and ``/x`` after such a character
+#: (``x&--password``, ``x_--password``, ``x)-p``, ``<b>--password</b>`` splits off ``/b>``).
+_WORD_BREAK = re.compile(r"\s+|(?=-{2,}[A-Za-z])|(?<=[^A-Za-z0-9\s\-])(?=-[A-Za-z]|/[A-Za-z])")
+_ALNUM_TAIL = re.compile(r"[^A-Za-z0-9]+$")
+_NON_ALNUM_HEAD = re.compile(r"[^A-Za-z0-9]+")
+
+
+def _clean_word(word: str) -> str:
+    """``word`` without what wraps it: every character that is not an ASCII letter or digit
+    at the end, and at the start all but a leading run of ``-`` or a single leading ``/``
+    (``**--x**``, ``\u00ab--x\u00bb``, ``_--x_``)."""
+    head = _NON_ALNUM_HEAD.match(word)
+    rest = word
+    keep = ""
+    if head:
+        prefix = head.group(0)
+        rest = word[len(prefix) :]
+        dashes = re.search(r"-+$", prefix)
+        if dashes:
+            keep = dashes.group(0)
+        elif prefix.endswith("/"):
+            keep = "/"
+    return _ALNUM_TAIL.sub("", keep + rest)
+
+
 #: shlex is quadratic on quote-dense text; above this the word split alone is read.
 _SHLEX_LIMIT = 64 * 1024
 _LABEL_KEYS = ("name", "key", "parametername", "parameterkey", "optionname", "variable", "label")
@@ -561,12 +592,10 @@ def _command_string_holds_a_secret(text: str) -> bool:
 
     if not _LOOKS_LIKE_A_COMMAND.search(text):
         return False
-    readings: List[List[str]] = [
-        [word.strip(_WORD_WRAPPING) for word in _WORD_BREAK.split(text) if word]
-    ]
+    readings: List[List[str]] = [[_clean_word(word) for word in _WORD_BREAK.split(text) if word]]
     if len(text) <= _SHLEX_LIMIT:
         try:
-            readings.append([word.strip(_WORD_WRAPPING) for word in shlex.split(text)])
+            readings.append([_clean_word(word) for word in shlex.split(text)])
         except ValueError:
             # Unbalanced quotes (an apostrophe in prose): the text is not a shell line,
             # and the word-by-word reading above already covers it.

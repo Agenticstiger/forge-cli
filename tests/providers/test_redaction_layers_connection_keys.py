@@ -218,3 +218,57 @@ def test_a_known_value_with_a_space_and_a_delimiter_is_masked_whole_after_a_key(
 @pytest.mark.parametrize("layer", LAYERS)
 def test_a_basic_credential_of_four_characters_is_masked(layer: str) -> None:
     assert "YTpi" not in LAYERS[layer]("Authorization: Basic YTpi")
+
+
+#: Key words the patterns anchor on: a registered value equal to one must not rewrite the key.
+MYSQL_PWD_VALUE = "ab,cd]ef gh"  # pragma: allowlist secret
+KEY_WORDS = {
+    word: f"{word}=s3cr3tvalue0123456789"
+    for word in [
+        "pgpassword", "PGPASSWORD", "mysql_pwd", "accountkey", "account_key", "sharedaccesskey",
+        "shared_access_key", "sharedaccesssignature", "shared_access_signature", "distortion_key",
+        "distortionkey", "api-key", "api_key", "apikey", "secret-key", "secret.key", "client_secret",
+        "oauthtoken", "oauth_token", "privatekey", "private_key", "sessiontoken", "session_token",
+        "routing-key", "routing_key", "integration-key", "genie-key", "hmac-key", "signing-key",
+        "passwd", "password", "secret", "token", "credentials", "passphrase", "authorization",
+    ]
+}  # fmt: skip
+KEY_WORDS["basic"] = "Authorization: Basic s3cr3tvalue0123456789"
+KEY_WORDS["bearer"] = "Bearer s3cr3tvalue0123456789"
+KEY_WORDS["sig"] = "https://h/x?sv=1&sig=s3cr3tvalue0123456789"
+KEY_WORDS["sv=1&sig"] = "https://h/x?sv=1&sig=s3cr3tvalue0123456789"
+HOLDING_KNOWN_VALUES = ["console", "global", "log filter", "snowflake", "local"]
+
+
+@pytest.mark.parametrize("layer", HOLDING_KNOWN_VALUES)
+@pytest.mark.parametrize("word", sorted(KEY_WORDS))
+def test_a_registered_value_equal_to_a_key_word_does_not_hide_the_key(
+    layer: str, word: str
+) -> None:
+    from fluid_build.observability import secret_redactor
+
+    if "s3cr3tvalue0123456789" in LAYERS[layer](KEY_WORDS[word]):
+        pytest.skip(f"the {layer} layer has no pattern for this key word, registered or not")
+    try:
+        secret_redactor.register_secret(word, credential_key=True)
+        out = LAYERS[layer](KEY_WORDS[word])
+    finally:
+        secret_redactor.forget_known_secrets()
+    assert "s3cr3tvalue0123456789" not in out, out
+
+
+@pytest.mark.parametrize("layer", HOLDING_KNOWN_VALUES)
+def test_mysql_pwd_from_the_environment_is_masked_whole_and_pwd_is_not_registered(
+    layer: str,
+) -> None:
+    from fluid_build.observability import secret_redactor
+
+    env = {"MYSQL_PWD": MYSQL_PWD_VALUE, "PWD": "/home/work/dir", "OLDPWD": "/tmp/previous/dir"}
+    try:
+        secret_redactor.register_secrets_from_environ(env)
+        out = LAYERS[layer]("export MYSQL_PWD=ab,cd]ef gh then")
+        cwd = LAYERS[layer]("in /home/work/dir from /tmp/previous/dir")
+    finally:
+        secret_redactor.forget_known_secrets()
+    assert not any(part in out for part in ("ab,cd", "cd]ef", "ef gh", " gh")), out
+    assert cwd == "in /home/work/dir from /tmp/previous/dir"
