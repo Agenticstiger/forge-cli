@@ -37,6 +37,7 @@ from fluid_build.observability.secret_redactor import redact_secret_text, redact
 from fluid_build.providers._duckdb_compat import (
     NO_ROWS_TO_WRITE,
     one_row,
+    pin_session_zone_to_utc,
     query_relation,
     relation_view,
 )
@@ -441,11 +442,19 @@ class LocalProvider(BaseProvider):
         all_outputs = [*run_outputs, *outputs]
         allow = self._allowlist(all_inputs, outputs=all_outputs)
         self._last_allow = allow
+
+        def _prepare(con: Any) -> None:
+            # The session zone is UTC, as the runner that lands a build's rows sets it: a CSV
+            # output holds a TIMESTAMPTZ as text in the session zone's offset, so the bytes of
+            # an output followed the zone of the machine that applied the contract.
+            pin_session_zone_to_utc(con)
+            self._attach_object_stores(con, [*all_inputs, *all_outputs])
+
         return secure_duckdb_connect(
             self._get_db_path(),
             allow=allow,
             config=config,
-            before_lock=lambda con: self._attach_object_stores(con, [*all_inputs, *all_outputs]),
+            before_lock=_prepare,
         )
 
     def _get_db_path(self) -> str:

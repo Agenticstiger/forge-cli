@@ -22,11 +22,11 @@ Two pieces, and both are needed:
   Measured: normalising the text alone still lost a row, because the coercion of
   a naive literal against a TIMESTAMPTZ column is what moves, not the text.
 
-Pinning the session zone to UTC would also have worked and is deliberately NOT
-used: ``TimeZone`` is ICU-backed, the sandbox forbids autoloading extensions,
-and without ICU DuckDB does not even recognise the option -- so a pin fails the
-connection in exactly the hardened environments the sandbox exists for.
-``epoch_us`` needs no extension.
+The connections that land rows also set their session zone to UTC
+(``pin_session_zone_to_utc``, ``SET GLOBAL`` once connected, never a start-up
+option): ``TimeZone`` is ICU-backed, the sandbox forbids autoloading extensions,
+and without ICU DuckDB does not even recognise the option, so there the pin is
+let go. The comparison does not depend on it. ``epoch_us`` needs no extension.
 
 Normalisation runs on both the read and the write side. Only the READ side is
 load-bearing, and only that side is mutation-tested: it normalises whatever it
