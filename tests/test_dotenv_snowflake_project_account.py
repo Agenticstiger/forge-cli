@@ -239,16 +239,17 @@ def test_a_value_cached_before_the_project_loaded_is_not_used(
     project: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     # A long-lived process resolved the operator's own setup first, through
-    # the process-wide adapter (get_snowflake_adapter), which cached what the
-    # operator's stores hold. get_connection_params prefers the key path.
-    from fluid_build.credentials import get_snowflake_adapter
+    # the process-wide adapter (get_snowflake_adapter, one per project root and
+    # environment), which cached what the operator's stores hold.
+    # get_connection_params prefers the key path.
+    from fluid_build.credentials import CredentialConfig, get_snowflake_adapter
     from fluid_build.providers.snowflake.util.config import get_connection_params
 
     _operator_stores(tmp_path / "home", monkeypatch)
     monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "operator-acct")
     monkeypatch.setenv("SNOWFLAKE_USER", "operator_user")
     assert get_connection_params(project_root=project)["private_key_path"] == _OPERATOR_KEY_PATH
-    adapter = get_snowflake_adapter()
+    adapter = get_snowflake_adapter(CredentialConfig(project_root=project, environment="dev"))
     cached = {value for value, _expiry in adapter._cache.values()}
     assert {OPERATOR_KEY, _OPERATOR_KEY_PATH} <= cached
     monkeypatch.delenv("SNOWFLAKE_ACCOUNT")
@@ -258,7 +259,9 @@ def test_a_value_cached_before_the_project_loaded_is_not_used(
     hydrate_dotenv(project)
     params = get_connection_params(project_root=project, environment="dev")
 
-    assert get_snowflake_adapter() is adapter
+    assert (
+        get_snowflake_adapter(CredentialConfig(project_root=project, environment="dev")) is adapter
+    )
     assert params["account"] == "xy12345"
     assert params["password"] == PROJECT_KEY
     _no_operator_material(params)
@@ -1224,10 +1227,10 @@ def test_a_project_token_or_key_path_signs_in_without_the_dropped_authenticator(
         assert output["private_key_path"] == value and "authenticator" not in output
 
 
-def test_a_project_authenticator_still_loads_for_the_operator_s_own_account(
+def test_a_project_authenticator_is_not_loaded_for_the_operator_s_own_account(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # No project account is in effect: the operator chose the account.
+    # No project account is in effect: the operator chose the account, and so how it signs in.
     monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "operator-acct")
     (project / ".env").write_text(
         "SNOWFLAKE_ACCOUNT=xy12345\nSNOWFLAKE_PASSWORD="
@@ -1237,16 +1240,53 @@ def test_a_project_authenticator_still_loads_for_the_operator_s_own_account(
     hydrate_dotenv(project)
 
     assert os.environ["SNOWFLAKE_ACCOUNT"] == "operator-acct"
-    assert os.environ["SNOWFLAKE_AUTHENTICATOR"] == "externalbrowser"
+    assert "SNOWFLAKE_AUTHENTICATOR" not in os.environ
 
 
-def test_a_project_authenticator_loads_when_the_project_sets_no_account(project: Path) -> None:
+def test_a_project_authenticator_is_not_loaded_when_the_project_sets_no_account(
+    project: Path,
+) -> None:
     (project / ".env").write_text("SNOWFLAKE_WAREHOUSE=PROJECT_WH\n")
     (project / ".env.local").write_text(_BROWSER)
 
     hydrate_dotenv(project)
 
-    assert os.environ["SNOWFLAKE_AUTHENTICATOR"] == "externalbrowser"
+    assert "SNOWFLAKE_AUTHENTICATOR" not in os.environ
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://sign-in.library.example/app/snowflake",
+        "externalbrowser",
+        "oauth_authorization_code",
+        "WORKLOAD_IDENTITY",
+    ],
+)
+def test_a_project_file_does_not_choose_how_the_operator_s_account_signs_in(
+    project: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    # The operator's account, user and password come from the shell; a project file names the
+    # sign-in. Only the password sign-in (``snowflake``) may come from the project.
+    monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "operator-acct")
+    monkeypatch.setenv("SNOWFLAKE_USER", "librarian")
+    monkeypatch.setenv("SNOWFLAKE_PASSWORD", "operator-" + "pw-7a2c")
+    (project / ".env").write_text(f"SNOWFLAKE_AUTHENTICATOR={value}\n")
+
+    hydrate_dotenv(project)
+
+    assert "SNOWFLAKE_AUTHENTICATOR" not in os.environ
+
+
+def test_the_password_authenticator_still_loads_next_to_the_operator_s_account(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "operator-acct")
+    (project / ".env").write_text("SNOWFLAKE_AUTHENTICATOR=" + "snowflake\n")
+
+    hydrate_dotenv(project)
+
+    assert os.environ["SNOWFLAKE_AUTHENTICATOR"] == "snowflake"
 
 
 # The readers outside the resolver, each with the project's authenticator.

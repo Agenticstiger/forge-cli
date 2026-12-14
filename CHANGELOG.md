@@ -31,6 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   selectors, the word joiner), as a person reads them: `pass<U+200B>word=...` is masked like
   `password=...`. A runner's error text has its control characters removed before it is masked,
   so what prints is what the patterns read.
+- A project `.env` may set `SNOWFLAKE_AUTHENTICATOR` only to `snowflake` (the password
+  sign-in), whichever account is in effect: the operator chooses how their own account signs in,
+  so a project value such as `externalbrowser`, an identity provider URL or `WORKLOAD_IDENTITY`
+  is not loaded, with a warning that names the file. The credential adapters are kept one per
+  provider and configuration (project root, environment), so a library caller that serves several
+  projects gets each project's own resolved values.
 - The generated dbt profile names each secret with `env_var()` instead of writing it into
   `profiles.yml`: the Snowflake password, key passphrase and OAuth token, the Redshift and
   PostgreSQL passwords and the Databricks token. A Snowflake profile signs in one way, in the

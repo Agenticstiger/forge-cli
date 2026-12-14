@@ -15,6 +15,9 @@ Secure credential resolution across all providers with multiple sources:
 - Interactive prompts (lowest priority)
 """
 
+import copy
+from typing import Any, Callable, Dict, Optional, Tuple, cast
+
 from .adapters import (
     AWSCredentialAdapter,
     GCPCredentialAdapter,
@@ -27,29 +30,66 @@ from .resolver import (
     CredentialSource,
 )
 
-# Convenience functions
-_adapters = {}
+# Convenience functions. One adapter per provider AND configuration: a library caller that serves
+# several projects (another project root or environment) gets that project's own adapter, never
+# the first caller's resolved values. Bounded, oldest first out.
+_MAX_ADAPTERS = 32
+_adapters: Dict[Tuple[Any, ...], BaseCredentialResolver] = {}
+
+
+def _adapter_key(provider: str, config: Optional[CredentialConfig]) -> Tuple[Any, ...]:
+    """What an adapter's resolution depends on: the provider and the configuration's fields."""
+    if config is None:
+        return (provider, None)
+    sources = tuple(config.required_sources) if config.required_sources else None
+    return (
+        provider,
+        config.project_root,
+        config.environment,
+        config.allow_prompt,
+        config.cache_duration_seconds,
+        sources,
+        config.on_keyring_save,
+    )
+
+
+def _own_copy(config: Optional[CredentialConfig]) -> Optional[CredentialConfig]:
+    """A copy the adapter keeps, so a caller that changes its config after the first call does not
+    change the adapter another caller is handed for the config as it was."""
+    return None if config is None else copy.copy(config)
+
+
+def _cached_adapter(
+    provider: str, config: Optional[CredentialConfig], build: Callable[[], BaseCredentialResolver]
+) -> BaseCredentialResolver:
+    key = _adapter_key(provider, config)
+    adapter = _adapters.get(key)
+    if adapter is None:
+        adapter = build()
+        while len(_adapters) >= _MAX_ADAPTERS:
+            _adapters.pop(next(iter(_adapters)))
+        _adapters[key] = adapter
+    return adapter
 
 
 def get_snowflake_adapter(config: CredentialConfig = None) -> SnowflakeCredentialAdapter:
-    """Get or create Snowflake credential adapter."""
-    if "snowflake" not in _adapters:
-        _adapters["snowflake"] = SnowflakeCredentialAdapter(config=config)
-    return _adapters["snowflake"]
+    """Get or create the Snowflake credential adapter for ``config``."""
+    adapter = _cached_adapter(
+        "snowflake", config, lambda: SnowflakeCredentialAdapter(config=_own_copy(config))
+    )
+    return cast(SnowflakeCredentialAdapter, adapter)
 
 
 def get_gcp_adapter(config: CredentialConfig = None) -> GCPCredentialAdapter:
-    """Get or create GCP credential adapter."""
-    if "gcp" not in _adapters:
-        _adapters["gcp"] = GCPCredentialAdapter(config=config)
-    return _adapters["gcp"]
+    """Get or create the GCP credential adapter for ``config``."""
+    adapter = _cached_adapter("gcp", config, lambda: GCPCredentialAdapter(config=_own_copy(config)))
+    return cast(GCPCredentialAdapter, adapter)
 
 
 def get_aws_adapter(config: CredentialConfig = None) -> AWSCredentialAdapter:
-    """Get or create AWS credential adapter."""
-    if "aws" not in _adapters:
-        _adapters["aws"] = AWSCredentialAdapter(config=config)
-    return _adapters["aws"]
+    """Get or create the AWS credential adapter for ``config``."""
+    adapter = _cached_adapter("aws", config, lambda: AWSCredentialAdapter(config=_own_copy(config)))
+    return cast(AWSCredentialAdapter, adapter)
 
 
 def get_adapter(provider: str, config: CredentialConfig = None) -> BaseCredentialResolver:
