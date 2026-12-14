@@ -18,7 +18,9 @@ ODCS export may differ by the one line the 0.7.6 promotion (#752) moved, and
 only as the default moved (see ``_ODCS_OUTPUTS``), and by its expose's version
 replacing the 1.0.0 default (see ``_expose_version_promoted``), and by the
 differences a merged PR made on purpose, each registered on its own (see
-``_REGISTERED_DIFFERENCES``).
+``_REGISTERED_DIFFERENCES``). The ODPS v4.1 export moved to the official schema's shapes: its document is compared without the parts that moved on purpose (see
+``_ODPS41_MOVED``), and ``tests/test_odps_spec_export.py`` checks the whole of it against
+the official schema and the ODPS SDK.
 
 The baseline-harness scenarios (M-02 to M-07, M-13) are not here: they are run
 by ``repro/baseline/run_baseline.sh`` outside pytest.
@@ -884,6 +886,29 @@ def _plan_without_attribution(text: Optional[str]) -> Optional[str]:
     return json.dumps(plan, indent=2, sort_keys=True)
 
 
+# The parts of the ODPS v4.1 document the move to the official schema changed on purpose: the official schema's shapes for
+# data access, quality, SLA and data holder, and a description object written as its purpose.
+_ODPS41_MOVED = ("dataAccess", "dataQuality", "SLA", "dataHolder")
+_ODPS41_WROTE = (
+    "Wrote 1 ODPS v4.1 (LF/ODPI) doc",
+    "Wrote 1 Open Data Product Specification v4.1 doc",
+)
+
+
+def _odps41_without_moved_parts(text: Optional[str]) -> Optional[str]:
+    """An ``odps-v4.1.json`` read without the parts that moved, written canonically."""
+    if text is None:
+        return None
+    doc = json.loads(text)
+    product = doc.get("product", {})
+    for key in _ODPS41_MOVED:
+        product.pop(key, None)
+    for details in product.get("details", {}).values():
+        details.pop("description", None)
+    product.get("x-fluid", {}).pop("description", None)
+    return json.dumps(doc, indent=2, sort_keys=True)
+
+
 def _masked(side: Any, normalise: Any, directory: str, filename: str) -> Optional[str]:
     raw = side.raw_out_file(directory, filename)
     return None if raw is None else side.mask(normalise(raw))
@@ -948,6 +973,8 @@ def mismatches(
     command = job.split(".", 1)[-1]
     for key in ("rc", "exc", "stdout", "stderr"):
         a, b = old[key], new[key]
+        if key == "stdout" and command == "odps41":
+            a = a.replace(*_ODPS41_WROTE)
         if key in ("stdout", "stderr") and name:
             a, problems = _apply_registered(a, (name, command, key))
             found += [f"{job}: {p}" for p in problems]
@@ -962,6 +989,9 @@ def mismatches(
         if filename.startswith("plan") and filename.endswith(".json"):
             old_file = _masked(diff.old, _plan_without_attribution, directory, filename)
             new_file = _masked(diff.new, _plan_without_attribution, directory, filename)
+        if filename == "odps-v4.1.json":
+            old_file = _masked(diff.old, _odps41_without_moved_parts, directory, filename)
+            new_file = _masked(diff.new, _odps41_without_moved_parts, directory, filename)
         if name:
             old_file, problems = _apply_registered(old_file, (name, command, filename))
             found += [f"{job}: {p}" for p in problems]
@@ -1117,7 +1147,7 @@ _OUTPUT_OF = {name: spec[0] for name, spec in _COMMANDS.items()}
 def test_m01_a_contract_without_refs_exports_as_v0_24_0_did(
     differential: Differential, command: str
 ) -> None:
-    """bundle, ODCS, Bitol ODPS, ODPS v4.1, validate --format json and plan, byte for byte."""
+    """bundle, ODCS, Bitol ODPS, ODPS v4.1 (without the parts that moved), validate --format json and plan."""
     found: List[str] = []
     succeeded = 0
     for index, name in enumerate(differential.corpus):

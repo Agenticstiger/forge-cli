@@ -7,6 +7,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An environment variable whose name ends in `MYSQL_PWD` or `DB_PWD` is now registered as a
+  secret like `*_PASSWORD`, so a value with commas, brackets or spaces is masked whole; `PWD`,
+  `OLDPWD` and other names that hold a directory are not. A registered value equal to a key word such as
+  `PGPASSWORD`, `basic` or `sig` no longer rewrites the key and shows its value, and a registered
+  value followed by `=` is masked together with the value after the `=`.
+- A value after a password or secret key is now masked to the end of its token in the shared
+  redactor, the log filter, the console and the Snowflake logger, including when it starts with a
+  known secret value; before, the text after a known value could stay visible. The local logger
+  now also masks `MYSQL_PWD=`, `AccountKey=` and the other connection string keys when a known
+  value is followed by more characters, and a plain-text `Authorization: Basic <credential>`
+  header is masked after the word `Basic`, even a short credential (it masked the word and printed
+  the credential). The Snowflake and local loggers mask a registered value that holds a space or a
+  delimiter whole when it follows `PGPASSWORD=`, `MYSQL_PWD=` or an Azure key.
+- `fluid generate standard --format odps-v4.1` wrote documents that did not conform to the Open
+  Data Product Specification v4.1, and still printed "Wrote 1 ODPS v4.1 doc". The vendored schema
+  was a copy from before the specification's 2026-10-22 change, which turned `dataAccess`,
+  `dataQuality.declarative` and `SLA.declarative` into objects keyed by name and `dataHolder` into
+  one entry per language; forge wrote arrays and a flat `dataHolder`. The schema is now the
+  upstream file, checked with format checking, and the documents use those shapes: `dataAccess`
+  is `default` for the first expose and the expose id for each further one. A description written
+  as `{purpose, usage, limitations}` is exported as its purpose (the whole object stays under
+  `x-fluid.description`) instead of an object in a string field. `accessURL` is written only for
+  a location that is a URI (`s3://`, `gs://`, `bigquery://`, `https://`), not a local path, and
+  `outputPortType` follows the location (file, SQL, API) where it was `API` for every file.
+  `format` is written only for the values the specification lists, so a Parquet file is no
+  longer labelled JSON. A quality rule maps to a dimension through the table the ODCS export
+  uses (`valid_values` is `conformity`), and a rule type with no dimension is left out. Empty
+  strings are no longer written in `dataHolder`, and the block is left out without a legal name
+  (`legalName` is the owner's organization, else team, else name). A value taken from the contract
+  that fails its schema format (an owner email without `@`, a date, a URI) is left out of the
+  document instead of failing it.
+  When the document does not conform, `fluid generate standard --format odps-v4.1` (and its alias
+  `opds`) still writes the file, logs a warning, prints one `✗` line on stderr that names the first
+  error, and exits 1;
+  `fluid export-opds` and `fluid odps export` write the same document and still exit 0. The log event is now "ODPS v4.1 validation
+  failed". The `--help` and `--list` text and the deprecation message describe Bitol's Open Data
+  Product Standard v1.0.0 and the Open Data Product Specification v4.1 (Linux Foundation) by their
+  own names, without ranking one over the other.
+  The export no longer invents a 99.9% availability for a contract that declares none: `SLA` is
+  written only from what the contract declares and left out otherwise. Every string of the
+  document (`details`, `dataAccess`, `dataHolder`, `SLA`, `dataQuality`, `_legacy`, `x-fluid`) is
+  written with a URL cut to scheme, host, port and path, so a password, signature or token in the
+  userinfo, query, `;params` or fragment is not exported. In free text every URL that parses
+  cleanly is replaced by that cut form and the text is kept; if a URL in it does not parse, or
+  anything credential-shaped is still in the result, the whole string is left out, and a container
+  that this empties is left out with it, so the document stays valid. A URL that does not parse cleanly (an
+  `@` after a `/` or `?`, a port that is not digits, a space or a backslash) is left out, and so is
+  a path that holds a token the secret redactor knows (GitHub, AWS, Slack, Discord, Telegram) or a
+  percent-encoded query. A string the redactor would change (a connection string with
+  `Password=` or `AccountKey=`, a `key=value` credential) is left out, as is a key that names a
+  secret (`password`, `authorization`, `cookie`, `connection_string`, `accountKey` ...), an item
+  `{name: DB_PASSWORD, value: ...}` (also `Name`/`Value`, `ParameterKey`/`ParameterValue`), a
+  secret flag and its value in an argument list (`--password X`, `--client_secret=X`, `/p:X`, also
+  inside a command held as one string), and an ODBC `Pwd=`, `-pSECRET`, `curl -u user:secret` and `PGPASSWORD=...`. The export looks for patterns only, so
+  a `*_PASSWORD` variable in the environment that runs it changes nothing in the written file
+  (`--out -` prints through the console mask, as before). A
+  `secretRef` or `password_env` key stays for an environment placeholder, a `vault://` reference,
+  an ARN, a variable name or a Kubernetes secret name, and goes for a literal. A required field
+  this takes out makes the document fail validation, and the export exits 1. A `file:` location
+  is not an `accessURL`. The redaction layers now also mask an Azure `AccountKey=` and
+  `SharedAccessKey=`, a signed URL's `sig=` and a Telegram bot token written with its `bot` prefix. A description object on an
+  expose no longer fails validation, and a YAML date in `created_at` is read as a date.
+
+### Upgrade notes
+
+- **Known limit of the ODPS v4.1 export:** the export cannot tell that a value is a secret when it is written as a plain value under a key that does not name one (for example `note: hunter2`). Keep credentials out of contracts and point to them with `secretRef` or an environment placeholder.
+- **ODPS v4.1 documents that 0.49.0 wrote fail `fluid validate-artifacts` now: regenerate the
+  `opds/` artifacts.** They carried arrays where the official schema has objects
+  (`product.dataAccess … is not of type 'object'`). `fluid validate-artifacts` and
+  `fluid odps validate --spec odps-4.1` check against the official schema with format checks
+  (`uri`, `email`, `date`), so they are stricter than before.
+
 ## [0.50.0] - 2026-12-13
 
 ### Fixed

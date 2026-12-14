@@ -16,8 +16,7 @@ import warnings as _warnings
 
 _warnings.warn(
     "fluid_build.cli.export_opds is deprecated; import "
-    "fluid_build.cli.export_odps instead (OPDS is a letter-swap of the "
-    "canonical ODPS acronym).",
+    "fluid_build.cli.export_odps instead (OPDS is a letter-swap of ODPS).",
     DeprecationWarning,
     stacklevel=2,
 )

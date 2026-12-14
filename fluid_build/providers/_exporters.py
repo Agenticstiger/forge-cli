@@ -76,7 +76,7 @@ _BUILTINS: Tuple[Tuple[str, str, str, str, str, Tuple[str, ...], Tuple[str, ...]
         (),
     ),
     (
-        # Center-stage default. ``odps-bitol`` is the explicit long spelling.
+        # Bitol's standard; ``odps`` is the short name and ``odps-bitol`` the long one.
         "odps",
         "fluid_build.providers.odps_standard.provider",
         "BitolOdpsProvider",
@@ -91,7 +91,7 @@ _BUILTINS: Tuple[Tuple[str, str, str, str, str, Tuple[str, ...], Tuple[str, ...]
         "odps-v4.1",
         "fluid_build.providers.opds.opds",
         "OdpsProvider",
-        "LF/ODPI Open Data Product Specification v4.1",
+        "Open Data Product Specification v4.1 (Linux Foundation)",
         "https://github.com/Open-Data-Product-Initiative/v4.1",
         ("odps-v4.1",),
         ("opds",),

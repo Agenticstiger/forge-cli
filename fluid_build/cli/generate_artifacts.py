@@ -4,10 +4,10 @@
 """``fluid generate artifacts`` — pipeline stage 3.
 
 Fanout wrapper that takes a stage-1 bundle (.tgz) and emits catalog-ready
-artifacts (ODCS, ODPS-Bitol, OPDS v4.1 LF/ODPI, schedule DAGs, policy
+artifacts (ODCS, ODPS-Bitol, ODPS v4.1 (Linux Foundation), schedule DAGs, policy
 bindings, Spark job configs, PySpark schema modules, the contract's custom
 scaffold) into a single directory with a unified MANIFEST.json. ``opds`` is
-the canonical LF/ODPI Open Data Product Specification key; the bare ``odps``
+the Open Data Product Specification v4.1 key; the bare ``odps``
 emit key is a deprecated alias that resolves to ``opds``. Delegates all
 emission to existing per-format commands; orchestration lives in
 ``fluid_build.forge.core.artifact_fanout``.
@@ -64,17 +64,17 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "artifacts",
         help=(
-            "Fanout bundle → catalog artifacts (ODCS, OPDS LF/ODPI, ODPS-Bitol, schedule, "
+            "Fanout bundle → catalog artifacts (ODCS, ODPS v4.1 as opds, ODPS-Bitol, schedule, "
             "policies, Spark job configs, PySpark schemas, custom scaffold)"
         ),
         description=(
             "Stage-3 of the 11-stage pipeline. Reads a Phase-2 bundle and emits "
-            "ODCS per-port, ODPS-Bitol, OPDS v4.1 (LF/ODPI), schedule DAGs, "
+            "ODCS per-port, ODPS-Bitol, ODPS v4.1 (Linux Foundation), schedule DAGs, "
             "compiled policy bindings, each forge Spark build's job.json (the "
             "bytes OpenTofu uploads) and the files the contract's "
             "extensions.customScaffold block generates into <out>/, with a unified "
-            "MANIFEST.json hashed over every emitted file. ``opds`` is the LF/ODPI "
-            "Open Data Product Specification key; the bare ``odps`` emit key is a "
+            "MANIFEST.json hashed over every emitted file. ``opds`` is the "
+            "Open Data Product Specification v4.1 (Linux Foundation) key; the bare ``odps`` emit key is a "
             "deprecated alias that resolves to ``opds``."
         ),
         epilog=_EPILOG,
@@ -113,7 +113,7 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
             "extensions.customScaffold block generates (needs "
             "data-product-forge[custom-scaffold]; it runs the bundles' templates, so name "
             "it where they are trusted). ``odps`` is accepted as a deprecated "
-            "alias of ``opds`` (the LF/ODPI Open Data Product Specification v4.1 target). "
+            "alias of ``opds`` (the Open Data Product Specification v4.1 target). "
             "Default: every key but pyspark-schema and custom-scaffold. "
             "``dbt`` is NOT a valid emit key — dbt projects are execution artifacts "
             "(see `fluid generate speed-transformation`)."

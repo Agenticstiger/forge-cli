@@ -23,6 +23,9 @@ from typing import Any, Dict, List, Optional
 from fluid_build._console import literal_error_text
 from fluid_build.cli._common import CLIError
 from fluid_build.cli.console import cprint, cprint_literal
+from fluid_build.observability.secret_redactor import (
+    sanitize_argv,
+)
 
 # SECURITY_REVIEW S-011: when logging argv for provider subprocesses, the
 # next argument after a credential-bearing flag (and the RHS of
@@ -31,84 +34,7 @@ from fluid_build.cli.console import cprint, cprint_literal
 # values like ``--password hunter2`` or a ``--key-file`` pointing at a
 # filesystem path aren't caught by generic pattern matching — they need
 # flag-aware stripping.
-_REDACTED = "***REDACTED***"
-_SENSITIVE_FLAG_SUFFIXES = (
-    "-secret",
-    "-key",
-    "-token",
-    "-password",
-    "-passphrase",
-    "-credential",
-    "-credentials",
-    "-pat",
-    "-connection-string",
-    "-conn-string",
-    "-dsn",
-    "-cert",
-    "-bearer",
-    "-token-file",
-    "-key-file",
-    "-key-path",
-)
-_SENSITIVE_FLAGS = frozenset(
-    {
-        "--password",
-        "--pass",
-        "--token",
-        "--api-key",
-        "--key-file",
-        "--key",
-        "--secret",
-        "--passphrase",
-        "--credentials",
-        "-p",
-    }
-)
-
-
-def _sanitize_argv(command: List[str]) -> List[str]:
-    """Return a copy of ``command`` with credential-bearing argv values
-    replaced by ``***REDACTED***``.
-
-    Handles two shapes:
-    - ``["--password", "hunter2"]`` → the next element is redacted.
-    - ``["--password=hunter2"]`` → the RHS of ``=`` is redacted.
-
-    Sensitive flags are the exact entries in ``_SENSITIVE_FLAGS`` plus
-    anything ending in ``-secret``, ``-key``, ``-token``, ``-password``,
-    ``-passphrase`` (catches provider-specific variants like
-    ``--client-secret`` or ``--service-account-key``).
-    """
-    out: List[str] = []
-    redact_next = False
-    for arg in command:
-        if redact_next:
-            # Always redact the token after a sensitive flag. We do NOT
-            # skip tokens that look like flags: a secret value can
-            # legitimately start with '-', and a redaction function must
-            # fail safe (over-redact) rather than risk leaking a secret.
-            # The only cost is cosmetic — a valueless mode flag (e.g.
-            # databricks ``--token``) followed by another flag will see
-            # that next flag redacted in DEBUG logs. Harmless; never a
-            # missed secret.
-            out.append(_REDACTED)
-            redact_next = False
-            continue
-        if "=" in arg and arg.startswith("--"):
-            flag, _, _ = arg.partition("=")
-            if flag in _SENSITIVE_FLAGS or any(
-                flag.endswith(suffix) for suffix in _SENSITIVE_FLAG_SUFFIXES
-            ):
-                out.append(f"{flag}={_REDACTED}")
-                continue
-        if arg in _SENSITIVE_FLAGS or any(
-            arg.endswith(suffix) for suffix in _SENSITIVE_FLAG_SUFFIXES
-        ):
-            out.append(arg)
-            redact_next = True
-            continue
-        out.append(arg)
-    return out
+_sanitize_argv = sanitize_argv
 
 
 # Check for optional dependencies

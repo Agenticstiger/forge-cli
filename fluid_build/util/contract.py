@@ -965,9 +965,9 @@ def consumes_to_canonical_ports(
         if not consume_id:
             if logger is not None:
                 logger.warning(
-                    "Skipping consumes[%d]: missing required 'exposeId' field (keys=%s)",
+                    "Skipping consumes[%d]: missing required 'exposeId' field (%d keys)",
                     index,
-                    sorted(consume.keys()),
+                    len(consume),
                 )
             continue
 
@@ -1225,9 +1225,9 @@ def builds_to_canonical_input_ports(
             if logger is not None:
                 logger.warning(
                     "Skipping builds[%d].properties.source: missing 'kind' "
-                    "(can't derive source system id, keys=%s)",
+                    "(can't derive source system id, %d keys)",
                     build_index,
-                    sorted(source.keys()),
+                    len(source),
                 )
             continue
 

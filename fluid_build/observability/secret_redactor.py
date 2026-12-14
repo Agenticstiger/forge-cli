@@ -62,13 +62,24 @@ _CREDENTIAL_KEY_WORDS = (
     # as an assignment it would eat the text after ``MYSQL_PWD=<value>``)
     r"passwd|signing[_-]?key|hmac[_-]?key|"
     # the secret a keyed distortion (scale, shift, permute) draws its parameters from
-    r"distortion[_-]?key"
+    r"distortion[_-]?key|"
+    # the keys of an Azure connection string
+    r"account[_-]?key|shared[_-]?access[_-]?(?:key|signature)|"
+    # the variables the database clients read a password from
+    r"pgpassword|mysql_pwd"
 )
 
 _REDACTED = "***REDACTED***"
+# What the provider loggers write for a known value while their patterns still run: one
+# alphanumeric token with no space, ``;``, ``,``, ``}`` or ``]`` in it, so an assignment
+# whose value holds it is masked whole (a glued tail included), and it is turned into the
+# logger's own placeholder at the end. ``[REDACTED]`` itself ends an assignment at its ``]``.
+KNOWN_VALUE_SENTINEL = "REDACTEDKNOWNVALUE0"
 # Substring-match list: a mapping/env key is sensitive when any entry is
 # a substring of the lower-cased key name. Keep alphabetically sorted.
 _SENSITIVE_KEY_PARTS = (
+    "account_key",
+    "accountkey",
     "api_key",
     "apikey",
     # Bare ``auth`` — a dict key literally named ``auth`` carries the
@@ -107,6 +118,7 @@ _SENSITIVE_KEY_PARTS = (
     # part. Wholesale-masks the whole JAAS string (RFC-streaming-extension §6.8).
     "jaas",
     "jwt",
+    "mysql_pwd",
     "oauth_token",
     "passwd",
     "password",
@@ -115,6 +127,10 @@ _SENSITIVE_KEY_PARTS = (
     "routing_key",
     "routingkey",
     "secret",
+    "shared_access_key",
+    "sharedaccesskey",
+    "shared_access_signature",
+    "sharedaccesssignature",
     "session_token",
     "signing_key",
     "signingkey",
@@ -169,6 +185,9 @@ _JWT_RE = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]*)+
 # header. Bounded, so a segment of many cannot cost a decode each.
 _GLUED_HEADER_TRIES = 6
 _BEARER_RE = re.compile(r"(?i)\b(Bearer\s+)([^\s,;]+)")
+# An ``Authorization: Basic <base64 user:password>`` header in plain text: the credential
+# follows the word ``Basic``, which the assignment pattern would take for the value.
+_BASIC_AUTH_RE = re.compile(r"(?i)(\bAuthorization\s*[:=]\s*['\"]?Basic\s+)([A-Za-z0-9+/=_\-]{4,})")
 # SECURITY_REVIEW S-010: provider-specific token shapes. These don't
 # need surrounding assignment syntax — the string itself is distinctive
 # enough that any leak is a leak. Order matters: more-specific first so
@@ -185,6 +204,8 @@ _GITHUB_TOKEN_RE = re.compile(r"\bgh[oprsu]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-
 # Anthropic must run before OpenAI: ``sk-ant-...`` is a strict prefix of
 # the looser OpenAI ``sk-...`` shape, so the more specific pattern goes
 # first to keep the redacted span tight.
+_SIGNED_URL_SIG_RE = re.compile(r"(?i)(?<=[?&]sig=)[A-Za-z0-9%_\-]{16,256}")
+_TELEGRAM_BOT_TOKEN_RE = re.compile(r"\bbot[0-9]{6,12}:[A-Za-z0-9_\-]{30,64}")
 _PROVIDER_KEY_RES = (
     re.compile(r"\bsk-ant-[A-Za-z0-9-]{30,}"),  # Anthropic
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),  # OpenAI (incl. sk-proj-/sk-svcacct-/sk-admin-)
@@ -219,10 +240,13 @@ _PROVIDER_KEY_RES = (
         r"(?i)\bhttps?://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api(?:/v\d{1,2})?/webhooks/"
         r"\d{5,25}/[A-Za-z0-9_\-]{20,128}"
     ),
+    # A Telegram bot token, which a Bot API URL (``api.telegram.org/bot<token>/sendMessage``)
+    # carries in its path.
+    _TELEGRAM_BOT_TOKEN_RE,
     # A signed URL's signature (``sig=``): it alone lets the holder post to a Teams Workflows
     # webhook (``*.logic.azure.com/workflows/...``, ``*.api.powerplatform.com/...``) or read an
     # Azure SAS URL. The URL around it is kept.
-    re.compile(r"(?i)(?<=[?&]sig=)[A-Za-z0-9%_\-]{16,256}"),
+    _SIGNED_URL_SIG_RE,
     # An AWS Signature Version 4 ``Authorization`` value: the access key id, the signed headers
     # and the signature, which a request object's ``repr`` prints with the header.
     re.compile(
@@ -483,6 +507,22 @@ _KEY_VOCABULARY = frozenset(
     + (
         "aws_secret_access_key",
         "bearer",
+        # The key words the patterns and the provider layers anchor on that no part above
+        # holds: a registered value equal to one would rewrite the key and hide its value.
+        "api-key",
+        "basic",
+        "genie-key",
+        "hmac-key",
+        "integration-key",
+        "oauthtoken",
+        "pgpassword",
+        "privatekey",
+        "routing-key",
+        "secret-key",
+        "secret.key",
+        "sessiontoken",
+        "sig",
+        "signing-key",
         "credentials",
         "oauth-token",
         "private-key",
@@ -705,6 +745,10 @@ def register_secrets_from_payload(payload: Any, *, max_depth: int = 12) -> int:
 # whole URL would additionally mask the host, which is safe and useful to log).
 _SECRET_ENV_SUFFIXES = (
     "PASSWORD",
+    # the database clients' password variables; never ``_PWD`` or ``PWD``, which name a
+    # working directory (``PWD``, ``OLDPWD``, ``OLD_PWD``)
+    "DB_PWD",
+    "MYSQL_PWD",
     "PASSWD",
     "PASSPHRASE",
     # ``SECRET`` subsumes CLIENT_SECRET / *_SECRET; ``TOKEN`` subsumes
@@ -820,6 +864,19 @@ def redact_known_values(
     )
 
 
+def mask_assigned_tails(text: str, placeholder: str) -> str:
+    """``text`` with the value after ``placeholder=`` masked as well.
+
+    A registered value that is followed by ``=`` is a key (``ss=b&sig``) and what follows
+    the ``=`` is its value: both are masked, so a key written as a known value cannot
+    expose it. It runs once, after the patterns, so the patterns still see every key word
+    that follows a known value (``prod=1|password=...``).
+    """
+    if placeholder + "=" not in text:
+        return text
+    return re.sub(re.escape(placeholder) + r"=[^\s&;,\"']*", placeholder, text)
+
+
 def _redact_known_values(
     text: str, *, placeholder: str, extra: tuple[str, ...], short_values: bool = True
 ) -> str:
@@ -857,7 +914,9 @@ def _redact_known_values(
             # Held under a credential's key, at any length: masked where it stands as a whole
             # word (never inside ``development``), so the line around it survives.
             text = re.sub(
-                r"(?<![A-Za-z0-9_])" + re.escape(secret) + r"(?![A-Za-z0-9_])", placeholder, text
+                r"(?<![A-Za-z0-9_])" + re.escape(secret) + r"(?![A-Za-z0-9_])",
+                placeholder,
+                text,
             )
         elif secret in text:
             text = text.replace(secret, placeholder)
@@ -1107,7 +1166,14 @@ def _redact_url_userinfo(text: str, *, placeholder: str = _REDACTED) -> str:
 #: exactly as the global layer reads every credential key (:func:`_assignment_pattern`). The
 #: provider loggers (local, GCP, AWS) run it where the global layer has its full assignment
 #: pattern, so that a secret every layer knows by name is masked in each of them.
-_DISTORTION_KEY_ASSIGNMENT_RE = _assignment_pattern(r"distortion[_-]?key")
+# Besides the distortion key, the keys of an Azure connection string (``AccountKey=``,
+# ``SharedAccessKey=``, ``SharedAccessSignature=``): the global
+# layer holds them in ``_CREDENTIAL_KEY_WORDS``, the Snowflake twin in its own alternation, and
+# every layer that runs :func:`_redact_distortion_key` masks them the same way.
+_DISTORTION_KEY_ASSIGNMENT_RE = _assignment_pattern(
+    r"distortion[_-]?key|account[_-]?key|shared[_-]?access[_-]?(?:key|signature)|"
+    r"pgpassword|mysql_pwd"
+)
 
 
 def _mask_distortion_assignment(match: "re.Match[str]", placeholder: str) -> str:
@@ -1127,13 +1193,24 @@ def _redact_distortion_key(text: str, *, placeholder: str) -> str:
     """``text`` with the value of every ``distortion_key`` / ``distortionKey`` assignment
     replaced by ``placeholder`` (the key name, its separator and the quotes around the value
     are kept, so a masked JSON member is still a JSON member)."""
-    return _DISTORTION_KEY_ASSIGNMENT_RE.sub(
+    text = _DISTORTION_KEY_ASSIGNMENT_RE.sub(
         lambda match: _mask_distortion_assignment(match, placeholder), text
     )
+    # a Telegram bot token, which the path of a Bot API URL holds: the provider layers run
+    # this one function for the shapes the global layer knows by name
+    text = _TELEGRAM_BOT_TOKEN_RE.sub(placeholder, text)
+    # and the credential of a plain-text ``Authorization: Basic`` header
+    text = _BASIC_AUTH_RE.sub(lambda m: m.group(1) + placeholder, text)
+    # and a signed URL's ``sig=`` (an Azure SAS URL)
+    return _SIGNED_URL_SIG_RE.sub(placeholder, text)
 
 
 def redact_secret_text(
-    text: str, *, extra_secrets: Iterable[str] = (), short_values: bool = True
+    text: str,
+    *,
+    extra_secrets: Iterable[str] = (),
+    short_values: bool = True,
+    known_values: bool = True,
 ) -> str:
     """Redact secret-like substrings in plain text.
 
@@ -1145,6 +1222,11 @@ def redact_secret_text(
     A secret next to or inside a terminal control sequence is masked too
     (:func:`redact_through_terminal_readings`).
 
+    ``known_values=False`` runs the patterns only: the credentials this process holds (the
+    environment's ``*_PASSWORD`` values, say) are not looked for. A document written for others,
+    which must not depend on the environment that wrote it, asks for this; the default is
+    unchanged for every other layer.
+
     ``short_values=False``: a registered value shorter than 6 characters is not masked by its
     literal (see :func:`redact_known_values`); the ``key=value`` patterns still apply. Pass it
     only for the printed or emitted surfaces that ask for it (see
@@ -1155,24 +1237,37 @@ def redact_secret_text(
     # Read once: each reading of the text needs every value.
     held = tuple(extra_secrets) if extra_secrets else ()
     if not _holds_terminal_sequence(text):
-        return _redact_secret_text(text, extra_secrets=held, short_values=short_values)
+        return _redact_secret_text(
+            text, extra_secrets=held, short_values=short_values, known_values=known_values
+        )
     return redact_through_terminal_readings(
         text,
-        lambda part: _redact_secret_text(part, extra_secrets=held, short_values=short_values),
+        lambda part: _redact_secret_text(
+            part, extra_secrets=held, short_values=short_values, known_values=known_values
+        ),
         _REDACTED,
     )
 
 
 def _redact_secret_text(
-    text: str, *, extra_secrets: tuple[str, ...], short_values: bool = True
+    text: str,
+    *,
+    extra_secrets: tuple[str, ...],
+    short_values: bool = True,
+    known_values: bool = True,
 ) -> str:
     """:func:`redact_secret_text` on one reading of the text."""
     # Layer 1 FIRST: remove the literals we hold before any pattern gets a
     # chance to chew a value into a truncated fragment.
-    redacted = _redact_known_values(
-        text, placeholder=_REDACTED, extra=extra_secrets, short_values=short_values
+    redacted = (
+        _redact_known_values(
+            text, placeholder=_REDACTED, extra=extra_secrets, short_values=short_values
+        )
+        if known_values
+        else text
     )
     redacted = _BEARER_RE.sub(r"\1" + _REDACTED, redacted)
+    redacted = _BASIC_AUTH_RE.sub(r"\1" + _REDACTED, redacted)
     # PEM blocks first: a multiline key block can itself contain ``.``/``=``
     # runs that would otherwise be partially mangled by the token regexes.
     redacted = _PEM_PRIVATE_KEY_RE.sub(_REDACTED, redacted)
@@ -1194,7 +1289,7 @@ def _redact_secret_text(
     # would only catch an inner ``password=`` and leave a non-standard secret).
     redacted = _JAAS_CONFIG_RE.sub(r"\1" + _REDACTED + r"\3", redacted)
     redacted = _ASSIGNMENT_RE.sub(_mask_assignment, redacted)
-    return redacted
+    return mask_assigned_tails(redacted, _REDACTED)
 
 
 def _is_secret_holding_key(key: Any) -> bool:
@@ -1238,6 +1333,88 @@ def is_sensitive_key_name(name: str) -> bool:
     return _is_sensitive_key(name) or str(name).lower().replace("-", "_").startswith(
         _OPERATOR_SECRET_PREFIXES
     )
+
+
+# Command-line flags that carry a credential, and the cleaning of a command line (
+# SECURITY_REVIEW S-011): ``fluid auth`` logs argv through it and the ODPS export reads
+# the same rules, so they live here with no environment reads and no CLI imports.
+SENSITIVE_FLAG_SUFFIXES = (
+    "-secret",
+    "-key",
+    "-token",
+    "-password",
+    "-passphrase",
+    "-credential",
+    "-credentials",
+    "-pat",
+    "-connection-string",
+    "-conn-string",
+    "-dsn",
+    "-cert",
+    "-bearer",
+    "-token-file",
+    "-key-file",
+    "-key-path",
+)
+SENSITIVE_FLAGS = frozenset(
+    {
+        "--password",
+        "--pass",
+        "--token",
+        "--api-key",
+        "--key-file",
+        "--key",
+        "--secret",
+        "--passphrase",
+        "--credentials",
+        "-p",
+    }
+)
+
+
+def sanitize_argv(command: list[str]) -> list[str]:
+    """Return a copy of ``command`` with credential-bearing argv values
+    replaced by ``***REDACTED***``.
+
+    Handles two shapes:
+    - ``["--password", "hunter2"]`` → the next element is redacted.
+    - ``["--password=hunter2"]`` → the RHS of ``=`` is redacted.
+
+    Sensitive flags are the exact entries in ``SENSITIVE_FLAGS`` plus
+    anything ending in ``-secret``, ``-key``, ``-token``, ``-password``,
+    ``-passphrase`` (catches provider-specific variants like
+    ``--client-secret`` or ``--service-account-key``).
+    """
+    out: list[str] = []
+    redact_next = False
+    for arg in command:
+        if redact_next:
+            # Always redact the token after a sensitive flag. We do NOT
+            # skip tokens that look like flags: a secret value can
+            # legitimately start with '-', and a redaction function must
+            # fail safe (over-redact) rather than risk leaking a secret.
+            # The only cost is cosmetic: a valueless mode flag (e.g.
+            # databricks ``--token``) followed by another flag will see
+            # that next flag redacted in DEBUG logs. Harmless; never a
+            # missed secret.
+            out.append(_REDACTED)
+            redact_next = False
+            continue
+        if "=" in arg and arg.startswith("--"):
+            flag, _, _ = arg.partition("=")
+            if flag in SENSITIVE_FLAGS or any(
+                flag.endswith(suffix) for suffix in SENSITIVE_FLAG_SUFFIXES
+            ):
+                out.append(f"{flag}={_REDACTED}")
+                continue
+        if arg in SENSITIVE_FLAGS or any(
+            arg.endswith(suffix) for suffix in SENSITIVE_FLAG_SUFFIXES
+        ):
+            out.append(arg)
+            redact_next = True
+            continue
+        out.append(arg)
+    return out
 
 
 def redact_value(value: Any, *, short_values: bool = True) -> Any:

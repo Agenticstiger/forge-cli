@@ -1917,6 +1917,26 @@ class TestDriverReasonKeepsWordsThePasswordAlsoSpells:
         with pytest.raises(ConnectivityProbeError) as info:
             _run(monkeypatch, tmp_path, uri, _StubDiscoverer(error=RuntimeError(reason)))
         why = info.value.why or ""
+        if key == "pwd=":
+            # Not a key the assignment pattern knows: only the known value is masked.
+            assert f"connect failed: {key}***REDACTED***{after} dbname=postgres" in why, why
+            return
+        # A known value followed by more characters is masked through the end of its
+        # token (up to a space or a delimiter): it fails closed, so nothing of the
+        # value or of what is glued to it survives, and the next word is untouched.
+        assert why.startswith(f"connect failed: {key}***REDACTED*** dbname=postgres"), why
+        assert "x9" not in why, why
+
+    @pytest.mark.parametrize("key", ["PGPASSWORD=", "pgpassword=", "MYSQL_PWD="])
+    @pytest.mark.parametrize("after", [";next=1", ",next=1", "}"])
+    def test_a_delimiter_ends_the_masked_value_and_what_follows_it_is_kept(
+        self, monkeypatch, tmp_path, key, after
+    ):
+        uri = "postgresql://postgres:postgres@127.0.0.1:1/postgres"  # pragma: allowlist secret
+        reason = f"connect failed: {key}postgres{after} dbname=postgres"
+        with pytest.raises(ConnectivityProbeError) as info:
+            _run(monkeypatch, tmp_path, uri, _StubDiscoverer(error=RuntimeError(reason)))
+        why = info.value.why or ""
         assert f"connect failed: {key}***REDACTED***{after} dbname=postgres" in why, why
 
 

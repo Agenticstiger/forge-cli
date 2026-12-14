@@ -17,10 +17,13 @@ from typing import Any, Dict, List
 from fluid_build.observability.secret_redactor import (
     _ORACLE_JDBC_RE,
     _URL_TOKEN_USERINFO_RE,
+    KNOWN_VALUE_SENTINEL,
+    _redact_distortion_key,
     _redact_jose_tokens,
     _redact_known_values,
     _redact_url_userinfo,
     is_sensitive_key_name,
+    mask_assigned_tails,
     redact_through_terminal_readings,
 )
 
@@ -63,6 +66,8 @@ SENSITIVE_PATTERNS = [
     re.compile(r'"refresh_token":\s*"[^"]*"', re.IGNORECASE),
     re.compile(r"Authorization:\s*Bearer\s+[^\s]+", re.IGNORECASE),
     re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE),
+    # a plain-text ``Authorization: Basic <base64 user:password>`` header (mirrors the global layer)
+    re.compile(r"\bAuthorization\s*[:=]\s*['\"]?Basic\s+[A-Za-z0-9+/=_\-]{4,}", re.IGNORECASE),
     # Opsgenie's API key as its Authorization header carries it, ahead of the assignment
     # pattern, which would take ``GenieKey`` for the value: mirrors the global layer.
     re.compile(r"(?i)\bGenieKey\s{1,8}[A-Za-z0-9-]{20,128}"),
@@ -148,6 +153,9 @@ SENSITIVE_PATTERNS = [
         # the short and run-together spellings of a password, and the keys that sign (mirrors
         # the global layer)
         r"passwd|signing[_-]?key|hmac[_-]?key|distortion[_-]?key|"
+        # the keys of an Azure connection string (mirrors the global layer)
+        r"account[_-]?key|shared[_-]?access[_-]?(?:key|signature)|"
+        r"pgpassword|mysql_pwd|"
         # an Iceberg REST catalog's OAuth2 ``credential`` (``<client id>:<secret>``), as a
         # local Spark run's configuration sets it (build_runners/spark/_local.py)
         r"credentials?"
@@ -256,6 +264,12 @@ SENSITIVE_KEYS = {
     "aws_secret_key",
     "aws_secret_access_key",
     "azure_sas_token",
+    "account_key",
+    "accountkey",
+    "shared_access_key",
+    "sharedaccesskey",
+    "shared_access_signature",
+    "sharedaccesssignature",
     "connection_string",
     "connection_url",
     "conn_str",
@@ -345,7 +359,11 @@ def _redact_string(text: str) -> str:
     # Layer 1 — literal match on known credentials. Delimiter-agnostic: a
     # password containing ``;`` ``,`` ``}`` ``]`` ``"`` ``&`` or a space is
     # masked whole, which no assignment pattern can guarantee.
-    redacted = _redact_known_values(text, placeholder="[REDACTED]", extra=())
+    # A known value becomes a token with no delimiter in it (``KNOWN_VALUE_SENTINEL``), so
+    # the patterns below see it as one word and mask a tail glued to it; the logger's own
+    # placeholder is written last. The literal pass runs first, on the whole value.
+    redacted = _redact_known_values(text, placeholder=KNOWN_VALUE_SENTINEL, extra=())
+    redacted = _redact_distortion_key(redacted, placeholder="[REDACTED]")
     # JWTs, JWSs and JWEs: the global layer's rule, so a dotted table name survives
     # here exactly as it does there.
     redacted = _redact_jose_tokens(redacted, placeholder="[REDACTED]")
@@ -371,7 +389,8 @@ def _redact_string(text: str) -> str:
         else:
             redacted = pattern.sub("[REDACTED]", redacted)
 
-    return redacted
+    redacted = mask_assigned_tails(redacted, KNOWN_VALUE_SENTINEL)
+    return redacted.replace(KNOWN_VALUE_SENTINEL, "[REDACTED]")
 
 
 def _redact_object(value: Any) -> Any:

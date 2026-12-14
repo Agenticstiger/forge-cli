@@ -14,10 +14,12 @@ from typing import Any, Dict, List
 
 from fluid_build.observability.secret_redactor import (
     _ORACLE_JDBC_RE,
+    KNOWN_VALUE_SENTINEL,
     _redact_distortion_key,
     _redact_known_values,
     _redact_url_userinfo,
     is_sensitive_key_name,
+    mask_assigned_tails,
     redact_through_terminal_readings,
 )
 
@@ -111,18 +113,20 @@ def _redact_string(text: str) -> str:
     # record's ``ctx`` goes out through here, and a JSON log formatter renders
     # it. An exception's text gets the full shared redactor where the provider
     # logs it (``local.py``).
-    redacted = _redact_known_values(text, placeholder="[REDACTED]", extra=())
+    # A known value becomes a token with no delimiter in it (``KNOWN_VALUE_SENTINEL``), so
+    # the patterns below see it as one word and mask a tail glued to it; the logger's own
+    # placeholder is written last. The literal pass runs first, on the whole value.
+    redacted = _redact_known_values(text, placeholder=KNOWN_VALUE_SENTINEL, extra=())
+    redacted = _redact_distortion_key(redacted, placeholder="[REDACTED]")
     redacted = _redact_url_userinfo(redacted, placeholder="[REDACTED]")
     redacted = _DB_URL_PASSWORD_RE.sub(r"\1[REDACTED]\2", redacted)
     redacted = _ORACLE_JDBC_RE.sub(r"\1[REDACTED]\2", redacted)  # jdbc:oracle:thin:user/pw@host
 
-    # The secret a keyed distortion draws its parameters from, as every other layer masks it.
-    redacted = _redact_distortion_key(redacted, placeholder="[REDACTED]")
-
     for pattern in SENSITIVE_PATTERNS:
         redacted = pattern.sub("[REDACTED]", redacted)
 
-    return redacted
+    redacted = mask_assigned_tails(redacted, KNOWN_VALUE_SENTINEL)
+    return redacted.replace(KNOWN_VALUE_SENTINEL, "[REDACTED]")
 
 
 def redact_dict(data: Dict[str, Any], max_depth: int = 10) -> Dict[str, Any]:

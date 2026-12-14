@@ -37,12 +37,18 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
+from urllib.parse import unquote
 
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
+
+# The FLUID rule type -> ODPS data-quality dimension table lives with the ODCS
+# quality mapper: both standards name the same dimensions, so one table serves.
+from fluid_build.providers.odcs.mappers.quality import _DQ_LIBRARY_METRICS
 from fluid_build.util.contract import (
     consumes_to_canonical_ports,
     get_contract_version,
@@ -55,11 +61,17 @@ from fluid_build.util.contract import (
 
 # Import optional validator module
 try:
-    from .validator import validate_opds_structure
+    from .validator import conforms, is_uri, validate_opds_structure
 
     VALIDATOR_AVAILABLE = True
 except ImportError:
     VALIDATOR_AVAILABLE = False
+
+    def is_uri(value: object) -> bool:  # type: ignore[misc]
+        return isinstance(value, str) and "://" in value
+
+    def conforms(value: object, fmt: str) -> bool:  # type: ignore[misc]
+        return isinstance(value, str) and (fmt != "email" or "@" in value)
 
 
 def _now_iso() -> str:
@@ -72,11 +84,16 @@ def _now_date() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
-def _to_date(value: str) -> str:
-    """Truncate an ISO datetime or date string to date-only (YYYY-MM-DD)."""
-    if value and len(value) >= 10:
+def _to_date(value: Any) -> str:
+    """Truncate an ISO datetime or date string to date-only (YYYY-MM-DD). A YAML
+    date or datetime (``created_at: 2024-01-01`` loads as one) is read as it is."""
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, str) and len(value) >= 10:
         return value[:10]
-    return value or _now_date()
+    return value if isinstance(value, str) and value else _now_date()
 
 
 def _safe_get(obj: Any, *keys: str, default: Any = None) -> Any:
@@ -163,14 +180,10 @@ _LF_FORMAT_MAP = {
     "graphql": "GraphQL",
     "mcp": "MCP",
     "toon": "TOON",
-    # SQL / Parquet / Avro / ORC have no native LF equivalent; map to JSON
-    # as the closest interchange representation.
-    "sql": "JSON",
-    "parquet": "JSON",
-    "avro": "JSON",
-    "orc": "JSON",
 }
-_LF_DEFAULT_FORMAT = "JSON"
+# Parquet, Avro, ORC, Delta, Iceberg and SQL have no ODPS ``format`` value, so
+# the data access item leaves ``format`` out for them. Writing JSON for a
+# Parquet file would be false.
 
 
 def _map_lf_status(value: Optional[str]) -> str:
@@ -180,16 +193,576 @@ def _map_lf_status(value: Optional[str]) -> str:
     return _LF_STATUS_MAP.get(str(value).strip().lower(), _LF_DEFAULT_STATUS)
 
 
-def _map_lf_format(value: Optional[str]) -> str:
-    """Map a free-form FLUID/binding format to the LF v4.1 format enum."""
+def _map_lf_format(value: Optional[str]) -> Optional[str]:
+    """Map a FLUID/binding format to the ODPS v4.1 ``format`` enum, or ``None``
+    when the enum has no value for it."""
     if not value:
-        return _LF_DEFAULT_FORMAT
+        return None
     key = str(value).strip().lower()
     # Honour values already inside the enum (case-insensitive).
     for canonical in _LF_FORMAT_ENUM:
         if canonical.lower() == key:
             return canonical
-    return _LF_FORMAT_MAP.get(key, _LF_DEFAULT_FORMAT)
+    return _LF_FORMAT_MAP.get(key)
+
+
+# ODPS v4.1 data-quality dimensions (``$defs.DQDimension.dimension``).
+_ODPS_DQ_DIMENSIONS = (
+    "accuracy",
+    "completeness",
+    "conformity",
+    "consistency",
+    "coverage",
+    "timeliness",
+    "validity",
+    "uniqueness",
+)
+
+# ``outputPortType`` guidance from the location kind.
+_SQL_PLATFORMS = frozenset(
+    {
+        "bigquery",
+        "snowflake",
+        "databricks",
+        "redshift",
+        "duckdb",
+        "postgres",
+        "postgresql",
+        "pgvector",
+        "mysql",
+        "athena",
+        "glue",
+    }
+)
+_FILE_PLATFORMS = frozenset({"local", "gcs", "s3", "adls", "azure_blob", "sftp"})
+_API_PLATFORMS = frozenset({"rest", "http", "https", "api"})
+_FILE_FORMATS = frozenset(
+    {"csv", "tsv", "parquet", "avro", "orc", "json", "jsonl", "xml", "excel", "xlsx", "zip"}
+)
+
+
+_URL_START = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*)://(.*)", re.DOTALL)
+_URL_IN_TEXT = re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]{0,63}://\S+")
+_TRAILING_PUNCTUATION = ".,;:!)]}>'\""
+
+#: A key names a secret when one of its words is one of these, a word holds one of
+#: ``_SECRET_IN_WORD``, or two or three of its words are a sequence below. ``key`` alone (a
+#: stream's message key, an object key), ``author`` and ``authentication`` do not.
+_SECRET_IN_WORD = ("password", "passwd", "passphrase", "secret", "credential")
+_SECRET_WORDS = frozenset(
+    {
+        "pwd", "pw", "pass", "token", "apikey", "accesskey", "privatekey", "sas", "auth",
+        "authorization", "bearer", "cookie", "jwt", "sig", "signature", "dsn", "keyfile",
+        "sharedaccesssignature", "connectionstring", "connstr",
+    }
+)  # fmt: skip
+_SECRET_SEQUENCES = frozenset(
+    {
+        ("api", "key"), ("access", "key"), ("private", "key"), ("account", "key"),
+        ("master", "key"), ("storage", "key"), ("ssh", "key"), ("signing", "key"),
+        ("hmac", "key"), ("encryption", "key"), ("routing", "key"), ("integration", "key"),
+        ("shared", "access", "key"), ("shared", "access", "signature"),
+        ("connection", "string"), ("conn", "str"), ("service", "account", "json"),
+        ("service", "account", "key"), ("key", "file"),
+    }
+)  # fmt: skip
+#: A key whose last word is one of these names where a secret lives (``secretRefs``,
+#: ``password_env``, ``secretArn``), not the secret itself: it stays when its value is
+#: a reference, and goes when its value is a literal.
+_REFERENCE_WORDS = frozenset({"ref", "refs", "name", "names", "env", "arn", "id", "ids", "manager"})
+#: A value that only points at an environment variable is not a secret either.
+_ENV_PLACEHOLDER = re.compile(
+    r"\s*(?:\{\{\s*env\.[A-Za-z_][A-Za-z0-9_]*\s*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})\s*"
+)
+_ENV_VAR_NAME = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
+_K8S_NAME = re.compile(r"[a-z0-9][-a-z0-9.]*[a-z0-9]")
+_URI_REFERENCE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s@]*")
+_FIELD_SELECTOR = re.compile(r"[A-Za-z0-9_.\-]+")
+_FILE_REFERENCE = re.compile(r"file://[^\s?#;@]*")
+
+
+def _key_words(name: str) -> List[str]:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    return [w for w in re.split(r"[^a-z0-9]+", spaced.lower()) if w]
+
+
+def _words_name_a_secret(words: List[str]) -> bool:
+    if any(part in w for w in words for part in _SECRET_IN_WORD):
+        return True
+    if any(w in _SECRET_WORDS for w in words):
+        return True
+    return any(
+        tuple(words[i : i + n]) in _SECRET_SEQUENCES
+        for n in (2, 3)
+        for i in range(len(words) - n + 1)
+    )
+
+
+def is_secret_key(name: str) -> bool:
+    """True when the dict key ``name`` names a secret value."""
+    words = _key_words(name)
+    return bool(words) and words[-1] not in _REFERENCE_WORDS and _words_name_a_secret(words)
+
+
+def is_secret_reference_key(name: str) -> bool:
+    """True when ``name`` names where a secret lives (``secretRef``, ``password_env``)."""
+    words = _key_words(name)
+    return len(words) > 1 and words[-1] in _REFERENCE_WORDS and _words_name_a_secret(words[:-1])
+
+
+def _is_uri_reference(text: str) -> bool:
+    """Whether ``text`` is a ``scheme://`` pointer that carries no secret: a URI that
+    :func:`safe_url` would write unchanged (no userinfo, query or ``;params``), or a
+    ``file://`` path. A fragment stays only as a bare field name (``vault://kv/path#field``),
+    so a secret written as a field name (``#S3CR3T``) is kept as the selector it looks like;
+    a fragment with ``=``, ``&``, ``/``, ``?`` or ``@`` is not a reference."""
+    base, hash_mark, fragment = text.partition("#")
+    if hash_mark and not _FIELD_SELECTOR.fullmatch(fragment):
+        return False
+    if _FILE_REFERENCE.fullmatch(base):
+        return _redacted(base) == base
+    return safe_url(base) == base
+
+
+def _looks_like_reference(value: Any) -> bool:
+    """Whether every value is a pointer to a secret, not a secret: an env
+    placeholder, a ``scheme://`` reference without userinfo, an ARN, an environment
+    variable name, or a Kubernetes-style name (it holds a ``-`` or ``.``)."""
+    if isinstance(value, (list, tuple)):
+        return bool(value) and all(_looks_like_reference(v) for v in value)
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if _ENV_PLACEHOLDER.fullmatch(text) or _ENV_VAR_NAME.fullmatch(text):
+        return True
+    if _URI_REFERENCE.fullmatch(text):
+        return _is_uri_reference(text)
+    if re.fullmatch(r"arn:[a-z0-9-]+:[a-z0-9-]+:[a-z0-9-]*:[0-9]*:\S+", text):
+        return True
+    return bool(_K8S_NAME.fullmatch(text)) and ("-" in text or "." in text)
+
+
+def _redacted(text: str) -> str:
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    # Patterns only: the export must not depend on the credentials the environment that
+    # runs it holds (a ``POSTGRES_PASSWORD=postgres`` would hide every ``postgres``).
+    return redact_secret_text(text, known_values=False)
+
+
+_HOST = r"[A-Za-z0-9._~\-]+|\[[0-9A-Fa-f:.]+(?:%25[A-Za-z0-9._~\-]+)?\]"
+_AUTHORITY = re.compile(rf"(?:{_HOST})(?::[0-9]{{1,5}})?")
+#: A BigQuery authority is a project id, which may be ``domain:project``.
+_BIGQUERY_AUTHORITY = re.compile(r"[A-Za-z0-9._:~\-]+")
+
+
+def _decoded(text: str) -> str:
+    """``text`` percent-decoded until it stops changing (at most three rounds), so
+    ``%253F`` is read as the ``?`` it hides."""
+    for _ in range(3):
+        again = unquote(text)
+        if again == text:
+            break
+        text = again
+    return text
+
+
+def safe_url(text: str) -> Optional[str]:
+    """``text`` as scheme, host, port and path only, or ``None``.
+
+    An allowlist: userinfo, query, ``;params`` and fragment are dropped, so a
+    password, signature or token cannot ride along, and so is a path that holds a
+    token the secret redactor knows. It fails closed: ``None`` for text with
+    whitespace, a control character or a backslash, for an ``@`` that follows a
+    ``/``, ``?``, ``#`` or ``;`` (a password or query that bends the host), for a port
+    that is not digits, for a host with anything but host characters, for no
+    ``scheme://`` (a relative path, ``urn:``, ``mailto:``), for ``file:``, an empty
+    host, and anything that is not a URI. The authority starts after the LAST ``@``.
+    """
+    match = _URL_START.fullmatch(text.strip())
+    if not match:
+        return None
+    scheme, rest = match.group(1).lower(), match.group(2)
+    if scheme == "file" or len(scheme) < 2 or re.search(r"[\s\\\x00-\x1f\x7f]", rest):
+        return None
+    if "@" in rest:
+        before, _, rest = rest.rpartition("@")
+        if any(c in before for c in "/?#;"):
+            return None
+    for mark in "?#;":
+        rest = rest.split(mark, 1)[0]
+    authority, slash, path = rest.partition("/")
+    pattern = _BIGQUERY_AUTHORITY if scheme == "bigquery" else _AUTHORITY
+    if not pattern.fullmatch(authority):
+        return None
+    # An encoded ``?`` or ``#`` in the path (``x%3Fpassword=``, ``x%23token``) is a
+    # query or fragment in disguise, so the URL fails closed.
+    decoded_path = _decoded(path)
+    # After the three rounds nothing may still decode: a fourth layer hides a ``?`` as well.
+    if (
+        any(mark in decoded_path for mark in "?#@;")
+        or "%25" in decoded_path
+        or unquote(decoded_path) != decoded_path
+    ):
+        return None
+    result = f"{scheme}://{authority}{slash}{path}"
+    # The path is read as written and as decoded: a token the redactor knows fails.
+    decoded = _decoded(result)
+    if not is_uri(result) or _redacted(result) != result or _redacted(decoded) != decoded:
+        return None
+    return result
+
+
+_DROP = object()
+
+#: ``name:password@host`` in text, in any dress (``redis:pw@h``, ``http:/u:pw@h``, ``:/u:pw@h``,
+#: ``a//u:pw@h``, ``(//u:pw@h)``): a credential with no authority to cut it from. The match
+#: starts at the start of a word, and not right after ``://``, where :func:`safe_url` cuts the
+#: userinfo of a real URL.
+_NAME_PASSWORD_AT = re.compile(r"(?<![^\s/@:])([^\s/@:]{1,256}):([^\s/@]{1,256})@\S")
+#: ``image:tag@sha256:<hex>`` (a pinned image) and ``06:00@UTC`` (a clock time) are not credentials.
+_IMAGE_DIGEST = re.compile(r"sha\d+:[0-9a-fA-F]*[a-fA-F]")
+_CLOCK_TIME = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?")
+#: ``//user@host`` with no scheme and no password.
+_SCHEME_RELATIVE_USERINFO = re.compile(r"(?<![A-Za-z0-9+.\-:/])//[^\s/@]{1,256}@")
+
+
+def _holds_opaque_userinfo(text: str) -> bool:
+    """Whether ``text`` holds a ``name:password@host`` credential. A plain
+    ``mailto:name@host`` address is not one; ``mailto:name:password@host`` is, and so is
+    ``Contact:name@host``, which no space separates."""
+    if _SCHEME_RELATIVE_USERINFO.search(text):
+        return True
+    for found in _NAME_PASSWORD_AT.finditer(text):
+        if text[max(0, found.start() - 3) : found.start()] == "://":
+            continue
+        scheme = re.search(r"[A-Za-z][A-Za-z0-9+.\-]*$", found.group(1))
+        if scheme and scheme.group(0).lower() == "mailto" and ":" not in found.group(2):
+            continue
+        if _IMAGE_DIGEST.match(text, found.end() - 1) or _CLOCK_TIME.fullmatch(
+            f"{found.group(1)}:{found.group(2)}"
+        ):
+            continue
+        return True
+    return False
+
+
+def _scrub_text(text: str) -> Any:
+    """A string that is a URL, as :func:`safe_url` (or ``_DROP``). In longer text every
+    URL that :func:`safe_url` accepts is replaced by its cut form (scheme, host, port,
+    path), which keeps the text; a URL it refuses, or a result that still holds a
+    ``scheme:userinfo@host`` credential or a ``://`` with an ``@`` after it, drops the
+    whole string."""
+    if _holds_opaque_userinfo(text):
+        return _DROP
+    if "://" not in text:
+        return text
+    if _URL_START.fullmatch(text.strip()):
+        return safe_url(text) or _DROP
+
+    failed = False
+
+    def replace(found: "re.Match[str]") -> str:
+        nonlocal failed
+        url = found.group(0)
+        bare = url.rstrip(_TRAILING_PUNCTUATION)
+        safe = safe_url(bare)
+        failed = failed or safe is None
+        return (safe or "") + url[len(bare) :]
+
+    cut = _URL_IN_TEXT.sub(replace, text)
+    if failed or _holds_opaque_userinfo(cut) or _at_after_a_scheme(cut):
+        return _DROP
+    return cut
+
+
+def _at_after_a_scheme(text: str) -> bool:
+    """Whether an ``@`` comes anywhere after the first ``://`` in ``text``. This is what
+    ``re.search(r"://.*@", text, re.DOTALL)`` answers, in linear time: that regex retries
+    ``.*`` from every ``://`` and is quadratic on text with many of them and no ``@``."""
+    start = text.find("://")
+    return start != -1 and text.find("@", start + 3) != -1
+
+
+_QUERY_PAIR = re.compile(r"(?:^|[?&])([A-Za-z0-9_.\-]{1,64})=")
+
+
+def _query_names_a_secret(text: str) -> bool:
+    """Whether ``text`` is query-string shaped and one of its parameters names a
+    secret (``sv=1&sig=...``): the redactor knows only a long ``sig=`` value."""
+    return " " not in text and any(is_secret_key(n) for n in _QUERY_PAIR.findall(text))
+
+
+_ODBC_PASSWORD = re.compile(r"(?i)(?:^|[;\s])(?:pwd|pw|pass)\s*=")
+_LOOKS_LIKE_A_COMMAND = re.compile(r"(?<![A-Za-z0-9])[-/][A-Za-z]|--[A-Za-z]")
+#: Words end at whitespace, and before a flag: ``--x`` or ``---x`` anywhere, ``-x`` after a
+#: character that is not a letter, a digit or a dash, and ``/x`` after such a character
+#: unless it is the second slash of ``://`` (``x&--password``, ``x_--password``, ``x)-p``,
+#: ``x//p:...``; ``<b>--password</b>`` splits off ``/b>``; ``https://auth.example.com`` stays).
+_WORD_BREAK = re.compile(
+    r"\s+|(?<!-)(?=-{2,}[A-Za-z])|(?<=[^A-Za-z0-9\s\-])(?=-[A-Za-z])"
+    r"|(?<=[^A-Za-z0-9\s\-])(?<!:/)(?=/[A-Za-z])"
+)
+
+
+def _is_ascii_alnum(char: str) -> bool:
+    return char.isascii() and char.isalnum()
+
+
+def _clean_word(word: str) -> str:
+    """``word`` without what wraps it: every character that is not an ASCII letter or digit
+    at the end, and at the start all but a leading run of ``-`` or a single leading ``/``
+    (``**--x**``, ``\u00ab--x\u00bb``, ``_--x_``). One pass from each end, so a long run of
+    punctuation costs a linear scan."""
+    start = 0
+    while start < len(word) and not _is_ascii_alnum(word[start]):
+        start += 1
+    prefix, rest = word[:start], word[start:]
+    keep = ""
+    if prefix:
+        dashes = len(prefix) - len(prefix.rstrip("-"))
+        if dashes:
+            keep = "-" * dashes
+        elif prefix.endswith("/"):
+            keep = "/"
+    out = keep + rest
+    end = len(out)
+    while end and not _is_ascii_alnum(out[end - 1]):
+        end -= 1
+    return out[:end]
+
+
+#: shlex is quadratic on quote-dense text; above this the word split alone is read.
+_SHLEX_LIMIT = 64 * 1024
+_LABEL_KEYS = ("name", "key", "parametername", "parameterkey", "optionname", "variable", "label")
+_VALUE_KEYS = ("value", "val", "default", "parametervalue")
+
+log = logging.getLogger(__name__)
+
+
+def _is_secret_flag(arg: Any) -> bool:
+    """Whether ``arg`` is a command-line flag (``-x``, ``--x``, ``/x``) that carries a
+    secret: by the flag rules ``fluid auth`` uses to clean a command line, or because its
+    name is a secret key name (``--client_secret``, ``--pwd``, ``/p:x``)."""
+    if not (isinstance(arg, str) and len(arg) > 1 and arg[0] in "-/"):
+        return False
+    from fluid_build.observability.secret_redactor import (
+        SENSITIVE_FLAG_SUFFIXES as _SENSITIVE_FLAG_SUFFIXES,
+    )
+    from fluid_build.observability.secret_redactor import SENSITIVE_FLAGS as _SENSITIVE_FLAGS
+
+    bare = arg.lstrip("-/").split("=")[0].split(":")[0]
+    if not bare or (arg[0] == "/" and "/" in bare):
+        return False  # a path, not a flag
+    dashed = f"--{bare}".lower()
+    return (
+        f"-{bare}".lower() in _SENSITIVE_FLAGS
+        or dashed in _SENSITIVE_FLAGS
+        or any(dashed.endswith(suffix) for suffix in _SENSITIVE_FLAG_SUFFIXES)
+        or is_secret_key(bare)
+    )
+
+
+def _carries_a_credential_inline(arg: Any) -> bool:
+    """``-pSECRET`` (mysql's attached password) and ``-uuser:secret`` / ``--user=u:secret``
+    (curl's credential), which have no separate value token."""
+    if not isinstance(arg, str):
+        return False
+    if arg.startswith("-p") and not arg.startswith("--") and len(arg) > 2:
+        return True
+    if arg.startswith("-u") and not arg.startswith("--") and ":" in arg[2:]:
+        return True
+    return arg.lower().startswith("--user=") and ":" in arg
+
+
+def _argv_without_secrets(items: List[Any]) -> List[Any]:
+    """``items`` without a secret flag and its value (``--password X`` and ``--token=X``
+    go whole). Only an item that starts with ``-`` or ``/`` is read as a flag; every other
+    item stays, whatever its type. A ``-u`` or ``--user`` value holding ``:`` is a
+    credential (``curl -u user:secret``)."""
+    out: List[Any] = []
+    i = 0
+    while i < len(items):
+        item = items[i]
+        if _carries_a_credential_inline(item):
+            i += 1
+            continue
+        if item in ("-u", "--user"):
+            following = items[i + 1] if i + 1 < len(items) else None
+            if isinstance(following, str) and ":" in following:
+                i += 2
+                continue
+        if _is_secret_flag(item):
+            inline = "=" in item or ":" in item[1:]
+            i += 1 if inline else 2
+            continue
+        out.append(item)
+        i += 1
+    return out
+
+
+def _command_string_holds_a_secret(text: str) -> bool:
+    """Whether ``text`` is a command line that has a secret flag. It is read as a shell
+    line (when short enough and when it parses) and word by word, with the quotes taken
+    off every word, so a quoted flag (``'--password' x``) or an apostrophe that pairs
+    with a later quote cannot hide one. Text that does not parse is never dropped for
+    that alone."""
+    import shlex
+
+    if not _LOOKS_LIKE_A_COMMAND.search(text):
+        return False
+    readings: List[List[str]] = [[_clean_word(word) for word in _WORD_BREAK.split(text) if word]]
+    if len(text) <= _SHLEX_LIMIT:
+        try:
+            readings.append([_clean_word(word) for word in shlex.split(text)])
+        except ValueError:
+            # Unbalanced quotes (an apostrophe in prose): the text is not a shell line,
+            # and the word-by-word reading above already covers it.
+            pass
+    return any(_argv_without_secrets(tokens) != tokens for tokens in readings)
+
+
+def _text_is_a_secret(text: str) -> bool:
+    return (
+        _redacted(text) != text
+        or _query_names_a_secret(text)
+        or bool(_ODBC_PASSWORD.search(text))
+        or _command_string_holds_a_secret(text)
+    )
+
+
+#: The sections of an ODPS v4.1 document a warning may name. A path is built from
+#: the contract's own keys, and a key that is left out can be the secret itself, so a
+#: warning names only one of these literals and never the path.
+_LOG_SECTIONS = {
+    "details": "details",
+    "dataAccess": "dataAccess",
+    "dataHolder": "dataHolder",
+    "dataQuality": "dataQuality",
+    "SLA": "SLA",
+    "_legacy": "_legacy",
+    "x-fluid": "x-fluid",
+}
+
+
+def _left_out(path: str, what: str) -> Any:
+    """Say that a value was left out, naming only its document section (never the
+    value, and never a key, which can be the secret itself), and return ``_DROP``."""
+    first = path.split(".", 1)[0].split("[", 1)[0]
+    log.warning(
+        "ODPS v4.1 export left out %s in %s", what, _LOG_SECTIONS.get(first, "the document")
+    )
+    return _DROP
+
+
+def _lowered(mapping: Mapping[Any, Any]) -> Dict[str, Any]:
+    return {k.lower(): v for k, v in mapping.items() if isinstance(k, str)}
+
+
+def sanitize(value: Any, path: str = "") -> Any:
+    """``value`` as the export may write it, or ``_DROP``.
+
+    Every string is reduced by :func:`safe_url` where it is a URL (or holds one) and
+    dropped where the secret redactor would change it, where it is a connection string
+    with ``Pwd=``, or where it is a command line with a secret flag. A dict key is held
+    to the same checks. A dict key that names a secret goes with its value, unless the
+    value is an environment placeholder; a key that names where a secret lives
+    (``secretRef``) stays only for a reference. An item ``{name: DB_PASSWORD, value: x}``
+    (``Name``/``Value``, ``ParameterKey``/``ParameterValue``, ``name``/``default``) goes
+    when its name names a secret, and a secret flag with its value goes from an argument
+    list. A dropped string is logged with its path and never its value.
+    """
+    if isinstance(value, str):
+        text = _scrub_text(value)
+        if text is _DROP or _text_is_a_secret(text):
+            return _left_out(path, "a string")
+        return text
+    if isinstance(value, Mapping):
+        lowered = _lowered(value)
+        label = next((lowered[k] for k in _LABEL_KEYS if isinstance(lowered.get(k), str)), None)
+        paired = next((lowered[k] for k in _VALUE_KEYS if k in lowered), None)
+        if label is not None and any(k in lowered for k in _VALUE_KEYS) and is_secret_key(label):
+            if not (isinstance(paired, str) and _ENV_PLACEHOLDER.fullmatch(paired)):
+                return _left_out(path, "a name and value pair")
+        out: Dict[Any, Any] = {}
+        for key, item in value.items():
+            here = f"{path}.{key}" if path else str(key)
+            if isinstance(key, str):
+                # A key is a string too: one the checks would change is left out.
+                if _scrub_text(key) != key or _text_is_a_secret(key):
+                    _left_out(here, "a key")
+                    continue
+                if is_secret_key(key):
+                    if not (isinstance(item, str) and _ENV_PLACEHOLDER.fullmatch(item)):
+                        _left_out(here, "a secret key")
+                        continue
+                elif is_secret_reference_key(key):
+                    if _looks_like_reference(item):
+                        out[key] = item
+                    else:
+                        _left_out(here, "a reference key")
+                    continue
+            cleaned = sanitize(item, here)
+            if cleaned is not _DROP:
+                out[key] = cleaned
+        # A container that dropping emptied goes with its parent key, so a schema that
+        # wants it non-empty (``description: {"en": ...}``) stays valid.
+        return out if out or not value else _DROP
+    if isinstance(value, (list, tuple)):
+        items = list(value)
+        if any(isinstance(i, str) and i[:1] in ("-", "/") for i in items):
+            items = _argv_without_secrets(items)
+        cleaned_items = [sanitize(i, f"{path}[{n}]") for n, i in enumerate(items)]
+        kept = [i for i in cleaned_items if i is not _DROP]
+        return kept if kept or not value else _DROP
+    return value
+
+
+def _date_or_none(value: Any) -> Optional[str]:
+    """``value`` when it is a date the schema's ``format: date`` accepts, else
+    ``None``: a value taken from a contract that fails its format is left out."""
+    return value if isinstance(value, str) and conforms(value, "date") else None
+
+
+def _present(value: Any) -> bool:
+    """False for the values that must not be written: None, "", [] and {}."""
+    return value is not None and value != "" and value != [] and value != {}
+
+
+def _expose_key(expose: Mapping[str, Any]) -> Optional[str]:
+    """The id an expose is named by: ``exposeId``, or ``id``."""
+    for name in ("exposeId", "id"):
+        value = expose.get(name)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _is_whole(text: str) -> bool:
+    """True when ``text`` reads as a whole number (``"100"``, ``"99.0"``)."""
+    try:
+        return float(text) == int(float(text))
+    except (ValueError, OverflowError):
+        return False
+
+
+def _description_text(description: Any) -> str:
+    """The ODPS ``description`` string for a FLUID ``description``.
+
+    A string stays as it is. Since FLUID 0.7.6 a description may be the object
+    ``{purpose, usage, limitations}``; the ODPS field is a string, so the object
+    becomes its ``purpose``. The official ODPS SDK (``open-data-products``,
+    ``contracts/product.py``) maps an ODCS description object the same way
+    (``_text(description) or _text(description_mapping.get("purpose"))``), and
+    FLUID's own schema says a plain-string description is the purpose.
+    """
+    if isinstance(description, str):
+        return description
+    if isinstance(description, Mapping):
+        purpose = description.get("purpose")
+        if isinstance(purpose, str):
+            return purpose
+    return ""
 
 
 def _env_legacy_opds(canonical_var: str, legacy_var: str, default: str) -> str:
@@ -432,6 +1005,8 @@ class OdpsProvider(BaseProvider):
         # Process each contract
         opds_artifacts: List[Dict[str, Any]] = []
         processing_errors: List[Dict[str, Any]] = []
+        validation_errors: List[str] = []
+        validated = False
 
         for i, contract in enumerate(contracts):
             try:
@@ -439,14 +1014,16 @@ class OdpsProvider(BaseProvider):
 
                 # Validate if enabled
                 if self.validate_output:
+                    validated = True
                     validation_result = self._validate_opds_artifact(opds_artifact)
                     if not validation_result["valid"]:
-                        self.logger.warning(
-                            "OPDS validation failed",
-                            extra={
-                                "contract_id": contract.get("id", f"contract_{i}"),
-                                "errors": validation_result["errors"],
-                            },
+                        # No contract text in the log: the errors are in the payload.
+                        self.logger.warning("ODPS v4.1 validation failed")
+                        prefix = (
+                            f"{contract.get('id', f'contract_{i}')}: " if len(contracts) > 1 else ""
+                        )
+                        validation_errors.extend(
+                            f"{prefix}{message}" for message in validation_result["errors"] or []
                         )
 
                 opds_artifacts.append(opds_artifact)
@@ -461,7 +1038,10 @@ class OdpsProvider(BaseProvider):
                     "error_type": type(e).__name__,
                 }
                 processing_errors.append(error_info)
-                self.logger.error("Failed to process contract", extra=error_info)
+                self.logger.error(
+                    "Failed to process contract",
+                    extra={"contract_index": i, "error_type": error_info["error_type"]},
+                )
 
         # Fail loudly when NOTHING could be mapped. The pre-2026-06 behaviour
         # collected the swallowed exceptions, built a payload whose
@@ -480,7 +1060,13 @@ class OdpsProvider(BaseProvider):
             )
 
         # Build final payload
-        payload = self._build_opds_payload(opds_artifacts, processing_errors)
+        payload = self._build_opds_payload(
+            opds_artifacts,
+            processing_errors,
+            validation=(
+                {"valid": not validation_errors, "errors": validation_errors} if validated else None
+            ),
+        )
 
         # Handle output
         if out and out != "-":
@@ -535,19 +1121,32 @@ class OdpsProvider(BaseProvider):
                         "type": self._map_fluid_kind_to_opds_type(
                             contract.get("kind", "DataProduct")
                         ),
-                        "created": _to_date(_safe_get(metadata, "created_at", default=_now_date())),
-                        "updated": _to_date(_safe_get(metadata, "updated_at", default=_now_date())),
-                        "description": contract.get("description", ""),
+                        "created": _date_or_none(
+                            _to_date(_safe_get(metadata, "created_at", default=_now_date()))
+                        ),
+                        "updated": _date_or_none(
+                            _to_date(_safe_get(metadata, "updated_at", default=_now_date()))
+                        ),
+                        "description": _description_text(contract.get("description", "")),
                         "valueProposition": metadata.get("value_proposition", ""),
                         "productVersion": self._extract_version_info(contract),
                         "categories": metadata.get("categories", []),
                         "tags": metadata.get("tags", []),
                     }
                 },
-                # Data Access methods
-                "dataAccess": self._extract_data_access_methods(contract.get("exposes", [])),
             },
         }
+
+        # A date left out for failing its format is not written as null.
+        for details in opds_artifact["product"]["details"].values():
+            for field in ("created", "updated"):
+                if details.get(field) is None:
+                    details.pop(field, None)
+
+        # Data access: an object keyed by profile name (``default`` first).
+        data_access = self._extract_data_access_methods(contract.get("exposes", []))
+        if data_access:
+            opds_artifact["product"]["dataAccess"] = data_access
 
         # Add optional OPDS sections
         sla_info = self._extract_sla_info(contract)
@@ -561,7 +1160,9 @@ class OdpsProvider(BaseProvider):
         # Add DataHolder information if available
         owner_info = metadata.get("owner", {})
         if owner_info:
-            opds_artifact["product"]["dataHolder"] = self._extract_data_holder_info(owner_info)
+            data_holder = self._extract_data_holder_info(owner_info, lang_code)
+            if data_holder:
+                opds_artifact["product"]["dataHolder"] = data_holder
 
         # Legacy flat fields and FLUID extensions live under product
         # to avoid root-level additionalProperties violation (OPDS v4.1
@@ -582,6 +1183,17 @@ class OdpsProvider(BaseProvider):
 
         # Preserve FLUID-specific metadata under product namespace
         opds_artifact["product"]["x-fluid"] = self._extract_fluid_extensions(contract)
+        # The ODPS description is a string, so a FLUID description object
+        # ({purpose, usage, limitations}) is written as its purpose above; the
+        # whole object stays here so usage and limitations are not lost.
+        if isinstance(contract.get("description"), Mapping):
+            opds_artifact["product"]["x-fluid"]["description"] = dict(contract["description"])
+
+        # Every string of the product is written as a URL reduced to scheme, host, port
+        # and path, and is left out where it is a secret (see :func:`sanitize`). A
+        # required field it takes out makes the document fail validation, which the
+        # export reports.
+        opds_artifact["product"] = sanitize(opds_artifact["product"])
 
         # Remove None values for cleaner output
         return {k: v for k, v in opds_artifact.items() if v is not None}
@@ -811,11 +1423,43 @@ class OdpsProvider(BaseProvider):
         if "sla" in metadata:
             sla.update(metadata["sla"])
 
-        # Default availability if not specified
-        if "availability" not in sla:
-            sla["availability"] = {"target": "99.9%", "measurementWindow": "monthly"}
+        # Only what the contract declares is written. No availability is
+        # invented; with nothing declared the caller leaves ``SLA`` out.
+        if not sla:
+            return {}
+
+        # ODPS v4.1: ``declarative`` is an object of named SlaDefinition, each
+        # with a ``dimensions`` array.
+        dimensions = self._sla_dimensions(sla)
+        if dimensions:
+            sla["declarative"] = {"default": {"dimensions": dimensions}}
 
         return sla
+
+    @staticmethod
+    def _sla_dimensions(sla: Mapping[str, Any]) -> List[Dict[str, Any]]:
+        """``SLADimension`` entries for the availability and the schedule."""
+        dimensions: List[Dict[str, Any]] = []
+        availability = sla.get("availability")
+        target = availability.get("target") if isinstance(availability, Mapping) else None
+        if isinstance(target, (int, float)) and not isinstance(target, bool):
+            target = str(target)
+        if isinstance(target, str) and target.strip():
+            objective = target.strip().rstrip("%").strip()
+            dimensions.append(
+                {
+                    "dimension": "uptime",
+                    "objective": int(float(objective)) if _is_whole(objective) else objective,
+                    "unit": "percent",
+                }
+            )
+        freshness = sla.get("freshness")
+        max_age = freshness.get("maxAgeHours") if isinstance(freshness, Mapping) else None
+        if isinstance(max_age, int) and not isinstance(max_age, bool):
+            dimensions.append(
+                {"dimension": "updateFrequency", "objective": max_age, "unit": "hours"}
+            )
+        return dimensions
 
     def _extract_lineage_info(self, contract: Mapping[str, Any]) -> Dict[str, Any]:
         """Extract data lineage information."""
@@ -976,94 +1620,168 @@ class OdpsProvider(BaseProvider):
 
     def _extract_data_access_methods(
         self, exposes: List[Mapping[str, Any]]
-    ) -> List[Dict[str, Any]]:
-        """Extract data access methods from exposes for OPDS v4.1."""
-        access_methods = []
+    ) -> Dict[str, Dict[str, Any]]:
+        """Data access items from exposes, as ODPS v4.1 writes them: an object
+        keyed by profile name whose values are ``DataAccessItem``.
 
-        for expose in exposes:
+        The first expose is ``default`` (ODPS 4.2 requires that key, 4.1 takes
+        any); each further expose is keyed by its id, made unique. A key whose
+        value is empty is left out, and so is an ``accessURL`` that is not a
+        URI: a local path stays in ``_legacy``.
+        """
+        access: Dict[str, Dict[str, Any]] = {}
+
+        for index, expose in enumerate(exposes or []):
             if not isinstance(expose, dict):
                 continue
             binding = get_expose_binding(expose)
-            location = get_expose_location(expose)
-
             if not binding:
                 continue
+            location = get_expose_location(expose)
+            expose_id = _expose_key(expose)
+            if expose_id is not None and sanitize(expose_id) != expose_id:
+                expose_id = None  # an id the checks would change is named by position
 
-            platform = binding.get("platform", "").lower()
-
-            # Determine output port type based on platform/binding
-            output_type = "API"
-            data_format = "JSON"
-
-            if platform in ("bigquery", "snowflake", "redshift", "postgres"):
-                output_type = "SQL"
-                # LF v4.1 format enum has no `SQL` entry; SQL query results
-                # are conveyed as JSON-shaped tuples by every spec consumer
-                # that supports `outputPortType: SQL` (per the LF examples).
-                data_format = "JSON"
-            elif platform == "gcs":
-                output_type = "file"
-                data_format = _safe_get(expose, "format", "CSV")
-            elif platform in ("rest", "http"):
-                output_type = "API"
-                data_format = "JSON"
-
-            access_method = {
-                "name": {"en": get_expose_id(expose) or "data_access"},
-                "description": {"en": expose.get("description", "Data access endpoint")},
-                "outputPortType": output_type,
-                # Map binding/derived format to the LF v4.1 enum.
-                "format": _map_lf_format(data_format),
+            item: Dict[str, Any] = {
+                "name": {"en": expose_id or "data_access"},
+                "description": {
+                    "en": _description_text(expose.get("description")) or "Data access endpoint"
+                },
+                "outputPortType": self._output_port_type(binding, location),
+                "format": _map_lf_format(binding.get("format") or expose.get("format")),
+                "accessURL": self._access_url(binding, location),
             }
+            item = {k: v for k, v in item.items() if _present(v)}
 
-            # Add location-based access URL if available
-            if location:
-                if isinstance(location, dict):
-                    # Construct access URL from location components
-                    if platform == "bigquery" and all(
-                        k in location for k in ["project", "dataset", "table"]
-                    ):
-                        access_method["accessURL"] = (
-                            f"bigquery://{location['project']}.{location['dataset']}.{location['table']}"
-                        )
-                    elif "url" in location:
-                        access_method["accessURL"] = location["url"]
-                    elif "path" in location:
-                        access_method["accessURL"] = location["path"]
-                elif isinstance(location, str):
-                    access_method["accessURL"] = location
+            key = "default" if not access else (expose_id or f"port{index + 1}")
+            unique, n = key, 2
+            while unique in access:
+                unique, n = f"{key}-{n}", n + 1
+            access[unique] = item
 
-            access_methods.append(access_method)
+        return access
 
-        return (
-            access_methods
-            if access_methods
-            else [{"name": {"en": "default"}, "outputPortType": "API", "format": "JSON"}]
-        )
+    @staticmethod
+    def _location_fields(location: Any) -> Dict[str, Any]:
+        return dict(location) if isinstance(location, Mapping) else {}
 
-    def _extract_data_holder_info(self, owner: Mapping[str, Any]) -> Dict[str, Any]:
-        """Extract DataHolder information for OPDS v4.1."""
+    def _output_port_type(self, binding: Mapping[str, Any], location: Any) -> Optional[str]:
+        """``outputPortType`` from the kind of location: file, SQL or API.
+
+        ``None`` when the location says none of the three.
+        """
+        platform = str(binding.get("platform") or "").lower()
+        fmt = str(binding.get("format") or "").lower()
+        fields = self._location_fields(location)
+        text = location.strip().lower() if isinstance(location, str) else ""
+        text = text or str(fields.get("url") or "").lower()
+
+        has_file = bool(fields.get("bucket") or fields.get("path") or fields.get("prefix"))
+        if platform in _API_PLATFORMS or fmt in _API_PLATFORMS:
+            return "API"
+        if text.startswith(("http://", "https://")):
+            return "file" if fmt in _FILE_FORMATS else "API"
+        if platform in _SQL_PLATFORMS or fmt.endswith("_table"):
+            return "SQL"
+        if fields.get("table") and not has_file:
+            return "SQL"
+        if has_file or platform in _FILE_PLATFORMS or text:
+            return "file"
+        if any(fields.get(k) for k in ("stream", "topic", "queue", "endpoint")):
+            # A stream or topic is read through its service's API.
+            return "API"
+        return None
+
+    def _access_url(self, binding: Mapping[str, Any], location: Any) -> Optional[str]:
+        """The location as a URI, or ``None``.
+
+        Only a location that is an absolute ``scheme://`` URI (``s3://``,
+        ``gs://``, ``bigquery://``, ``https://`` ...) is written, and only as
+        scheme, host, port and path (:func:`safe_url`). A relative or local
+        path, or ``file:``, is not an access URL.
+        """
+        platform = str(binding.get("platform") or "").lower()
+        candidates: List[str] = []
+        if isinstance(location, str):
+            candidates.append(location.strip())
+        else:
+            fields = self._location_fields(location)
+            for name in ("url", "path"):
+                if isinstance(fields.get(name), str):
+                    candidates.append(fields[name].strip())
+            bucket = fields.get("bucket")
+            if isinstance(bucket, str) and bucket:
+                scheme = {"aws": "s3", "s3": "s3", "gcp": "gs", "gcs": "gs"}.get(platform)
+                if scheme:
+                    path = str(fields.get("path") or fields.get("prefix") or "").lstrip("/")
+                    candidates.append(
+                        f"{scheme}://{bucket}/{path}" if path else f"{scheme}://{bucket}"
+                    )
+            if all(
+                isinstance(fields.get(k), str) and fields[k]
+                for k in ("project", "dataset", "table")
+            ):
+                if platform in ("bigquery", "gcp"):
+                    candidates.append(
+                        f"bigquery://{fields['project']}.{fields['dataset']}.{fields['table']}"
+                    )
+
+        for candidate in candidates:
+            safe = safe_url(candidate)
+            if safe:
+                return safe
+        return None
+
+    def _extract_data_holder_info(
+        self, owner: Mapping[str, Any], lang: str = "en"
+    ) -> Dict[str, Dict[str, Any]]:
+        """DataHolder as ODPS v4.1 writes it: per language, ``legalName`` required.
+
+        Only non-empty fields are written, and the whole block is left out
+        (``{}``) when there is no legal name to give.
+        """
         owner = self._coerce_owner(owner)
-        return {
-            "legalName": owner.get("organization", owner.get("org", owner.get("team", ""))),
-            "contactName": owner.get("name", ""),
-            "email": owner.get("email", ""),
-            "description": owner.get("description", ""),
+
+        def text(*names: str) -> Optional[str]:
+            for name in names:
+                value = owner.get(name)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+            return None
+
+        legal_name = text("organization", "org", "team", "name")
+        if not legal_name:
+            return {}
+        holder = {
+            "legalName": legal_name,
+            "contactName": text("name"),
+            "email": text("email"),
+            "description": text("description"),
         }
+        # A value that fails its schema format is left out, not written.
+        if holder["email"] and not conforms(holder["email"], "email"):
+            holder["email"] = None
+        return {lang: {k: v for k, v in holder.items() if _present(v)}}
 
     def _extract_data_quality_info(self, contract: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-        """Extract data quality information for OPDS v4.1."""
-        # Look for quality info in exposes
+        """Data quality for ODPS v4.1: ``declarative`` is an object of named
+        ``DQDefinition``, each with a ``dimensions`` array.
+
+        The dimension comes from the FLUID rule type through the table the ODCS
+        mapper uses (completeness, uniqueness, valid_values -> conformity); a
+        type that already is an ODPS dimension maps to itself. Any other type
+        has no ODPS dimension and is left out: none is invented.
+        """
         exposes = contract.get("exposes", [])
         if not exposes:
             return None
 
         dq_dimensions = []
+        left_out = 0
 
         for expose in exposes:
             if not isinstance(expose, dict):
                 continue
-            # Check for quality rules in contract section
             contract_section = get_expose_contract(expose)
             if contract_section:
                 dq_rules = _safe_get(contract_section, "dq", "rules", default=[])
@@ -1071,24 +1789,44 @@ class OdpsProvider(BaseProvider):
                     dq_rules = _safe_get(contract_section, "quality", "rules", default=[])
 
                 for rule in dq_rules:
-                    dimension_type = rule.get("type", "validity").lower()
+                    if not isinstance(rule, Mapping):
+                        continue
+                    rule_type = str(rule.get("type", "validity")).lower()
+                    if rule_type in _DQ_LIBRARY_METRICS:
+                        dimension = _DQ_LIBRARY_METRICS[rule_type][1]
+                    elif rule_type in _ODPS_DQ_DIMENSIONS:
+                        dimension = rule_type
+                    else:
+                        left_out += 1
+                        continue
                     dq_dimensions.append(
                         {
-                            "dimension": dimension_type,
-                            "objective": (
-                                int(rule.get("threshold", 100) * 100)
-                                if isinstance(rule.get("threshold"), float)
-                                else 100
-                            ),
+                            "dimension": dimension,
+                            "objective": self._dq_objective(rule.get("threshold")),
                             "unit": "percentage",
-                            "description": rule.get("description", f"{dimension_type} check"),
+                            "description": rule.get("description") or f"{rule_type} check",
                         }
                     )
 
+        if left_out:
+            self.logger.debug(
+                "%d dq rule(s) have no ODPS v4.1 dimension and are left out", left_out
+            )
         if dq_dimensions:
-            return {"declarative": dq_dimensions}
+            return {"declarative": {"default": {"dimensions": dq_dimensions}}}
 
         return None
+
+    @staticmethod
+    def _dq_objective(threshold: Any) -> int:
+        """``objective`` is an integer percentage; a share from 0 to 1 is scaled."""
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+            return 100
+        if 0 <= threshold <= 1:
+            return round(threshold * 100)
+        if 1 < threshold <= 100:
+            return round(threshold)
+        return 100
 
     # ---------------- Utility Methods ----------------
 
@@ -1166,9 +1904,17 @@ class OdpsProvider(BaseProvider):
         }
 
     def _build_opds_payload(
-        self, artifacts: List[Dict[str, Any]], errors: List[Dict[str, Any]]
+        self,
+        artifacts: List[Dict[str, Any]],
+        errors: List[Dict[str, Any]],
+        validation: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Build final OPDS payload with metadata."""
+        """Build final OPDS payload with metadata.
+
+        ``validation`` is ``{"valid": bool, "errors": [...]}`` from checking each
+        document against the vendored ODPS v4.1 schema; it is left out when
+        validation is turned off, so a caller can tell "not checked" from "valid".
+        """
         payload = {
             "opds_version": "1.0",
             # ``generator`` identifies the emitter on the wire. Canonical
@@ -1194,6 +1940,9 @@ class OdpsProvider(BaseProvider):
             payload["status"] = "partial_success"
         else:
             payload["status"] = "success"
+
+        if validation is not None:
+            payload["validation"] = validation
 
         # Add configuration metadata
         payload["export_config"] = {
