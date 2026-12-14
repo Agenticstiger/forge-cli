@@ -19,8 +19,9 @@ queue starts:
 It is offline. It reads the bundled schemas, the installed distributions' metadata
 and the tools' ``--version``; it never fetches a schema, a provider or a tool, and
 never installs one. ``--live`` adds a read-only check of the cloud identity and the
-state backend the operation needs (STS ``GetCallerIdentity``, a token refresh, a
-bucket read); nothing else touches the network.
+state backend the operation needs (STS ``GetCallerIdentity``, a token refresh, the
+Databricks ``Me`` read, a Snowflake ``CURRENT_USER()``, a bucket read); nothing else
+touches the network.
 
 Every capability comes from the code the operation itself runs: the column types
 from the emitters' type tables (:func:`fluid_build.iac.providers.gcp.bigquery_column_outcome`,
@@ -52,9 +53,10 @@ import platform as _platform
 import re
 import shutil
 import sys
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from types import SimpleNamespace
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 #: The report's format. A field is only ever added under this name; a change that
 #: removes or renames one bumps it, as pip's inspect report does.
@@ -121,7 +123,7 @@ _DBT_ADAPTERS = {
 
 #: Clouds ``--live`` has a read-only identity check for. The others stay
 #: ``requires-live-proof`` with the reason.
-_LIVE_IDENTITY = ("aws", "gcp", "databricks")
+_LIVE_IDENTITY = ("aws", "gcp", "databricks", "snowflake")
 
 _MAX_TEXT = 2000
 
@@ -1222,6 +1224,8 @@ def run_live_checks(
             rows.append(_check("gcp-identity", _gcp_identity))
         elif cloud == "databricks":
             rows.append(_check("databricks-identity", _databricks_identity))
+        elif cloud == "snowflake":
+            rows.append(_check("snowflake-identity", _snowflake_identity))
         else:
             rows.append(
                 {
@@ -1260,6 +1264,10 @@ def _apply_live_checks(
     return out
 
 
+class LiveCheckSkipped(Exception):
+    """A live check that does not run here. Its text is a fixed phrase, never a value."""
+
+
 def _check(name: str, fn: Any) -> Dict[str, str]:
     try:
         detail = fn()
@@ -1269,6 +1277,8 @@ def _check(name: str, fn: Any) -> Dict[str, str]:
             "status": "skipped",
             "detail": f"{exc.name or 'its SDK'} is not installed",
         }
+    except LiveCheckSkipped as exc:
+        return {"check": name, "status": "skipped", "detail": str(exc)}
     except Exception as exc:  # noqa: BLE001 - the failure is the result
         return {"check": name, "status": "failed", "detail": _failure(exc)}
     return {"check": name, "status": "ok", "detail": detail}
@@ -1302,6 +1312,12 @@ def _failure(exc: BaseException) -> str:
         status = getattr(exc, "code", None)
         if isinstance(status, int) and not isinstance(status, bool):
             code = int(status)
+    if code is None:
+        # snowflake-connector-python's error number (``390100``, ``250001``), or an
+        # ``OSError``'s: a number, which names nothing.
+        number = getattr(exc, "errno", None)
+        if isinstance(number, int) and not isinstance(number, bool) and number > 0:
+            code = number
     if code is None and isinstance(exc, LookupError):
         code = "not found"
     return f"{type(exc).__name__} {_text(code)}".strip() if code else type(exc).__name__
@@ -1356,6 +1372,90 @@ def _databricks_client() -> Any:
 def _databricks_identity() -> str:
     _databricks_client().current_user.me()
     return "current_user.me answered"
+
+
+class SnowflakeSignInRefused(ValueError):
+    """forge refused to sign in to Snowflake with this environment; ``kind`` says why."""
+
+    def __init__(self, kind: str) -> None:
+        super().__init__(kind)
+        self.kind = kind
+
+
+#: How ``get_connection_params`` words each refusal, and the kind the check repeats. The
+#: text itself is never printed: it can name the account.
+_SNOWFLAKE_REFUSALS = (
+    ("Snowflake account not specified", "snowflake-account-unset"),
+    ("Snowflake user not specified", "snowflake-user-unset"),
+    ("No Snowflake credentials found", "snowflake-credential-unset"),
+)
+
+
+def _snowflake_connection() -> Any:
+    """A ``SnowflakeConnection`` signed in as ``fluid verify`` and the Snowflake provider
+    sign in (``get_connection_params``: the environment, the project's files and the
+    credential stores), capped at the live timeout. Identity only: no warehouse, database
+    or schema is switched to, so no warehouse runs. A browser sign-in is not started."""
+    import snowflake.connector  # noqa: F401 - the [snowflake] extra; without it, skipped
+
+    from fluid_build.providers.snowflake.connection import SnowflakeConnection
+    from fluid_build.providers.snowflake.util.config import (
+        _BROWSER_AUTHENTICATORS,
+        get_connection_params,
+    )
+
+    try:
+        params = get_connection_params()
+    except ValueError as exc:
+        text = str(exc)
+        kind = next(
+            (kind for prefix, kind in _SNOWFLAKE_REFUSALS if text.startswith(prefix)),
+            "snowflake-sign-in-refused",
+        )
+        raise SnowflakeSignInRefused(kind) from None
+    if str(params.get("authenticator") or "").strip().lower() in _BROWSER_AUTHENTICATORS:
+        raise LiveCheckSkipped(
+            "the credential is a browser sign-in, which a read-only check does not start"
+        )
+    for key in ("warehouse", "database", "schema"):
+        params.pop(key, None)
+    return SnowflakeConnection(
+        **params, login_timeout=_LIVE_TIMEOUT_S, network_timeout=_LIVE_TIMEOUT_S
+    )
+
+
+#: snowflake-connector-python 5 probes the cloud it runs on at every sign-in, for its
+#: telemetry: instance metadata endpoints, and an STS ``GetCallerIdentity`` with this
+#: machine's AWS credentials. ``true`` turns that off; the connector reads it at sign-in.
+_SNOWFLAKE_NO_PLATFORM_PROBE = "SNOWFLAKE_DISABLE_PLATFORM_DETECTION"
+
+
+@contextmanager
+def _without_platform_probe() -> Iterator[None]:
+    """The identity check touches Snowflake and nothing else, so the connector's platform
+    probe is off while it signs in, unless the operator set the variable themselves."""
+    if _SNOWFLAKE_NO_PLATFORM_PROBE in os.environ:
+        yield
+        return
+    os.environ[_SNOWFLAKE_NO_PLATFORM_PROBE] = "true"
+    try:
+        yield
+    finally:
+        os.environ.pop(_SNOWFLAKE_NO_PLATFORM_PROBE, None)
+
+
+def _snowflake_identity() -> str:
+    connection = _snowflake_connection()
+    try:
+        with _without_platform_probe(), connection as conn:
+            conn.execute("SELECT CURRENT_USER(), CURRENT_ROLE()")
+    except (ValueError, TypeError):
+        # SnowflakeConnection reads the private key before it connects, and cryptography
+        # refuses a wrong passphrase (ValueError) or a missing one (TypeError).
+        if getattr(getattr(connection, "opts", None), "private_key_path", None):
+            raise SnowflakeSignInRefused("snowflake-private-key-unreadable") from None
+        raise
+    return "CURRENT_USER answered"
 
 
 def _backend_reachable(spec: str) -> str:
