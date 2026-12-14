@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps its host and loses its password.
 - A masked JSON member stays valid JSON in every layer: the Snowflake logger wrote
   `{"password": [REDACTED]` and the GCP and local loggers `{[REDACTED]}`.
+- Every layer reads a text, and a mapping key, with the characters that render as nothing
+  dropped (Unicode format characters such as a zero-width space or a bidi control, variation
+  selectors, the word joiner), as a person reads them: `pass<U+200B>word=...` is masked like
+  `password=...`. A runner's error text has its control characters removed before it is masked,
+  so what prints is what the patterns read.
 - The generated dbt profile names each secret with `env_var()` instead of writing it into
   `profiles.yml`: the Snowflake password, key passphrase and OAuth token, the Redshift and
   PostgreSQL passwords and the Databricks token. A Snowflake profile signs in one way, in the

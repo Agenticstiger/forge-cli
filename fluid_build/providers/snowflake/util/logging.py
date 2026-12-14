@@ -49,7 +49,7 @@ SENSITIVE_PATTERNS = [
     # SASL JAAS config — value embeds the login password/token. The key can be
     # prefixed (e.g. ``iceberg.kafka.sasl.jaas.config``), so match the suffix.
     # Escaped-quote-safe value class so an inner ``\"`` doesn't end the match and
-    # leak the tail. Both prefix and value are length-bounded.
+    # show the tail. Both prefix and value are length-bounded.
     re.compile(r'("[^"]{,64}sasl\.jaas\.config":\s*")(?:[^"\\]|\\.){,2048}(")', re.IGNORECASE),
     # Authorization headers: the scheme word stays
     re.compile(r"(Authorization:\s*Bearer\s+)[^\s]+()", re.IGNORECASE),
@@ -74,7 +74,7 @@ SENSITIVE_PATTERNS = [
         # ``sep`` admits the quote that closes a key, as the global twin's does.
         r"(?P<sep>['\"]?\s{,8}[:=]\s{,8})"
         # The unquoted value's terminator set is deliberately UNCHANGED: no terminator set is
-        # leak-free, so a secret whose literal value is known is masked by the known-value pass
+        # complete, so a secret whose literal value is known is masked by the known-value pass
         # the shared core runs first, not by widening this.
         + _ASSIGNED_VALUE
     ),

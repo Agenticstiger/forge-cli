@@ -37,7 +37,9 @@ from fluid_build.providers.snowflake.util import logging as snowflake_layer
 pytestmark = [pytest.mark.unit]
 
 MASK = "***REDACTED***"
-# What each secret holds, so a leak of any part of it shows: no layer may print "Qz7".
+ZWSP = chr(0x200B)
+WORD_JOINER = chr(0x2060)
+# What each secret holds, so any part of it that prints shows: no layer may print "Qz7".
 SECRET = "Qz7" + "kL9" + "mN2" + "pR4"  # pragma: allowlist secret
 TAIL = "Qz7" + "tail"
 BASIC = base64.b64encode(("librarian:" + SECRET).encode()).decode()
@@ -116,6 +118,13 @@ MASKED = {
     "a quoted password with a space": f'password="{SECRET} {TAIL}"',
     "a long quoted value": f'azure_sas_token="sv=2024&sig={SECRET}&{"se=x&" * 80}{TAIL}"',
     "a key passphrase": f"SNOWFLAKE_PRIVATE_KEY_PASSPHRASE={SECRET}",
+    # a key split by a character that renders as nothing reads as the plain key
+    "a zero-width space inside a key": f"pass{ZWSP}word={SECRET}",
+    "a word joiner inside a key": f"api{WORD_JOINER}_key={SECRET}",
+    "a zero-width space inside a value": f"password={SECRET}{ZWSP}{TAIL}",
+    "a camelCase key with a prefix": json.dumps({"accessToken": SECRET, "dbPassword": SECRET}),
+    "a camelCase assignment with a prefix": f"dbPassword={SECRET} awsSecretAccessKey={SECRET}",
+    "a credential member holding an object": json.dumps({"credentials": {"value": SECRET}}),
     "an encrypted key": (
         "-----BEGIN ENCRYPTED PRIVATE KEY-----\n" + SECRET + "\n-----END ENCRYPTED PRIVATE KEY-----"
     ),
@@ -136,6 +145,11 @@ UNTOUCHED = [
     "fluid verify-signature bundle.tgz --key cosign.pub",
     "a=1;b=2",
     "Driver={ODBC Driver 18};Server=h;Database=loans",
+    "Uid=reader;Pwd=;Database=loans;Encrypt=yes",
+    "psql --no-password loans -c 'select 1'",
+    "mysql --skip-password loans",
+    "tool --max-token 100 --pass 3",
+    "maxTokens=100 tokenCount=3",
 ]
 
 
@@ -160,12 +174,17 @@ def test_every_layer_leaves_a_text_with_no_secret_as_written(layer: str, text: s
 
 #: A database URL that names its port and then an address: the shared core keeps it. The local
 #: logger also reads a password that starts with digits (``:1234/x@host``), so it masks this too.
-PORT_THEN_ADDRESS = "postgresql://db.library.example:5432/loans as reader@library.example"
+PORTS_THEN_ADDRESSES = [
+    "postgresql://db.library.example:5432/loans as reader@library.example",
+    "postgresql://[::1]:5432/loans then mail reader@library.example",
+    "Connecting to postgresql://db:default port, contact desk@library.example",
+]
 
 
 @pytest.mark.parametrize("layer", sorted(set(LAYERS) - {"local"}))
-def test_a_port_and_a_later_address_are_no_password(layer: str) -> None:
-    assert LAYERS[layer](PORT_THEN_ADDRESS) == PORT_THEN_ADDRESS
+@pytest.mark.parametrize("text", PORTS_THEN_ADDRESSES)
+def test_a_database_url_and_a_later_address_are_no_password(layer: str, text: str) -> None:
+    assert LAYERS[layer](text) == text
 
 
 #: JSON lines with a credential member: masked, each must still parse.
@@ -179,6 +198,8 @@ JSON_LINES = [
     {"Authorization": f"Basic {BASIC}"},
     {"outer": {"password": SECRET, "port": 5432}},
     {"azure_sas_token": "sv=2024&sig=" + SECRET + "&se=x" * 100},
+    {"secret": {"a": SECRET}, "keep": 1},
+    {"credentials": [SECRET, {"x": SECRET}], "keep": [1, 2]},
 ]
 
 
@@ -221,6 +242,8 @@ DICT_LAYERS: Dict[str, Callable[[dict], dict]] = {
         "authorization",
         "connection_string",
         "MYSQL_PWD",
+        "api" + chr(0x2060) + "_key",
+        "pass" + chr(0x200B) + "word",
     ],
 )
 def test_every_dict_layer_masks_the_key(layer: str, key: str) -> None:
@@ -293,6 +316,9 @@ HOSTILE = {
     "a long database password": "postgresql://u:" + "a " * 20_000,  # pragma: allowlist secret
     "many encoded schemes": "a%3A%2F%2F" * 10_000 + "@",
     "many braces": "Pwd={" + "a" * 80_000,
+    "a key and a long run of spaces": "password=" + " " * 80_000 + "x",
+    "a short key and a long run of spaces": "pwd=" + " " * 80_000 + "x",
+    "many open members": '{"secret": [' * 10_000,
 }
 
 
@@ -302,3 +328,29 @@ def test_every_layer_reads_a_long_hostile_line_in_linear_time(layer: str, name: 
     started = time.perf_counter()
     LAYERS[layer](HOSTILE[name])
     assert time.perf_counter() - started < 5, (layer, name)
+
+
+def test_every_unicode_format_character_is_read_as_nothing() -> None:
+    import unicodedata
+
+    pattern = secret_redactor._INVISIBLE_RE
+    missed = [
+        hex(code)
+        for code in range(0x110000)
+        if unicodedata.category(chr(code)) == "Cf" and not pattern.fullmatch(chr(code))
+    ]
+    assert not missed
+
+
+def test_an_error_text_is_cleaned_before_it_is_redacted() -> None:
+    from fluid_build.build_runners._acquisition_common import _sanitize_error_text
+
+    # what prints is what the patterns read: a control character inside the key or the value
+    # is gone before either is looked at
+    for text in (
+        f"pass\x0cword={SECRET}",
+        f"password={SECRET}\x0c{TAIL}",
+        f"pass\x0bword={SECRET}",
+    ):
+        out = _sanitize_error_text(text)
+        assert "Qz7" not in out and "password=" in out, out

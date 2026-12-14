@@ -370,7 +370,8 @@ _BASIC_CREDENTIAL_RE = re.compile(
 )
 # A credential given on a command line as the next word (``--password hunter2``,
 # ``--client-secret s3cr3t``), in a logged or printed command: a flag whose last word names a
-# credential, as :data:`SENSITIVE_FLAGS` and :data:`SENSITIVE_FLAG_SUFFIXES` do, less the flags
+# credential, as :data:`SENSITIVE_FLAGS` and :data:`SENSITIVE_FLAG_SUFFIXES` do (but not a switch or a
+# limit such as ``--no-password`` or ``--max-token``), less the flags
 # whose value is a path, a column or a key name (``--key``, ``--key-file``, ``--sort-key``), and
 # the ones whose value is a whole connection or a file (``--dsn``, ``--connection-string``,
 # ``--credentials``), whose password the URL and ``key=value`` rules mask with the host kept, or
@@ -378,11 +379,13 @@ _BASIC_CREDENTIAL_RE = re.compile(
 # flag, a variable (``$TOKEN``, ``%TOKEN%``) or a placeholder (``<token>``) is left as written;
 # ``--password=...`` is the assignment rule's.
 _CLI_FLAG_SECRET_RE = re.compile(
-    r"(?i)(?P<flag>(?<![\w-])--(?:[a-z0-9]{1,32}-){0,6}"
-    r"(?:password|passwd|pass|passphrase|secret|token|pat|bearer|apikey|"
+    r"(?i)(?P<flag>(?<![\w-])--"
+    r"(?!(?:no|skip|max|min|allow|use|with|without|ask|prompt|require|disable|enable|show|hide|"
+    r"print|read|reset|rotate|expire|change|check|list)-)(?:[a-z0-9]{1,32}-){0,6}"
+    r"(?:password|passwd|passphrase|secret|token|pat|bearer|apikey|"
     r"(?:api|access|secret|private|account|signing|hmac|master|encryption)-key)(?![\w-]))"
     r"(?P<sep>[ \t]{1,8})"
-    r"(?P<value>(?![-$<%])(?:\"(?:[^\"\\\r\n]|\\.){0,1024}\"|'[^'\r\n]{0,1024}'|[^\s'\"]{1,1024}))"
+    r"(?P<value>(?![-$<%])(?:\"(?:[^\"\\\r\n]|\\.)*\"|'[^'\r\n]*'|[^\s'\"]+))"
 )
 # A connection string's credential attribute (ODBC, ADO.NET, JDBC, an Azure Storage
 # connection string): ``Pwd=``, ``Password=``, ``AccountKey=`` ... after a ``;``, or first in
@@ -392,9 +395,10 @@ _CLI_FLAG_SECRET_RE = re.compile(
 # any case (SQLDriverConnect).
 _CONNECTION_STRING_KEY = r"(?:[A-Za-z0-9_]{0,64}_)?(?:pwd|" + _CREDENTIAL_KEY_WORDS + r")"
 _BRACED_VALUE = r"\{(?:[^}\r\n]|\}\}){0,2048}\}"
-# An unbraced value, spaces included: an ``=`` in it only as base64 padding, since a value that
-# holds one is braced (SQLDriverConnect), and ``a=1 b=2`` is two attributes, not one value.
-_UNBRACED_VALUE = r"(?:[^;\r\n\"'=]|=(?=[=;\s\"']|$)){1,1024}"
+# An unbraced value, spaces inside it included: an ``=`` in it only as base64 padding, and no
+# bracket, brace or comma, since a value that holds one is braced (SQLDriverConnect); ``a=1 b=2``
+# is two attributes, not one value.
+_UNBRACED_VALUE = r"[^;\r\n\"'=\s\[\]{}(),](?:[^;\r\n\"'=\[\]{}(),]|=(?=[=;\s\"']|$)){0,1023}"
 # A braced value anywhere a credential key takes one (``Pwd={a;b}}c}``): masked before the
 # assignment rules, which end a value at the ``;`` inside it.
 _CONNECTION_STRING_BRACED_RE = re.compile(
@@ -403,12 +407,12 @@ _CONNECTION_STRING_BRACED_RE = re.compile(
 )
 _CONNECTION_STRING_SECRET_RE = re.compile(
     r"(?i)(?P<key>(?<=;)[ \t]{0,8}" + _CONNECTION_STRING_KEY + r")(?P<sep>[ \t]{0,8}=[ \t]{0,8})"
-    r"(?P<value>" + _BRACED_VALUE + "|" + _UNBRACED_VALUE + r"(?=[ \t]*(?:[;\"'\r\n]|$))"
+    r"(?P<value>" + _BRACED_VALUE + "|" + _UNBRACED_VALUE + r"(?=[ \t]{0,8}(?:[;\"'\r\n]|$))"
     r"|[^;\s\"']{1,1024})"
 )
 _CONNECTION_STRING_FIRST_SECRET_RE = re.compile(
     r"(?i)(?P<key>(?<![^\s\"'(=])" + _CONNECTION_STRING_KEY + r")(?P<sep>[ \t]{0,8}=[ \t]{0,8})"
-    r"(?P<value>" + _BRACED_VALUE + "|" + _UNBRACED_VALUE + r")(?=[ \t]*;)"
+    r"(?P<value>" + _BRACED_VALUE + "|" + _UNBRACED_VALUE + r")(?=[ \t]{0,8};)"
 )
 # An Oracle login with no ``jdbc:oracle:`` prefix, as sqlplus and the Python drivers take it:
 # ``user/password@//host:1521/svc``, ``user/password@host:1521/svc`` or
@@ -440,22 +444,23 @@ _SCHEMELESS_USERINFO_RE = re.compile(
     r"|[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,16}:\d{2,5}(?:[/\s'\"),;?]|$))"
 )
 # A database URL as SQLAlchemy reads it (``make_url``): the password runs from the first ``:``
-# after the user to the first ``@``, and may hold a space, a ``?``, a ``#`` or a ``/`` that the
+# after the user to the first ``@``, and may hold a space, a ``?`` or a ``#`` that the
 # scan of :func:`_redact_url_userinfo` takes for the end of the authority. Read so only for the
 # schemes SQLAlchemy names a database by, and only where the text after the ``:`` is no port
 # (``postgresql://db:5432/app as a@b`` and a host list keep their URL). One line at most,
-# never across another ``://``. Three unnamed groups: up to the ``:``, the password, the ``@``.
+# and never across a ``/``, a ``,`` or a ``;`` (a sentence that names the URL and then an
+# address). Three unnamed groups: up to the ``:``, the password, the ``@``.
 _DB_URL_PASSWORD_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9+.\-])((?:postgres(?:ql)?|mysql|mariadb|mssql|oracle|redshift|"
-    r"snowflake|cockroachdb)(?:\+[A-Za-z0-9_]{1,32})?://[^:@/\s]{0,256}:)"
-    r"(?!\d{1,5}(?:[/?#\s,]|$))((?:(?!://)[^@\r\n]){1,1024})(@)"
+    r"snowflake|cockroachdb)(?:\+[A-Za-z0-9_]{1,32})?://[^:@/\s\[\]]{0,256}:)"
+    r"(?!\d{1,5}(?:[/?#\s,]|$))([^@/,;\r\n]{1,1024})(@)"
 )
 # A URL percent-encoded whole (a URL inside a query string or a ``--url=`` value):
 # ``postgresql%3A%2F%2Fapp%3Apassword%40host``. The password runs from the first encoded ``:``
 # after the scheme to the first encoded ``@``. Three unnamed groups, as above.
 _ENCODED_URL_USERINFO_RE = re.compile(
-    r"(?i)([A-Za-z][A-Za-z0-9+.\-]{0,40}%3A%2F%2F[A-Za-z0-9._~!$&'()*+,;=-]{0,256}?%3A)"
-    r"((?:(?!%40)[^\s/?#'\"]){1,512})(%40)"
+    r"(?i)([A-Za-z][A-Za-z0-9+.\-]{0,40}%3A%2F%2F[A-Za-z0-9._~!$&'()*+,;=-]{0,128}?%3A)"
+    r"((?:(?!%40)[^\s/?#'\"%]|%(?!40)){1,256})(%40)"
 )
 
 
@@ -495,11 +500,12 @@ _ENCODED_URL_USERINFO_RE = re.compile(
 # Pinned by ``tests/security/test_security_regressions_round3.py``.
 def _assignment_pattern(words: str) -> "re.Pattern[str]":
     """The ``key=value`` assignment pattern for the credential key names ``words`` (an
-    alternation): the one the global layer runs with every name, and a provider logger runs
-    with the one key it must also know (:data:`_DISTORTION_KEY_ASSIGNMENT_RE`)."""
+    alternation): the one the global layer runs with every name."""
     return re.compile(
         r"(?ix)"
-        r"(?P<key>\b(?:[A-Za-z0-9_]{,128}_)?(?:" + words + r")\b)"
+        r"(?P<key>\b(?:[A-Za-z0-9_]{,128}_|(?-i:[a-z][a-z0-9]{0,63}(?=[A-Z])))?(?:"
+        + words
+        + r")\b)"
         # ``=>`` is a hash's separator in Ruby, Perl and PHP (``'Authorization' => '...'``)
         r"(?P<sep>['\"]?\s{,8}(?:=>|[:=])\s{,8})"
         r"(?P<quote>['\"]?)"
@@ -514,8 +520,9 @@ _ASSIGNMENT_RE = _assignment_pattern(_CREDENTIAL_KEY_WORDS)
 # the JSON document of a ``SecretString``) holds the delimiters and the length the rule above
 # stops at, and a JSON member stays one. It runs first; the rule above then finds the mark.
 _QUOTED_ASSIGNMENT_RE = re.compile(
-    r"(?i)(?P<key>\b(?:[A-Za-z0-9_]{,128}_)?(?:" + _CREDENTIAL_KEY_WORDS + r")\b)"
-    r"(?P<sep>['\"]?\s{,8}[:=]\s{,8})"
+    r"(?i)(?P<key>\b(?:[A-Za-z0-9_]{,128}_|(?-i:[a-z][a-z0-9]{0,63}(?=[A-Z])))?"
+    r"(?:" + _CREDENTIAL_KEY_WORDS + r")\b)"
+    r"(?P<sep>['\"]?\s{,8}(?:=>|[:=])\s{,8})"
     r"(?P<quote>[\"'])(?P<value>(?:(?!(?P=quote))[^\\\r\n]|\\.){0,8192})(?P=quote)"
 )
 # ``pwd=`` / ``PWD:`` as an assignment, the short name of a password, unless the value is a
@@ -531,7 +538,10 @@ _QUOTED_PWD_RE = re.compile(
     + r"(?P<quote>[\"'])(?P<value>(?:(?!(?P=quote))[^\\\r\n]|\\.){0,8192})(?P=quote)"
 )
 _PWD_ASSIGNMENT_RE = re.compile(
-    r"(?i)" + _PWD_KEY + _NOT_A_PATH + r"(?P<quote>['\"]?)(?P<value>.{1,256}?)(?P=quote)"
+    r"(?i)"
+    + _PWD_KEY
+    + _NOT_A_PATH
+    + r"(?P<quote>['\"]?)(?P<value>(?!(?<!['\"])[\s,;}\]]).{1,256}?)(?P=quote)"
     r"(?=(?:[\s,;}\]]|$))"
 )
 # ``sasl.jaas.config`` carries the SASL login secret inside the value, often in a
@@ -564,11 +574,27 @@ _PRECEDING_SENSITIVE_KEY_RE = re.compile(
 # terminal sequence; a text holding neither takes exactly the path it always took, at the cost
 # of one ``in`` scan (and ``isascii``, which needs no scan, for the C1 range).
 _C1_CONTROL_RE = re.compile(r"[\x80-\x9f]")
+# The characters that render as nothing: every Unicode format character (general category Cf,
+# the same 170 code points in Unicode 15.0 and 16.0: zero-width space and joiners, the bidi
+# controls, the word joiner, tag characters ...) and the other default-ignorable code points
+# (variation selectors, the combining grapheme joiner, the Hangul fillers). A key split by one
+# (``pass<U+200B>word=``) reads as the plain key to a person and is no key to a pattern, so a
+# text that holds one is also read with them dropped. Written as escapes, so no source line
+# holds one.
+INVISIBLE_CHARS = (
+    "\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160\u17b4\u17b5"
+    "\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0"
+    "\ufff9-\ufffb\U000110bd\U000110cd\U00013430-\U0001343f\U0001bca0-\U0001bca3"
+    "\U0001d173-\U0001d17a\U000e0000-\U000e0fff"
+)
+_INVISIBLE_RE = re.compile("[" + INVISIBLE_CHARS + "]")
+_HIDING_RE = re.compile("[\x80-\x9f" + INVISIBLE_CHARS + "]")
 
 
 def _holds_terminal_sequence(text: str) -> bool:
-    """Whether ``text`` holds ESC or a C1 control, so a sequence may hide a secret in it."""
-    return "\x1b" in text or (not text.isascii() and _C1_CONTROL_RE.search(text) is not None)
+    """Whether ``text`` holds ESC, a C1 control or a character that renders as nothing, so a
+    sequence or an invisible character may hide a secret in it."""
+    return "\x1b" in text or (not text.isascii() and _HIDING_RE.search(text) is not None)
 
 
 def redact_through_terminal_readings(
@@ -1101,8 +1127,7 @@ def _mask_assignment(match: "re.Match[str]", mark: str = _REDACTED) -> str:
 
     ``quote`` is ``''`` for an unquoted value; re-emitting it keeps the
     surrounding structure (JSON / repr) intact. A bare value after a quoted key (a JSON
-    member's number or ``true``) is written as a string, so a document that parsed still does
-    (:func:`_mask_distortion_assignment`'s rule).
+    member's number or ``true``) is written as a string, so a document that parsed still does.
     """
     quote = match.group("quote") or ""
     sep = match.group("sep")
@@ -1366,6 +1391,12 @@ def _url_userinfo_span(
     return colon, text.rfind("@", first_at, stop.start() if stop is not None else run_end)
 
 
+def _may_hold_userinfo(text: str) -> bool:
+    """Whether ``text`` can hold a URL with userinfo: an ``@``, and a ``://`` as written or
+    percent-encoded."""
+    return "@" in text and ("://" in text or "%" in text)
+
+
 def _redact_url_userinfo(text: str, *, placeholder: str = _REDACTED) -> str:
     """``text`` with the password in the userinfo of every URL in it masked.
 
@@ -1376,7 +1407,7 @@ def _redact_url_userinfo(text: str, *, placeholder: str = _REDACTED) -> str:
     and the scan goes on after that ``@``, so no character is read for a second URL.
     ``placeholder`` is the layer's.
     """
-    if "@" not in text or ("://" not in text and "%" not in text):
+    if not _may_hold_userinfo(text):
         return text
     pieces: list[str] = []
     copied = 0  # text[:copied] is in ``pieces``
@@ -1411,49 +1442,6 @@ def _redact_url_userinfo(text: str, *, placeholder: str = _REDACTED) -> str:
         return text
     pieces.append(text[copied:])
     return "".join(pieces)
-
-
-#: ``distortion_key`` / ``distortionKey`` as an assignment, a JSON member or a YAML line, read
-#: exactly as the global layer reads every credential key (:func:`_assignment_pattern`). The
-#: provider loggers (local, GCP, AWS) run it where the global layer has its full assignment
-#: pattern, so that a secret every layer knows by name is masked in each of them.
-# Besides the distortion key, the keys of an Azure connection string (``AccountKey=``,
-# ``SharedAccessKey=``, ``SharedAccessSignature=``): the global
-# layer holds them in ``_CREDENTIAL_KEY_WORDS``, the Snowflake twin in its own alternation, and
-# every layer that runs :func:`_redact_distortion_key` masks them the same way.
-_DISTORTION_KEY_ASSIGNMENT_RE = _assignment_pattern(
-    r"distortion[_-]?key|account[_-]?key|shared[_-]?access[_-]?(?:key|signature)|"
-    r"pgpassword|mysql_pwd"
-)
-
-
-def _mask_distortion_assignment(match: "re.Match[str]", placeholder: str) -> str:
-    """:func:`_mask_assignment` for the distortion key, and a JSON member stays JSON.
-
-    The member's value may be bare (a number or ``true``): the placeholder is then written
-    as a string, so a line that parsed as JSON still does.
-    """
-    quote = match.group("quote") or ""
-    sep = match.group("sep")
-    if not quote and sep[:1] in "\"'":
-        quote = '"'
-    return f"{match.group('key')}{sep}{quote}{placeholder}{quote}"
-
-
-def _redact_distortion_key(text: str, *, placeholder: str) -> str:
-    """``text`` with the value of every ``distortion_key`` / ``distortionKey`` assignment
-    replaced by ``placeholder`` (the key name, its separator and the quotes around the value
-    are kept, so a masked JSON member is still a JSON member)."""
-    text = _DISTORTION_KEY_ASSIGNMENT_RE.sub(
-        lambda match: _mask_distortion_assignment(match, placeholder), text
-    )
-    # a Telegram bot token, which the path of a Bot API URL holds: the provider layers run
-    # this one function for the shapes the global layer knows by name
-    text = _TELEGRAM_BOT_TOKEN_RE.sub(placeholder, text)
-    # and the credential of a plain-text ``Authorization: Basic`` header
-    text = _BASIC_AUTH_RE.sub(lambda m: m.group(1) + placeholder, text)
-    # and a signed URL's ``sig=`` (an Azure SAS URL)
-    return _SIGNED_URL_SIG_RE.sub(placeholder, text)
 
 
 def redact_secret_text(
@@ -1558,7 +1546,10 @@ def _redact_secret_text(
     # The readings the scan leaves to others: a database URL as SQLAlchemy reads it, a URL
     # encoded whole, and a login with no scheme.
     redacted = _DB_URL_PASSWORD_RE.sub(lambda m: _mask_login(m, mark, placeholder), redacted)
-    redacted = _ENCODED_URL_USERINFO_RE.sub(lambda m: _mask_login(m, mark, placeholder), redacted)
+    if "%40" in redacted:
+        redacted = _ENCODED_URL_USERINFO_RE.sub(
+            lambda m: _mask_login(m, mark, placeholder), redacted
+        )
     # A token as the only userinfo (``https://<token>@host``), which has no ``:`` to start at.
     redacted = _URL_TOKEN_USERINFO_RE.sub(lambda m: m.group(1) + mark + m.group(2), redacted)
     # The same for an Oracle JDBC URL, whose login has no ``://`` and no ``:`` before the password.
@@ -1572,6 +1563,7 @@ def _redact_secret_text(
     # ``;`` it may hold.
     redacted = _CONNECTION_STRING_BRACED_RE.sub(lambda m: _mask_value(m, mark), redacted)
     redacted = _CLI_FLAG_SECRET_RE.sub(lambda m: _mask_value_after(m, "flag", mark), redacted)
+    redacted = _mask_container_members(redacted, mark)
     redacted = _QUOTED_ASSIGNMENT_RE.sub(lambda m: _mask_quoted_value(m, mark), redacted)
     redacted = _QUOTED_PWD_RE.sub(lambda m: _mask_quoted_value(m, mark), redacted)
     redacted = _ASSIGNMENT_RE.sub(lambda m: _mask_assignment(m, mark), redacted)
@@ -1593,6 +1585,75 @@ def _mask_login(match: "re.Match[str]", mark: str, placeholder: str) -> str:
     if match.group(2) in ("***", mark, placeholder, _REDACTED):
         return match.group(0)
     return match.group(1) + mark + match.group(3)
+
+
+_CONTAINER_MEMBER_RE = re.compile(
+    r"(?i)(\"(?:[A-Za-z0-9_]{,128}_)?(?:" + _CREDENTIAL_KEY_WORDS + r")\"\s{,8}:\s{,8})[{\[]"
+)
+
+
+def _mask_container_members(text: str, mark: str) -> str:
+    """``text`` with the object or array value of every credential member masked whole and
+    written as a string (``{"credentials": {...}}`` becomes ``{"credentials": "<mark>"}``), read
+    to its matching bracket with strings and escapes respected, up to 8,192 characters. A value
+    that does not close in that span is left to the rules after this one. The brackets read in
+    one call are bounded (:data:`_CONTAINER_BUDGET`), so a line of many unclosed members costs
+    no more than one long one."""
+    if '"' not in text:
+        return text
+    pieces: list[str] = []
+    copied = 0
+    budget = [_CONTAINER_BUDGET]
+    for match in _CONTAINER_MEMBER_RE.finditer(text):
+        if match.start() < copied:
+            continue
+        if budget[0] <= 0:
+            break
+        end = _container_end(text, match.end() - 1, budget)
+        if end < 0:
+            continue
+        pieces.append(text[copied : match.end() - 1])
+        pieces.append(f'"{mark}"')
+        copied = end
+    if not pieces:
+        return text
+    pieces.append(text[copied:])
+    return "".join(pieces)
+
+
+#: How many quotes, backslashes and brackets :func:`_mask_container_members` reads in one call.
+_CONTAINER_BUDGET = 65_536
+_CONTAINER_TOKEN_RE = re.compile(r'["\\\[\]{}]')
+
+
+def _container_end(text: str, start: int, budget: list[int]) -> int:
+    """The index just past the bracket that closes the one at ``start``, or -1. ``budget[0]``
+    counts down the tokens read."""
+    depth = 0
+    in_string = False
+    skip_to = -1
+    for token in _CONTAINER_TOKEN_RE.finditer(text, start, min(len(text), start + 8192)):
+        budget[0] -= 1
+        if budget[0] < 0:
+            return -1
+        at = token.start()
+        if at < skip_to:
+            continue
+        char = token.group()
+        if in_string:
+            if char == "\\":
+                skip_to = at + 2
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "{[":
+            depth += 1
+        elif char in "}]":
+            depth -= 1
+            if depth == 0:
+                return at + 1
+    return -1
 
 
 def _mask_value_after(match: "re.Match[str]", head: str, mark: str) -> str:
@@ -1623,6 +1684,9 @@ _OPERATOR_SECRET_PREFIXES = ("fluid_pii_", "fluid_distortion_")
 def _is_sensitive_key(key: Any) -> bool:
     if not isinstance(key, str):
         return False
+    if not key.isascii():
+        # a key read as it shows: with the characters that render as nothing dropped
+        key = _INVISIBLE_RE.sub("", key)
     # ``x-api-key`` and ``routing-key`` are read as ``x_api_key`` and ``routing_key``.
     lowered = key.lower().replace("-", "_")
     return (
