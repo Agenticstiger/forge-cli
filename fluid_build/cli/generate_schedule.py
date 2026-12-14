@@ -34,7 +34,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-from fluid_build.cli.console import cprint
+from fluid_build.cli.console import cprint, cprint_literal
 
 from ._common import CLIError, load_contract_with_overlay
 from ._logging import error, info
@@ -221,6 +221,28 @@ def run(args: Any, logger: logging.Logger) -> int:
                     )
                 return 0
 
+        held = fluid_apply.nothing_to_schedule(contract, keepalive=keepalive)
+        if held and not fluid_apply.has_explicit_tasks(contract):
+            from fluid_build.schedulers import has_scheduler
+
+            if not scheduler_name or has_scheduler(scheduler_name):
+                cprint_literal(
+                    f"No build needs a DAG, so there is nothing to schedule: {'; '.join(held)}. "
+                    "No files written. To get a DAG, give a build trigger.type: schedule with a "
+                    "cron, or declare orchestration.tasks."
+                )
+                unused = [
+                    flag
+                    for flag, value in (
+                        ("--schedule", getattr(args, "dag_schedule", None)),
+                        ("--dag-id", getattr(args, "dag_id", None)),
+                    )
+                    if value
+                ]
+                if unused:
+                    cprint(f"{' and '.join(unused)} not used: there is no DAG to apply it to.")
+                return 0
+
         if not scheduler_name:
             cprint(
                 "No scheduler engine specified.\n"
@@ -256,10 +278,12 @@ def run(args: Any, logger: logging.Logger) -> int:
             # product and env that the contract no longer makes (its build now runs as a task
             # of another build's DAG, or not at all) would otherwise keep running beside them.
             _say_task_names(plan, contract)
+            _say_builds_left_out(contract)
             owner = (fluid_apply.validate_id(contract.get("id"), kind="contract.id"), dag_env or "")
             return _write_files(args, files, scheduler_name, owner=owner)
 
         # Synthesize orchestration from builds when the contract lacks one.
+        say_builds_left_out = False
         if not contract.get("orchestration") and contract.get("builds"):
             from fluid_build.schedulers.synthesis import synthesize_orchestration_from_builds
 
@@ -271,6 +295,7 @@ def run(args: Any, logger: logging.Logger) -> int:
             )
             if synthesized:
                 contract = {**contract, "orchestration": synthesized}
+                say_builds_left_out = True
                 if getattr(args, "verbose", False):
                     info(
                         logger,
@@ -323,6 +348,8 @@ def run(args: Any, logger: logging.Logger) -> int:
             provider=provider,
             provider_config=provider_config,
         )
+        if say_builds_left_out:
+            _say_builds_left_out(contract)
 
         return _write_files(args, files, scheduler_name)
 
@@ -336,6 +363,22 @@ def run(args: Any, logger: logging.Logger) -> int:
 
             traceback.print_exc()
         return 1
+
+
+def _say_builds_left_out(contract: Dict[str, Any]) -> None:
+    """Say which builds the synthesized DAG leaves out because their trigger is not a schedule:
+    the DAG runs the others, and a build missing from it is otherwise a surprise."""
+    from fluid_build.util.contract import is_unscheduled_build, unscheduled_trigger_type
+
+    for build in contract.get("builds") or []:
+        if not isinstance(build, dict) or is_unscheduled_build(build):
+            continue
+        kind = unscheduled_trigger_type(build)
+        if kind:
+            cprint_literal(
+                f"Note: {build.get('id') or build.get('name') or 'a build'} is not in the DAG: "
+                f"its trigger.type is {kind}, so nothing schedules it."
+            )
 
 
 def _refuse_a_plan_nothing_runs(plan: Any, contract: Dict[str, Any], scheduler_name: str) -> None:

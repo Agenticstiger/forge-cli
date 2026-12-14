@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fluid_build.alerts.routes import AlertPlan
 from fluid_build.engines.base import Severity, ValidationIssue
@@ -98,7 +98,8 @@ class AirflowScheduler(ScheduleEngine):
         allow_unmapped = bool(provider_config.pop("allow_unmapped", False)) or (
             os.environ.get(ALLOW_UNMAPPED_ENV, "").strip().lower() in ("1", "true", "yes")
         )
-        provider_tasks = [t for t in tasks if t.get("type") == "provider_action"]
+        _refuse_unrendered_tasks(tasks)
+        provider_tasks = list(tasks)
 
         dag_code = _render(
             contract_id,
@@ -138,6 +139,19 @@ class AirflowScheduler(ScheduleEngine):
                     message="Orchestration has no tasks",
                     severity=Severity.WARNING,
                     field="orchestration.tasks",
+                )
+            )
+
+        for task_id, kind in _unrendered_tasks(tasks or []):
+            issues.append(
+                ValidationIssue(
+                    message=(
+                        f"Task {task_id!r} has {kind}, which the Airflow scheduler cannot "
+                        "render: it makes operators of provider_action tasks only, so the DAG "
+                        "would leave this task out and still run green"
+                    ),
+                    severity=Severity.ERROR,
+                    field=f"orchestration.tasks[{task_id}].type",
                 )
             )
 
@@ -182,9 +196,9 @@ def render_dag(
     ``connection_id`` / ``account`` / ``database`` / ``warehouse`` (snowflake).
     Raises ``ValueError`` when a task names an action the provider cannot render
     (``allow_unmapped=True``, or ``FLUID_AIRFLOW_ALLOW_UNMAPPED=1``, renders those as
-    log-only tasks and logs a WARNING), when the contract has no ``orchestration``
-    section or it has no tasks: callers (a provider's ``export()``) turn that into their own
-    error.
+    log-only tasks and logs a WARNING), when a task is not a ``provider_action`` (it is named,
+    never left out), when the contract has no ``orchestration`` section or it has no tasks:
+    callers (a provider's ``export()``) turn that into their own error.
     """
     orchestration = contract.get("orchestration")
     if not orchestration:
@@ -203,6 +217,52 @@ def render_dag(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _unrendered_tasks(tasks: List[Any]) -> List[Tuple[str, str]]:
+    """``(task id, "type 'x'" or "no type")`` for every task that is not a ``provider_action``:
+    the only kind this renderer makes an operator of. A task that is not a mapping is named by
+    its place in the list."""
+    out: List[Tuple[str, str]] = []
+    for index, task in enumerate(tasks):
+        if isinstance(task, dict) and task.get("type") == "provider_action":
+            continue
+        if not isinstance(task, dict):
+            out.append((f"#{index + 1}", f"no task mapping ({type(task).__name__})"))
+            continue
+        kind = task.get("type")
+        out.append(
+            (
+                str(task.get("taskId") or f"#{index + 1}"),
+                f"type {str(kind)!r}" if kind is not None else "no type",
+            )
+        )
+    return out
+
+
+def _refuse_unrendered_tasks(tasks: List[Any]) -> None:
+    """Refuse a section with a task this renderer cannot make an operator of, naming each.
+
+    Leaving them out wrote a DAG with the other tasks (or none), succeeded, and never ran what
+    the contract declared; the task a ``dependsOn`` named was then skipped with a comment."""
+    unrendered = _unrendered_tasks(tasks)
+    if not unrendered:
+        return
+    listing = ", ".join(f"{task_id} ({kind})" for task_id, kind in unrendered)
+    if len(unrendered) == len(tasks):
+        lead = (
+            "The orchestration section has no provider_action task to render, so the DAG "
+            "would be empty and still run green."
+        )
+    else:
+        lead = (
+            "The orchestration section has tasks the Airflow scheduler cannot render, so the "
+            "DAG would leave them out and still run green."
+        )
+    raise ValueError(
+        f"{lead} Only provider_action tasks are rendered here; these are not: {listing}. "
+        "Remove them, or run them outside the DAG."
+    )
 
 
 def _render(
@@ -324,8 +384,8 @@ def _generate_imports(uses: set, extra: str = "") -> str:
 def _generate_dependencies(tasks: List[Dict[str, Any]], identifiers: Dict[str, str]) -> str:
     """``upstream >> downstream`` for every edge between two tasks in this DAG.
 
-    A dependency on a task that is not in the DAG (the non-``provider_action``
-    tasks are left out) is skipped with a comment. Emitting a name for it would
+    A dependency on a task that is not in the DAG (one the section never declares: a task of
+    another type is refused before it gets here) is skipped with a comment. Emitting a name for it would
     either leave an undefined name that fails the whole DAG at import, or, since
     sanitising is not injective, wire the edge to a different task.
     """

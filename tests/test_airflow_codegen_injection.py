@@ -531,19 +531,19 @@ def test_aws_task_id_collisions_do_not_merge_tasks():
 
 
 def test_aws_dep_on_non_dag_task_is_skipped_not_synthesised():
-    """A dependsOn naming a filtered-out task must not invent a variable.
+    """A dependsOn naming a task that is not in the DAG must not invent a variable.
 
-    Only ``provider_action`` tasks reach the DAG. Synthesising a name for any
-    other dep either emitted an undefined name (``NameError`` at import kills
-    every task in the file) or, because ``sanitize_identifier`` is not
-    injective, silently wired the edge to a *different* real task.
+    Synthesising a name for such a dep either emitted an undefined name
+    (``NameError`` at import kills every task in the file) or, because
+    ``sanitize_identifier`` is not injective, silently wired the edge to a
+    *different* real task. (A task of another type is no longer a way to get here:
+    the renderer refuses it, see ``test_generate_schedule_manual_builds``.)
     """
     contract = {
         "id": "c",
         "name": "c",
         "orchestration": {
             "tasks": [
-                {"taskId": "prep", "type": "python", "action": "noop", "params": {}},
                 {
                     "taskId": "make_bucket",
                     "type": "provider_action",
