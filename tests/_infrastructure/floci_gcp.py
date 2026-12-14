@@ -177,8 +177,8 @@ def _remove_orphans() -> None:
             subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=60)
 
 
-def _host_port(name: str) -> int:
-    """The loopback port Docker mapped to the container's port, or skip."""
+def _host_port(name: str) -> Optional[int]:
+    """The loopback port Docker mapped to the container's port, or ``None``."""
     try:
         mapping = subprocess.run(
             ["docker", "port", name, f"{_CONTAINER_PORT}/tcp"],
@@ -188,7 +188,7 @@ def _host_port(name: str) -> int:
         ).stdout.strip()
         return int(mapping.splitlines()[0].rsplit(":", 1)[-1])
     except (OSError, subprocess.SubprocessError, IndexError, ValueError):
-        pytest.skip(f"floci-gcp: Docker reported no host port for {_CONTAINER_PORT}/tcp")
+        return None
 
 
 def _wait_until_up(endpoint: str) -> None:
@@ -250,7 +250,10 @@ def floci_gcp() -> Iterator[FlociGcp]:
             pytest.skip(f"floci-gcp did not start within {_START_TIMEOUT_S}s")
         if started.returncode != 0:
             pytest.skip(f"could not start floci-gcp: {started.stderr.strip()[:200]}")
-        endpoint = f"http://127.0.0.1:{_host_port(name)}"
+        port = _host_port(name)
+        if port is None:
+            pytest.skip(f"floci-gcp: Docker reported no host port for {_CONTAINER_PORT}/tcp")
+        endpoint = f"http://127.0.0.1:{port}"
         _wait_until_up(endpoint)
         yield FlociGcp(endpoint=endpoint, project=FLOCI_GCP_PROJECT)
     finally:
