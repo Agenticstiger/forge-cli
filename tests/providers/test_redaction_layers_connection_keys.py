@@ -272,3 +272,29 @@ def test_mysql_pwd_from_the_environment_is_masked_whole_and_pwd_is_not_registere
         secret_redactor.forget_known_secrets()
     assert not any(part in out for part in ("ab,cd", "cd]ef", "ef gh", " gh")), out
     assert cwd == "in /home/work/dir from /tmp/previous/dir"
+
+
+SAS_SIGNATURE = "Xk9Lm2vRq8TzY3wN5pJ7hF1cB4dG6sK0aE2uI9oP%3D"  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize("layer", HOLDING_KNOWN_VALUES)
+@pytest.mark.parametrize(
+    "registered", ["ss=b&sig", "2020-08-04&ss=b&sig", "sv=1&sig", "abc12345&sig", "sig"]
+)
+def test_a_registered_value_that_ends_in_a_key_does_not_expose_the_value_after_it(
+    layer: str, registered: str
+) -> None:
+    """A known value followed by ``=`` is a key, so the value after the ``=`` is masked too."""
+    from fluid_build.observability import secret_redactor
+
+    prefix = registered.rsplit("&sig", 1)[0] if registered != "sig" else "sv=2020"
+    line = f"GET https://acct.blob.core.windows.net/c/f?{prefix}&sig={SAS_SIGNATURE}&se=2026-01-01 done"
+    if registered == "abc12345&sig":
+        line = line.replace("sv=2020-08-04&ss=b", "abc12345")
+    try:
+        secret_redactor.register_secret(registered, credential_key=True)
+        out = LAYERS[layer](line)
+    finally:
+        secret_redactor.forget_known_secrets()
+    assert SAS_SIGNATURE[:24] not in out, out
+    assert "se=2026-01-01" in out and out.endswith("done"), out

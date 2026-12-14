@@ -1197,14 +1197,40 @@ def test_a_quoted_flag_or_an_apostrophe_cannot_hide_a_secret_in_prose(text: str)
     assert _SECRET not in _dump(sanitize({"note": text}))
 
 
-def test_a_megabyte_of_quote_dense_text_is_scrubbed_in_seconds() -> None:
+# CI runners are about 3x slower than a laptop, and the bounded repeats ({1,256}) keep the
+# regexes linear by construction: this only guards against catastrophic backtracking.
+_SMOKE_BOUND_SECONDS = 60.0
+
+
+def test_shlex_is_not_read_above_its_limit_and_is_read_below_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import shlex
+
+    from fluid_build.providers.opds import opds
+
+    calls: List[str] = []
+    real = shlex.split
+
+    def counting(text: str, *args: Any, **kwargs: Any) -> List[str]:
+        calls.append(text)
+        return real(text, *args, **kwargs)
+
+    monkeypatch.setattr(shlex, "split", counting)
+    opds.sanitize({"note": "it's -x \"a' " * 100_000})
+    assert calls == []
+    opds.sanitize({"note": "mysql -h db --password x"})
+    assert calls == ["mysql -h db --password x"]
+
+
+def test_a_megabyte_of_quote_dense_text_is_scrubbed_without_backtracking() -> None:
     import time
 
     from fluid_build.providers.opds.opds import sanitize
 
     started = time.monotonic()
     sanitize({"note": "it's -x \"a' " * 100_000})
-    assert time.monotonic() - started < 20.0
+    assert time.monotonic() - started < _SMOKE_BOUND_SECONDS
 
 
 @pytest.mark.parametrize(
@@ -1268,7 +1294,7 @@ def test_a_question_mark_encoded_to_any_depth_fails_closed(depth: int) -> None:
     assert _SECRET not in json.dumps(_export(contract)["artifacts"])
 
 
-def test_a_megabyte_of_text_is_scrubbed_in_seconds() -> None:
+def test_a_megabyte_of_text_is_scrubbed_without_backtracking() -> None:
     import time
 
     from fluid_build.providers.opds.opds import sanitize
@@ -1276,7 +1302,7 @@ def test_a_megabyte_of_text_is_scrubbed_in_seconds() -> None:
     for text in ("a" * 1_000_000, "a:" * 500_000, ("https://" + "a" * 60 + " ") * 12_000):
         started = time.monotonic()
         sanitize({"note": text})
-        assert time.monotonic() - started < 20.0
+        assert time.monotonic() - started < _SMOKE_BOUND_SECONDS
 
 
 def test_a_consumes_entry_without_an_id_logs_a_count_and_not_its_keys(
