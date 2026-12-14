@@ -1,0 +1,431 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""``fluid verify`` checks a Snowflake table's grants, masking and row access policies and
+attribution tags against the contract (``_verify_snowflake_governance.py``).
+
+The stand-in answers the three reads the verifier makes, in the shapes a live account
+returns them (``SHOW GRANTS ON TABLE``, ``INFORMATION_SCHEMA.POLICY_REFERENCES``,
+``INFORMATION_SCHEMA.TAG_REFERENCES``).
+"""
+
+from __future__ import annotations
+
+import copy
+from typing import Any, Dict, List, Optional
+from unittest.mock import patch
+
+import pytest
+
+from fluid_build.cli import _verify_snowflake_governance as gov
+
+pytestmark = [pytest.mark.unit, pytest.mark.snowflake]
+
+QUALIFIED = '"LIBRARY"."LENDING"."LOANS"'
+READER = "group:readers@library.example"
+
+EXPOSE: Dict[str, Any] = {
+    "exposeId": "loans",
+    "kind": "table",
+    "binding": {
+        "platform": "snowflake",
+        "format": "snowflake_table",
+        "location": {"database": "LIBRARY", "schema": "LENDING", "table": "LOANS"},
+        "principals": {READER: "LIBRARY_READER"},
+    },
+    "policy": {
+        "authz": {
+            "columnRestrictions": [
+                {"principal": READER, "columns": ["email"], "access": "mask", "mask": "last_four"},
+                {"principal": READER, "columns": ["card_number"], "access": "deny"},
+            ],
+            "rowFilters": [{"principal": READER, "where": "branch = 'north'"}],
+        }
+    },
+    "contract": {
+        "schema": [
+            {"name": "loan_id", "type": "string"},
+            {"name": "email", "type": "string"},
+            {"name": "card_number", "type": "string"},
+            {"name": "branch", "type": "string"},
+        ]
+    },
+}
+
+CONTRACT: Dict[str, Any] = {
+    "fluidVersion": "0.7.7",
+    "kind": "DataProduct",
+    "id": "library.loans",
+    "name": "Loans",
+    "domain": "library",
+    "metadata": {"owner": {"team": "circulation"}},
+    "accessPolicy": {"grants": [{"principal": READER, "permissions": ["read"]}]},
+    "exposes": [EXPOSE],
+}
+
+
+def _grant(privilege: str, grantee: str) -> tuple:
+    return ("2026-12-14", privilege, "TABLE", "LIBRARY.LENDING.LOANS", "ROLE", grantee, "false")
+
+
+def _tags(contract: Dict[str, Any]) -> List[tuple]:
+    from fluid_build.attribution.keys import tags_for
+
+    return [(name, value, "TABLE") for name, value in tags_for("snowflake", contract).items()]
+
+
+class _Refused(Exception):
+    """A refusal shaped like the connector's: a message that names things, and an errno."""
+
+    def __init__(self, msg: str, errno: int) -> None:
+        super().__init__(msg)
+        self.errno = errno
+
+
+class FakeSnowflake:
+    """Answers the verifier's reads; records every statement and its parameters."""
+
+    def __init__(
+        self,
+        grants: Optional[List[tuple]] = None,
+        policies: Optional[List[tuple]] = None,
+        tags: Optional[List[tuple]] = None,
+        owner_in_session: bool = True,
+        refuse: Optional[str] = None,
+    ) -> None:
+        self.grants = (
+            grants
+            if grants is not None
+            else [
+                _grant("OWNERSHIP", "LIBRARY_ADMIN"),
+                _grant("SELECT", "LIBRARY_READER"),
+            ]
+        )
+        self.policies = (
+            policies
+            if policies is not None
+            else [
+                ("MASKING_POLICY", "MASK_EMAIL", "EMAIL", "ACTIVE"),
+                ("PROJECTION_POLICY", "HIDE_CARD", "CARD_NUMBER", "ACTIVE"),
+                ("ROW_ACCESS_POLICY", "BY_BRANCH", None, "ACTIVE"),
+            ]
+        )
+        self.tags = tags if tags is not None else _tags(CONTRACT)
+        self.owner_in_session = owner_in_session
+        self.refuse = refuse
+        self.calls: List[tuple] = []
+
+    def __call__(self, sql: str, params: Optional[List[Any]] = None) -> List[tuple]:
+        self.calls.append((sql, params))
+        if self.refuse and sql.startswith(self.refuse):
+            raise _Refused("Object LIBRARY.LENDING.LOANS for GARDENER", errno=2003)
+        if sql.startswith("SHOW GRANTS ON"):
+            return self.grants
+        if sql.startswith("SELECT POLICY_KIND"):
+            return self.policies
+        if sql.startswith("SELECT TAG_NAME"):
+            return self.tags
+        if sql.startswith("SELECT IS_ROLE_IN_SESSION"):
+            return [(self.owner_in_session,)]
+        raise AssertionError(f"unexpected statement {sql}")
+
+
+def _dims(fake: FakeSnowflake, contract: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    contract = contract or CONTRACT
+    return gov.governance_dimensions(
+        fake,
+        expose=contract["exposes"][0],
+        contract=contract,
+        database="LIBRARY",
+        qualified=QUALIFIED,
+    )
+
+
+def _with(**changes: Any) -> Dict[str, Any]:
+    contract = copy.deepcopy(CONTRACT)
+    for path, value in changes.items():
+        target = contract
+        keys = path.split("__")
+        for key in keys[:-1]:
+            target = target[int(key)] if key.isdigit() else target[key]
+        target[keys[-1]] = value
+    return contract
+
+
+def test_a_table_that_carries_its_governance_passes_every_dimension() -> None:
+    dims = _dims(FakeSnowflake())
+    assert {name: d["status"] for name, d in dims.items()} == {
+        "grants": "pass",
+        "masking_policies": "pass",
+        "row_access_policy": "pass",
+        "tags": "pass",
+    }
+
+
+def test_the_reads_bind_the_table_name_and_never_splice_it() -> None:
+    fake = FakeSnowflake()
+    _dims(fake)
+    reads = {sql.split(" FROM ")[0]: params for sql, params in fake.calls}
+    assert reads["SELECT POLICY_KIND, POLICY_NAME, REF_COLUMN_NAME, POLICY_STATUS"] == [
+        QUALIFIED,
+        "table",
+    ]
+    assert reads["SELECT TAG_NAME, TAG_VALUE, LEVEL"] == [QUALIFIED, "table"]
+    assert ("SHOW GRANTS ON TABLE " + QUALIFIED, None) in fake.calls
+
+
+def test_a_missing_grant_fails_with_the_grant_that_restores_it() -> None:
+    fake = FakeSnowflake(grants=[_grant("OWNERSHIP", "LIBRARY_ADMIN")])
+    grants = _dims(fake)["grants"]
+    assert grants["status"] == "fail"
+    assert grants["findings"] == [
+        {
+            "message": f"role LIBRARY_READER does not hold SELECT (granted to {READER})",
+            "action": f'GRANT SELECT ON TABLE {QUALIFIED} TO ROLE "LIBRARY_READER"',
+        }
+    ]
+
+
+def test_a_grant_outside_the_contract_is_listed_not_failed() -> None:
+    fake = FakeSnowflake(
+        grants=[
+            _grant("OWNERSHIP", "LIBRARY_ADMIN"),
+            _grant("SELECT", "LIBRARY_READER"),
+            _grant("SELECT", "AUDITOR"),
+        ]
+    )
+    grants = _dims(fake)["grants"]
+    assert grants["status"] == "pass"
+    assert grants["not_in_contract"] == ["AUDITOR SELECT"]
+
+
+def test_the_owner_role_holds_every_privilege() -> None:
+    contract = _with(exposes__0__binding__principals={READER: "LIBRARY_ADMIN"})
+    fake = FakeSnowflake(grants=[_grant("OWNERSHIP", "LIBRARY_ADMIN")])
+    assert _dims(fake, contract)["grants"]["status"] == "pass"
+
+
+def test_write_permissions_expect_what_policy_compile_compiles() -> None:
+    contract = _with(accessPolicy={"grants": [{"principal": READER, "permissions": ["write"]}]})
+    expected = gov.expected_grants(contract, contract["exposes"][0])
+    from fluid_build.policy.compiler import SAFE_SNOWFLAKE_PERMS
+
+    assert sorted(p for _principal, _role, p in expected) == sorted(SAFE_SNOWFLAKE_PERMS["manage"])
+
+
+def test_an_unmapped_principal_is_an_error_not_a_pass() -> None:
+    contract = _with(exposes__0__binding__principals={"group:other@library.example": "OTHER"})
+    grants = _dims(FakeSnowflake(), contract)["grants"]
+    assert grants["status"] == "error"
+    assert "not mapped" in grants["message"]
+
+
+def test_a_principal_written_as_a_role_needs_no_mapping() -> None:
+    contract = _with(accessPolicy={"grants": [{"principal": "role:library_reader"}]})
+    del contract["exposes"][0]["binding"]["principals"]
+    contract["exposes"][0]["policy"] = {}
+    assert _dims(FakeSnowflake(), contract)["grants"]["status"] == "pass"
+
+
+@pytest.mark.parametrize(
+    "identity, role",
+    [("ANALYST", "ANALYST"), ("role:analyst", "ANALYST"), ('"Mixed Case"', "Mixed Case")],
+)
+def test_role_names_read_as_snowflake_stores_them(identity: str, role: str) -> None:
+    assert gov.role_name(identity) == role
+
+
+@pytest.mark.parametrize("identity", ["analysts@library.example", "1ROLE", "", '"a\nb"'])
+def test_a_value_that_is_no_role_name_is_refused(identity: str) -> None:
+    with pytest.raises(gov.UnresolvedPrincipal):
+        gov.role_name(identity)
+
+
+def test_a_masked_column_needs_a_masking_policy_not_a_projection_policy() -> None:
+    fake = FakeSnowflake(
+        policies=[
+            ("PROJECTION_POLICY", "HIDE_EMAIL", "EMAIL", "ACTIVE"),
+            ("PROJECTION_POLICY", "HIDE_CARD", "CARD_NUMBER", "ACTIVE"),
+            ("ROW_ACCESS_POLICY", "BY_BRANCH", None, "ACTIVE"),
+        ]
+    )
+    masking = _dims(fake)["masking_policies"]
+    assert masking["status"] == "fail"
+    assert [f["message"] for f in masking["findings"]] == [
+        "column email carries no masking policy (columnRestrictions: mask)"
+    ]
+
+
+def test_a_policy_that_is_not_in_force_fails() -> None:
+    fake = FakeSnowflake(
+        policies=[
+            (
+                "MASKING_POLICY",
+                "MASK_EMAIL",
+                "EMAIL",
+                "MULTIPLE_MASKING_POLICY_ASSIGNED_TO_THE_COLUMN",
+            ),
+            ("MASKING_POLICY", "HIDE_CARD", "CARD_NUMBER", "ACTIVE"),
+            ("ROW_ACCESS_POLICY", "BY_BRANCH", None, "ACTIVE"),
+        ]
+    )
+    masking = _dims(fake)["masking_policies"]
+    assert masking["status"] == "fail"
+    assert "MULTIPLE_MASKING_POLICY_ASSIGNED_TO_THE_COLUMN" in masking["findings"][0]["message"]
+
+
+def test_a_missing_row_access_policy_fails() -> None:
+    fake = FakeSnowflake(
+        policies=[
+            ("MASKING_POLICY", "MASK_EMAIL", "EMAIL", "ACTIVE"),
+            ("MASKING_POLICY", "MASK_CARD", "CARD_NUMBER", "ACTIVE"),
+        ]
+    )
+    assert _dims(fake)["row_access_policy"]["status"] == "fail"
+
+
+def test_no_policy_seen_by_the_owner_fails() -> None:
+    dims = _dims(FakeSnowflake(policies=[], owner_in_session=True))
+    assert dims["masking_policies"]["status"] == "fail"
+    assert dims["row_access_policy"]["status"] == "fail"
+
+
+def test_no_policy_seen_by_a_role_that_does_not_own_the_table_proves_nothing() -> None:
+    dims = _dims(FakeSnowflake(policies=[], owner_in_session=False))
+    assert dims["masking_policies"]["status"] == "error"
+    assert dims["row_access_policy"]["status"] == "error"
+    assert "owns it" in dims["masking_policies"]["message"]
+
+
+def test_a_refused_read_names_the_error_number_never_the_message() -> None:
+    dims = _dims(FakeSnowflake(refuse="SELECT POLICY_KIND"))
+    assert dims["masking_policies"] == {
+        "status": "error",
+        "message": "masking_policies: could not read the table's policy references "
+        "(Snowflake error 2003)",
+    }
+    assert "GARDENER" not in str(dims)
+
+
+def test_a_tag_that_is_missing_or_different_fails() -> None:
+    tags = _tags(CONTRACT)
+    changed = [(tags[0][0], "another.product", "TABLE")] + tags[2:]
+    dimension = _dims(FakeSnowflake(tags=changed))["tags"]
+    assert dimension["status"] == "fail"
+    messages = [f["message"] for f in dimension["findings"]]
+    assert any("another.product" in m for m in messages)
+    assert any("is not on the table" in m for m in messages)
+
+
+def test_a_tag_inherited_from_the_schema_counts() -> None:
+    inherited = [(name, value, "SCHEMA") for name, value, _level in _tags(CONTRACT)]
+    assert _dims(FakeSnowflake(tags=inherited))["tags"]["status"] == "pass"
+
+
+def test_no_tags_are_expected_when_the_product_owns_no_schema() -> None:
+    with patch.object(gov, "_product_owns_a_schema", return_value=False):
+        dims = _dims(FakeSnowflake(tags=[]))
+    assert "tags" not in dims
+
+
+def test_an_expose_that_declares_nothing_gets_no_dimension() -> None:
+    contract = _with(accessPolicy={"grants": []})
+    contract["exposes"][0]["policy"] = {}
+    with patch.object(gov, "_product_owns_a_schema", return_value=False):
+        assert _dims(FakeSnowflake(), contract) == {}
+
+
+def test_a_failed_dimension_makes_the_result_critical() -> None:
+    dims = _dims(FakeSnowflake(grants=[_grant("OWNERSHIP", "LIBRARY_ADMIN")]))
+    severity = gov.with_governance_severity({"level": "SUCCESS", "reason": "ok"}, dims)
+    assert severity["level"] == "CRITICAL"
+    assert severity["actions"] == ["Run fluid apply, or run each GRANT below as the table's owner"]
+
+
+# -- through verify_snowflake_table ---------------------------------------------------
+
+
+class _Connection:
+    """``SnowflakeConnection`` as the verifier uses it: the shape reads, then governance."""
+
+    fake = FakeSnowflake()
+
+    def __init__(self, **_kwargs: Any) -> None:
+        pass
+
+    def __enter__(self) -> "_Connection":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        return None
+
+    def execute(self, sql: str, params: Optional[List[Any]] = None) -> List[tuple]:
+        if "INFORMATION_SCHEMA.COLUMNS" in sql:
+            return [
+                ("LOAN_ID", "TEXT", "YES"),
+                ("EMAIL", "TEXT", "YES"),
+                ("CARD_NUMBER", "TEXT", "YES"),
+                ("BRANCH", "TEXT", "YES"),
+            ]
+        if sql.startswith("SELECT COUNT(*)"):
+            return [(3,)]
+        return self.fake(sql, params)
+
+
+def _verify(fake: FakeSnowflake) -> Dict[str, Any]:
+    from fluid_build.cli.verify import verify_snowflake_table
+
+    _Connection.fake = fake
+    with (
+        patch("fluid_build.providers.snowflake.util.config.get_connection_params", return_value={}),
+        patch("fluid_build.providers.snowflake.connection.SnowflakeConnection", _Connection),
+    ):
+        return verify_snowflake_table(
+            account="garden-shed",
+            warehouse="WH",
+            database="LIBRARY",
+            schema="LENDING",
+            table="LOANS",
+            expected_schema=EXPOSE["contract"]["schema"],
+            expose=EXPOSE,
+            contract=CONTRACT,
+        )
+
+
+def test_verify_reports_the_governance_dimensions_with_the_shape() -> None:
+    result = _verify(FakeSnowflake())
+    assert result["status"] == "match"
+    for name in gov.GOVERNANCE_DIMENSIONS:
+        assert result["dimensions"][name]["status"] == "pass"
+
+
+def test_verify_turns_a_governance_failure_into_a_critical_mismatch() -> None:
+    result = _verify(FakeSnowflake(grants=[_grant("OWNERSHIP", "LIBRARY_ADMIN")]))
+    assert result["status"] == "mismatch"
+    assert result["severity"]["level"] == "CRITICAL"
+
+
+def test_verify_turns_an_unreadable_dimension_into_an_error() -> None:
+    result = _verify(FakeSnowflake(policies=[], owner_in_session=False))
+    assert result["status"] == "error"
+    assert "owns it" in result["error"]
+
+
+def test_verify_without_the_expose_checks_the_shape_only() -> None:
+    from fluid_build.cli.verify import verify_snowflake_table
+
+    _Connection.fake = FakeSnowflake(refuse="SHOW")
+    with (
+        patch("fluid_build.providers.snowflake.util.config.get_connection_params", return_value={}),
+        patch("fluid_build.providers.snowflake.connection.SnowflakeConnection", _Connection),
+    ):
+        result = verify_snowflake_table(
+            account="garden-shed",
+            warehouse="WH",
+            database="LIBRARY",
+            schema="LENDING",
+            table="LOANS",
+            expected_schema=EXPOSE["contract"]["schema"],
+        )
+    assert result["status"] == "match"
+    assert not set(gov.GOVERNANCE_DIMENSIONS) & set(result["dimensions"])

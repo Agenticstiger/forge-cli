@@ -1,0 +1,165 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""``fluid verify`` reads a live Snowflake table's governance, and sees it drift.
+
+Opt-in (``tests/_infrastructure/live_snowflake.py``): ``FLUID_IAC_LIVE_SNOWFLAKE=1`` and a
+Snowflake credential. The test builds a table in a scratch database with plain SQL, the way
+an administrator or ``fluid apply`` leaves it (a grant, a masking policy, a projection policy,
+a row access policy and the product's attribution tags), runs the real ``fluid verify``
+command on a contract that declares them, then removes some and runs it again. The database
+is dropped when the test ends, whatever happens.
+
+The grantee is ``PUBLIC``, a role every account has, so the test needs no role of its own;
+the grant is on a table in a database nobody else can use, and it goes with the database.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, Tuple
+
+import pytest
+import yaml
+
+from fluid_build.providers._sql_safety import quote_string_literal_for
+from tests._infrastructure import live_snowflake
+
+pytestmark = [pytest.mark.integration, pytest.mark.snowflake]
+
+
+def _contract(database: str) -> Dict[str, Any]:
+    return {
+        "fluidVersion": "0.7.7",
+        "kind": "DataProduct",
+        "id": "library.loans",
+        "name": "Library loans",
+        "description": "loans of the lending desk",
+        "domain": "library",
+        "metadata": {"layer": "Bronze", "owner": {"team": "circulation"}},
+        "accessPolicy": {"grants": [{"principal": "role:PUBLIC", "permissions": ["read"]}]},
+        "exposes": [
+            {
+                "exposeId": "loans",
+                "version": "1.0.0",
+                "kind": "table",
+                "binding": {
+                    "platform": "snowflake",
+                    "format": "snowflake_table",
+                    "location": {"database": database, "schema": "LENDING", "table": "LOANS"},
+                },
+                "policy": {
+                    "authz": {
+                        "columnRestrictions": [
+                            {
+                                "principal": "role:PUBLIC",
+                                "columns": ["EMAIL"],
+                                "access": "mask",
+                                "mask": "nullify",
+                            },
+                            {
+                                "principal": "role:PUBLIC",
+                                "columns": ["CARD_NUMBER"],
+                                "access": "deny",
+                            },
+                        ],
+                        "rowFilters": [{"principal": "role:PUBLIC", "where": "BRANCH = 'north'"}],
+                    }
+                },
+                "contract": {
+                    "schema": [
+                        {"name": "LOAN_ID", "type": "string"},
+                        {"name": "EMAIL", "type": "string"},
+                        {"name": "CARD_NUMBER", "type": "string"},
+                        {"name": "BRANCH", "type": "string"},
+                    ]
+                },
+            }
+        ],
+    }
+
+
+def _verify(contract_file: Path, cwd: Path) -> Tuple[int, Dict[str, Any], str]:
+    report = cwd / "report.json"
+    result = subprocess.run(
+        [sys.executable, "-m", "fluid_build.cli", "verify", str(contract_file)]
+        + ["--strict", "--out", str(report)],
+        cwd=cwd,
+        env={**os.environ, "NO_COLOR": "1", "FLUID_LOG_LEVEL": "WARNING"},
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    loaded = json.loads(report.read_text()) if report.exists() else {}
+    return result.returncode, loaded.get("results", {}).get("loans", {}), result.stdout
+
+
+def test_verify_reads_the_live_governance_and_sees_it_drift(tmp_path: Path) -> None:
+    reason = live_snowflake.skip_reason()
+    if reason:
+        pytest.skip(reason)
+    from fluid_build.attribution.keys import tags_for
+
+    with live_snowflake.scratch_database() as (conn, database):
+        table = f"{database}.LENDING.LOANS"
+        contract = _contract(database)
+        tags = tags_for("snowflake", contract)
+        for statement in [
+            f"CREATE SCHEMA {database}.LENDING",
+            f"CREATE TABLE {table} (LOAN_ID VARCHAR, EMAIL VARCHAR, CARD_NUMBER VARCHAR, "
+            "BRANCH VARCHAR)",
+            f"CREATE MASKING POLICY {database}.LENDING.MASK_EMAIL AS (V VARCHAR) "
+            "RETURNS VARCHAR -> NULL",
+            f"ALTER TABLE {table} MODIFY COLUMN EMAIL SET MASKING POLICY "
+            f"{database}.LENDING.MASK_EMAIL",
+            f"CREATE PROJECTION POLICY {database}.LENDING.HIDE_CARD AS () "
+            "RETURNS PROJECTION_CONSTRAINT -> PROJECTION_CONSTRAINT(ALLOW => false)",
+            f"ALTER TABLE {table} MODIFY COLUMN CARD_NUMBER SET PROJECTION POLICY "
+            f"{database}.LENDING.HIDE_CARD",
+            f"CREATE ROW ACCESS POLICY {database}.LENDING.BY_BRANCH AS (B VARCHAR) "
+            "RETURNS BOOLEAN -> B = 'north'",
+            f"ALTER TABLE {table} ADD ROW ACCESS POLICY {database}.LENDING.BY_BRANCH ON (BRANCH)",
+            f"GRANT SELECT ON TABLE {table} TO ROLE PUBLIC",
+        ]:
+            conn.execute(statement)
+        for name, value in tags.items():
+            conn.execute(f"CREATE TAG {database}.LENDING.{name}")
+            conn.execute(
+                f"ALTER TABLE {table} SET TAG {database}.LENDING.{name} = "
+                f"{quote_string_literal_for('snowflake', value)}"
+            )
+        contract_file = tmp_path / "contract.fluid.yaml"
+        contract_file.write_text(yaml.safe_dump(contract, sort_keys=False))
+
+        code, result, stdout = _verify(contract_file, tmp_path)
+        assert code == 0, stdout
+        dimensions = result["dimensions"]
+        for name in ("grants", "masking_policies", "row_access_policy", "tags"):
+            assert dimensions[name]["status"] == "pass", (name, dimensions[name])
+
+        first_tag = sorted(tags)[0]
+        for statement in [
+            f"REVOKE SELECT ON TABLE {table} FROM ROLE PUBLIC",
+            f"ALTER TABLE {table} MODIFY COLUMN EMAIL UNSET MASKING POLICY",
+            f"ALTER TABLE {table} DROP ROW ACCESS POLICY {database}.LENDING.BY_BRANCH",
+            f"ALTER TABLE {table} UNSET TAG {database}.LENDING.{first_tag}",
+        ]:
+            conn.execute(statement)
+
+        code, result, stdout = _verify(contract_file, tmp_path)
+        assert code != 0, stdout
+        assert result["status"] == "mismatch"
+        assert result["severity"]["level"] == "CRITICAL"
+        dimensions = result["dimensions"]
+        assert dimensions["grants"]["findings"][0]["action"].startswith("GRANT SELECT ON TABLE")
+        assert [f["message"] for f in dimensions["masking_policies"]["findings"]] == [
+            "column EMAIL carries no masking policy (columnRestrictions: mask)"
+        ]
+        assert dimensions["row_access_policy"]["status"] == "fail"
+        assert dimensions["tags"]["findings"] == [
+            {"message": f"tag {first_tag} is not on the table (expected {tags[first_tag]!r})"}
+        ]

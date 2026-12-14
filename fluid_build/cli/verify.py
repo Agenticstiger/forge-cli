@@ -942,8 +942,12 @@ def verify_snowflake_table(
     private_key_passphrase: Optional[str] = None,
     oauth_token: Optional[str] = None,
     pin_to_project: bool = False,
+    expose: Optional[Dict[str, Any]] = None,
+    contract: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Verify a Snowflake table's shape and constraints.
+    """Verify a Snowflake table's shape and constraints, and, given its ``expose`` and
+    ``contract``, the grants, masking and row access policies and tags the contract declares
+    for it (``_verify_snowflake_governance.py``).
 
     ``pin_to_project`` is set when ``account`` is one the contract named and the
     operator did not choose: a credential not passed in is then read from the
@@ -996,6 +1000,25 @@ def verify_snowflake_table(
             count_rows = conn.execute(f"SELECT COUNT(*) FROM {qualified}")
             num_rows = count_rows[0][0] if count_rows else 0
 
+            # Grants, masking and row access policies and tags, when the expose declares them.
+            governance: Dict[str, Dict[str, Any]] = {}
+            if expose is not None and expose.get("binding"):
+                from fluid_build.cli import _verify_snowflake_governance as _sf_gov
+
+                relation = (
+                    "VIEW"
+                    if str((expose.get("binding") or {}).get("format") or "") == "snowflake_view"
+                    else "TABLE"
+                )
+                governance = _sf_gov.governance_dimensions(
+                    conn.execute,
+                    expose=expose,
+                    contract=contract or {},
+                    database=database,
+                    qualified=qualified,
+                    relation=relation,
+                )
+
         missing_fields = diff["missing"]
         extra_fields = diff["extra"]
         type_mismatches = diff["type_mismatches"]
@@ -1008,8 +1031,11 @@ def verify_snowflake_table(
             region_match=True,
         )
         has_issues = bool(missing_fields or extra_fields or type_mismatches or mode_mismatches)
+        if governance:
+            severity = _sf_gov.with_governance_severity(severity, governance)
+            has_issues = has_issues or any(d["status"] == "fail" for d in governance.values())
 
-        return {
+        result: Dict[str, Any] = {
             "status": "mismatch" if has_issues else "match",
             "exists": True,
             "table_id": qualified,
@@ -1044,6 +1070,14 @@ def verify_snowflake_table(
                 "modified": None,
             },
         }
+        if governance:
+            result["dimensions"].update(governance)
+            unchecked = _sf_gov.governance_errors(governance)
+            if unchecked:
+                # A declared grant or policy that could not be read is unproven, not passed.
+                result["status"] = "error"
+                result["error"] = "; ".join(unchecked)
+        return result
     except Exception as exc:
         LOG.error("Error verifying Snowflake table %s.%s.%s: %s", database, schema, table, exc)
         return {"status": "error", "error": str(exc), "exists": False}
@@ -1759,6 +1793,10 @@ _FINDINGS_DIMENSIONS = (
     ("jobs", "\n   🔍 Jobs"),
     ("owner_alerts", "\n   🔍 Owner breach alerts (Databricks SQL alerts)"),
     ("freshness", "\n   🔍 Freshness (Iceberg snapshots)"),
+    ("grants", "\n   🔍 Grants (Snowflake accessPolicy)"),
+    ("masking_policies", "\n   🔍 Masking policies (Snowflake columnRestrictions)"),
+    ("row_access_policy", "\n   🔍 Row access policy (Snowflake rowFilters)"),
+    ("tags", "\n   🔍 Attribution tags (Snowflake)"),
 )
 
 
@@ -1774,6 +1812,9 @@ def _render_findings_dimensions(dimensions: Dict[str, Any]) -> None:
             continue
         if dimension.get("status") == "skip":
             cprint(f"      ⚪ SKIPPED - {dimension.get('message', '')}", markup=False)
+            continue
+        if dimension.get("status") == "error":
+            cprint(f"      ❌ NOT CHECKED - {dimension.get('message', '')}", markup=False)
             continue
         if dimension.get("status") == "warn":
             cprint(f"      ⚠️  WARN - {dimension.get('message', '')}", markup=False)
@@ -2557,6 +2598,8 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                 private_key_passphrase=snowflake_settings.get("private_key_passphrase"),
                 oauth_token=snowflake_settings.get("oauth_token"),
                 pin_to_project=bool(snowflake_settings.get("_pinned_to_project")),
+                expose=expose_config,
+                contract=contract,
             )
             results[expose_name] = result
         elif gcp_kind == _GCP_NO_VERIFIER:
