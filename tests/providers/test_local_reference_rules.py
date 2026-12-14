@@ -25,12 +25,15 @@ import yaml
 
 from fluid_build.providers.local_validation import LocalValidationProvider
 from fluid_build.providers.quality_engine import rule_references
+from fluid_build.util.column_reference import ReferenceScope
 
 duckdb = pytest.importorskip("duckdb")
 
 pytestmark = pytest.mark.unit
 
 UPSTREAM_ID = "example.branches_v1"
+#: The loans product lists both upstreams its rules read in consumes[].
+SCOPE = ReferenceScope("example.loans_v1", consumed=(UPSTREAM_ID, "example.members_v1"))
 RULE = {"id": "branch_ref", "type": "valid_values", "selector": "branch_id", "severity": "error"}
 
 
@@ -97,6 +100,10 @@ class Workspace:
     def loans(self, ids: List[Optional[int]]) -> None:
         _write_parquet(self.downstream_dir / "loans.parquet", ids)
 
+    #: The products the checked rules may read, and the downstream column's label.
+    scope: Optional[ReferenceScope] = SCOPE
+    label: str = f"{UPSTREAM_ID}.branch_id"
+
     def check(self, rules: Optional[List[Dict[str, Any]]] = None, *, env: Optional[str] = None):
         spec = {
             "exposeId": "loans",
@@ -108,15 +115,14 @@ class Workspace:
             "contract": {
                 "schema": [
                     {"name": "loan_id", "type": "integer"},
-                    {
-                        "name": "branch_id",
-                        "type": "integer",
-                        "labels": {"references": f"{UPSTREAM_ID}.branch_id"},
-                    },
+                    {"name": "branch_id", "type": "integer", "labels": {"references": self.label}},
                 ]
             },
         }
-        config: Dict[str, Any] = {"base_dir": str(self.downstream_dir)}
+        config: Dict[str, Any] = {
+            "base_dir": str(self.downstream_dir),
+            "reference_scope": self.scope,
+        }
         if env:
             config["env"] = env
         return LocalValidationProvider(config).run_quality_checks(spec, rules or [dict(RULE)])
@@ -150,10 +156,73 @@ def test_a_dangling_id_fails_and_passes_once_it_is_added(ws: Workspace) -> None:
     assert ws.check() == []
 
 
-def test_a_null_child_is_not_a_missing_reference(ws: Workspace) -> None:
+# ── a rule reads only the products in its contract's scope ─────────────────
+
+
+def _filled(ws: Workspace, loans: List[Optional[int]]) -> None:
+    """The branches 1 and 2 upstream, and ``loans`` downstream."""
     ws.upstream()
     _write_parquet(ws.root / "branches" / "data" / "branches.parquet", [1, 2])
-    ws.loans([1, None, 2, None])
+    ws.loans(loans)
+
+
+def test_a_product_the_contract_does_not_consume_is_not_looked_up(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fluid_build.build_runners import _reference_files
+
+    def _never(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("an out-of-scope head was looked up in the workspace")
+
+    _filled(ws, [1, 2, 9])
+    monkeypatch.setattr(_reference_files, "resolve_reference_file", _never)
+    ws.scope = ReferenceScope("example.loans_v1")
+    message = _not_executed(ws.check())
+    assert message == (
+        f"Rule 'branch_ref' checks 'branch_id' against {UPSTREAM_ID}.branch_id, but "
+        f"{UPSTREAM_ID} is not this product and consumes[] does not list it (list it in "
+        "consumes[], or, as the operator, in FLUID_QUALITY_REFERENCE_ALLOWLIST), so nothing "
+        "was checked"
+    )
+
+
+def test_a_head_the_workspace_reads_as_another_product_is_refused(ws: Workspace) -> None:
+    # ``example`` is in scope and the head starts with it, but the workspace reads the head as
+    # the product ``example.branches_v1``, which is not.
+    _filled(ws, [1, 2, 9])
+    ws.scope = ReferenceScope("example.loans_v1", ("example",))
+    message = _not_executed(ws.check())
+    assert f"{UPSTREAM_ID} is not this product and consumes[] does not list it" in message
+
+
+def test_a_consumed_product_is_read(ws: Workspace) -> None:
+    _filled(ws, [1, 2, 9])
+    contract = {
+        "id": "example.loans_v1",
+        "consumes": [{"productId": UPSTREAM_ID, "exposeId": "branches"}],
+    }
+    ws.scope = ReferenceScope.of(contract, {})
+    (issue,) = ws.check()
+    assert issue.actual == "1 value(s) missing"
+
+
+def test_the_operators_allow_list_adds_a_product(ws: Workspace) -> None:
+    _filled(ws, [1, 2, 9])
+    environ = {"FLUID_QUALITY_REFERENCE_ALLOWLIST": f" example.members_v1 , {UPSTREAM_ID} "}
+    ws.scope = ReferenceScope.of({"id": "example.loans_v1"}, environ)
+    (issue,) = ws.check()
+    assert issue.actual == "1 value(s) missing"
+
+
+def test_without_a_scope_no_other_product_is_read(ws: Workspace) -> None:
+    _filled(ws, [1, 2, 9])
+    ws.scope = None
+    message = _not_executed(ws.check())
+    assert "this check was given no contract to scope its references to" in message
+
+
+def test_a_null_child_is_not_a_missing_reference(ws: Workspace) -> None:
+    _filled(ws, [1, None, 2, None])
     assert ws.check() == []
 
 
@@ -232,7 +301,9 @@ def test_a_rule_over_several_columns_resolves_each_reference(ws: Workspace) -> N
         },
     }
     rule = {**RULE, "selector": "branch_id,member_id"}
-    provider = LocalValidationProvider({"base_dir": str(ws.downstream_dir)})
+    provider = LocalValidationProvider(
+        {"base_dir": str(ws.downstream_dir), "reference_scope": SCOPE}
+    )
     (issue,) = provider.run_quality_checks(spec, [rule])
     assert "invalid values in 'member_id'" in issue.message
     assert "branch_id" not in issue.message  # every branch id is in the branch list
@@ -423,7 +494,7 @@ def test_a_domain_that_cannot_be_read_is_each_rules_result_not_a_stop(ws: Worksp
         dict(RULE),
         {"id": "loan_present", "type": "completeness", "selector": "loan_id", "severity": "error"},
     ]
-    config = {"base_dir": str(ws.downstream_dir)}
+    config = {"base_dir": str(ws.downstream_dir), "reference_scope": SCOPE}
 
     issues = LocalValidationProvider(config).run_quality_checks(spec, rules)
 
@@ -674,6 +745,8 @@ def test_two_products_apply_and_test_through_the_cli(tmp_path: Path) -> None:
     (up / "contract.fluid.yaml").write_text(yaml.safe_dump(sites), encoding="utf-8")
     loans = _upstream_contract([_expose("loans", "{{ env.FLUID_DATA_DIR }}/loans/loans.parquet")])
     loans["id"] = "example.loans_v1"
+    loans["metadata"]["layer"] = "Silver"
+    loans["consumes"] = [{"productId": UPSTREAM_ID, "exposeId": "branches"}]
     loans["builds"] = [
         {
             "id": "load_loans",
@@ -697,3 +770,12 @@ def test_two_products_apply_and_test_through_the_cli(tmp_path: Path) -> None:
     out = run.stdout + run.stderr
     assert "this platform cannot look up another product's table" not in out, out
     assert "1 value(s) missing" in out, out
+
+    # Without the consumes[] entry, the same rule reads nothing outside the product.
+    loans.pop("consumes")
+    loans["metadata"]["layer"] = "Bronze"
+    (down / "contract.fluid.yaml").write_text(yaml.safe_dump(loans), encoding="utf-8")
+    run = _fluid(down, env, "test", "contract.fluid.yaml", "--output", "json")
+    out = run.stdout + run.stderr
+    assert f"{UPSTREAM_ID} is not this product and consumes[] does not list it" in out, out
+    assert "value(s) missing" not in out, out

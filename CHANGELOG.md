@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `fluid test` follows a column's `labels.references` only into the products in the contract's
+  scope: the contract itself, a product its `consumes[]` lists, or one the operator names in the
+  new `FLUID_QUALITY_REFERENCE_ALLOWLIST` (comma-separated product ids; a project's `.env` files
+  cannot set it). Each provider checks the product it would read before any query or file grant:
+  Databricks takes the whole head of the label as the product id, and the local provider the
+  product the workspace chose. A rule outside the scope is reported as not executed at its own
+  severity, with the product and the fix, and `fluid validate` warns about it
+  (`contract_reference_outside_scope`).
+
+### Upgrade notes
+
+- A `labels.references` rule that reads a product the contract neither is nor lists in
+  `consumes[]` is now reported as not executed by `fluid test`. List the product in `consumes[]`,
+  or, for a product that consumes nothing (a source-aligned one), have the operator add it to
+  `FLUID_QUALITY_REFERENCE_ALLOWLIST`.
+
 ## [0.50.1] - 2026-12-14
 
 ### Fixed

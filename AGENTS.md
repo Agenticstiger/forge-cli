@@ -850,7 +850,12 @@ onprem = "my_pkg.iac:OnPremIacPlugin"
   one parquet, CSV or JSON file through `build_runners/_reference_files.py`, which reuses the
   `consumes[]` lookup of `_embedded_sql_io.py` and grants the file with
   `DuckDBAllowlist.with_declared` before the connection locks; a reference it cannot read
-  stays "not executed" and says why). A `uniqueness` selector that lists several columns is one
+  stays "not executed" and says why). A reference reads only a product in the contract's scope
+  (`util/column_reference.ReferenceScope`: the contract itself, each `consumes[].productId`, and
+  the operator's `FLUID_QUALITY_REFERENCE_ALLOWLIST`); `ContractValidator` passes it to the
+  provider as `reference_scope`, each resolver checks the product it would read before any
+  statement or file grant, and a provider given no scope reads no other product. `fluid
+  validate` warns about a reference outside the scope. A `uniqueness` selector that lists several columns is one
   composite key (`quality_engine.uniqueness_key`: a row with a NULL in any key column leaves both
   counts; a repeated or undeclared column is refused). `util/dq_checks` (`DqCheck.key`), the
   Databricks dbt and Lakeflow lowerings, SodaCL (`duplicate_count(a, b)`), ODCS (one object-level
