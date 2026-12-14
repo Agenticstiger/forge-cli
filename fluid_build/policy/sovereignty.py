@@ -369,6 +369,7 @@ class SovereigntyValidator:
             sovereignty,
             contract_placements(contract),
             region_placed=region_placed_exposes(contract),
+            snowflake_placed=region_placed_exposes(contract, frozenset({"snowflake"})),
         )
 
     def check_placements(
@@ -377,6 +378,7 @@ class SovereigntyValidator:
         placements: Sequence[Tuple[str, Optional[str]]],
         *,
         region_placed: AbstractSet[str] = frozenset(),
+        snowflake_placed: AbstractSet[str] = frozenset(),
     ) -> Tuple[bool, List[SovereigntyViolation]]:
         """Evaluate ``sovereignty`` against each ``(where, region)`` placement.
 
@@ -391,6 +393,10 @@ class SovereigntyValidator:
         :data:`REGION_PLACED_PLATFORMS` cloud. For those, a strict
         jurisdiction refuses a region whose jurisdiction cannot be resolved
         (check 3); elsewhere that stays a warning.
+
+        ``snowflake_placed`` names the placements on a Snowflake binding: there a
+        region list entry matches in either spelling (:func:`_region_entries`),
+        elsewhere as written, as the provider gates at plan compare them.
         """
         violations = []
 
@@ -406,8 +412,8 @@ class SovereigntyValidator:
         enforcement_mode = EnforcementMode(
             sovereignty.get("enforcementMode", DEFAULT_ENFORCEMENT_MODE)
         )
-        allowed_regions = sovereignty.get("allowedRegions", [])
-        denied_regions = sovereignty.get("deniedRegions", [])
+        listed = (sovereignty.get("allowedRegions", []), sovereignty.get("deniedRegions", []))
+        lists = {False: listed, True: tuple(_region_entries(entries) for entries in listed)}
         jurisdiction = sovereignty.get("jurisdiction")
         data_residency = sovereignty.get("dataResidency", DEFAULT_DATA_RESIDENCY)
         cross_border_transfer = sovereignty.get(
@@ -416,6 +422,7 @@ class SovereigntyValidator:
 
         # Validate each place the contract puts data
         for expose_id, region in placements:
+            allowed_regions, denied_regions = lists[expose_id in snowflake_placed]
             # Check 0: a region-placed binding that names no region. It used
             # to be skipped ("no region, nothing to check"), which failed OPEN:
             # validate and ``plan --check-sovereignty`` printed PASS while the
@@ -608,10 +615,24 @@ class SovereigntyValidator:
 #: these with a sovereignty block and no region is a finding (check 0), not a
 #: skip. A Databricks workspace's region is declared in
 #: ``binding.location.region`` and verified against the workspace's metastore
-#: at plan time (``iac/providers/databricks.py``). Other platforms (``local``
-#: above all, and those whose region lives outside the binding) keep the old
-#: behaviour: no region, nothing checked.
-REGION_PLACED_PLATFORMS = frozenset({"aws", "gcp", "azure", "databricks"})
+#: at plan time (``iac/providers/databricks.py``). A Snowflake account lives in
+#: one region, declared there too, as the Snowflake region id or the cloud's own
+#: code (:func:`binding_region`). Other platforms (``local`` above all, and those
+#: whose region lives outside the binding) keep the old behaviour: no region,
+#: nothing checked.
+REGION_PLACED_PLATFORMS = frozenset({"aws", "gcp", "azure", "databricks", "snowflake"})
+
+#: A Snowflake region id, as ``CURRENT_REGION()`` and ``SHOW REGIONS`` name one:
+#: the cloud, then the cloud's own region code upper-cased with ``_`` for ``-``
+#: (``AWS_EU_CENTRAL_1`` is AWS's ``eu-central-1``; Azure's codes have no ``-``,
+#: so ``AZURE_WESTEUROPE`` is ``westeurope``), after the region group and a dot
+#: when the organization spans several groups (``PUBLIC.AWS_EU_CENTRAL_1``).
+_SNOWFLAKE_REGION_ID_RE = re.compile(
+    r"(?:[a-z0-9_]+\.)?(aws|azure|gcp)_([a-z0-9]+(?:_[a-z0-9]+)*)", re.IGNORECASE
+)
+
+#: Cloud region codes Snowflake spells its own way in ``SHOW REGIONS``.
+_SNOWFLAKE_REGION_CODES = {"switzerlandn": "switzerlandnorth"}
 
 #: Multi-region locations the vendored region table does not carry. BigQuery
 #: and Cloud Storage both name their multi-regions ``US`` (data centres in the
@@ -665,15 +686,56 @@ def _gcp_locations_not_vendored() -> Dict[str, str]:
     return resolved
 
 
-def region_placed_exposes(contract: Mapping[str, Any]) -> FrozenSet[str]:
-    """``exposeId`` of every expose bound to a :data:`REGION_PLACED_PLATFORMS` cloud."""
+def region_placed_exposes(
+    contract: Mapping[str, Any], platforms: AbstractSet[str] = REGION_PLACED_PLATFORMS
+) -> FrozenSet[str]:
+    """``exposeId`` of every expose bound to one of ``platforms``, by default a
+    :data:`REGION_PLACED_PLATFORMS` cloud."""
     out: Set[str] = set()
     for expose in iter_exposes(dict(contract)):
         binding = expose.get("binding") or {}
         if isinstance(binding, Mapping):
-            if str(binding.get("platform") or "").lower() in REGION_PLACED_PLATFORMS:
+            if str(binding.get("platform") or "").lower() in platforms:
                 out.add(str(expose.get("exposeId", "unknown")))
     return frozenset(out)
+
+
+def snowflake_region_code(region: Any) -> Any:
+    """The cloud region code a Snowflake region id names, else ``region`` as written.
+
+    ``AWS_EU_CENTRAL_1`` and ``PUBLIC.AWS_EU_CENTRAL_1`` (any case) read as
+    ``eu-central-1``, ``AZURE_WESTEUROPE`` as ``westeurope`` and
+    ``GCP_EUROPE_WEST2`` as ``europe-west2``: the rule every row of Snowflake's
+    ``SHOW REGIONS`` follows, which
+    ``tests/policy/test_sovereignty_enforcement_mode.py`` pins against the whole
+    list. A cloud code, or anything else, is returned unchanged.
+    """
+    if not isinstance(region, str):
+        return region
+    match = _SNOWFLAKE_REGION_ID_RE.fullmatch(region.strip())
+    if not match:
+        return region
+    cloud, code = match.group(1).lower(), match.group(2).lower()
+    code = _SNOWFLAKE_REGION_CODES.get(code, code)
+    if cloud == "azure":
+        return code
+    # Letters after the region's number qualify a deployment in that cloud region
+    # (``AWS_US_GOV_WEST_1_FHPLUS`` reads as ``us-gov-west-1``): no AWS or GCP region
+    # code ends in letters after its number, so a deny on the region's code holds.
+    parts = code.split("_")
+    while len(parts) > 1 and parts[-1].isalpha() and parts[-2][-1:].isdigit():
+        parts.pop()
+    return "-".join(parts)
+
+
+def _region_entries(raw: Any) -> Any:
+    """``allowedRegions`` / ``deniedRegions`` for a Snowflake placement: each entry as
+    written and, for a Snowflake region id, the cloud code it names, so an entry in either
+    spelling meets the region a Snowflake binding names. Anything but a list is returned
+    as it is (the schema reports it)."""
+    if not isinstance(raw, list) or not all(isinstance(entry, str) for entry in raw):
+        return raw
+    return list(dict.fromkeys(raw + [snowflake_region_code(entry) for entry in raw]))
 
 
 def binding_region(binding: Mapping[str, Any]) -> Optional[str]:
@@ -682,13 +744,24 @@ def binding_region(binding: Mapping[str, Any]) -> Optional[str]:
     ``location.region``, and for GCP also ``location.location``: the GCP
     emitter falls back to it (``iac/providers/gcp.py``), so a check that read
     ``region`` alone never saw a BigQuery dataset placed through ``location``.
+
+    A Snowflake binding names the region its account lives in, as the region id
+    ``CURRENT_REGION()`` returns or as the cloud's code; either reads as the
+    cloud's code (:func:`snowflake_region_code`), which is what the jurisdiction
+    table and the region lists are compared in. Only there: an AWS, GCP or Azure
+    binding's region is where its emitter deploys, so a Snowflake id on one is
+    kept as written (and resolves to no jurisdiction) rather than read as a
+    region the deployment would not use.
     """
     location = binding.get("location") if isinstance(binding, Mapping) else None
     if not isinstance(location, Mapping):
         return None
     region = location.get("region")
-    if not region and str(binding.get("platform") or "").lower() == "gcp":
+    platform = str(binding.get("platform") or "").lower()
+    if not region and platform == "gcp":
         region = location.get("location")
+    if region and platform == "snowflake":
+        region = snowflake_region_code(region)
     return str(region) if region else None
 
 
