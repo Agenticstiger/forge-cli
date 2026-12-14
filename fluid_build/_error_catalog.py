@@ -1686,6 +1686,14 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_grant_scope_unreadable": (
+        [
+            "Name each expose the grant is for in resources "
+            + "($.exposes[?(@.exposeId=='<id>')]), use $.exposes[*] for every expose, "
+            + "or drop resources to grant it on every expose",
+        ],
+        "validate",
+    ),
     "contract_task_runner_misplaced": (
         [
             "Move the block to the build it is for: "
@@ -2077,6 +2085,11 @@ _EXAMPLES: Dict[str, str] = {
     "contract_topic_grant_not_enforced": (
         "accessPolicy:\n  grants:\n  - principal: group:analysts@example.com\n"
         "    permissions: [read]\n"
+    ),
+    "contract_grant_scope_unreadable": (
+        "accessPolicy:\n  grants:\n  - principal: group:analysts@example.com\n"
+        "    permissions: [read]\n"
+        "    resources: [\"$.exposes[?(@.exposeId=='loans')]\"]\n"
     ),
     "contract_task_runner_misplaced": (
         "builds:\n- id: ingest\n  execution:\n    orchestration:\n      engine: airflow\n"
