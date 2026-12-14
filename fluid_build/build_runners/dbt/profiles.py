@@ -432,7 +432,7 @@ class DuckDBSite:
     base: Path
     #: Where a file the project names may sit (:func:`_profile_workspace`).
     workspace: Path
-    #: Whether dbt runs in a container, asked only when the profile is a DuckDB one.
+    #: Whether dbt runs in a container, asked for a DuckDB profile and a Snowflake key file.
     in_container: Callable[[], bool]
     #: Create the directory the file goes in. Off for a dry run, which writes nothing.
     prepare: bool = True
@@ -446,7 +446,8 @@ def _on_the_host() -> bool:
 class DbtRun:
     """How a build's dbt will run, which decides where a DuckDB database its profile names lives."""
 
-    #: Asked only for a DuckDB profile: whether dbt runs in a container. Default: on the host.
+    #: Asked for a DuckDB profile and a Snowflake key file: whether dbt runs in a container.
+    #: Default: on the host.
     in_container: Callable[[], bool] = _on_the_host
     #: Create the directory the database goes in. Off for a dry run, which writes nothing.
     prepare: bool = True
@@ -734,6 +735,83 @@ def _duckdb_database(
     return _host_duckdb_file(build, field, text, site)
 
 
+def _env_reference(name: str, *, default: Optional[str] = None) -> str:
+    """dbt's reference to the environment variable ``name`` (``{{ env_var('NAME') }}``), so the
+    secret it holds is read by dbt when it runs and never written into the generated profile.
+
+    dbt runs in this process's environment (the local subprocess inherits it, and a container
+    gets every ``SNOWFLAKE_``, ``REDSHIFT_``, ``DATABRICKS_`` and ``PG*`` variable by name), so it
+    reads the value the profile used to copy. ``default`` is what an unset variable reads as.
+    """
+    if default is None:
+        return "{{ env_var('" + name + "') }}"
+    return "{{ env_var('" + name + "', '" + default + "') }}"
+
+
+def _snowflake_sign_in(build: Mapping[str, Any], site: Optional[DuckDBSite]) -> Dict[str, str]:
+    """The sign-in fields of a generated Snowflake profile, each secret by reference.
+
+    One method, in the order the provider's own connection prefers them
+    (``providers/snowflake/util/config.py::get_connection_params``): a key pair, an OAuth
+    token, another authenticator (with the password when one is set), a password. A key pair is
+    the key file ``SNOWFLAKE_PRIVATE_KEY_PATH`` names, else the key itself from
+    ``SNOWFLAKE_PRIVATE_KEY`` (PEM text, or base64 of the DER key): dbt-snowflake refuses a
+    profile with both. When dbt runs in a container, a key file on this machine is not there,
+    so the key itself is named instead, and a key file alone is refused with what to set. A key
+    pair needs no ``authenticator`` (``SNOWFLAKE_JWT``): the connector signs in with the key it
+    is given, and so does the provider.
+    """
+    fields: Dict[str, str] = {}
+    authenticator = (os.getenv("SNOWFLAKE_AUTHENTICATOR") or "").strip()
+    key_path = os.getenv("SNOWFLAKE_PRIVATE_KEY_PATH")
+    key_text = os.getenv("SNOWFLAKE_PRIVATE_KEY")
+    if key_path or key_text:
+        if key_path and site is not None and site.in_container():
+            if not key_text:
+                raise _key_file_not_in_the_container(build)
+            key_path = None
+        if key_path:
+            # a path, not a secret: dbt reads the key from the file
+            fields["private_key_path"] = key_path
+        else:
+            fields["private_key"] = _env_reference("SNOWFLAKE_PRIVATE_KEY")
+        if os.getenv("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"):
+            fields["private_key_passphrase"] = _env_reference("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE")
+        return fields
+    if os.getenv("SNOWFLAKE_OAUTH_TOKEN"):
+        fields["authenticator"] = authenticator or "oauth"
+        fields["token"] = _env_reference("SNOWFLAKE_OAUTH_TOKEN")
+        return fields
+    if authenticator and authenticator.lower() != "snowflake":
+        fields["authenticator"] = authenticator
+    if os.getenv("SNOWFLAKE_PASSWORD"):
+        fields["password"] = _env_reference("SNOWFLAKE_PASSWORD")
+    return fields
+
+
+def _key_file_not_in_the_container(build: Mapping[str, Any]) -> DbtProfileError:
+    """The refusal for a Snowflake key file when dbt runs in a container: the container gets the
+    environment by name, not this machine's files."""
+    return DbtProfileError(
+        what=(
+            f"build '{build.get('id', 'unknown')}' signs in to Snowflake with the key file "
+            "SNOWFLAKE_PRIVATE_KEY_PATH names, and dbt runs in a container"
+        ),
+        why=(
+            "No dbt with the Snowflake adapter answered on this machine, so dbt runs in a "
+            "container, which receives the environment by name but not the files of this "
+            "machine: the key file is not there."
+        ),
+        fix=(
+            "Set SNOWFLAKE_PRIVATE_KEY to the key's text (PEM, or base64 of the DER key); it "
+            "reaches the container as a variable and the profile names it, never writes it. Or "
+            "install dbt-snowflake here (pip install dbt-snowflake) so dbt runs on this machine."
+        ),
+        doc=doc_url(),
+        extras={"variable": "SNOWFLAKE_PRIVATE_KEY_PATH"},
+    )
+
+
 def _build_generated_dbt_profile(
     build: Dict[str, Any],
     project_config: Dict[str, Any],
@@ -777,25 +855,7 @@ def _build_generated_dbt_profile(
         if role:
             output["role"] = role
 
-        password = os.getenv("SNOWFLAKE_PASSWORD")
-        if password:
-            output["password"] = password
-
-        private_key_path = os.getenv("SNOWFLAKE_PRIVATE_KEY_PATH")
-        if private_key_path:
-            output["private_key_path"] = private_key_path
-            private_key_passphrase = os.getenv("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE")
-            if private_key_passphrase:
-                output["private_key_passphrase"] = private_key_passphrase
-
-        authenticator = os.getenv("SNOWFLAKE_AUTHENTICATOR")
-        oauth_token = os.getenv("SNOWFLAKE_OAUTH_TOKEN")
-        if oauth_token:
-            output["authenticator"] = authenticator or "oauth"
-            output["token"] = oauth_token
-        elif authenticator and authenticator != "snowflake":
-            output["authenticator"] = authenticator
-
+        output.update(_snowflake_sign_in(build, site))
         return {profile_name: {"target": target_name, "outputs": {target_name: output}}}
 
     if platform in {"gcp", "bigquery"}:
@@ -1000,7 +1060,7 @@ def _build_generated_dbt_profile(
             elif cluster_id:
                 output["cluster_id"] = cluster_id
         else:
-            output["password"] = os.getenv("REDSHIFT_PASSWORD", "")
+            output["password"] = _env_reference("REDSHIFT_PASSWORD", default="")
 
         return {profile_name: {"target": target_name, "outputs": {target_name: output}}}
 
@@ -1010,7 +1070,7 @@ def _build_generated_dbt_profile(
             "type": "postgres",
             "host": os.getenv("PGHOST", ""),
             "user": resources.get("user") or os.getenv("PGUSER", ""),
-            "password": os.getenv("PGPASSWORD", ""),
+            "password": _env_reference("PGPASSWORD", default=""),
             "port": int(resources.get("port") or os.getenv("PGPORT") or 5432),
             "dbname": resources.get("database") or os.getenv("PGDATABASE", ""),
             "schema": resources.get("schema") or "public",
@@ -1029,7 +1089,7 @@ def _build_generated_dbt_profile(
             "type": "databricks",
             "host": os.getenv("DATABRICKS_HOST", ""),
             "http_path": resources.get("http_path") or os.getenv("DATABRICKS_HTTP_PATH", ""),
-            "token": os.getenv("DATABRICKS_TOKEN", ""),
+            "token": _env_reference("DATABRICKS_TOKEN", default=""),
             "catalog": catalog or os.getenv("DATABRICKS_CATALOG", ""),
             "schema": schema or os.getenv("DATABRICKS_SCHEMA", "default"),
             "threads": int(resources.get("threads") or props.get("threads") or 4),
@@ -1104,9 +1164,10 @@ def _create_temp_dbt_profiles_dir(
         ),
         encoding="utf-8",
     )
-    # The profile may carry a literal password. The tempdir is 0o700 by default
-    # but the file inherits the process umask — force 0o600 so another local
-    # user cannot read it during the intent lifetime of the run.
+    # The profile names its secrets by reference (``env_var``), but a key path and the
+    # account still say where to sign in. The tempdir is 0o700 by default, and the file
+    # inherits the process umask: force 0o600 so another local user cannot read it while
+    # the run lasts.
     try:
         os.chmod(profiles_path, 0o600)
     except OSError:

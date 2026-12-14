@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -1251,13 +1252,24 @@ def test_a_project_authenticator_loads_when_the_project_sets_no_account(project:
 # The readers outside the resolver, each with the project's authenticator.
 
 
+#: dbt's ``{{ env_var('NAME') }}``, as the generated profile writes a secret: read here from the
+#: environment, as dbt reads it when it runs.
+_ENV_VAR_REFERENCE = re.compile(r"\{\{ env_var\('([A-Za-z_][A-Za-z0-9_]*)'(?:, '([^']*)')?\) \}\}")
+
+
 def _dbt_snowflake_output() -> Dict[str, Any]:
     from fluid_build.build_runners.dbt.profiles import _build_generated_dbt_profile
 
     build = {"execution": {"runtime": {"platform": "snowflake"}}, "properties": {}}
     profile = _build_generated_dbt_profile(build, {})
     assert profile is not None
-    return profile["default"]["outputs"]["dev"]
+    output = profile["default"]["outputs"]["dev"]
+    assert PROJECT_KEY not in str(output)  # a secret is named, never written
+    rendered = {}
+    for key, value in output.items():
+        match = _ENV_VAR_REFERENCE.fullmatch(value) if isinstance(value, str) else None
+        rendered[key] = value if match is None else os.environ.get(match.group(1), match.group(2))
+    return rendered
 
 
 def test_the_dbt_profile_gets_no_project_authenticator_for_the_project_account(

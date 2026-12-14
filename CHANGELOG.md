@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps its host and loses its password.
 - A masked JSON member stays valid JSON in every layer: the Snowflake logger wrote
   `{"password": [REDACTED]` and the GCP and local loggers `{[REDACTED]}`.
+- The generated dbt profile names each secret with `env_var()` instead of writing it into
+  `profiles.yml`: the Snowflake password, key passphrase and OAuth token, the Redshift and
+  PostgreSQL passwords and the Databricks token. A Snowflake profile signs in one way, in the
+  order the provider's own connection uses: a key pair (`SNOWFLAKE_PRIVATE_KEY_PATH`, else the
+  key itself in `SNOWFLAKE_PRIVATE_KEY`), an OAuth token, another authenticator, a password.
 
 ## [0.50.1] - 2026-12-14
 
