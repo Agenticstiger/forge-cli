@@ -425,8 +425,8 @@ class TestGrantScope:
 
     @pytest.mark.parametrize(
         "every",
-        [None, [], ["$.exposes[*]"], ["$.exposes"], "$.exposes[*]", [_SCOPED_TO_A, "$.exposes"]],
-        ids=["no-resources", "empty", "star", "bare", "string", "one-and-every"],
+        [None, ["$.exposes[*]"], ["$.exposes"], "$.exposes[*]", [_SCOPED_TO_A, "$.exposes"]],
+        ids=["no-resources", "star", "bare", "string", "one-and-every"],
     )
     def test_a_grant_for_every_expose_binds_each_one_beside_a_scoped_grant(self, every):
         wide = _grant("group:wide@example.com", **({} if every is None else {"resources": every}))
@@ -450,8 +450,19 @@ class TestGrantScope:
             ({"exposeId": "a"}, ["{'exposeId': 'a'}"]),
             ([_SCOPED_TO_A, 5], [repr([_SCOPED_TO_A, 5])]),
             (5, ["5"]),
+            # An emptied scope, not a request for every expose (omitting resources is).
+            ([], "an empty resources list, which names no expose"),
         ],
-        ids=["kind-filter", "index", "blank", "mixed", "mapping", "non-string-item", "number"],
+        ids=[
+            "kind-filter",
+            "index",
+            "blank",
+            "mixed",
+            "mapping",
+            "non-string-item",
+            "number",
+            "empty-list",
+        ],
     )
     def test_an_unevaluable_scope_binds_nothing_and_names_the_resource(self, resources, named):
         bindings, warnings = compile_policy(_two_tables(_grant(resources=resources)))

@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name: `insert`, `update` and `delete` each add only `INSERT`, `UPDATE` or `DELETE`, and `write`
   adds all three. Any of them used to add all three, so a grant to read, insert and update could
   also delete. `SELECT` stays in every Snowflake grant (Snowflake refuses an `UPDATE` without it).
+- An `accessPolicy` grant with an empty `resources` list now applies to no expose, and
+  `fluid policy compile` warns, naming the grant. It used to apply to every expose, in policy
+  compile, the GCP and Databricks emitters and the MCP gateway's row-filter readers. Omit
+  `resources` to grant on every expose.
 
 ## [0.50.1] - 2026-12-14
 

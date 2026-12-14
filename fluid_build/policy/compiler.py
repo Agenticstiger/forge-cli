@@ -199,7 +199,15 @@ def _covered_exposes(
     # stays cheap to import.
     from ..providers._access_grants import read_grant_scope
 
-    scope = read_grant_scope(grant.get("resources"))
+    resources = grant.get("resources")
+    scope = read_grant_scope(resources)
+    if isinstance(resources, list) and not resources:
+        warnings.append(
+            f"Grant to {principal} has an empty resources list, which names no expose, so no "
+            "binding was compiled for it. Name the exposes it is for, or drop resources to "
+            "grant it on every expose."
+        )
+        return []
     if scope.unevaluable:
         warnings.append(
             f"Grant to {principal} names resources {list(scope.unevaluable)}, which are not "
