@@ -1754,6 +1754,51 @@ def test_a_long_run_of_punctuation_in_a_word_is_scrubbed_in_linear_time(fill: st
     assert time.monotonic() - started < _SMOKE_BOUND_SECONDS
 
 
+#: Far above the linear cost of this input (about 0.2 s here, under a second on a slow CI
+#: runner) and far below the quadratic cost it had (about 30 s here at 600 KB).
+_LINEAR_BOUND_SECONDS = 5.0
+
+
+def test_text_with_many_schemes_and_no_at_sign_is_scrubbed_in_linear_time() -> None:
+    import time
+
+    from fluid_build.providers.opds.opds import sanitize
+
+    started = time.monotonic()
+    sanitize({"note": "://" * 200_000})
+    assert time.monotonic() - started < _LINEAR_BOUND_SECONDS
+
+
+@pytest.mark.parametrize(
+    ("text", "holds"),
+    [
+        ("https://u:p@h/db", True),
+        ("see https://h/x and mail me@example.com", True),
+        ("see me@example.com and https://h/x", False),
+        ("https://h/x", False),
+        ("://@", True),
+        (":/@", False),
+        ("", False),
+    ],
+)
+def test_the_at_sign_check_answers_what_the_regex_did(text: str, holds: bool) -> None:
+    import re
+
+    from fluid_build.providers.opds.opds import _at_after_a_scheme
+
+    assert _at_after_a_scheme(text) is holds
+    assert bool(re.search(r"://.*@", text, re.DOTALL)) is holds
+
+
+def test_a_run_of_dashes_is_one_word() -> None:
+    """Only the first dash of a run may start a ``--x`` break. Without that (the
+    ``(?<!-)``), every dash in the run is a break point and the split is quadratic."""
+    from fluid_build.providers.opds.opds import _WORD_BREAK
+
+    pieces = [piece for piece in _WORD_BREAK.split("x " + "-" * 1_000 + "a") if piece]
+    assert pieces == ["x", "-" * 1_000 + "a"]
+
+
 @pytest.mark.parametrize(
     "text",
     [

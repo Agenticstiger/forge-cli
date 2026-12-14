@@ -471,9 +471,17 @@ def _scrub_text(text: str) -> Any:
         return (safe or "") + url[len(bare) :]
 
     cut = _URL_IN_TEXT.sub(replace, text)
-    if failed or _holds_opaque_userinfo(cut) or re.search(r"://.*@", cut, re.DOTALL):
+    if failed or _holds_opaque_userinfo(cut) or _at_after_a_scheme(cut):
         return _DROP
     return cut
+
+
+def _at_after_a_scheme(text: str) -> bool:
+    """Whether an ``@`` comes anywhere after the first ``://`` in ``text``. This is what
+    ``re.search(r"://.*@", text, re.DOTALL)`` answers, in linear time: that regex retries
+    ``.*`` from every ``://`` and is quadratic on text with many of them and no ``@``."""
+    start = text.find("://")
+    return start != -1 and text.find("@", start + 3) != -1
 
 
 _QUERY_PAIR = re.compile(r"(?:^|[?&])([A-Za-z0-9_.\-]{1,64})=")
