@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   jurisdiction resolves and an `allowedRegions` or `deniedRegions` entry in either spelling
   matches. Before, a Snowflake region id resolved to no jurisdiction and only warned, and a
   denied region written the other way passed.
+- `fluid policy compile` gives a Snowflake grant exactly the data privileges its permissions
+  name: `insert`, `update` and `delete` each add only `INSERT`, `UPDATE` or `DELETE`, and `write`
+  adds all three. Any of them used to add all three, so a grant to read, insert and update could
+  also delete. `SELECT` stays in every Snowflake grant (Snowflake refuses an `UPDATE` without it).
 
 ## [0.50.1] - 2026-12-14
 

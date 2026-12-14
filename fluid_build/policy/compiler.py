@@ -1,7 +1,7 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-from typing import Any, Dict, List, Mapping, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Tuple
 
 from ._common import iter_exposes
 
@@ -39,6 +39,63 @@ SAFE_SNOWFLAKE_PERMS = {
     "readMetadata": ["USAGE"],
     "manage": ["INSERT", "UPDATE", "DELETE", "SELECT"],
 }
+
+#: The Snowflake privileges that change data, by the permission that names each.
+#: Snowflake grants every one on its own, so a grant carries only those its
+#: permissions name; ``write`` names all three, as the Permifrost project
+#: reads it (MIT licence).
+_SNOWFLAKE_CHANGE_PRIVILEGES = {
+    "insert": ("INSERT",),
+    "update": ("UPDATE",),
+    "delete": ("DELETE",),
+    "write": ("INSERT", "UPDATE", "DELETE"),
+}
+
+
+def snowflake_table_privileges(permissions: Iterable[Any]) -> List[str]:
+    """The Snowflake privileges an ``accessPolicy`` grant's permissions compile to.
+
+    The one map from permissions to Snowflake table privileges: policy compile
+    writes it into each Snowflake binding, and whatever applies or verifies those
+    bindings reads it from there. ``INSERT``, ``UPDATE`` and ``DELETE`` come only
+    from a permission that names them, in that order, then ``SELECT``, which
+    every Snowflake grant carries, as it always has (Snowflake refuses an
+    ``UPDATE`` by a role without it). Any of ``write``, ``insert``, ``update`` or
+    ``delete`` used to bring all three, so a grant to read, insert and update
+    could also delete. A pure function of the permissions:
+
+    =====================  ==============================
+    permission             privileges it adds
+    =====================  ==============================
+    read, select, query    SELECT
+    insert                 INSERT, SELECT
+    update                 UPDATE, SELECT
+    delete                 DELETE, SELECT
+    write                  INSERT, UPDATE, DELETE, SELECT
+    admin, manage, create  SELECT
+    =====================  ==============================
+
+    ``tests/test_policy_compiler.py::TestSnowflakePrivileges`` pins the table.
+    """
+    named = {p for p in _permission_list(permissions) if isinstance(p, str)}
+    changes = [
+        privilege
+        for privilege in ("INSERT", "UPDATE", "DELETE")
+        if any(privilege in _SNOWFLAKE_CHANGE_PRIVILEGES.get(p, ()) for p in named)
+    ]
+    return changes + SAFE_SNOWFLAKE_PERMS["readData"]
+
+
+def _permission_list(permissions: Any) -> List[Any]:
+    """A grant's ``permissions`` as a list, for the messages and checks that read it before
+    the schema has vetted the contract: a string is one permission, anything that is not a
+    list (``null`` included) is none."""
+    if isinstance(permissions, str):
+        return [permissions]
+    if isinstance(permissions, (list, tuple, set, frozenset)):
+        return list(permissions)
+    return []
+
 
 #: The message for a contract with no grants. It stays in ``warnings`` (and
 #: so in ``bindings.json``), but it reports a legitimate no-op, not a grant
@@ -380,11 +437,6 @@ def _compile_snowflake_bindings(bindings, fmt, loc, principal, permissions):
     schema = loc.get("schema")
     table = loc.get("table")
     if database:
-        perm_key = (
-            "manage"
-            if any(p in permissions for p in ("write", "insert", "update", "delete"))
-            else "readData"
-        )
         resource_id = ".".join(filter(None, [database, schema, table]))
         bindings.append(
             {
@@ -395,6 +447,6 @@ def _compile_snowflake_bindings(bindings, fmt, loc, principal, permissions):
                 "schema": schema,
                 "table": table,
                 "principal": principal,
-                "grants": SAFE_SNOWFLAKE_PERMS.get(perm_key, SAFE_SNOWFLAKE_PERMS["readData"]),
+                "grants": snowflake_table_privileges(permissions),
             }
         )

@@ -13,6 +13,7 @@ from fluid_build.policy.compiler import (
     _compile_gcp_bindings,
     _compile_snowflake_bindings,
     compile_policy,
+    snowflake_table_privileges,
 )
 
 
@@ -298,9 +299,55 @@ class TestSnowflakeBindingsInternal:
     def test_write_grants(self):
         bindings = []
         _compile_snowflake_bindings(
-            bindings, "snowflake_table", {"database": "DB"}, "u@x.com", ["delete"]
+            bindings, "snowflake_table", {"database": "DB"}, "role:LIBRARIAN", ["write"]
         )
         assert bindings[0]["grants"] == SAFE_SNOWFLAKE_PERMS["manage"]
+
+
+class TestSnowflakePrivileges:
+    """A Snowflake grant carries exactly the data privileges its verbs name.
+
+    Any of insert, update, delete or write used to compile to INSERT, UPDATE, DELETE
+    and SELECT, so a grant that asks to read, insert and update could also delete.
+    SELECT stays in every Snowflake grant, as it always was: Snowflake refuses an
+    UPDATE by a role without it.
+    """
+
+    @pytest.mark.parametrize(
+        "permissions, privileges",
+        [
+            (["read"], ["SELECT"]),
+            (["read", "select", "insert", "update"], ["INSERT", "UPDATE", "SELECT"]),
+            (["insert"], ["INSERT", "SELECT"]),
+            (["update"], ["UPDATE", "SELECT"]),
+            (["delete"], ["DELETE", "SELECT"]),
+            (["write"], ["INSERT", "UPDATE", "DELETE", "SELECT"]),
+            (["update", "insert", "write", "delete"], ["INSERT", "UPDATE", "DELETE", "SELECT"]),
+            (["query", "admin", "manage", "create"], ["SELECT"]),
+            ([], ["SELECT"]),
+            (None, ["SELECT"]),
+        ],
+        ids=[
+            "read",
+            "read-insert-update",
+            "insert",
+            "update",
+            "delete",
+            "write",
+            "every-write-verb",
+            "verbs-with-no-data-change",
+            "empty",
+            "absent-reads",
+        ],
+    )
+    def test_a_grant_carries_the_privileges_its_verbs_name(self, permissions, privileges):
+        grant = {"principal": "role:LIBRARIAN"}
+        if permissions is not None:
+            grant["permissions"] = permissions
+            assert snowflake_table_privileges(permissions) == privileges
+        loc = {"database": "DB", "schema": "SCH", "table": "T"}
+        bindings, _ = compile_policy(_contract("snowflake", "snowflake_table", loc, [grant]))
+        assert [b["grants"] for b in bindings] == [privileges]
 
 
 _SCOPED_TO_A = "$.exposes[?(@.exposeId=='a')]"
