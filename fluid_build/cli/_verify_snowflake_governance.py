@@ -497,19 +497,48 @@ def with_governance_severity(
     severity: Dict[str, Any], dimensions: Mapping[str, Any]
 ) -> Dict[str, Any]:
     """``severity`` raised to CRITICAL with each failed governance dimension's reason."""
-    problems = governance_problems(dimensions)
-    if not problems:
-        return severity
-    already = severity.get("level") == "CRITICAL"
-    return {
-        "level": "CRITICAL",
-        "impact": "HIGH",
-        "symbol": "🔴",
-        "remediation": "MANUAL_INTERVENTION_REQUIRED",
-        "reason": "; ".join(([severity["reason"]] if already else []) + [p[0] for p in problems]),
-        "actions": (list(severity.get("actions") or []) if already else [])
-        + [p[1] for p in problems],
-    }
+    from fluid_build.cli._verify_dimensions import critical_severity
+
+    return critical_severity(severity, governance_problems(dimensions))
+
+
+def for_expose(
+    query: Query,
+    expose: Optional[Mapping[str, Any]],
+    contract: Optional[Mapping[str, Any]],
+    database: str,
+    qualified: str,
+) -> Dict[str, Dict[str, Any]]:
+    """:func:`governance_dimensions` for an expose with a binding; ``{}`` without one (a
+    caller that verifies the table's shape only)."""
+    binding = (expose or {}).get("binding")
+    if not expose or not isinstance(binding, Mapping):
+        return {}
+    relation = "VIEW" if str(binding.get("format") or "") == "snowflake_view" else "TABLE"
+    return governance_dimensions(
+        query,
+        expose=expose,
+        contract=contract or {},
+        database=database,
+        qualified=qualified,
+        relation=relation,
+    )
+
+
+def merge_into(result: Dict[str, Any], dimensions: Mapping[str, Dict[str, Any]]) -> None:
+    """Add ``dimensions`` to a verify ``result``: a failed one makes it a CRITICAL mismatch,
+    and one that could not be read makes it an error (a declared grant or policy that could
+    not be read is unproven, not passed)."""
+    if not dimensions:
+        return
+    result["dimensions"].update(dimensions)
+    result["severity"] = with_governance_severity(result["severity"], dimensions)
+    if any(d.get("status") == "fail" for d in dimensions.values()):
+        result["status"] = "mismatch"
+    unchecked = governance_errors(dimensions)
+    if unchecked:
+        result["status"] = "error"
+        result["error"] = "; ".join(unchecked)
 
 
 #: The dimensions this module adds, in the order verify shows them.
@@ -521,9 +550,11 @@ __all__ = [
     "GovernanceReadError",
     "UnresolvedPrincipal",
     "expected_grants",
+    "for_expose",
     "governance_dimensions",
     "governance_errors",
     "governance_problems",
+    "merge_into",
     "role_name",
     "with_governance_severity",
 ]

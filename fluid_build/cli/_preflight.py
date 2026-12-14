@@ -1313,14 +1313,19 @@ def _failure(exc: BaseException) -> str:
         if isinstance(status, int) and not isinstance(status, bool):
             code = int(status)
     if code is None:
-        # snowflake-connector-python's error number (``390100``, ``250001``), or an
-        # ``OSError``'s: a number, which names nothing.
-        number = getattr(exc, "errno", None)
-        if isinstance(number, int) and not isinstance(number, bool) and number > 0:
-            code = number
+        code = _error_number(exc)
     if code is None and isinstance(exc, LookupError):
         code = "not found"
     return f"{type(exc).__name__} {_text(code)}".strip() if code else type(exc).__name__
+
+
+def _error_number(exc: BaseException) -> Optional[int]:
+    """snowflake-connector-python's error number (``390100``, ``250001``), or an ``OSError``'s:
+    a number, which names nothing."""
+    number = getattr(exc, "errno", None)
+    if isinstance(number, int) and not isinstance(number, bool) and number > 0:
+        return number
+    return None
 
 
 #: A live check answers within this, or fails: a runner with no route out must not

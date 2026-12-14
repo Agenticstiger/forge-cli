@@ -967,6 +967,7 @@ def verify_snowflake_table(
         return {"status": "error", "error": str(exc), "exists": False}
 
     try:
+        from fluid_build.cli import _verify_snowflake_governance as _sf_gov
         from fluid_build.providers.snowflake.connection import SnowflakeConnection
         from fluid_build.providers.snowflake.util.config import get_connection_params
 
@@ -1001,23 +1002,7 @@ def verify_snowflake_table(
             num_rows = count_rows[0][0] if count_rows else 0
 
             # Grants, masking and row access policies and tags, when the expose declares them.
-            governance: Dict[str, Dict[str, Any]] = {}
-            if expose is not None and expose.get("binding"):
-                from fluid_build.cli import _verify_snowflake_governance as _sf_gov
-
-                relation = (
-                    "VIEW"
-                    if str((expose.get("binding") or {}).get("format") or "") == "snowflake_view"
-                    else "TABLE"
-                )
-                governance = _sf_gov.governance_dimensions(
-                    conn.execute,
-                    expose=expose,
-                    contract=contract or {},
-                    database=database,
-                    qualified=qualified,
-                    relation=relation,
-                )
+            governance = _sf_gov.for_expose(conn.execute, expose, contract, database, qualified)
 
         missing_fields = diff["missing"]
         extra_fields = diff["extra"]
@@ -1031,9 +1016,6 @@ def verify_snowflake_table(
             region_match=True,
         )
         has_issues = bool(missing_fields or extra_fields or type_mismatches or mode_mismatches)
-        if governance:
-            severity = _sf_gov.with_governance_severity(severity, governance)
-            has_issues = has_issues or any(d["status"] == "fail" for d in governance.values())
 
         result: Dict[str, Any] = {
             "status": "mismatch" if has_issues else "match",
@@ -1070,13 +1052,7 @@ def verify_snowflake_table(
                 "modified": None,
             },
         }
-        if governance:
-            result["dimensions"].update(governance)
-            unchecked = _sf_gov.governance_errors(governance)
-            if unchecked:
-                # A declared grant or policy that could not be read is unproven, not passed.
-                result["status"] = "error"
-                result["error"] = "; ".join(unchecked)
+        _sf_gov.merge_into(result, governance)
         return result
     except Exception as exc:
         LOG.error("Error verifying Snowflake table %s.%s.%s: %s", database, schema, table, exc)

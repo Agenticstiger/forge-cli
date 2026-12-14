@@ -18,11 +18,8 @@ query only selects.
 
 from __future__ import annotations
 
-import datetime
 import re
-from decimal import Decimal
-from fractions import Fraction
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pytest
 
@@ -32,6 +29,7 @@ from fluid_build.fluid_sql._types import Model
 from fluid_build.fluid_sql._vectors import build_models, decode, load_vectors
 from fluid_build.providers._sql_safety import quote_identifier_for
 from tests._infrastructure import live_snowflake
+from tests.fluid_sql import _oracle
 
 pytestmark = [pytest.mark.integration, pytest.mark.snowflake]
 
@@ -45,25 +43,17 @@ CASES = [
 ]
 
 
-def _sql_type(model: Model, name: str) -> str:
-    column = model.columns[name]
-    if column.type is None:
-        return "VARCHAR"
-    kind = column.type.type.kind
-    if kind == "number":
-        if column.type.is_float:
-            return "FLOAT"
-        if column.type.precision is not None:
-            width = min(column.type.precision, 38)
-            return f"NUMBER({width}, {min(column.type.type.scale, width)})"
-        return "NUMBER(38, 0)" if column.type.type.scale == 0 else "NUMBER(38, 10)"
-    return {
-        "bool": "BOOLEAN",
-        "string": "VARCHAR",
-        "date": "DATE",
-        "timestamp": "TIMESTAMP_NTZ",
-        "timestamptz": "TIMESTAMP_TZ",
-    }[kind]
+_TYPES = {
+    "float": "FLOAT",
+    "decimal": "NUMBER({width}, {scale})",
+    "integer": "NUMBER(38, 0)",
+    "number": "NUMBER(38, 10)",
+    "bool": "BOOLEAN",
+    "string": "VARCHAR",
+    "date": "DATE",
+    "timestamp": "TIMESTAMP_NTZ",
+    "timestamptz": "TIMESTAMP_TZ",
+}
 
 
 def _value_sql(value: Any) -> str:
@@ -74,44 +64,18 @@ def _value_sql(value: Any) -> str:
     return sql_literal("snowflake", str(value))
 
 
-def _table(model: Model, row: Optional[Dict[str, Any]]) -> str:
-    """A subquery of one row (``row``), or of none (``row`` is None), with literal values."""
+def _table(model: Model, row: Optional[Dict[str, Any]]) -> Tuple[str, List[Any]]:
+    """A subquery of one row (``row``), or of none (``row`` is None), with literal values: the
+    connector binds parameters on the client, so literals are what Snowflake sees either way."""
     selects = []
     for name in sorted(model.columns):
         value = None if row is None else row.get(name)
         selects.append(
-            f"CAST({_value_sql(value)} AS {_sql_type(model, name)}) "
+            f"CAST({_value_sql(value)} AS {_oracle.sql_type(model, name, _TYPES)}) "
             f"AS {quote_identifier_for('snowflake', name)}"
         )
     where = " WHERE FALSE" if row is None else ""
-    return f"(SELECT {', '.join(selects)}{where})"
-
-
-def _query(vector: Dict[str, Any], case: Dict[str, Any], rendered: str) -> str:
-    model = MODELS[vector["model"]]
-    sql = (
-        f"SELECT {rendered} AS result FROM {_table(model, case.get('row') or {})} "
-        f"AS {quote_identifier_for('snowflake', 't')}"
-    )
-    links = case.get("links") or {}
-    for link_name, link in sorted(model.links.items()):
-        if link.target is None:
-            continue
-        joined = _table(link.target, links.get(link_name))
-        sql += f" LEFT JOIN {joined} AS {quote_identifier_for('snowflake', link_name)} ON TRUE"
-    return sql
-
-
-def _from_snowflake(value: Any) -> Any:
-    if isinstance(value, bool) or value is None or isinstance(value, str):
-        return value
-    if isinstance(value, (int, Decimal)):
-        return Fraction(value)
-    if isinstance(value, float):
-        return Fraction(Decimal(repr(value)))
-    if isinstance(value, (datetime.datetime, datetime.date)):
-        return value
-    raise TypeError(f"unexpected Snowflake value {value!r}")
+    return f"(SELECT {', '.join(selects)}{where})", []
 
 
 @pytest.fixture(scope="module")
@@ -135,8 +99,8 @@ def test_snowflake_computes_the_date_move(vector: Dict[str, Any], snowflake: Any
     )
     failures: List[str] = []
     for case in vector["expect"]["eval"]:
-        rows = snowflake.execute(_query(vector, case, rendered))
-        got = _from_snowflake(rows[0][0])
+        sql, _params = _oracle.query(MODELS, vector, case, rendered, _table, "snowflake")
+        got = _oracle.engine_value(snowflake.execute(sql)[0][0])
         expected = case["result"]
         want = expected if site == fs.PREDICATE else decode(expected, checked.type.kind)
         if got != want or isinstance(got, bool) != isinstance(want, bool):
