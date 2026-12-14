@@ -69,6 +69,18 @@ def _emit(args: argparse.Namespace, payload: Any) -> int:
     return 0
 
 
+def _scrub(value: Any) -> Any:
+    """``value`` with every string, and every key, passed through the secret redactor: for a
+    report that quotes what a contract wrote."""
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    if isinstance(value, dict):
+        return {_scrub(k): _scrub(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrub(v) for v in value]
+    return redact_secret_text(value) if isinstance(value, str) else value
+
+
 def _print_human(d: Any, indent: int = 0) -> None:
     pad = "  " * indent
     if isinstance(d, dict):
@@ -448,7 +460,7 @@ def register_retention(subparsers: argparse._SubParsersAction) -> None:
         description=(
             "Delete the run state, logs, lineage and dead letters older than each product's "
             "retention. A product's retention is the `retention` block of its contract (the "
-            "CONTRACT arguments, or ./contract.fluid.yaml) and the policy file "
+            "CONTRACT arguments, or the contract in the working folder) and the policy file "
             "<state-root>/policies/<product>/retention.json that `fluid policy-apply` wrote; "
             "when both exist they must agree. A product with neither, and a period a block "
             "leaves out, keep the defaults (runState P30D, runLogs P90D, lineage P365D, dlq "
@@ -462,7 +474,7 @@ def register_retention(subparsers: argparse._SubParsersAction) -> None:
         nargs="*",
         metavar="CONTRACT",
         help="Contract(s) whose `retention` block sets the retention of their product "
-        "(default: ./contract.fluid.yaml when there is one)",
+        "(default: the contract in the working folder, when there is one)",
     )
     _add_common_flags(sw)
     sw.set_defaults(func=_run_retention_sweep)
@@ -812,25 +824,17 @@ def _run_runs_diff(args: argparse.Namespace, logger: logging.Logger) -> int:
 
 
 def _run_retention_sweep(args: argparse.Namespace, logger: logging.Logger) -> int:
-    from fluid_build.cli.ops.retention import sweep_with_summary
+    from fluid_build.cli.ops.retention import sweep_with_summary, working_contracts
 
     state_root = _state_root(args)
     contracts = [Path(c) for c in getattr(args, "contracts", None) or []]
     refused: dict = {}
     if not contracts:
-        # The bare command in a workspace reads its contract, as validate/plan/apply do. A link
-        # is never taken on its own (an explicit path is the way to name one), and what is not
-        # read cannot be declared: that stops the sweep and is said, not skipped.
-        here = Path.cwd() / "contract.fluid.yaml"
-        if here.is_symlink():
-            refused[str(here)] = (
-                f"{here} is a link, so it is not read unless it is named: pass it as an "
-                "argument, or replace the link with the file"
-            )
-        elif here.is_file():
-            contracts = [here]
+        # The bare command in a workspace reads the contract there, as validate/plan/apply do.
+        contracts, refused = working_contracts(Path.cwd())
     summary = sweep_with_summary(state_root, contracts=contracts, refused=refused)
-    exit_code = _emit(args, summary)
+    # What a contract names (a product id, a key) reaches the report: no password in a URL.
+    exit_code = _emit(args, _scrub(asdict(summary)))
     if summary.problems:
         # Said apart from the report, which --json keeps clean: these products were NOT swept.
         if not getattr(args, "json", False):

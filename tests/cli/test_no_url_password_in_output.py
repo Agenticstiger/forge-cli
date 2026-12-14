@@ -313,7 +313,18 @@ _REFUSED_REFS: List[Case] = [
 #: that is fixed fails here until it moves to the list above. None is open.
 _OPEN: List[Tuple[Case, str]] = []
 
-CASES = _REPORTS + _YAML_ERRORS + _REFUSED_REFS
+#: ``retention sweep`` reads the contract's id and ``retention`` block and reports them (the
+#: product it declares for, a refused key, where the declaration came from).
+_RETENTION: List[Case] = [
+    _case("retention-sweep-ids", "ids", "retention", "sweep"),
+    _case("retention-sweep-ids-json", "ids", "retention", "sweep", "--json"),
+    _case("retention-sweep-named", "ids", "retention", "sweep", C),
+    _case("retention-sweep-named-json", "ids", "retention", "sweep", C, "--json"),
+    _case("retention-sweep-keys", "unknown-keys", "retention", "sweep", C),
+    _case("retention-sweep-keys-json", "unknown-keys", "retention", "sweep", C, "--json"),
+]
+
+CASES = _REPORTS + _YAML_ERRORS + _REFUSED_REFS + _RETENTION
 
 #: Cases that must write the report file their option names: the case would otherwise pass
 #: by failing before the file is written. The plan is built from the contract and applied

@@ -259,7 +259,7 @@ def with_contracts(base: ProductPolicies, paths: Sequence[Path]) -> ProductPolic
     contract that cannot be read are never settled by guessing: the first two leave that
     product unswept, the last leaves the declarations unknown and nothing is swept.
     """
-    from fluid_build.util.safe_yaml import load_yaml_safe
+    from fluid_build.loader import load_contract_fields
 
     out = ProductPolicies(
         configs=dict(base.configs),
@@ -272,8 +272,9 @@ def with_contracts(base: ProductPolicies, paths: Sequence[Path]) -> ProductPolic
     seen: Dict[str, Path] = {}
     for path in paths:
         try:
-            with path.open(encoding="utf-8") as handle:
-                contract = load_yaml_safe(handle, unique_keys=True)
+            # The one loader: it refuses a key given twice, follows a `$ref` the fields sit
+            # behind and reads nothing else of the contract.
+            contract = load_contract_fields(path, "id", "retention")
         except Exception as exc:  # noqa: BLE001 - unreadable, over its caps, not YAML, a key twice
             out.problems[str(path)] = f"{path} cannot be read ({type(exc).__name__})"
             out.blocked = True

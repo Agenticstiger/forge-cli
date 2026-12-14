@@ -8,7 +8,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from fluid_build.build_runners._retention import (
     ProductPolicies,
@@ -36,6 +36,22 @@ class RetentionSummary:
     #: Products that have files here and no policy file: swept at the default horizons.
     #: A contract that declared a retention and never ran ``fluid policy-apply`` is one.
     swept_at_defaults: List[str] = field(default_factory=list)
+
+
+def working_contracts(folder: Path) -> Tuple[List[Path], Dict[str, str]]:
+    """The contract the bare command reads: ``contract.fluid.yaml`` in ``folder``, as validate,
+    plan and apply find it. A link is never taken on its own (a path named as an argument is the
+    way to name one), and what is not read cannot be declared, so it comes back as a refusal
+    that stops the sweep: ``([], {name: why})``. No such file: ``([], {})``."""
+    here = folder / "contract.fluid.yaml"
+    if here.is_symlink():
+        return [], {
+            str(here): (
+                f"{here} is a link, so it is not read unless it is named: pass it as an "
+                "argument, or replace the link with the file"
+            )
+        }
+    return ([here], {}) if here.is_file() else ([], {})
 
 
 def sweep_with_summary(
