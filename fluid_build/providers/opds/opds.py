@@ -571,6 +571,8 @@ def _command_string_holds_a_secret(text: str) -> bool:
         try:
             readings.append([word.strip("'\"") for word in shlex.split(text)])
         except ValueError:
+            # Unbalanced quotes (an apostrophe in prose): the text is not a shell line,
+            # and the word-by-word reading above already covers it.
             pass
     return any(_argv_without_secrets(tokens) != tokens for tokens in readings)
 
