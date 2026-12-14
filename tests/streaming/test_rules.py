@@ -146,12 +146,20 @@ def test_a_grant_scoped_to_a_batch_expose_compiles(mixed):
 
 @pytest.mark.parametrize(
     "resources",
-    [["$.exposes[?(@.exposeId=='orders')]"], ["$.exposes[*]"], ["$.exposes[?(@.kind=='table')]"]],
+    [
+        ["$.exposes[?(@.exposeId=='orders')]"],
+        ["$.exposes[*]"],
+        ["$.exposes[?(@.kind=='table')]"],
+        # An emptied scope names no expose, as every other reader of resources says.
+        [],
+    ],
 )
 def test_a_grant_that_covers_or_cannot_be_placed_is_refused(contract, resources):
     contract["accessPolicy"] = {"grants": [{**GRANT, "resources": resources}]}
-    with pytest.raises(ValueError, match="accessPolicy.grants"):
+    with pytest.raises(ValueError, match="accessPolicy.grants") as refused:
         compile_contract(contract)
+    if resources == []:
+        assert "scopes itself with '[]', which cannot be placed on an expose" in str(refused.value)
 
 
 def test_verify_reports_a_warn_rule_as_not_passed_at_its_severity(contract, tmp_path):

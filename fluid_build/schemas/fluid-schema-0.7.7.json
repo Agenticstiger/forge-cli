@@ -4276,7 +4276,7 @@
               },
               "resources": {
                 "type": "array",
-                "description": "Resources this grant applies to. JSONPath expressions referencing exposes[] items. If omitted, applies to all exposed resources.",
+                "description": "Resources this grant applies to. JSONPath expressions referencing exposes[] items. If omitted, applies to all exposed resources. An empty list names no resource, so the grant applies to none and fluid policy compile warns: omit resources to apply it to every exposed resource.",
                 "items": {
                   "type": "string"
                 },
