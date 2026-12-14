@@ -667,7 +667,7 @@ def refuse_ungranted_access(contract: Mapping[str, Any], expose_id: str, build_i
     ``governance`` may carry Lake Formation settings (they act on Glue, not on a REST
     table); any other key of it is refused by name.
     """
-    from fluid_build.providers._access_grants import parse_grant_scope
+    from fluid_build.providers._access_grants import read_grant_scope
 
     governance = contract.get("governance")
     if governance:
@@ -702,7 +702,7 @@ def refuse_ungranted_access(contract: Mapping[str, Any], expose_id: str, build_i
                 f"Managed Flink build {build_id}: accessPolicy.grants[{position}] is not "
                 "readable, so it cannot be checked against the managed output"
             )
-        scope = parse_grant_scope(resources or ())
+        scope = read_grant_scope(resources)
         who = grant.get("principal") if isinstance(grant.get("principal"), str) else "a principal"
         if scope.unevaluable:
             raise ValueError(
