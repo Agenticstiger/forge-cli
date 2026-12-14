@@ -61,7 +61,7 @@ _TABLE = "orders"
 _COMPOSE = """\
 services:
   fake-gcs:
-    image: fsouza/fake-gcs-server:latest
+    image: fsouza/fake-gcs-server:1.56.1@sha256:797ce226d62f947c009dc40246b30cfb456b8473d8241407f9d6f2c04e4d69ef
     command: ["-scheme", "http", "-host", "0.0.0.0", "-port", "4443",
               "-public-host", "fake-gcs:4443", "-external-url", "http://fake-gcs:4443"]
     ports:
