@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `fluid test` now finds a BigQuery table at the flat `binding.location` (`project`, `dataset`,
+  `table`) that the 0.7 schemas define, read as `fluid verify` and `fluid apply` read it:
+  `{{ env.* }}` resolved, and a dataset or table the location leaves out named as the OpenTofu
+  emitter names it. It read only a `location.properties` block, which the schemas forbid, so no
+  schema-valid BigQuery contract reached its live check. An older contract's `properties` block is
+  still read. A column's `required` is now compared with the table's mode, and against an emulator
+  (`BIGQUERY_EMULATOR_HOST`) the check sends no credentials, as `fluid verify` does.
+- `fluid test` no longer shows "Resource exists", "Schema fields" and "Row count / SLA" as passed
+  when no live table was reached, on any platform (an incomplete location, a failed connection, a
+  platform with no live check): they read "not checked".
+
 ## [0.50.1] - 2026-12-14
 
 ### Fixed
