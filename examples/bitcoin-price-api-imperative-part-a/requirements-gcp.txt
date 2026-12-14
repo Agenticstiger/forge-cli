@@ -10,7 +10,7 @@ idna>=3.22
 protobuf>=7.36.2
 
 # Google Cloud
-google-cloud-bigquery>=3.47.1
+google-cloud-bigquery>=3.47.2
 google-cloud-storage>=3.18.1
 google-cloud-logging>=3.17.3
 
