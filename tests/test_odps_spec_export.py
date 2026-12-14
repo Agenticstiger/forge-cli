@@ -1180,6 +1180,54 @@ def test_more_command_line_and_scheme_relative_shapes_are_dropped(value: Any) ->
     assert _SECRET not in _dump(sanitize({"note": value}))
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'it\'s -x "--password" {_SECRET}',
+        f"it's mysql -h db '-p{_SECRET}'",
+        f"the team's -u root '--password' {_SECRET}",
+        f"it's mysql -h db --password '{_SECRET}",
+        f"it's sshpass -p '{_SECRET}",
+    ],
+)
+def test_a_quoted_flag_or_an_apostrophe_cannot_hide_a_secret_in_prose(text: str) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert _SECRET not in _dump(sanitize({"note": text}))
+
+
+def test_a_megabyte_of_quote_dense_text_is_scrubbed_in_seconds() -> None:
+    import time
+
+    from fluid_build.providers.opds.opds import sanitize
+
+    started = time.monotonic()
+    sanitize({"note": "it's -x \"a' " * 100_000})
+    assert time.monotonic() - started < 5.0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"https://h/x%2525253Fpassword={_SECRET}",
+        f"see http:/u:{_SECRET}@h/db",
+        f"see :/u:{_SECRET}@h",
+        f"see a//u:{_SECRET}@h",
+    ],
+)
+def test_more_encodings_and_misplaced_slashes_are_dropped(text: str) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert _SECRET not in _dump(sanitize({"note": text}))
+
+
+def test_a_real_url_in_prose_is_not_taken_for_a_misplaced_one() -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    node = {"note": "docs at https://h/docs and https://h/a//b"}
+    assert sanitize(node) == node
+
+
 def test_a_port_given_to_a_flag_is_kept() -> None:
     from fluid_build.providers.opds.opds import sanitize
 
@@ -1202,10 +1250,21 @@ def test_more_name_value_spellings_are_dropped(pair: Dict[str, Any]) -> None:
     assert _SECRET not in _dump(sanitize({"env": [pair]}))
 
 
-def test_four_rounds_of_percent_encoding_fail_closed() -> None:
+@pytest.mark.parametrize("depth", [1, 2, 3, 4, 5, 6])
+def test_a_question_mark_encoded_to_any_depth_fails_closed(depth: int) -> None:
+    from urllib.parse import quote
+
     from fluid_build.providers.opds.opds import safe_url
 
-    assert safe_url(f"https://h/x%25253Fpassword={_SECRET}") is None
+    mark = "?"
+    for _ in range(depth):
+        mark = quote(mark, safe="")
+    url = f"https://h/x{mark}password={_SECRET}"
+    assert safe_url(url) is None
+    contract = _fixture_contract()
+    contract["description"] = f"see {url}"
+    contract["exposes"][0]["description"] = f"see {url}"
+    assert _SECRET not in json.dumps(_export(contract)["artifacts"])
 
 
 def test_a_megabyte_of_text_is_scrubbed_in_seconds() -> None:

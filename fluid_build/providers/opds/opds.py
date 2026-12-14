@@ -398,7 +398,12 @@ def safe_url(text: str) -> Optional[str]:
     # An encoded ``?`` or ``#`` in the path (``x%3Fpassword=``, ``x%23token``) is a
     # query or fragment in disguise, so the URL fails closed.
     decoded_path = _decoded(path)
-    if any(mark in decoded_path for mark in "?#@;") or "%25" in decoded_path:
+    # After the three rounds nothing may still decode: a fourth layer hides a ``?`` as well.
+    if (
+        any(mark in decoded_path for mark in "?#@;")
+        or "%25" in decoded_path
+        or unquote(decoded_path) != decoded_path
+    ):
         return None
     result = f"{scheme}://{authority}{slash}{path}"
     # The path is read as written and as decoded: a token the redactor knows fails.
@@ -419,12 +424,22 @@ _OPAQUE_USERINFO = re.compile(
 )
 #: ``//user:password@host`` with no scheme.
 _SCHEME_RELATIVE_USERINFO = re.compile(r"(?<![A-Za-z0-9+.\-:/])//[^\s/@]{1,256}@")
+#: The same credential with the slashes misplaced: ``http:/u:pw@h`` (one slash), ``:/u:pw@h``
+#: (no scheme) and ``a//u:pw@h`` (no colon). None of them can start inside a real
+#: ``scheme://`` authority, which holds no ``/`` and is not preceded by a bare ``//``.
+_MISPLACED_SLASH_USERINFO = (
+    re.compile(r"(?<![A-Za-z0-9+.\-/])[A-Za-z][A-Za-z0-9+.\-]{0,63}:/(?!/)[^\s/@]{1,256}@\S"),
+    re.compile(r"(?:^|\s):/(?!/)[^\s/@]{1,256}@\S"),
+    re.compile(r"(?<=[A-Za-z0-9])//[^\s/@]{1,256}@\S"),
+)
 
 
 def _holds_opaque_userinfo(text: str) -> bool:
     """Whether ``text`` holds a ``scheme:userinfo@host`` credential. A plain
     ``mailto:name@host`` address is not one; ``mailto:name:password@host`` is."""
     if _SCHEME_RELATIVE_USERINFO.search(text):
+        return True
+    if any(pattern.search(text) for pattern in _MISPLACED_SLASH_USERINFO):
         return True
     for found in _OPAQUE_USERINFO.finditer(text):
         if found.group(1).lower() != "mailto" or ":" in found.group(2):
@@ -471,7 +486,9 @@ def _query_names_a_secret(text: str) -> bool:
 
 
 _ODBC_PASSWORD = re.compile(r"(?i)(?:^|[;\s])(?:pwd|pw|pass)\s*=")
-_LOOKS_LIKE_A_COMMAND = re.compile(r"(?:^|\s)(?:--|[-/])[A-Za-z]")
+_LOOKS_LIKE_A_COMMAND = re.compile(r"(?:^|\s)['\"]?(?:--|[-/])[A-Za-z]")
+#: shlex is quadratic on quote-dense text; above this the word split alone is read.
+_SHLEX_LIMIT = 64 * 1024
 _LABEL_KEYS = ("name", "key", "parametername", "parameterkey", "optionname", "variable", "label")
 _VALUE_KEYS = ("value", "val", "default", "parametervalue")
 
@@ -540,18 +557,22 @@ def _argv_without_secrets(items: List[Any]) -> List[Any]:
 
 
 def _command_string_holds_a_secret(text: str) -> bool:
-    """Whether ``text`` is a command line that has a secret flag. Text that does not
-    parse as a shell line is read word by word, never dropped for that alone."""
+    """Whether ``text`` is a command line that has a secret flag. It is read as a shell
+    line (when short enough and when it parses) and word by word, with the quotes taken
+    off every word, so a quoted flag (``'--password' x``) or an apostrophe that pairs
+    with a later quote cannot hide one. Text that does not parse is never dropped for
+    that alone."""
     import shlex
 
     if not _LOOKS_LIKE_A_COMMAND.search(text):
         return False
-    try:
-        tokens = shlex.split(text)
-    except ValueError:
-        # Prose with an apostrophe is not a shell line: read it word by word.
-        tokens = text.split()
-    return _argv_without_secrets(tokens) != tokens
+    readings: List[List[str]] = [[word.strip("'\"") for word in text.split()]]
+    if len(text) <= _SHLEX_LIMIT:
+        try:
+            readings.append([word.strip("'\"") for word in shlex.split(text)])
+        except ValueError:
+            pass
+    return any(_argv_without_secrets(tokens) != tokens for tokens in readings)
 
 
 def _text_is_a_secret(text: str) -> bool:

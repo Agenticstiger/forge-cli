@@ -180,6 +180,9 @@ _JWT_RE = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]*)+
 # header. Bounded, so a segment of many cannot cost a decode each.
 _GLUED_HEADER_TRIES = 6
 _BEARER_RE = re.compile(r"(?i)\b(Bearer\s+)([^\s,;]+)")
+# An ``Authorization: Basic <base64 user:password>`` header in plain text: the credential
+# follows the word ``Basic``, which the assignment pattern would take for the value.
+_BASIC_AUTH_RE = re.compile(r"(?i)(\bAuthorization\s*[:=]\s*['\"]?Basic\s+)([A-Za-z0-9+/=_\-]{8,})")
 # SECURITY_REVIEW S-010: provider-specific token shapes. These don't
 # need surrounding assignment syntax — the string itself is distinctive
 # enough that any leak is a leak. Order matters: more-specific first so
@@ -1156,6 +1159,8 @@ def _redact_distortion_key(text: str, *, placeholder: str) -> str:
     # a Telegram bot token, which the path of a Bot API URL holds: the provider layers run
     # this one function for the shapes the global layer knows by name
     text = _TELEGRAM_BOT_TOKEN_RE.sub(placeholder, text)
+    # and the credential of a plain-text ``Authorization: Basic`` header
+    text = _BASIC_AUTH_RE.sub(lambda m: m.group(1) + placeholder, text)
     # and a signed URL's ``sig=`` (an Azure SAS URL)
     return _SIGNED_URL_SIG_RE.sub(placeholder, text)
 
@@ -1222,6 +1227,7 @@ def _redact_secret_text(
         else text
     )
     redacted = _BEARER_RE.sub(r"\1" + _REDACTED, redacted)
+    redacted = _BASIC_AUTH_RE.sub(r"\1" + _REDACTED, redacted)
     # PEM blocks first: a multiline key block can itself contain ``.``/``=``
     # runs that would otherwise be partially mangled by the token regexes.
     redacted = _PEM_PRIVATE_KEY_RE.sub(_REDACTED, redacted)

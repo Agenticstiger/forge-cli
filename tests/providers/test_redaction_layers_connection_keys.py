@@ -137,3 +137,46 @@ def test_a_known_value_followed_by_more_characters_is_masked_through_its_token(
         secret_redactor.forget_known_secrets()
     assert VALUE not in out and "extra" not in out
     assert out.endswith("next=1")
+
+
+BASIC_CREDENTIAL = "c3ZjOnBhc3N3b3Jk"
+
+
+@pytest.mark.parametrize("layer", LAYERS)
+@pytest.mark.parametrize(
+    "header", ["Authorization: Basic ", "authorization=Basic ", 'Authorization: "Basic ']
+)
+def test_every_layer_masks_the_credential_of_a_basic_authorization_header(
+    layer: str, header: str
+) -> None:
+    out = LAYERS[layer](header + BASIC_CREDENTIAL)
+    assert BASIC_CREDENTIAL not in out
+
+
+@pytest.mark.parametrize("layer", LAYERS)
+def test_prose_with_the_word_basic_is_left_alone(layer: str) -> None:
+    assert LAYERS[layer]("Basic knowledge of things") == "Basic knowledge of things"
+
+
+@pytest.mark.parametrize("layer", LAYERS)
+@pytest.mark.parametrize(
+    "key",
+    [
+        "MYSQL_PWD=",
+        "PGPASSWORD=",
+        "account_key=",
+        "AccountKey=",
+        "SharedAccessKey=",
+        "distortion_key=",
+    ],
+)
+def test_a_known_value_with_a_tail_is_masked_whole_after_these_keys(layer: str, key: str) -> None:
+    from fluid_build.observability import secret_redactor
+
+    known = "hunter2"
+    try:
+        secret_redactor.register_secret(known, credential_key=True)
+        out = LAYERS[layer](f"{key}{known}tail;next=1")
+    finally:
+        secret_redactor.forget_known_secrets()
+    assert "tail" not in out and known not in out

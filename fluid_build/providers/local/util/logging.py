@@ -111,13 +111,13 @@ def _redact_string(text: str) -> str:
     # record's ``ctx`` goes out through here, and a JSON log formatter renders
     # it. An exception's text gets the full shared redactor where the provider
     # logs it (``local.py``).
-    redacted = _redact_known_values(text, placeholder="[REDACTED]", extra=())
+    # The shared shapes first: a known value masked before them would leave ``[REDACTED]``
+    # for an assignment to end its value at the ``]``, and its tail would show.
+    redacted = _redact_distortion_key(text, placeholder="[REDACTED]")
+    redacted = _redact_known_values(redacted, placeholder="[REDACTED]", extra=())
     redacted = _redact_url_userinfo(redacted, placeholder="[REDACTED]")
     redacted = _DB_URL_PASSWORD_RE.sub(r"\1[REDACTED]\2", redacted)
     redacted = _ORACLE_JDBC_RE.sub(r"\1[REDACTED]\2", redacted)  # jdbc:oracle:thin:user/pw@host
-
-    # The secret a keyed distortion draws its parameters from, as every other layer masks it.
-    redacted = _redact_distortion_key(redacted, placeholder="[REDACTED]")
 
     for pattern in SENSITIVE_PATTERNS:
         redacted = pattern.sub("[REDACTED]", redacted)
