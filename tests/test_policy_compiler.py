@@ -7,12 +7,14 @@ import pytest
 
 from fluid_build.policy.compiler import (
     SAFE_BQ_PERMS,
+    SAFE_GLUE_PERMS,
     SAFE_S3_PERMS,
     SAFE_SNOWFLAKE_PERMS,
     _compile_aws_bindings,
     _compile_gcp_bindings,
     _compile_snowflake_bindings,
     compile_policy,
+    snowflake_table_privileges,
 )
 
 
@@ -256,6 +258,93 @@ class TestIcebergCatalogRouting:
         assert self._catalog_warnings(warnings) == []
 
 
+class TestSnowflakeIcebergGrants:
+    """A Snowflake Iceberg table is granted in Snowflake, plus in Glue when Glue is its
+    catalog; a grant that compiles to nothing there says so, naming the expose."""
+
+    _LOC = TestIcebergCatalogRouting._LOC
+    _types = staticmethod(TestIcebergCatalogRouting._types)
+
+    @pytest.mark.parametrize(
+        "extra, glue_id, types",
+        [
+            (
+                {"glue_database": "lake_sales"},
+                "lake_sales.ORDERS",
+                ["glue.table", "snowflake.table"],
+            ),
+            # The bucket, when the binding names it, is the table's storage.
+            ({"bucket": "bkt"}, "ANALYTICS.ORDERS", ["glue.table", "s3.bucket", "snowflake.table"]),
+        ],
+        ids=["glue-database", "database-and-bucket"],
+    )
+    def test_snowflake_iceberg_in_glue_gets_snowflake_rbac_and_a_glue_grant(
+        self, extra, glue_id, types
+    ):
+        """Snowflake readers are granted in Snowflake; every other engine reads the table
+        through Glue, whose database is ``glue_database``, else ``database``, as the dbt
+        catalogs config names it. The table used to get one AWS grant on a Glue table named
+        after the Snowflake database, and no Snowflake grant."""
+        loc = {"database": "ANALYTICS", "schema": "PUB", "table": "ORDERS", "catalog": "glue"}
+        loc.update(extra, region="AWS_EU_CENTRAL_1")
+        bindings, warnings = compile_policy(_contract("snowflake", "iceberg", loc))
+        assert self._types(bindings) == types
+        by_type = {b["resource_type"]: b for b in bindings}
+        assert by_type["snowflake.table"]["resource_id"] == "ANALYTICS.PUB.ORDERS"
+        assert by_type["snowflake.table"]["grants"] == ["SELECT"]
+        glue = by_type["glue.table"]
+        assert (glue["resource_id"], glue["table"]) == (glue_id, "ORDERS")
+        assert glue["actions"] == SAFE_GLUE_PERMS["readData"]
+        # The Snowflake account's region says nothing about where the Glue catalog is.
+        assert glue["region"] is None
+        assert warnings == []
+
+    @pytest.mark.parametrize(
+        "loc",
+        [
+            {"schema": "SCH", "table": "T"},
+            {"schema": "SCH", "table": "T", "catalog": "snowflake"},
+            {"schema": "SCH", "table": "T", "catalog": "polaris"},
+            {"schema": "SCH", "table": "T", "catalog": "glue", "glue_database": "shelf_db"},
+        ],
+        ids=["default-catalog", "snowflake-managed", "external", "glue"],
+    )
+    def test_a_snowflake_iceberg_grant_without_a_database_says_none_was_compiled(self, loc):
+        """A sibling expose's binding used to hide it: the global "No IAM bindings"
+        warning only fires when the whole file is empty."""
+        contract = _contract("snowflake", "iceberg", loc)
+        contract["exposes"][0]["exposeId"] = "shelf"
+        contract["exposes"].append(
+            {
+                "exposeId": "raw",
+                "binding": {
+                    "platform": "aws",
+                    "format": "s3_file",
+                    "location": {"bucket": "raw-bkt"},
+                },
+            }
+        )
+        bindings, warnings = compile_policy(contract)
+        assert "snowflake.table" not in self._types(bindings)
+        (warning,) = [w for w in warnings if "'shelf'" in w]
+        assert "names no binding.location.database" in warning
+        assert "no Snowflake grant was compiled for user@example.com ['read']" in warning
+
+    @pytest.mark.parametrize("platform, types", [("aws", []), ("local", [])])
+    def test_a_snowflake_managed_table_on_another_platform_gets_no_snowflake_grant(
+        self, platform, types
+    ):
+        """Its location is not a Snowflake table's, so no Snowflake grant is compiled from
+        it, and it says so. Nor a grant on its bucket: that would reach the files around
+        Snowflake's own access control, row access and masking."""
+        loc = dict(self._LOC, catalog="snowflake")
+        bindings, warnings = compile_policy(_contract(platform, "iceberg", loc))
+        assert self._types(bindings) == types
+        (warning,) = [w for w in warnings if "managed by Snowflake" in w]
+        assert f"bound to platform '{platform}'" in warning
+        assert "no Snowflake grant was compiled for user@example.com ['read']" in warning
+
+
 class TestGcpBindingsInternal:
     def test_bigquery_no_dataset(self):
         bindings = []
@@ -289,6 +378,25 @@ class TestAwsBindingsInternal:
         assert [b["resource_type"] for b in bindings] == ["s3.bucket"]
 
 
+@pytest.mark.parametrize("permissions", [None, 5, [["write"]], [{"verb": "write"}]])
+@pytest.mark.parametrize(
+    "platform, fmt, location",
+    [
+        ("snowflake", "snowflake_table", {"database": "DB", "schema": "S", "table": "T"}),
+        ("snowflake", "iceberg", {"schema": "S", "table": "T"}),
+        ("local", "iceberg", {"path": "shelves/t", "catalog": "snowflake"}),
+    ],
+    ids=["snowflake-table", "iceberg-without-database", "snowflake-managed-elsewhere"],
+)
+def test_schema_invalid_permissions_compile_to_a_read_or_a_warning(
+    permissions, platform, fmt, location
+):
+    """The schema refuses such permissions; the Snowflake paths still never raise on one."""
+    grant = {"principal": "role:LIBRARIAN", "permissions": permissions}
+    bindings, _ = compile_policy(_contract(platform, fmt, location, [grant]))
+    assert [b["grants"] for b in bindings] in ([], [["SELECT"]])
+
+
 class TestSnowflakeBindingsInternal:
     def test_no_database(self):
         bindings = []
@@ -298,9 +406,55 @@ class TestSnowflakeBindingsInternal:
     def test_write_grants(self):
         bindings = []
         _compile_snowflake_bindings(
-            bindings, "snowflake_table", {"database": "DB"}, "u@x.com", ["delete"]
+            bindings, "snowflake_table", {"database": "DB"}, "role:LIBRARIAN", ["write"]
         )
         assert bindings[0]["grants"] == SAFE_SNOWFLAKE_PERMS["manage"]
+
+
+class TestSnowflakePrivileges:
+    """A Snowflake grant carries exactly the data privileges its verbs name.
+
+    Any of insert, update, delete or write used to compile to INSERT, UPDATE, DELETE
+    and SELECT, so a grant that asks to read, insert and update could also delete.
+    SELECT stays in every Snowflake grant, as it always was: Snowflake refuses an
+    UPDATE by a role without it.
+    """
+
+    @pytest.mark.parametrize(
+        "permissions, privileges",
+        [
+            (["read"], ["SELECT"]),
+            (["read", "select", "insert", "update"], ["INSERT", "UPDATE", "SELECT"]),
+            (["insert"], ["INSERT", "SELECT"]),
+            (["update"], ["UPDATE", "SELECT"]),
+            (["delete"], ["DELETE", "SELECT"]),
+            (["write"], ["INSERT", "UPDATE", "DELETE", "SELECT"]),
+            (["update", "insert", "write", "delete"], ["INSERT", "UPDATE", "DELETE", "SELECT"]),
+            (["query", "admin", "manage", "create"], ["SELECT"]),
+            ([], ["SELECT"]),
+            (None, ["SELECT"]),
+        ],
+        ids=[
+            "read",
+            "read-insert-update",
+            "insert",
+            "update",
+            "delete",
+            "write",
+            "every-write-verb",
+            "verbs-with-no-data-change",
+            "empty",
+            "absent-reads",
+        ],
+    )
+    def test_a_grant_carries_the_privileges_its_verbs_name(self, permissions, privileges):
+        grant = {"principal": "role:LIBRARIAN"}
+        if permissions is not None:
+            grant["permissions"] = permissions
+            assert snowflake_table_privileges(permissions) == privileges
+        loc = {"database": "DB", "schema": "SCH", "table": "T"}
+        bindings, _ = compile_policy(_contract("snowflake", "snowflake_table", loc, [grant]))
+        assert [b["grants"] for b in bindings] == [privileges]
 
 
 _SCOPED_TO_A = "$.exposes[?(@.exposeId=='a')]"
@@ -378,8 +532,8 @@ class TestGrantScope:
 
     @pytest.mark.parametrize(
         "every",
-        [None, [], ["$.exposes[*]"], ["$.exposes"], "$.exposes[*]", [_SCOPED_TO_A, "$.exposes"]],
-        ids=["no-resources", "empty", "star", "bare", "string", "one-and-every"],
+        [None, ["$.exposes[*]"], ["$.exposes"], "$.exposes[*]", [_SCOPED_TO_A, "$.exposes"]],
+        ids=["no-resources", "star", "bare", "string", "one-and-every"],
     )
     def test_a_grant_for_every_expose_binds_each_one_beside_a_scoped_grant(self, every):
         wide = _grant("group:wide@example.com", **({} if every is None else {"resources": every}))
@@ -403,8 +557,19 @@ class TestGrantScope:
             ({"exposeId": "a"}, ["{'exposeId': 'a'}"]),
             ([_SCOPED_TO_A, 5], [repr([_SCOPED_TO_A, 5])]),
             (5, ["5"]),
+            # An emptied scope, not a request for every expose (omitting resources is).
+            ([], "an empty resources list, which names no expose"),
         ],
-        ids=["kind-filter", "index", "blank", "mixed", "mapping", "non-string-item", "number"],
+        ids=[
+            "kind-filter",
+            "index",
+            "blank",
+            "mixed",
+            "mapping",
+            "non-string-item",
+            "number",
+            "empty-list",
+        ],
     )
     def test_an_unevaluable_scope_binds_nothing_and_names_the_resource(self, resources, named):
         bindings, warnings = compile_policy(_two_tables(_grant(resources=resources)))
