@@ -4,9 +4,27 @@
 """
 Visualization support for FLUID 0.7.1 provider actions.
 Generates dependency graphs for provider action execution plans.
+
+Every action id, type, provider, resource and dependency is contract text, so none reaches the
+output as written: the DOT text quotes each one with ``viz_graph._escape_label`` (an unquoted
+cluster name keeps only ``viz_graph._safe_id``'s characters), and the HTML page entity-encodes
+each one, the DOT text in its ``<pre>`` included, as ``viz_plan`` does.
 """
 
+import html
 from typing import Dict, List, Optional, Tuple
+
+from .viz_graph import _escape_label, _safe_id
+
+
+def _dot(value: object) -> str:
+    """``value`` as the inside of a DOT quoted string."""
+    return _escape_label(str(value))
+
+
+def _html(value: object) -> str:
+    """``value`` as HTML text, quotes included."""
+    return html.escape(str(value), quote=True)
 
 
 def visualize_provider_actions_dot(actions: List[Dict], dependencies: Dict[str, List[str]]) -> str:
@@ -58,12 +76,20 @@ def visualize_provider_actions_dot(actions: List[Dict], dependencies: Dict[str, 
         "configure": "#5E35B1",  # Deep Purple
     }
 
-    # Create subgraph for each provider
+    # Create subgraph for each provider. Two providers that keep the same characters (``a-b``
+    # and ``a b``) get a numbered cluster each: one name would merge them into one box.
+    clusters: set = set()
     for provider, provider_action_list in provider_actions.items():
         provider_color = provider_colors.get(provider, "#607D8B")
 
-        lines.append(f"  subgraph cluster_{provider} {{")
-        lines.append(f'    label="{provider.upper()}";')
+        cluster = base = f"cluster_{_safe_id(str(provider))}"
+        number = 1
+        while cluster in clusters:
+            number += 1
+            cluster = f"{base}_{number}"
+        clusters.add(cluster)
+        lines.append(f"  subgraph {cluster} {{")
+        lines.append(f'    label="{_dot(str(provider).upper())}";')
         lines.append("    style=filled;")
         lines.append(f'    color="{provider_color}20";')
         lines.append("    fontsize=14;")
@@ -76,16 +102,16 @@ def visualize_provider_actions_dot(actions: List[Dict], dependencies: Dict[str, 
             resource = action.get("resource", action.get("params", {}).get("table", "unknown"))
 
             # Get color based on action type
-            node_color = action_type_colors.get(action_type.lower(), provider_color)
+            node_color = action_type_colors.get(str(action_type).lower(), provider_color)
 
             # Create label with type and resource
-            label = f"{action_type}\\n{resource}"
+            label = f"{_dot(action_type)}\\n{_dot(resource)}"
 
             # Add execution info if available
             if "execution_time" in action:
-                label += f"\\n({action['execution_time']}s)"
+                label += f"\\n({_dot(action['execution_time'])}s)"
 
-            lines.append(f'    "{action_id}" [')
+            lines.append(f'    "{_dot(action_id)}" [')
             lines.append(f'      label="{label}",')
             lines.append(f'      fillcolor="{node_color}",')
             lines.append('      fontcolor="white"')
@@ -98,7 +124,7 @@ def visualize_provider_actions_dot(actions: List[Dict], dependencies: Dict[str, 
     lines.append("  // Dependencies")
     for action_id, depends_on_list in dependencies.items():
         for depends_on in depends_on_list:
-            lines.append(f'  "{depends_on}" -> "{action_id}" [')
+            lines.append(f'  "{_dot(depends_on)}" -> "{_dot(action_id)}" [')
             lines.append('    label="depends",')
             lines.append('    color="#999999",')
             lines.append('    fontcolor="#666666"')
@@ -114,7 +140,7 @@ def visualize_provider_actions_dot(actions: List[Dict], dependencies: Dict[str, 
 
             # Only add order edge if not already a dependency edge
             if next_id not in dependencies.get(action_id, []):
-                lines.append(f'  "{action_id}" -> "{next_id}" [')
+                lines.append(f'  "{_dot(action_id)}" -> "{_dot(next_id)}" [')
                 lines.append("    style=dotted,")
                 lines.append('    color="#CCCCCC",')
                 lines.append('    label="then",')
@@ -262,7 +288,7 @@ def visualize_provider_actions_html(actions: List[Dict], dependencies: Dict[str,
         <div class="graph-container">
             <h2>Dependency Graph (DOT Format)</h2>
             <p>Paste this into <a href="https://dreampuf.github.io/GraphvizOnline/" target="_blank">GraphvizOnline</a> to visualize:</p>
-            <pre>{dot_content}</pre>
+            <pre>{_html(dot_content)}</pre>
         </div>
     </div>
 </body>
@@ -281,13 +307,14 @@ def _render_action_item(action: Dict, dependencies: Dict[str, List[str]]) -> str
 
     deps_html = ""
     if depends_on:
-        deps_html = f'<div class="dependencies">Depends on: {", ".join(depends_on)}</div>'
+        listed = ", ".join(_html(d) for d in depends_on)
+        deps_html = f'<div class="dependencies">Depends on: {listed}</div>'
 
     return f"""
         <div class="action-item">
-            <div class="action-id">{action_id}</div>
-            <div class="action-type">{action_type}</div>
-            <div class="action-provider">Provider: {provider}</div>
+            <div class="action-id">{_html(action_id)}</div>
+            <div class="action-type">{_html(action_type)}</div>
+            <div class="action-provider">Provider: {_html(provider)}</div>
             {deps_html}
         </div>
     """

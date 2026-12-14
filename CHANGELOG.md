@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   product the workspace chose. A rule outside the scope is reported as not executed at its own
   severity, with the product and the fix, and `fluid validate` warns about it
   (`contract_reference_outside_scope`).
+- The provider-actions graph (`fluid_build.cli.viz_provider_actions`, which only the Python API
+  reaches: `fluid viz-graph` has no flag that calls it) writes each action id, type, provider,
+  resource and dependency as text: entity-encoded in the HTML page, the DOT text in it included,
+  and quoted in the DOT text, where a cluster name keeps letters, digits and underscores only and
+  two providers that keep the same ones get a cluster each. The HTML report of `fluid apply`
+  encodes the contract name and the run id the same way.
 
 ### Upgrade notes
 
