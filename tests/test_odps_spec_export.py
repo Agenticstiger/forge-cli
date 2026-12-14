@@ -1756,12 +1756,29 @@ def test_a_long_run_of_punctuation_in_a_word_is_scrubbed_in_linear_time(fill: st
 
 @pytest.mark.parametrize(
     "text",
-    ["see https://auth.example.com for details", "go to https://token.example.com now"],
+    [
+        "see https://auth.example.com for details",
+        "go to https://token.example.com now",
+        "Reset at https://password.example.com today",
+        "C:/Users/x",
+        "/etc/passwd",
+    ],
 )
 def test_a_url_with_a_key_word_in_its_host_is_kept(text: str) -> None:
     from fluid_build.providers.opds.opds import sanitize
 
     assert sanitize({"note": text}) == {"note": text}
+
+
+@pytest.mark.parametrize("text", [f"x//p:{_SECRET}zQ9v", f"x:/p:{_SECRET}zQ9v"])
+def test_a_flag_after_a_slash_that_does_not_end_a_scheme_is_dropped(text: str) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert _SECRET not in _dump(sanitize({"note": text}))
+    contract = _fixture_contract()
+    contract["description"]["purpose"] = text
+    contract["exposes"][0]["description"] = text
+    assert _SECRET not in _dump(_export(contract)["artifacts"])
 
 
 @pytest.mark.parametrize(

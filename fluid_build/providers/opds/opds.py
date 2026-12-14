@@ -489,10 +489,11 @@ _ODBC_PASSWORD = re.compile(r"(?i)(?:^|[;\s])(?:pwd|pw|pass)\s*=")
 _LOOKS_LIKE_A_COMMAND = re.compile(r"(?<![A-Za-z0-9])[-/][A-Za-z]|--[A-Za-z]")
 #: Words end at whitespace, and before a flag: ``--x`` or ``---x`` anywhere, ``-x`` after a
 #: character that is not a letter, a digit or a dash, and ``/x`` after such a character
-#: (``x&--password``, ``x_--password``, ``x)-p``, ``<b>--password</b>`` splits off ``/b>``).
+#: unless it is the second slash of ``://`` (``x&--password``, ``x_--password``, ``x)-p``,
+#: ``x//p:...``; ``<b>--password</b>`` splits off ``/b>``; ``https://auth.example.com`` stays).
 _WORD_BREAK = re.compile(
     r"\s+|(?<!-)(?=-{2,}[A-Za-z])|(?<=[^A-Za-z0-9\s\-])(?=-[A-Za-z])"
-    r"|(?<=[^A-Za-z0-9\s\-/:])(?=/[A-Za-z])"
+    r"|(?<=[^A-Za-z0-9\s\-])(?<!:/)(?=/[A-Za-z])"
 )
 
 
