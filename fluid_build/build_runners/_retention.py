@@ -3,20 +3,47 @@
 
 """Retention sweeper.
 
-Reads top-level ``retention`` block: ``runState``, ``runLogs``, ``lineage``,
-``dlq`` (each ISO-8601 duration). Walks the state-store tree and removes
-records older than the configured horizon. Emits an audit log entry per
-deletion.
+Reads the top-level ``retention`` block: ``runState``, ``runLogs``, ``lineage``, ``dlq``
+(each an ISO-8601 duration). ``fluid policy-apply`` writes a product's block to
+``<state root>/policies/<product>/retention.json``; :func:`load_product_policies` reads it
+back, and :func:`sweep_all` keeps each product's files to the horizons that product declared.
+A product with no policy file, and a field a policy leaves out, keep the schema's defaults
+(:data:`DEFAULTS`). Emits an audit log entry per deletion.
+
+Where the state root keeps a product's files:
+
+* ``runs/<product>/...`` and ``logs/<product>/...`` (and ``lineage/<product>/...``, when a
+  folder per product exists there) are swept at that product's horizon.
+* ``dlq/<run-id>/...`` is keyed by run, not by product. A run's product is found from its
+  run record, ``runs/<product>/<build>/runs/<run-id>.json``. A dead-letter folder with no run
+  record (run state is swept sooner than dead letters by default) has an unknown owner, so it
+  is swept at the LONGEST dead-letter period any policy declares, and not at all while a
+  policy cannot be read: a deletion cannot be taken back, and the owner may be the product
+  that asked for the longest period.
+* A policy that cannot be read (not JSON, an unknown key, a period that is not an ISO-8601
+  duration or is out of range, a file that is not a regular file, a folder or file the sweep may
+  not open, a stray file where a product's folder should be, too big) means nothing of that
+  product is swept. When ``policies/`` itself cannot be listed no product's declaration is
+  known, so nothing is swept at all. Falling back to the defaults would delete what the
+  contract may have asked to keep. A link under ``policies/`` is read through: reading a
+  period cannot reach a file the sweep deletes.
+* Deletion never leaves a product's own folder: a product folder that is a link is not entered,
+  and the walk inside it follows no link. A category folder (``runs/``, ``logs/``, ``lineage/``,
+  ``dlq/``) that is itself a link is followed, as it always was: that is the operator's own
+  arrangement (the state kept on another volume).
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
-from dataclasses import dataclass
+import stat
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set
 
 LOG = logging.getLogger("fluid.acquire.retention")
 
@@ -32,6 +59,10 @@ _ISO_DURATION_RE = re.compile(
 )
 
 
+class DurationOutOfRange(ValueError):
+    """A well-formed ISO-8601 duration too long for a ``timedelta`` (``P99999999999Y``)."""
+
+
 def parse_iso_duration(s: str) -> timedelta:
     m = _ISO_DURATION_RE.match(s)
     if not m:
@@ -39,7 +70,10 @@ def parse_iso_duration(s: str) -> timedelta:
     years, months, weeks, days, hours, minutes, seconds = (int(g or 0) for g in m.groups())
     # Approximate years/months as days. Acceptable for retention windows.
     total_days = years * 365 + months * 30 + weeks * 7 + days
-    return timedelta(days=total_days, hours=hours, minutes=minutes, seconds=seconds)
+    try:
+        return timedelta(days=total_days, hours=hours, minutes=minutes, seconds=seconds)
+    except OverflowError:  # a period no timedelta holds (P99999999999Y)
+        raise DurationOutOfRange(f"ISO-8601 duration out of range: {s}") from None
 
 
 @dataclass
@@ -68,40 +102,467 @@ class SweepResult:
     total_bytes: int
 
 
+# ── The policy files ``fluid policy-apply`` writes ──────────────────────
+
+#: Where a product's retention block lands under the state root.
+POLICY_DIR = "policies"
+POLICY_FILE = "retention.json"
+
+#: A retention block is four short durations. A bigger file is not one, and is not read whole.
+MAX_POLICY_BYTES = 64 * 1024
+
+
+#: The ``problems`` key for ``policies/`` itself, when it cannot be listed. It is no product's name
+#: (a folder name has no ``/``).
+ROOT_PROBLEM = "policies/"
+
+
+@dataclass
+class ProductPolicies:
+    """The retention each product declared, and the products whose policy could not be read."""
+
+    #: product -> its horizons (a field the policy omits holds the default).
+    configs: Dict[str, RetentionConfig] = field(default_factory=dict)
+    #: product -> its horizons as ISO-8601 text, for the report.
+    declared: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    #: product -> why its policy was refused. Nothing of these products is swept.
+    problems: Dict[str, str] = field(default_factory=dict)
+    #: product -> where its declaration came from (a contract, or its policy file).
+    sources: Dict[str, str] = field(default_factory=dict)
+    #: Some declaration cannot be known at all (``policies/`` cannot be listed, a contract that
+    #: was asked for cannot be read), so no deletion is safe and nothing is swept.
+    blocked: bool = False
+    #: Every product something declared a retention for, readable or not: a folder whose name
+    #: differs from one of these only in case may be that product's (:func:`with_case_conflicts`).
+    names: Set[str] = field(default_factory=set)
+
+
+def _read_policy_text(path: Path) -> str:
+    with path.open("rb") as handle:
+        raw = handle.read(MAX_POLICY_BYTES + 1)
+    if len(raw) > MAX_POLICY_BYTES:
+        raise ValueError(f"is bigger than {MAX_POLICY_BYTES} bytes")
+    return raw.decode("utf-8")
+
+
+def _parse_policy(text: str) -> Dict[str, str]:
+    """The ISO-8601 periods a retention block declares, or ``ValueError`` saying why not."""
+    try:
+        block = json.loads(text)
+    except (ValueError, RecursionError):
+        raise ValueError("is not valid JSON") from None
+    return declared_periods(block)
+
+
+def declared_periods(block: Any) -> Dict[str, str]:
+    """The ISO-8601 periods of a ``retention`` block (a policy file's, or a contract's), or
+    ``ValueError`` saying why the block is refused."""
+    if not isinstance(block, dict):
+        raise ValueError("is not a JSON object")
+    unknown = sorted(str(k) for k in block if k not in DEFAULTS)
+    if unknown:
+        shown = ", ".join(repr(key[:40]) for key in unknown[:5])
+        raise ValueError(f"has an unknown key: {shown}")
+    declared: Dict[str, str] = {}
+    for key, value in block.items():
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise ValueError(f"{key} is not an ISO-8601 duration string")
+        try:
+            period = parse_iso_duration(value)
+        except DurationOutOfRange:
+            raise ValueError(
+                f"{key} is out of range: longer than any period a sweep compares"
+            ) from None
+        except ValueError:
+            raise ValueError(f"{key} is not an ISO-8601 duration") from None
+        if period <= timedelta(0):
+            raise ValueError(f"{key} is a period of zero: declare how long to keep it")
+        declared[key] = value
+    return declared
+
+
+def load_product_policies(state_root: Path) -> ProductPolicies:
+    """Read ``<state_root>/policies/<product>/retention.json`` for every product that has one.
+
+    Anything that keeps a policy from being read is a problem of that product, never a reason
+    to use the defaults for it: a refused file, a file or folder the sweep may not open, a
+    link to nothing, a stray file where the product's folder should be (named only when the
+    product has files to sweep). ``policies/`` that cannot be listed is a problem of every
+    product (:attr:`ProductPolicies.blocked`). A link that points at a readable folder or file is
+    read through.
+    """
+    out = ProductPolicies()
+    root = state_root / POLICY_DIR
+    try:
+        entries = sorted(os.scandir(root), key=lambda e: e.name)
+    except FileNotFoundError:
+        if os.path.islink(root):  # a link to nothing: the policies are somewhere that is gone
+            out.problems[ROOT_PROBLEM] = f"{POLICY_DIR} is a link to nothing"
+            out.blocked = True
+        return out
+    except OSError as exc:  # not a folder, or one this process may not list
+        out.problems[ROOT_PROBLEM] = f"{POLICY_DIR} cannot be listed ({type(exc).__name__})"
+        out.blocked = True
+        return out
+    products = {p.casefold() for p in product_folders(state_root)}
+    for entry in entries:
+        name = entry.name
+        try:
+            is_folder = entry.is_dir()
+        except OSError:
+            is_folder = False
+        if not is_folder:
+            if name.casefold() in products:
+                out.problems[name] = f"{POLICY_DIR}/{name} is not a folder"
+                out.names.add(name)
+            continue
+        path = Path(entry.path) / POLICY_FILE
+        label = f"{POLICY_DIR}/{name}/{POLICY_FILE}"
+        try:
+            try:
+                mode = os.stat(path).st_mode
+            except FileNotFoundError:
+                if os.path.islink(path):
+                    out.names.add(name)
+                    raise ValueError("is a link to nothing") from None
+                continue  # the product has other policies (alerts, a budget) but no retention
+            out.names.add(name)
+            if not stat.S_ISREG(mode):
+                raise ValueError("is not a regular file")
+            declared = _parse_policy(_read_policy_text(path))
+        except (OSError, UnicodeDecodeError) as exc:
+            out.problems[name] = f"{label} cannot be read ({type(exc).__name__})"
+            continue
+        except ValueError as exc:
+            out.problems[name] = f"{label} {exc}"
+            continue
+        out.configs[name] = RetentionConfig.from_dict(declared)
+        out.declared[name] = {**DEFAULTS, **declared}
+        out.sources[name] = label
+    return out
+
+
+def _periods(declared: Dict[str, str]) -> str:
+    return ", ".join(f"{key} {declared[key]}" for key in DEFAULTS)
+
+
+def with_contracts(base: ProductPolicies, paths: Sequence[Path]) -> ProductPolicies:
+    """``base`` with the ``retention`` block of each contract in ``paths`` on top.
+
+    A contract is the declaration of its product: its block's periods, the defaults when it
+    declares none. A policy file (what ``fluid policy-apply`` wrote) is only a copy of it, so
+    the two must agree: a contract and a policy file that disagree leave the product unswept
+    (a stale file, or a contract read without its overlays), and the message says how to settle
+    it. Two contracts for one product, a product whose policy file could not be read, and a
+    contract that cannot be read are never settled by guessing: the first two leave that
+    product unswept, the last leaves the declarations unknown and nothing is swept.
+    """
+    from fluid_build.util.safe_yaml import load_yaml_safe
+
+    out = ProductPolicies(
+        configs=dict(base.configs),
+        declared=dict(base.declared),
+        problems=dict(base.problems),
+        sources=dict(base.sources),
+        blocked=base.blocked,
+        names=set(base.names),
+    )
+    seen: Dict[str, Path] = {}
+    for path in paths:
+        try:
+            with path.open(encoding="utf-8") as handle:
+                contract = load_yaml_safe(handle, unique_keys=True)
+        except Exception as exc:  # noqa: BLE001 - unreadable, over its caps, not YAML, a key twice
+            out.problems[str(path)] = f"{path} cannot be read ({type(exc).__name__})"
+            out.blocked = True
+            continue
+        product = contract.get("id") if isinstance(contract, dict) else None
+        if not isinstance(product, str) or not product:
+            out.problems[str(path)] = f"{path} has no product id"
+            out.blocked = True
+            continue
+        out.names.add(product)
+        if product in seen:
+            _refuse(
+                out, product, f"{product} is declared by two contracts, {seen[product]} and {path}"
+            )
+            continue
+        seen[product] = path
+        if product in out.problems:
+            continue  # its policy file could not be read: the contract does not settle that
+        block = contract.get("retention")
+        declared: Dict[str, str] = {}
+        if block is not None:
+            try:
+                declared = declared_periods(block)
+            except ValueError as exc:
+                out.problems[product] = f"{path} retention {exc}"
+                _drop(out, product)
+                continue
+        held = {**DEFAULTS, **declared}
+        filed = out.declared.get(product)
+        if filed is not None and filed != held:
+            _refuse(
+                out,
+                product,
+                f"{path} declares {_periods(held)} but {out.sources[product]} declares "
+                f"{_periods(filed)}. Run fluid policy-apply again, or remove the file",
+            )
+            continue
+        out.configs[product] = RetentionConfig.from_dict(declared)
+        out.declared[product] = held
+        out.sources[product] = str(path) if block is not None else f"{path} (declares no retention)"
+    return out
+
+
+def _drop(policies: ProductPolicies, product: str) -> None:
+    for table in (policies.configs, policies.declared, policies.sources):
+        table.pop(product, None)
+
+
+def _refuse(policies: ProductPolicies, product: str, why: str) -> None:
+    policies.problems[product] = why
+    _drop(policies, product)
+
+
+def with_case_conflicts(policies: ProductPolicies, folders: Iterable[str]) -> ProductPolicies:
+    """``policies`` with a problem for each folder that matches a declared product only up to
+    case, whether or not that product's declaration could be read. On a case-insensitive file
+    system (macOS and Windows by default) ``runs/Foo`` and ``runs/foo`` are one folder, so the
+    declaration of ``foo`` is the folder's, and matching names exactly would sweep it at the
+    defaults; on a case-sensitive one they are two products. Either way a guess deletes data,
+    so the folder is left unswept."""
+    declared = {name.casefold(): name for name in policies.names | set(policies.configs)}
+    out = ProductPolicies(
+        configs=dict(policies.configs),
+        declared=dict(policies.declared),
+        problems=dict(policies.problems),
+        sources=dict(policies.sources),
+        blocked=policies.blocked,
+        names=set(policies.names),
+    )
+    # Two declarations whose names differ only in case are one product on a case-insensitive
+    # file system, and nothing says which is meant: neither is swept.
+    spellings: Dict[str, List[str]] = {}
+    for name in sorted(policies.names | set(policies.configs)):
+        spellings.setdefault(name.casefold(), []).append(name)
+    for names in spellings.values():
+        if len(names) > 1:
+            for name in names:
+                out.problems[name] = (
+                    f"{name} is declared under {' and '.join(names)}, which differ only in case: "
+                    "not swept, so a deletion is never taken on a guess. Keep one spelling"
+                )
+                _drop(out, name)
+    for folder in folders:
+        other = declared.get(folder.casefold())
+        if other is not None and other != folder and folder not in out.names | set(out.configs):
+            out.problems.setdefault(
+                folder,
+                f"the folder {folder} matches the declared product {other} except for case: "
+                "not swept, so a deletion is never taken on a guess. Rename one of them",
+            )
+    return out
+
+
+# ── The sweep ───────────────────────────────────────────────────────────
+
+
 def _is_older_than(path: Path, horizon: timedelta, now: datetime) -> bool:
     try:
         mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
-    except FileNotFoundError:
+    except (OSError, OverflowError, ValueError):
+        # Gone, not statable (a link into a place nobody may enter, a path too long to
+        # follow), or a time no datetime holds: what cannot be aged is kept.
         return False
     return (now - mtime) > horizon
+
+
+def _sweep_file(f: Path, horizon: timedelta, now: datetime, into: SweepResult) -> None:
+    if _is_older_than(f, horizon, now):
+        try:
+            size = f.stat().st_size
+            f.unlink()
+            into.total_bytes += size
+            into.deleted_paths.append(f)
+            LOG.info("retention.delete path=%s", f)
+        except OSError as exc:
+            LOG.warning("retention.delete-failed path=%s err=%s", f, exc)
 
 
 def sweep_dir(root: Path, horizon: timedelta, now: Optional[datetime] = None) -> SweepResult:
     """Recursively delete files older than ``horizon`` under ``root``."""
     now = now or datetime.now(timezone.utc)
-    deleted: List[Path] = []
-    bytes_total = 0
+    result = SweepResult([], 0)
     if not root.exists():
-        return SweepResult(deleted, 0)
-    for f in root.rglob("*"):
-        if not f.is_file():
+        return result
+    try:
+        for f in root.rglob("*"):
+            if _is_file(f):
+                _sweep_file(f, horizon, now, result)
+    except OSError as exc:  # a tree nobody may list, or deeper than a path may be
+        LOG.warning("retention.unreadable path=%s err=%s", root, type(exc).__name__)
+    return result
+
+
+def _children(root: Path) -> List[Path]:
+    """What ``root`` holds, in name order. Nothing when it is missing, is not a folder, or may
+    not be listed (said in the log): what cannot be listed is not swept, and the rest still is."""
+    try:
+        return sorted(root.iterdir(), key=lambda p: p.name)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as exc:
+        LOG.warning("retention.unreadable path=%s err=%s", root, type(exc).__name__)
+        return []
+
+
+def _is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:  # a link into a place nobody may enter, a path too long to follow
+        return False
+
+
+def _is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def _real_dir(path: Path) -> bool:
+    """A folder that is not a link: the only kind a sweep enters."""
+    return _is_dir(path) and not path.is_symlink()
+
+
+def _merge(into: SweepResult, other: SweepResult) -> None:
+    into.deleted_paths.extend(other.deleted_paths)
+    into.total_bytes += other.total_bytes
+
+
+def _sweep_per_product(
+    root: Path,
+    horizon_of: Callable[[str], timedelta],
+    default: timedelta,
+    skip: FrozenSet[str],
+    now: datetime,
+) -> SweepResult:
+    """A category folder with one folder per product: each is swept at its own product's
+    horizon. A product in ``skip`` is left alone, a link is not entered, and a file that lies
+    directly in ``root`` belongs to no product, so it is held to ``default``."""
+    result = SweepResult([], 0)
+    for child in _children(root):
+        if _real_dir(child):
+            if child.name not in skip:
+                _merge(result, sweep_dir(child, horizon_of(child.name), now))
+        elif not _is_dir(child) and _is_file(child):
+            _sweep_file(child, default, now, result)
+    return result
+
+
+def run_owners(runs_root: Path) -> Dict[str, str]:
+    """run id -> product, from the run records ``runs/<product>/<build>/runs/<run-id>.json``.
+
+    A run id two products both hold has no single owner and is left out."""
+    owners: Dict[str, str] = {}
+    shared: Set[str] = set()
+    for product in _children(runs_root):
+        if not _real_dir(product):
             continue
-        if _is_older_than(f, horizon, now):
+        for build in _children(product):
+            if not _real_dir(build):
+                continue
             try:
-                bytes_total += f.stat().st_size
-                f.unlink()
-                deleted.append(f)
-                LOG.info("retention.delete path=%s", f)
-            except OSError as exc:
-                LOG.warning("retention.delete-failed path=%s err=%s", f, exc)
-    return SweepResult(deleted_paths=deleted, total_bytes=bytes_total)
+                with os.scandir(build / "runs") as listing:
+                    stems = [
+                        e.name[:-5] for e in listing if e.name.endswith(".json") and e.is_file()
+                    ]
+            except OSError:  # no run records here, or none this process may list
+                continue
+            for stem in stems:
+                if owners.setdefault(stem, product.name) != product.name:
+                    shared.add(stem)
+    for run_id in shared:
+        owners.pop(run_id, None)
+    return owners
 
 
-def sweep_all(state_root: Path, config: RetentionConfig) -> Dict[str, SweepResult]:
+def _sweep_dead_letters(
+    children: List[Path],
+    owners: Dict[str, str],
+    policies: ProductPolicies,
+    config: RetentionConfig,
+    now: datetime,
+) -> SweepResult:
+    """``dlq/<run-id>/``: each folder is held to the dead-letter period of its run's product.
+
+    A folder with no run record has an owner nobody can name. It is swept at the longest
+    dead-letter period any policy declares (never earlier than a declaration), and not at all
+    while a policy is unreadable, since that policy may be the owner's."""
+    result = SweepResult([], 0)
+    unknown_owner: Optional[timedelta] = None
+    if not policies.problems:
+        unknown_owner = max([config.dlq, *(c.dlq for c in policies.configs.values())])
+    for child in children:
+        if _is_dir(child) and child.is_symlink():
+            continue
+        owner = owners.get(child.name) if _is_dir(child) else None
+        if owner is not None:
+            if owner in policies.problems:
+                continue
+            horizon: Optional[timedelta] = policies.configs.get(owner, config).dlq
+        else:
+            horizon = unknown_owner
+        if horizon is None:
+            continue
+        if _is_dir(child):
+            _merge(result, sweep_dir(child, horizon, now))
+        elif _is_file(child):
+            _sweep_file(child, horizon, now, result)
+    return result
+
+
+def product_folders(state_root: Path) -> Set[str]:
+    """The products that have files under ``runs/``, ``logs/`` or ``lineage/``."""
+    names: Set[str] = set()
+    for category in ("runs", "logs", "lineage"):
+        names.update(c.name for c in _children(state_root / category) if _real_dir(c))
+    return names
+
+
+def sweep_all(
+    state_root: Path,
+    config: RetentionConfig,
+    policies: Optional[ProductPolicies] = None,
+) -> Dict[str, SweepResult]:
+    """Sweep ``state_root``. ``config`` holds the horizons of a product with no policy;
+    ``policies`` (:func:`load_product_policies`) holds what the others declared."""
     now = datetime.now(timezone.utc)
+    policies = policies or ProductPolicies()
+    if policies.blocked:
+        return {
+            category: SweepResult([], 0) for category in ("run_state", "run_logs", "lineage", "dlq")
+        }
+    skip = frozenset(policies.problems)
+    runs = state_root / "runs"
+
+    def of(field_name: str) -> Callable[[str], timedelta]:
+        return lambda product: getattr(policies.configs.get(product, config), field_name)
+
+    # The owners come from the run records, so they are read before run state is swept; and
+    # only when there are dead letters to attribute.
+    dead_letters = _children(state_root / "dlq")
+    owners = run_owners(runs) if dead_letters else {}
     return {
-        "run_state": sweep_dir(state_root / "runs", config.run_state, now),
-        "run_logs": sweep_dir(state_root / "logs", config.run_logs, now),
-        "lineage": sweep_dir(state_root / "lineage", config.lineage, now),
-        "dlq": sweep_dir(state_root / "dlq", config.dlq, now),
+        "run_state": _sweep_per_product(runs, of("run_state"), config.run_state, skip, now),
+        "run_logs": _sweep_per_product(
+            state_root / "logs", of("run_logs"), config.run_logs, skip, now
+        ),
+        "lineage": _sweep_per_product(
+            state_root / "lineage", of("lineage"), config.lineage, skip, now
+        ),
+        "dlq": _sweep_dead_letters(dead_letters, owners, policies, config, now),
     }
