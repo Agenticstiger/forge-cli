@@ -221,6 +221,12 @@ def test_a_missing_private_key_file_is_named_by_its_kind(
     assert connector["kwargs"] is None
 
 
+def test_a_sign_in_that_answers_no_identity_fails(monkeypatch, connector: Dict[str, Any]) -> None:
+    monkeypatch.setattr(_Cursor, "fetchall", lambda self: [])
+    row = pf.run_live_checks(["snowflake"], {}, None)[0]
+    assert row["detail"] == "SnowflakeSignInRefused snowflake-identity-unanswered"
+
+
 def test_without_the_connector_the_check_is_skipped(monkeypatch, clean_env) -> None:
     monkeypatch.setitem(sys.modules, "snowflake.connector", None)
     monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "garden-shed")

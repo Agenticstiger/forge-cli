@@ -1468,7 +1468,9 @@ def _without_platform_probe() -> Iterator[None]:
 
 def _snowflake_identity() -> str:
     with _without_platform_probe(), _snowflake_connection() as conn:
-        conn.execute("SELECT CURRENT_USER(), CURRENT_ROLE()")
+        rows = conn.execute("SELECT CURRENT_USER(), CURRENT_ROLE()")
+    if not rows:
+        raise SnowflakeSignInRefused("snowflake-identity-unanswered")
     return "CURRENT_USER answered"
 
 
