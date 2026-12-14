@@ -17,6 +17,7 @@ from typing import Any, Dict, List
 from fluid_build.observability.secret_redactor import (
     _ORACLE_JDBC_RE,
     _URL_TOKEN_USERINFO_RE,
+    KNOWN_VALUE_SENTINEL,
     _redact_distortion_key,
     _redact_jose_tokens,
     _redact_known_values,
@@ -65,7 +66,7 @@ SENSITIVE_PATTERNS = [
     re.compile(r"Authorization:\s*Bearer\s+[^\s]+", re.IGNORECASE),
     re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE),
     # a plain-text ``Authorization: Basic <base64 user:password>`` header (mirrors the global layer)
-    re.compile(r"\bAuthorization\s*[:=]\s*['\"]?Basic\s+[A-Za-z0-9+/=_\-]{8,}", re.IGNORECASE),
+    re.compile(r"\bAuthorization\s*[:=]\s*['\"]?Basic\s+[A-Za-z0-9+/=_\-]{4,}", re.IGNORECASE),
     # Opsgenie's API key as its Authorization header carries it, ahead of the assignment
     # pattern, which would take ``GenieKey`` for the value: mirrors the global layer.
     re.compile(r"(?i)\bGenieKey\s{1,8}[A-Za-z0-9-]{20,128}"),
@@ -357,10 +358,11 @@ def _redact_string(text: str) -> str:
     # Layer 1 — literal match on known credentials. Delimiter-agnostic: a
     # password containing ``;`` ``,`` ``}`` ``]`` ``"`` ``&`` or a space is
     # masked whole, which no assignment pattern can guarantee.
-    # The shared shapes first: a known value masked before them would leave ``[REDACTED]``
-    # for an assignment to end its value at the ``]``, and its tail would show.
-    redacted = _redact_distortion_key(text, placeholder="[REDACTED]")
-    redacted = _redact_known_values(redacted, placeholder="[REDACTED]", extra=())
+    # A known value becomes a token with no delimiter in it (``KNOWN_VALUE_SENTINEL``), so
+    # the patterns below see it as one word and mask a tail glued to it; the logger's own
+    # placeholder is written last. The literal pass runs first, on the whole value.
+    redacted = _redact_known_values(text, placeholder=KNOWN_VALUE_SENTINEL, extra=())
+    redacted = _redact_distortion_key(redacted, placeholder="[REDACTED]")
     # JWTs, JWSs and JWEs: the global layer's rule, so a dotted table name survives
     # here exactly as it does there.
     redacted = _redact_jose_tokens(redacted, placeholder="[REDACTED]")
@@ -386,7 +388,7 @@ def _redact_string(text: str) -> str:
         else:
             redacted = pattern.sub("[REDACTED]", redacted)
 
-    return redacted
+    return redacted.replace(KNOWN_VALUE_SENTINEL, "[REDACTED]")
 
 
 def _redact_object(value: Any) -> Any:

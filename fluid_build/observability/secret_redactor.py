@@ -70,6 +70,11 @@ _CREDENTIAL_KEY_WORDS = (
 )
 
 _REDACTED = "***REDACTED***"
+# What the provider loggers write for a known value while their patterns still run: one
+# alphanumeric token with no space, ``;``, ``,``, ``}`` or ``]`` in it, so an assignment
+# whose value holds it is masked whole (a glued tail included), and it is turned into the
+# logger's own placeholder at the end. ``[REDACTED]`` itself ends an assignment at its ``]``.
+KNOWN_VALUE_SENTINEL = "REDACTEDKNOWNVALUE0"
 # Substring-match list: a mapping/env key is sensitive when any entry is
 # a substring of the lower-cased key name. Keep alphabetically sorted.
 _SENSITIVE_KEY_PARTS = (
@@ -182,7 +187,7 @@ _GLUED_HEADER_TRIES = 6
 _BEARER_RE = re.compile(r"(?i)\b(Bearer\s+)([^\s,;]+)")
 # An ``Authorization: Basic <base64 user:password>`` header in plain text: the credential
 # follows the word ``Basic``, which the assignment pattern would take for the value.
-_BASIC_AUTH_RE = re.compile(r"(?i)(\bAuthorization\s*[:=]\s*['\"]?Basic\s+)([A-Za-z0-9+/=_\-]{8,})")
+_BASIC_AUTH_RE = re.compile(r"(?i)(\bAuthorization\s*[:=]\s*['\"]?Basic\s+)([A-Za-z0-9+/=_\-]{4,})")
 # SECURITY_REVIEW S-010: provider-specific token shapes. These don't
 # need surrounding assignment syntax — the string itself is distinctive
 # enough that any leak is a leak. Order matters: more-specific first so

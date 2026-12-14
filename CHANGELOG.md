@@ -14,7 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   known secret value; before, the text after a known value could stay visible. The local logger
   now also masks `MYSQL_PWD=`, `AccountKey=` and the other connection string keys when a known
   value is followed by more characters, and a plain-text `Authorization: Basic <credential>`
-  header is masked after the word `Basic` (it masked the word and printed the credential).
+  header is masked after the word `Basic`, even a short credential (it masked the word and printed
+  the credential). The Snowflake and local loggers mask a registered value that holds a space or a
+  delimiter whole when it follows `PGPASSWORD=`, `MYSQL_PWD=` or an Azure key.
 - `fluid generate standard --format odps-v4.1` wrote documents that did not conform to the Open
   Data Product Specification v4.1, and still printed "Wrote 1 ODPS v4.1 doc". The vendored schema
   was a copy from before the specification's 2026-10-22 change, which turned `dataAccess`,

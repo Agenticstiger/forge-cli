@@ -1478,3 +1478,70 @@ def test_command_help_ranks_neither_odps_standard(argv: List[str]) -> None:
     assert "usage" in text, text[:300]
     for word in (*_RANKING_WORDS, "lf/odpi"):
         assert word not in text, (argv, word)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"Use `--password {_SECRET}` to connect",
+        f"pass `-p` {_SECRET}",
+        f"connect (--password {_SECRET})",
+        f"[--password {_SECRET}]",
+        f"{{--password {_SECRET}}}",
+        f"<--password {_SECRET}>",
+        f"**--password** {_SECRET}",
+        f"see:--password {_SECRET}",
+        f"x,--password {_SECRET}",
+        f"x;--password {_SECRET}",
+        f"x=--password {_SECRET}",
+        f"x|--password {_SECRET}",
+        "it's '\"--password\"' " + _SECRET,
+        'it\'s ""--password ' + _SECRET,
+    ],
+)
+def test_a_flag_wrapped_in_markdown_or_punctuation_cannot_hide_a_secret(text: str) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert _SECRET not in _dump(sanitize({"note": text}))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"a///u:{_SECRET}@h",
+        f"-//u:{_SECRET}@h",
+        f".//u:{_SECRET}@h",
+        f"+//u:{_SECRET}@h",
+        f"1http:/u:{_SECRET}@h",
+        f"/http:/u:{_SECRET}@h",
+        f"(:/u:{_SECRET}@h)",
+        f'":/u:{_SECRET}@h"',
+        f"(db):/u:{_SECRET}@h",
+        f"1:/u:{_SECRET}@h/db",
+        f"see: /u:{_SECRET}@h/db",
+        f"https:/ /u:{_SECRET}@h",
+        f"https:///u:{_SECRET}@h",
+        f"mailto:name:{_SECRET}@host",
+    ],
+)
+def test_userinfo_behind_misplaced_slashes_is_dropped(text: str) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert _SECRET not in _dump(sanitize({"note": text}))
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["mailto:name@host", "Contact: team@example.com", "see https://h/docs"],
+)
+def test_plain_addresses_stay(text: str) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert sanitize({"note": text}) == {"note": text}
+
+
+@pytest.mark.parametrize("text", ["postgres:///db", "file:///x", "https:///p"])
+def test_an_empty_authority_is_still_left_out(text: str) -> None:
+    from fluid_build.providers.opds import opds
+
+    assert opds.sanitize({"note": text}) is opds._DROP

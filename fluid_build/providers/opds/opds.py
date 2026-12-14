@@ -415,35 +415,27 @@ def safe_url(text: str) -> Optional[str]:
 
 _DROP = object()
 
-#: ``scheme:userinfo@host`` written without ``//`` (``redis:password@host``,
-#: ``mailto:user:password@host``): a credential with no authority to cut it from. It
-#: never starts right after a ``/``, so the userinfo of a ``scheme://`` URL is left
-#: to :func:`safe_url`, which cuts it.
-_OPAQUE_USERINFO = re.compile(
-    r"(?<![A-Za-z0-9+.\-/])([A-Za-z][A-Za-z0-9+.\-]{0,63}):(?!//)([^\s@/]{1,256})@\S"
-)
-#: ``//user:password@host`` with no scheme.
+#: ``name:password@host`` in text, in any dress (``redis:pw@h``, ``http:/u:pw@h``, ``:/u:pw@h``,
+#: ``a//u:pw@h``, ``(//u:pw@h)``): a credential with no authority to cut it from. The match
+#: starts at the start of a word, and not right after ``://``, where :func:`safe_url` cuts the
+#: userinfo of a real URL.
+_NAME_PASSWORD_AT = re.compile(r"(?<![^\s/@:])([^\s/@:]{1,256}):([^\s/@]{1,256})@\S")
+#: ``//user@host`` with no scheme and no password.
 _SCHEME_RELATIVE_USERINFO = re.compile(r"(?<![A-Za-z0-9+.\-:/])//[^\s/@]{1,256}@")
-#: The same credential with the slashes misplaced: ``http:/u:pw@h`` (one slash), ``:/u:pw@h``
-#: (no scheme) and ``a//u:pw@h`` (no colon). None of them can start inside a real
-#: ``scheme://`` authority, which holds no ``/`` and is not preceded by a bare ``//``.
-_MISPLACED_SLASH_USERINFO = (
-    re.compile(r"(?<![A-Za-z0-9+.\-/])[A-Za-z][A-Za-z0-9+.\-]{0,63}:/(?!/)[^\s/@]{1,256}@\S"),
-    re.compile(r"(?:^|\s):/(?!/)[^\s/@]{1,256}@\S"),
-    re.compile(r"(?<=[A-Za-z0-9])//[^\s/@]{1,256}@\S"),
-)
 
 
 def _holds_opaque_userinfo(text: str) -> bool:
-    """Whether ``text`` holds a ``scheme:userinfo@host`` credential. A plain
-    ``mailto:name@host`` address is not one; ``mailto:name:password@host`` is."""
+    """Whether ``text`` holds a ``name:password@host`` credential. A plain
+    ``mailto:name@host`` address is not one; ``mailto:name:password@host`` is, and so is
+    ``Contact:name@host``, which no space separates."""
     if _SCHEME_RELATIVE_USERINFO.search(text):
         return True
-    if any(pattern.search(text) for pattern in _MISPLACED_SLASH_USERINFO):
+    for found in _NAME_PASSWORD_AT.finditer(text):
+        if text[max(0, found.start() - 3) : found.start()] == "://":
+            continue
+        if found.group(1).lower() == "mailto" and ":" not in found.group(2):
+            continue
         return True
-    for found in _OPAQUE_USERINFO.finditer(text):
-        if found.group(1).lower() != "mailto" or ":" in found.group(2):
-            return True
     return False
 
 
@@ -486,7 +478,10 @@ def _query_names_a_secret(text: str) -> bool:
 
 
 _ODBC_PASSWORD = re.compile(r"(?i)(?:^|[;\s])(?:pwd|pw|pass)\s*=")
-_LOOKS_LIKE_A_COMMAND = re.compile(r"(?:^|\s)['\"]?(?:--|[-/])[A-Za-z]")
+_LOOKS_LIKE_A_COMMAND = re.compile(r"(?:^|[\s,;:=|])['\"`(\[{<*]*(?:--|[-/])[A-Za-z]")
+#: Words end at whitespace, and at ``,;:=|`` where a flag follows (``x,--password``).
+_WORD_BREAK = re.compile(r"\s+|(?<=[,;:=|])(?=[-/])")
+_WORD_WRAPPING = "'\"`()[]{}<>*"
 #: shlex is quadratic on quote-dense text; above this the word split alone is read.
 _SHLEX_LIMIT = 64 * 1024
 _LABEL_KEYS = ("name", "key", "parametername", "parameterkey", "optionname", "variable", "label")
@@ -566,10 +561,12 @@ def _command_string_holds_a_secret(text: str) -> bool:
 
     if not _LOOKS_LIKE_A_COMMAND.search(text):
         return False
-    readings: List[List[str]] = [[word.strip("'\"") for word in text.split()]]
+    readings: List[List[str]] = [
+        [word.strip(_WORD_WRAPPING) for word in _WORD_BREAK.split(text) if word]
+    ]
     if len(text) <= _SHLEX_LIMIT:
         try:
-            readings.append([word.strip("'\"") for word in shlex.split(text)])
+            readings.append([word.strip(_WORD_WRAPPING) for word in shlex.split(text)])
         except ValueError:
             # Unbalanced quotes (an apostrophe in prose): the text is not a shell line,
             # and the word-by-word reading above already covers it.

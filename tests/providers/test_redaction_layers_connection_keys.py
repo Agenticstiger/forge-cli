@@ -180,3 +180,41 @@ def test_a_known_value_with_a_tail_is_masked_whole_after_these_keys(layer: str, 
     finally:
         secret_redactor.forget_known_secrets()
     assert "tail" not in out and known not in out
+
+
+SPACED_KNOWN = "Xk9 q;Lm2}vR"  # pragma: allowlist secret
+SPACED_PARTS = ("Xk9", "q;Lm2", "Lm2}vR", "}vR")
+
+
+@pytest.mark.parametrize("layer", ["local", "snowflake"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "PGPASSWORD",
+        "pgpassword",
+        "MYSQL_PWD",
+        "AccountKey",
+        "account_key",
+        "SharedAccessKey",
+        "distortion_key",
+    ],
+)
+@pytest.mark.parametrize("tail", ["", "tail"])
+def test_a_known_value_with_a_space_and_a_delimiter_is_masked_whole_after_a_key(
+    layer: str, key: str, tail: str
+) -> None:
+    """The literal pass must see the whole registered value, so it runs before the patterns."""
+    from fluid_build.observability import secret_redactor
+
+    try:
+        secret_redactor.register_secret(SPACED_KNOWN, credential_key=True)
+        out = LAYERS[layer](f"running: {key}={SPACED_KNOWN}{tail} psql -h db -U app")
+    finally:
+        secret_redactor.forget_known_secrets()
+    assert not any(part in out for part in SPACED_PARTS), out
+    assert "psql -h db -U app" in out
+
+
+@pytest.mark.parametrize("layer", LAYERS)
+def test_a_basic_credential_of_four_characters_is_masked(layer: str) -> None:
+    assert "YTpi" not in LAYERS[layer]("Authorization: Basic YTpi")
