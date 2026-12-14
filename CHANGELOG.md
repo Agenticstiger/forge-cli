@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.1] - 2026-12-14
+
 ### Fixed
 
 - An environment variable whose name ends in `MYSQL_PWD` or `DB_PWD` is now registered as a
@@ -80,6 +82,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`product.dataAccess … is not of type 'object'`). `fluid validate-artifacts` and
   `fluid odps validate --spec odps-4.1` check against the official schema with format checks
   (`uri`, `email`, `date`), so they are stricter than before.
+
+### Known issues
+
+- **`fluid generate standard --format odps-v4.1` exits 1 on the four contracts in
+  `examples/0.7.1` that are single files** (`ai-restricted-data.yaml`,
+  `backward-compatible.yaml`, `eu-customer-data-gdpr.yaml`, `provider-actions-workflow.yaml`). It
+  writes no document and reports `AttributeError: 'str' object has no attribute 'get'` for the
+  contract. The contract in `examples/0.7.1/bitcoin-multifile` exports.
 
 ## [0.50.0] - 2026-12-13
 
