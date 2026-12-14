@@ -128,20 +128,37 @@ def test_a_link_left_in_place_of_the_temp_base_is_not_followed(
     assert list(elsewhere.iterdir()) == []
 
 
-def test_no_private_folder_refuses_before_the_agent_runs(
-    host: Path, monkeypatch: pytest.MonkeyPatch
+def test_no_closed_place_falls_back_to_a_new_temp_folder_with_a_warning(
+    host: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(cap, "_writable_by_others", lambda path: path)
+    monkeypatch.setattr(cap, "_OPEN_BASES_WARNED", set())
     recorder = _Recorder()
-    monkeypatch.setattr(cap, "_run_agent", recorder)
-    config = LlmConfig(
-        provider="codex", model="codex", endpoint="coding-agent://codex", api_key=None
-    )
+    with caplog.at_level("WARNING", logger=cap.LOG.name):
+        _invoke(recorder, monkeypatch)
+        _invoke(recorder, monkeypatch)
+    first, second = recorder.calls
+    for call in (first, second):
+        assert os.path.dirname(call["cwd"]) == os.path.realpath(host)
+        assert call["mode"] == 0o700 and call["entries"] == []
+        assert not os.path.exists(call["cwd"])
+    warned = [r for r in caplog.records if "coding_agent_open_working_folder" in r.getMessage()]
+    assert len(warned) == 1
+    assert "FLUID_FORGE_AGENT_CWD" in warned[0].getMessage()
+
+
+def test_no_temp_folder_at_all_is_a_typed_error(
+    host: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _none() -> str:
+        raise FileNotFoundError("No usable temporary directory found")
+
+    monkeypatch.setattr(cap.tempfile, "gettempdir", _none)
+    monkeypatch.setattr(cap, "_writable_by_others", lambda path: path)
     with pytest.raises(CopilotGenerationError) as exc:
-        cap.get_coding_agent_provider("codex").invoke_blocking(config, "SYS", "plan the beds")
+        cap._private_base()
     assert exc.value.event == "coding_agent_no_private_folder"
     assert any("FLUID_FORGE_AGENT_CWD" in hint for hint in exc.value.suggestions)
-    assert recorder.calls == []
 
 
 def test_the_operators_folder_is_used_as_set_and_kept(

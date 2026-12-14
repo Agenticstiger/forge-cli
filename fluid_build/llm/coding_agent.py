@@ -512,13 +512,20 @@ def _cache_place() -> Tuple[str, str]:
     return os.path.join(str(cache), "fluid"), "agent-scratch"
 
 
+#: The open folders a fallback has already been warned about, once per process each.
+_OPEN_BASES_WARNED: set = set()
+
+
 def _private_base() -> str:
     """This account's folder for agent calls, in a place no other account can change.
 
     The system temp folder when it is closed to other accounts (it is per account on macOS and
     Windows), else ``<XDG cache>/fluid/agent-scratch``. A base that is a link, is not a folder,
-    or is not this account's alone with mode ``0700`` is passed over. Raises
-    ``CopilotGenerationError`` when no place qualifies, before any agent runs.
+    or is not this account's alone with mode ``0700`` is passed over. With neither (a container
+    or a CI runner whose home is shared or read-only), the temp folder itself, with a warning
+    once per process: the call's own folder is still new, empty and ``0700``, and only the
+    folders above it are open. Raises ``CopilotGenerationError`` when there is no temp folder
+    either, before any agent runs.
     """
     me = os.geteuid() if hasattr(os, "geteuid") else None
     name = "fluid-agent" if me is None else f"fluid-agent-{me}"
@@ -533,19 +540,28 @@ def _private_base() -> str:
         if base is not None:
             return base
         tried.append(_writable_by_others(parent) or os.path.join(parent, leaf))
-    raise CopilotGenerationError(
-        "coding_agent_no_private_folder",
-        "No folder for the coding agent's working files is closed to other accounts "
-        f"({', '.join(tried) or 'no temp or cache folder could be used'}), and the agent "
-        "reads instructions from its working folder and the folders above it.",
-        suggestions=[
-            "Set FLUID_FORGE_AGENT_CWD to a folder only you can write to.",
-            (
-                "Or make the temp folder (TMPDIR) or the cache folder (XDG_CACHE_HOME) writable "
-                "only by you."
-            ),
-        ],
-    )
+    try:
+        fallback = tempfile.gettempdir()
+    except OSError as exc:
+        raise CopilotGenerationError(
+            "coding_agent_no_private_folder",
+            "No folder could be found for the coding agent's working files: neither the temp "
+            "folder nor the cache folder can be used.",
+            suggestions=["Set FLUID_FORGE_AGENT_CWD to a folder only you can write to."],
+        ) from exc
+    key = ", ".join(tried) or fallback
+    if key not in _OPEN_BASES_WARNED:
+        _OPEN_BASES_WARNED.add(key)
+        LOG.warning(
+            "coding_agent_open_working_folder: no folder for the coding agent's working files "
+            "is closed to other accounts (%s), so each call runs in a new private folder in %s, "
+            "where another account could leave instructions in a folder above it. Set "
+            "FLUID_FORGE_AGENT_CWD to a folder only you can write to, or make the temp or the "
+            "cache folder writable only by you.",
+            key,
+            fallback,
+        )
+    return fallback
 
 
 @contextmanager

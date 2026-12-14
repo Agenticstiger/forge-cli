@@ -28,7 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   temporary folder. The call's folder sits in the system temp folder when no other account can
   change that folder or any folder above it (a folder its group may write counts as closed when
   the group is the account's alone), and in `<XDG cache>/fluid/agent-scratch` otherwise, so a temp
-  folder every account can write to, as `/tmp` is on Linux, is no longer the working folder.
+  folder every account can write to, as `/tmp` is on Linux, is no longer the working folder. Where
+  neither place is closed (a container or a CI runner whose home is shared), the call's folder is a
+  new one in the temp folder, with a warning (`coding_agent_open_working_folder`).
   `FLUID_FORGE_AGENT_CWD` still names a folder of the operator's choice.
 
 ### Upgrade notes
@@ -38,8 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or, for a product that consumes nothing (a source-aligned one), have the operator add it to
   `FLUID_QUALITY_REFERENCE_ALLOWLIST`.
 - When neither the temp folder nor the cache folder is closed to other accounts, a coding-agent
-  call stops with `coding_agent_no_private_folder` before the agent runs. Set
-  `FLUID_FORGE_AGENT_CWD`, or make one of the two folders writable only by you.
+  call warns (`coding_agent_open_working_folder`) and runs in a new private folder in the temp
+  folder. To keep the folders above it closed too, set `FLUID_FORGE_AGENT_CWD`, or make one of the
+  two folders writable only by you.
 
 ## [0.50.1] - 2026-12-14
 
