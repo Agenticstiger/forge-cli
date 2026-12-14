@@ -262,9 +262,10 @@ if __name__ == "__main__":
 
     deployment.apply()
 
-    success(f"Deployment created: {{deployment.name}}")
-    cprint({py_str_literal(schedule_line)})
-    cprint({py_str_literal(run_line)})"""
+    # The generated file imports nothing from forge, so it prints with print().
+    print(f"Deployment created: {{deployment.name}}")
+    print({py_str_literal(schedule_line)})
+    print({py_str_literal(run_line)})"""
 
 
 def _convert_schedule(schedule: str) -> str:
