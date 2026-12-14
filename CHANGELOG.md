@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The console, the log filter and the AWS, GCP, local and Snowflake provider loggers now run one
+  redaction core, each with its own placeholder, so a secret shape masked by one is masked by all.
+  The AWS logger masked only URL passwords before; the GCP and local loggers missed tokens,
+  `passwd=`, `api_key=`, JWTs and provider key shapes, and none of the provider loggers held the
+  credentials registered from the environment except the local and Snowflake ones.
+- Every layer now also masks: a connection string's password (`Pwd=`, `PWD=`, a braced value
+  such as `Pwd={a;b}}c}`, a value with spaces up to its `;`), `pwd=` (a path value such as
+  `PWD=/home/...` stays), `SecretString=` and the camelCase `SecretAccessKey`, `SessionToken`
+  and `clientSecret`, `sessiontoken=`, a credential flag's value on a command line
+  (`--password <value>`, `--client-secret <value>`), a `Basic` credential in any spelling of its
+  header, an Oracle login with no `jdbc:` prefix (`user/password@host:1521/svc`), a login with no
+  scheme followed by a port or a path, a URL whose `://` is percent-encoded, and a database URL
+  password that holds a space, `?` or `#`. A quoted value is masked whole up to 8,192
+  characters. Dictionary keys `connectionString` and `privateKey` are masked too; a `dsn`
+  keeps its host and loses its password.
+- A masked JSON member stays valid JSON in every layer: the Snowflake logger wrote
+  `{"password": [REDACTED]` and the GCP and local loggers `{[REDACTED]}`.
+
 ## [0.50.1] - 2026-12-14
 
 ### Fixed

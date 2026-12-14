@@ -9,8 +9,8 @@ AWS-specific logging utilities.
 from typing import Any, Dict
 
 from fluid_build.observability.secret_redactor import (
-    _redact_distortion_key,
-    _redact_url_userinfo,
+    _redact_secret_text,
+    is_sensitive_key_name,
     redact_through_terminal_readings,
 )
 
@@ -19,19 +19,18 @@ _PLACEHOLDER = "***REDACTED***"
 
 def redact_string(text: str) -> str:
     """
-    Redact the password in the userinfo of every URL in a string, and the value of a
-    ``distortion_key`` / ``distortionKey`` assignment (every redaction layer masks that key).
+    Redact every secret the shared redactor knows in a string: the one core every redaction
+    layer runs (``secret_redactor._redact_secret_text``), so a secret shape added there is
+    masked here too. The placeholder is the global one.
 
-    The one scan every redaction layer shares (``secret_redactor._redact_url_userinfo``), so a
-    raw ``@`` or ``/`` in a password is read the same way here as in the global layer. A
-    password next to or inside a terminal control sequence is masked too
+    A secret next to or inside a terminal control sequence is masked too
     (``redact_through_terminal_readings``).
 
     Args:
-        text: Input string that may contain a URL with a password in it
+        text: Input string that may contain a secret
 
     Returns:
-        String with each such password replaced with ***REDACTED***
+        String with each secret replaced with ***REDACTED***
     """
     if not isinstance(text, str):
         return text
@@ -39,9 +38,8 @@ def redact_string(text: str) -> str:
 
 
 def _redact_part(part: str) -> str:
-    """:func:`redact_string` on one reading of the text: URL passwords, then the distortion key."""
-    redacted = _redact_url_userinfo(part, placeholder=_PLACEHOLDER)
-    return _redact_distortion_key(redacted, placeholder=_PLACEHOLDER)
+    """:func:`redact_string` on one reading of the text."""
+    return _redact_secret_text(part, extra_secrets=(), placeholder=_PLACEHOLDER)
 
 
 def format_event(event: str, **kwargs: Any) -> str:
@@ -87,8 +85,11 @@ def redact_dict(data: Dict[str, Any]) -> Dict[str, Any]:
 
     redacted = {}
     for key, value in data.items():
-        key_lower = key.lower()
-        if any(sensitive in key_lower for sensitive in sensitive_keys):
+        key_lower = str(key).lower()
+        # this logger's own key list, and the shared predicate every layer reads
+        if any(sensitive in key_lower for sensitive in sensitive_keys) or is_sensitive_key_name(
+            str(key)
+        ):
             redacted[key] = _PLACEHOLDER
         else:
             redacted[key] = _redact_value(value)

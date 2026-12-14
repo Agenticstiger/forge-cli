@@ -15,15 +15,10 @@ import re
 from typing import Any, Dict, List
 
 from fluid_build.observability.secret_redactor import (
-    _ORACLE_JDBC_RE,
-    _URL_TOKEN_USERINFO_RE,
-    KNOWN_VALUE_SENTINEL,
-    _redact_distortion_key,
-    _redact_jose_tokens,
-    _redact_known_values,
-    _redact_url_userinfo,
+    _redact_secret_text,
+    apply_layer_patterns,
     is_sensitive_key_name,
-    mask_assigned_tails,
+    json_member_pattern,
     redact_through_terminal_readings,
 )
 
@@ -32,128 +27,44 @@ from fluid_build.observability.secret_redactor import (
 # unquoted tail up to the first space, ``;``, ``&`` or ``,``. The tail alone is the long-shipped
 # value class. The quoted prefix only ever ADDS to what a match masks, so a quoted value that
 # holds a delimiter (a SAS token holds ``&``, and is ~300 characters long) is masked whole instead
-# of being cut at the first one.
+# of being cut at the first one. ``apply_layer_patterns`` keeps a closed string's quotes and the
+# closing brackets after it, so a masked JSON member stays one.
 _ASSIGNED_VALUE = (
     r"(?P<value>(?:\"(?:[^\"\\]|\\.){,2048}\"|'(?:[^'\\]|\\.){,2048}')?[^\s;&,]{,256})"
 )
 
-# Patterns for sensitive data that should be redacted
-#
-# SECURITY_REVIEW S-010: extended to cover common token shapes that were
-# previously missed (JWTs, Stripe, GitHub, bare ``key: value`` assignments)
-# and key-name variants that slipped past the dict-key redactor
-# (``api_key``, ``client_secret`` lowercase, ``aws_access_key_id`` as the
-# actual AWS standard name).
+# This logger's own patterns. They run after the shared core (``secret_redactor``'s
+# ``_redact_secret_text``), which masks every shape every layer knows (PEM blocks, JWTs, provider
+# tokens, webhook URLs, URL userinfo, Oracle logins, connection strings, ``key=value``): each of
+# these masks a value only, never the key or the member around it.
 SENSITIVE_PATTERNS = [
-    # PEM private-key block (RSA / EC / OPENSSH / DSA / bare PKCS#8 ...), FIRST as in the
-    # global layer: a ``key=value`` pattern below would take ``-----BEGIN`` for the value and
-    # leave the key body behind. ``[^-]*`` so the algorithm word is optional; ``(?s)`` so
-    # ``.`` spans newlines.
-    re.compile(r"(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----"),
-    # A token as the only userinfo (``https://<token>@host``): shared object, two groups.
-    _URL_TOKEN_USERINFO_RE,
-    # An Oracle JDBC URL with the login in it (``jdbc:oracle:thin:user/password@host``): shared
-    # object, two groups, rendered the same way.
-    _ORACLE_JDBC_RE,
-    # Private keys and credentials
-    re.compile(r'"private_key":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"private_key_id":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"private_key_path":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"private_key_passphrase":\s*"[^"]*"', re.IGNORECASE),
-    # OAuth tokens and access tokens
-    re.compile(r'"oauth_token":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"access_token":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"refresh_token":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r"Authorization:\s*Bearer\s+[^\s]+", re.IGNORECASE),
-    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE),
-    # a plain-text ``Authorization: Basic <base64 user:password>`` header (mirrors the global layer)
-    re.compile(r"\bAuthorization\s*[:=]\s*['\"]?Basic\s+[A-Za-z0-9+/=_\-]{4,}", re.IGNORECASE),
-    # Opsgenie's API key as its Authorization header carries it, ahead of the assignment
-    # pattern, which would take ``GenieKey`` for the value: mirrors the global layer.
-    re.compile(r"(?i)\bGenieKey\s{1,8}[A-Za-z0-9-]{20,128}"),
-    # An AWS Signature Version 4 ``Authorization`` value, ahead of the assignment pattern for the
-    # same reason (it would take the scheme for the value and leave the signature), and the Teams
-    # and Discord incoming webhooks, whose URL is the secret (the global layer's shapes).
-    re.compile(
-        r"(?i)\bAWS4-HMAC-SHA256\s{1,8}Credential=[^\s,'\"]{1,256}"
-        r"(?:,\s{0,8}SignedHeaders=[^\s,'\"]{1,512})?(?:,\s{0,8}Signature=[0-9a-f]{16,128})?"
+    # Snowflake, AWS and Azure stage credentials and the other credential keys as JSON members:
+    # the whole string whatever its length (a SAS token is ~300 characters and holds ``&``)
+    json_member_pattern(
+        r"private_key|private_key_id|private_key_path|private_key_passphrase|oauth_token|"
+        r"access_token|refresh_token|password|secret|token|credentials|api[_-]?key|"
+        r"client_secret|passphrase|databricks_(?:token|client_secret|password)|aws_key_id|"
+        r"aws_access_key_id|aws_secret_key|aws_secret_access_key|azure_sas_token"
     ),
-    re.compile(
-        r"(?i)\bhttps?://[a-z0-9.\-]{1,100}\.webhook\.office(?:365)?\.com/[A-Za-z0-9/_@.\-]{8,512}"
-    ),
-    re.compile(r"(?i)\bhttps?://outlook\.office(?:365)?\.com/webhook/[A-Za-z0-9/_@.\-]{8,512}"),
-    re.compile(
-        r"(?i)\bhttps?://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api(?:/v\d{1,2})?/webhooks/"
-        r"\d{5,25}/[A-Za-z0-9_\-]{20,128}"
-    ),
-    # A signed URL's signature, as in the global layer (``sig=``): it alone lets the holder post to a Teams Workflows
-    # webhook (``*.logic.azure.com/workflows/...``, ``*.api.powerplatform.com/...``) or read an
-    # Azure SAS URL. The URL around it is kept.
-    re.compile(r"(?i)(?<=[?&]sig=)[A-Za-z0-9%_\-]{16,256}"),
-    # Snowflake passwords and connection strings.
-    # NOTE: the bare ``password=...`` shape is handled by the named-group
-    # assignment pattern below (it keeps the ``password=`` key prefix); a
-    # separate 0-group ``password=`` pattern here would run first, whole-
-    # match-redact, and destroy the key name — so it is intentionally
-    # absent.
-    re.compile(r'"password":\s*"[^"]*"', re.IGNORECASE),
-    # Generic secrets and credentials
-    re.compile(r'"secret":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"token":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"credentials":\s*"[^"]*"', re.IGNORECASE),
     # SASL JAAS config — value embeds the login password/token. The key can be
     # prefixed (e.g. ``iceberg.kafka.sasl.jaas.config``), so match the suffix.
     # Escaped-quote-safe value class so an inner ``\"`` doesn't end the match and
-    # leak the tail. Symmetric with the global filter's ``jaas`` handling (§6.8).
-    # Both prefix and value are length-bounded ({,64}/{,2048}, matching the
-    # global twin) so an adversarial line cannot backtrack super-linearly.
-    re.compile(r'"[^"]{,64}sasl\.jaas\.config":\s*"(?:[^"\\]|\\.){,2048}"', re.IGNORECASE),
-    # API keys (new in S-010)
-    re.compile(r'"api[_-]?key":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"client_secret":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"passphrase":\s*"[^"]*"', re.IGNORECASE),
-    # Databricks env-style keys as JSON text (the bare ``NAME=value`` / ``NAME: value``
-    # forms are caught by the assignment pattern below; the global layer's
-    # assignment regex also handles the quoted-key form).
-    re.compile(r'"databricks_(?:token|client_secret|password)":\s*"[^"]*"', re.IGNORECASE),
-    # AWS / Azure stage keys as JSON text, ABOVE the assignment pattern: its key list matches
-    # these keys too, and its bounded value would leave the tail of a long SAS token (~300
-    # characters, holds ``&``) in the clear. These match the whole quoted value.
-    re.compile(r'"aws_key_id":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"aws_access_key_id":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"aws_secret_key":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"aws_secret_access_key":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"azure_sas_token":\s*"[^"]*"', re.IGNORECASE),
+    # leak the tail. Both prefix and value are length-bounded.
+    re.compile(r'("[^"]{,64}sasl\.jaas\.config":\s*")(?:[^"\\]|\\.){,2048}(")', re.IGNORECASE),
+    # Authorization headers: the scheme word stays
+    re.compile(r"(Authorization:\s*Bearer\s+)[^\s]+()", re.IGNORECASE),
+    re.compile(r"(\bBearer\s+)[A-Za-z0-9._~+/=\-]{8,}()", re.IGNORECASE),
+    re.compile(r"(\bAuthorization\s*[:=]\s*['\"]?Basic\s+)[A-Za-z0-9+/=_\-]{4,}()", re.IGNORECASE),
     # Bare key:value / key=value assignments — both separators.
-    # Named groups so ``redact_string`` keeps the key name + separator and
-    # redacts only the value (``password=hunter2`` -> ``password=[REDACTED]``)
-    # instead of whole-match-redacting and destroying the key name. Mirrors
-    # the global ``SecretRedactingFilter`` assignment regex, including its
-    # value terminator set (stop at whitespace / ``;`` / ``&`` / ``,``).
-    # Quantifiers are upper-bounded to prevent catastrophic backtracking.
+    # Named groups so the key name and separator are kept and only the value is masked
+    # (``password=hunter2`` -> ``password=[REDACTED]``). Quantifiers are upper-bounded to
+    # prevent catastrophic backtracking.
     re.compile(
-        # Key alternation + optional env-var prefix mirror the global
-        # ``SecretRedactingFilter._ASSIGNMENT_RE`` so the two layers stay
-        # symmetric (CLAUDE.md invariant): a bare ``client_secret=…`` /
-        # ``oauth_token=…`` / ``MY_API_KEY=…`` is redacted here too, not only
-        # by the always-on global filter.
-        # Intentionally EXCLUDED from this alternation:
-        #   * ``aws_secret_access_key`` — handled by the dedicated env-var
-        #     pattern below;
-        #   * ``private_key`` — covered by the ``"private_key":`` JSON pattern,
-        #     the SENSITIVE_KEYS dict-key check, the PEM-block pattern, and (for
-        #     a bare ``private_key=<non-PEM>`` value) the dedicated named-group
-        #     pattern at the end of this list. A PEM block is masked first, at
-        #     the head of this list, so no pattern here ever sees its header.
         r"(?i)\b(?P<key>(?:[A-Za-z0-9_]{,128}_)?(?:"
         r"api[_-]?key|authorization|secret[_.-]access[_.-]key|secret[_.-]key|client_secret|"
         r"oauth[_-]?token|password|session[_-]token|secret|token|passphrase|"
-        # PagerDuty's Events API key, by its two names (mirrors the global layer)
         r"routing[_-]?key|integration[_-]?key|genie[_-]?key|"
-        # the short and run-together spellings of a password, and the keys that sign (mirrors
-        # the global layer)
         r"passwd|signing[_-]?key|hmac[_-]?key|distortion[_-]?key|"
-        # the keys of an Azure connection string (mirrors the global layer)
         r"account[_-]?key|shared[_-]?access[_-]?(?:key|signature)|"
         r"pgpassword|mysql_pwd|"
         # an Iceberg REST catalog's OAuth2 ``credential`` (``<client id>:<secret>``), as a
@@ -162,73 +73,17 @@ SENSITIVE_PATTERNS = [
         r"))"
         # ``sep`` admits the quote that closes a key, as the global twin's does.
         r"(?P<sep>['\"]?\s{,8}[:=]\s{,8})"
-        # The unquoted value's terminator set (``_ASSIGNED_VALUE``) is kept in
-        # lock-step with the global twin (observability/secret_redactor.py
-        # ``_ASSIGNMENT_RE``) and deliberately UNCHANGED. No terminator set is
-        # leak-free, so a secret whose literal value is known must be masked by
-        # ``redact_known_values`` (run first, below), not by widening this. An
-        # earlier attempt to widen it regressed quoted values followed by ``&``
-        # or ``/``; the quoted prefix cannot, as it only ever masks MORE.
+        # The unquoted value's terminator set is deliberately UNCHANGED: no terminator set is
+        # leak-free, so a secret whose literal value is known is masked by the known-value pass
+        # the shared core runs first, not by widening this.
         + _ASSIGNED_VALUE
     ),
-    # AWS keys (for external stages); their quoted-JSON forms are above the assignment pattern.
-    re.compile(r"AWS_SECRET_ACCESS_KEY=[^\s;&]+", re.IGNORECASE),
-    re.compile(r"AWS_ACCESS_KEY_ID=[^\s;&]+", re.IGNORECASE),
-    # Azure keys (for external stages)
-    re.compile(r"AZURE_STORAGE_SAS_TOKEN=[^\s;&]+", re.IGNORECASE),
-    # Third-party / provider token shapes (S-010). JWTs are not in this list:
-    # redact_string() masks them with the global layer's redact_jose_tokens, the one
-    # implementation both layers share (CLAUDE.md symmetry).
-    # Stripe restricted / live / test secret keys
-    re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"),
-    # GitHub personal access tokens, OAuth tokens, app installation tokens
-    re.compile(r"\bgh[oprsu]_[A-Za-z0-9]{30,}"),
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
-    # Provider API-key shapes — standard detect-secrets / gitleaks rule
-    # prefixes. Kept in lock-step with the global ``SecretRedactingFilter``
-    # in observability/secret_redactor.py (the two layers MUST stay
-    # symmetric per CLAUDE.md). Anthropic runs before OpenAI: ``sk-ant-``
-    # is a strict prefix of the looser OpenAI ``sk-`` shape.
-    re.compile(r"\bsk-ant-[A-Za-z0-9-]{30,}"),  # Anthropic
-    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),  # OpenAI (incl. sk-proj-/sk-svcacct-/sk-admin-)
-    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),  # AWS access key id
-    # GCP API key, with no ``\b`` before it (after ``_`` or ``%3D`` there is a word character).
-    re.compile(r"AIza[0-9A-Za-z_\-]{35}"),
-    re.compile(r"\bxox[abprs]-[0-9A-Za-z-]{10,}"),  # Slack token
-    # A Slack incoming webhook: the URL is the secret.
-    re.compile(
-        r"(?i)\bhttps?://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]{8,256}"
-    ),
-    # Zenduty and PagerDuty integration URLs, the key in the path: mirrors the global layer.
-    re.compile(
-        r"(?i)\bhttps?://(?:events\.zenduty\.com/integration|(?:www\.)?zenduty\.com/api/events)"
-        r"/[A-Za-z0-9/_-]{8,256}"
-    ),
-    re.compile(
-        r"(?i)\bhttps?://events(?:\.eu)?\.pagerduty\.com/(?:x-ere|integration)/[A-Za-z0-9/_-]{8,256}"
-    ),
-    re.compile(r"\bhf_[A-Za-z0-9]{30,}"),  # HuggingFace
-    re.compile(r"\br8_[A-Za-z0-9]{30,}"),  # Replicate
-    re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"),  # GitLab PAT
-    re.compile(r"\bvc_[A-Za-z0-9]{20,}"),  # Vercel
-    re.compile(r"\btvly-[A-Za-z0-9_-]{16,}"),  # Tavily (incl. tvly-dev-…) search key
-    re.compile(r"\bBSA[A-Za-z0-9_-]{20,}"),  # Brave Search subscription token
-    # Databricks PAT: gitleaks' (MIT) ``databricks-api-token`` regex, without its
-    # word boundaries and case: a token after ``_`` or URL-encoded after ``%3D``
-    # would leak, and redacting a look-alike costs nothing. OAuth client secrets
-    # have no public format: key-name coverage only.
-    re.compile(r"dapi[a-fA-F0-9]{32}(?:-\d)?"),
-    # Fernet token — URL-safe base64 with the fixed ``gAAAAA`` header.
-    re.compile(r"\bgAAAAA[A-Za-z0-9_-]{20,}"),
-    # Bare ``private_key=<non-PEM>`` assignment. Named groups so ``redact_string``
-    # keeps the key + separator and redacts only the value (mirrors the global
-    # ``secret_redactor._ASSIGNMENT_RE``, which covers ``private_key`` in its
-    # alternation). MUST be positioned AFTER the PEM-block pattern at the head: a
-    # ``private_key=<multiline PEM>`` header is scrubbed to ``private_key=[REDACTED]``
-    # by the PEM pattern first, so this pattern only ever re-matches the already
-    # redacted ``[REDACTED]`` token (idempotent) — it never bites into a PEM body.
-    # Value (``_ASSIGNED_VALUE``) and ``sep`` (a closing quote on the key) as in the
-    # bare-assignment pattern above; length-bounded (no catastrophic backtracking).
+    # AWS and Azure keys for external stages: the key name stays
+    re.compile(r"(AWS_SECRET_ACCESS_KEY=)[^\s;&]+()", re.IGNORECASE),
+    re.compile(r"(AWS_ACCESS_KEY_ID=)[^\s;&]+()", re.IGNORECASE),
+    re.compile(r"(AZURE_STORAGE_SAS_TOKEN=)[^\s;&]+()", re.IGNORECASE),
+    # Bare ``private_key=<non-PEM>`` assignment, value as in the assignment pattern above. A PEM
+    # block is masked by the shared core first, so this only ever re-reads its mark.
     re.compile(r"(?i)(?P<key>\bprivate[_-]?key)(?P<sep>['\"]?\s{,8}[:=]\s{,8})" + _ASSIGNED_VALUE),
 ]
 
@@ -355,42 +210,17 @@ def redact_string(text: str) -> str:
 
 
 def _redact_string(text: str) -> str:
-    """:func:`redact_string` on one reading of the text."""
-    # Layer 1 — literal match on known credentials. Delimiter-agnostic: a
-    # password containing ``;`` ``,`` ``}`` ``]`` ``"`` ``&`` or a space is
-    # masked whole, which no assignment pattern can guarantee.
-    # A known value becomes a token with no delimiter in it (``KNOWN_VALUE_SENTINEL``), so
-    # the patterns below see it as one word and mask a tail glued to it; the logger's own
-    # placeholder is written last. The literal pass runs first, on the whole value.
-    redacted = _redact_known_values(text, placeholder=KNOWN_VALUE_SENTINEL, extra=())
-    redacted = _redact_distortion_key(redacted, placeholder="[REDACTED]")
-    # JWTs, JWSs and JWEs: the global layer's rule, so a dotted table name survives
-    # here exactly as it does there.
-    redacted = _redact_jose_tokens(redacted, placeholder="[REDACTED]")
-    # The password in the userinfo of a connection string: the global layer's scan, the one
-    # function every layer calls, so a raw ``@`` or ``/`` in a password is read the same way
-    # here and cannot drift (the "extend every layer" rule of AGENTS.md and CLAUDE.md).
-    redacted = _redact_url_userinfo(redacted, placeholder="[REDACTED]")
+    """:func:`redact_string` on one reading of the text: the shared core with this logger's
+    placeholder (the credentials this process holds first, masked whole, then every pattern),
+    then its own :data:`SENSITIVE_PATTERNS`."""
+    return _redact_secret_text(
+        text, extra_secrets=(), placeholder="[REDACTED]", extras=_redact_own_patterns
+    )
 
-    for pattern in SENSITIVE_PATTERNS:
-        # Three substitution shapes, dispatched on the pattern's groups:
-        #   * named ``key``/``sep``/``value`` groups -> keep the key name
-        #     and separator, redact only the value (``password=hunter2``
-        #     becomes ``password=[REDACTED]``). Mirrors the global
-        #     ``SecretRedactingFilter`` behaviour.
-        #   * 2 unnamed groups (prefix + suffix) -> ``\1[REDACTED]\2``.
-        #   * everything else -> flat ``[REDACTED]`` (a 1-group pattern
-        #     would raise ``invalid group reference 2`` on the 2-group
-        #     template, so it must fall through here).
-        if "key" in pattern.groupindex and "value" in pattern.groupindex:
-            redacted = pattern.sub(r"\g<key>\g<sep>[REDACTED]", redacted)
-        elif pattern.groups >= 2:
-            redacted = pattern.sub(r"\1[REDACTED]\2", redacted)
-        else:
-            redacted = pattern.sub("[REDACTED]", redacted)
 
-    redacted = mask_assigned_tails(redacted, KNOWN_VALUE_SENTINEL)
-    return redacted.replace(KNOWN_VALUE_SENTINEL, "[REDACTED]")
+def _redact_own_patterns(text: str, mark: str) -> str:
+    """This logger's own :data:`SENSITIVE_PATTERNS`, each match masked as ``mark``."""
+    return apply_layer_patterns(text, SENSITIVE_PATTERNS, mark)
 
 
 def _redact_object(value: Any) -> Any:

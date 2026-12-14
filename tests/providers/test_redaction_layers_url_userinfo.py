@@ -173,11 +173,20 @@ def test_the_aws_twin_masks_the_password_in_an_event_line():
 
 
 @pytest.mark.parametrize("twin", sorted(TWINS))
-def test_every_twin_calls_the_one_scanner_the_global_layer_uses(twin):
-    # Drift-proofing: a twin that carried its own copy of the rule could fall behind it.
-    scanner = getattr(secret_redactor, "_redact_url_userinfo", None)
-    assert scanner is not None
-    assert getattr(TWINS[twin], "_redact_url_userinfo", None) is scanner
+def test_every_twin_calls_the_one_scanner_the_global_layer_uses(twin, monkeypatch):
+    # Drift-proofing: a twin that carried its own copy of the rule could fall behind it. Each
+    # runs the shared core, and the core runs the one scanner.
+    calls = []
+    scanner = secret_redactor._redact_url_userinfo
+
+    def counting_scanner(text, **kwargs):
+        calls.append(text)
+        return scanner(text, **kwargs)
+
+    monkeypatch.setattr(secret_redactor, "_redact_url_userinfo", counting_scanner)
+    text, expected = MASKED["a password after a user"]
+    assert _read(TWINS[twin].redact_string(text)) == expected
+    assert calls, twin
 
 
 @pytest.mark.parametrize("layer", ["console", "global", "log filter", "snowflake"])
@@ -202,15 +211,11 @@ def test_the_console_still_prints_its_own_marker_for_a_keyword_secret():
 QUERY_CREDENTIAL = "https://api.library.example:${PORT}/v1?password=p@ssw0rdXYZ"
 
 
-@pytest.mark.parametrize("layer", sorted(set(TEXT_LAYERS) - {"aws"}))
+@pytest.mark.parametrize("layer", sorted(TEXT_LAYERS))
 def test_a_credential_in_a_query_behind_a_templated_port_is_masked_whole(layer):
     out = TEXT_LAYERS[layer](QUERY_CREDENTIAL)
     assert "ssw0rdXYZ" not in out and "p@" not in out, layer
     assert "https://api.library.example:${PORT}/v1?" in out, layer
-
-
-def test_the_aws_twin_reads_userinfo_only_so_it_leaves_a_query_as_written():
-    assert aws_layer.redact_string(QUERY_CREDENTIAL) == QUERY_CREDENTIAL
 
 
 HOSTILE = {
