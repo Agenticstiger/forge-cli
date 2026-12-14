@@ -319,6 +319,13 @@ HOSTILE = {
     "a key and a long run of spaces": "password=" + " " * 80_000 + "x",
     "a short key and a long run of spaces": "pwd=" + " " * 80_000 + "x",
     "many open members": '{"secret": [' * 10_000,
+    "many unclosed braced values": "Pwd={" * 40_000,
+    "many unclosed braced values after a semicolon": ";Pwd={" * 40_000,
+    "unclosed braced values and a terminal sequence": "Pwd={" * 40_000 + "\x1b]0;x",
+    "many short keys and spaces": "x pwd=  " * 25_000,
+    "many short keys with one space": "pwd= " * 40_000,
+    "many encoded schemes and an encoded at sign": "%3A%2F%2F" * 22_000 + "%40",
+    "many camelCase keys": "SecretAccessKey = " * 11_000,
 }
 
 

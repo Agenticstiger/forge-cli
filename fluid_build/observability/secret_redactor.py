@@ -394,7 +394,8 @@ _CLI_FLAG_SECRET_RE = re.compile(
 # ``;``, a quote or the end of the line, spaces included, as a driver reads it. Keys compare in
 # any case (SQLDriverConnect).
 _CONNECTION_STRING_KEY = r"(?:[A-Za-z0-9_]{0,64}_)?(?:pwd|" + _CREDENTIAL_KEY_WORDS + r")"
-_BRACED_VALUE = r"\{(?:[^}\r\n]|\}\}){0,2048}\}"
+# A ``{`` inside a braced value is not read as part of it, so a run of unclosed braces fails at once.
+_BRACED_VALUE = r"\{(?:[^{}\r\n]|\}\}){0,2048}\}"
 # An unbraced value, spaces inside it included: an ``=`` in it only as base64 padding, and no
 # bracket, brace or comma, since a value that holds one is braced (SQLDriverConnect); ``a=1 b=2``
 # is two attributes, not one value.
@@ -410,9 +411,20 @@ _CONNECTION_STRING_SECRET_RE = re.compile(
     r"(?P<value>" + _BRACED_VALUE + "|" + _UNBRACED_VALUE + r"(?=[ \t]{0,8}(?:[;\"'\r\n]|$))"
     r"|[^;\s\"']{1,1024})"
 )
+# A cheap test, made first, that a ``;`` follows within the longest value and its spaces, through
+# characters a value may hold: most starts of a long line with no ``;`` fail here at once.
+_VALUE_REACHES_SEMICOLON = r"(?=[^;\r\n\"'\[\]{}(),]{0,1032};)"
+# The unbraced value is read once, with no step back (a lookahead and a backreference, as an
+# atomic group needs Python 3.11), so a long run of ``pwd= `` with no ``;`` is read in linear time.
 _CONNECTION_STRING_FIRST_SECRET_RE = re.compile(
     r"(?i)(?P<key>(?<![^\s\"'(=])" + _CONNECTION_STRING_KEY + r")(?P<sep>[ \t]{0,8}=[ \t]{0,8})"
-    r"(?P<value>" + _BRACED_VALUE + "|" + _UNBRACED_VALUE + r")(?=[ \t]{0,8};)"
+    r"(?P<value>"
+    + _BRACED_VALUE
+    + "|(?="
+    + _VALUE_REACHES_SEMICOLON
+    + "(?P<_run>"
+    + _UNBRACED_VALUE
+    + r"))(?P=_run))(?=[ \t]{0,8};)"
 )
 # An Oracle login with no ``jdbc:oracle:`` prefix, as sqlplus and the Python drivers take it:
 # ``user/password@//host:1521/svc``, ``user/password@host:1521/svc`` or
@@ -537,11 +549,14 @@ _QUOTED_PWD_RE = re.compile(
     + _NOT_A_PATH
     + r"(?P<quote>[\"'])(?P<value>(?:(?!(?P=quote))[^\\\r\n]|\\.){0,8192})(?P=quote)"
 )
+# The lookahead after the quote is a cheap test, made first, that a separator or the end of the
+# text lies within the longest value (no run of 258 other characters): a long run of keys with
+# none fails at once, not after a lazy read of 256 characters from each.
 _PWD_ASSIGNMENT_RE = re.compile(
     r"(?i)"
     + _PWD_KEY
     + _NOT_A_PATH
-    + r"(?P<quote>['\"]?)(?P<value>(?!(?<!['\"])[\s,;}\]]).{1,256}?)(?P=quote)"
+    + r"(?P<quote>['\"]?)(?![^\s,;}\]]{258})(?P<value>(?!(?<!['\"])[\s,;}\]]).{1,256}?)(?P=quote)"
     r"(?=(?:[\s,;}\]]|$))"
 )
 # ``sasl.jaas.config`` carries the SASL login secret inside the value, often in a

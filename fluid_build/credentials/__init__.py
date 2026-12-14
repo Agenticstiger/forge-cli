@@ -16,6 +16,7 @@ Secure credential resolution across all providers with multiple sources:
 """
 
 import copy
+import threading
 from typing import Any, Callable, Dict, Optional, Tuple, cast
 
 from .adapters import (
@@ -35,6 +36,17 @@ from .resolver import (
 # the first caller's resolved values. Bounded, oldest first out.
 _MAX_ADAPTERS = 32
 _adapters: Dict[Tuple[Any, ...], BaseCredentialResolver] = {}
+# Held across the get, build, evict and insert, so concurrent first calls for one key build one adapter.
+_adapters_lock = threading.Lock()
+
+
+def _hashable_or_id(value: Any) -> Any:
+    """``value`` itself when it can be a dict key, else its ``id``."""
+    try:
+        hash(value)
+    except TypeError:
+        return id(value)
+    return value
 
 
 def _adapter_key(provider: str, config: Optional[CredentialConfig]) -> Tuple[Any, ...]:
@@ -44,12 +56,12 @@ def _adapter_key(provider: str, config: Optional[CredentialConfig]) -> Tuple[Any
     sources = tuple(config.required_sources) if config.required_sources else None
     return (
         provider,
-        config.project_root,
+        None if config.project_root is None else str(config.project_root),
         config.environment,
         config.allow_prompt,
         config.cache_duration_seconds,
         sources,
-        config.on_keyring_save,
+        _hashable_or_id(config.on_keyring_save),
     )
 
 
@@ -63,13 +75,14 @@ def _cached_adapter(
     provider: str, config: Optional[CredentialConfig], build: Callable[[], BaseCredentialResolver]
 ) -> BaseCredentialResolver:
     key = _adapter_key(provider, config)
-    adapter = _adapters.get(key)
-    if adapter is None:
-        adapter = build()
-        while len(_adapters) >= _MAX_ADAPTERS:
-            _adapters.pop(next(iter(_adapters)))
-        _adapters[key] = adapter
-    return adapter
+    with _adapters_lock:
+        adapter = _adapters.get(key)
+        if adapter is None:
+            adapter = build()
+            while len(_adapters) >= _MAX_ADAPTERS:
+                _adapters.pop(next(iter(_adapters)), None)
+            _adapters[key] = adapter
+        return adapter
 
 
 def get_snowflake_adapter(config: CredentialConfig = None) -> SnowflakeCredentialAdapter:
