@@ -40,8 +40,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The generated dbt profile names each secret with `env_var()` instead of writing it into
   `profiles.yml`: the Snowflake password, key passphrase and OAuth token, the Redshift and
   PostgreSQL passwords and the Databricks token. A Snowflake profile signs in one way, in the
-  order the provider's own connection uses: a key pair (`SNOWFLAKE_PRIVATE_KEY_PATH`, else the
-  key itself in `SNOWFLAKE_PRIVATE_KEY`), an OAuth token, another authenticator, a password.
+  order the provider's own connection uses: a workload identity, a key pair
+  (`SNOWFLAKE_PRIVATE_KEY_PATH`; in a container, where that file is not, the same key named by
+  its text in `SNOWFLAKE_PRIVATE_KEY`), an OAuth token, another authenticator, a password.
+- The Snowflake `profiles.yml` that `fluid generate` writes signs in with a key pair beside the
+  password. The key file, the passphrase, the key itself (used when no key file is named) and the
+  password are each an `env_var()` reference with an empty default, so whichever sign-in the
+  environment holds is the one dbt uses.
 
 ## [0.50.1] - 2026-12-14
 

@@ -67,6 +67,14 @@ def _output(platform: str = "snowflake", site: Any = None) -> Dict[str, Any]:
     return profile["loans"]["outputs"]["dev"]
 
 
+def _output_base() -> Dict[str, Any]:
+    """The fields every Snowflake profile carries, before its sign-in."""
+    return {key: value for key, value in _output().items() if key in _BASE_FIELDS}
+
+
+_BASE_FIELDS = ("type", "account", "user", "database", "warehouse", "schema", "threads", "role")
+
+
 def _site(tmp_path: Path, *, in_container: bool) -> DuckDBSite:
     return DuckDBSite(tmp_path, tmp_path, tmp_path, lambda: in_container, False)
 
@@ -98,11 +106,33 @@ def test_a_key_file_signs_in_with_its_passphrase_named(monkeypatch, tmp_path):
     assert SECRET not in str(output)
 
 
-def test_the_key_itself_signs_in_when_no_key_file_is_named(monkeypatch):
+def test_the_key_text_alone_is_no_sign_in_since_the_provider_makes_none_with_it(monkeypatch):
+    # forge's own connection signs in with the key file; dbt does the same, so one run uses one
+    # identity: with the key text alone both go on to the password
     monkeypatch.setenv("SNOWFLAKE_PRIVATE_KEY", PEM_HEAD + SECRET)
+    monkeypatch.setenv("SNOWFLAKE_PASSWORD", SECRET + "pw")
     output = _output()
-    assert output["private_key"] == _reference("SNOWFLAKE_PRIVATE_KEY")
-    assert "private_key_path" not in output and "private_key_passphrase" not in output
+    assert output["password"] == _reference("SNOWFLAKE_PASSWORD")
+    assert "private_key" not in output and "private_key_path" not in output
+
+
+def test_a_workload_identity_comes_first_as_in_the_provider(monkeypatch, tmp_path):
+    monkeypatch.setenv("SNOWFLAKE_AUTHENTICATOR", "WORKLOAD_IDENTITY")
+    monkeypatch.setenv("SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER", "AWS")
+    monkeypatch.setenv("SNOWFLAKE_PRIVATE_KEY_PATH", str(tmp_path / "librarian.p8"))
+    assert _output() == {
+        **_output_base(),
+        "authenticator": "workload_identity",
+        "workload_identity_provider": "AWS",
+    }
+
+
+def test_a_blank_variable_is_unset(monkeypatch, tmp_path):
+    monkeypatch.setenv("SNOWFLAKE_PRIVATE_KEY_PATH", "   ")
+    monkeypatch.setenv("SNOWFLAKE_PASSWORD", SECRET)
+    output = _output()
+    assert "private_key_path" not in output
+    assert output["password"] == _reference("SNOWFLAKE_PASSWORD")
 
 
 def test_a_key_file_wins_over_the_key_itself_since_dbt_refuses_both(monkeypatch, tmp_path):
@@ -115,6 +145,8 @@ def test_a_key_file_wins_over_the_key_itself_since_dbt_refuses_both(monkeypatch,
 def test_an_oauth_token_is_named(monkeypatch):
     monkeypatch.setenv("SNOWFLAKE_OAUTH_TOKEN", SECRET)
     monkeypatch.setenv("SNOWFLAKE_PASSWORD", SECRET + "pw")
+    # the provider signs in with an OAuth token as oauth, whatever else is set
+    monkeypatch.setenv("SNOWFLAKE_AUTHENTICATOR", "externalbrowser")
     output = _output()
     assert output["authenticator"] == "oauth"
     assert output["token"] == _reference("SNOWFLAKE_OAUTH_TOKEN")
@@ -158,7 +190,7 @@ def test_the_written_profile_holds_no_secret_and_dbt_reads_each_from_the_environ
 ):
     dbt_renderer = pytest.importorskip("dbt.config.renderer")
     dbt_context = pytest.importorskip("dbt_common.context")
-    monkeypatch.setenv("SNOWFLAKE_PRIVATE_KEY", PEM_HEAD + SECRET)
+    monkeypatch.setenv("SNOWFLAKE_PRIVATE_KEY_PATH", "/keys/librarian.p8")
     monkeypatch.setenv("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE", SECRET + "pp")
     directory, temporary = _create_temp_dbt_profiles_dir(_build(), {"profile": "loans"})
     assert directory is not None and temporary is not None
@@ -169,7 +201,7 @@ def test_the_written_profile_holds_no_secret_and_dbt_reads_each_from_the_environ
         dbt_context.set_invocation_context(os.environ)
         rendered = dbt_renderer.ProfileRenderer({}).render_data(yaml.safe_load(written))
         output = rendered["loans"]["outputs"]["dev"]
-        assert output["private_key"] == PEM_HEAD + SECRET
+        assert output["private_key_path"] == "/keys/librarian.p8"
         assert output["private_key_passphrase"] == SECRET + "pp"
     finally:
         temporary.cleanup()
@@ -203,3 +235,37 @@ def test_the_container_is_asked_only_for_a_key_file(monkeypatch, tmp_path):
     monkeypatch.setenv("SNOWFLAKE_PASSWORD", SECRET)
     _output(site=site)
     assert asked == []
+
+
+@pytest.mark.parametrize(
+    "environment, signs_in_with",
+    [
+        ({"SNOWFLAKE_PASSWORD": SECRET}, "password"),
+        ({"SNOWFLAKE_PRIVATE_KEY_PATH": "/keys/librarian.p8"}, "private_key_path"),
+        ({"SNOWFLAKE_PRIVATE_KEY": SECRET}, "private_key"),
+        # dbt-snowflake refuses both: the key file wins, as in the provider's own connection
+        (
+            {"SNOWFLAKE_PRIVATE_KEY_PATH": "/keys/librarian.p8", "SNOWFLAKE_PRIVATE_KEY": SECRET},
+            "private_key_path",
+        ),
+    ],
+)
+def test_the_generated_template_signs_in_with_what_the_environment_holds(
+    monkeypatch, environment, signs_in_with
+):
+    """``fluid generate``'s profiles.yml, rendered by dbt itself: one sign-in, no secret in it."""
+    dbt_renderer = pytest.importorskip("dbt.config.renderer")
+    dbt_context = pytest.importorskip("dbt_common.context")
+    from fluid_build.engines.dbt.profiles import generate_profiles
+
+    monkeypatch.setenv("SNOWFLAKE_ROLE", "LIBRARIAN")
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    build = _build()
+    text = generate_profiles({"id": "loans", "builds": [build]}, build)
+    assert SECRET not in text
+    dbt_context.set_invocation_context(os.environ)
+    (block,) = dbt_renderer.ProfileRenderer({}).render_data(yaml.safe_load(text)).values()
+    output = block["outputs"]["dev"]
+    fields = ("password", "private_key_path", "private_key")
+    assert [field for field in fields if output.get(field)] == [signs_in_with]

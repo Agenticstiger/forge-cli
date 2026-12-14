@@ -751,42 +751,60 @@ def _env_reference(name: str, *, default: Optional[str] = None) -> str:
 def _snowflake_sign_in(build: Mapping[str, Any], site: Optional[DuckDBSite]) -> Dict[str, str]:
     """The sign-in fields of a generated Snowflake profile, each secret by reference.
 
-    One method, in the order the provider's own connection prefers them
-    (``providers/snowflake/util/config.py::get_connection_params``): a key pair, an OAuth
-    token, another authenticator (with the password when one is set), a password. A key pair is
-    the key file ``SNOWFLAKE_PRIVATE_KEY_PATH`` names, else the key itself from
-    ``SNOWFLAKE_PRIVATE_KEY`` (PEM text, or base64 of the DER key): dbt-snowflake refuses a
-    profile with both. When dbt runs in a container, a key file on this machine is not there,
-    so the key itself is named instead, and a key file alone is refused with what to set. A key
-    pair needs no ``authenticator`` (``SNOWFLAKE_JWT``): the connector signs in with the key it
-    is given, and so does the provider.
+    One method, as the provider's own connection chooses it
+    (``providers/snowflake/util/config.py::get_connection_params``): a workload identity, a key
+    pair (the key file ``SNOWFLAKE_PRIVATE_KEY_PATH`` names), an OAuth token, another
+    authenticator (with the password when one is set), a password. When dbt runs in a
+    container, the key file on this machine is not there: the same key is named by its text in
+    ``SNOWFLAKE_PRIVATE_KEY`` (PEM, or base64 of the DER key), and a key file without it is
+    refused with what to set. A key pair needs no ``authenticator`` (``SNOWFLAKE_JWT``): the
+    connector signs in with the key it is given, and so does the provider. A blank variable is
+    unset.
     """
+    authenticator = _set("SNOWFLAKE_AUTHENTICATOR")
+    if authenticator.upper() == "WORKLOAD_IDENTITY":
+        return _snowflake_workload_identity()
+    if _set("SNOWFLAKE_PRIVATE_KEY_PATH"):
+        return _snowflake_key_pair(build, site)
+    if _set("SNOWFLAKE_OAUTH_TOKEN"):
+        return {"authenticator": "oauth", "token": _env_reference("SNOWFLAKE_OAUTH_TOKEN")}
     fields: Dict[str, str] = {}
-    authenticator = (os.getenv("SNOWFLAKE_AUTHENTICATOR") or "").strip()
-    key_path = os.getenv("SNOWFLAKE_PRIVATE_KEY_PATH")
-    key_text = os.getenv("SNOWFLAKE_PRIVATE_KEY")
-    if key_path or key_text:
-        if key_path and site is not None and site.in_container():
-            if not key_text:
-                raise _key_file_not_in_the_container(build)
-            key_path = None
-        if key_path:
-            # a path, not a secret: dbt reads the key from the file
-            fields["private_key_path"] = key_path
-        else:
-            fields["private_key"] = _env_reference("SNOWFLAKE_PRIVATE_KEY")
-        if os.getenv("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"):
-            fields["private_key_passphrase"] = _env_reference("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE")
-        return fields
-    if os.getenv("SNOWFLAKE_OAUTH_TOKEN"):
-        fields["authenticator"] = authenticator or "oauth"
-        fields["token"] = _env_reference("SNOWFLAKE_OAUTH_TOKEN")
-        return fields
     if authenticator and authenticator.lower() != "snowflake":
         fields["authenticator"] = authenticator
-    if os.getenv("SNOWFLAKE_PASSWORD"):
+    if _set("SNOWFLAKE_PASSWORD"):
         fields["password"] = _env_reference("SNOWFLAKE_PASSWORD")
     return fields
+
+
+def _snowflake_workload_identity() -> Dict[str, str]:
+    """A workload identity sign-in: no secret, the provider named when one is set."""
+    fields = {"authenticator": "workload_identity"}
+    provider = _set("SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER")
+    if provider:
+        fields["workload_identity_provider"] = provider
+    return fields
+
+
+def _snowflake_key_pair(build: Mapping[str, Any], site: Optional[DuckDBSite]) -> Dict[str, str]:
+    """A key-pair sign-in with the key file ``SNOWFLAKE_PRIVATE_KEY_PATH`` names, or in a
+    container, where that file is not, the same key by its text."""
+    fields: Dict[str, str] = {}
+    if site is not None and site.in_container():
+        if not _set("SNOWFLAKE_PRIVATE_KEY"):
+            raise _key_file_not_in_the_container(build)
+        # the same key, by its text, which reaches the container as a variable
+        fields["private_key"] = _env_reference("SNOWFLAKE_PRIVATE_KEY")
+    else:
+        # a path, not a secret: dbt reads the key from the file
+        fields["private_key_path"] = _set("SNOWFLAKE_PRIVATE_KEY_PATH")
+    if _set("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"):
+        fields["private_key_passphrase"] = _env_reference("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE")
+    return fields
+
+
+def _set(name: str) -> str:
+    """The environment's value of ``name`` with surrounding spaces taken off; a blank one is unset."""
+    return (os.getenv(name) or "").strip()
 
 
 def _key_file_not_in_the_container(build: Mapping[str, Any]) -> DbtProfileError:
