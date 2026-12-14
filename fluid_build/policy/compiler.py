@@ -112,7 +112,9 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
     are embedded in the output so downstream tools (policy-apply) don't
     need separate flags. An Iceberg expose is granted where its catalog
     lives: Glue grants only for a Glue-cataloged table (see
-    :func:`_compile_catalog_managed_iceberg` for every other catalog).
+    :func:`_compile_catalog_managed_iceberg` for every other catalog); a
+    Snowflake Iceberg table in Glue is granted in Snowflake too
+    (:func:`_compile_snowflake_glue_iceberg`).
     Each grant compiles onto the exposes its ``resources`` name, and only
     those (:func:`_covered_exposes`).
 
@@ -153,8 +155,12 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
                 _compile_catalog_managed_iceberg(
                     bindings, warnings, exp, binding, principal, permissions
                 )
-            elif _is_tableflow(binding):
+            elif _is_iceberg_on(binding, "confluent"):
                 _compile_tableflow_bindings(
+                    bindings, warnings, exp, fmt, loc, principal, permissions
+                )
+            elif _is_iceberg_on(binding, "snowflake"):
+                _compile_snowflake_glue_iceberg(
                     bindings, warnings, exp, fmt, loc, principal, permissions
                 )
             elif platform == "aws" or fmt in ("s3_file", "iceberg", "parquet"):
@@ -302,13 +308,15 @@ def _compile_catalog_managed_iceberg(bindings, warnings, exp, binding, principal
     The catalog owns the table, so the table-level grant belongs to the
     catalog's own access control (Snowflake RBAC for a Snowflake-managed
     table; Lakekeeper / Polaris / Unity authorization for a REST catalog).
-    Snowflake RBAC is compiled here. A grant this compiler cannot express is
-    reported as a warning, the same channel as an unsupported platform, never
-    dropped: a contract that reads as "principal X may read this table" must
-    not compile to silence.
+    Snowflake RBAC is compiled here, for an expose bound to Snowflake. A grant
+    this compiler cannot express is reported as a warning, the same channel as
+    an unsupported platform, never dropped: a contract that reads as "principal
+    X may read this table" must not compile to silence.
 
     On AWS the bucket the binding names is still the table's storage, so its
-    S3 statement is emitted; the Glue statement is not.
+    S3 statement is emitted; the Glue statement is not. Not for a table Snowflake
+    manages: a bucket grant there would reach its files around Snowflake's own
+    access control, row access and masking.
     """
     from ..iac.provider_match import canonical_cloud
     from ..providers._iceberg_catalog import (
@@ -322,25 +330,33 @@ def _compile_catalog_managed_iceberg(bindings, warnings, exp, binding, principal
     loc = binding.get("location") or {}
     cloud = canonical_cloud(binding.get("platform"))
     snowflake_managed = catalog_kind_info(kind).family == FAMILY_SNOWFLAKE_MANAGED
+    expose_id = exp.get("exposeId") or exp.get("id") or "?"
+    perms = _permission_list(permissions)
 
-    if snowflake_managed or cloud == "snowflake":
-        _compile_snowflake_bindings(bindings, fmt, loc, principal, permissions)
-    elif cloud == "aws":
+    granted = cloud == "snowflake" and _compile_snowflake_table_grant(
+        bindings, warnings, expose_id, fmt, loc, principal, permissions
+    )
+    if cloud == "aws" and not snowflake_managed:
         _compile_aws_bindings(bindings, fmt, loc, principal, permissions, glue=False)
 
+    if snowflake_managed and cloud != "snowflake":
+        warnings.append(
+            f"Iceberg expose '{expose_id}' is managed by Snowflake (catalog '{kind}') but bound "
+            f"to platform '{binding.get('platform')}', whose location names no Snowflake table, "
+            f"so no Snowflake grant was compiled for {principal} {perms}. Bind it to platform "
+            "snowflake with location.database, schema and table."
+        )
     if snowflake_managed or kind == "lakekeeper":
         # Lakekeeper's own grants are compiled by :func:`_compile_lakekeeper`,
         # which warns for whatever it cannot grant there.
         return
-    expose_id = exp.get("exposeId") or exp.get("id") or "?"
-    perms = list(permissions)
-    if cloud == "snowflake":
+    if granted:
         warnings.append(
             f"Iceberg expose '{expose_id}' is cataloged in '{kind}': the Snowflake grant "
             f"compiled for {principal} covers Snowflake readers only. Enforce {perms} for "
             f"every other engine in the '{kind}' catalog's own access control."
         )
-    else:
+    elif cloud != "snowflake":  # without a database, that is already reported
         warnings.append(
             f"Iceberg expose '{expose_id}' is cataloged in '{kind}', not AWS Glue, so no "
             f"table grant was compiled for {principal} {perms}. Enforce it in the "
@@ -348,16 +364,60 @@ def _compile_catalog_managed_iceberg(bindings, warnings, exp, binding, principal
         )
 
 
-def _is_tableflow(binding) -> bool:
-    """Is this a Glue-cataloged Iceberg expose the Confluent Tableflow IaC publishes?
+def _compile_snowflake_table_grant(
+    bindings, warnings, expose_id, fmt, loc, principal, permissions
+) -> bool:
+    """The Snowflake grant on an Iceberg expose's table: whether one was compiled.
 
-    Matched the way that emitter matches its exposes (``is_cloud``), so a
-    platform alias it publishes is compiled here too.
+    Without ``location.database`` there is no table to grant on, which used to
+    compile to nothing, silently (any sibling expose's binding hid it from the
+    "No IAM bindings" warning), so it is reported for the expose.
+    """
+    before = len(bindings)
+    _compile_snowflake_bindings(bindings, fmt, loc, principal, permissions)
+    if len(bindings) > before:
+        return True
+    warnings.append(
+        f"Iceberg expose '{expose_id}' names no binding.location.database, so no Snowflake "
+        f"grant was compiled for {principal} {_permission_list(permissions)}. Set location.database, "
+        "schema and table to the table's place in Snowflake."
+    )
+    return False
+
+
+def _compile_snowflake_glue_iceberg(bindings, warnings, exp, fmt, loc, principal, permissions):
+    """Compile a Snowflake Iceberg table whose catalog is AWS Glue.
+
+    Snowflake readers are granted in Snowflake: Snowflake reaches Glue through
+    its catalog integration's own IAM role, so they need no Glue grant. Every
+    other engine reads the table through Glue, so the grant also compiles to a
+    Glue table grant, in the Glue database the table is in: ``glue_database``,
+    else ``database``, as the dbt catalogs config names it
+    (``engines/dbt/catalogs_yml.py``). The bucket, when the binding names it, is
+    the table's storage. The table used to get only an AWS grant, on a Glue
+    table named after the Snowflake database. The binding's region is the
+    Snowflake account's, not the Glue catalog's, so the AWS grants carry none.
+    """
+    expose_id = exp.get("exposeId") or exp.get("id") or "?"
+    _compile_snowflake_table_grant(bindings, warnings, expose_id, fmt, loc, principal, permissions)
+    glue = {
+        "bucket": loc.get("bucket"),
+        "database": loc.get("glue_database") or loc.get("database"),
+        "table": loc.get("table"),
+    }
+    _compile_aws_bindings(bindings, fmt, glue, principal, permissions)
+
+
+def _is_iceberg_on(binding, cloud: str) -> bool:
+    """Is this an Iceberg expose on ``cloud``? Matched the way that cloud's IaC
+    matches its exposes (``is_cloud``), so a platform alias it accepts is matched
+    here too: Confluent's Tableflow publishes a Glue-cataloged one, and Snowflake
+    reads one through its catalog integration.
     """
     from ..iac.provider_match import is_cloud
     from ..providers._iceberg_catalog import is_iceberg_format
 
-    return is_cloud(binding, "confluent") and is_iceberg_format(binding.get("format"))
+    return is_cloud(binding, cloud) and is_iceberg_format(binding.get("format"))
 
 
 def _compile_tableflow_bindings(bindings, warnings, exp, fmt, loc, principal, permissions):

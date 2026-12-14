@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fluid policy compile` warns, naming the grant. It used to apply to every expose, in policy
   compile, the GCP and Databricks emitters and the MCP gateway's row-filter readers. Omit
   `resources` to grant on every expose.
+- `fluid policy compile` grants a Snowflake Iceberg table cataloged in AWS Glue in Snowflake and
+  in Glue, in the Glue database it lives in (`location.glue_database`, else
+  `location.database`). It used to compile only an AWS grant, on a Glue table named after the
+  Snowflake database. A Snowflake-managed Iceberg table whose binding names no
+  `location.database`, or that is bound to another platform, now gets a warning that names it;
+  its grant was dropped silently.
 
 ## [0.50.1] - 2026-12-14
 
