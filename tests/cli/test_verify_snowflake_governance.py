@@ -515,10 +515,9 @@ def test_the_console_shows_governance_read_before_an_unreadable_one(
         ),
         patch("fluid_build.cli.verify.verify_snowflake_table", return_value=error_result),
     ):
-        try:
-            run(args, logger=logging.getLogger("test"))
-        except BaseException:  # noqa: BLE001 - an error result may end the run non-zero
-            pass
+        code = run(args, logger=logging.getLogger("test"))
+    # An error result fails the run, with or without --strict.
+    assert code == 1
     out = capsys.readouterr().out
     assert "Grants (Snowflake accessPolicy)" in out
     assert "role LIBRARY_READER does not hold SELECT" in out
