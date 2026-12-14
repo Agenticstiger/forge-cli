@@ -30,7 +30,6 @@ import json
 import os
 import subprocess
 import sys
-import uuid
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
@@ -38,6 +37,7 @@ import pytest
 import yaml
 
 from .conftest import (
+    LIVE_NAMES,
     LIVE_SKIP_REASON,
     LIVE_SNOWFLAKE_ENABLED,
     sf_exists,
@@ -184,7 +184,7 @@ def snowflake_cli_db(sf_connection, tmp_path):
     `(database_name, workdir_path)`. Teardown drops the database
     unconditionally (DROP DATABASE IF EXISTS) so leaked state from a
     crashed apply still gets cleaned up."""
-    db_name = f"FLUID_IACTEST_CLI_{uuid.uuid4().hex[:10].upper()}"
+    db_name = LIVE_NAMES.snowflake_database("CLI")
     try:
         yield db_name, tmp_path
     finally:
