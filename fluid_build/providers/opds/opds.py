@@ -421,7 +421,7 @@ _DROP = object()
 #: userinfo of a real URL.
 _NAME_PASSWORD_AT = re.compile(r"(?<![^\s/@:])([^\s/@:]{1,256}):([^\s/@]{1,256})@\S")
 #: ``image:tag@sha256:<hex>`` (a pinned image) and ``06:00@UTC`` (a clock time) are not credentials.
-_IMAGE_DIGEST = re.compile(r"sha\d+:[0-9a-fA-F]")
+_IMAGE_DIGEST = re.compile(r"sha\d+:[0-9a-fA-F]*[a-fA-F]")
 _CLOCK_TIME = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?")
 #: ``//user@host`` with no scheme and no password.
 _SCHEME_RELATIVE_USERINFO = re.compile(r"(?<![A-Za-z0-9+.\-:/])//[^\s/@]{1,256}@")
@@ -490,27 +490,37 @@ _LOOKS_LIKE_A_COMMAND = re.compile(r"(?<![A-Za-z0-9])[-/][A-Za-z]|--[A-Za-z]")
 #: Words end at whitespace, and before a flag: ``--x`` or ``---x`` anywhere, ``-x`` after a
 #: character that is not a letter, a digit or a dash, and ``/x`` after such a character
 #: (``x&--password``, ``x_--password``, ``x)-p``, ``<b>--password</b>`` splits off ``/b>``).
-_WORD_BREAK = re.compile(r"\s+|(?=-{2,}[A-Za-z])|(?<=[^A-Za-z0-9\s\-])(?=-[A-Za-z]|/[A-Za-z])")
-_ALNUM_TAIL = re.compile(r"[^A-Za-z0-9]+$")
-_NON_ALNUM_HEAD = re.compile(r"[^A-Za-z0-9]+")
+_WORD_BREAK = re.compile(
+    r"\s+|(?<!-)(?=-{2,}[A-Za-z])|(?<=[^A-Za-z0-9\s\-])(?=-[A-Za-z])"
+    r"|(?<=[^A-Za-z0-9\s\-/:])(?=/[A-Za-z])"
+)
+
+
+def _is_ascii_alnum(char: str) -> bool:
+    return char.isascii() and char.isalnum()
 
 
 def _clean_word(word: str) -> str:
     """``word`` without what wraps it: every character that is not an ASCII letter or digit
     at the end, and at the start all but a leading run of ``-`` or a single leading ``/``
-    (``**--x**``, ``\u00ab--x\u00bb``, ``_--x_``)."""
-    head = _NON_ALNUM_HEAD.match(word)
-    rest = word
+    (``**--x**``, ``\u00ab--x\u00bb``, ``_--x_``). One pass from each end, so a long run of
+    punctuation costs a linear scan."""
+    start = 0
+    while start < len(word) and not _is_ascii_alnum(word[start]):
+        start += 1
+    prefix, rest = word[:start], word[start:]
     keep = ""
-    if head:
-        prefix = head.group(0)
-        rest = word[len(prefix) :]
-        dashes = re.search(r"-+$", prefix)
+    if prefix:
+        dashes = len(prefix) - len(prefix.rstrip("-"))
         if dashes:
-            keep = dashes.group(0)
+            keep = "-" * dashes
         elif prefix.endswith("/"):
             keep = "/"
-    return _ALNUM_TAIL.sub("", keep + rest)
+    out = keep + rest
+    end = len(out)
+    while end and not _is_ascii_alnum(out[end - 1]):
+        end -= 1
+    return out[:end]
 
 
 #: shlex is quadratic on quote-dense text; above this the word split alone is read.

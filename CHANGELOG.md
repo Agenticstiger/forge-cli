@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- An environment variable whose name ends in `_PWD` (`MYSQL_PWD`) is now registered as a secret
-  like `*_PASSWORD`, so a value with commas, brackets or spaces is masked whole; `PWD` and
-  `OLDPWD` (the working directory) are not. A registered value equal to a key word such as
+- An environment variable whose name ends in `MYSQL_PWD` or `DB_PWD` is now registered as a
+  secret like `*_PASSWORD`, so a value with commas, brackets or spaces is masked whole; `PWD`,
+  `OLDPWD` and other names that hold a directory are not. A registered value equal to a key word such as
   `PGPASSWORD`, `basic` or `sig` no longer rewrites the key and shows its value, and a registered
   value followed by `=` is masked together with the value after the `=`.
 - A value after a password or secret key is now masked to the end of its token in the shared

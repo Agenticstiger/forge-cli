@@ -6,7 +6,7 @@
 Each case is a defect that shipped: arrays where the schema has objects, a
 description object copied into a string field, a file path in ``accessURL``, a
 FLUID rule type used as an ODPS dimension, empty strings in ``dataHolder`` and a
-"✓ Wrote" line for a document that did not validate.
+success line for a document that did not validate.
 """
 
 from __future__ import annotations
@@ -401,7 +401,9 @@ def test_cli_reports_a_conforming_document(
     rc, out = _run_cli(tmp_path, _fixture_contract())
     captured = capsys.readouterr()
     assert rc == 0
-    assert "✓ Wrote 1 Open Data Product Specification v4.1 doc to" in captured.out.replace("\n", "")
+    assert "\u2713 Wrote 1 Open Data Product Specification v4.1 doc to" in captured.out.replace(
+        "\n", ""
+    )
     assert "does not conform to" not in captured.err
 
 
@@ -424,11 +426,11 @@ def test_cli_says_when_the_document_does_not_conform(
     assert out.is_file() and json.loads(out.read_text())["version"] == "4.1"
     # Another test may have routed log records to stderr; the report is the last line.
     stderr = captured.err.strip().splitlines()[-1]
-    assert stderr.startswith("✗ ")
+    assert stderr.startswith("\u2717 ")
     assert "does not conform to the Open Data Product Specification v4.1" in stderr
     assert "product.dataAccess.default.accessURL" in stderr
     assert stderr.endswith("(and 2 more)")
-    assert "✓" not in captured.out
+    assert "\u2713" not in captured.out
 
 
 def test_cli_counts_the_errors_the_validator_cut_off(
@@ -452,7 +454,9 @@ def test_cli_with_validation_off_confirms_the_write(
     rc, out = _run_cli(tmp_path, _fixture_contract())
     captured = capsys.readouterr()
     assert rc == 0 and out.is_file()
-    assert "✓ Wrote 1 Open Data Product Specification v4.1 doc" in captured.out.replace("\n", "")
+    assert "\u2713 Wrote 1 Open Data Product Specification v4.1 doc" in captured.out.replace(
+        "\n", ""
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -736,7 +740,7 @@ def test_an_expose_description_object_still_validates_and_the_cli_exits_0(
     assert access["description"] == {"en": "Churn scores."}
     rc, _ = _run_cli(tmp_path, contract)
     assert rc == 0
-    assert "✓ Wrote" in capsys.readouterr().out.replace("\n", "")
+    assert "\u2713 Wrote" in capsys.readouterr().out.replace("\n", "")
 
 
 def test_an_expose_description_object_passes_the_sdk(official_sdk: Any) -> None:
@@ -759,7 +763,7 @@ def test_an_owner_email_without_an_at_sign_is_left_out(
     assert holder == {"legalName": "learning-team"}
     rc, out = _run_cli(tmp_path, contract)
     assert rc == 0
-    assert "✓ Wrote" in capsys.readouterr().out.replace("\n", "")
+    assert "\u2713 Wrote" in capsys.readouterr().out.replace("\n", "")
     issues = validate_opds(str(out), out.read_bytes())
     assert [i for i in issues if i.severity == "error"] == []
 
@@ -1197,8 +1201,8 @@ def test_a_quoted_flag_or_an_apostrophe_cannot_hide_a_secret_in_prose(text: str)
     assert _SECRET not in _dump(sanitize({"note": text}))
 
 
-# CI runners are about 3x slower than a laptop, and the bounded repeats ({1,256}) keep the
-# regexes linear by construction: this only guards against catastrophic backtracking.
+# CI runners are about 3x slower than a laptop. The bound only catches a catastrophic
+# slowdown; the punctuation-run test below is what guards the quadratic case.
 _SMOKE_BOUND_SECONDS = 60.0
 
 
@@ -1643,8 +1647,8 @@ _AFTER = " " + _SECRET
         "x %--password",
         "x _--password",
         "x ---password",
-        "«--password»",
-        "x ​--password",
+        "\u00ab--password\u00bb",
+        "x \u200b--password",
         "x \u2014--password",
     ],
 )
@@ -1737,3 +1741,48 @@ def test_a_flag_in_markup_cannot_hide_a_secret(text: str) -> None:
     from fluid_build.providers.opds.opds import sanitize
 
     assert _SECRET not in _dump(sanitize({"note": text}))
+
+
+@pytest.mark.parametrize("fill", ["!", "-"])
+def test_a_long_run_of_punctuation_in_a_word_is_scrubbed_in_linear_time(fill: str) -> None:
+    import time
+
+    from fluid_build.providers.opds.opds import sanitize
+
+    started = time.monotonic()
+    sanitize({"note": "see /usr a" + fill * 200_000 + "a"})
+    assert time.monotonic() - started < _SMOKE_BOUND_SECONDS
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["see https://auth.example.com for details", "go to https://token.example.com now"],
+)
+def test_a_url_with_a_key_word_in_its_host_is_kept(text: str) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert sanitize({"note": text}) == {"note": text}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [f"admin:{_SECRET}@sha1:5432", f"connect admin:{_SECRET}@sha256:5432/db"],
+)
+def test_a_password_before_something_that_looks_like_a_digest_is_dropped(text: str) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert _SECRET not in _dump(sanitize({"note": text}))
+
+
+@pytest.mark.parametrize("sep", ["|", "/", "(", "[", ":"])
+@pytest.mark.parametrize("layer", ["console", "global", "log filter", "snowflake", "local"])
+def test_a_registered_value_before_a_key_word_does_not_hide_that_key(layer: str, sep: str) -> None:
+    from fluid_build.observability import secret_redactor
+    from tests.providers.test_redaction_layers_connection_keys import LAYERS
+
+    try:
+        secret_redactor.register_secret("prod", credential_key=True)
+        out = LAYERS[layer](f'prod=1{sep}password="Hx7Qp2Lz9Vw4 x" end')
+    finally:
+        secret_redactor.forget_known_secrets()
+    assert "Hx7Qp2Lz9Vw4" not in out, out

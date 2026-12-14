@@ -298,3 +298,28 @@ def test_a_registered_value_that_ends_in_a_key_does_not_expose_the_value_after_i
         secret_redactor.forget_known_secrets()
     assert SAS_SIGNATURE[:24] not in out, out
     assert "se=2026-01-01" in out and out.endswith("done"), out
+
+
+@pytest.mark.parametrize("name", ["OLD_PWD", "PREV_PWD", "INIT_PWD", "FILE_PWD", "PWD", "OLDPWD"])
+def test_a_variable_that_holds_a_directory_is_not_registered(name: str) -> None:
+    from fluid_build.observability import secret_redactor
+
+    path = "/Users/dev/projects/shop/contract.fluid.yaml"
+    try:
+        secret_redactor.register_secrets_from_environ({name: path})
+        out = secret_redactor.redact_secret_text(f"reading {path}")
+    finally:
+        secret_redactor.forget_known_secrets()
+    assert out == f"reading {path}"
+
+
+@pytest.mark.parametrize("name", ["MYSQL_PWD", "APP_DB_PWD", "DB_PWD"])
+def test_a_database_password_variable_is_registered(name: str) -> None:
+    from fluid_build.observability import secret_redactor
+
+    try:
+        secret_redactor.register_secrets_from_environ({name: "ab,cd]ef gh"})
+        out = secret_redactor.redact_secret_text("x ab,cd]ef gh y")
+    finally:
+        secret_redactor.forget_known_secrets()
+    assert "cd]ef" not in out

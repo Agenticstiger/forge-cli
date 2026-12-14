@@ -19,6 +19,7 @@ from fluid_build.observability.secret_redactor import (
     _redact_known_values,
     _redact_url_userinfo,
     is_sensitive_key_name,
+    mask_assigned_tails,
     redact_through_terminal_readings,
 )
 
@@ -124,6 +125,7 @@ def _redact_string(text: str) -> str:
     for pattern in SENSITIVE_PATTERNS:
         redacted = pattern.sub("[REDACTED]", redacted)
 
+    redacted = mask_assigned_tails(redacted, KNOWN_VALUE_SENTINEL)
     return redacted.replace(KNOWN_VALUE_SENTINEL, "[REDACTED]")
 
 

@@ -745,8 +745,10 @@ def register_secrets_from_payload(payload: Any, *, max_depth: int = 12) -> int:
 # whole URL would additionally mask the host, which is safe and useful to log).
 _SECRET_ENV_SUFFIXES = (
     "PASSWORD",
-    # MYSQL_PWD; never ``PWD`` alone, which is the working directory (``PWD``, ``OLDPWD``)
-    "_PWD",
+    # the database clients' password variables; never ``_PWD`` or ``PWD``, which name a
+    # working directory (``PWD``, ``OLDPWD``, ``OLD_PWD``)
+    "DB_PWD",
+    "MYSQL_PWD",
     "PASSWD",
     "PASSPHRASE",
     # ``SECRET`` subsumes CLIENT_SECRET / *_SECRET; ``TOKEN`` subsumes
@@ -862,9 +864,17 @@ def redact_known_values(
     )
 
 
-# A registered value that is followed by ``=`` is a key (``ss=b&sig``) and what follows the
-# ``=`` is its value: both are masked, so a key written as a known value cannot expose it.
-_ASSIGNED_TAIL = r"(?:=[^\s&;,\"']*)?"
+def mask_assigned_tails(text: str, placeholder: str) -> str:
+    """``text`` with the value after ``placeholder=`` masked as well.
+
+    A registered value that is followed by ``=`` is a key (``ss=b&sig``) and what follows
+    the ``=`` is its value: both are masked, so a key written as a known value cannot
+    expose it. It runs once, after the patterns, so the patterns still see every key word
+    that follows a known value (``prod=1|password=...``).
+    """
+    if placeholder + "=" not in text:
+        return text
+    return re.sub(re.escape(placeholder) + r"=[^\s&;,\"']*", placeholder, text)
 
 
 def _redact_known_values(
@@ -904,12 +914,12 @@ def _redact_known_values(
             # Held under a credential's key, at any length: masked where it stands as a whole
             # word (never inside ``development``), so the line around it survives.
             text = re.sub(
-                r"(?<![A-Za-z0-9_])" + re.escape(secret) + r"(?![A-Za-z0-9_])" + _ASSIGNED_TAIL,
+                r"(?<![A-Za-z0-9_])" + re.escape(secret) + r"(?![A-Za-z0-9_])",
                 placeholder,
                 text,
             )
         elif secret in text:
-            text = re.sub(re.escape(secret) + _ASSIGNED_TAIL, placeholder, text)
+            text = text.replace(secret, placeholder)
     return text
 
 
@@ -1279,7 +1289,7 @@ def _redact_secret_text(
     # would only catch an inner ``password=`` and leave a non-standard secret).
     redacted = _JAAS_CONFIG_RE.sub(r"\1" + _REDACTED + r"\3", redacted)
     redacted = _ASSIGNMENT_RE.sub(_mask_assignment, redacted)
-    return redacted
+    return mask_assigned_tails(redacted, _REDACTED)
 
 
 def _is_secret_holding_key(key: Any) -> bool:
