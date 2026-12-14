@@ -9,10 +9,12 @@ Pure-function tests: no credentials, no network.
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
 from fluid_build.iac import build_module, get_iac_plugin
+from fluid_build.iac.module import LOCK_FILE_NAME, dependency_lock, write_dependency_lock
 from fluid_build.iac.providers.snowflake import (
     _parse_policy_signature,
     _sf_type,
@@ -64,12 +66,34 @@ class TestSnowflakeInfra:
         assert table_body["name"] == "T"
         cols = {c["name"]: c for c in table_body["column"]}
         assert cols["ID"]["type"] == "NUMBER(38,0)"
-        assert cols["ID"]["nullable"] is False
+        # Provider 2.24 replaced ``nullable`` with its inverse ``not_null``; a module
+        # that still names ``nullable`` fails ``tofu validate`` there.
+        assert cols["ID"]["not_null"] is True
+        assert cols["MSG"]["not_null"] is False
+        assert all("nullable" not in col for col in table_body["column"])
         assert cols["MSG"]["type"] == "VARCHAR"
         assert cols["TS"]["type"] == "TIMESTAMP_NTZ"
         # tofu provisions the table but ignores column drift — the build
         # engine (dbt/dlt) owns the live column shape on re-apply.
-        assert table_body["lifecycle"]["ignore_changes"] == ["column"]
+        assert table_body["lifecycle"]["ignore_changes"][0] == "column"
+
+    def test_table_properties_forge_never_sets_are_left_to_snowflake(self):
+        # ``tofu import`` reads ``is_transient = "false"`` where the configuration reads
+        # ``"default"``; the attribute forces a new resource, so without this an adopted
+        # table was planned for replacement (a DROP). The other four planned updates.
+        res = _sf().emit(_contract([_table_exposure(database="DB", schema="PUBLIC", table="T")]))
+        table_body = next(iter(res["snowflake_table"].values()))
+        assert set(table_body["lifecycle"]["ignore_changes"]) == {
+            "column",
+            "is_transient",
+            "change_tracking",
+            "enable_schema_evolution",
+            "error_logging",
+            "row_timestamp",
+        }
+        # None of them is set: Snowflake's defaults apply on create.
+        for prop in table_body["lifecycle"]["ignore_changes"][1:]:
+            assert prop not in table_body
 
     def test_view_exposure_emits_snowflake_view(self):
         res = _sf().emit(
@@ -525,8 +549,9 @@ class TestSnowflakeDiscoverImports:
         # cid = safe_ident("silver.demo") = "silver_demo"
         assert by_addr["snowflake_database.silver_demo_DB"] == "DB"
         assert by_addr["snowflake_schema.silver_demo_DB_SC"] == '"DB"."SC"'
-        # The table is an import candidate too — v2's pipe-delimited import id.
-        assert by_addr["snowflake_table.silver_demo_DB_SC_T"] == "DB|SC|T"
+        # The table is an import candidate too, by its quoted path (provider 2.24 and
+        # later; the pipe-delimited ``DB|SC|T`` of earlier releases no longer parses).
+        assert by_addr["snowflake_table.silver_demo_DB_SC_T"] == '"DB"."SC"."T"'
 
     def test_addresses_match_emit_resource_keys(self):
         # Every import address must be a real resource key in emit() — this
@@ -633,6 +658,51 @@ class TestSnowflakeProviderBlock:
         flat = json.dumps(_sf().provider_block()).lower()
         for secret in ("password", "token", "private_key", "secret"):
             assert secret not in flat
+
+
+def _lock_version(text: str) -> str:
+    match = re.search(r'^\s*version\s*=\s*"([^"]+)"', text, re.MULTILINE)
+    assert match, "the lock names no version"
+    return match.group(1)
+
+
+def _allowed_by_pessimistic(constraint: str, version: str) -> bool:
+    """``~> X.Y.Z`` allows ``X.Y.W`` with ``W >= Z`` (and nothing in ``X.Y+1``)."""
+    floor = [int(part) for part in constraint.removeprefix("~>").strip().split(".")]
+    got = [int(part) for part in version.split(".")]
+    assert len(floor) == 3 and len(got) == 3, (constraint, version)
+    return got[:2] == floor[:2] and got[2] >= floor[2]
+
+
+class TestSnowflakeDependencyLock:
+    """The committed lock and the version pin move together.
+
+    ``tofu init`` installs exactly the locked release and checks it against the
+    recorded checksums, so a workspace never resolves a newer minor that renames
+    a field of the preview ``snowflake_table`` resource (2.24 renamed ``nullable``).
+    """
+
+    def test_the_lock_pins_a_version_the_constraint_allows(self):
+        from fluid_build.iac.versions import PROVIDER_PINS
+
+        pin = PROVIDER_PINS["snowflake"]
+        text = dependency_lock(_sf())
+        assert f'provider "registry.opentofu.org/{pin["source"]}"' in text
+        # ``tofu providers lock`` records the configuration's constraint verbatim, so
+        # a pin moved without regenerating the lock fails here.
+        assert f'constraints = "{pin["version"]}"' in text
+        assert _allowed_by_pessimistic(pin["version"], _lock_version(text))
+
+    def test_the_lock_carries_checksums_for_every_shipped_platform(self):
+        text = dependency_lock(_sf())
+        # h1: hashes the unpacked package per platform; zh: the registry's zip
+        # checksums, one per released build.
+        assert text.count('"h1:') >= 5
+        assert text.count('"zh:') >= 5
+
+    def test_written_next_to_the_module(self, tmp_path):
+        write_dependency_lock(_sf(), tmp_path)
+        assert (tmp_path / LOCK_FILE_NAME).read_text() == dependency_lock(_sf())
 
 
 class TestSnowflakeTypeMapping:
