@@ -40,9 +40,11 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -195,8 +197,8 @@ _AGENT_SPECS: Dict[str, AgentSpec] = {
         system_prompt_flag="",
         schema_mode="file",
         schema_flag="--output-schema",
-        # Read-only sandbox, and no git check: the one-call run happens in a scratch tempdir,
-        # which is not a git repository, and it needs no writes.
+        # Read-only sandbox, and no git check: the one-call run happens in a new private
+        # folder, which is not a git repository, and it needs no writes.
         base_args=("exec", "--sandbox", "read-only", "--skip-git-repo-check"),
         model_flag="--model",
         output_mode="raw",
@@ -329,17 +331,21 @@ _HELP_TIMEOUT_SECONDS = 10
 def _run_help(binary: str) -> str:
     """``<binary> --help`` text, or ``""`` when it cannot be read.
 
-    The second subprocess seam (tests monkeypatch it, like ``_run_agent``).
+    The second subprocess seam (tests monkeypatch it, like ``_run_agent``). It runs in a new,
+    empty ``0700`` folder of its own, removed afterwards. ``--help`` reads no instructions, so
+    the folder need not pass :func:`_private_base`'s check, and the probe serves callers that
+    run the agent elsewhere too (a headless run in the workspace).
     """
     try:
-        proc = subprocess.run(  # noqa: S603 — list argv, no shell, fixed binary set
-            [binary, "--help"],
-            capture_output=True,
-            text=True,
-            timeout=_HELP_TIMEOUT_SECONDS,
-            cwd=tempfile.gettempdir(),
-            check=False,
-        )
+        with tempfile.TemporaryDirectory(prefix="fluid-agent-help-") as cwd:
+            proc = subprocess.run(  # noqa: S603 - list argv, no shell, fixed binary set
+                [binary, "--help"],
+                capture_output=True,
+                text=True,
+                timeout=_HELP_TIMEOUT_SECONDS,
+                cwd=cwd,
+                check=False,
+            )
     except (OSError, subprocess.SubprocessError):
         return ""
     return f"{proc.stdout or ''}\n{proc.stderr or ''}"
@@ -394,14 +400,186 @@ def _agent_timeout(config: LlmConfig) -> int:
     return int(getattr(config, "timeout_seconds", 120) or 120)
 
 
-def _scratch_cwd() -> str:
-    """Working dir for the agent in envelope mode.
+def _group_has_only(gid: int, uid: int) -> bool:
+    """Whether the group ``gid`` has exactly one member, the account ``uid``.
 
-    A scratch dir keeps the agent from auto-loading the user's project
-    ``CLAUDE.md`` / ``AGENTS.md`` (determinism + no context bleed). Override
-    with ``FLUID_FORGE_AGENT_CWD`` when you *want* the agent to see the repo.
+    Debian's OpenSSH accepts a group-writable folder on that condition (its user-group-modes
+    change to ``StrictModes``): where each account has a group of its own, as Debian and Ubuntu
+    make by default with a umask of ``002``, write for that group is write for that account. The
+    primary members come from the passwd database, the others from the group's member list.
     """
-    return os.environ.get("FLUID_FORGE_AGENT_CWD") or tempfile.gettempdir()
+    try:
+        import grp
+        import pwd
+
+        group = grp.getgrgid(gid)
+        name = pwd.getpwuid(uid).pw_name
+        primaries = [entry.pw_uid for entry in pwd.getpwall() if entry.pw_gid == gid]
+    except (ImportError, KeyError, OSError):
+        return False
+    if any(member != name for member in group.gr_mem) or any(o != uid for o in primaries):
+        return False
+    return bool(primaries) or name in group.gr_mem
+
+
+def _open_to_others(info: os.stat_result, me: int) -> bool:
+    """Whether an account other than ``me`` (or root) can change the folder ``info`` describes."""
+    if info.st_uid not in (0, me) or info.st_mode & 0o002:
+        return True
+    if not info.st_mode & 0o020:
+        return False
+    return info.st_uid != me or not _group_has_only(info.st_gid, me)
+
+
+def _writable_by_others(path: str) -> Optional[str]:
+    """The first folder from ``path`` up to the root that another account can change, or ``None``.
+
+    A folder is closed when its owner is root or this account, others may not write to it, and
+    its group may write only when that group is this account alone. OpenSSH's ``StrictModes``
+    asks the same of every folder above a key file. The whole chain counts because an agent CLI
+    reads instructions from the folders above its working folder too (Codex reads ``AGENTS.md``
+    from the first folder above that holds ``.git``). Windows keeps a temp folder per account
+    and has no such modes: nothing is checked.
+    """
+    if not hasattr(os, "geteuid"):
+        return None
+    me = os.geteuid()
+    current = os.path.realpath(path)
+    while True:
+        try:
+            info = os.stat(current)
+        except OSError:
+            return current
+        if _open_to_others(info, me):
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
+def _make_folders(path: str) -> None:
+    """Create the missing folders of ``path``, each ``0700``.
+
+    ``os.makedirs`` gives the folders above the last one the umask's mode, which a umask of
+    ``002`` leaves group-writable.
+    """
+    missing: List[str] = []
+    here = os.path.abspath(path)
+    while not os.path.lexists(here):
+        missing.append(here)
+        above = os.path.dirname(here)
+        if above == here:
+            break
+        here = above
+    for folder in reversed(missing):
+        try:
+            os.mkdir(folder, 0o700)
+        except FileExistsError:
+            pass  # made meanwhile by another call: the chain check below judges it
+
+
+def _closed_base(parent: str, name: str) -> Optional[str]:
+    """``parent/name``, made ``0700`` if missing, when it is this account's alone and no other
+    account can change it or any folder above it; else ``None``. Raises ``OSError``."""
+    _make_folders(parent)
+    # One resolved path for the check and for every use after it: a link on the way, even in a
+    # folder only root can change, must not lead somewhere else between the two.
+    parent = os.path.realpath(parent)
+    if _writable_by_others(parent) is not None:
+        return None
+    base = os.path.join(parent, name)
+    try:
+        os.mkdir(base, 0o700)
+    except FileExistsError:
+        pass  # an earlier call made it: the lstat below decides whether it may be used
+    info = os.lstat(base)
+    if not stat.S_ISDIR(info.st_mode):
+        return None
+    if hasattr(os, "geteuid") and (
+        info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700
+    ):
+        return None
+    return base
+
+
+def _cache_place() -> Tuple[str, str]:
+    from fluid_build.paths import xdg_cache_home
+
+    cache = xdg_cache_home()
+    if cache is None:
+        raise FileNotFoundError("no cache folder")
+    return os.path.join(str(cache), "fluid"), "agent-scratch"
+
+
+def _private_base() -> str:
+    """This account's folder for agent calls, in a place no other account can change.
+
+    The system temp folder when it is closed to other accounts (it is per account on macOS and
+    Windows), else ``<XDG cache>/fluid/agent-scratch``. A base that is a link, is not a folder,
+    or is not this account's alone with mode ``0700`` is passed over. Raises
+    ``CopilotGenerationError`` when no place qualifies, before any agent runs.
+    """
+    me = os.geteuid() if hasattr(os, "geteuid") else None
+    name = "fluid-agent" if me is None else f"fluid-agent-{me}"
+    places = (lambda: (tempfile.gettempdir(), name), _cache_place)
+    tried: List[str] = []
+    for place in places:
+        try:
+            parent, leaf = place()
+            base = _closed_base(parent, leaf)
+        except OSError:
+            continue
+        if base is not None:
+            return base
+        tried.append(_writable_by_others(parent) or os.path.join(parent, leaf))
+    raise CopilotGenerationError(
+        "coding_agent_no_private_folder",
+        "No folder for the coding agent's working files is closed to other accounts "
+        f"({', '.join(tried) or 'no temp or cache folder could be used'}), and the agent "
+        "reads instructions from its working folder and the folders above it.",
+        suggestions=[
+            "Set FLUID_FORGE_AGENT_CWD to a folder only you can write to.",
+            (
+                "Or make the temp folder (TMPDIR) or the cache folder (XDG_CACHE_HOME) writable "
+                "only by you."
+            ),
+        ],
+    )
+
+
+@contextmanager
+def _scratch_folder() -> Iterator[str]:
+    """The working folder of one agent call.
+
+    ``FLUID_FORGE_AGENT_CWD`` as set, when the operator chose one (a project's dotenv files
+    cannot set it). Otherwise a new ``0700`` folder under :func:`_private_base`, removed when
+    the call ends: an empty folder of the call's own keeps the agent from reading a project's
+    ``CLAUDE.md`` / ``AGENTS.md``, or one another account left in a shared temp folder.
+    """
+    chosen = os.environ.get("FLUID_FORGE_AGENT_CWD")
+    if chosen:
+        yield chosen
+        return
+    base = _private_base()
+    try:
+        folder = os.path.realpath(tempfile.mkdtemp(prefix="call-", dir=base))
+    except OSError as exc:
+        raise CopilotGenerationError(
+            "coding_agent_no_private_folder",
+            f"The coding agent's working folder could not be made in {base} "
+            f"({os.strerror(exc.errno or 0)}).",
+            suggestions=[
+                (
+                    "Free space or fix the permissions there, or set FLUID_FORGE_AGENT_CWD to a "
+                    "folder only you can write to."
+                ),
+            ],
+        ) from exc
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _agent_environment(spec: AgentSpec) -> Dict[str, str]:
@@ -654,13 +832,14 @@ class CodingAgentProvider(LlmProvider):
 
             timeout = _agent_timeout(config)
             try:
-                rc, stdout, stderr = _run_agent(
-                    argv,
-                    stdin=stdin_text,
-                    timeout=timeout,
-                    cwd=_scratch_cwd(),
-                    env=env,
-                )
+                with _scratch_folder() as cwd:
+                    rc, stdout, stderr = _run_agent(
+                        argv,
+                        stdin=stdin_text,
+                        timeout=timeout,
+                        cwd=cwd,
+                        env=env,
+                    )
             except subprocess.TimeoutExpired as exc:
                 raise CopilotGenerationError(
                     "coding_agent_timeout",

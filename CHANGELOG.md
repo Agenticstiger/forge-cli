@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and quoted in the DOT text, where a cluster name keeps letters, digits and underscores only and
   two providers that keep the same ones get a cluster each. The HTML report of `fluid apply`
   encodes the contract name and the run id the same way.
+- The coding-agent providers (`--llm-provider claude-code`, `codex`, `cursor`, `kiro`) run each
+  call in a new folder of their own (mode 0700, removed afterwards), and the `--help` probe in a new
+  temporary folder. The call's folder sits in the system temp folder when no other account can
+  change that folder or any folder above it (a folder its group may write counts as closed when
+  the group is the account's alone), and in `<XDG cache>/fluid/agent-scratch` otherwise, so a temp
+  folder every account can write to, as `/tmp` is on Linux, is no longer the working folder.
+  `FLUID_FORGE_AGENT_CWD` still names a folder of the operator's choice.
 
 ### Upgrade notes
 
@@ -30,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `consumes[]` is now reported as not executed by `fluid test`. List the product in `consumes[]`,
   or, for a product that consumes nothing (a source-aligned one), have the operator add it to
   `FLUID_QUALITY_REFERENCE_ALLOWLIST`.
+- When neither the temp folder nor the cache folder is closed to other accounts, a coding-agent
+  call stops with `coding_agent_no_private_folder` before the agent runs. Set
+  `FLUID_FORGE_AGENT_CWD`, or make one of the two folders writable only by you.
 
 ## [0.50.1] - 2026-12-14
 
