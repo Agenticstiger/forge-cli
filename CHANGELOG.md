@@ -32,6 +32,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   neither place is closed (a container or a CI runner whose home is shared), the call's folder is a
   new one in the temp folder, with a warning (`coding_agent_open_working_folder`).
   `FLUID_FORGE_AGENT_CWD` still names a folder of the operator's choice.
+- A Snowflake binding is now checked against the contract's `sovereignty` policy like an AWS,
+  GCP, Azure or Databricks one. With no `binding.location.region` it is a finding (an error
+  under `strict`), where it passed silently. The region may be written as the Snowflake region
+  id `CURRENT_REGION()` returns (`AWS_EU_CENTRAL_1`, or `PUBLIC.AWS_EU_CENTRAL_1` with its region
+  group) or as the cloud's own code (`eu-central-1`); both read as the cloud's code, so the
+  jurisdiction resolves and an `allowedRegions` or `deniedRegions` entry in either spelling
+  matches. Before, a Snowflake region id resolved to no jurisdiction and only warned, and a
+  denied region written the other way passed.
+- `fluid policy compile` gives a Snowflake grant exactly the data privileges its permissions
+  name: `insert`, `update` and `delete` each add only `INSERT`, `UPDATE` or `DELETE`, and `write`
+  adds all three. Any of them used to add all three, so a grant to read, insert and update could
+  also delete. `SELECT` stays in every Snowflake grant (Snowflake refuses an `UPDATE` without it).
+- An `accessPolicy` grant with an empty `resources` list now applies to no expose, and
+  `fluid policy compile` warns, naming the grant. It used to apply to every expose, in policy
+  compile, the GCP and Databricks emitters and the MCP gateway's row-filter readers. Omit
+  `resources` to grant on every expose.
+- `fluid policy compile` grants a Snowflake Iceberg table cataloged in AWS Glue in Snowflake and
+  in Glue, in the Glue database it lives in (`location.glue_database`, else
+  `location.database`). It used to compile only an AWS grant, on a Glue table named after the
+  Snowflake database. A Snowflake-managed Iceberg table whose binding names no
+  `location.database`, or that is bound to another platform, now gets a warning that names it;
+  its grant was dropped silently.
 
 ### Upgrade notes
 
