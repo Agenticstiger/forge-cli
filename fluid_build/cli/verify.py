@@ -2765,6 +2765,9 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             # Not markup: a message such as "pip install 'data-product-forge[aws]'"
             # lost its ``[aws]`` to Rich, which read it as a style tag.
             cprint_literal(f"   ❌ Error: {result.get('error', 'Unknown error')}", markup=False)
+            # A verifier that read some dimensions before one could not be read (the Snowflake
+            # governance ones) still shows what it found.
+            _render_findings_dimensions(result.get("dimensions") or {})
             error_count += 1
             continue
 

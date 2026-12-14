@@ -211,6 +211,16 @@ def test_an_unreadable_private_key_is_named_by_its_kind(
     assert connector["kwargs"] is None
 
 
+def test_a_missing_private_key_file_is_named_by_its_kind(
+    monkeypatch, connector: Dict[str, Any], tmp_path: Path
+) -> None:
+    monkeypatch.delenv("SNOWFLAKE_PASSWORD")
+    monkeypatch.setenv("SNOWFLAKE_PRIVATE_KEY_PATH", str(tmp_path / "no_such_key.p8"))
+    row = pf.run_live_checks(["snowflake"], {}, None)[0]
+    assert row["detail"] == "SnowflakeSignInRefused snowflake-private-key-unreadable"
+    assert connector["kwargs"] is None
+
+
 def test_without_the_connector_the_check_is_skipped(monkeypatch, clean_env) -> None:
     monkeypatch.setitem(sys.modules, "snowflake.connector", None)
     monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "garden-shed")

@@ -196,7 +196,9 @@ def test_a_grant_outside_the_contract_is_listed_not_failed() -> None:
     )
     grants = _dims(fake)["grants"]
     assert grants["status"] == "pass"
-    assert grants["not_in_contract"] == ["AUDITOR SELECT"]
+    # Counted, not named: the report lands in CI logs.
+    assert grants["not_in_contract"] == 1
+    assert "AUDITOR" not in str(grants)
 
 
 def test_the_owner_role_holds_every_privilege() -> None:
@@ -339,7 +341,7 @@ def test_a_failed_dimension_makes_the_result_critical() -> None:
     dims = _dims(FakeSnowflake(grants=[_grant("OWNERSHIP", "LIBRARY_ADMIN")]))
     severity = gov.with_governance_severity({"level": "SUCCESS", "reason": "ok"}, dims)
     assert severity["level"] == "CRITICAL"
-    assert severity["actions"] == ["Run fluid apply, or run each GRANT below as the table's owner"]
+    assert severity["actions"] == ["As the table's owner, run each GRANT below"]
 
 
 # -- through verify_snowflake_table ---------------------------------------------------
@@ -429,3 +431,95 @@ def test_verify_without_the_expose_checks_the_shape_only() -> None:
         )
     assert result["status"] == "match"
     assert not set(gov.GOVERNANCE_DIMENSIONS) & set(result["dimensions"])
+
+
+def test_a_view_expose_has_its_grants_checked_on_the_view() -> None:
+    contract = _with(
+        exposes__0__binding__format="snowflake_view",
+        exposes__0__binding__location={"database": "LIBRARY", "schema": "LENDING", "view": "LOANS"},
+    )
+    fake = FakeSnowflake()
+    dims = gov.governance_dimensions(
+        fake,
+        expose=contract["exposes"][0],
+        contract=contract,
+        database="LIBRARY",
+        qualified=QUALIFIED,
+        relation="VIEW",
+    )
+    assert dims["grants"]["status"] == "pass"
+    assert ("SHOW GRANTS ON VIEW " + QUALIFIED, None) in fake.calls
+
+
+def test_the_owner_role_is_asked_about_as_a_quoted_name() -> None:
+    fake = FakeSnowflake(policies=[], owner_in_session=True)
+    _dims(fake)
+    asked = [params for sql, params in fake.calls if sql.startswith("SELECT IS_ROLE_IN_SESSION")]
+    assert asked == [['"LIBRARY_ADMIN"']]
+
+
+@pytest.mark.parametrize(
+    "policy",
+    ["x", {"authz": ["a"]}, {"authz": {"columnRestrictions": 5, "rowFilters": 5}}],
+)
+def test_a_malformed_authz_block_declares_nothing_and_never_raises(policy: Any) -> None:
+    contract = _with(exposes__0__policy=policy)
+    dims = _dims(FakeSnowflake(), contract)
+    assert "masking_policies" not in dims
+    assert "row_access_policy" not in dims
+
+
+@pytest.mark.parametrize("character", ["\u202e", "\u2066", "\u2028", "\u200b"])
+def test_a_quoted_role_with_a_format_or_separator_character_is_refused(character: str) -> None:
+    # A right-to-left override, an isolate, a line separator and a zero-width space.
+    with pytest.raises(gov.UnresolvedPrincipal):
+        gov.role_name(f'"LIB{character}READER"')
+
+
+def test_the_console_shows_governance_read_before_an_unreadable_one(
+    tmp_path: Any, capsys: Any
+) -> None:
+    import argparse
+    import logging
+
+    from fluid_build.cli.verify import run
+
+    contract_file = tmp_path / "contract.fluid.yaml"
+    contract_file.write_text("id: library.loans\n")
+    error_result = {
+        "status": "error",
+        "error": "masking_policies: could not read the table's policy references",
+        "exists": True,
+        "dimensions": {
+            "grants": {
+                "status": "fail",
+                "message": "1 grant(s) the contract declares are not on the table",
+                "findings": [{"message": "role LIBRARY_READER does not hold SELECT"}],
+            },
+            "masking_policies": {"status": "error", "message": "could not read"},
+        },
+    }
+    args = argparse.Namespace(
+        contract=str(contract_file),
+        expose_id=None,
+        strict=False,
+        out=None,
+        show_diffs=False,
+        env=None,
+    )
+    with (
+        patch("fluid_build.cli.verify.load_contract_with_overlay", return_value=CONTRACT),
+        patch(
+            "fluid_build.providers.snowflake.util.config.resolve_snowflake_settings",
+            return_value={"account": "garden-shed", "warehouse": "WH", "user": "GARDENER"},
+        ),
+        patch("fluid_build.cli.verify.verify_snowflake_table", return_value=error_result),
+    ):
+        try:
+            run(args, logger=logging.getLogger("test"))
+        except BaseException:  # noqa: BLE001 - an error result may end the run non-zero
+            pass
+    out = capsys.readouterr().out
+    assert "Grants (Snowflake accessPolicy)" in out
+    assert "role LIBRARY_READER does not hold SELECT" in out
+    assert "NOT CHECKED" in out

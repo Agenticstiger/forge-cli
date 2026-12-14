@@ -39,6 +39,7 @@ Errors name the Snowflake error number, never the server's message.
 from __future__ import annotations
 
 import logging
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -46,6 +47,9 @@ LOG = logging.getLogger("fluid.cli.verify.snowflake_governance")
 
 #: The privileges the grants dimension compares. OWNERSHIP is read apart: it holds them all.
 _COMPARED_PRIVILEGES = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES"})
+
+#: Unicode categories no role name in a suggested statement may hold.
+_NOT_IN_A_ROLE = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
 MASKING = "MASKING_POLICY"
 PROJECTION = "PROJECTION_POLICY"
@@ -118,7 +122,9 @@ def role_name(identity: Any) -> str:
         text = text[len("role:") :].strip()
     if len(text) >= 2 and text.startswith('"') and text.endswith('"'):
         inner = text[1:-1].replace('""', '"')
-        if inner and not any(ord(c) < 32 for c in inner):
+        # No control, format (a bidi override among them) or line separator character: a
+        # quoted name holding one could make a suggested GRANT read as another role.
+        if inner and not any(unicodedata.category(c) in _NOT_IN_A_ROLE for c in inner):
             return inner
     elif (
         text
@@ -153,16 +159,15 @@ def _roles(principal: str, binding: Mapping[str, Any]) -> Tuple[str, ...]:
 def expected_grants(
     contract: Mapping[str, Any], expose: Mapping[str, Any]
 ) -> List[Tuple[str, str, str]]:
-    """``(principal, role, privilege)`` for every grant ``accessPolicy`` makes on ``expose``'s
-    table, as ``fluid policy compile`` compiles it. Raises :class:`UnresolvedPrincipal`."""
+    """``(principal, role, privilege)`` for every grant ``accessPolicy`` makes on ``expose``, as
+    ``fluid policy compile`` compiles it: on its table, or on its view, which the compiler scopes
+    to the schema. Raises :class:`UnresolvedPrincipal`."""
     from fluid_build.policy.compiler import compile_policy
 
     bindings, _warnings = compile_policy({**contract, "exposes": [expose]})
     expected: List[Tuple[str, str, str]] = []
     for binding in bindings:
         if binding.get("provider") != "snowflake":
-            continue
-        if binding.get("resource_type") != "snowflake.table":
             continue
         principal = str(binding.get("principal") or "")
         for role in _roles(principal, expose.get("binding") or {}):
@@ -201,16 +206,17 @@ def _grants_dimension(
         if privilege in _COMPARED_PRIVILEGES and grantee not in owners
         if (grantee, privilege) not in wanted
     )
+    # The other grantees are counted, not named: the report goes to CI logs.
     dimension: Dict[str, Any] = {
         "expected": [f"{role} {privilege}" for _p, role, privilege in expected],
-        "not_in_contract": extra,
+        "not_in_contract": len(extra),
     }
     if findings:
         dimension.update(
             status="fail",
             message=f"{len(findings)} grant(s) the contract declares are not on the table",
             findings=findings,
-            fix="Run fluid apply, or run each GRANT below as the table's owner",
+            fix="As the table's owner, run each GRANT below",
         )
     else:
         note = (
@@ -253,21 +259,31 @@ def _owner_in_session(query: Query, qualified: str, relation: str) -> bool:
     rows = _read(query, "the grants on the table", f"SHOW GRANTS ON {relation} {qualified}")
     owners = [str(r[5]) for r in rows if len(r) >= 6 and str(r[1]).upper() == "OWNERSHIP"]
     for owner in owners:
-        answer = _read(query, "the session's roles", "SELECT IS_ROLE_IN_SESSION(%s)", [owner])
+        # Snowflake reads the argument as an identifier: quoted, a stored mixed-case name matches.
+        answer = _read(
+            query, "the session's roles", "SELECT IS_ROLE_IN_SESSION(%s)", [_quoted(owner)]
+        )
         if answer and answer[0] and answer[0][0] is True:
             return True
     return False
 
 
+def _authz_list(expose: Mapping[str, Any], key: str) -> List[Mapping[str, Any]]:
+    """``policy.authz.<key>``'s entries that are mappings. A malformed block (which the schema
+    refuses) declares nothing here rather than ending the verify run."""
+    policy = expose.get("policy")
+    authz = policy.get("authz") if isinstance(policy, Mapping) else None
+    entries = authz.get(key) if isinstance(authz, Mapping) else None
+    return [e for e in entries if isinstance(e, Mapping)] if isinstance(entries, list) else []
+
+
 def _restricted_columns(expose: Mapping[str, Any]) -> Dict[str, Tuple[str, Set[str]]]:
     """``{normalized column: (contract name, access kinds)}`` for the restricted columns."""
-    authz = (expose.get("policy") or {}).get("authz") or {}
     out: Dict[str, Tuple[str, Set[str]]] = {}
-    for restriction in authz.get("columnRestrictions") or []:
-        if not isinstance(restriction, Mapping):
-            continue
+    for restriction in _authz_list(expose, "columnRestrictions"):
         access = str(restriction.get("access") or "deny")
-        for column in restriction.get("columns") or []:
+        columns = restriction.get("columns")
+        for column in columns if isinstance(columns, list) else []:
             name, kinds = out.setdefault(_norm_column(column), (str(column), set()))
             kinds.add(access)
     return out
@@ -287,7 +303,7 @@ def _masking_dimension(
                     "message": f"column {column} carries no {wanted.split(' ', 1)[1]} "
                     f"(columnRestrictions: {', '.join(sorted(kinds))})",
                     "action": f"ALTER {relation} {qualified} MODIFY COLUMN {_quoted(key)} "
-                    "SET MASKING POLICY <policy>, as fluid apply does",
+                    "SET MASKING POLICY <policy>",
                 }
             )
             continue
@@ -306,7 +322,8 @@ def _masking_dimension(
             "status": "fail",
             "message": f"{len(findings)} restricted column(s) are readable as written",
             "findings": findings,
-            "fix": "Run fluid apply so each restricted column carries its policy",
+            "fix": "As the table's owner, attach a masking policy to each column below (a "
+            "projection policy where it is allowed)",
         }
     return {
         "status": "pass",
@@ -331,7 +348,8 @@ def _row_access_dimension(policies: _Policies, filters: int) -> Dict[str, Any]:
                 "reader reads every row"
             }
         ],
-        "fix": "Run fluid apply so the table carries the row access policy",
+        "fix": "As the table's owner, add a row access policy (ALTER TABLE ... ADD ROW ACCESS "
+        "POLICY <policy> ON (<columns>))",
     }
 
 
@@ -434,9 +452,8 @@ def governance_dimensions(
         expected = expected_grants(contract, expose)
         return _grants_dimension(query, qualified, relation, expected) if expected else None
 
-    authz = (expose.get("policy") or {}).get("authz") or {}
     restricted = _restricted_columns(expose)
-    filters = len([f for f in authz.get("rowFilters") or [] if isinstance(f, Mapping)])
+    filters = len(_authz_list(expose, "rowFilters"))
     policies: Dict[str, _Policies] = {}
 
     def read_policies() -> _Policies:

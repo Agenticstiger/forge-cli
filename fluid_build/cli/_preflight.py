@@ -1396,6 +1396,21 @@ _SNOWFLAKE_REFUSALS = (
 )
 
 
+def _check_private_key(path: str, passphrase: Optional[str]) -> None:
+    """Read and decrypt the key-pair key the sign-in would use, so a missing file, a wrong
+    passphrase or a file that holds no key is named as such, not as a connector error."""
+    from cryptography.exceptions import UnsupportedAlgorithm
+    from cryptography.hazmat.primitives import serialization
+
+    try:
+        with open(path, "rb") as handle:
+            serialization.load_pem_private_key(
+                handle.read(), password=passphrase.encode("utf-8") if passphrase else None
+            )
+    except (OSError, ValueError, TypeError, UnsupportedAlgorithm):
+        raise SnowflakeSignInRefused("snowflake-private-key-unreadable") from None
+
+
 def _snowflake_connection() -> Any:
     """A ``SnowflakeConnection`` signed in as ``fluid verify`` and the Snowflake provider
     sign in (``get_connection_params``: the environment, the project's files and the
@@ -1422,6 +1437,8 @@ def _snowflake_connection() -> Any:
         raise LiveCheckSkipped(
             "the credential is a browser sign-in, which a read-only check does not start"
         )
+    if params.get("private_key_path"):
+        _check_private_key(params["private_key_path"], params.get("private_key_passphrase"))
     for key in ("warehouse", "database", "schema"):
         params.pop(key, None)
     return SnowflakeConnection(
@@ -1450,16 +1467,8 @@ def _without_platform_probe() -> Iterator[None]:
 
 
 def _snowflake_identity() -> str:
-    connection = _snowflake_connection()
-    try:
-        with _without_platform_probe(), connection as conn:
-            conn.execute("SELECT CURRENT_USER(), CURRENT_ROLE()")
-    except (ValueError, TypeError):
-        # SnowflakeConnection reads the private key before it connects, and cryptography
-        # refuses a wrong passphrase (ValueError) or a missing one (TypeError).
-        if getattr(getattr(connection, "opts", None), "private_key_path", None):
-            raise SnowflakeSignInRefused("snowflake-private-key-unreadable") from None
-        raise
+    with _without_platform_probe(), _snowflake_connection() as conn:
+        conn.execute("SELECT CURRENT_USER(), CURRENT_ROLE()")
     return "CURRENT_USER answered"
 
 
