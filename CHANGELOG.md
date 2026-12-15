@@ -115,6 +115,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument, which fails when Dagster loads the file. The Snowflake Prefect flow's `__main__`
   block printed with `success()` and `cprint()`, which the generated file never defines; it
   uses `print()`.
+- `fluid ship` and `fluid generate artifacts` treat a GitHub merge-queue build
+  (`GITHUB_EVENT_NAME=merge_group`) as a change-request build, as they do a pull-request build:
+  a merge group runs the queued pull requests' code on a branch of the base repository before
+  any of it merges, so `custom-scaffold` no longer renders a contract's bundle templates there.
 
 ### Upgrade notes
 
