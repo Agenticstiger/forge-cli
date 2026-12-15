@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`fluid doctor --contract ... --live` checks the Snowflake identity.** It signs in the way
+  `fluid verify` and the Snowflake provider sign in (`get_connection_params`) and asks
+  `SELECT CURRENT_USER(), CURRENT_ROLE()`, with the live check's 10 s sign-in and request caps
+  and no warehouse, so no warehouse runs. The contract's Snowflake identity row becomes "exact",
+  or "unsupported" with a refusal kind (`snowflake-account-unset`, `snowflake-user-unset`,
+  `snowflake-credential-unset`, `snowflake-private-key-unreadable`) or the connector's error
+  number (`390189` for a role the user was not granted). The row never shows the account, the
+  user or the server's message. A browser sign-in is never started: the check is skipped and
+  says so. While it signs in, the check sets `SNOWFLAKE_DISABLE_PLATFORM_DETECTION=true`
+  (unless you set it), so the connector does not probe the cloud it runs on (instance metadata
+  and an AWS STS call with this machine's credentials). Confluent still has no live check.
+- **`fluid verify` checks a Snowflake table's governance against the contract.** Four
+  dimensions, each only when the contract declares what it checks: `grants` (the roles
+  `accessPolicy` grants, as `fluid policy compile` compiles them, hold their privileges;
+  `binding.principals` maps a principal to its role, or write it `role:<NAME>`),
+  `masking_policies` (each `columnRestrictions` column carries an active masking policy, or a
+  projection policy for `deny` and `allow`), `row_access_policy` (an expose with `rowFilters`
+  carries an active row access policy) and `tags` (the attribution tags `fluid apply` sets).
+  A missing grant, policy or tag is CRITICAL (`--strict` fails) with the `GRANT` or the apply
+  that restores it; a grant the contract does not declare is listed, not failed. A dbt table
+  build's `CREATE OR REPLACE` drops a table's grants and tags, so run `fluid apply` after it.
+  Policies are read by kind and state, not by name. A read Snowflake refuses, or an empty
+  policy read by a role that does not own the table, is an error.
+- `SnowflakeConnection` takes `login_timeout` and `network_timeout`, passed to the connector
+  only when a caller sets them.
+- The SQL/1 date moves (`ADD_DAYS`, `ADD_MONTHS`, `ADD_YEARS`: 34 vectors, 66 cases) run on a
+  live Snowflake account (`tests/fluid_sql/test_snowflake_oracle.py`, opt-in with
+  `FLUID_IAC_LIVE_SNOWFLAKE=1`). Snowflake's rendering passes; one using Snowflake's own
+  `ADD_MONTHS`, which keeps a month end, fails it.
+
 ### Fixed
 
 - A Snowflake binding is now checked against the contract's `sovereignty` policy like an AWS,
@@ -31,6 +63,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Snowflake database. A Snowflake-managed Iceberg table whose binding names no
   `location.database`, or that is bound to another platform, now gets a warning that names it;
   its grant was dropped silently.
+
+- The Snowflake Dagster export wires a dependency named twice once, and drops a task's
+  dependency on itself with a warning: a repeated `dependsOn` entry wrote a repeated keyword
+  argument, which fails when Dagster loads the file. The Snowflake Prefect flow's `__main__`
+  block printed with `success()` and `cprint()`, which the generated file never defines; it
+  uses `print()`.
+
 
 ## [0.50.1] - 2026-12-14
 
