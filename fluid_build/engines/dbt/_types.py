@@ -251,7 +251,9 @@ def writes_column_types(build: Mapping[str, Any], *, model_contracts: bool = Fal
     """Whether the dbt project ``fluid generate`` writes for ``build`` types its columns:
     the hybrid-reference skeleton casts each one (``cast(null as <type>)``), and
     ``--model-contracts`` writes each one's ``data_type``. An embedded-logic or
-    multi-stage model is the build's own SQL (``models.generate_models``)."""
+    multi-stage model is the build's own SQL (``models.generate_models``), except that a
+    model building a governed BigQuery table gets a contract by default
+    (:func:`_contracted_by_default`, judged per expose)."""
     pattern = build.get("pattern", "hybrid-reference")
     return model_contracts or pattern not in ("embedded-logic", "multi-stage")
 
@@ -307,7 +309,8 @@ def unmapped_column_types(
     adapter's catch-all (``varchar``, ``string``), because the adapter does not map the
     declared type.
 
-    Judged only where the project types columns (:func:`writes_column_types`), and only
+    Judged only where the project types columns (:func:`writes_column_types`, and a governed
+    BigQuery table's model, which a contract types by default), and only
     for the exposes the build writes (:func:`_written_exposes`), less those bound to a
     warehouse other than the adapter's. Not judged: Snowflake (its mapping is held as it
     is), and an engine naming an adapter forge writes no profile for (``dbt-postgres``,
@@ -322,13 +325,27 @@ def unmapped_column_types(
     adapter = adapter_for_build(build, contract)
     if adapter == "snowflake" or adapter not in type_table.ADAPTERS:
         return []
-    if not writes_column_types(build, model_contracts=model_contracts):
-        return []
+    typed = writes_column_types(build, model_contracts=model_contracts)
     messages: List[str] = []
     for expose in _written_exposes(build, contract):
+        if not typed and not (adapter == "bigquery" and _contracted_by_default(expose, contract)):
+            continue
         if _binding_warehouse(expose) in (None, adapter):
             messages.extend(_unmapped_columns(expose, adapter))
     return messages
+
+
+def _contracted_by_default(
+    expose: Mapping[str, Any], contract: Optional[Mapping[str, Any]]
+) -> bool:
+    """Whether the generated project holds ``expose``'s model to a model contract without
+    ``--model-contracts``: it builds a BigQuery table the contract governs, so the contract
+    types its columns whatever the build's pattern (``schema_yml._contract_model``)."""
+    from fluid_build.iac.providers.gcp import governs_bigquery_table
+
+    exposes = (contract or {}).get("exposes") or []
+    index = next((i for i, candidate in enumerate(exposes) if candidate is expose), 0)
+    return governs_bigquery_table(expose, index)
 
 
 def _unmapped_columns(expose: Mapping[str, Any], adapter: str) -> List[str]:

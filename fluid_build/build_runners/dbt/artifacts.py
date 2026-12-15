@@ -36,9 +36,11 @@ dbt runner's post-build hook, never on the ``fluid --help`` cold path).
 
 from __future__ import annotations
 
+import os
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
 
 # dbt status vocabularies (stable across artifact versions). Tests report
 # ``pass`` / ``fail`` / ``error`` / ``warn`` / ``skipped``; models report
@@ -227,3 +229,133 @@ def parse_run_results(project_dir: Path) -> Optional[RunResults]:
     except (json.JSONDecodeError, ValueError):
         return None
     return parse_run_results_dict(data)
+
+
+# ── The manifest: which models a run rebuilt, and their model contracts ───────────────
+
+#: A manifest or run results file larger than this many bytes is not read: one note is not
+#: worth holding the whole graph of a project that large in memory.
+MANIFEST_READ_LIMIT = 256 * 1024 * 1024
+
+#: A file's modification time can trail the wall clock by a scheduler tick, so a file written
+#: up to this many seconds before ``written_since`` still counts as this run's.
+_MTIME_SLACK_S = 2.0
+
+
+def manifest_path(project_dir: Path) -> Path:
+    """Where dbt writes the manifest of a project's last invocation."""
+    return Path(project_dir) / "target" / "manifest.json"
+
+
+def _fresh_json(path: Path, written_since: float) -> Any:
+    """The JSON document at ``path``, or ``None`` unless it is a regular file written no
+    earlier than ``written_since`` and at most :data:`MANIFEST_READ_LIMIT` bytes. Neither the
+    file nor the ``target`` folder it sits in may be a link, and a pipe is refused without
+    waiting for a writer (``O_NONBLOCK``). A document nested too deep to parse is ``None``
+    too, and every descriptor opened here is closed."""
+    import json  # function-local: keep this off any hot import path
+
+    try:
+        if stat.S_ISLNK(os.lstat(path.parent).st_mode):
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    handle = None
+    try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_size > MANIFEST_READ_LIMIT
+            or info.st_mtime < written_since - _MTIME_SLACK_S
+        ):
+            return None
+        handle = os.fdopen(fd, "rb")
+        return json.loads(handle.read())
+    except (OSError, ValueError, RecursionError):
+        return None
+    finally:
+        if handle is not None:
+            handle.close()
+        else:
+            os.close(fd)
+
+
+def built_models(project_dir: Path, *, written_since: float) -> Optional[List[Dict[str, Any]]]:
+    """The model nodes of ``<project_dir>/target/manifest.json`` that ``run_results.json``
+    records as built, when dbt wrote both at or after ``written_since`` (seconds since the
+    epoch, taken before the build started). dbt writes the manifest for the whole project,
+    whatever ``--select`` chose, so only the run results say which models this run built.
+
+    ``None`` when there is nothing to trust: either file missing, older than the run (it
+    describes the code of an earlier one), not a regular file, larger than
+    :data:`MANIFEST_READ_LIMIT`, or not what dbt writes. dbt-checkpoint's
+    ``check-model-has-contract`` and dbt-project-evaluator's
+    ``fct_public_models_without_contract`` read models' contracts from the manifest too.
+    """
+    manifest = _fresh_json(manifest_path(project_dir), written_since)
+    results = parse_run_results_dict(_fresh_json(run_results_path(project_dir), written_since))
+    nodes = manifest.get("nodes") if isinstance(manifest, dict) else None
+    if not isinstance(nodes, dict) or results is None:
+        return None
+    built = {result.unique_id for result in results.results if result.is_ok}
+    return [
+        node
+        for unique_id, node in nodes.items()
+        if unique_id in built and isinstance(node, dict) and node.get("resource_type") == "model"
+    ]
+
+
+def replaces_table(model: Mapping[str, Any], *, full_refresh: bool) -> bool:
+    """Whether dbt-bigquery rebuilt ``model``'s table, with CREATE OR REPLACE TABLE (or a
+    Python model's ``WRITE_TRUNCATE``): a ``table`` model always, an ``incremental`` one only
+    under a full refresh (``--full-refresh``, or its own ``full_refresh: true``; its own
+    ``full_refresh: false`` keeps it incremental under ``--full-refresh`` too, as dbt does). A
+    merge or an insert-overwrite into an existing table keeps its schema and its row access
+    policies."""
+    config = model.get("config") if isinstance(model.get("config"), Mapping) else {}
+    materialized = str(config.get("materialized") or "").strip().lower()
+    if materialized == "incremental":
+        own = config.get("full_refresh")
+        return own is True or (full_refresh and own is not False)
+    return materialized == "table"
+
+
+def _enforced(model: Mapping[str, Any]) -> bool:
+    """Whether dbt holds ``model`` to an enforced model contract (dbt records it both on the
+    node and in its config)."""
+    config = model.get("config") if isinstance(model.get("config"), Mapping) else {}
+    return any(
+        isinstance(holder, Mapping) and holder.get("enforced") is True
+        for holder in (model.get("contract"), config.get("contract"))
+    )
+
+
+def _not_null_columns(model: Mapping[str, Any]) -> Set[str]:
+    """The case-folded names of the columns a ``not_null`` constraint covers, on the column
+    or in a model-level constraint naming it."""
+    held: Set[str] = set()
+    columns = model.get("columns") if isinstance(model.get("columns"), Mapping) else {}
+    for name, column in columns.items():
+        constraints = column.get("constraints") if isinstance(column, Mapping) else None
+        if any(isinstance(c, Mapping) and c.get("type") == "not_null" for c in constraints or []):
+            held.add(str(name).casefold())
+    for constraint in model.get("constraints") or []:
+        if isinstance(constraint, Mapping) and constraint.get("type") == "not_null":
+            held.update(str(name).casefold() for name in constraint.get("columns") or [])
+    return held
+
+
+def contract_gaps(model: Mapping[str, Any], required: Iterable[str]) -> List[str]:
+    """What keeps a rebuild of ``model`` from keeping the ``required`` columns REQUIRED: no
+    enforced model contract, or a required column without a ``not_null`` constraint. Empty
+    when nothing does. dbt-bigquery writes an enforced contract's column list, constraints
+    included, into its CREATE OR REPLACE TABLE; without one the table takes the SELECT's
+    columns, which are all NULLABLE. BigQuery column names are compared without case, as
+    BigQuery compares them."""
+    if not _enforced(model):
+        return ["no enforced contract"]
+    held = _not_null_columns(model)
+    missing = [name for name in required if name.casefold() not in held]
+    return [f"no not_null constraint on {', '.join(missing)}"] if missing else []

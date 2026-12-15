@@ -108,6 +108,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   emitters share `task_identifier`: an id that cleans up to a name starting with two underscores now
   gets the `task_` prefix there as well.
 
+- A dbt model that builds a BigQuery table the contract governs with row filters or column
+  restrictions now keeps the contract's required columns REQUIRED when dbt rebuilds it. The dbt
+  project `fluid generate` writes gives such a model an enforced model contract without
+  `--model-contracts`: `config: {contract: {enforced: true}}`, each column's `data_type`, and a
+  `not_null` constraint on each required column, exactly what the module declares (no key
+  constraint). dbt-bigquery writes that column list into its CREATE OR REPLACE TABLE. Without it
+  the rebuilt table's columns were all NULLABLE, so the apply after the build planned to replace
+  the table, the data-loss gate refused, and the table stayed without its row access policies and
+  policy tags. Such a model's columns are typed whatever the build's pattern, so a column type dbt
+  on BigQuery does not map is refused, as under `--model-contracts`. A model that cannot take a
+  contract (a data rule on a column `schema[]` does not declare) and has a required column is
+  named in a warning. For a dbt project forge did not write, `fluid apply --mode
+  amend-and-build` and `replace-and-build` name each model the run rebuilt into a governed
+  BigQuery table (a `table` model, or an `incremental` one under `--full-refresh`) that leaves a
+  required column NULLABLE, with its file and the fix, read from the manifest and run results the
+  run's dbt wrote.
+
 ### Security
 
 - The sign-ins forge makes to Snowflake turn off the connector's cloud platform probe: the

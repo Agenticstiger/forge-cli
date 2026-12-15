@@ -57,6 +57,7 @@ from ..access import (
     uncovered_exposes,
 )
 from ..base import UnsupportedBindingError
+from ..column_access import restrictions_for
 from ..credentials import GCP_ENV_PREFIXES
 from ..importer import ImportBlock
 from ..module import _escape_tofu_literals
@@ -69,6 +70,7 @@ from ..packaging import (
 )
 from ..principals import gcp_grants, grant_key
 from ..provider_match import is_cloud
+from ..row_access import row_filters_for
 from ..versions import required_providers
 from . import gcp_governance as _gov
 
@@ -2595,6 +2597,24 @@ def resolve_gcp_target(binding: Mapping[str, Any]) -> Optional[str]:
         if loc.get(key):
             return shape_target
     return None
+
+
+def governs_bigquery_table(exposure: Mapping[str, Any], index: int = 0) -> bool:
+    """Whether ``exposure`` is a BigQuery table this module declares row access policies or
+    column policy tags on: its row filters, its column restrictions. A rebuild of the table
+    with CREATE OR REPLACE TABLE drops both. ``index`` is the expose's place in
+    ``exposes[]``, which the policy readers name in their errors. A policy they refuse counts:
+    the apply refuses it too, and a caller that has to decide keeps the table governed."""
+    binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
+    if not isinstance(binding, Mapping) or resolve_gcp_target(binding) != BIGQUERY_TABLE:
+        return False
+    try:
+        return bool(
+            restrictions_for(exposure, index)
+            or row_filters_for(exposure, index, dialect="bigquery")
+        )
+    except Exception:  # noqa: BLE001 - malformed, so refused at apply; keep it governed
+        return True
 
 
 #: ``binding.format`` → the ``binding.location`` key that format's container
