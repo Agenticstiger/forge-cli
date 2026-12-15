@@ -395,6 +395,26 @@ def trigger_type_of(build: Mapping[str, Any]) -> str:
     return kind.strip().lower() if isinstance(kind, str) else str(kind)
 
 
+#: The ``execution.trigger.type`` values no scheduler of forge's starts: a person, another
+#: system, or a timetable Airflow itself owns. ``generate schedule`` writes no DAG for them.
+UNSCHEDULED_TRIGGER_TYPES = frozenset({"manual", "event", "timetable"})
+
+
+def unscheduled_trigger_type(build: Mapping[str, Any]) -> Optional[str]:
+    """The build's ``execution.trigger.type`` when it declares one of
+    :data:`UNSCHEDULED_TRIGGER_TYPES`, else ``None``.
+
+    Unlike :func:`trigger_type_of`, which reads a missing trigger as ``manual``, this answers
+    only for a trigger the contract states: a build with none keeps the synthesized default
+    schedule, a build that says ``manual`` opts out of it."""
+    execution = build.get("execution")
+    trigger = execution.get("trigger") if isinstance(execution, Mapping) else None
+    kind = trigger.get("type") if isinstance(trigger, Mapping) else None
+    if isinstance(kind, str) and kind.strip().lower() in UNSCHEDULED_TRIGGER_TYPES:
+        return kind.strip().lower()
+    return None
+
+
 def is_continuous_build(build: Mapping[str, Any]) -> bool:
     """True when the build's ``execution.trigger.type`` is ``continuous`` (new in
     schema 0.7.6): its platform keeps the job running, so no scheduler starts

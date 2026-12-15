@@ -12,6 +12,10 @@ is dropped when the test ends, whatever happens.
 
 The grantee is a role the test creates, named like the database, which the contract's logical
 principal maps to through ``binding.principals``; the test drops it when it ends.
+
+A second test keeps the exit code of a product that declares no governance: a view its build
+created (as a dbt model leaves one, with no tag and no grant) passes ``--strict``, while a
+product that declares a grant still fails it when its table lacks the attribution tags.
 """
 
 from __future__ import annotations
@@ -100,6 +104,94 @@ def _verify(contract_file: Path, cwd: Path) -> Tuple[int, Dict[str, Any], str]:
     )
     loaded = json.loads(report.read_text()) if report.exists() else {}
     return result.returncode, loaded.get("results", {}).get("loans", {}), result.stdout
+
+
+def _undeclared_view(database: str) -> Dict[str, Any]:
+    """A product with one view its build creates, and no grant, masking rule or row filter."""
+    return {
+        "fluidVersion": "0.7.7",
+        "kind": "DataProduct",
+        "id": "library.branch_loans",
+        "name": "Branch loans",
+        "description": "loans per branch, a view the build creates",
+        "domain": "library",
+        "metadata": {"layer": "Silver", "owner": {"team": "circulation"}},
+        "exposes": [
+            {
+                "exposeId": "loans",
+                "version": "1.0.0",
+                "kind": "view",
+                "binding": {
+                    "platform": "snowflake",
+                    "format": "snowflake_view",
+                    "location": {
+                        "database": database,
+                        "schema": "LENDING",
+                        "view": "BRANCH_LOANS",
+                    },
+                },
+                "contract": {
+                    "schema": [
+                        {"name": "LOAN_ID", "type": "string"},
+                        {"name": "BRANCH", "type": "string"},
+                    ]
+                },
+            }
+        ],
+    }
+
+
+def _declared_grant_only(database: str, role: str) -> Dict[str, Any]:
+    """The table contract with its grant and nothing else declared."""
+    contract = _contract(database, role)
+    del contract["exposes"][0]["policy"]
+    return contract
+
+
+def test_a_product_that_declares_no_governance_keeps_its_exit_code(tmp_path: Path) -> None:
+    reason = live_snowflake.skip_reason()
+    if reason:
+        pytest.skip(reason)
+    with live_snowflake.scratch_database() as (conn, database):
+        role = f"{database}_READER"
+        conn.execute(f"CREATE ROLE {role}")
+        try:
+            _check_undeclared(conn, database, role, tmp_path)
+        finally:
+            conn.execute(f"DROP ROLE IF EXISTS {role}")
+
+
+def _check_undeclared(conn: Any, database: str, role: str, tmp_path: Path) -> None:
+    table = f"{database}.LENDING.LOANS"
+    for statement in [
+        f"CREATE SCHEMA {database}.LENDING",
+        f"CREATE TABLE {table} (LOAN_ID VARCHAR, EMAIL VARCHAR, CARD_NUMBER VARCHAR, "
+        "BRANCH VARCHAR)",
+        # What a dbt view model leaves: a view the build created, with no tag and no grant.
+        f"CREATE VIEW {database}.LENDING.BRANCH_LOANS AS SELECT LOAN_ID, BRANCH FROM {table}",
+        f"GRANT SELECT ON TABLE {table} TO ROLE {role}",
+    ]:
+        conn.execute(statement)
+    governance = {"grants", "masking_policies", "row_access_policy", "tags"}
+
+    view_file = tmp_path / "view.fluid.yaml"
+    view_file.write_text(yaml.safe_dump(_undeclared_view(database), sort_keys=False))
+    code, result, stdout = _verify(view_file, tmp_path)
+    assert code == 0, stdout
+    assert result["status"] == "match", result
+    assert not governance & set(result["dimensions"]), result["dimensions"]
+
+    # The same tables, now in a product that declares a grant: the grant holds, the
+    # attribution tags apply would set are missing, and --strict fails on them alone.
+    declared_file = tmp_path / "declared.fluid.yaml"
+    declared_file.write_text(yaml.safe_dump(_declared_grant_only(database, role), sort_keys=False))
+    code, result, stdout = _verify(declared_file, tmp_path)
+    assert code != 0, stdout
+    assert result["severity"]["level"] == "CRITICAL"
+    dimensions = result["dimensions"]
+    assert dimensions["grants"]["status"] == "pass", dimensions["grants"]
+    assert dimensions["tags"]["status"] == "fail", dimensions["tags"]
+    assert {"masking_policies", "row_access_policy"}.isdisjoint(dimensions)
 
 
 def test_verify_reads_the_live_governance_and_sees_it_drift(tmp_path: Path) -> None:

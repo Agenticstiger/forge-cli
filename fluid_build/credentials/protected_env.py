@@ -1526,6 +1526,11 @@ ENDPOINT_CREDENTIAL_GROUPS: Tuple[EndpointGroup, ...] = (
         ),
         # the connector's default: the password the project supplies
         project_authenticators=("snowflake",),
+        # next to the operator's account as well: any other value (externalbrowser, an identity
+        # provider URL, oauth_authorization_code, WORKLOAD_IDENTITY) would sign in to the
+        # operator's account another way than the credential they set, and send that credential
+        # on with it
+        authenticators_alone=True,
         # the names the resolver's .env step reads (SNOWFLAKE_<KEY>, SF_PASSWORD,
         # <KEY>); with the account behind a blank variable too, no other reader
         # sees the project's account (dbt, OpenTofu, the MCP server and the dlt

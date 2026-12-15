@@ -29,6 +29,20 @@ from fluid_build.cli.forge_copilot_llm_providers import (
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _closed_agent_base(tmp_path, monkeypatch):
+    """Each call's folder is made in a closed folder of this test's own, and no warning about an
+    open one is remembered from another test. On a host whose temp and cache folders are open
+    to other accounts (a CI runner), the first test in a process to open a call folder would
+    otherwise be the one that logs ``coding_agent_open_working_folder``."""
+    from fluid_build.llm import coding_agent
+
+    base = tmp_path / "agent-base"
+    base.mkdir(mode=0o700)
+    monkeypatch.setattr(coding_agent, "_private_base", lambda: str(base))
+    monkeypatch.setattr(coding_agent, "_OPEN_BASES_WARNED", set())
+
+
 class _Recorder:
     """Stand-in for ``_run_agent``: records the call, returns a canned result."""
 

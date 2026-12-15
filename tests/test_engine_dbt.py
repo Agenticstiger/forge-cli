@@ -753,6 +753,11 @@ class TestProfiles:
         assert "env_var('SNOWFLAKE_DATABASE')" in dev["database"]
         assert "env_var('SNOWFLAKE_WAREHOUSE')" in dev["warehouse"]
         assert "env_var('SNOWFLAKE_DBT_SCHEMA'" in dev["schema"]
+        # A key pair signs in beside the password, each named, none written.
+        assert dev["password"] == "{{ env_var('SNOWFLAKE_PASSWORD', '') }}"
+        assert dev["private_key_path"] == "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PATH', '') }}"
+        assert "env_var('SNOWFLAKE_PRIVATE_KEY', '')" in dev["private_key"]
+        assert "env_var('SNOWFLAKE_PRIVATE_KEY_PASSPHRASE', '')" in dev["private_key_passphrase"]
         # No leftover hardcoded values from the old generator.
         assert "TRANSFORMER" not in content
         assert "ANALYTICS" not in content
