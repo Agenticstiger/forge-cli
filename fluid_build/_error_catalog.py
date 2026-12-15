@@ -1793,6 +1793,17 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_unrendered_orchestration_task": (
+        [
+            "Remove the task, or run it outside the DAG: the Airflow renderer makes operators of "
+            + "provider_action tasks only, so fluid generate schedule refuses a contract that "
+            + "declares another task type",
+            "To run builds on a schedule instead, remove orchestration.tasks, give each build a "
+            + "trigger (builds[].execution.trigger) and let fluid generate schedule write the "
+            + "DAG; to order builds, list the earlier one in builds[].dependencies",
+        ],
+        "validate",
+    ),
     "contract_maintenance_actions": (
         [
             "Install the package that registers the action's kind under the "
@@ -2130,6 +2141,11 @@ _EXAMPLES: Dict[str, str] = {
         "  bucket: acme-lake\n  path: warehouse/sales/orders/\n"
     ),
     "contract_table_pools": _VERBOSE,
+    "contract_unrendered_orchestration_task": (
+        "# orchestration.tasks: provider_action tasks only\norchestration:\n  engine: airflow\n"
+        "  tasks:\n  - taskId: make_dataset\n    type: provider_action\n"
+        "    action: gcp.bigquery.create_dataset\n    params:\n      dataset_id: sales\n"
+    ),
     "contract_maintenance_actions": _VERBOSE,
     "contract_confluent_binding": _VERBOSE,
     "contract_databricks_binding": (
