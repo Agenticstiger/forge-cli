@@ -176,6 +176,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where it leads. `generate standard`, `export-opds` and `policy-compile` write a name in `/dev`
   or `/dev/fd`, such as `--out /dev/stdout`, as named. Graphviz now renders to its standard
   output, and the output folder's write check uses a new file of an unpredictable name.
+- The Databricks Lakeflow check views read a `labels.references` product only within the
+  contract's scope, as `fluid test` does: the contract itself, a product its `consumes[]` lists,
+  or one the operator names in `FLUID_QUALITY_REFERENCE_ALLOWLIST`. A reference to any other
+  product is refused when the contract is planned (`databricks-lakeflow-reference-outside-scope`),
+  before the workspace is read; it used to be resolved through the workspace.
 
 ### Upgrade notes
 
@@ -210,6 +215,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it is new. A folder link below the working folder that leads outside it (a `runtime` that points
   elsewhere, say) now stops the write with an error that names it: point the output flag (`--out`,
   `--report`) at the folder you want, or make the link lead inside the project.
+- A Databricks Lakeflow check that references a product `consumes[]` does not list now stops the
+  plan. List the product in `consumes[]`, or, for a product that consumes nothing, have the
+  operator name it in `FLUID_QUALITY_REFERENCE_ALLOWLIST`.
 
 ## [0.50.2] - 2026-12-15
 

@@ -746,7 +746,9 @@ class _Rule:
             )
             return None
         # Not consumed (a source-aligned product consumes nothing): an engine that finds the
-        # product's table another way can still check it; one that cannot refuses.
+        # product's table another way checks it only when the operator names the product in
+        # FLUID_QUALITY_REFERENCE_ALLOWLIST (``util/column_reference.ReferenceScope``: `fluid
+        # test` and the Lakeflow check views); the dbt tests refuse it.
         return Reference(product_id, exposes[0] if exposes else None, column)
 
     def _product_and_expose(self, head: str) -> "tuple[str, Optional[str]]":
