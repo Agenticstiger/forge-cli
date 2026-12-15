@@ -20,8 +20,12 @@ only when the contract declares what it checks, read on the verify connection:
 * ``row_access_policy``: an expose with ``policy.authz.rowFilters`` carries an active row
   access policy.
 * ``tags``: the attribution tags ``fluid apply`` sets on every object it creates
-  (``attribution.keys.tags_for``, the call the emitter makes), with their values. Skipped when
-  the product owns no schema, since apply then creates no tag.
+  (``attribution.keys.tags_for``, the call the emitter makes), with their values. The contract
+  declares no tag, so this row is checked only on an expose that declares governance (one of
+  the three above): a product that declares none is verified as it was before these rows
+  existed. Not checked when the product owns no schema (apply then creates no tag), on a view
+  apply does not create (one without a body, which its build, such as dbt, creates), or when
+  the tags cannot be read.
 
 Policies are checked by kind and state (``INFORMATION_SCHEMA.POLICY_REFERENCES``), not by
 name: the contract declares that a column is masked or a table filtered, not what the policy
@@ -30,10 +34,11 @@ is called. Reads follow terraform-provider-snowflake and SnowDDL, which read the
 the account.
 
 A missing grant, policy or tag is CRITICAL (``fluid verify --strict`` fails), with the
-statement or the apply that restores it. A dimension that could not be read is an error, which
-fails ``fluid verify`` with or without ``--strict``: Snowflake shows a table's policies only to a
-role that owns it or may apply policies, so an empty read by any other role proves nothing.
-Errors name the Snowflake error number, never the server's message.
+statement or the apply that restores it. A grant or policy dimension that could not be read is
+an error, which fails ``fluid verify`` with or without ``--strict``: Snowflake shows a table's
+policies only to a role that owns it or may apply policies, so an empty read by any other role
+proves nothing. A tag read that fails leaves the row not checked: attribution tags are cost
+keys, not access control. Errors name the Snowflake error number, never the server's message.
 """
 
 from __future__ import annotations
@@ -377,6 +382,30 @@ def _product_owns_a_schema(contract: Mapping[str, Any]) -> bool:
     return False
 
 
+def _declares_governance(contract: Mapping[str, Any], expose: Mapping[str, Any]) -> bool:
+    """Whether ``expose`` declares a grant, a masking rule or a row filter. A grant whose
+    principal cannot be resolved is still a declaration (the grants row reports it)."""
+    if _restricted_columns(expose) or _authz_list(expose, "rowFilters"):
+        return True
+    try:
+        return bool(expected_grants(contract, expose))
+    except Exception:  # noqa: BLE001 - a grant that cannot be compiled was still declared
+        return True
+
+
+def _apply_creates(expose: Mapping[str, Any]) -> bool:
+    """Whether ``fluid apply`` creates the expose's object, and so tags it: every table, and a
+    view whose binding carries its body. A view without one is its build's (a dbt model), which
+    the emitter leaves alone (``iac/providers/snowflake.py``)."""
+    binding = expose.get("binding") or {}
+    if not isinstance(binding, Mapping) or binding.get("format") != "snowflake_view":
+        return True
+    from fluid_build.iac.providers.snowflake import _expose_view_statement
+
+    location = binding.get("location") or {}
+    return isinstance(location, Mapping) and _expose_view_statement(location) is not None
+
+
 def _tags_dimension(
     query: Query, database: str, qualified: str, expected: Mapping[str, str]
 ) -> Dict[str, Any]:
@@ -407,13 +436,37 @@ def _tags_dimension(
             "status": "fail",
             "message": f"{len(findings)} attribution tag(s) are missing or differ",
             "findings": findings,
-            "fix": "Run fluid apply: a CREATE OR REPLACE (a dbt table build) drops a table's "
-            "tags and grants",
+            "fix": "Run fluid apply after the last build (its default mode runs none), or have "
+            "the build replace the table with COPY TAGS: a CREATE OR REPLACE (a dbt table) "
+            "drops the tags apply set",
         }
     return {
         "status": "pass",
         "message": f"the table carries every attribution tag ({len(expected)})",
     }
+
+
+def _attribution_tags(
+    query: Query,
+    contract: Mapping[str, Any],
+    expose: Mapping[str, Any],
+    database: str,
+    qualified: str,
+) -> Optional[Dict[str, Any]]:
+    """The ``tags`` row of an expose that declares governance: ``None`` when apply sets no tag
+    (the product owns no schema), skipped on a view apply does not create."""
+    from fluid_build.attribution.keys import tags_for
+
+    expected = tags_for("snowflake", contract)
+    if not expected or not _product_owns_a_schema(contract):
+        return None
+    if not _apply_creates(expose):
+        return {
+            "status": "skip",
+            "message": "fluid apply does not create this view (its build does), so it sets no "
+            "attribution tag on it",
+        }
+    return _tags_dimension(query, database, qualified, expected)
 
 
 # -- the dimensions -----------------------------------------------------------------------
@@ -476,12 +529,14 @@ def governance_dimensions(
         return _row_access_dimension(read_policies(), filters) if filters else None
 
     def tags() -> Optional[Dict[str, Any]]:
-        from fluid_build.attribution.keys import tags_for
-
-        expected = tags_for("snowflake", contract)
-        if not expected or not _product_owns_a_schema(contract):
+        if not _declares_governance(contract, expose):
             return None
-        return _tags_dimension(query, database, qualified, expected)
+        try:
+            return _attribution_tags(query, contract, expose, database, qualified)
+        except GovernanceReadError as exc:
+            return {"status": "skip", "message": f"not checked: {exc}"}
+        except Exception as exc:  # noqa: BLE001 - a tag row never fails verify on its own
+            return {"status": "skip", "message": f"not checked: {type(exc).__name__}"}
 
     attempt("grants", grants)
     attempt("masking_policies", masking)
