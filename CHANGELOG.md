@@ -125,6 +125,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   required column NULLABLE, with its file and the fix, read from the manifest and run results the
   run's dbt wrote.
 
+- The dbt model `fluid generate` writes for a BigQuery table the contract governs (row filters or
+  column restrictions) now builds the table the module declares. dbt named the relation after the
+  model, and a versioned model (`exposes[].contract.version`) after the model and its version
+  (`orders_v1`). Where that was not `binding.location.table` (else the expose id), the rows went
+  into another table, one without the declared table's row access policies, in a dataset the
+  filtered readers can read whole. The latest version of a versioned model now takes the declared
+  table as its alias, with dbt's latest-version pointer view turned off where the target dbt has
+  one (dbt 1.12.7 and later, and v2, which makes it under the model's own name), and an
+  unversioned model whose table has another name takes it as `config.alias`. A `{{ env.NAME }}`
+  table name becomes dbt's `{{ env_var('NAME') }}`. Generation is refused, naming the expose, for
+  a governed table whose name dbt cannot be given (a shell `$NAME` or `${NAME}` too, which apply
+  does not fill in), and for one no generated model is named after
+  (embedded SQL is written to a model named after the build, a multi-stage build's to its stages,
+  and the dimensional and Data Vault layouts, which write no schema.yml to alias, to their own
+  models).
+
 ### Security
 
 - The sign-ins forge makes to Snowflake turn off the connector's cloud platform probe: the

@@ -153,8 +153,8 @@ def _declared_expr(
     return None
 
 
-def _contract_expr(value: Any) -> Optional[str]:
-    """``value`` as profiles.yml Jinja, or ``None`` when it may not go there.
+def contract_jinja(value: Any) -> Tuple[Optional[str], Optional[str]]:
+    """``value`` as dbt Jinja, as ``(emitted, None)``, or ``(None, why)`` when it may not be.
 
     An allowlist: besides literal text the value may carry FLUID placeholders
     (``{{ env.NAME }}``, ``${NAME}``, translated to ``env_var('NAME')``) and
@@ -162,7 +162,7 @@ def _contract_expr(value: Any) -> Optional[str]:
     NAME may be credential-shaped: ``{{ env.DATABRICKS_TOKEN }}`` as a catalog
     puts the secret where dbt prints names back (``catalog not found``, run
     logs), the names ``resolve_env_templates_in_contract`` refuses to resolve.
-    A refused value is not used; the caller falls back to its environment default.
+    ``why`` names the variable, never a value. An empty value is ``(None, None)``.
 
     Checked as emitted, after the translation: ``{{ env.X }}`` inside an
     ``env_var`` default only becomes a second, nested call there.
@@ -171,20 +171,24 @@ def _contract_expr(value: Any) -> Optional[str]:
 
     text = str(value).strip() if value is not None else ""
     if not text:
-        return None
+        return None, None
     emitted = rewrite_placeholders(text) or ""
     if any(marker in _ENV_VAR_JINJA_RE.sub("", emitted) for marker in _JINJA_MARKERS):
-        _logger.warning("profiles.yml: a contract value carries Jinja; not used")
-        return None
+        return None, "a contract value carries Jinja"
     names = _ENV_VAR_JINJA_RE.findall(emitted)
-    # The variable's NAME is logged, never a value.
     refused = next((name for name in names if is_sensitive_key_name(name)), None)
     if refused:
-        _logger.warning(
-            "profiles.yml: a contract value reads %s, a credential-shaped variable; not used",
-            refused,
-        )
-        return None
+        return None, f"a contract value reads {refused}, a credential-shaped variable"
+    return emitted, None
+
+
+def _contract_expr(value: Any) -> Optional[str]:
+    """``value`` as profiles.yml Jinja (:func:`contract_jinja`), or ``None`` when it may not
+    go there. A refused value is not used, the caller falls back to its environment default,
+    and the reason is logged."""
+    emitted, why = contract_jinja(value)
+    if why:
+        _logger.warning("profiles.yml: %s; not used", why)
     return emitted
 
 
