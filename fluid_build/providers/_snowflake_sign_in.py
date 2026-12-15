@@ -7,7 +7,8 @@ snowflake-connector-python and gosnowflake (the driver of the OpenTofu Snowflake
 the cloud they run on at each sign-in, for telemetry: the instance metadata endpoints, and an AWS
 STS ``GetCallerIdentity`` signed with this machine's AWS credentials, which runs the operator's
 ``credential_process``. Connector 5 turns that off with ``disable_platform_detection=True`` (it
-accepts ``platform_detection_timeout_seconds`` and ignores it), connector 4 with
+accepts ``platform_detection_timeout_seconds`` and ignores it, and still warns that it does not
+know ``disable_platform_detection``: forge hides that warning), connector 4 with
 ``platform_detection_timeout_seconds=0`` (it ignores the other), and both connectors and
 gosnowflake with ``SNOWFLAKE_DISABLE_PLATFORM_DETECTION=true`` in the environment (connector 4
 takes only ``true``).
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import os
 import threading
+import warnings
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, Mapping, MutableMapping, Optional
 
@@ -31,6 +33,9 @@ SWITCH = "SNOWFLAKE_DISABLE_PLATFORM_DETECTION"
 
 #: The values of :data:`SWITCH` with which the operator keeps the probe.
 _PROBE_KEPT = frozenset({"false", "0", "off", "no"})
+
+#: The warning connector 5 gives for ``disable_platform_detection``, an argument it reads.
+_UNKNOWN_ARGUMENT = "Unknown parameter 'disable_platform_detection'"
 
 # :func:`probe_off` callers in this process, and the value :data:`SWITCH` had before the first.
 _LOCK = threading.Lock()
@@ -49,6 +54,9 @@ def connector_arguments(environ: Optional[Mapping[str, str]] = None) -> Dict[str
     this process: none when the operator keeps the probe."""
     if _probe_kept(environ):
         return {}
+    # Connector 5 reads the argument and still warns that it does not know it: nothing to act
+    # on, and an error under ``-W error``. That one warning is hidden, no other.
+    warnings.filterwarnings("ignore", message=_UNKNOWN_ARGUMENT, category=UserWarning)
     return {"disable_platform_detection": True, "platform_detection_timeout_seconds": 0.0}
 
 

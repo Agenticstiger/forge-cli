@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import warnings
 from types import ModuleType, SimpleNamespace
 from typing import Any, Dict, List, Optional
 
@@ -99,6 +100,31 @@ def test_any_other_operator_value_still_turns_the_probe_off(
 
     assert {name: connect_calls[0].get(name) for name in OFF} == OFF
     assert os.environ[SWITCH] == value
+
+
+def test_the_connector_s_warning_about_the_probe_argument_is_not_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Connector 5 reads disable_platform_detection and still warns that it does not know it: a
+    # warning nobody can act on, and an error under ``-W error``.
+    def connect(**kwargs: Any) -> _Connection:
+        if "disable_platform_detection" in kwargs:
+            warnings.warn(
+                "Unknown parameter 'disable_platform_detection'", UserWarning, stacklevel=2
+            )
+        return _Connection()
+
+    package = SimpleNamespace(connector=SimpleNamespace(connect=connect))
+    monkeypatch.setattr(sf_connection, "snowflake", package, raising=False)
+    monkeypatch.setattr(sf_connection, "SNOWFLAKE_AVAILABLE", True, raising=False)
+
+    with warnings.catch_warnings(record=True) as shown:
+        warnings.simplefilter("always")
+        _sign_in_through_the_provider()
+        warnings.warn("Unknown parameter 'warehouse_size'", UserWarning, stacklevel=1)
+
+    unknown = [str(w.message) for w in shown if str(w.message).startswith("Unknown parameter")]
+    assert unknown == ["Unknown parameter 'warehouse_size'"]
 
 
 def test_the_ddl_dump_s_sign_in_turns_the_probe_off(monkeypatch: pytest.MonkeyPatch) -> None:
