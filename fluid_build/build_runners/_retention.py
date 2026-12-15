@@ -12,8 +12,15 @@ A product with no policy file, and a field a policy leaves out, keep the schema'
 
 Where the state root keeps a product's files:
 
-* ``runs/<product>/...`` and ``logs/<product>/...`` (and ``lineage/<product>/...``, when a
-  folder per product exists there) are swept at that product's horizon.
+* ``logs/<product>/...`` (and ``lineage/<product>/...``, when a folder per product exists
+  there) are swept at that product's horizon.
+* ``runs/<product>/<build>/`` holds two kinds of file. The run records, in ``runs/``
+  (``runs/<product>/<build>/runs/<run-id>.json``, and the ``<build>.publish`` folder an Iceberg
+  publish keeps its record in), are history and are swept at the product's ``runState``
+  horizon. The rest is what the next run resumes from: the ``cursors/`` and ``watermarks/`` of
+  each stream, and the apply lock of a streaming build. A build that runs less often than the
+  horizon needs its cursor to still be there, or the next run reads the whole source again, so
+  none of it is ever aged, and neither is any file the sweep does not know to be a run record.
 * ``dlq/<run-id>/...`` is keyed by run, not by product. A run's product is found from its
   run record, ``runs/<product>/<build>/runs/<run-id>.json``. A dead-letter folder with no run
   record (run state is swept sooner than dead letters by default) has an unknown owner, so it
@@ -505,6 +512,38 @@ def _sweep_per_product(
     return result
 
 
+#: The folder of a build that holds its run records (``FileStateStore``). Everything else in a
+#: build's folder is state the build resumes from, or is not ours: none of it is aged.
+RUN_RECORDS_FOLDER = "runs"
+
+
+def _sweep_run_records(
+    root: Path,
+    horizon_of: Callable[[str], timedelta],
+    skip: FrozenSet[str],
+    now: datetime,
+    inside: Optional[Path] = None,
+) -> SweepResult:
+    """``runs/<product>/<build>/runs/``: the run records of each build, at its product's horizon.
+
+    The cursors and watermarks beside them are what a build resumes from, so they are never
+    swept; nor is a file that lies elsewhere under ``runs/``, which nothing the sweep knows
+    wrote as a record. A product in ``skip`` is left alone, and a product, build or record
+    folder that is a link is not entered."""
+    result = SweepResult([], 0)
+    for product in _children(root):
+        if not _real_dir(product) or product.name in skip:
+            continue
+        horizon = horizon_of(product.name)
+        for build in _children(product):
+            if not _real_dir(build):
+                continue
+            records = build / RUN_RECORDS_FOLDER
+            if _real_dir(records):
+                _merge(result, sweep_dir(records, horizon, now, inside))
+    return result
+
+
 def run_owners(runs_root: Path) -> Dict[str, str]:
     """run id -> product, from the run records ``runs/<product>/<build>/runs/<run-id>.json``.
 
@@ -518,7 +557,7 @@ def run_owners(runs_root: Path) -> Dict[str, str]:
             if not _real_dir(build):
                 continue
             try:
-                with os.scandir(build / "runs") as listing:
+                with os.scandir(build / RUN_RECORDS_FOLDER) as listing:
                     stems = [
                         e.name[:-5] for e in listing if e.name.endswith(".json") and e.is_file()
                     ]
@@ -642,12 +681,17 @@ def sweep_all(
             return SweepResult([], 0)
         return _sweep_per_product(state_root / category, of(field_name), default, skip, now, inside)
 
+    def run_state() -> SweepResult:
+        if "runs" in skip_categories:
+            return SweepResult([], 0)
+        return _sweep_run_records(runs, of("run_state"), skip, now, inside)
+
     # The owners come from the run records, so they are read before run state is swept; and
     # only when there are dead letters to attribute.
     dead_letters = [] if "dlq" in skip_categories else _children(state_root / "dlq")
     owners = run_owners(runs) if dead_letters and "runs" not in skip_categories else {}
     return {
-        "run_state": per_product("runs", "run_state", config.run_state),
+        "run_state": run_state(),
         "run_logs": per_product("logs", "run_logs", config.run_logs),
         "lineage": per_product("lineage", "lineage", config.lineage),
         "dlq": _sweep_dead_letters(dead_letters, owners, policies, config, now, inside),

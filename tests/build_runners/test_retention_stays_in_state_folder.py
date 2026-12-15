@@ -274,7 +274,7 @@ def test_sweep_all_held_to_the_state_root_deletes_nothing_outside_it(tmp_path: P
     from fluid_build.build_runners._retention import RetentionConfig, sweep_all
 
     outside = tmp_path / "outside"
-    old = _aged(outside / "Documents" / "old.txt", 400)
+    old = _aged(outside / "Documents" / "ingest" / "runs" / "old.json", 400)
     state = tmp_path / "state"
     state.mkdir()
     (state / "runs").symlink_to(outside)
@@ -361,11 +361,13 @@ def test_a_named_state_root_follows_a_category_link_as_it_always_did(
 ) -> None:
     """The state kept on another volume, named by the operator."""
     laid = _linked_out(tmp_path)
-    old = _record(tmp_path / "outside", "bronze.a", "run-1", days=400)
+    outside = tmp_path / "outside"
+    old = _aged(outside / "bronze.a" / "ingest" / "runs" / "run-1.json", 400)
+    other = _aged(outside / "Music" / "ingest" / "runs" / "run-2.json", 400)
 
     assert _sweep(monkeypatch, laid["work"], root=laid["work"] / ".fluid") == 0
 
-    assert not old.exists() and not laid["other"].exists()
+    assert not old.exists() and not other.exists()
     assert _report(capsys)["problems"] == {}
 
 

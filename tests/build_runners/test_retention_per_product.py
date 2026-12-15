@@ -717,8 +717,8 @@ def test_a_link_into_a_place_nobody_may_enter_does_not_stop_the_sweep(tmp_path: 
     locked = tmp_path / "locked"
     locked.mkdir()
     (locked / "x").write_text("x", encoding="utf-8")
-    (tmp_path / "runs" / "bronze.a" / "ingest").mkdir(parents=True)
-    (tmp_path / "runs" / "bronze.a" / "ingest" / "lnk").symlink_to(locked / "x")
+    (tmp_path / "runs" / "bronze.a" / "ingest" / "runs").mkdir(parents=True)
+    (tmp_path / "runs" / "bronze.a" / "ingest" / "runs" / "lnk").symlink_to(locked / "x")
     (tmp_path / "runs" / "lnk").symlink_to(locked / "x")
     locked.chmod(0)
     other = _record(tmp_path, "bronze.z", "run-1", days=400)
@@ -735,7 +735,7 @@ def test_a_path_that_cannot_be_followed_does_not_stop_the_sweep(
 ) -> None:
     import errno
 
-    poison = _aged(tmp_path / "runs" / "bronze.a" / "ingest" / "poison", days=400)
+    poison = _aged(tmp_path / "runs" / "bronze.a" / "ingest" / "runs" / "poison", days=400)
     kept = _record(tmp_path, "bronze.a", "run-1", days=400)
     other = _record(tmp_path, "bronze.z", "run-2", days=400)
     real = Path.is_file

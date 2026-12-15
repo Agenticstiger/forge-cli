@@ -458,8 +458,9 @@ def register_retention(subparsers: argparse._SubParsersAction) -> None:
         "sweep",
         help="Run a retention sweep with structured summary",
         description=(
-            "Delete the run state, logs, lineage and dead letters older than each product's "
-            "retention. A product's retention is the `retention` block of its contract (the "
+            "Delete the run records, logs, lineage and dead letters older than each product's "
+            "retention. The cursors and watermarks a build resumes from are never deleted. "
+            "A product's retention is the `retention` block of its contract (the "
             "CONTRACT arguments, or the contract in the working folder) and the policy file "
             "<state-root>/policies/<product>/retention.json that `fluid policy-apply` wrote; "
             "when both exist they must agree. A product with neither, and a period a block "
