@@ -26,12 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `binding.principals` maps a principal to its role, or write it `role:<NAME>`),
   `masking_policies` (each `columnRestrictions` column carries an active masking policy, or a
   projection policy for `deny` and `allow`), `row_access_policy` (an expose with `rowFilters`
-  carries an active row access policy) and `tags` (the attribution tags `fluid apply` sets).
-  A missing grant, policy or tag is CRITICAL (`--strict` fails) with the `GRANT` or the apply
-  that restores it; a grant the contract does not declare is listed, not failed. A dbt table
-  build's `CREATE OR REPLACE` drops a table's grants and tags, so run `fluid apply` after it.
-  Policies are read by kind and state, not by name. A read Snowflake refuses, or an empty
-  policy read by a role that does not own the table, is an error.
+  carries an active row access policy) and `tags` (the attribution tags `fluid apply` sets,
+  checked only on an expose that declares one of the other three, and not on a view its build
+  creates). A product that declares none of them is verified as before. A missing grant,
+  policy or tag is CRITICAL (`--strict` fails) with the `GRANT` or the apply that restores it;
+  a grant the contract does not declare is listed, not failed. A dbt table build's
+  `CREATE OR REPLACE` drops a table's grants and tags, so run `fluid apply` after it. Policies
+  are read by kind and state, not by name. A grant or policy read Snowflake refuses, or an empty
+  policy read by a role that does not own the table, is an error; a tag read it refuses leaves
+  the `tags` row not checked.
 - `SnowflakeConnection` takes `login_timeout` and `network_timeout`, passed to the connector
   only when a caller sets them.
 - The SQL/1 date moves (`ADD_DAYS`, `ADD_MONTHS`, `ADD_YEARS`: 34 vectors, 66 cases) run on a
