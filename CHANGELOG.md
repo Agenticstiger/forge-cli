@@ -137,8 +137,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   defaults. A declaration it cannot read (bad JSON or YAML, an unknown key, a period that is
   not an ISO 8601 duration, is out of range or is zero), a contract and a policy file that
   disagree, and two contracts for one product leave that product unswept, and the command
-  exits 1. Dead letters are kept by the product of their run record. The report gains
+  exits 1. A contract that cannot be read, or that is a link and is not named, leaves every
+  product unswept. Dead letters are kept by the product of their run record. The report gains
   `policies`, `policy_sources`, `problems` and `swept_at_defaults`.
+- **`fluid retention sweep` stays inside its state folder.** Without `--state-root` it sweeps the
+  `.fluid` folder of the working folder, and reads its periods from files in that folder: the
+  contract there and the policy files under `.fluid/policies`. A `.fluid`, or a `runs`, `logs`,
+  `lineage`, `dlq` or `policies` folder under it, that is a link is no longer followed, whether it
+  leads out of the state root or into it: the report names it, the command exits 1 and says to
+  pass `--state-root`, which follows such links as before. Every deletion is also held to a file
+  inside the state root. With `--state-root`, the contract in the working folder is no longer
+  read; only the contracts named on the command line count.
 - `fluid generate schedule` writes no DAG for a build nothing schedules. A build with a
   `manual`, `event` or `timetable` trigger got a synthesized nightly task. It is now left
   out, and a contract with nothing to schedule says why, writes no file and exits 0. The
@@ -218,8 +227,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes
 
 - A `labels.references` rule that reads a product the contract neither is nor lists in
-  `consumes[]` is now reported as not executed by `fluid test`. List the product in `consumes[]`,
-  or, for a product that consumes nothing (a source-aligned one), have the operator add it to
+  `consumes[]` is now reported as not executed by `fluid test`, and `fluid validate` warns about
+  it, so `--strict` and `fluid ship` stop on it. List the product in `consumes[]`, or, for a
+  product that consumes nothing (a source-aligned one), have the operator add it to
   `FLUID_QUALITY_REFERENCE_ALLOWLIST`.
 - When neither the temp folder nor the cache folder is closed to other accounts, a coding-agent
   call warns (`coding_agent_open_working_folder`, once per process) and runs in a new private
@@ -249,15 +259,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the key with `env_var()`, and the file that `SNOWFLAKE_PRIVATE_KEY_PATH` names is not in the
   container. A run with that variable and no `SNOWFLAKE_PRIVATE_KEY` stops before dbt starts.
   Set `SNOWFLAKE_PRIVATE_KEY` to the key's text.
+- **Build SQL on the local provider and the DuckDB runner runs in UTC.** `CURRENT_DATE`, and a
+  cast of a `TIMESTAMP WITH TIME ZONE` to a `DATE` or a `TIMESTAMP`, gave the machine's local
+  values and now give UTC values on every machine, so a build that ran on a machine outside UTC
+  can write other values than before.
+- **`fluid apply --mode amend-and-build` and `--mode replace-and-build` can exit 1 on a governed
+  BigQuery table that a dbt model builds.** The second apply refuses a change that would replace
+  the table, with or without `--allow-data-loss`, and the run fails with
+  `apply_governance_after_build_refused`. It happens when the model builds a column differently
+  from the contract, for example as `NULLABLE` where the contract marks it `required`. Make the
+  model build the column as the contract declares it.
 - **`fluid retention sweep` exits 1 for a declaration it cannot read.** A product whose
   `retention` block or policy file is refused is left unswept, and the report names it under
-  `problems`. A product that declares a period longer than a default keeps its files longer
-  than before.
-- **`fluid generate schedule` exits differently in two cases.** A contract with nothing to
-  schedule (every build is `manual`, `event` or `timetable`) now writes no DAG and exits 0.
-  It used to write a nightly DAG, or to exit 1 when its tasks could not be rendered. A `bash`
-  or `python` task in `orchestration.tasks` used to be dropped from the DAG with exit 0. The
-  command now names the task and exits 1.
+  `problems`. A contract that cannot be read leaves every product unswept. A product that
+  declares a period longer than a default keeps its files longer than before, and one that
+  declares a shorter period has its files deleted sooner.
+- **With `--state-root`, the contract in the working folder is not read.** Name the contracts to
+  read as arguments: `fluid retention sweep --state-root .fluid contract.fluid.yaml`.
+- **A state folder that is a link is not followed without `--state-root`.** That covers `.fluid`
+  itself and the `runs`, `logs`, `lineage`, `dlq` and `policies` folders under it. The command
+  exits 1 and says to pass `--state-root`.
+- **`fluid generate schedule` exits differently in two cases, and the DAG renderer refuses
+  more.** A contract with nothing to schedule (every build is `manual`, `event` or `timetable`)
+  now writes no DAG and exits 0, and `fluid scaffold-composer` writes none either. It used to
+  write a nightly DAG, or to exit 1 when its tasks could not be rendered. A DAG that 0.50.1
+  wrote for such a build stays where it is: remove it from the output folder and from the
+  scheduler. An `orchestration.tasks` entry that is not a `provider_action` (`bash`, `python`
+  and the other types the schema allows) used to be dropped from the DAG with exit 0. The
+  command now names the task and exits 1, and so does `fluid export --engine airflow`. The GCP
+  Composer plan logs `composer_dag_render_failed` and declares no DAG for such a contract.
 
 
 ## [0.50.1] - 2026-12-14
