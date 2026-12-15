@@ -7,8 +7,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`fluid doctor --contract ... --live` checks the Snowflake identity.** It signs in the way
+  `fluid verify` and the Snowflake provider sign in (`get_connection_params`) and asks
+  `SELECT CURRENT_USER(), CURRENT_ROLE()`, with the live check's 10 s sign-in and request caps
+  and no warehouse, so no warehouse runs. The contract's Snowflake identity row becomes "exact",
+  or "unsupported" with a refusal kind (`snowflake-account-unset`, `snowflake-user-unset`,
+  `snowflake-credential-unset`, `snowflake-private-key-unreadable`) or the connector's error
+  number (`390189` for a role the user was not granted). The row never shows the account, the
+  user or the server's message. A browser sign-in is never started: the check is skipped and
+  says so. While it signs in, the check sets `SNOWFLAKE_DISABLE_PLATFORM_DETECTION=true`
+  (unless you set it), so the connector does not probe the cloud it runs on (instance metadata
+  and an AWS STS call with this machine's credentials). Confluent still has no live check.
+- **`fluid verify` checks a Snowflake table's governance against the contract.** Four
+  dimensions, each only when the contract declares what it checks: `grants` (the roles
+  `accessPolicy` grants, as `fluid policy compile` compiles them, hold their privileges;
+  `binding.principals` maps a principal to its role, or write it `role:<NAME>`),
+  `masking_policies` (each `columnRestrictions` column carries an active masking policy, or a
+  projection policy for `deny` and `allow`), `row_access_policy` (an expose with `rowFilters`
+  carries an active row access policy) and `tags` (the attribution tags `fluid apply` sets).
+  A missing grant, policy or tag is CRITICAL (`--strict` fails) with the `GRANT` or the apply
+  that restores it; a grant the contract does not declare is listed, not failed. A dbt table
+  build's `CREATE OR REPLACE` drops a table's grants and tags, so run `fluid apply` after it.
+  Policies are read by kind and state, not by name. A read Snowflake refuses, or an empty
+  policy read by a role that does not own the table, is an error.
+- `SnowflakeConnection` takes `login_timeout` and `network_timeout`, passed to the connector
+  only when a caller sets them.
+- The SQL/1 date moves (`ADD_DAYS`, `ADD_MONTHS`, `ADD_YEARS`: 34 vectors, 66 cases) run on a
+  live Snowflake account (`tests/fluid_sql/test_snowflake_oracle.py`, opt-in with
+  `FLUID_IAC_LIVE_SNOWFLAKE=1`). Snowflake's rendering passes; one using Snowflake's own
+  `ADD_MONTHS`, which keeps a month end, fails it.
+
 ### Fixed
 
+- `fluid test` follows a column's `labels.references` only into the products in the contract's
+  scope: the contract itself, a product its `consumes[]` lists, or one the operator names in the
+  new `FLUID_QUALITY_REFERENCE_ALLOWLIST` (comma-separated product ids; a project's `.env` files
+  cannot set it). Each provider checks the product it would read before any query or file grant:
+  Databricks takes the whole head of the label as the product id, and the local provider the
+  product the workspace chose. A rule outside the scope is reported as not executed at its own
+  severity, with the product and the fix, and `fluid validate` warns about it
+  (`contract_reference_outside_scope`).
+- The provider-actions graph (`fluid_build.cli.viz_provider_actions`, which only the Python API
+  reaches: `fluid viz-graph` has no flag that calls it) writes each action id, type, provider,
+  resource and dependency as text: entity-encoded in the HTML page, the DOT text in it included,
+  and quoted in the DOT text, where a cluster name keeps letters, digits and underscores only and
+  two providers that keep the same ones get a cluster each. The HTML report of `fluid apply`
+  encodes the contract name and the run id the same way.
+- The coding-agent providers (`--llm-provider claude-code`, `codex`, `cursor`, `kiro`) run each
+  call in a new folder of their own (mode 0700, removed afterwards), and the `--help` probe in a new
+  temporary folder. The call's folder sits in the system temp folder when no other account can
+  change that folder or any folder above it (a folder its group may write counts as closed when
+  the group is the account's alone), and in `<XDG cache>/fluid/agent-scratch` otherwise, so a temp
+  folder every account can write to, as `/tmp` is on Linux, is no longer the working folder. Where
+  neither place is closed (a container or a CI runner whose home is shared), the call's folder is a
+  new one in the temp folder, with a warning (`coding_agent_open_working_folder`).
+  `FLUID_FORGE_AGENT_CWD` still names a folder of the operator's choice.
+- `fluid` reads YAML merge keys and base60 integers one way whichever PyYAML 6.0 release is
+  installed. PyYAML 6.0.5 merges only the last `<<` key of a mapping, where 6.0.3 merges every
+  one (yaml/pyyaml#1018), so a contract, a fragment, an import file or a config file could read
+  differently on each, and a tool that parsed it with plain PyYAML on another release could see
+  other values than `fluid` did. The contract, fragment, import and config loaders now copy
+  merge keys themselves, as PyYAML 6.0.3 does (the first mapping of a list wins, and a
+  mapping's own keys win over every merge), refuse the YAML that 6.0.3 and 6.0.5 read
+  differently (see the upgrade notes), and refuse a base60 (sexagesimal) integer of more than
+  1000 places, as PyYAML 6.0.5 does (yaml/pyyaml#1036): building one takes time quadratic in
+  its length, so a scalar of a few hundred KB took seconds on 6.0.4 and earlier. `pyyaml` no
+  longer excludes 6.0.5, which carries that base60 fix for every other reader of YAML in the
+  same install. 6.0.4 stays excluded, because it reads a merge list differently
+  (yaml/pyyaml#953).
 - A Snowflake binding is now checked against the contract's `sovereignty` policy like an AWS,
   GCP, Azure or Databricks one. With no `binding.location.region` it is a finding (an error
   under `strict`), where it passed silently. The region may be written as the Snowflake region
@@ -31,6 +99,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Snowflake database. A Snowflake-managed Iceberg table whose binding names no
   `location.database`, or that is bound to another platform, now gets a warning that names it;
   its grant was dropped silently.
+- `fluid test` now finds a BigQuery table at the flat `binding.location` (`project`, `dataset`,
+  `table`) that the 0.7 schemas define, read as `fluid verify` and `fluid apply` read it:
+  `{{ env.* }}` resolved, and a dataset or table the location leaves out named as the OpenTofu
+  emitter names it. It read only a `location.properties` block, which the schemas forbid, so no
+  schema-valid BigQuery contract reached its live check. An older contract's `properties` block is
+  still read. A column's `required` is now compared with the table's mode, and against an emulator
+  (`BIGQUERY_EMULATOR_HOST`) the check sends no credentials, as `fluid verify` does.
+- `fluid test` no longer shows "Resource exists", "Schema fields" and "Row count / SLA" as passed
+  when no live table was reached, on any platform (an incomplete location, a failed connection, a
+  platform with no live check): they read "not checked".
+
+- The Snowflake Dagster export wires a dependency named twice once, and drops a task's
+  dependency on itself with a warning: a repeated `dependsOn` entry wrote a repeated keyword
+  argument, which fails when Dagster loads the file. The Snowflake Prefect flow's `__main__`
+  block printed with `success()` and `cprint()`, which the generated file never defines; it
+  uses `print()`.
+
+### Upgrade notes
+
+- A `labels.references` rule that reads a product the contract neither is nor lists in
+  `consumes[]` is now reported as not executed by `fluid test`. List the product in `consumes[]`,
+  or, for a product that consumes nothing (a source-aligned one), have the operator add it to
+  `FLUID_QUALITY_REFERENCE_ALLOWLIST`.
+- When neither the temp folder nor the cache folder is closed to other accounts, a coding-agent
+  call warns (`coding_agent_open_working_folder`) and runs in a new private folder in the temp
+  folder. To keep the folders above it closed too, set `FLUID_FORGE_AGENT_CWD`, or make one of the
+  two folders writable only by you.
+- **A YAML mapping with two merge keys is refused now.** In a contract, a fragment, an import
+  file or a config file, `fluid` refuses a mapping that writes `<<` more than once, and a merge
+  that brings the same mapping twice (`<<: [*a, *b, *a]`, or a mapping listed beside another
+  that merges it). PyYAML 6.0.3 merges every `<<` of a mapping and 6.0.5 only the last, so such
+  a file meant something else on each release. Until now every `<<` applied, a later one
+  winning a key two of them bring. Write the mappings in one list, the one that should win
+  first: `<<: *a` followed by `<<: *b` becomes `<<: [*b, *a]`.
+
 
 ## [0.50.1] - 2026-12-14
 

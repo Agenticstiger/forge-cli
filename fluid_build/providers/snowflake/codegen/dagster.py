@@ -322,7 +322,14 @@ def _resolved_dependencies(
     reference that killed the whole module at import; dropping it silently hid
     a real modelling error. Both the ``ins`` side and the call side read this
     one result, so they cannot disagree about which edges survive.
+
+    A dependency named twice is wired once: each edge is a ``dep_<op>=`` keyword
+    at the call site, and a repeated keyword argument is a SyntaxError when the
+    code location is loaded. A task that depends on itself has no edge to wire
+    (its result is not bound yet when it runs), so that entry is dropped with a
+    warning. Both as the AWS emitter does.
     """
+    own = op_names.get(str(task.get("taskId") or ""))
     keep: List[str] = []
     skipped: List[str] = []
     for dep in task.get("dependsOn") or []:
@@ -336,7 +343,13 @@ def _resolved_dependencies(
             )
             skipped.append(str(dep))
             continue
-        keep.append(op_name)
+        if op_name == own:
+            logger.warning(
+                "snowflake dagster: task %r dependsOn itself; edge skipped", task.get("taskId")
+            )
+            continue
+        if op_name not in keep:
+            keep.append(op_name)
     return keep, skipped
 
 

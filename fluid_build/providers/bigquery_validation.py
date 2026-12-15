@@ -163,7 +163,10 @@ class BigQueryValidationProvider(ValidationProvider):
     def client(self) -> bigquery.Client:
         """Lazy-load BigQuery client"""
         if self._client is None:
-            self._client = _self.bigquery.Client(project=self.project_id)
+            # Anonymous against an emulator (``BIGQUERY_EMULATOR_HOST``), as ``fluid verify``.
+            from fluid_build.build_runners._bigquery_load import bigquery_client
+
+            self._client = bigquery_client(_self.bigquery, self.project_id)
         return self._client
 
     def validate_connection(self) -> bool:
@@ -336,15 +339,12 @@ class BigQueryValidationProvider(ValidationProvider):
         binding = resource_spec.get("binding", {})
         location = binding.get("location", {})
 
-        # Handle location.properties pattern (standard FLUID contract)
-        props = location.get("properties", {})
-        if props:
-            project = props.get("project", self.project_id)
-            dataset = props.get("dataset")
-            table = props.get("table")
-
+        # The flat location the 0.7 schemas define, then an older ``location.properties``.
+        for named in (location, location.get("properties") or {}):
+            dataset = named.get("dataset")
+            table = named.get("table")
             if dataset and table:
-                return f"{project}.{dataset}.{table}"
+                return f"{named.get('project') or self.project_id}.{dataset}.{table}"
 
         # Fallback: Try binding.resource pattern
         resource = binding.get("resource", {})
@@ -383,10 +383,12 @@ class BigQueryValidationProvider(ValidationProvider):
 
         for field in schema_fields:
             if isinstance(field, dict):
-                # Handle both 'nullable' boolean and 'mode' string
+                # 'mode', 'nullable', or the 0.7 schemas' 'required', as the other providers read it
                 mode = field.get("mode", "NULLABLE")
                 if "nullable" in field:
                     mode = "NULLABLE" if field["nullable"] else "REQUIRED"
+                if "required" in field:
+                    mode = "REQUIRED" if field["required"] else "NULLABLE"
 
                 fields.append(
                     FieldSchema(

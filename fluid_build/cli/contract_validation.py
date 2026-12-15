@@ -186,6 +186,10 @@ class ValidationReport:
     #: renderers can say SKIPPED instead of asserting a green tick for a
     #: check that never ran.
     data_checks_performed: bool = True
+    #: How many exposes had their live resource compared with the contract. ``None`` when
+    #: not counted; 0 means no live check reached a table (an incomplete location, a
+    #: failed connection), so the live rows are reported as not checked.
+    resources_compared: Optional[int] = None
 
     def add_issue(
         self,
@@ -350,6 +354,7 @@ class ContractValidator:
             validation_time=datetime.now(),
             duration=0.0,
             data_checks_performed=self.check_data,
+            resources_compared=0,
         )
         # The message already names the fix.
         for warning in overlay_warnings:
@@ -474,6 +479,13 @@ class ContractValidator:
             return []
         return [entry for entry in value if isinstance(entry, dict)]
 
+    def _reference_scope(self) -> Any:
+        """The products this contract's reference rules may read: itself, its ``consumes[]``
+        and the operator's allow list (``util.column_reference.ReferenceScope``)."""
+        from ..util.column_reference import ReferenceScope
+
+        return ReferenceScope.of(self.contract)
+
     def _detect_and_validate_provider(self) -> None:
         """Detect provider from contract and validate configuration."""
         LOG.info("Detecting and validating provider configuration...")
@@ -586,7 +598,7 @@ class ContractValidator:
             from ..providers.local_validation import LocalValidationProvider
 
             self.validation_provider = LocalValidationProvider(
-                {"base_dir": base_dir, "env": self.env}
+                {"base_dir": base_dir, "env": self.env, "reference_scope": self._reference_scope()}
             )
         elif self.provider_name == "databricks":
             if not DATABRICKS_VALIDATION_AVAILABLE:
@@ -603,7 +615,9 @@ class ContractValidator:
             # Host, credentials and the SQL warehouse come from the
             # environment (DATABRICKS_HOST, DATABRICKS_WAREHOUSE_ID), as for
             # `fluid apply`; the contract names neither.
-            self.validation_provider = DatabricksValidationProvider({})
+            self.validation_provider = DatabricksValidationProvider(
+                {"reference_scope": self._reference_scope()}
+            )
         elif self.provider_name in _NO_LIVE_VALIDATION:
             message, suggestion = _NO_LIVE_VALIDATION[self.provider_name]
             self.report.add_issue(
@@ -777,13 +791,18 @@ class ContractValidator:
         # (rules of ``type: expression``), so counts, ``checks[]`` and junit stay one path.
         expression_rules = self._expression_rules(expose, expose_id, path_prefix)
         dq_rules = list(dq_rules) if isinstance(dq_rules, list) else []
+        # The live checks read the table the binding names, as ``fluid apply`` created it.
+        on_bigquery = self.provider_name == "gcp" and self.check_data
+        live = self._bigquery_live_expose(expose) if on_bigquery else expose
         if (dq_rules or expression_rules) and self.validation_provider and self.check_data:
-            self._run_expose_quality_checks(expose, dq_rules + expression_rules, path_prefix)
+            self._run_expose_quality_checks(live, dq_rules + expression_rules, path_prefix)
 
         # Validate against actual resource (if provider available)
         if self.check_data and self.provider_name:
             first = len(self.report.issues)
-            compared = self._validate_against_actual_resource(expose, path_prefix)
+            compared = self._validate_against_actual_resource(live, path_prefix)
+            if compared and self.report.resources_compared is not None:
+                self.report.resources_compared += 1
             if schema_rules and self.validation_provider:
                 self._decide_schema_rules(
                     expose_id, schema_rules, self.report.issues[first:], compared, path_prefix
@@ -1352,9 +1371,11 @@ class ContractValidator:
 
         # Provider-specific validation
         if self.provider_name == "gcp":
-            binding = expose.get("binding", {})
-            location = binding.get("location", {})
-            props = location.get("properties", {})
+            location = (expose.get("binding") or {}).get("location") or {}
+            legacy = location.get("properties")
+            legacy = legacy if isinstance(legacy, dict) else {}
+            named = {k: location.get(k) or legacy.get(k) for k in ("project", "dataset", "table")}
+            props = {key: value for key, value in named.items() if value}
             return self._validate_bigquery_resource(expose, path, props)
         elif self.provider_name == "aws" and self._iceberg_outside_glue(expose, path):
             return False
@@ -1363,6 +1384,42 @@ class ContractValidator:
         else:
             LOG.debug("Provider '%s' resource validation not yet implemented", self.provider_name)
         return False
+
+    def _bigquery_live_expose(self, expose: Dict[str, Any]) -> Dict[str, Any]:
+        """``expose`` with ``binding.location`` naming the BigQuery table ``fluid apply`` creates.
+
+        The 0.7 schemas put ``project``, ``dataset`` and ``table`` directly under
+        ``binding.location``. They are read as ``fluid verify`` reads them: ``{{ env.* }}``
+        resolved, and a dataset or table the location leaves out named by the IaC's own
+        helpers. An older contract's ``location.properties`` block is read after the flat keys.
+        A location with no project takes ``--server``, then the detected project. A template
+        whose variable is unset, or a location that is not a mapping, leaves the expose as it
+        is, so the check reports the location instead of stopping the run.
+        """
+        from fluid_build.build_runners._bigquery_load import bigquery_load_target
+        from fluid_build.cli._verify_athena import _resolved_binding
+        from fluid_build.util.env_templates import EnvTemplateError
+
+        try:
+            binding = _resolved_binding(expose.get("binding", {}))
+            location = dict(binding.get("location") or {})
+            target = bigquery_load_target(binding, expose) or {}
+        except (EnvTemplateError, TypeError, ValueError) as exc:
+            LOG.debug("BigQuery location left as written: %s", type(exc).__name__)
+            return expose
+        legacy = location.get("properties")
+        legacy = legacy if isinstance(legacy, dict) else {}
+        named = {
+            "project": location.get("project")
+            or legacy.get("project")
+            or self.server
+            or self.project
+            or target.get("project"),
+            "dataset": location.get("dataset") or legacy.get("dataset") or target.get("dataset"),
+            "table": location.get("table") or legacy.get("table") or target.get("table"),
+        }
+        location.update({key: value for key, value in named.items() if value})
+        return {**expose, "binding": {**binding, "location": location}}
 
     def _validate_bigquery_resource(
         self, expose: Dict[str, Any], path: str, props: Dict[str, Any]
@@ -1397,8 +1454,8 @@ class ContractValidator:
                 "error",
                 "binding",
                 f"Incomplete BigQuery location: missing {', '.join(missing)}",
-                f"{path}.binding.location.properties",
-                suggestion=f"Add the following properties to binding.location.properties: {', '.join(missing)}",
+                f"{path}.binding.location",
+                suggestion=f"Add {', '.join(missing)} to binding.location",
                 documentation_url="https://agenticstiger.github.io/forge_docs/providers/gcp.html",
             )
             return False

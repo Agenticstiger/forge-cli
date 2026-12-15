@@ -12,9 +12,9 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from fluid_build.providers.local_validation import LocalValidationProvider
+from fluid_build.util.column_reference import ReferenceScope
 from tests.providers.test_local_reference_rules import (
-    RULE,
+    SCOPE,
     UPSTREAM_ID,
     Workspace,
     _expose,
@@ -40,26 +40,16 @@ TOPIC = {
 
 
 def _check(
-    ws: Workspace, label: str, rules: Optional[List[Dict[str, Any]]] = None, *, loans=(1, 2, 9)
+    ws: Workspace,
+    label: str,
+    rules: Optional[List[Dict[str, Any]]] = None,
+    *,
+    loans=(1, 2, 9),
+    scope=SCOPE,
 ):
     ws.loans(list(loans))
-    spec = {
-        "exposeId": "loans",
-        "binding": {
-            "platform": "local",
-            "format": "parquet",
-            "location": {"path": "loans.parquet"},
-        },
-        "contract": {
-            "schema": [
-                {"name": "loan_id", "type": "integer"},
-                {"name": "branch_id", "type": "integer", "labels": {"references": label}},
-            ]
-        },
-    }
-    return LocalValidationProvider({"base_dir": str(ws.downstream_dir)}).run_quality_checks(
-        spec, rules or [dict(RULE)]
-    )
+    ws.scope, ws.label = scope, label
+    return ws.check(rules)
 
 
 def _branches(ws: Workspace, *exposes: Dict[str, Any], ids=(1, 2)) -> None:
@@ -68,6 +58,9 @@ def _branches(ws: Workspace, *exposes: Dict[str, Any], ids=(1, 2)) -> None:
 
 
 TABLE = _expose("branches", "data/branches.parquet")
+#: Both products a ``demo.leases`` head could name are in scope, so what is checked here is
+#: how the workspace reads the head.
+DEMO_SCOPE = ReferenceScope("example.loans_v1", consumed=("demo", "demo.leases"))
 
 
 def test_a_topic_beside_the_table_no_longer_hides_the_table(ws: Workspace) -> None:  # noqa: F811
@@ -161,7 +154,7 @@ def test_a_head_two_products_could_own_is_refused_naming_both(ws: Workspace) -> 
         _upstream_contract([_expose("leases_v2", "data/other.parquet")], "demo.leases"),
         at="demo_leases",
     )
-    message = _not_executed(_check(ws, "demo.leases.branch_id"))
+    message = _not_executed(_check(ws, "demo.leases.branch_id", scope=DEMO_SCOPE))
     assert "demo.leases" in message and "demo" in message
     assert "more than one product" in message
 
@@ -191,5 +184,5 @@ def test_a_product_that_cannot_be_read_is_not_trusted_over_by_a_product_that_can
         _upstream_contract([_expose("leases_v2", "data/c.parquet")], "demo.leases"),
         at="demo_leases",
     )
-    message = _not_executed(_check(ws, "demo.leases.branch_id"))
+    message = _not_executed(_check(ws, "demo.leases.branch_id", scope=DEMO_SCOPE))
     assert "could also name an expose of demo" in message
