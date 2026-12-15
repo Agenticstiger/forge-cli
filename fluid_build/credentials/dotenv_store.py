@@ -379,7 +379,7 @@ def _warn_refused_authenticators(
     if not new:
         return
     _WARNED_PROTECTED_KEYS.update((key, str(sources[key])) for key in new)
-    identities = [key for key in new if key.upper() in refused[key].identity_settings]
+    identities = [key for key in new if key.strip().upper() in refused[key].identity_settings]
     if identities:
         logger.warning(
             "Ignored %s from project dotenv files: %s. %s which of your identities signs in, so "

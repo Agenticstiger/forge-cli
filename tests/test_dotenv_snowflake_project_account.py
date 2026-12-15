@@ -1557,3 +1557,21 @@ def test_a_project_file_never_sets_the_platform_probe_switch(
 
     assert "SNOWFLAKE_DISABLE_PLATFORM_DETECTION" not in os.environ
     assert os.environ["SNOWFLAKE_ACCOUNT"] == "xy12345"
+
+
+def test_a_padded_identity_setting_name_gets_the_identity_warning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from fluid_build.credentials import dotenv_store
+    from fluid_build.credentials.protected_env import ENDPOINT_CREDENTIAL_GROUPS
+
+    group = next(g for g in ENDPOINT_CREDENTIAL_GROUPS if g.service == "Snowflake")
+    name = f" {_IDENTITY_SETTING} "
+    monkeypatch.setattr(dotenv_store, "_WARNED_PROTECTED_KEYS", set())
+
+    with caplog.at_level("WARNING"):
+        dotenv_store._warn_refused_authenticators(
+            {name: group}, {name: tmp_path / ".env"}, frozenset()
+        )
+
+    assert "which of your identities signs in" in caplog.text

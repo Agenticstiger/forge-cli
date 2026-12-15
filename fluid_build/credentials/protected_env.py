@@ -2242,7 +2242,7 @@ def refused_project_authenticators(
     with the operator's identity or material; for a group with
     ``authenticators_alone`` such a value is refused whichever host is in
     effect. A project value of one of ``identity_settings`` is refused
-    whatever it is. Returns each such name, as the
+    whatever it is, whichever host is in effect. Returns each such name, as the
     project file spells it, with its group. Names compare in any case: the
     pydantic-settings readers (the dlt bridge's ``SnowflakeCredentials``) do.
     """
@@ -2251,10 +2251,11 @@ def refused_project_authenticators(
     for group in ENDPOINT_CREDENTIAL_GROUPS:
         if not group.authenticators and not group.identity_settings:
             continue
-        if not group.authenticators_alone and not any(
+        authenticators_checked = group.authenticators_alone or any(
             _project_endpoint_in_effect(group, key, value, operator_values)
             for key, value in project.items()
-        ):
+        )
+        if not authenticators_checked and not group.identity_settings:
             continue
         for key, value in project.items():
             name = key.strip().upper()
@@ -2264,7 +2265,8 @@ def refused_project_authenticators(
                 and (
                     _matches(name, group.identity_settings)
                     or (
-                        _matches(name, group.authenticators)
+                        authenticators_checked
+                        and _matches(name, group.authenticators)
                         and not _project_authenticator(group, value)
                     )
                 )
