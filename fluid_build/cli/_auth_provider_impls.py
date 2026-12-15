@@ -86,6 +86,14 @@ def _rich_available() -> bool:
     return getattr(_auth, "RICH_AVAILABLE", False)
 
 
+def _snowsql_env() -> Dict[str, str]:
+    """This process's environment for a SnowSQL sign-in, with the Snowflake connector's cloud
+    platform probe off (:mod:`fluid_build.providers._snowflake_sign_in`)."""
+    from fluid_build.providers._snowflake_sign_in import child_environment
+
+    return dict(child_environment(dict(os.environ)))
+
+
 class GoogleCloudAuthProvider(AuthProvider):
     """Google Cloud Platform authentication provider"""
 
@@ -821,11 +829,15 @@ class SnowflakeAuthProvider(AuthProvider):
             ) as progress:
                 task = progress.add_task("Connecting to Snowflake...", total=1)
                 command = ["snowsql"] + connection_params + ["-q", "SELECT CURRENT_USER();"]
-                result = self._run_command(command, capture_output=True, check=False)
+                result = self._run_command(
+                    command, capture_output=True, check=False, env=_snowsql_env()
+                )
                 progress.update(task, completed=1)
         else:
             command = ["snowsql"] + connection_params + ["-q", "SELECT CURRENT_USER();"]
-            result = self._run_command(command, capture_output=True, check=False)
+            result = self._run_command(
+                command, capture_output=True, check=False, env=_snowsql_env()
+            )
 
         if result.returncode == 0:
             return AuthResult(
@@ -871,7 +883,9 @@ class SnowflakeAuthProvider(AuthProvider):
                 connection_params.extend(["-r", self.role])
 
             command = ["snowsql"] + connection_params + ["-q", "SELECT CURRENT_USER();"]
-            result = self._run_command(command, capture_output=True, check=False)
+            result = self._run_command(
+                command, capture_output=True, check=False, env=_snowsql_env()
+            )
 
             if result.returncode == 0:
                 return AuthResult(

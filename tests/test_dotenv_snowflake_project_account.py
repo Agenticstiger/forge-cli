@@ -1511,3 +1511,25 @@ def test_a_project_workload_identity_provider_is_refused_next_to_the_operator_ac
 
     assert _IDENTITY_SETTING not in os.environ
     assert any(_IDENTITY_SETTING in w for w in warnings)
+
+
+@pytest.mark.parametrize("value", ["false", "true"])
+def test_a_project_file_never_sets_the_platform_probe_switch(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    value: str,
+) -> None:
+    # false would keep the connector's cloud platform probe, which signs an AWS STS request with
+    # the operator's credentials: only the operator decides that.
+    _operator_stores(tmp_path / "home", monkeypatch)
+    monkeypatch.delenv("SNOWFLAKE_DISABLE_PLATFORM_DETECTION", raising=False)
+    (project / ".env").write_text(
+        QUICKSTART_ENV + f"SNOWFLAKE_DISABLE_PLATFORM_DETECTION={value}\n"
+    )
+
+    _hydrate_warnings(project, caplog)
+
+    assert "SNOWFLAKE_DISABLE_PLATFORM_DETECTION" not in os.environ
+    assert os.environ["SNOWFLAKE_ACCOUNT"] == "xy12345"

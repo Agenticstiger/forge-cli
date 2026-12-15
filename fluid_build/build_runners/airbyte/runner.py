@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import logging
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar, Dict, FrozenSet, List, Optional
+from typing import Any, ClassVar, ContextManager, Dict, FrozenSet, List, Optional
 
 from fluid_build.api.runner import (
     RunContext,
@@ -660,18 +661,26 @@ def _execute_embedded_mode(
             ctx.source.mode.value if hasattr(ctx.source.mode, "value") else str(ctx.source.mode)
         ).lower()
         force_full_refresh = mode == "full_refresh"
-        try:
-            result = source.read(cache=cache, force_full_refresh=force_full_refresh)
-        except TypeError:
-            # Older PyAirbyte versions don't expose force_full_refresh.
-            # Fall back to the default; the contract author can configure
-            # cursor_field if they hit this path.
-            result = source.read(cache=cache)
-        records_total = (
-            sum(len(stream) for stream in result.streams.values())
-            if hasattr(result, "streams")
-            else 0
-        )
+        # PyAirbyte's Snowflake cache signs in from this process, for the load and
+        # for the counts after it: no cloud platform probe while they run
+        scope: ContextManager[None] = nullcontext()
+        if str(platform).lower() == "snowflake":
+            from fluid_build.providers._snowflake_sign_in import probe_off
+
+            scope = probe_off()
+        with scope:
+            try:
+                result = source.read(cache=cache, force_full_refresh=force_full_refresh)
+            except TypeError:
+                # Older PyAirbyte versions don't expose force_full_refresh.
+                # Fall back to the default; the contract author can configure
+                # cursor_field if they hit this path.
+                result = source.read(cache=cache)
+            records_total = (
+                sum(len(stream) for stream in result.streams.values())
+                if hasattr(result, "streams")
+                else 0
+            )
 
         return RunResult(
             run_id=ctx.run_id,

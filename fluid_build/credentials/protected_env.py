@@ -453,6 +453,9 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "GITHUB_COPILOT_API_KEY_FILE",
         # where the Snowflake provider posts the OAuth client secret
         "SNOWFLAKE_OAUTH_TOKEN_REQUEST_URL",
+        # false keeps the Snowflake connectors' cloud platform probe, which signs an AWS STS
+        # request with the operator's credentials (providers/_snowflake_sign_in.py)
+        "SNOWFLAKE_DISABLE_PLATFORM_DETECTION",
         # python-bigquery sends queries, rows and the bearer token here
         "BIGQUERY_EMULATOR_HOST",
         "ACTIONS_ID_TOKEN_REQUEST_URL",

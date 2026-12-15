@@ -10,14 +10,17 @@ the cloud they run on at each sign-in, for telemetry: instance metadata endpoint
 reads ``disable_platform_detection`` and connector 4 ``platform_detection_timeout_seconds=0``,
 so a sign-in forge makes in this process passes both. A child process (dbt, tofu), and a load
 whose connect call forge does not build (dlt), get ``SNOWFLAKE_DISABLE_PLATFORM_DETECTION=true``,
-which both connectors and gosnowflake read. An operator who set that variable decides for
-themselves. No connector is imported or reached here: each one is a stand-in.
+which both connectors and gosnowflake read. An operator who sets that variable to ``false`` (or
+``0``, ``off``, ``no``) keeps the probe; a project's files may not set it. No connector is
+imported or reached here: each one is a stand-in.
 """
 
 from __future__ import annotations
 
+import logging
 import os
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 from typing import Any, Dict, List
 
 import pytest
@@ -73,8 +76,8 @@ def test_the_provider_s_sign_in_turns_the_probe_off(connect_calls: List[Dict[str
     assert {name: connect_calls[0].get(name) for name in OFF} == OFF
 
 
-@pytest.mark.parametrize("value", ["false", "true"])
-def test_an_operator_who_set_the_switch_decides(
+@pytest.mark.parametrize("value", ["false", "0", " Off ", "NO"])
+def test_an_operator_who_sets_the_switch_off_keeps_the_probe(
     monkeypatch: pytest.MonkeyPatch, connect_calls: List[Dict[str, Any]], value: str
 ) -> None:
     monkeypatch.setenv(SWITCH, value)
@@ -82,6 +85,19 @@ def test_an_operator_who_set_the_switch_decides(
     _sign_in_through_the_provider()
 
     assert not set(OFF) & set(connect_calls[0])
+    assert os.environ[SWITCH] == value
+
+
+@pytest.mark.parametrize("value", ["true", "1", "", "  "])
+def test_any_other_operator_value_still_turns_the_probe_off(
+    monkeypatch: pytest.MonkeyPatch, connect_calls: List[Dict[str, Any]], value: str
+) -> None:
+    # connector 4 takes only ``true``, and a blank value is no choice at all
+    monkeypatch.setenv(SWITCH, value)
+
+    _sign_in_through_the_provider()
+
+    assert {name: connect_calls[0].get(name) for name in OFF} == OFF
     assert os.environ[SWITCH] == value
 
 
@@ -149,6 +165,9 @@ def test_dbt_in_a_container_gets_the_switch(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv(SWITCH, "false")
     assert runner._container_env("snowflake")[SWITCH] == "false"
 
+    monkeypatch.setenv(SWITCH, "1")
+    assert runner._container_env("snowflake")[SWITCH] == "true"
+
 
 def test_dbt_on_this_machine_gets_the_switch(monkeypatch: pytest.MonkeyPatch) -> None:
     from fluid_build.build_runners.dbt import runner
@@ -172,22 +191,183 @@ def test_tofu_gets_the_switch_when_it_signs_in_to_snowflake(
 
     assert build_tofu_env(SnowflakeIacPlugin(), base=base)[SWITCH] == "true"
     assert build_tofu_env(SnowflakeIacPlugin(), base={**base, SWITCH: "false"})[SWITCH] == "false"
+    assert build_tofu_env(SnowflakeIacPlugin(), base={**base, SWITCH: ""})[SWITCH] == "true"
     assert SWITCH not in build_tofu_env(AwsIacPlugin(), base=base)
 
 
 @pytest.mark.parametrize("destination", ["snowflake", "duckdb"])
-def test_a_dlt_load_into_snowflake_runs_with_the_switch(destination: str) -> None:
+def test_a_dlt_load_and_its_row_counts_run_with_the_switch(destination: str) -> None:
     from fluid_build.build_runners.dlt import runner
 
-    seen: Dict[str, Any] = {}
+    seen: List[Any] = []
+
+    class _Client:
+        def __enter__(self) -> "_Client":
+            seen.append(("count", os.environ.get(SWITCH)))
+            return self
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+        def execute_sql(self, sql: str) -> List[List[int]]:
+            return [[3]]
 
     class _Pipeline:
         def run(self, source: Any, **kwargs: Any) -> str:
-            seen["switch"] = os.environ.get(SWITCH)
+            seen.append(("load", os.environ.get(SWITCH)))
             return "loaded"
 
-    assert (
-        runner._run_pipeline(_Pipeline(), [], destination, write_disposition="append") == "loaded"
+        def sql_client(self) -> _Client:
+            return _Client()
+
+    results = runner._load(
+        _Pipeline(), [], destination, ["beds", "plots"], "garden", write_disposition="append"
     )
-    assert seen["switch"] == ("true" if destination == "snowflake" else None)
+
+    expected = "true" if destination == "snowflake" else None
+    assert seen == [("load", expected), ("count", expected), ("count", expected)]
+    assert [result.records for result in results] == [3, 3]
+    assert SWITCH not in os.environ
+
+
+def test_overlapping_loads_keep_the_switch_until_the_last_one_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fluid_build.providers._snowflake_sign_in import probe_off
+
+    monkeypatch.setenv(SWITCH, "1")
+    first, second = probe_off(), probe_off()
+    first.__enter__()
+    second.__enter__()
+    first.__exit__(None, None, None)
+    assert os.environ[SWITCH] == "true"
+    second.__exit__(None, None, None)
+    assert os.environ[SWITCH] == "1"
+
+
+def test_a_singer_target_signs_in_with_the_switch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from fluid_build.build_runners.meltano import runner
+
+    seen: Dict[str, Any] = {}
+
+    class _Process:
+        returncode = 0
+
+        def communicate(self, input: str = "", timeout: Any = None) -> Any:
+            return "", ""
+
+    def popen(argv: List[str], **kwargs: Any) -> _Process:
+        seen["env"] = kwargs.get("env")
+        return _Process()
+
+    monkeypatch.setattr(runner.subprocess, "Popen", popen)
+
+    runner.invoke_target("target-snowflake", config={}, schemas={}, records={}, workdir=tmp_path)
+
+    assert seen["env"][SWITCH] == "true"
+    assert seen["env"]["PATH"] == os.environ["PATH"]
+
+
+def test_a_singer_tap_and_its_discovery_sign_in_with_the_switch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from fluid_build.build_runners.meltano import runner
+
+    seen: List[Any] = []
+
+    def run(argv: List[str], **kwargs: Any) -> Any:
+        seen.append(kwargs.get("env"))
+        return SimpleNamespace(returncode=0, stdout='{"streams": []}', stderr="")
+
+    monkeypatch.setattr(runner.subprocess, "run", run)
+
+    runner.discover_tap_catalog("tap-snowflake", config={}, workdir=tmp_path)
+    runner.invoke_tap("tap-snowflake", config={}, workdir=tmp_path)
+
+    assert len(seen) == 2
+    assert all(env[SWITCH] == "true" for env in seen)
+
+
+def test_a_snowsql_sign_in_runs_with_the_switch() -> None:
+    from fluid_build.cli._auth_provider_impls import SnowflakeAuthProvider
+
+    provider = SnowflakeAuthProvider(
+        {"account": "garden-shed", "user": "GARDENER"}, logging.getLogger("garden")
+    )
+    calls: List[Dict[str, Any]] = []
+
+    def run(command: List[str], **kwargs: Any) -> Any:
+        calls.append({"command": command, **kwargs})
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    provider._run_command = run  # type: ignore[method-assign]
+    provider._check_auth_with_snowsql()
+
+    (query,) = [call for call in calls if "-q" in call["command"]]
+    assert query["env"][SWITCH] == "true"
+
+
+@pytest.mark.parametrize("platform", ["snowflake", "Snowflake"])
+def test_a_pyairbyte_load_into_snowflake_runs_with_the_switch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, platform: str
+) -> None:
+    from fluid_build.build_runners import _credentials
+    from fluid_build.build_runners.airbyte.runner import execute_airbyte_build
+
+    seen: Dict[str, Any] = {}
+
+    class _Source:
+        def select_streams(self, streams: List[str]) -> None:
+            return None
+
+        def select_all_streams(self) -> None:
+            return None
+
+        def read(self, cache: Any = None, **kwargs: Any) -> Any:
+            seen["read"] = os.environ.get(SWITCH)
+            return SimpleNamespace(streams={})
+
+    fake_airbyte = ModuleType("airbyte")
+    fake_airbyte.get_source = lambda *args, **kwargs: _Source()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "airbyte", fake_airbyte)
+    monkeypatch.setattr(_credentials, "make_destination", lambda *args, **kwargs: object())
+    contract = {
+        "fluidVersion": "0.7.3",
+        "kind": "DataProduct",
+        "id": "bronze.garden_beds",
+        "name": "Garden Beds",
+        "metadata": {"layer": "Bronze", "owner": {"team": "garden"}},
+        "builds": [
+            {
+                "id": "ingest",
+                "pattern": "acquisition",
+                "engine": "airbyte",
+                "capabilities": ["full_refresh"],
+                "properties": {
+                    "source": {"kind": "faker", "connection": {}, "mode": "full_refresh"},
+                    "sink": {"format": "snowflake_table"},
+                    "airbyte": {"deployment": {"mode": "embedded"}},
+                },
+                "outputs": ["beds"],
+            }
+        ],
+        "exposes": [
+            {
+                "exposeId": "beds",
+                "kind": "table",
+                "binding": {
+                    "platform": platform,
+                    "format": "snowflake_table",
+                    "location": {"database": "GARDEN", "schema": "BEDS", "table": "PLOTS"},
+                },
+                "contract": {"schema": []},
+            }
+        ],
+    }
+
+    execute_airbyte_build(contract["builds"][0], contract, tmp_path, dry_run=False)
+
+    assert seen.get("read") == "true"
     assert SWITCH not in os.environ

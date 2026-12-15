@@ -29,11 +29,13 @@ import os
 import re
 import sys
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import (
     Any,
     ClassVar,
+    ContextManager,
     Dict,
     FrozenSet,
     List,
@@ -573,39 +575,20 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     # for hook-driven flows. dlt users get destination-side schema
     # validation (built into dlt) and the standard ``verify`` stage's
     # post-apply probes.
+    streams_to_run = list(ctx.source.streams) or [ctx.source.kind]
     try:
-        info = _run_pipeline(pipeline, source_obj, dest_name, write_disposition=write_disposition)
+        stream_results = _load(
+            pipeline,
+            source_obj,
+            dest_name,
+            streams_to_run,
+            dataset_name,
+            write_disposition=write_disposition,
+        )
     except Exception as exc:  # noqa: BLE001
         LOG.error("dlt.pipeline.run.failed err=%s", exc, exc_info=True)
         return _failed_result(ctx, started_at, str(exc), t_start)
-
-    # Compose stream results from the dlt LoadInfo.
-    streams_to_run = list(ctx.source.streams) or [ctx.source.kind]
-    stream_results: List[StreamResult] = []
-    records_total = 0
-    from fluid_build.providers._sql_safety import validate_ident
-
-    for name in streams_to_run:
-        # dlt's LoadInfo doesn't expose per-stream counts directly; use
-        # pipeline schema row counts as a best-effort approximation. The
-        # dataset access pattern below is library-stable.
-        rows = 0
-        try:
-            with pipeline.sql_client() as client:
-                # Best-effort: query each table named after the resource.
-                # Validate identifiers before interpolating; reject anything
-                # that isn't a plain SQL identifier to neutralize injection.
-                table = name.split(".")[-1].lower()
-                safe_dataset = validate_ident(dataset_name)
-                safe_table = validate_ident(table)
-                cur = client.execute_sql(f"SELECT COUNT(*) FROM {safe_dataset}.{safe_table}")
-                rows = int(cur[0][0]) if cur and cur[0] else 0
-        except Exception:  # noqa: BLE001
-            rows = 0
-        records_total += rows
-        stream_results.append(
-            StreamResult(name=name, state=RunState.SUCCEEDED, records=rows, cursor_advanced=False)
-        )
+    records_total = sum(result.records for result in stream_results)
 
     finished_at = utc_now_iso()
     return RunResult(
@@ -731,17 +714,53 @@ _DLT_CREDENTIAL_SECTIONS = (
 )
 
 
-def _run_pipeline(pipeline: Any, source: Any, destination: str, *, write_disposition: str) -> Any:
-    """``pipeline.run`` of ``source``. Into Snowflake, with the connector's cloud
-    platform probe off for the run: dlt builds the connect call itself, so the
-    switch is in the environment while it runs
-    (:mod:`fluid_build.providers._snowflake_sign_in`)."""
-    if _dlt_destination(destination)[1] != "snowflake":
-        return pipeline.run(source, write_disposition=write_disposition)
-    from fluid_build.providers._snowflake_sign_in import probe_off
+def _load(
+    pipeline: Any,
+    source: Any,
+    destination: str,
+    streams: List[str],
+    dataset_name: str,
+    *,
+    write_disposition: str,
+) -> List[StreamResult]:
+    """``pipeline.run`` of ``source``, then each stream's row count. Into Snowflake, both
+    with the connector's cloud platform probe off: dlt builds every connect call
+    itself (the load's, and one per count), so the switch is in the environment
+    while they run (:mod:`fluid_build.providers._snowflake_sign_in`)."""
+    scope: ContextManager[None] = nullcontext()
+    if _dlt_destination(destination)[1] == "snowflake":
+        from fluid_build.providers._snowflake_sign_in import probe_off
 
-    with probe_off():
-        return pipeline.run(source, write_disposition=write_disposition)
+        scope = probe_off()
+    with scope:
+        pipeline.run(source, write_disposition=write_disposition)
+        return _stream_results(pipeline, streams, dataset_name)
+
+
+def _stream_results(pipeline: Any, streams: List[str], dataset_name: str) -> List[StreamResult]:
+    """Each stream's result, its row count read from the destination: dlt's LoadInfo
+    does not expose per-stream counts, so the table named after the resource is
+    counted, best effort (a count that fails is 0)."""
+    from fluid_build.providers._sql_safety import validate_ident
+
+    results: List[StreamResult] = []
+    for name in streams:
+        rows = 0
+        try:
+            with pipeline.sql_client() as client:
+                # Validate identifiers before interpolating; reject anything
+                # that isn't a plain SQL identifier to neutralize injection.
+                table = name.split(".")[-1].lower()
+                safe_dataset = validate_ident(dataset_name)
+                safe_table = validate_ident(table)
+                cur = client.execute_sql(f"SELECT COUNT(*) FROM {safe_dataset}.{safe_table}")
+                rows = int(cur[0][0]) if cur and cur[0] else 0
+        except Exception:  # noqa: BLE001
+            rows = 0
+        results.append(
+            StreamResult(name=name, state=RunState.SUCCEEDED, records=rows, cursor_advanced=False)
+        )
+    return results
 
 
 def _dlt_destination(destination: str) -> Tuple[str, str]:
