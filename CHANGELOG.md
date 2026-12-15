@@ -27,6 +27,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   given. Without Graphviz the DOT text is written, as the contract graph does. The output is
   checked as the contract graph's is (no `..`, no system folder, `--force` to overwrite a file).
   A contract with no `providerActions` exits 1.
+- **`fluid apply` sets grants, column masks and row filters on Snowflake.** Until now the
+  contract's access intent reached Snowflake only as a check in `fluid verify`. Apply now writes
+  it, as resources the provider owns, so a later apply finds nothing to do and removes what the
+  contract no longer declares:
+  - `accessPolicy.grants[]`: each role holds the table privileges `fluid policy compile` gives the
+    permissions (`read` is `SELECT`; `insert`, `update`, `delete` and `write` add the matching
+    privileges), and `USAGE` on the database and schema the product creates. A database or
+    schema the product only references keeps the grants its owner made.
+  - `policy.authz.columnRestrictions[]`: one masking policy per restricted column. `deny` shows
+    the column as NULL to the named roles and `mask` shows `last_four`, `first_four` or `nullify`
+    values.
+  - `policy.authz.rowFilters[]`: one row access policy per table, attached to the table. A role no
+    filter names reads every row, and a role in several filtered principals reads the union.
+  Principals map to roles in `binding.principals` (`group:analysts: ANALYST`); a binding with no
+  `binding.principals` takes a principal written `role:<NAME>` as that role. A restriction covers
+  the roles it names and no others, so the owner of the table and the build that writes it keep
+  reading what they wrote, as long as neither holds a covered role. Membership is
+  `IS_ROLE_IN_SESSION`: a role that holds a covered role through the role hierarchy (a parent
+  such as `SYSADMIN`, when the covered role is granted to it) and is active in the session is
+  covered too, and a build that runs as such a role writes the masked or filtered values. The
+  policies are named `FLUID_MASK_<TABLE>_<COLUMN>_<hash>` and `FLUID_RF_<TABLE>_<hash>`. Tags,
+  tag-based masking and restrictions on a view or an Iceberg table are not set by this release.
+  Two exposes that write one table are refused when either declares grants, restrictions or
+  filters, since each would replace the other's policies.
 
 ### Changed
 
@@ -42,6 +66,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Linux, macOS and Windows), so `tofu init` installs exactly the tested release and
   checks it against the recorded checksums; the pin holds one minor (`~> 2.25.0`) and moves with
   the lock.
+- `fluid apply --ensure-opentofu` installs OpenTofu 1.13.11 (was 1.13.9) and checks the archive
+  against a SHA-256 table in the code, one value per platform, instead of the sums file published
+  beside it. A version set with `FLUID_OPENTOFU_VERSION` is still checked against its release's
+  own sums.
+- Removing a Snowflake grant, masking policy, row access policy or a mask's attachment from a
+  contract no longer needs `--allow-data-loss`: none of them holds rows. This covers the policies
+  of `security.policies` too.
 
 ### Fixed
 
@@ -289,6 +320,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On Windows, the reports and files that forge now writes where they are named end their lines
   with LF, as on other systems. They were written in text mode, which turned each line ending
   into CRLF.
+- **Snowflake: three declarations that nothing applied are refused now.** `fluid validate`,
+  `fluid plan` and `fluid apply` stop with the fix for each:
+  - A principal of `accessPolicy.grants[]`, `columnRestrictions` or `rowFilters` that the Snowflake
+    binding does not map to a role. Add it to the binding's `binding.principals`
+    (`group:analysts: ANALYST`), or map it to `[]` for none. A binding with no
+    `binding.principals` takes `role:<NAME>` as written.
+  - `policy.privacy.masking` on a Snowflake expose (it was a note). No build masks rows while it
+    writes a Snowflake table. Declare `policy.authz.columnRestrictions` with `access: mask`.
+  - `binding.encryption` on a Snowflake binding (it was ignored), `kms: none` apart; a block with
+    no `kms` counts as `product`. A key of your own is Tri-Secret Secure, a Business Critical
+    feature set up for the whole account with Snowflake.
+  Also refused: `access: allow` (a masking policy can only name the roles it covers, so a role it
+  does not know would read the column; use `deny` or `mask`), a row filter that reads a column a
+  restriction masks (Snowflake rejects that combination), and a mask or filter on a view or an
+  Iceberg table, and two exposes that write one table when either declares
+  grants, restrictions or filters (each builds the table, so one would replace the other's
+  policies).
+- **A build that replaces a Snowflake table drops its policies and grants.** `CREATE OR REPLACE
+  TABLE` removes what `fluid apply` attached; the next `fluid apply` puts them back, and until
+  then the table is readable as the build left it. Run `fluid apply` after such a build.
 
 ## [0.50.2] - 2026-12-15
 

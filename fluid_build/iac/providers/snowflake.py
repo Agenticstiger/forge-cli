@@ -57,6 +57,7 @@ from ..naming import safe_ident, tofu_ref
 from ..packaging import ContainerDecision, PackagingResolution, resolve_packaging
 from ..provider_match import is_cloud
 from ..versions import required_providers
+from . import snowflake_governance
 
 _logger = logging.getLogger(__name__)
 
@@ -229,6 +230,62 @@ def _literal_ident(name: Any) -> str:
     return validate_ident(str(name))
 
 
+@dataclass(frozen=True)
+class _Emitted:
+    """Where :func:`_emit_snowflake` put an expose's relation."""
+
+    kind: str  # "snowflake_table" or "snowflake_view"
+    key: str  # its resource name
+    database: Any  # a reference to the database, or its literal name
+    schema: Any  # a reference to the schema, or its literal name
+    placement: _Placement
+    name: str
+    #: The database and schema resources the module creates; ``None`` for a referenced one.
+    db_key: Optional[str]
+    sc_key: Optional[str]
+
+
+def _relation_identity(loc: Any) -> Optional[str]:
+    """What names the relation an expose writes (its database, schema and table or view), or
+    ``None`` when it writes none. Two exposes with one identity share one resource."""
+    if not isinstance(loc, Mapping):
+        return None
+    database, schema = loc.get("database"), loc.get("schema")
+    name = loc.get("table") or loc.get("view")
+    if not (database and schema and name):
+        return None
+    return safe_ident(f"{database}_{schema}_{name}")
+
+
+def validate_snowflake_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
+    """``(errors, warnings)`` for the governance of the contract's Snowflake exposes: every
+    refusal :func:`_emit_governance` raises. ``fluid validate`` runs this, so ``generate iac``
+    finds nothing new."""
+    tables: Dict[int, Tuple[str, List[Tuple[str, str]]]] = {}
+    relations: Dict[int, str] = {}
+    for index, exposure in enumerate(column_types.exposes_of(contract)):
+        binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
+        if not isinstance(binding, Mapping) or not is_cloud(binding, "snowflake"):
+            continue
+        identity = _relation_identity(binding.get("location"))
+        if identity is not None:
+            relations[index] = identity
+        if not _sf_table_binding(binding) or str(binding.get("format") or "").lower() in (
+            _ICEBERG_FORMATS
+        ):
+            continue
+        loc = binding.get("location") or {}
+        tables[index] = (
+            str(loc.get("table") or loc.get("view") or ""),
+            [
+                (str(col.get("name")), _sf_type(col.get("type")))
+                for col in column_types.schema_of(exposure)
+                if isinstance(col, Mapping) and col.get("name")
+            ],
+        )
+    return snowflake_governance.validate_snowflake_governance(contract, tables, relations)
+
+
 class SnowflakeIacPlugin:
     """``IacProviderPlugin`` for Snowflake."""
 
@@ -278,7 +335,8 @@ class SnowflakeIacPlugin:
         packaging = resolve_packaging(contract)
 
         first_loc: Mapping[str, Any] = {}
-        for exposure in contract.get("exposes") or []:
+        claimed: Dict[str, Tuple[str, bool]] = {}
+        for index, exposure in enumerate(contract.get("exposes") or []):
             binding = exposure.get("binding") or {}
             if not is_cloud(binding, "snowflake"):
                 continue
@@ -288,7 +346,7 @@ class SnowflakeIacPlugin:
             fmt = binding.get("format")
             schema_cols = (exposure.get("contract") or {}).get("schema") or []
             placement = _placement(packaging, exposure)
-            _emit_snowflake(
+            emitted = _emit_snowflake(
                 resources,
                 loc,
                 fmt,
@@ -299,6 +357,7 @@ class SnowflakeIacPlugin:
                 properties=binding.get("properties") or {},
                 expose_id=_expose_id(exposure) or "?",
             )
+            _emit_governance(resources, contract, exposure, index, cid, emitted, fmt, claimed)
             _emit_warehouse(resources, loc, cid, placement=placement)
             _emit_iceberg_prereqs(resources, contract, binding, loc, fmt, cid)
         _emit_grants(resources, contract, cid)
@@ -462,8 +521,8 @@ class SnowflakeIacPlugin:
     def provider_block(self) -> Dict[str, Any]:
         """Enable the v2 provider's preview resources the emitter relies on.
 
-        ``snowflake_table`` and the SQL ``procedure`` / ``function`` resources
-        are still preview-gated in the ``snowflakedb/snowflake`` v2 provider;
+        ``snowflake_table``, the column masking policy application and the SQL
+        ``procedure`` / ``function`` resources are still preview-gated in the ``snowflakedb/snowflake`` v2 provider;
         ``tofu`` rejects them unless the feature is named in
         ``preview_features_enabled``. Feature flags only — no credentials, so
         the emitted ``provider {}`` block stays commit-safe.
@@ -472,6 +531,7 @@ class SnowflakeIacPlugin:
             "preview_features_enabled": [
                 "snowflake_function_sql_resource",
                 "snowflake_procedure_sql_resource",
+                "snowflake_table_column_masking_policy_application_resource",
                 "snowflake_table_resource",
             ]
         }
@@ -674,8 +734,10 @@ def _emit_snowflake(
     placement: _Placement = _LEGACY_PLACEMENT,
     properties: Mapping[str, Any] = MappingProxyType({}),
     expose_id: str = "?",
-) -> None:
+) -> Optional[_Emitted]:
     """Emit a Snowflake exposure — its database, schema, and table (or view).
+
+    Returns where the relation went (:class:`_Emitted`), or ``None`` when none was written.
 
     ``tofu`` owns the whole shape: database + schema are infrastructure, and
     the table carries the contract's column schema. ``snowflake_table`` is a
@@ -767,7 +829,16 @@ def _emit_snowflake(
         if table_comment:
             view_body["comment"] = table_comment
         resources.setdefault("snowflake_view", {})[tbl_res] = view_body
-        return
+        return _Emitted(
+            "snowflake_view",
+            tbl_res,
+            db_ref,
+            sc_ref,
+            placement,
+            table,
+            None if placement.database_referenced else db_res,
+            None if placement.schema_referenced else sc_res,
+        )
 
     # The same refusal ``fluid validate`` reports (:func:`validate_snowflake_column_types`).
     refusal, _lossy = _sf_column_type_findings(expose_id, schema_cols)
@@ -806,6 +877,16 @@ def _emit_snowflake(
     if cluster_by:
         table_body["cluster_by"] = cluster_by
     resources.setdefault("snowflake_table", {})[tbl_res] = table_body
+    return _Emitted(
+        "snowflake_table",
+        tbl_res,
+        db_ref,
+        sc_ref,
+        placement,
+        table,
+        None if placement.database_referenced else db_res,
+        None if placement.schema_referenced else sc_res,
+    )
 
 
 #: ``binding.format`` values that mark an Iceberg-table expose (the alias
@@ -1148,6 +1229,73 @@ def _emit_grants(resources: Dict[str, Any], contract: Mapping[str, Any], cid: st
             f"{cid}_grant_{role}_{privilege}_{object_name or object_type or 'account'}"
         )
         resources.setdefault("snowflake_grant_privileges_to_account_role", {})[name] = body
+
+
+def _emit_governance(
+    resources: Dict[str, Any],
+    contract: Mapping[str, Any],
+    exposure: Mapping[str, Any],
+    index: int,
+    cid: str,
+    emitted: Optional[_Emitted],
+    fmt: Any,
+    claimed: Dict[str, Tuple[str, bool]],
+) -> None:
+    """The expose's grants, column masks and row filter (:mod:`snowflake_governance`).
+
+    Compiled for every Snowflake expose, so what Snowflake cannot express is refused even when
+    no relation is written (a view with no body). ``claimed`` holds, for each relation an
+    earlier expose wrote, that expose and whether it declares access: a second expose on the
+    same relation would replace the first one's policies, so it is refused.
+    """
+    binding = exposure.get("binding") or {}
+    schema_cols = (exposure.get("contract") or {}).get("schema") or []
+    is_table = (
+        emitted is not None
+        and emitted.kind == "snowflake_table"
+        and str(fmt or "").lower() not in _ICEBERG_FORMATS
+    )
+    spec = snowflake_governance.compile_governance(
+        contract,
+        exposure,
+        index,
+        columns=[
+            (str(col.get("name")), _sf_type(col.get("type")))
+            for col in schema_cols
+            if isinstance(col, Mapping) and col.get("name")
+        ],
+        table=emitted.name if emitted else str((binding.get("location") or {}).get("table") or ""),
+        is_table=is_table,
+    )
+    if emitted is None:
+        if spec.grants:
+            _logger.warning(
+                "snowflake: the accessPolicy grants of expose %s are not applied: no relation "
+                "is provisioned for it (a view with no body, or no database and schema).",
+                _expose_id(exposure) or "?",
+            )
+        return
+    identity = _relation_identity(binding.get("location"))
+    if identity is not None:
+        here = f"exposes[{_expose_id(exposure) or index}]"
+        earlier = claimed.get(identity)
+        if earlier is not None and (not spec.empty or earlier[1]):
+            raise snowflake_governance.shared_table_refusal(here, earlier[0])
+        if earlier is None or not spec.empty:
+            claimed[identity] = (here, not spec.empty)
+    if spec.empty:
+        return
+    snowflake_governance.emit_governance(
+        resources,
+        spec,
+        cid=cid,
+        kind=emitted.kind,
+        key=emitted.key,
+        database=emitted.database,
+        schema=emitted.schema,
+        db_key=emitted.db_key,
+        sc_key=emitted.sc_key,
+    )
 
 
 def _emit_from_actions(
