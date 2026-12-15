@@ -26,12 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `binding.principals` maps a principal to its role, or write it `role:<NAME>`),
   `masking_policies` (each `columnRestrictions` column carries an active masking policy, or a
   projection policy for `deny` and `allow`), `row_access_policy` (an expose with `rowFilters`
-  carries an active row access policy) and `tags` (the attribution tags `fluid apply` sets).
-  A missing grant, policy or tag is CRITICAL (`--strict` fails) with the `GRANT` or the apply
-  that restores it; a grant the contract does not declare is listed, not failed. A dbt table
-  build's `CREATE OR REPLACE` drops a table's grants and tags, so run `fluid apply` after it.
-  Policies are read by kind and state, not by name. A read Snowflake refuses, or an empty
-  policy read by a role that does not own the table, is an error.
+  carries an active row access policy) and `tags` (the attribution tags `fluid apply` sets,
+  checked only on an expose that declares one of the other three, and not on a view its build
+  creates). A product that declares none of them is verified as before. A missing grant,
+  policy or tag is CRITICAL (`--strict` fails) with the `GRANT` or the apply that restores it;
+  a grant the contract does not declare is listed, not failed. A dbt table build's
+  `CREATE OR REPLACE` drops a table's grants and tags, so run `fluid apply` after it. Policies
+  are read by kind and state, not by name. A grant or policy read Snowflake refuses, or an empty
+  policy read by a role that does not own the table, is an error; a tag read it refuses leaves
+  the `tags` row not checked.
 - `SnowflakeConnection` takes `login_timeout` and `network_timeout`, passed to the connector
   only when a caller sets them.
 - The SQL/1 date moves (`ADD_DAYS`, `ADD_MONTHS`, `ADD_YEARS`: 34 vectors, 66 cases) run on a
@@ -108,6 +111,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fluid policy compile` warns, naming the grant. It used to apply to every expose, in policy
   compile, the GCP and Databricks emitters and the MCP gateway's row-filter readers. Omit
   `resources` to grant on every expose.
+- `fluid validate` warns on an `accessPolicy` grant whose `resources` scope it cannot read (not
+  `$.exposes[*]` or an expose by id, an empty list included), naming the grant, so `--strict` and
+  `fluid ship` stop on it on every platform. `fluid policy compile` binds such a grant to no
+  expose; only GCP and Databricks contracts (whose emitters refuse it) and a Kafka topic used to
+  say so, and a Snowflake, AWS or local contract with the schema's own example scope passed.
 - `fluid policy compile` grants a Snowflake Iceberg table cataloged in AWS Glue in Snowflake and
   in Glue, in the Glue database it lives in (`location.glue_database`, else
   `location.database`). It used to compile only an AWS grant, on a Glue table named after the
@@ -130,6 +138,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument, which fails when Dagster loads the file. The Snowflake Prefect flow's `__main__`
   block printed with `success()` and `cprint()`, which the generated file never defines; it
   uses `print()`.
+- `fluid apply --mode amend-and-build` and `--mode replace-and-build` on the OpenTofu engine now
+  apply the module a second time after a dbt build when the contract governs a BigQuery table with
+  row filters or column restrictions. dbt-bigquery builds a `table` model, and an `incremental`
+  model under `--full-refresh`, with CREATE OR REPLACE TABLE, which drops the table's row access
+  policies and, with the new schema, its column policy tags; a filtered or restricted reader then
+  read every row and column until the next apply. The second apply declares them again and keeps the
+  data-loss gate on, so a change that would replace the table is refused, not run: the run then
+  fails with `apply_governance_after_build_refused`, which says a governed table the build rebuilt
+  stays without them and that `--allow-data-loss` does not apply to that step. That happens when the
+  dbt model does not build the contract's schema, for example a NULLABLE column where the contract
+  marks it required. With a saved plan (`fluid plan --tofu`), the second apply plans afresh from the
+  plan's verified contract, since the saved plan was made before the build, and it reports nothing
+  more to the Command Center. Only a dbt project the run builds itself on the GCP module counts:
+  inline `properties.sql` runs as forge's own build, whose BigQuery load keeps the policies, and a
+  dbt job runs in its Databricks workspace. Between the build and that apply the table is still
+  readable without them; an `incremental` model with the `merge` or `insert_overwrite` strategy, run
+  without `--full-refresh`, keeps them throughout.
 
 
 - A Snowflake login built from credentials an MCP caller sent inline no longer probes this

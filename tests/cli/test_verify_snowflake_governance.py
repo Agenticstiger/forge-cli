@@ -330,11 +330,55 @@ def test_no_tags_are_expected_when_the_product_owns_no_schema() -> None:
     assert "tags" not in dims
 
 
-def test_an_expose_that_declares_nothing_gets_no_dimension() -> None:
-    contract = _with(accessPolicy={"grants": []})
-    contract["exposes"][0]["policy"] = {}
-    with patch.object(gov, "_product_owns_a_schema", return_value=False):
-        assert _dims(FakeSnowflake(), contract) == {}
+def _declares_nothing(**binding: Any) -> Dict[str, Any]:
+    """A product that declares no grant, masking rule or row filter, on a schema it owns."""
+    contract = copy.deepcopy(CONTRACT)
+    del contract["accessPolicy"]
+    expose = contract["exposes"][0]
+    del expose["policy"]
+    del expose["binding"]["principals"]
+    expose["binding"].update(binding)
+    return contract
+
+
+VIEW = {
+    "format": "snowflake_view",
+    "location": {"database": "LIBRARY", "schema": "LENDING", "view": "LOANS"},
+}
+
+
+@pytest.mark.parametrize("binding", [{}, VIEW], ids=["table", "view"])
+def test_an_expose_that_declares_nothing_gets_no_dimension_and_no_read(
+    binding: Dict[str, Any],
+) -> None:
+    """A product that declares no governance is verified as before governance rows existed:
+    attribution tags are what apply sets, not something the contract declares."""
+    fake = FakeSnowflake(grants=[], policies=[], tags=[])
+    assert gov._product_owns_a_schema(_declares_nothing(**binding))
+    assert _dims(fake, _declares_nothing(**binding)) == {}
+    assert fake.calls == []
+
+
+def test_an_unreadable_tag_read_is_not_checked_and_not_an_error() -> None:
+    dimension = _dims(FakeSnowflake(refuse="SELECT TAG_NAME"))["tags"]
+    assert dimension == {
+        "status": "skip",
+        "message": "not checked: could not read the table's tags (Snowflake error 2003)",
+    }
+
+
+def test_a_view_the_build_creates_has_its_tags_skipped() -> None:
+    """``fluid apply`` creates no view without a body (a dbt model is the build's), so it sets
+    no tag on one; a view whose binding carries its body is created and tagged."""
+    built = _with(exposes__0__binding__format=VIEW["format"])
+    built["exposes"][0]["binding"]["location"] = dict(VIEW["location"])
+    fake = FakeSnowflake(tags=[])
+    dimension = _dims(fake, built)["tags"]
+    assert dimension["status"] == "skip"
+    assert "fluid apply does not create this view" in dimension["message"]
+    assert not [sql for sql, _ in fake.calls if sql.startswith("SELECT TAG_NAME")]
+    built["exposes"][0]["binding"]["location"]["query"] = "SELECT 1 AS LOAN_ID"
+    assert _dims(FakeSnowflake(tags=[]), built)["tags"]["status"] == "fail"
 
 
 def test_a_failed_dimension_makes_the_result_critical() -> None:
@@ -522,3 +566,67 @@ def test_the_console_shows_governance_read_before_an_unreadable_one(
     assert "Grants (Snowflake accessPolicy)" in out
     assert "role LIBRARY_READER does not hold SELECT" in out
     assert "NOT CHECKED" in out
+
+
+# -- the exit code of fluid verify --------------------------------------------------------
+
+
+def _verify_exit(tmp_path: Any, contract: Dict[str, Any], fake: FakeSnowflake, strict: bool) -> int:
+    """``fluid verify`` on ``contract`` against ``fake``, through the real Snowflake verifier."""
+    import argparse
+    import logging
+
+    from fluid_build.cli.verify import run
+
+    contract_file = tmp_path / "contract.fluid.yaml"
+    contract_file.write_text("id: library.loans\n")
+    args = argparse.Namespace(
+        contract=str(contract_file),
+        expose_id=None,
+        strict=strict,
+        out=None,
+        show_diffs=False,
+        env=None,
+    )
+    _Connection.fake = fake
+    with (
+        patch("fluid_build.cli.verify.load_contract_with_overlay", return_value=contract),
+        patch(
+            "fluid_build.providers.snowflake.util.config.resolve_snowflake_settings",
+            return_value={"account": "garden-shed", "warehouse": "WH", "user": "GARDENER"},
+        ),
+        patch("fluid_build.providers.snowflake.util.config.get_connection_params", return_value={}),
+        patch("fluid_build.providers.snowflake.connection.SnowflakeConnection", _Connection),
+    ):
+        return run(args, logger=logging.getLogger("test"))
+
+
+@pytest.mark.parametrize("binding", [{}, VIEW], ids=["table", "view"])
+@pytest.mark.parametrize(
+    "fake",
+    [FakeSnowflake(tags=[]), FakeSnowflake(refuse="SELECT TAG_NAME")],
+    ids=["untagged", "tags-unreadable"],
+)
+@pytest.mark.parametrize("strict", [True, False], ids=["strict", "not-strict"])
+def test_a_product_that_declares_no_governance_keeps_its_exit_code(
+    tmp_path: Any, binding: Dict[str, Any], fake: FakeSnowflake, strict: bool
+) -> None:
+    """A matching table or a dbt-built view exits 0, as before governance rows existed, however
+    its attribution tags stand."""
+    assert _verify_exit(tmp_path, _declares_nothing(**binding), fake, strict) == 0
+
+
+def test_a_declared_product_missing_a_tag_still_fails_strict(tmp_path: Any) -> None:
+    assert _verify_exit(tmp_path, CONTRACT, FakeSnowflake(tags=[]), strict=True) == 1
+    assert _verify_exit(tmp_path, CONTRACT, FakeSnowflake(tags=[]), strict=False) == 0
+
+
+def test_a_declared_product_whose_tags_cannot_be_read_does_not_fail(tmp_path: Any) -> None:
+    unreadable = FakeSnowflake(refuse="SELECT TAG_NAME")
+    assert _verify_exit(tmp_path, CONTRACT, unreadable, strict=True) == 0
+
+
+def test_a_tag_row_that_breaks_is_not_checked_never_an_error() -> None:
+    with patch.object(gov, "_product_owns_a_schema", side_effect=RuntimeError("packaging")):
+        dimension = _dims(FakeSnowflake())["tags"]
+    assert dimension == {"status": "skip", "message": "not checked: RuntimeError"}
