@@ -265,6 +265,10 @@ class SnowflakeIacPlugin:
     # Every SNOWFLAKE_* variable reaches tofu (iac/credentials.py), the TOML
     # config path and workload identity settings included.
     credential_env_prefixes = ("SNOWFLAKE_",)
+    # The provider version and its checksums, written next to every module before
+    # ``tofu init`` (iac/module.py::write_dependency_lock), so a workspace installs the
+    # version this emitter was tested against, never a newer minor that renames a field.
+    dependency_lock = "snowflake.terraform.lock.hcl"
 
     def emit(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
@@ -399,8 +403,11 @@ class SnowflakeIacPlugin:
 
         Each address lines up with what :meth:`emit` produced. The v2
         provider's import ids vary by resource: a database is its bare name,
-        a schema / view is the quoted-identifier path (``"db"."schema"``),
-        and a table is the pipe-delimited ``db|schema|table``.
+        and a schema, view or table is the quoted-identifier path
+        (``"db"."schema"``, ``"db"."schema"."table"``). Provider 2.24 moved the
+        table from the pipe-delimited ``db|schema|table`` to that path, and
+        since then importing a table that does not exist fails instead of
+        recording an empty one.
 
         **REFERENCED containers are never import candidates** (RFC file 5).
         ``_adopt_existing`` runs on every apply; left ungated it would
@@ -449,7 +456,7 @@ class SnowflakeIacPlugin:
                     if _expose_view_statement(loc) is not None:
                         _add(f"snowflake_view.{tkey}", f'"{database}"."{schema}"."{table}"')
                 else:
-                    _add(f"snowflake_table.{tkey}", f"{database}|{schema}|{table}")
+                    _add(f"snowflake_table.{tkey}", f'"{database}"."{schema}"."{table}"')
         return blocks
 
     def provider_block(self) -> Dict[str, Any]:
@@ -638,6 +645,24 @@ def _task_schedule(raw: Any) -> Dict[str, Any]:
     return {"using_cron": _USING_CRON_RE.sub("", text)}
 
 
+#: ``snowflake_table`` properties forge never sets, left as Snowflake has them. Provider
+#: 2.24 added them: an unset one reads ``"default"`` (``change_tracking``: null), while
+#: ``tofu import`` reads the table's real ``"false"``. So the first plan after a
+#: brownfield adoption updated four of them in place and replaced the table for
+#: ``is_transient``, which forces a new resource: a DROP of a table holding data
+#: (measured on 2.25.0; 2.23 adopted the same table with no replacement). A state that
+#: 2.24 upgraded from 2.23 holds ``"default"``, so a pinned ``"false"`` would replace
+#: those tables instead. A stream turns ``change_tracking`` on, and a build engine can
+#: turn on schema evolution; forge does not fight either.
+_TABLE_PROPERTIES_LEFT_TO_SNOWFLAKE = (
+    "is_transient",
+    "change_tracking",
+    "enable_schema_evolution",
+    "error_logging",
+    "row_timestamp",
+)
+
+
 def _emit_snowflake(
     resources: Dict[str, Any],
     loc: Mapping[str, Any],
@@ -757,7 +782,8 @@ def _emit_snowflake(
             {
                 "name": col.get("name"),
                 "type": _sf_type(col.get("type")),
-                "nullable": not col.get("required", False),
+                # Provider 2.24 replaced ``nullable`` with ``not_null``, its inverse.
+                "not_null": bool(col.get("required", False)),
                 # Per-column ``comment`` — absorbed from the retired
                 # Snowflake Horizon registrar's ``columns[].comment``.
                 # Snowflake surfaces this in DESC TABLE + Snowsight.
@@ -772,7 +798,7 @@ def _emit_snowflake(
         # fights the build's CREATE OR REPLACE (e.g. NUMBER(38,0) vs a
         # dbt-computed NUMBER(19,6) — Snowflake rejects the scale change).
         # ``fluid verify`` is the gate that checks the live table vs contract.
-        "lifecycle": {"ignore_changes": ["column"]},
+        "lifecycle": {"ignore_changes": ["column", *_TABLE_PROPERTIES_LEFT_TO_SNOWFLAKE]},
     }
     if table_comment:
         table_body["comment"] = table_comment
