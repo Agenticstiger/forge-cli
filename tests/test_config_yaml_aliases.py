@@ -24,6 +24,7 @@ import pytest
 
 from fluid_build.config_manager import FluidConfig, UntrustedCatalogEndpoint
 from fluid_build.errors import ConfigurationError
+from tests._pyyaml_releases import RELEASES, flatten_mapping_6_0_4
 
 pytestmark = pytest.mark.unit
 
@@ -388,6 +389,17 @@ _BOMBS = {
     "wrapped-merge-keys": _wrapped_merge_laughs(10, 4, 33),
 }
 
+# What refuses each: the alias budget, or before it the merge rules every forge loader keeps
+# (``fluid_build.util.safe_yaml``): a merge bomb repeats one mapping in a merge, or repeats
+# ``<<`` in a mapping, and PyYAML releases read both differently, so they are refused at once.
+_REFUSED_BY = {
+    "aliases": "excessive aliasing",
+    "merge-keys": "found a mapping this merge brings twice",
+    "narrow-merge-keys": "found a mapping this merge brings twice",
+    "sequence-merge-keys": "found a second merge key",
+    "wrapped-merge-keys": "found a mapping this merge brings twice",
+}
+
 
 def _market_file(checkout: Path, which: str) -> Path:
     return {
@@ -404,7 +416,7 @@ def test_nested_aliases_past_the_budget_are_refused_naming_the_file(checkout, la
     with pytest.raises(ConfigurationError, match=f"Failed to parse {layer} configuration") as e:
         FluidConfig()
 
-    assert "excessive aliasing" in str(e.value)
+    assert _REFUSED_BY[bomb] in str(e.value)
     assert str(path) in str(e.value)
 
 
@@ -422,9 +434,9 @@ def test_a_market_file_with_nested_aliases_is_refused_naming_the_file(
 
     assert "x-laughs" not in config
     assert config["catalogs"] != ["datahub"]  # nothing of the file was merged
-    assert "excessive aliasing" in caplog.text
+    assert _REFUSED_BY[bomb] in caplog.text
     # The checkout's file is named as the loader opens it, relative to the checkout.
-    assert f"{path if which == 'operator' else 'market.yaml'}: document" in caplog.text
+    assert str(path if which == "operator" else "market.yaml") in caplog.text
 
 
 _CHILD = """
@@ -451,37 +463,50 @@ print(f"returned after {time.monotonic() - start:.3f}s")
 """
 
 
-@pytest.mark.parametrize(
-    "bomb",
-    [_laughs, _merge_laughs, _sequence_merge_laughs],
-    ids=["aliases", "merge-keys", "sequence-merge-keys"],
-)
-@pytest.mark.parametrize(
+# The loaders a child process runs, each on the file it reads.
+_EACH_CHILD_LOADER = pytest.mark.parametrize(
     ("loader", "name"),
     [("config", "fluid.config.yaml"), ("market", "market.yaml")],
     ids=["project-config", "checkout-market-file"],
 )
-def test_a_depth_nine_alias_bomb_is_refused_within_seconds(checkout, loader, name, bomb):
+
+
+@pytest.mark.parametrize(
+    ("bomb", "refused_by"),
+    [
+        (_laughs, _REFUSED_BY["aliases"]),
+        (_merge_laughs, _REFUSED_BY["merge-keys"]),
+        (_sequence_merge_laughs, _REFUSED_BY["sequence-merge-keys"]),
+    ],
+    ids=["aliases", "merge-keys", "sequence-merge-keys"],
+)
+@_EACH_CHILD_LOADER
+def test_a_depth_nine_alias_bomb_is_refused_within_seconds(
+    checkout, loader, name, bomb, refused_by
+):
     # About 9**9 = 387 million values (or merged pairs) once expanded, from a
     # few hundred bytes. Run in a child process under a timeout (and, where the
     # platform allows, a memory cap), so that a regression fails this test
     # instead of hanging the run.
-    _a_child_refuses(checkout, loader, name, bomb(9), max_bytes=1024)
+    _a_child_refuses(checkout, loader, name, bomb(9), max_bytes=1024, refused_by=refused_by)
 
 
-@pytest.mark.parametrize(
-    ("loader", "name"),
-    [("config", "fluid.config.yaml"), ("market", "market.yaml")],
-    ids=["project-config", "checkout-market-file"],
-)
+@_EACH_CHILD_LOADER
 def test_a_wrapped_merge_bomb_is_refused_within_seconds(checkout, loader, name):
     # 2.8 KB: a loader that charged a copy of an inline mapping as plain decodes never refuses
     # it (about 0.5 GB and a second here, gigabytes for a few hundred bytes more). Same child
     # process, timeout and memory cap.
-    _a_child_refuses(checkout, loader, name, _wrapped_merge_laughs(11, 4, 40), max_bytes=4096)
+    _a_child_refuses(
+        checkout,
+        loader,
+        name,
+        _wrapped_merge_laughs(11, 4, 40),
+        max_bytes=4096,
+        refused_by=_REFUSED_BY["wrapped-merge-keys"],
+    )
 
 
-def _a_child_refuses(checkout, loader, name, text, *, max_bytes):
+def _a_child_refuses(checkout, loader, name, text, *, max_bytes, refused_by):
     import os
     import re
     import subprocess
@@ -501,7 +526,7 @@ def _a_child_refuses(checkout, loader, name, text, *, max_bytes):
 
     assert child.returncode == 0, child.stderr[-2000:]
     named = str(path) if loader == "config" else name  # market.yaml is opened relative to cwd
-    assert f"{named}: document contains excessive aliasing" in child.stdout, child.stdout
+    assert named in child.stdout and refused_by in child.stdout, child.stdout
     seconds = float(re.search(r"returned after ([0-9.]+)s", child.stdout).group(1))
     assert seconds < 5, child.stdout
 
@@ -572,7 +597,7 @@ merge-of-merge:
   <<: [*chained, *b]
   auth: {type: none}
 blocks:
-""" + "".join(f"  b{i}:\n    <<: [*a, *b]\n    own: {i}\n" for i in range(200)) + _merge_laughs(3)
+""" + "".join(f"  b{i}:\n    <<: [*a, *b]\n    own: {i}\n" for i in range(200))
 
 
 # ── what a merge key means, whichever PyYAML is installed ────────────────
@@ -614,79 +639,40 @@ def _yaml_1_1_load(text: str):
     return merged(yaml.load(text, Loader=_Plain))
 
 
-def _flatten_mapping_pyyaml_6_0_4(self, node):
-    """PyYAML 6.0.4's ``SafeConstructor.flatten_mapping`` (lib/yaml/constructor.py), to run
-    the loader against a PyYAML that has it, whichever one is installed. The loop is PyYAML's
-    own, line for line: Copyright (c) 2017-2021 Ingy döt Net, (c) 2006-2016 Kirill Simonov,
-    MIT license (the notice is in ``fluid_build/config_manager.py``)."""
-    import yaml
-    from yaml.constructor import ConstructorError
-
-    merge = []
-    merge_key_ids = set()
-    index = 0
-    while index < len(node.value):
-        key_node, value_node = node.value[index]
-        if key_node.tag == "tag:yaml.org,2002:merge":
-            del node.value[index]
-            if isinstance(value_node, yaml.MappingNode):
-                self.flatten_mapping(value_node)
-                for pair in value_node.value:
-                    if (key_id := id(pair[0].value)) not in merge_key_ids:
-                        merge_key_ids.add(key_id)
-                        merge.append(pair)
-            elif isinstance(value_node, yaml.SequenceNode):
-                for subnode in value_node.value:
-                    if not isinstance(subnode, yaml.MappingNode):
-                        raise ConstructorError(
-                            "while constructing a mapping",
-                            node.start_mark,
-                            "expected a mapping for merging, but found %s" % subnode.id,
-                            subnode.start_mark,
-                        )
-                    self.flatten_mapping(subnode)
-                    for pair in subnode.value:
-                        if (key_id := id(pair[0].value)) not in merge_key_ids:
-                            merge_key_ids.add(key_id)
-                            merge.append(pair)
-            else:
-                raise ConstructorError(
-                    "while constructing a mapping",
-                    node.start_mark,
-                    "expected a mapping or list of mappings for merging, but found %s"
-                    % value_node.id,
-                    value_node.start_mark,
-                )
-        elif key_node.tag == "tag:yaml.org,2002:value":
-            key_node.tag = "tag:yaml.org,2002:str"
-            index += 1
-        else:
-            index += 1
-    if merge:
-        node.value = merge + node.value
-
-
-@pytest.fixture(params=["installed-pyyaml", "pyyaml-6.0.4-merge-copy"])
+@pytest.fixture(params=sorted(RELEASES))
 def pyyaml(request, monkeypatch):
-    """The installed PyYAML, and the installed one with 6.0.4's merge copy swapped in."""
-    import yaml
-
-    if request.param == "pyyaml-6.0.4-merge-copy":
-        monkeypatch.setattr(
-            yaml.constructor.SafeConstructor, "flatten_mapping", _flatten_mapping_pyyaml_6_0_4
-        )
+    """The installed PyYAML, and the installed one with 6.0.4's or 6.0.5's merge copy in."""
+    RELEASES[request.param](monkeypatch)
     return request.param
 
 
 _ORDER = "a: &a {timeout: 30}\nb: &b {timeout: 60}\nc: &c {timeout: 3}\nr:\n  <<: [*b, *a]\n"
 
 
-def test_two_merge_keys_in_one_mapping_and_an_equals_key_read_as_pyyaml_has_always_read_them():
+def test_two_merge_keys_in_one_mapping_are_refused_and_an_equals_key_is_a_plain_key():
+    import yaml
+
     from fluid_build.config_manager import load_config_file
 
+    # PyYAML 6.0.3 merges both and 6.0.5 only the last, so the file is refused on every release.
     two = "a: &a {timeout: 30}\nb: &b {timeout: 60}\nr:\n  <<: *a\n  <<: *b\n"
-    assert load_config_file(two, "f.yaml")["r"] == {"timeout": 60}  # the later merge key wins
+    with pytest.raises(yaml.YAMLError, match="found a second merge key"):
+        load_config_file(two, "f.yaml")
+    listed = "a: &a {timeout: 30}\nb: &b {timeout: 60}\nr:\n  <<: [*b, *a]\n"
+    assert load_config_file(listed, "f.yaml")["r"] == {"timeout": 60}  # the fix: one list
     assert load_config_file("r:\n  =: 1\n", "f.yaml") == {"r": {"=": 1}}  # ``=`` is a plain key
+
+
+def test_a_refused_merge_in_a_config_file_quotes_no_credential():
+    import yaml
+
+    from fluid_build.config_manager import load_config_file
+
+    url = "https://ops:hunter2secretvalue@db.test/x"  # pragma: allowlist secret
+    text = "b: &b {x: 1}\nc: {<<: [*b, *b], url: '" + url + "'}\n"
+    with pytest.raises(yaml.YAMLError, match="brings twice") as refused:
+        load_config_file(text, "f.yaml")
+    assert "hunter2" not in str(refused.value)
 
 
 def test_the_reference_reads_a_list_of_merges_first_mapping_first():
@@ -702,9 +688,7 @@ def test_the_simulated_pyyaml_6_0_4_reads_a_list_of_merges_as_issue_953_reports(
     # mapping win for a key longer than one character, and the first for a one-character key.
     import yaml
 
-    monkeypatch.setattr(
-        yaml.constructor.SafeConstructor, "flatten_mapping", _flatten_mapping_pyyaml_6_0_4
-    )
+    monkeypatch.setattr(yaml.constructor.SafeConstructor, "flatten_mapping", flatten_mapping_6_0_4)
     assert yaml.safe_load(_ORDER)["r"] == {"timeout": 30}
     assert yaml.safe_load(_ORDER.replace("timeout", "t"))["r"] == {"t": 60}
 
@@ -734,29 +718,30 @@ def test_merge_key_bombs_are_refused_whichever_pyyaml_copies_the_merge(pyyaml, b
 
     with pytest.raises(yaml.YAMLError) as refused:
         load_config_file(_BOMBS[bomb], "f.yaml")
-    assert str(refused.value).startswith("f.yaml: document contains excessive aliasing")
+    assert _REFUSED_BY[bomb] in str(refused.value)
 
 
 @pytest.mark.parametrize(
-    "bomb",
-    [_merge_laughs(9), _sequence_merge_laughs(7)],
+    ("bomb", "refused_by"),
+    [
+        (_merge_laughs(9), _REFUSED_BY["merge-keys"]),
+        (_sequence_merge_laughs(7), _REFUSED_BY["sequence-merge-keys"]),
+    ],
     ids=["depth-9-merge-keys", "depth-7-sequence-merge-keys"],
 )
-def test_a_deep_merge_bomb_is_refused_on_pyyaml_6_0_4s_merge_copy(monkeypatch, bomb):
-    # In this process, which is safe only because 6.0.4's copy drops the duplicates (and the
-    # depth is kept where a miss costs seconds, not minutes): a loader that left the copy to
-    # PyYAML would see nothing to refuse there and return.
+def test_a_deep_merge_bomb_is_refused_on_pyyaml_6_0_4s_merge_copy(monkeypatch, bomb, refused_by):
+    # In this process: the merge rules refuse a merge that brings one mapping twice, or a second
+    # ``<<``, before anything is copied, whichever release's copy is swapped in (and the depth
+    # is kept where a miss costs seconds, not minutes).
     import time
 
     import yaml
 
     from fluid_build.config_manager import load_config_file
 
-    monkeypatch.setattr(
-        yaml.constructor.SafeConstructor, "flatten_mapping", _flatten_mapping_pyyaml_6_0_4
-    )
+    monkeypatch.setattr(yaml.constructor.SafeConstructor, "flatten_mapping", flatten_mapping_6_0_4)
     start = time.monotonic()
-    with pytest.raises(yaml.YAMLError, match="excessive aliasing"):
+    with pytest.raises(yaml.YAMLError, match=refused_by):
         load_config_file(bomb, "f.yaml")
     assert time.monotonic() - start < 5
 
@@ -795,22 +780,24 @@ def test_the_config_loader_reads_every_shape_within_the_budget_as_the_merge_type
     import yaml
 
     from fluid_build.config_manager import load_config_file
+    from fluid_build.util.safe_yaml import load_yaml_safe
 
     for text in (_MERGES, _LEGIT, _ANCHORED, _laughs(3), "a: &a !!set {x, y}\nb: *a\n", ""):
         assert load_config_file(text, "f.yaml") == (_yaml_1_1_load(text) or {}), text[:60]
-    for bad in (
-        "a:\n  <<: 1\n",
-        "a:\n  <<: [1]\n",
-        "a: *undefined\n",
-        # two invalid merges in one list: the first listed is the one reported
-        "a0: &a0 {<<: [{<<: [1]}, {<<: 1}]}\n",
-        "a0: &a0 {<<: [{<<: 1}, {<<: [1]}]}\n",
-    ):
+    # Two invalid merges in one list: the first listed is the one reported, as PyYAML 6.0.3
+    # reports it (6.0.5 walks the list last to first, so ``yaml.safe_load`` is no reference).
+    first_listed = {
+        "a0: &a0 {<<: [{<<: [1]}, {<<: 1}]}\n": "expected a mapping",
+        "a0: &a0 {<<: [{<<: 1}, {<<: [1]}]}\n": "expected a mapping or list of mappings",
+    }
+    for bad in ("a:\n  <<: 1\n", "a:\n  <<: [1]\n", "a: *undefined\n", *first_listed):
         with pytest.raises(yaml.YAMLError) as ours:
             load_config_file(bad, "f.yaml")
-        with pytest.raises(yaml.YAMLError) as theirs:
-            yaml.safe_load(bad)
-        assert str(ours.value) == str(theirs.value), bad
+        with pytest.raises(yaml.YAMLError) as engines:
+            load_yaml_safe(bad)
+        assert str(ours.value) == str(engines.value), bad
+        if bad in first_listed:
+            assert ours.value.problem == f"{first_listed[bad]} for merging, but found scalar", bad
 
 
 def test_the_copy_equals_what_yaml_loaded_for_every_shape_within_the_budget():

@@ -684,9 +684,14 @@ def load_unique(text):
 
 
 def test_a_merge_key_and_a_repeated_key_in_two_mappings_are_not_duplicates():
+    import yaml
+
     assert load_unique("base: &b {a: 1}\nx: {<<: *b, c: 2}\ny: {c: 3}\n")["x"] == {"a": 1, "c": 2}
+    listed = "base: &b {a: 1}\nc: &c {d: 2}\ny: {<<: [*b, *c]}\n"
+    assert load_unique(listed)["y"] == {"a": 1, "d": 2}  # several mappings merge in one list
     two_merges = "base: &b {a: 1}\nc: &c {d: 2}\ny: {<<: *b, <<: *c}\n"
-    assert load_unique(two_merges)["y"] == {"a": 1, "d": 2}  # a merge key may come twice
+    with pytest.raises(yaml.constructor.ConstructorError, match="second merge key"):
+        load_unique(two_merges)  # PyYAML releases read a second merge key differently
     assert load_unique("1: a\n'1': b\n") == {1: "a", "1": "b"}  # a number and a text are two keys
     assert load_unique("a: 1\nb: {a: 1}\nc: [{a: 1}, {a: 2}]\n")["c"] == [{"a": 1}, {"a": 2}]
 
