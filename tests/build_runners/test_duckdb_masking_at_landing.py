@@ -211,6 +211,21 @@ def test_the_dlq_gets_treated_rows_too(tmp_path):
         assert value not in text
 
 
+def test_the_dead_letter_folder_names_the_product_and_build_that_wrote_it(tmp_path):
+    """The retention sweep keeps a run's dead letters for the period of the product this marker
+    names, long after the run record that also names it has aged out."""
+    gates = [{"rule": "range", "column": "id", "max": 2}]
+    rc, record = _run(tmp_path, _contract(tmp_path, DEFAULT_RULES, gates=gates))
+
+    assert rc == 0, record
+    (marker,) = list((tmp_path / ".fluid" / "dlq").rglob(".owner"))
+    assert json.loads(marker.read_text(encoding="utf-8")) == {
+        "build_id": BUILD,
+        "product_id": PRODUCT,
+        "run_id": record["run_id"],
+    }
+
+
 def test_quality_gates_judge_the_source_value_not_the_treated_one(tmp_path):
     """A regex gate on the cleartext format keeps working: had it run on the
     hashes, every row would have failed it."""

@@ -2922,6 +2922,8 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                                 config=DLQConfig.from_dict(quality_config.get("dlq")),
                                 run_id=ctx.run_id,
                                 default_root=Path(ctx.workdir) / ".fluid",
+                                product_id=ctx.product_id,
+                                build_id=ctx.build_id,
                             )
                         for r in bad_rows:
                             record = dict(zip(bad_cols, r, strict=False))
