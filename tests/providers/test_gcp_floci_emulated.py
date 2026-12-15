@@ -1,12 +1,12 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""The GCP emulator lane on floci-gcp: the clients forge-cli uses, and ``fluid verify``.
+"""The GCP emulator lane on floci-gcp: the Google clients, ``fluid verify`` and ``fluid test``.
 
 One floci-gcp container (``tests/_infrastructure/floci_gcp.py``) serves BigQuery, Cloud
 Storage and Pub/Sub. These tests prove each API answers the official Python client, then run
-the real ``fluid verify`` against a BigQuery table on it: a table that matches its contract
-passes ``--strict``, and one missing a declared column fails it.
+the real ``fluid verify`` and ``fluid test`` against a BigQuery table on it: a table that
+matches its contract passes ``--strict``, and one missing a declared column fails it.
 """
 
 from __future__ import annotations
@@ -166,6 +166,33 @@ def test_fluid_verify_strict_compares_a_bigquery_table_with_its_contract(
 
     result = _fluid(
         ["verify", "contract.fluid.yaml", "--strict", "--fail-on-warning"],
+        books_contract["dir"],
+        books_contract["env"],
+    )
+
+    assert result.returncode == returncode, result.stdout + result.stderr
+    assert reported in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("columns", "returncode", "reported"),
+    [
+        (("isbn", "pages"), 0, "All fields match"),
+        (("isbn",), 1, "Field 'pages' is missing from actual schema"),
+    ],
+    ids=["table-matches-its-contract", "table-misses-a-declared-column"],
+)
+def test_fluid_test_strict_checks_a_bigquery_table_at_its_flat_location(
+    floci_gcp: FlociGcp,
+    books_contract: Dict[str, Any],
+    columns: Tuple[str, ...],
+    returncode: int,
+    reported: str,
+) -> None:
+    _books_table(floci_gcp, books_contract["dataset"], columns)
+
+    result = _fluid(
+        ["test", "contract.fluid.yaml", "--provider", "gcp", "--strict", "--no-cache"],
         books_contract["dir"],
         books_contract["env"],
     )
