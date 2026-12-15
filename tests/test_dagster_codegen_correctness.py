@@ -419,3 +419,87 @@ def test_sql_action_without_sql_fails_loudly():
 
     gcp = gcp_gen(_contract("gcp.bigquery.query"), "proj", "us-central1")
     assert "SELECT 1" not in gcp
+
+
+# ---------------------------------------------------------------------------
+# A dependency named twice, a task that depends on itself, and contract ids the
+# schema allows that are not Python names (Snowflake emitters).
+# ---------------------------------------------------------------------------
+
+
+def _compiles(code: str, label: str) -> None:
+    """``compile``, not ``ast.parse``: a repeated keyword argument parses and only
+    fails when the module is compiled, which is when Dagster loads it."""
+    compile(code, label, "exec")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("emitter", ["aws", "sf"])
+def test_a_dependency_named_twice_is_wired_once(emitter):
+    contract = _linear_contract(emitter)
+    contract["orchestration"]["tasks"][1]["dependsOn"] = ["make_bucket", "make_bucket"]
+    code = _fn(emitter)(contract)
+    _compiles(code, emitter)
+    assert_no_undefined_names(code)
+    call = next(line for line in code.splitlines() if "load_table_result = load_table(" in line)
+    assert call.count("dep_make_bucket=") == 1, call
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("emitter", ["aws", "sf"])
+def test_a_task_that_depends_on_itself_keeps_its_other_edges(emitter, caplog):
+    contract = _linear_contract(emitter)
+    contract["orchestration"]["tasks"][1]["dependsOn"] = ["load_table", "make_bucket"]
+    with caplog.at_level("WARNING"):
+        code = _fn(emitter)(contract)
+    _compiles(code, emitter)
+    assert_no_undefined_names(code)
+    call = next(line for line in code.splitlines() if "load_table_result = load_table(" in line)
+    assert "dep_make_bucket=make_bucket_result" in call
+    assert "dep_load_table" not in code
+    assert any("itself" in r.getMessage() for r in caplog.records)
+
+
+def _snowflake_generators():
+    from fluid_build.providers.snowflake.codegen import (
+        generate_dagster_pipeline,
+        generate_prefect_flow,
+    )
+
+    return {
+        "dagster": lambda c: generate_dagster_pipeline(c, "acct", "DB", "WH"),
+        "prefect": lambda c: generate_prefect_flow(c, "acct", "DB", "WH"),
+    }
+
+
+def _contract_with_id(contract_id: str):
+    contract = _linear_contract("sf")
+    contract["id"] = contract_id
+    return contract
+
+
+def _defined_functions(code: str):
+    return [n.name for n in ast.parse(code).body if isinstance(n, ast.FunctionDef)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("engine", ["dagster", "prefect"])
+@pytest.mark.parametrize(
+    "contract_id", ["1orders", "2026-etl", "sales.orders", "my-orders", "class"]
+)
+def test_snowflake_files_compile_for_any_schema_valid_id(engine, contract_id):
+    code = _snowflake_generators()[engine](_contract_with_id(contract_id))
+    _compiles(code, f"{engine}:{contract_id}")
+    assert_no_undefined_names(code)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("engine", ["dagster", "prefect"])
+def test_snowflake_digit_led_id_does_not_take_the_name_of_the_stripped_id(engine):
+    generate = _snowflake_generators()[engine]
+    digit = _defined_functions(generate(_contract_with_id("1orders")))[-1]
+    letter = _defined_functions(generate(_contract_with_id("orders")))[-1]
+    assert digit != letter
+    # A name that starts with a letter is unchanged.
+    assert letter == {"dagster": "orders", "prefect": "orders_flow"}[engine]
+    assert digit == {"dagster": "task_1orders", "prefect": "task_1orders_flow"}[engine]
