@@ -81,11 +81,11 @@ def _project(directory: Path, columns: List[str]) -> Path:
 def _fluid_test(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> List[Dict[str, Any]]:
-    """The checks of ``fluid test`` run in ``project``, through the real command."""
+    """The checks of ``fluid test --cache`` run in ``project``, through the real command."""
     monkeypatch.chdir(project)
     capsys.readouterr()
     try:
-        code = cli_main(["test", "contract.fluid.yaml", "--output", "json"])
+        code = cli_main(["test", "contract.fluid.yaml", "--output", "json", "--cache"])
     except SystemExit as stopped:
         code = stopped.code
     document = json.loads(capsys.readouterr().out)

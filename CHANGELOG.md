@@ -141,6 +141,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the dimensional and Data Vault layouts, which write no schema.yml to alias, to their own
   models).
 
+- `fluid test` and `fluid contract-validation` now read each table's schema live. They reused a
+  schema read in the last hour, so a column dropped after a passing run still matched and the
+  next run passed. `--cache` reuses a schema read in the last `--cache-ttl` seconds, and the
+  checks a cached schema answered (Resource exists, Schema fields, Row count / SLA and a `schema`
+  data-quality rule) then say so, with its age. The JSON report carries it as a `cache` info
+  issue, and the JUnit report as a passing `cache` case that prints it. `--cache-clear` empties
+  the cache whether or not the run uses it. A Databricks table was already read live.
+
 ### Security
 
 - The sign-ins forge makes to Snowflake turn off the connector's cloud platform probe: the
@@ -181,6 +189,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The operating system's login name (`USER`, `LOGNAME`, `LOGIN` or `USERNAME`) is no longer
   taken for the Snowflake user, or for any other setting forge reads under a bare name. A setup
   that signed in with no `SNOWFLAKE_USER` set, because the login name matched the Snowflake user,
+
+- **`fluid test` reads each table's schema live.** To reuse a schema read in the last
+  `--cache-ttl` seconds, as before, add `--cache`. `--no-cache` is the default now and is still
+  accepted.
   now stops with "Snowflake user not specified": set `SNOWFLAKE_USER`.
 - A project `.env` no longer sets `SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER`: `fluid` warns and
   leaves it out. Set it in the shell or CI environment that runs `fluid`, under that name: the

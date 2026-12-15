@@ -271,7 +271,7 @@ class ContractValidator:
         region: Optional[str] = None,
         strict: bool = False,
         check_data: bool = True,
-        use_cache: bool = True,
+        use_cache: bool = False,
         cache_ttl: int = 3600,
         cache_clear: bool = False,
         track_history: bool = True,
@@ -291,11 +291,13 @@ class ContractValidator:
         self.contract: Optional[Dict[str, Any]] = None
         self.report: Optional[ValidationReport] = None
 
-        # Initialize caching
+        # A resource's schema is read live unless the caller opts in to the cache: a cached
+        # schema can predate a change to the table, so a column dropped since it was read would
+        # still match. --cache-clear empties the cache whether or not this run uses it.
         self.use_cache = use_cache
         self.cache = ValidationCache(ttl=cache_ttl) if use_cache else None
-        if cache_clear and self.cache:
-            self.cache.clear()
+        if cache_clear:
+            (self.cache or ValidationCache(ttl=cache_ttl)).clear()
             self.logger.info("Cache cleared")
 
         # Initialize history tracking
@@ -1100,6 +1102,13 @@ class ContractValidator:
         comparison that could not run is a failed rule, not a pass.
         """
         missing_table = any(i.category == "missing_resource" for i in resource_issues)
+        # A schema --cache supplied can predate a change to the table: the outcome says so.
+        cached = [i for i in resource_issues if i.category == "cache"]
+        from_cache = (
+            f" (schema read from the cache, written {cached[0].actual}s ago, --cache)"
+            if cached
+            else ""
+        )
         broken = [
             i
             for i in resource_issues
@@ -1128,6 +1137,7 @@ class ContractValidator:
             else:
                 passed, actual = True, "all contract columns match"
                 message = "Schema conforms to the contract"
+            message += from_cache
             if not passed:
                 self.report.add_issue(
                     severity,
@@ -1463,20 +1473,7 @@ class ContractValidator:
         table_fqn = f"{project}.{dataset}.{table}"
 
         try:
-            # Try to get schema from cache first
-            actual_schema = None
-            if self.cache:
-                actual_schema = self.cache.get_schema(table_fqn, self.provider_name)
-                if actual_schema:
-                    LOG.info(f"✨ Using cached schema for {table_fqn}")
-
-            # If not cached, fetch from provider
-            if actual_schema is None:
-                actual_schema = self.validation_provider.get_resource_schema(expose)
-
-                # Cache the result if caching is enabled
-                if self.cache and actual_schema:
-                    self.cache.set_schema(table_fqn, self.provider_name, actual_schema)
+            actual_schema = self._resource_schema(expose, table_fqn, path)
 
             # Validate the resource using the provider
             result = self.validation_provider.validate_resource(expose, actual_schema)
@@ -1598,22 +1595,9 @@ class ContractValidator:
         expose_id = expose.get("id") or expose.get("exposeId") or "unknown"
 
         try:
-            # Cache lookup. Databricks is always read live: its columns are a free
-            # metadata read, and a cached row count would report an hour-old table
-            # (and write it to a results table) after a build changed it.
-            cache = None if self.provider_name == "databricks" else self.cache
-            actual_schema = None
-            cache_key = self._resource_cache_key(expose, expose_id)
-            if cache and cache_key:
-                actual_schema = cache.get_schema(cache_key, self.provider_name)
-                if actual_schema:
-                    LOG.info("Using cached schema for %s", cache_key)
-
-            # Fetch from provider
-            if actual_schema is None:
-                actual_schema = self.validation_provider.get_resource_schema(expose)
-                if cache and cache_key and actual_schema:
-                    cache.set_schema(cache_key, self.provider_name, actual_schema)
+            actual_schema = self._resource_schema(
+                expose, self._resource_cache_key(expose, expose_id), path
+            )
 
             # Validate
             result = self.validation_provider.validate_resource(expose, actual_schema)
@@ -1706,6 +1690,36 @@ class ContractValidator:
             )
         except Exception:  # noqa: BLE001 - the key is never the reason a validation fails
             return None
+
+    def _resource_schema(self, expose: Dict[str, Any], cache_key: Optional[str], path: str) -> Any:
+        """The bound resource's schema: read live, or with ``--cache`` from an entry written in
+        the last ``--cache-ttl`` seconds.
+
+        A schema the cache answers is reported, with its age, as a ``cache`` info issue: the
+        table may have changed since, so the checks it answered say where their schema came
+        from. Databricks is always read live: its columns are a free metadata read, and a
+        cached row count would report an hour-old table (and write it to a results table) after
+        a build changed it. ``cache_key`` is never printed: for a local file it holds the
+        file's absolute path.
+        """
+        cache = None if self.provider_name == "databricks" else self.cache
+        if cache and cache_key:
+            cached, age = cache.get_schema_and_age(cache_key, self.provider_name)
+            if cached is not None:
+                age = max(age or 0.0, 0.0)  # a clock set back reads as now, never as negative
+                self.report.add_issue(
+                    "info",
+                    "cache",
+                    f"Schema read from the cache, written {age:.0f}s ago (--cache)",
+                    path,
+                    actual=round(age),
+                    suggestion="Run without --cache to read the schema live",
+                )
+                return cached
+        schema = self.validation_provider.get_resource_schema(expose)
+        if cache and cache_key and schema:
+            cache.set_schema(cache_key, self.provider_name, schema)
+        return schema
 
     def _resource_cache_key(self, expose: Dict[str, Any], expose_id: str) -> Optional[str]:
         """Cache identity for an expose's bound resource, ``None`` when it is not cacheable.
@@ -2032,17 +2046,25 @@ Examples:
     p.add_argument(
         "--cache",
         action="store_true",
-        default=True,
-        help="Enable result caching (default: enabled)",
+        default=False,
+        help=(
+            "Reuse a resource schema read in the last --cache-ttl seconds instead of reading it "
+            "live; the report says which checks a cached schema answered (default: off)"
+        ),
     )
 
-    p.add_argument("--no-cache", dest="cache", action="store_false", help="Disable result caching")
+    p.add_argument(
+        "--no-cache",
+        dest="cache",
+        action="store_false",
+        help="Read every resource schema live (the default)",
+    )
 
     p.add_argument(
         "--cache-ttl",
         type=int,
         default=3600,
-        help="Cache time-to-live in seconds (default: 3600 = 1 hour)",
+        help="With --cache, how old a cached schema may be, in seconds (default: 3600 = 1 hour)",
     )
 
     p.add_argument(
@@ -2101,7 +2123,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         region=getattr(args, "region", None),
         strict=getattr(args, "strict", False),
         check_data=not getattr(args, "no_data", False),
-        use_cache=getattr(args, "cache", True),
+        use_cache=getattr(args, "cache", False),
         cache_ttl=getattr(args, "cache_ttl", 3600),
         cache_clear=getattr(args, "cache_clear", False),
         track_history=getattr(args, "track_history", True),

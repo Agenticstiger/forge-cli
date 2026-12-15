@@ -12,7 +12,7 @@ import hashlib
 import json
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from fluid_build.providers.validation_provider import ResourceSchema, ValidationResult
 from fluid_build.util.masked_values import mask_stored
@@ -79,18 +79,25 @@ class ValidationCache:
         Returns:
             ResourceSchema if cached and fresh, None otherwise
         """
+        return self.get_schema_and_age(resource_fqn, provider)[0]
+
+    def get_schema_and_age(
+        self, resource_fqn: str, provider: str
+    ) -> Tuple[Optional[ResourceSchema], Optional[float]]:
+        """The cached schema and how many seconds ago it was written, or ``(None, None)`` when
+        no fresh entry holds one. A caller that reports a check this schema answered says how
+        old it is: the table may have changed since."""
         cache_key = self._get_cache_key(resource_fqn, provider)
         cache_path = self._get_cache_path(cache_key)
 
-        if not cache_path.exists():
-            return None
-
-        # Check if cache is fresh
-        cache_age = time.time() - cache_path.stat().st_mtime
+        try:
+            cache_age = time.time() - cache_path.stat().st_mtime
+        except FileNotFoundError:
+            return None, None
         if cache_age > self.ttl:
-            # Cache expired, remove it
-            cache_path.unlink()
-            return None
+            # Cache expired, remove it (another run may have removed it first)
+            cache_path.unlink(missing_ok=True)
+            return None, None
 
         # Load and parse cache
         try:
@@ -109,7 +116,7 @@ class ValidationCache:
                 for f in data.get("fields", [])
             ]
 
-            return ResourceSchema(
+            schema = ResourceSchema(
                 resource_type=ResourceType(data["resource_type"]),
                 fully_qualified_name=data["fully_qualified_name"],
                 fields=fields,
@@ -118,10 +125,11 @@ class ValidationCache:
                 last_modified=data.get("last_modified"),
                 metadata=data.get("metadata", {}),
             )
+            return schema, cache_age
         except Exception:
             # If cache is corrupted, remove it
-            cache_path.unlink()
-            return None
+            cache_path.unlink(missing_ok=True)
+            return None, None
 
     def set_schema(self, resource_fqn: str, provider: str, schema: ResourceSchema):
         """

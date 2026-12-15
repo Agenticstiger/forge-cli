@@ -200,18 +200,16 @@ Examples:
         help="Write report to file instead of stdout",
     )
 
-    # --- caching ---
+    # --- caching: a table's schema is read live unless --cache is given ---
     p.add_argument(
-        "--no-cache",
-        dest="cache",
-        action="store_false",
-        default=True,
-        help="Disable schema caching",
+        "--cache",
+        action="store_true",
+        help="Reuse a table schema read in the last --cache-ttl seconds; the report says so",
     )
-    p.add_argument(
-        "--cache-ttl", type=int, default=3600, help="Cache TTL in seconds (default: 3600)"
-    )
+    p.add_argument("--no-cache", dest="cache", action="store_false", help="Read live (the default)")
+    p.add_argument("--cache-ttl", type=int, default=3600, help="With --cache, max age in seconds")
     p.add_argument("--cache-clear", action="store_true", help="Clear cache before running")
+    p.set_defaults(cache=False)
 
     # --- drift ---
     p.add_argument(
@@ -436,7 +434,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         region=getattr(args, "region", None),
         strict=getattr(args, "strict", False),
         check_data=not getattr(args, "no_data", False),
-        use_cache=getattr(args, "cache", True),
+        use_cache=getattr(args, "cache", False),
         cache_ttl=getattr(args, "cache_ttl", 3600),
         cache_clear=getattr(args, "cache_clear", False),
         track_history=True,
@@ -629,6 +627,32 @@ def _schema_fields_detail(infos) -> str:
     return f"All contract fields match ({'; '.join(parts)})" if parts else "All fields match"
 
 
+#: The rows a resource's schema answers, so the rows a cached one (``--cache``) answered.
+_SCHEMA_ROWS = ("Resource exists", "Schema fields", "Row count / SLA")
+
+
+def _note_cached_schemas(rows: List[tuple], report) -> List[tuple]:
+    """Say on each row a schema answered that the schema came from the cache, and how old the
+    oldest was: a cached schema can predate a change to the table, so its pass is no live one.
+    A ``schema`` data-quality rule is decided from the same columns, so the Quality tests row
+    says so too when one ran."""
+    cached = [i for i in report.issues if i.category == "cache"]
+    if not cached:
+        return rows
+    noted = set(_SCHEMA_ROWS)
+    if any(getattr(c, "rule_type", None) == "schema" for c in getattr(report, "checks", [])):
+        noted.add("Quality tests")
+    ages = [i.actual for i in cached if isinstance(i.actual, (int, float))]
+    note = f"schema read from the cache for {len(cached)} resource(s)"
+    if ages:
+        note += f", written up to {max(ages):.0f}s ago"
+    note += " (--cache)"
+    return [
+        (status, name, f"{detail}; {note}" if name in noted and status != _SKIP else detail)
+        for status, name, detail in rows
+    ]
+
+
 def _build_check_rows(report) -> List[tuple]:
     """Build ``(status, name, details)`` rows for the results table.
 
@@ -803,7 +827,7 @@ def _build_check_rows(report) -> List[tuple]:
     if drift_issues:
         rows.append((_WARN, "Drift detection", "; ".join(e.message for e in drift_issues)))
 
-    return rows
+    return _note_cached_schemas(rows, report)
 
 
 def _output_plain(report, output_file: Optional[str] = None) -> None:
@@ -983,6 +1007,10 @@ def _output_junit(report, output_file: Optional[str] = None) -> None:
             # JUnit doesn't have "warning" — emit as system-out
             so = ET.SubElement(tc, "system-out")
             so.text = "\n".join(f"[WARN] {i.message}" for i in warns_in_cat)
+        elif cat == "cache":
+            # A schema --cache supplied answered this run: the case says so, and how old it was.
+            so = ET.SubElement(tc, "system-out")
+            so.text = "\n".join(f"[INFO] {i.message}" for i in issues_in_cat)
 
     ts.set("tests", str(total))
     ts.set("failures", str(failures))
