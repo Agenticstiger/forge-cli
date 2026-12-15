@@ -37,8 +37,8 @@ Borrowed:
   gitleaks' decoded segments (MIT, detect/codec/segment.go) and the alignments of Hugging Face
   tokenizers' ``NormalizedString`` (Apache-2.0) do.
 
-Stdlib only, and imported only for a text that holds ESC or a C1 control, so the ``fluid
---help`` path does not load it.
+Stdlib only, and imported only for a text that holds ESC, a C1 control or a character that
+renders as nothing, so the ``fluid --help`` path does not load it.
 """
 
 from __future__ import annotations
@@ -48,11 +48,17 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable
 from typing import NamedTuple
 
+from fluid_build.observability.secret_redactor import INVISIBLE_CHARS
+
 # Every control character a sequence below does not take, ``ESC`` on its own included, except
 # the ones that are whitespace to a pattern too (tab, line feed, vertical tab, form feed,
 # carriage return). A text is read here only when it holds ESC or a C1 control
 # (``secret_redactor._holds_terminal_sequence``); its lone controls then go too.
 LONE_CONTROL_CLASS = r"[\x00-\x08\x0e-\x1f\x7f-\x9f]"
+# The characters that render as nothing (Unicode format characters and the other
+# default-ignorable code points, ``secret_redactor.INVISIBLE_CHARS``): every reading drops them,
+# as a viewer, a terminal and strip-ansi show ``pass<U+200B>word=`` as ``password=``.
+INVISIBLE_CLASS = "[" + INVISIBLE_CHARS + "]"
 # The ST that ends a control string: ``ESC \`` or ``\x9c``.
 _ST = r"(?:\x1b\\|\x9c)"
 
@@ -72,6 +78,7 @@ _TERMINAL_RE = re.compile(
             rf"(?:\x07|{_ST})?",
             r"\x1b(?:[\x20-\x2f]+[\x30-\x7e]?|[\x30-\x7e])",
             LONE_CONTROL_CLASS,
+            INVISIBLE_CLASS,
         )
     )
 )
@@ -86,6 +93,7 @@ _VIEWER_RE = re.compile(
             rf"(?:\x1b\]|\x9d)[^\x07\x18\x1a\x1b\x80-\x9f]*(?:\x07|{_ST})",
             rf"(?:\x1b[\^_]|[\x90\x98\x9e\x9f])[^\x18\x1a\x1b\x80-\x9f]*{_ST}",
             LONE_CONTROL_CLASS,
+            INVISIBLE_CLASS,
         )
     )
 )
@@ -198,6 +206,8 @@ _STRIP_ANSI_RE = re.compile(
             rf"(?:\x1b[PX^_k]|[\x90\x98\x9e\x9f])[^\x18\x1a\x1b\x80-\x9f]*{_ST}",
             r"(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]",
             r"\x1b(?:[\x20-\x2f]+[\x30-\x7e]|[0-9A-PR-TZcf-oq-uy=><~|}])",
+            # not ansi-regex's: the characters that render as nothing, as the readings above drop
+            INVISIBLE_CLASS,
         )
     )
 )

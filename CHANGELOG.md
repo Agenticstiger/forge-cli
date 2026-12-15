@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Snowflake products apply with the `snowflakedb/snowflake` OpenTofu provider 2.25 (was 2.23).
+  The emitter writes `column.not_null` in place of `column.nullable`, which 2.24 removed (a module
+  with `nullable` failed `tofu validate` on any workspace that resolved 2.24), and adopts an
+  existing table by its quoted path `"DB"."SCHEMA"."TABLE"` in place of `DB|SCHEMA|TABLE`. It
+  leaves the five table properties 2.24 added and forge never sets (`is_transient`,
+  `change_tracking`, `enable_schema_evolution`, `error_logging`, `row_timestamp`) as Snowflake has
+  them: `tofu import` reads `is_transient = "false"` where the module reads `"default"`, so adopting
+  an existing table with `fluid apply` planned to replace it, a drop of its rows. forge-cli now
+  ships the provider's lock file (`fluid_build/iac/providers/locks/snowflake.terraform.lock.hcl`, 2.25.0 for
+  Linux, macOS and Windows), so `tofu init` installs exactly the tested release and
+  checks it against the recorded checksums; the pin holds one minor (`~> 2.25.0`) and moves with
+  the lock.
+
+### Fixed
+
+- A Snowflake login built from credentials an MCP caller sent inline no longer probes this
+  host's cloud identity on snowflake-connector-python 5.x. Its Rust core ignores
+  `platform_detection_timeout_seconds` and signed an STS `GetCallerIdentity` with this host's AWS
+  credentials; the login now also sets `disable_platform_detection`, which 5.x reads and 4.x
+  ignores.
+- The live OpenTofu test tiers no longer drop each other's objects. Every live name carries a
+  token unique to the process that made it, and the session sweep of each cloud (Snowflake, AWS,
+  GCP) drops its own run's objects and another run's only once they are older than
+  `FLUID_IAC_LIVE_SWEEP_AFTER_HOURS` (12 by default); an object whose age the service does not
+  report is kept. A sweep used to drop every `fluid-iactest-*` bucket and every
+  `FLUID_IACTEST_*` database in the account, including those of a run still in flight. Each sweep
+  prints what it dropped, kept and could not drop. `FLUID_IAC_LIVE_NAME_PREFIX` now applies to all
+  three clouds.
+- The live Snowflake tier signs in with a key pair (`SNOWFLAKE_PRIVATE_KEY_PATH` or
+  `SNOWFLAKE_PRIVATE_KEY`, with `SNOWFLAKE_PRIVATE_KEY_PASSPHRASE`), as the provider does; it
+  read only a password. The GCP live tier starts `tofu` with the GCP plugin's environment; it got
+  the Snowflake one, which keeps no `GOOGLE_*` variable.
+
+### Upgrade notes
+
+- **The first `fluid plan` or `fluid apply` of a Snowflake product applied with an earlier
+  release upgrades its OpenTofu state** (the provider's own state upgrade moves each table's id
+  and `nullable`; nothing in Snowflake is recreated). An earlier release cannot read that state
+  afterwards. To be able to go back, keep a copy of the state before the first run with this
+  release (a local `terraform.tfstate`, or the S3 object's previous version).
+  A saved plan made by an earlier release also holds the earlier provider's lock, so `tofu init`
+  refuses it: run `fluid plan` again.
+
+## [0.50.2] - 2026-12-15
+
 ### Added
 
 - **`fluid doctor --contract ... --live` checks the Snowflake identity.** It signs in the way
@@ -29,33 +76,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   carries an active row access policy) and `tags` (the attribution tags `fluid apply` sets,
   checked only on an expose that declares one of the other three, and not on a view its build
   creates). A product that declares none of them is verified as before. A missing grant,
-  policy or tag is CRITICAL (`--strict` fails) with the `GRANT` or the apply that restores it;
-  a grant the contract does not declare is listed, not failed. A dbt table build's
-  `CREATE OR REPLACE` drops a table's grants and tags, so run `fluid apply` after it. Policies
-  are read by kind and state, not by name. A grant or policy read Snowflake refuses, or an empty
-  policy read by a role that does not own the table, is an error; a tag read it refuses leaves
-  the `tags` row not checked.
+  policy or tag is CRITICAL (`--strict` fails), and each row names its fix: the `GRANT` to run
+  as the table's owner, the policy to attach, or `fluid apply` for the attribution tags, the
+  one of the four that `fluid apply` sets. A grant the contract does not declare is counted,
+  not failed. A dbt table build's `CREATE OR REPLACE` drops a table's grants and tags: run
+  `fluid apply` after the last build to set the tags again, and run the `GRANT` statements the
+  report shows for the grants. Policies are read by kind and state, not by name. A grant or
+  policy read that Snowflake refuses, or an empty policy read by a role that does not own the
+  table, is an error, and the row reads NOT CHECKED. A tag read it refuses leaves the `tags`
+  row SKIPPED, reading `not checked`.
 - `SnowflakeConnection` takes `login_timeout` and `network_timeout`, passed to the connector
   only when a caller sets them.
 - The SQL/1 date moves (`ADD_DAYS`, `ADD_MONTHS`, `ADD_YEARS`: 34 vectors, 66 cases) run on a
   live Snowflake account (`tests/fluid_sql/test_snowflake_oracle.py`, opt-in with
   `FLUID_IAC_LIVE_SNOWFLAKE=1`). Snowflake's rendering passes; one using Snowflake's own
   `ADD_MONTHS`, which keeps a month end, fails it.
-
-### Changed
-
-- Snowflake products apply with the `snowflakedb/snowflake` OpenTofu provider 2.25 (was 2.23).
-  The emitter writes `column.not_null` in place of `column.nullable`, which 2.24 removed (a module
-  with `nullable` failed `tofu validate` on any workspace that resolved 2.24), and adopts an
-  existing table by its quoted path `"DB"."SCHEMA"."TABLE"` in place of `DB|SCHEMA|TABLE`. It
-  leaves the five table properties 2.24 added and forge never sets (`is_transient`,
-  `change_tracking`, `enable_schema_evolution`, `error_logging`, `row_timestamp`) as Snowflake has
-  them: `tofu import` reads `is_transient = "false"` where the module reads `"default"`, so adopting
-  an existing table with `fluid apply` planned to replace it, a drop of its rows. forge-cli now
-  ships the provider's lock file (`fluid_build/iac/providers/locks/snowflake.terraform.lock.hcl`, 2.25.0 for
-  Linux, macOS and Windows), so `tofu init` installs exactly the tested release and
-  checks it against the recorded checksums; the pin holds one minor (`~> 2.25.0`) and moves with
-  the lock.
 
 ### Fixed
 
@@ -91,9 +126,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mapping's own keys win over every merge), refuse the YAML that 6.0.3 and 6.0.5 read
   differently (see the upgrade notes), and refuse a base60 (sexagesimal) integer of more than
   1000 places, as PyYAML 6.0.5 does (yaml/pyyaml#1036): building one takes time quadratic in
-  its length, so a scalar of a few hundred KB took seconds on 6.0.4 and earlier. `pyyaml` no
-  longer excludes 6.0.5, which carries that base60 fix for every other reader of YAML in the
-  same install. 6.0.4 stays excluded, because it reads a merge list differently
+  its length, so a scalar of a few hundred KB took seconds on 6.0.4 and earlier. The `pyyaml`
+  requirement admits 6.0.5, which carries that base60 fix for every other reader of YAML in
+  the same install, and still excludes 6.0.4, because it reads a merge list differently
   (yaml/pyyaml#953).
 - A Snowflake binding is now checked against the contract's `sovereignty` policy like an AWS,
   GCP, Azure or Databricks one. With no `binding.location.region` it is a finding (an error
@@ -138,6 +173,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument, which fails when Dagster loads the file. The Snowflake Prefect flow's `__main__`
   block printed with `success()` and `cprint()`, which the generated file never defines; it
   uses `print()`.
+- `fluid retention sweep` keeps each product to the retention its own declaration names. It
+  deleted everything older than fixed defaults (30 days of run state, 90 of logs, 365 of
+  lineage, 180 of dead letters) in every product. It now reads the `retention` block of the
+  contracts on the command line (or `./contract.fluid.yaml`, when the bare command runs where
+  one is) and the policy file `<state root>/policies/<product>/retention.json`. A period a
+  block leaves out keeps its default, and a product with no declaration is swept at the
+  defaults. A declaration it cannot read (bad JSON or YAML, an unknown key, a period that is
+  not an ISO 8601 duration, is out of range or is zero), a contract and a policy file that
+  disagree, and two contracts for one product leave that product unswept, and the command
+  exits 1. A contract that cannot be read, or that is a link and is not named, leaves every
+  product unswept. Dead letters are kept by the product of their run record. The report gains
+  `policies`, `policy_sources`, `problems` and `swept_at_defaults`.
+- **`fluid retention sweep` stays inside its state folder.** Without `--state-root` it sweeps the
+  `.fluid` folder of the working folder, and reads its periods from files in that folder: the
+  contract there and the policy files under `.fluid/policies`. A `.fluid`, or a `runs`, `logs`,
+  `lineage`, `dlq` or `policies` folder under it, that is a link is no longer followed, whether it
+  leads out of the state root or into it: the report names it, the command exits 1 and says to
+  pass `--state-root`, which follows such links as before. Every deletion is also held to a file
+  inside the state root. With `--state-root`, the contract in the working folder is no longer
+  read; only the contracts named on the command line count.
+- `fluid generate schedule` writes no DAG for a build nothing schedules. A build with a
+  `manual`, `event` or `timetable` trigger got a synthesized nightly task. It is now left
+  out, and a contract with nothing to schedule says why, writes no file and exits 0. The
+  Airflow renderer refuses every `orchestration.tasks` entry that is not a `provider_action`,
+  naming its id and type. It used to drop the task and write a DAG with no operator for it,
+  with exit 0. `fluid validate` still passes such a task.
+- A file that a DuckDB build lands, and that the local provider reads back, no longer depends
+  on the machine's time zone: the connections set the session zone to UTC, so a
+  `TIMESTAMP WITH TIME ZONE` reaches a CSV as text with a `+00` offset on every machine.
 - `fluid apply --mode amend-and-build` and `--mode replace-and-build` on the OpenTofu engine now
   apply the module a second time after a dbt build when the contract governs a BigQuery table with
   row filters or column restrictions. dbt-bigquery builds a `table` model, and an `incremental`
@@ -156,51 +220,119 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   readable without them; an `incremental` model with the `merge` or `insert_overwrite` strategy, run
   without `--full-refresh`, keeps them throughout.
 
+### Security
 
-- A Snowflake login built from credentials an MCP caller sent inline no longer probes this
-  host's cloud identity on snowflake-connector-python 5.x. Its Rust core ignores
-  `platform_detection_timeout_seconds` and signed an STS `GetCallerIdentity` with this host's AWS
-  credentials; the login now also sets `disable_platform_detection`, which 5.x reads and 4.x
-  ignores.
-- The live OpenTofu test tiers no longer drop each other's objects. Every live name carries a
-  token unique to the process that made it, and the session sweep of each cloud (Snowflake, AWS,
-  GCP) drops its own run's objects and another run's only once they are older than
-  `FLUID_IAC_LIVE_SWEEP_AFTER_HOURS` (12 by default); an object whose age the service does not
-  report is kept. A sweep used to drop every `fluid-iactest-*` bucket and every
-  `FLUID_IACTEST_*` database in the account, including those of a run still in flight. Each sweep
-  prints what it dropped, kept and could not drop. `FLUID_IAC_LIVE_NAME_PREFIX` now applies to all
-  three clouds.
-- The live Snowflake tier signs in with a key pair (`SNOWFLAKE_PRIVATE_KEY_PATH` or
-  `SNOWFLAKE_PRIVATE_KEY`, with `SNOWFLAKE_PRIVATE_KEY_PASSPHRASE`), as the provider does; it
-  read only a password. The GCP live tier starts `tofu` with the GCP plugin's environment; it got
-  the Snowflake one, which keeps no `GOOGLE_*` variable.
+- The console, the log filter and the AWS, GCP, local and Snowflake provider loggers now run one
+  redaction core, each with its own placeholder, so a secret shape masked by one is masked by all.
+  The AWS logger masked only URL passwords before; the GCP and local loggers missed tokens,
+  `passwd=`, `api_key=`, JWTs and provider key shapes, and none of the provider loggers held the
+  credentials registered from the environment except the local and Snowflake ones.
+- Every layer now also masks: a connection string's password (`Pwd=`, `PWD=`, a braced value
+  such as `Pwd={a;b}}c}`, a value with spaces up to its `;`), `pwd=` (a path value such as
+  `PWD=/home/...` stays), `SecretString=` and the camelCase `SecretAccessKey`, `SessionToken`
+  and `clientSecret`, `sessiontoken=`, a credential flag's value on a command line
+  (`--password <value>`, `--client-secret <value>`), a `Basic` credential in any spelling of its
+  header, an Oracle login with no `jdbc:` prefix (`user/password@host:1521/svc`), a login with no
+  scheme followed by a port, or by a path after a dotted host, a URL whose `://` is
+  percent-encoded, and a database URL password that holds a space, `?` or `#`. A quoted value is
+  masked whole up to 8,192 characters. Dictionary keys `connectionString` and `privateKey` are
+  masked too; a `dsn` keeps its host and loses its password.
+- A masked JSON member stays valid JSON in every layer: the Snowflake logger wrote
+  `{"password": [REDACTED]` and the GCP and local loggers `{[REDACTED]}`.
+- Every layer reads a text, and a mapping key, with the characters that render as nothing
+  dropped (Unicode format characters such as a zero-width space or a bidi control, variation
+  selectors, the word joiner), as a person reads them: `pass<U+200B>word=...` is masked like
+  `password=...`. A runner's error text has its control characters removed before it is masked,
+  so what prints is what the patterns read.
+- A private key block is masked, from its BEGIN line to the first END line after it, in time
+  linear in the length of the text. A text of many BEGIN lines and no END line took the log
+  filter, the console and the Snowflake logger time that grew with the square of its length,
+  seconds for 100 KB, since each read on from every BEGIN line to the end of the text.
+- A project `.env` may set `SNOWFLAKE_AUTHENTICATOR` only to `snowflake` (the password
+  sign-in), whichever account is in effect: the operator chooses how their own account signs in,
+  so a project value such as `externalbrowser`, an identity provider URL or `WORKLOAD_IDENTITY`
+  is not loaded, with a warning that names the file. The credential adapters are kept one per
+  provider and configuration (project root, environment), so a library caller that serves several
+  projects gets each project's own resolved values.
+- The generated dbt profile names each secret with `env_var()` instead of writing it into
+  `profiles.yml`: the Snowflake password, key passphrase and OAuth token, the Redshift and
+  PostgreSQL passwords and the Databricks token. A Snowflake profile signs in one way, in the
+  order the provider's own connection uses: a workload identity, a key pair
+  (`SNOWFLAKE_PRIVATE_KEY_PATH`; in a container, where that file is not, the same key named by
+  its text in `SNOWFLAKE_PRIVATE_KEY`), an OAuth token, another authenticator, a password.
+- The Snowflake `profiles.yml` that `fluid generate` writes signs in with a key pair beside the
+  password. The key file, the passphrase, the key itself (used when no key file is named) and the
+  password are each an `env_var()` reference with an empty default, so whichever sign-in the
+  environment holds is the one dbt uses.
+- The shared patterns read a word after `--password`, `--token` and similar flags as their
+  value, a key that ends in a credential word (`nextToken`, `requirePassword`) as a credential
+  key, and a name, a slash and a word before an at sign and a dotted host as an Oracle login,
+  so some text that is not a secret is masked too, in console output and in logs.
 
 ### Upgrade notes
 
 - A `labels.references` rule that reads a product the contract neither is nor lists in
-  `consumes[]` is now reported as not executed by `fluid test`. List the product in `consumes[]`,
-  or, for a product that consumes nothing (a source-aligned one), have the operator add it to
+  `consumes[]` is now reported as not executed by `fluid test`, and `fluid validate` warns about
+  it, so `--strict` and `fluid ship` stop on it. List the product in `consumes[]`, or, for a
+  product that consumes nothing (a source-aligned one), have the operator add it to
   `FLUID_QUALITY_REFERENCE_ALLOWLIST`.
 - When neither the temp folder nor the cache folder is closed to other accounts, a coding-agent
-  call warns (`coding_agent_open_working_folder`) and runs in a new private folder in the temp
-  folder. To keep the folders above it closed too, set `FLUID_FORGE_AGENT_CWD`, or make one of the
-  two folders writable only by you.
+  call warns (`coding_agent_open_working_folder`, once per process) and runs in a new private
+  folder in the temp folder. To avoid the warning, set `FLUID_FORGE_AGENT_CWD` to a folder only
+  you can write to, or make one of the two folders writable only by you.
 - **A YAML mapping with two merge keys is refused now.** In a contract, a fragment, an import
-  file or a config file, `fluid` refuses a mapping that writes `<<` more than once, and a merge
-  that brings the same mapping twice (`<<: [*a, *b, *a]`, or a mapping listed beside another
-  that merges it). PyYAML 6.0.3 merges every `<<` of a mapping and 6.0.5 only the last, so such
-  a file meant something else on each release. Until now every `<<` applied, a later one
-  winning a key two of them bring. Write the mappings in one list, the one that should win
-  first: `<<: *a` followed by `<<: *b` becomes `<<: [*b, *a]`.
-
-
-- **The first `fluid plan` or `fluid apply` of a Snowflake product applied with an earlier
-  release upgrades its OpenTofu state** (the provider's own state upgrade moves each table's id
-  and `nullable`; nothing in Snowflake is recreated). An earlier release cannot read that state
-  afterwards. To be able to go back, keep a copy of the state before the first run with this
-  release (a local `terraform.tfstate`, or the S3 object's previous version).
-  A saved plan made by an earlier release also holds the earlier provider's lock, so `tofu init`
-  refuses it: run `fluid plan` again.
+  file, a config file, or any other YAML file that `fluid` reads with its safe loader (ODCS and
+  ODPS documents, deploy targets, release locks, bundles), `fluid` refuses a mapping that writes
+  `<<` more than once, and a merge that brings the same mapping twice (`<<: [*a, *b, *a]`, or a
+  mapping listed beside another that merges it). PyYAML 6.0.3 merges every `<<` of a mapping and
+  6.0.5 only the last, so such a file can mean something else on each release. Until now
+  `fluid` read it with whatever PyYAML was installed: every `<<` applied on 6.0.3, a later one
+  winning a key two of them bring, and only the last on 6.0.5. Write the mappings in one list,
+  the one that should win first: `<<: *a` followed by `<<: *b` becomes `<<: [*b, *a]`.
+- **An empty `resources` list on a grant is refused on GCP and Databricks.** `fluid validate`,
+  `fluid plan` and `fluid generate iac` refuse a GCP or Databricks contract whose `accessPolicy`
+  grant names `resources: []` (`gcp-grant-scope-unmapped`, `databricks-grant-scope-unmapped`),
+  where 0.50.1 read the empty list as every expose. `fluid policy compile` warns and compiles
+  no binding for it. Omit `resources` to grant on every expose, or name the exposes.
+- **A Snowflake binding with no region is an error under the default sovereignty mode.** A
+  contract with a `sovereignty` block whose Snowflake expose sets no `binding.location.region`
+  passed before. `enforcementMode` defaults to `strict`, so `fluid validate` now reports it as
+  an error and `fluid plan` exits 1 without writing a plan. Set `binding.location.region`, as
+  the Snowflake region id or the cloud's code (`eu-central-1`), or set
+  `sovereignty.enforcementMode` to `advisory` to report it without blocking.
+- **dbt in a container no longer takes a Snowflake key file alone.** The generated profile names
+  the key with `env_var()`, and the file that `SNOWFLAKE_PRIVATE_KEY_PATH` names is not in the
+  container. A run with that variable and no `SNOWFLAKE_PRIVATE_KEY` stops before dbt starts.
+  Set `SNOWFLAKE_PRIVATE_KEY` to the key's text.
+- **Build SQL on the local provider and the DuckDB runner runs in UTC.** `CURRENT_DATE`, and a
+  cast of a `TIMESTAMP WITH TIME ZONE` to a `DATE` or a `TIMESTAMP`, gave the machine's local
+  values and now give UTC values on every machine, so a build that ran on a machine outside UTC
+  can write other values than before.
+- **`fluid apply --mode amend-and-build` and `--mode replace-and-build` can exit 1 on a governed
+  BigQuery table that a dbt model builds.** The second apply refuses a change that would replace
+  the table, with or without `--allow-data-loss`, and the run fails with
+  `apply_governance_after_build_refused`. It happens when the model builds a column differently
+  from the contract, for example as `NULLABLE` where the contract marks it `required`. Make the
+  model build the column as the contract declares it.
+- **`fluid retention sweep` exits 1 for a declaration it cannot read.** A product whose
+  `retention` block or policy file is refused is left unswept, and the report names it under
+  `problems`. A contract that cannot be read leaves every product unswept. A product that
+  declares a period longer than a default keeps its files longer than before, and one that
+  declares a shorter period has its files deleted sooner.
+- **With `--state-root`, the contract in the working folder is not read.** Name the contracts to
+  read as arguments: `fluid retention sweep --state-root .fluid contract.fluid.yaml`.
+- **A state folder that is a link is not followed without `--state-root`.** That covers `.fluid`
+  itself and the `runs`, `logs`, `lineage`, `dlq` and `policies` folders under it. The command
+  exits 1 and says to pass `--state-root`.
+- **`fluid generate schedule` exits differently in two cases, and the DAG renderer refuses
+  more.** A contract with nothing to schedule (every build is `manual`, `event` or `timetable`)
+  now writes no DAG and exits 0, and `fluid scaffold-composer` writes none either. It used to
+  write a nightly DAG, or to exit 1 when its tasks could not be rendered. A DAG that 0.50.1
+  wrote for such a build stays where it is: remove it from the output folder and from the
+  scheduler. An `orchestration.tasks` entry that is not a `provider_action` (`bash`, `python`
+  and the other types the schema allows) used to be dropped from the DAG with exit 0. The
+  command now names the task and exits 1, and so does `fluid export --engine airflow`. The GCP
+  Composer plan logs `composer_dag_render_failed` and declares no DAG for such a contract.
 
 
 ## [0.50.1] - 2026-12-14

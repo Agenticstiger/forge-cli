@@ -106,7 +106,11 @@ class TestContractHost:
 
         output = _output(_build_generated_dbt_profile(_build(platform, schema="analytics"), {}))
 
-        assert (output["host"], output[key]) == ("operator.example.com", SECRET)
+        # the credential is named, and dbt reads the operator's value when it runs
+        reference = "{{ env_var('" + credential_env + "', '') }}"
+        assert (output["host"], output[key]) == ("operator.example.com", reference)
+        assert os.environ[credential_env] == SECRET
+        assert SECRET not in str(output)
 
     @pytest.mark.parametrize(
         "host",

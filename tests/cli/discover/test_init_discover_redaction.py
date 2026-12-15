@@ -1917,10 +1917,6 @@ class TestDriverReasonKeepsWordsThePasswordAlsoSpells:
         with pytest.raises(ConnectivityProbeError) as info:
             _run(monkeypatch, tmp_path, uri, _StubDiscoverer(error=RuntimeError(reason)))
         why = info.value.why or ""
-        if key == "pwd=":
-            # Not a key the assignment pattern knows: only the known value is masked.
-            assert f"connect failed: {key}***REDACTED***{after} dbname=postgres" in why, why
-            return
         # A known value followed by more characters is masked through the end of its
         # token (up to a space or a delimiter): it fails closed, so nothing of the
         # value or of what is glued to it survives, and the next word is untouched.

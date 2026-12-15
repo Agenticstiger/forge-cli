@@ -426,9 +426,9 @@ def test_every_credential_pattern_of_the_redactor_is_in_the_name_check() -> None
     for pattern in secret_redactor._PROVIDER_KEY_RES:
         assert pattern in checked or pattern is exempt[0], pattern
 
-    #: Patterns named for a key, a token or a JWT that read more than a name: a block of
-    #: lines, an assignment, any run of letters and dots (decoded before it is masked).
-    not_a_shape = {"_JWT_RE", "_PEM_PRIVATE_KEY_RE", "_PRECEDING_SENSITIVE_KEY_RE"}
+    #: Patterns named for a key, a token or a JWT that read more than a name: an assignment,
+    #: any run of letters and dots (decoded before it is masked).
+    not_a_shape = {"_JWT_RE", "_PRECEDING_SENSITIVE_KEY_RE"}
     named = {
         value
         for name, value in vars(secret_redactor).items()

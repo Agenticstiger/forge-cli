@@ -382,16 +382,22 @@ def _warn_refused_authenticators(
     for service in sorted({refused[key].service for key in new}):
         keys = [key for key in new if refused[key].service == service]
         one = len(keys) == 1
-        allowed = " or ".join(f"'{value}'" for value in refused[keys[0]].project_authenticators)
+        group = refused[keys[0]]
+        allowed = " or ".join(f"'{value}'" for value in group.project_authenticators)
+        # a group whose sign-in setting is the operator's whatever endpoint is in effect
+        where = (
+            f"For a {service} sign-in"
+            if group.authenticators_alone
+            else f"Next to a {service} endpoint from the project's files"
+        )
         logger.warning(
-            "Ignored %s from project dotenv files: %s. Next to a %s endpoint from the project's "
-            "files, a project file may set %s only to %s, which signs in with the project's own "
-            "credential; other values can sign in with your identity or credentials. If "
-            "you mean to sign in to that endpoint that way, export it in your shell or CI "
-            "environment.",
+            "Ignored %s from project dotenv files: %s. %s, a project file may set %s only to %s, "
+            "which signs in with the project's own credential; other values can sign in with "
+            "your identity or credentials. If you mean to sign in that way, export it in your "
+            "shell or CI environment.",
             "1 sign-in setting" if one else f"{len(keys)} sign-in settings",
             ", ".join(f"{key} ({sources[key].name})" for key in keys),
-            service,
+            where,
             "it" if one else "them",
             allowed,
         )

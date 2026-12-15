@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from fluid_build.providers._duckdb_compat import first_row
+from fluid_build.providers._duckdb_compat import first_row, pin_session_zone_to_utc
 from fluid_build.providers._duckdb_sandbox import (
     DuckDBAllowlist,
     confine_connection_sql,
@@ -220,15 +220,10 @@ class LocalValidationProvider(ValidationProvider):
 
     def _pin_zone(self, con: Any) -> None:
         """Set the zone of ``con`` and of its cursors to UTC (``GLOBAL``, as a cursor is a
-        connection of its own). A DuckDB without a ``TimeZone`` setting has no zone to
-        depend on: it goes on."""
-        duckdb = self._get_duckdb()
-        try:
-            con.execute("SET GLOBAL TimeZone = 'UTC'")
-        except duckdb.Error as exc:
-            if "TimeZone" not in str(exc):
-                raise
-            LOG.debug("local_validation.no_time_zone_setting err=%s", type(exc).__name__)
+        connection of its own). A DuckDB without a ``TimeZone`` setting goes on, with a warning
+        (:func:`~fluid_build.providers._duckdb_compat.pin_session_zone_to_utc`)."""
+        self._get_duckdb()
+        pin_session_zone_to_utc(con)
 
     @property
     def provider_name(self) -> str:
