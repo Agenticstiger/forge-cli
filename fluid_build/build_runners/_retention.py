@@ -12,14 +12,23 @@ A product with no policy file, and a field a policy leaves out, keep the schema'
 
 Where the state root keeps a product's files:
 
-* ``runs/<product>/...`` and ``logs/<product>/...`` (and ``lineage/<product>/...``, when a
-  folder per product exists there) are swept at that product's horizon.
-* ``dlq/<run-id>/...`` is keyed by run, not by product. A run's product is found from its
-  run record, ``runs/<product>/<build>/runs/<run-id>.json``. A dead-letter folder with no run
-  record (run state is swept sooner than dead letters by default) has an unknown owner, so it
-  is swept at the LONGEST dead-letter period any policy declares, and not at all while a
-  policy cannot be read: a deletion cannot be taken back, and the owner may be the product
-  that asked for the longest period.
+* ``logs/<product>/...`` (and ``lineage/<product>/...``, when a folder per product exists
+  there) are swept at that product's horizon.
+* ``runs/<product>/<build>/`` holds two kinds of file. The run records, in ``runs/``
+  (``runs/<product>/<build>/runs/<run-id>.json``, and the ``<build>.publish`` folder an Iceberg
+  publish keeps its record in), are history and are swept at the product's ``runState``
+  horizon. The rest is what the next run resumes from: the ``cursors/`` and ``watermarks/`` of
+  each stream, and the apply lock of a streaming build. A build that runs less often than the
+  horizon needs its cursor to still be there, or the next run reads the whole source again, so
+  none of it is ever aged, and neither is any file the sweep does not know to be a run record.
+* ``dlq/<run-id>/...`` is keyed by run, not by product. The writer of the dead letters leaves
+  ``dlq/<run-id>/.owner`` naming its product (:func:`read_owner`); a folder written before that
+  is attributed through its run record, ``runs/<product>/<build>/runs/<run-id>.json``. A
+  dead-letter folder with neither (run records are swept sooner than dead letters by default)
+  has an unknown owner, so it is swept at the LONGEST dead-letter period any policy declares,
+  and not at all while a policy cannot be read: a deletion cannot be taken back, and the owner
+  may be the product that asked for the longest period. The marker is never aged beside the
+  dead letters it describes: it goes with the last of them.
 * A policy that cannot be read (not JSON, an unknown key, a period that is not an ISO-8601
   duration or is out of range, a file that is not a regular file, a folder or file the sweep may
   not open, a stray file where a product's folder should be, too big) means nothing of that
@@ -28,9 +37,10 @@ Where the state root keeps a product's files:
   contract may have asked to keep. A link under ``policies/`` is read through: reading a
   period cannot reach a file the sweep deletes.
 * Deletion never leaves a product's own folder: a product folder that is a link is not entered,
-  and the walk inside it follows no link. A category folder (``runs/``, ``logs/``, ``lineage/``,
-  ``dlq/``) that is itself a link is followed when the operator named the state root, as it
-  always was: that is their own arrangement (the state kept on another volume).
+  and the walk inside it follows no link. A link to a file is aged by its own time, and what
+  goes is the link, never the file it points at. A category folder (``runs/``, ``logs/``,
+  ``lineage/``, ``dlq/``) that is itself a link is followed when the operator named the state
+  root, as it always was: that is their own arrangement (the state kept on another volume).
 * A state root the operator did not name is the ``.fluid`` of the working folder, and a checkout
   decides what is in it. The sweep of that root keeps inside it: ``policies/`` or a category
   folder that is a link (whether it leads out of the root or into it) is not read or swept
@@ -48,7 +58,10 @@ import stat
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
+
+from ._ids import IdentifierViolation, validate_identifier
+from ._path_safety import is_inside
 
 LOG = logging.getLogger("fluid.acquire.retention")
 
@@ -390,32 +403,27 @@ def with_case_conflicts(policies: ProductPolicies, folders: Iterable[str]) -> Pr
 
 
 def _is_older_than(path: Path, horizon: timedelta, now: datetime) -> bool:
+    """Whether ``path`` was last modified more than ``horizon`` ago. A link is aged by its own
+    time, never its target's (what ``systemd-tmpfiles`` does): the target may be a file the sweep
+    never owned, and a new link to an old file is not an old link."""
     try:
-        mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+        mtime = datetime.fromtimestamp(path.lstat().st_mtime, tz=timezone.utc)
     except (OSError, OverflowError, ValueError):
-        # Gone, not statable (a link into a place nobody may enter, a path too long to
-        # follow), or a time no datetime holds: what cannot be aged is kept.
+        # Gone, not statable (a path too long to follow), or a time no datetime holds: what
+        # cannot be aged is kept.
         return False
     return (now - mtime) > horizon
-
-
-def _within(path: Path, root: Path) -> bool:
-    """Whether the folder that holds ``path`` resolves inside ``root`` (itself resolved)."""
-    try:
-        return path.parent.resolve().is_relative_to(root)
-    except (OSError, RuntimeError, ValueError):
-        return False
 
 
 def _sweep_file(
     f: Path, horizon: timedelta, now: datetime, into: SweepResult, inside: Optional[Path] = None
 ) -> None:
     if _is_older_than(f, horizon, now):
-        if inside is not None and not _within(f, inside):
+        if inside is not None and not is_inside(f.parent, inside):
             LOG.warning("retention.skip-outside path=%s", f)  # held to ``inside``: never deleted
             return
         try:
-            size = f.stat().st_size
+            size = f.lstat().st_size
             f.unlink()
             into.total_bytes += size
             into.deleted_paths.append(f)
@@ -425,11 +433,18 @@ def _sweep_file(
 
 
 def sweep_dir(
-    root: Path, horizon: timedelta, now: Optional[datetime] = None, inside: Optional[Path] = None
+    root: Path,
+    horizon: timedelta,
+    now: Optional[datetime] = None,
+    inside: Optional[Path] = None,
+    *,
+    keep: FrozenSet[str] = frozenset(),
 ) -> SweepResult:
     """Recursively delete files older than ``horizon`` under ``root``. With ``inside``, a file is
     deleted only when the folder that holds it resolves inside that folder: whatever ``root``
-    leads to, nothing outside ``inside`` is touched."""
+    leads to, nothing outside ``inside`` is touched.
+
+    A file of ``root`` itself (not of a folder below it) whose name is in ``keep`` is left."""
     now = now or datetime.now(timezone.utc)
     result = SweepResult([], 0)
     if inside is not None:
@@ -440,7 +455,7 @@ def sweep_dir(
         return result
     try:
         for f in root.rglob("*"):
-            if _is_file(f):
+            if _is_file(f) and not (f.name in keep and f.parent == root):
                 _sweep_file(f, horizon, now, result, inside)
     except OSError as exc:  # a tree nobody may list, or deeper than a path may be
         LOG.warning("retention.unreadable path=%s err=%s", root, type(exc).__name__)
@@ -505,6 +520,38 @@ def _sweep_per_product(
     return result
 
 
+#: The folder of a build that holds its run records (``FileStateStore``). Everything else in a
+#: build's folder is state the build resumes from, or is not ours: none of it is aged.
+RUN_RECORDS_FOLDER = "runs"
+
+
+def _sweep_run_records(
+    root: Path,
+    horizon_of: Callable[[str], timedelta],
+    skip: FrozenSet[str],
+    now: datetime,
+    inside: Optional[Path] = None,
+) -> SweepResult:
+    """``runs/<product>/<build>/runs/``: the run records of each build, at its product's horizon.
+
+    The cursors and watermarks beside them are what a build resumes from, so they are never
+    swept; nor is a file that lies elsewhere under ``runs/``, which nothing the sweep knows
+    wrote as a record. A product in ``skip`` is left alone, and a product, build or record
+    folder that is a link is not entered."""
+    result = SweepResult([], 0)
+    for product in _children(root):
+        if not _real_dir(product) or product.name in skip:
+            continue
+        horizon = horizon_of(product.name)
+        for build in _children(product):
+            if not _real_dir(build):
+                continue
+            records = build / RUN_RECORDS_FOLDER
+            if _real_dir(records):
+                _merge(result, sweep_dir(records, horizon, now, inside))
+    return result
+
+
 def run_owners(runs_root: Path) -> Dict[str, str]:
     """run id -> product, from the run records ``runs/<product>/<build>/runs/<run-id>.json``.
 
@@ -518,7 +565,7 @@ def run_owners(runs_root: Path) -> Dict[str, str]:
             if not _real_dir(build):
                 continue
             try:
-                with os.scandir(build / "runs") as listing:
+                with os.scandir(build / RUN_RECORDS_FOLDER) as listing:
                     stems = [
                         e.name[:-5] for e in listing if e.name.endswith(".json") and e.is_file()
                     ]
@@ -532,9 +579,113 @@ def run_owners(runs_root: Path) -> Dict[str, str]:
     return owners
 
 
+def _lazy_run_owners(runs_root: Path) -> Callable[[], Dict[str, str]]:
+    """:func:`run_owners` of ``runs_root``, built on first use and then kept."""
+    built: List[Dict[str, str]] = []
+
+    def owners() -> Dict[str, str]:
+        if not built:
+            built.append(run_owners(runs_root))
+        return built[0]
+
+    return owners
+
+
+#: The file a dead-letter writer leaves in ``dlq/<run-id>/``, naming the product behind it.
+OWNER_FILE = ".owner"
+
+#: A marker is a few dozen bytes. A bigger file is not one, and is not read whole.
+MAX_OWNER_BYTES = 4 * 1024
+
+
+def read_owner_marker(folder: Path) -> Tuple[str, Optional[str]]:
+    """What ``folder/.owner`` says, as ``(state, product)``.
+
+    ``("owner", product)``: a marker the sweep believes. It is a regular file (a link is never
+    followed), is small, is a JSON object that names the folder's own run, and holds a
+    ``product_id`` that is a plain identifier (the id grammar every runner enforces, so it can
+    only be a lookup key). ``("shared", None)``: two products wrote dead letters under this run
+    id, so no one owns the folder. ``("invalid", None)``: a file the sweep does not trust.
+    ``("absent", None)``: there is none.
+
+    Anything but ``owner`` is not a claim: the folder is attributed as before (its run record,
+    then the longest period), because believing a marker that does not hold up could sweep a
+    product's dead letters sooner than it declared.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(folder / OWNER_FILE, flags)
+    except FileNotFoundError:
+        return "absent", None
+    except OSError:  # a link, or one this process may not open
+        return "invalid", None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return "invalid", None
+        raw = os.read(fd, MAX_OWNER_BYTES + 1)
+    except OSError:
+        return "invalid", None
+    finally:
+        os.close(fd)
+    if len(raw) > MAX_OWNER_BYTES:
+        return "invalid", None
+    try:
+        block = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):  # not UTF-8 or not JSON
+        return "invalid", None
+    if not isinstance(block, dict) or block.get("run_id") != folder.name:
+        return "invalid", None
+    if block.get("shared") is True:
+        return "shared", None
+    try:
+        return "owner", validate_identifier(block.get("product_id"), kind="contract.id")
+    except IdentifierViolation:
+        return "invalid", None
+
+
+def read_owner(folder: Path) -> Optional[str]:
+    """The product that ``folder/.owner`` names, or ``None`` when there is no marker to trust
+    (:func:`read_owner_marker`)."""
+    state, product = read_owner_marker(folder)
+    return product if state == "owner" else None
+
+
+def _sweep_dead_letter_folder(
+    folder: Path, horizon: timedelta, now: datetime, inside: Optional[Path] = None
+) -> SweepResult:
+    """One run's dead letters, at ``horizon``. The ``.owner`` marker is not aged beside them: it
+    is as old as the folder, so by itself it would go while a later stream's file stayed, and
+    that file would lose its owner. It goes with the last of them."""
+    result = sweep_dir(folder, horizon, now, inside, keep=frozenset({OWNER_FILE}))
+    try:
+        with os.scandir(folder) as listing:
+            others = [entry for entry in listing if entry.name != OWNER_FILE]
+    except OSError:
+        return result
+    if not others:
+        _sweep_file(folder / OWNER_FILE, horizon, now, result, inside)
+    return result
+
+
+def _dead_letter_owner(
+    child: Path, is_folder: bool, owners: Callable[[], Dict[str, str]], declared: Dict[str, str]
+) -> Optional[str]:
+    """The product a ``dlq/`` entry belongs to, or ``None`` when nobody can be named: the one the
+    folder's ``.owner`` marker names, else the one whose run record names the run (not when the
+    marker says that two products wrote under the run id). An owner that differs from a declared
+    product only in case is not named either: on some file systems it is the same folder."""
+    state, owner = read_owner_marker(child) if is_folder else ("absent", None)
+    if owner is None and is_folder and state != "shared":
+        owner = owners().get(child.name)
+    if owner is not None and declared.get(owner.casefold(), owner) != owner:
+        return None
+    return owner
+
+
 def _sweep_dead_letters(
     children: List[Path],
-    owners: Dict[str, str],
+    owners: Callable[[], Dict[str, str]],
     policies: ProductPolicies,
     config: RetentionConfig,
     now: datetime,
@@ -542,17 +693,24 @@ def _sweep_dead_letters(
 ) -> SweepResult:
     """``dlq/<run-id>/``: each folder is held to the dead-letter period of its run's product.
 
-    A folder with no run record has an owner nobody can name. It is swept at the longest
-    dead-letter period any policy declares (never earlier than a declaration), and not at all
-    while a policy is unreadable, since that policy may be the owner's."""
+    The product is the one the folder's ``.owner`` marker names, else the one whose run record
+    names the run (``owners`` builds that index, and only when a folder has no marker). A folder
+    with neither has an owner nobody can name, and so has one that two products wrote under one
+    run id (its marker says so, and a run record that is left names only one of them), and one
+    whose owner differs from a declared product only in case (the same folder on some file
+    systems). Each is swept at the longest dead-letter period any policy declares (never
+    earlier than a declaration), and not at all while a policy is unreadable, since that policy
+    may be the owner's."""
     result = SweepResult([], 0)
     unknown_owner: Optional[timedelta] = None
     if not policies.problems:
         unknown_owner = max([config.dlq, *(c.dlq for c in policies.configs.values())])
+    declared = {name.casefold(): name for name in policies.names | set(policies.configs)}
     for child in children:
         if _is_dir(child) and child.is_symlink():
             continue
-        owner = owners.get(child.name) if _is_dir(child) else None
+        is_folder = _is_dir(child)
+        owner = _dead_letter_owner(child, is_folder, owners, declared)
         if owner is not None:
             if owner in policies.problems:
                 continue
@@ -561,8 +719,8 @@ def _sweep_dead_letters(
             horizon = unknown_owner
         if horizon is None:
             continue
-        if _is_dir(child):
-            _merge(result, sweep_dir(child, horizon, now, inside))
+        if is_folder:
+            _merge(result, _sweep_dead_letter_folder(child, horizon, now, inside))
         elif _is_file(child):
             _sweep_file(child, horizon, now, result, inside)
     return result
@@ -599,6 +757,21 @@ def linked_category_folders(state_root: Path) -> Dict[str, str]:
             "the contract in the working folder is then not read, so name it as an argument"
         )
     return refused
+
+
+def linked_categories(state_root: Path) -> Dict[str, str]:
+    """The category folders (``runs/``, ``logs/``, ``lineage/``, ``dlq/``) that are links, and
+    where each points. A sweep of a named root follows them (state kept on another volume is
+    the operator's own arrangement), so it says which ones it went through."""
+    out: Dict[str, str] = {}
+    for category in CATEGORY_FOLDERS:
+        folder = state_root / category
+        try:
+            if folder.is_symlink():
+                out[category] = os.readlink(folder)
+        except OSError:
+            continue
+    return out
 
 
 def product_folders(state_root: Path, skip_categories: FrozenSet[str] = frozenset()) -> Set[str]:
@@ -642,13 +815,27 @@ def sweep_all(
             return SweepResult([], 0)
         return _sweep_per_product(state_root / category, of(field_name), default, skip, now, inside)
 
-    # The owners come from the run records, so they are read before run state is swept; and
-    # only when there are dead letters to attribute.
-    dead_letters = [] if "dlq" in skip_categories else _children(state_root / "dlq")
-    owners = run_owners(runs) if dead_letters and "runs" not in skip_categories else {}
+    def run_state() -> SweepResult:
+        if "runs" in skip_categories:
+            return SweepResult([], 0)
+        return _sweep_run_records(runs, of("run_state"), skip, now, inside)
+
+    # Dead letters first. A folder its writer marked needs no index; the others are attributed
+    # through the run records, which the run state sweep below deletes, so the index is built
+    # (once, the first time a folder has no marker) before that sweep runs. A refused ``runs``
+    # folder is not read for it.
+    owner_index = (lambda: {}) if "runs" in skip_categories else _lazy_run_owners(runs)
+    dead_letters = _sweep_dead_letters(
+        [] if "dlq" in skip_categories else _children(state_root / "dlq"),
+        owner_index,
+        policies,
+        config,
+        now,
+        inside,
+    )
     return {
-        "run_state": per_product("runs", "run_state", config.run_state),
+        "run_state": run_state(),
         "run_logs": per_product("logs", "run_logs", config.run_logs),
         "lineage": per_product("lineage", "lineage", config.lineage),
-        "dlq": _sweep_dead_letters(dead_letters, owners, policies, config, now, inside),
+        "dlq": dead_letters,
     }

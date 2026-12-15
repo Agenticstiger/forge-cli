@@ -274,7 +274,7 @@ def test_sweep_all_held_to_the_state_root_deletes_nothing_outside_it(tmp_path: P
     from fluid_build.build_runners._retention import RetentionConfig, sweep_all
 
     outside = tmp_path / "outside"
-    old = _aged(outside / "Documents" / "old.txt", 400)
+    old = _aged(outside / "Documents" / "ingest" / "runs" / "old.json", 400)
     state = tmp_path / "state"
     state.mkdir()
     (state / "runs").symlink_to(outside)
@@ -361,11 +361,13 @@ def test_a_named_state_root_follows_a_category_link_as_it_always_did(
 ) -> None:
     """The state kept on another volume, named by the operator."""
     laid = _linked_out(tmp_path)
-    old = _record(tmp_path / "outside", "bronze.a", "run-1", days=400)
+    outside = tmp_path / "outside"
+    old = _aged(outside / "bronze.a" / "ingest" / "runs" / "run-1.json", 400)
+    other = _aged(outside / "Music" / "ingest" / "runs" / "run-2.json", 400)
 
     assert _sweep(monkeypatch, laid["work"], root=laid["work"] / ".fluid") == 0
 
-    assert not old.exists() and not laid["other"].exists()
+    assert not old.exists() and not other.exists()
     assert _report(capsys)["problems"] == {}
 
 
@@ -460,6 +462,72 @@ def test_the_bare_command_applies_a_period_shorter_than_the_default(
     assert kept.exists(), "a product that declared nothing keeps the default of 30 days"
     report = _report(capsys)
     assert report["policies"]["bronze.a"]["runState"] == "P7D"
+
+
+# ── A named state root says which contract it leaves unread ─────────────
+
+
+def test_a_named_state_root_says_the_contract_in_the_working_folder_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The year the contract asks for does not apply: the product is swept at the default, and
+    the operator who ran ``--state-root .fluid`` from the project folder is told why."""
+    work = tmp_path / "work"
+    _contract(work, "bronze.a", {"runState": "P400D"})
+    swept = _record(work / ".fluid", "bronze.a", "run-1", days=100)
+
+    assert _sweep(monkeypatch, work, root=work / ".fluid") == 0
+
+    assert not swept.exists()
+    notes = _report(capsys)["notes"]
+    assert len(notes) == 1 and "contract.fluid.yaml" in notes[0] and "as an argument" in notes[0]
+
+
+def test_the_note_is_part_of_the_plain_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    work = tmp_path / "work"
+    _contract(work, "bronze.a", None)
+    monkeypatch.chdir(work)
+    args = SimpleNamespace(state_root=str(work / ".fluid"), json=False, contracts=[])
+
+    assert _cli._run_retention_sweep(args, logger=None) == 0  # type: ignore[arg-type]
+
+    assert capsys.readouterr().out.count("is not read with --state-root") == 1
+
+
+@pytest.mark.parametrize("case", ["named", "none there", "bare"])
+def test_no_note_when_the_contract_is_named_missing_or_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    work = tmp_path / "work"
+    contract = _contract(work, "bronze.a", {"runState": "P60D"})
+    if case == "none there":
+        contract.unlink()
+
+    if case == "bare":
+        assert _sweep(monkeypatch, work) == 0
+    elif case == "named":
+        assert _sweep(monkeypatch, work, root=work / ".fluid", contracts=[contract]) == 0
+    else:
+        assert _sweep(monkeypatch, work, root=work / ".fluid") == 0
+
+    assert _report(capsys)["notes"] == []
+
+
+def test_no_note_for_a_bare_command_whose_contract_is_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The bare command tried to read it and refused: that is a problem, not a note."""
+    work = tmp_path / "work"
+    real = _contract(tmp_path / "elsewhere", "bronze.a", None)
+    work.mkdir()
+    (work / "contract.fluid.yaml").symlink_to(real)
+
+    assert _sweep(monkeypatch, work) == 1
+
+    report = _report(capsys)
+    assert report["notes"] == [] and report["problems"]
 
 
 # ── The helpers ─────────────────────────────────────────────────────────

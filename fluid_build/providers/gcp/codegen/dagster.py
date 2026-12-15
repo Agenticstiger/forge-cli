@@ -29,11 +29,13 @@ from graphlib import CycleError, TopologicalSorter
 from typing import Any, Dict, List, Optional, Tuple
 
 from fluid_build.providers.common.codegen_utils import (
+    TASK_EDGE_KEYS,
     convert_schedule_to_cron,
     escape_for_docstring,
     json_literal,
     py_str_literal,
     task_identifier,
+    task_upstream_ids,
 )
 
 logger = logging.getLogger(__name__)
@@ -213,22 +215,21 @@ def _ordered_tasks(tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _depends_on(task: Dict[str, Any]) -> List[str]:
-    """Normalise ``dependsOn`` to a list of strings.
+    """The ids of the tasks ``task`` runs after: ``dependsOn`` and ``dependencies``.
 
     A null scalar, or a single id written without a list, both reach here from
-    ordinary YAML.
+    ordinary YAML. A value that is neither is ignored, and said so.
     """
-    raw = task.get("dependsOn") or []
-    if isinstance(raw, str):
-        raw = [raw]
-    if not isinstance(raw, (list, tuple)):
-        logger.warning(
-            "gcp dagster: task %r has a non-list dependsOn (%s) — ignored",
-            task.get("taskId"),
-            type(raw).__name__,
-        )
-        return []
-    return [str(dep) for dep in raw]
+    for key in TASK_EDGE_KEYS:
+        raw = task.get(key)
+        if raw and not isinstance(raw, (str, list, tuple)):
+            logger.warning(
+                "gcp dagster: task %r has a non-list %s (%s), ignored",
+                task.get("taskId"),
+                key,
+                type(raw).__name__,
+            )
+    return task_upstream_ids(task)
 
 
 def _action_parts(task: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:

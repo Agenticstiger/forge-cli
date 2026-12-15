@@ -1078,6 +1078,9 @@ def _run_contract_rules(
         # Airflow pools per output table (orchestration.airflow.poolPerOutputTable): a build
         # that writes several tables cannot be serialized with one pool.
         _check_table_pools(validation_result, contract)
+        # A hand-declared orchestration.tasks entry the named scheduler refuses to render
+        # (``fluid generate schedule`` stops on it): a warning here, before the DAG is made.
+        _check_orchestration_tasks(validation_result, contract)
 
         # forge Spark builds, compiled to their job config under the operator's broker,
         # registry and secrets policy (an unlisted host warns here, refuses at run time).
@@ -2692,6 +2695,51 @@ def _check_table_pools(validation_result: ValidationResult, contract: Mapping[st
         return
     _add_findings(
         validation_result, contract, "contract_table_pools", errors, anchor="orchestration"
+    )
+
+
+def _check_orchestration_tasks(
+    validation_result: ValidationResult, contract: Mapping[str, Any]
+) -> None:
+    """The ``orchestration.tasks`` the named scheduler refuses to render, as a warning each.
+
+    The Airflow renderer makes operators of ``provider_action`` tasks only and ``fluid generate
+    schedule`` refuses a contract that declares another type, so the contract is valid and the
+    refusal is the author's to settle: remove the task or run it outside the DAG. The scheduler
+    is the contract's ``orchestration.engine``, or Airflow when none is named and a build is
+    scheduled, as ``fluid generate schedule`` picks it; with neither there is no scheduler to
+    ask, and an engine that is none is ``generate schedule``'s to report. Off when the contract
+    declares no tasks, and nothing is imported then. Fails closed."""
+    orchestration = contract.get("orchestration")
+    tasks = orchestration.get("tasks") if isinstance(orchestration, Mapping) else None
+    if not tasks:
+        return
+    engine = orchestration.get("engine") if isinstance(orchestration, Mapping) else None
+    if engine is not None and not isinstance(engine, str):
+        return  # the schema's finding; there is no scheduler to ask
+    try:
+        from fluid_build.schedulers import get_scheduler
+        from fluid_build.schedulers.airflow.fluid_apply import DEFAULT_ENGINE, has_scheduled_builds
+
+        name = (engine or "").strip()
+        if not name and has_scheduled_builds(dict(contract), maintenance=True):
+            name = DEFAULT_ENGINE
+        scheduler = get_scheduler(name) if name else None
+        messages = scheduler.render_refusals(dict(contract)) if scheduler is not None else []
+    except Exception as exc:  # noqa: BLE001 - reported, never swallowed
+        validation_result.add_error(
+            f"Orchestration task check could not run ({type(exc).__name__}); "
+            "orchestration.tasks was NOT checked for tasks the scheduler refuses to render",
+            event="contract_check_failed",
+            pointer="",
+        )
+        return
+    _add_findings(
+        validation_result,
+        contract,
+        "contract_unrendered_orchestration_task",
+        warnings=messages,
+        anchor="orchestration",
     )
 
 

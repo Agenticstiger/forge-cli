@@ -19,6 +19,7 @@ from fluid_build.providers.common.codegen_utils import (
     json_literal,
     py_str_literal,
     task_identifier,
+    task_upstream_ids,
 )
 
 logger = logging.getLogger(__name__)
@@ -140,7 +141,7 @@ def _ordered_tasks(tasks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
     graph: Dict[int, set] = {}
     for index, task in enumerate(tasks):
-        depends_on = task.get("dependsOn") or []
+        depends_on = task_upstream_ids(task)
         predecessors = set()
         for dep in depends_on:
             dep_index = first_index.get(str(dep))
@@ -315,7 +316,7 @@ def _generate_ops(
 def _resolved_dependencies(
     task: Dict[str, Any], op_names: Dict[str, str]
 ) -> tuple[List[str], List[str]]:
-    """Split ``dependsOn`` into op names that exist here, and skipped raw ids.
+    """Split ``dependsOn`` and ``dependencies`` into op names that exist here, and skipped raw ids.
 
     Only ``provider_action`` tasks become ops, so a dependency naming any other
     task has no op to wire to. Synthesising a name for it emitted an undefined
@@ -332,7 +333,7 @@ def _resolved_dependencies(
     own = op_names.get(str(task.get("taskId") or ""))
     keep: List[str] = []
     skipped: List[str] = []
-    for dep in task.get("dependsOn") or []:
+    for dep in task_upstream_ids(task):
         op_name = op_names.get(str(dep))
         if op_name is None:
             logger.warning(

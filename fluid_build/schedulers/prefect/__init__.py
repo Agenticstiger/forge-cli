@@ -19,6 +19,7 @@ from fluid_build.engines.base import Severity, ValidationIssue
 from fluid_build.providers.common.codegen_utils import (
     convert_schedule_to_cron,
     sanitize_identifier,
+    task_edges,
 )
 from fluid_build.schedulers.base import ScheduleEngine, ScheduleGenerationResult, ScheduleIntent
 from fluid_build.schedulers.registry import register_scheduler
@@ -109,13 +110,13 @@ class PrefectScheduler(ScheduleEngine):
 
         task_id_set = set(task_ids)
         for task in tasks or []:
-            for dep in task.get("dependsOn", []):
+            for dep, key in task_edges(task):
                 if dep not in task_id_set:
                     issues.append(
                         ValidationIssue(
                             message=f"Task '{task.get('taskId')}' depends on non-existent task '{dep}'",
                             severity=Severity.ERROR,
-                            field=f"orchestration.tasks[{task.get('taskId')}].dependsOn",
+                            field=f"orchestration.tasks[{task.get('taskId')}].{key}",
                         )
                     )
 
