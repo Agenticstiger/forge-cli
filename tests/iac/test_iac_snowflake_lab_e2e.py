@@ -87,6 +87,16 @@ def _exposed_table(contract: Dict[str, Any]) -> str | None:
     return None
 
 
+@pytest.fixture(autouse=True)
+def _env_names_the_throwaway_database(live_db, monkeypatch):
+    """The examples read ``{{ env.SNOWFLAKE_DATABASE }}`` and ``{{ env.SNOWFLAKE_SCHEMA }}``
+    beyond the binding (their build SQL and runtime resources), and the engine resolves
+    every placeholder before it applies. Point both at the throwaway database, so no
+    placeholder can name a real one and the run needs nothing beyond the sign-in."""
+    monkeypatch.setenv("SNOWFLAKE_DATABASE", live_db)
+    monkeypatch.setenv("SNOWFLAKE_SCHEMA", _SCHEMA)
+
+
 @pytest.mark.parametrize("contract_name", ["smoke", "billing_history"])
 def test_example_contract_applies_live(contract_name, live_db, sf_connection, tmp_path):
     """Each shipped ``examples/snowflake/*`` contract compiles and provisions

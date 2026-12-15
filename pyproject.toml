@@ -651,7 +651,7 @@ test-emulators = [
   # protocol on localhost, so the UNPATCHED connector can be exercised —
   # see tests/providers/test_snowflake_server_emulated_happy_path.py.
   # Without this extra that test skips, and the lane goes green proving less.
-  "fakesnow[server]>=0.9",
+  "fakesnow[server]>=0.13.0",
   # fakesnow depends on duckdb and not on numpy, so this extra alone makes
   # the DuckDB runner importable without what its masking UDFs need (see the
   # `local` extra).

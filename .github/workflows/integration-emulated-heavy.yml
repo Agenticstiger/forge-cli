@@ -109,8 +109,8 @@ jobs:
       - name: Install OpenTofu
         uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4  # v2.0.2
         with:
-          tofu_version: 1.12.12
-          checksums: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip  # pragma: allowlist secret
+          tofu_version: 1.12.13
+          checksums: 4414965d848085690a5fde0a22a5d5d66eb02023054ac70f8d4bbf4c65f1ef69  # 1.12.13 linux_amd64 zip  # pragma: allowlist secret
 
       # ``local`` brings DuckDB: the embedded-SQL chain on the bigquery-emulator
       # runs its SQL there. Without it that test skips, and the lane-coverage
@@ -669,8 +669,8 @@ jobs:
       - name: Install OpenTofu
         uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4  # v2.0.2
         with:
-          tofu_version: 1.12.12
-          checksums: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip  # pragma: allowlist secret
+          tofu_version: 1.12.13
+          checksums: 4414965d848085690a5fde0a22a5d5d66eb02023054ac70f8d4bbf4c65f1ef69  # 1.12.13 linux_amd64 zip  # pragma: allowlist secret
 
       - name: Install fluid-build
         run: |
@@ -819,8 +819,8 @@ jobs:
       # which refused this job's runner with a 403 on two runs while its siblings were served.
       - name: Install OpenTofu
         env:
-          TOFU_VERSION: 1.12.12
-          TOFU_SHA256: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip  # pragma: allowlist secret
+          TOFU_VERSION: 1.12.13
+          TOFU_SHA256: 4414965d848085690a5fde0a22a5d5d66eb02023054ac70f8d4bbf4c65f1ef69  # 1.12.13 linux_amd64 zip  # pragma: allowlist secret
         run: |
           curl -fsSL --retry 5 --retry-delay 3 -o "$RUNNER_TEMP/tofu.zip" \
             "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.zip"

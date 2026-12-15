@@ -25,7 +25,7 @@ count taken off `main` will not match the tag.
 |---|---|---|
 | **Stage 1 — unit** | Pure-function emit + `tofu validate` against generated `.tf.json`. No creds, no docker, no cloud. | Every developer laptop + every PR. |
 | **Stage 2 — emulator** | Docker emulators of the cloud APIs (LocalStack for AWS, goccy/bigquery-emulator + fsouza/fake-gcs-server + gcloud pubsub for GCP). `tofu apply` round-trips where the emulator supports the provider; SDK-verified resource shape where it doesn't. | Local with docker; CI integration job. |
-| **Stage 3 — real cloud** | Real AWS / GCP / Snowflake accounts. Triple-gated (binary on PATH + opt-in env + bootstrap IAM). Per-test resource isolation via UUID prefix + session sweeper. | Local with auth; CI nightly with OIDC/WIF. |
+| **Stage 3 — real cloud** | Real AWS / GCP / Snowflake accounts. Triple-gated (binary on PATH + opt-in env + bootstrap IAM). Per-test resource isolation: every name carries a per-process run token, and each session sweep drops its own run's objects plus other runs' leftovers older than 12 hours (`tests/iac/_live_names.py`), so concurrent runs never drop each other's. | Local with auth; CI nightly with OIDC/WIF. |
 
 Every test stage rolls up to a single pytest invocation —
 `pytest -m unit` / `-m integration` / `-m aws and integration` etc.
@@ -452,10 +452,13 @@ export FLUID_GCP_PROJECT=<project> FLUID_GCP_TEST_SA=<sa-email>
 export FLUID_GCP_REGION=<region> FLUID_IAC_LIVE_GCP=1
 .venv/bin/python -m pytest tests/iac/test_iac_gcp_real_*.py -v
 
-# Snowflake (uses snowflake-biz-lab credentials):
-set -a; . ../snowflake-biz-lab/.env; set +a
+# Snowflake: a key-pair service user (tests/iac/_live_snowflake.py lists the variables).
+export SNOWFLAKE_ACCOUNT=<org>-<account> SNOWFLAKE_USER=<user> SNOWFLAKE_ROLE=<role>
+export SNOWFLAKE_WAREHOUSE=<warehouse> SNOWFLAKE_AUTHENTICATOR=SNOWFLAKE_JWT
+export SNOWFLAKE_PRIVATE_KEY_PATH=<key.p8> SNOWFLAKE_PRIVATE_KEY="$(cat <key.p8>)"
+export SNOWFLAKE_PRIVATE_KEY_PASSPHRASE=<passphrase>   # an encrypted key only
 export FLUID_IAC_LIVE_SNOWFLAKE=1
-.venv/bin/python -m pytest tests/iac/test_iac_snowflake_live.py -v
+.venv/bin/python -m pytest tests/iac -m "integration and snowflake" -p no:randomly
 ```
 
 ## Bookkeeping
@@ -465,7 +468,11 @@ export FLUID_IAC_LIVE_SNOWFLAKE=1
   per cloud account and source the outputs into the env vars listed
   above.
 - Per-test resources are tagged `managed_by=fluid` + named
-  `fluid-iactest-<uuid>` so the session sweeper picks up any leaks
-  even from crashed runs.
+  `fluid-iactest-<run>-<slug>-<uuid>` (Snowflake: `FLUID_IACTEST_<RUN>_<hex>`).
+  Each session sweep drops its own run's leftovers, and another run's once
+  they are older than `FLUID_IAC_LIVE_SWEEP_AFTER_HOURS` (12 by default), so a
+  crashed run's objects go at the next sweep after they turn stale while a
+  concurrent run's stay. `FLUID_IAC_LIVE_NAME_PREFIX` gives a run its own
+  prefix; each sweep prints what it dropped, kept and could not drop.
 - The `feat/opentofu-iac-autogen` branch summary lives in
   `AUTOGEN_SPIKE.md` at the repo root.

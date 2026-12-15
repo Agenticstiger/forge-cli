@@ -28,7 +28,7 @@ execute only once": ``getbasetemp().parent`` is the directory the workers share)
 OpenTofu 1.10 and later lock the cache for concurrent use (a second ``init`` waits for the
 first to finish the download). 1.12.0 and 1.12.1 could still refuse a contended lock ("unable
 to acquire file lock ... resource deadlock avoided"); 1.12.2 fixed that (opentofu#4166). CI
-runs 1.12.12 and 1.13.9, and five modules retry on that message for a machine on the older
+runs 1.12.12 and 1.13.11, and five modules retry on that message for a machine on the older
 releases.
 
 An operator's own ``TF_PLUGIN_CACHE_DIR`` and flag are kept: CI sets one for the whole lane,

@@ -1170,7 +1170,77 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev,local,test-emulators]"
       - name: Run emulated provider integration suite
-        run: python -m pytest -v -m emulated
+        run: python -m pytest -v -m emulated --junitxml=emulated.xml
+      # The emulator tests skip themselves when their emulator is missing, so
+      # a green run alone does not show the Snowflake emulator ran. Fail the
+      # lane unless each Snowflake file contributed a passing test.
+      - name: Assert the Snowflake emulator tests ran
+        run: |
+          python scripts/ci/assert_lane_coverage.py emulated.xml \
+            --require "Snowflake emulator, patched connector=tests/providers/test_snowflake_emulated_happy_path.py" \
+            --require "Snowflake emulator, wire protocol server=tests/providers/test_snowflake_server_emulated_happy_path.py"
+
+  # ──────────────────────────────────────────────────────────────
+  # Credential-pairing guards. These suites protect the rules that tie a
+  # credential to the host it may be sent to (the dlt destination pin, the
+  # Postgres host and service-file handling, the bridge undo, the Snowflake
+  # and Unity logins of the inline MCP host config). They import dlt,
+  # psycopg2, the Snowflake connector, boto3 and the Databricks SDK, and
+  # skip when one is missing. No other job installs dlt or psycopg2, so
+  # without this job they skipped on every run and guarded nothing in CI.
+  # The coverage step fails the job if any file goes back to skipping.
+  #
+  # IMPORTANT: like emulated-integration, this job MUST NOT reference any
+  # secrets, because fork PRs run ci.yml.
+  # ──────────────────────────────────────────────────────────────
+  credential-pairing:
+    name: Credential pairing guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      # dlt and psycopg2 are pinned exactly: the guards read dlt's own
+      # destination field types, so a new dlt release must be adopted on
+      # purpose. 1.31.0 passes them; 1.33.0 fails the section default-deny
+      # field-type check (an Optional[int] field), so it is not used yet.
+      - name: Install with the packages the guards import
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,local,snowflake,databricks,test-emulators]" \
+            "dlt[snowflake,postgres,redshift]==1.31.0" \
+            "psycopg2-binary==2.9.13"
+      - name: Run the credential pairing suites
+        run: |
+          python -m pytest -v -rs --junitxml=credential-pairing.xml \
+            tests/test_dotenv_dlt_destination.py \
+            tests/test_env_template_fixes_a5.py \
+            tests/test_dotenv_dlt_query_field.py \
+            tests/test_dotenv_dlt_section_default_deny.py \
+            tests/test_dotenv_dlt_default_deny.py \
+            tests/test_dotenv_pgpass_and_services.py \
+            tests/test_mcp_inline_sdk_host_config.py \
+            tests/build_runners/test_dlt_full_matrix.py \
+            tests/build_runners/test_credentials_drift.py \
+            tests/build_runners/test_runner_outputs_exposes.py \
+            tests/build_runners/test_acquisition_common.py
+      - name: Assert every guard file ran
+        run: |
+          python scripts/ci/assert_lane_coverage.py credential-pairing.xml \
+            --require "dlt destination pin=tests/test_dotenv_dlt_destination.py" \
+            --require "env template fixes=tests/test_env_template_fixes_a5.py" \
+            --require "dlt query field=tests/test_dotenv_dlt_query_field.py" \
+            --require "dlt section default deny=tests/test_dotenv_dlt_section_default_deny.py" \
+            --require "dlt default deny=tests/test_dotenv_dlt_default_deny.py" \
+            --require "pgpass and services=tests/test_dotenv_pgpass_and_services.py" \
+            --require "MCP Snowflake login=tests.test_mcp_inline_sdk_host_config.TestSnowflakeLogin" \
+            --require "dlt full matrix=tests/build_runners/test_dlt_full_matrix.py" \
+            --require "credentials drift=tests/build_runners/test_credentials_drift.py" \
+            --require "runner outputs exposes=tests/build_runners/test_runner_outputs_exposes.py" \
+            --require "acquisition common=tests/build_runners/test_acquisition_common.py"
 
   security:
     name: Security Scan

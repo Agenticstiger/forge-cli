@@ -29,8 +29,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import importlib.util
+import json
 import os
 import socket
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -403,19 +405,62 @@ _SNOWFLAKE_BLOCKS = [
 ]
 
 
+#: How long a login process stays up after the login failed, for a late cloud identity probe.
+_PROBE_GRACE_SECONDS = 5.0
+
+# Connector 5.x runs its cloud identity probe once per process and remembers the result: a login
+# made with detection switched off, or after an earlier probe, leaves every later login in that
+# process without one. Each control therefore signs in from a process of its own.
+_LOGIN_SCRIPT = """
+import json, sys, time
+from fluid_build.cli.mcp import _call_tool
+
+arguments, opted_in, grace = json.loads(sys.argv[1]), sys.argv[2] == "1", float(sys.argv[3])
+try:
+    _call_tool(
+        "source_catalog",
+        arguments,
+        read_only=True,
+        allow_inline_credentials=True,
+        allow_metadata_service=opted_in,
+    )
+except Exception as error:
+    print(type(error).__name__)
+time.sleep(grace)
+"""
+
+
+def _login_in_a_fresh_process(arguments: Dict[str, Any], *, opted_in: bool = False) -> None:
+    """The login of ``_list_tables`` from a new interpreter, which then waits for a late probe."""
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _LOGIN_SCRIPT,
+            json.dumps(arguments),
+            "1" if opted_in else "0",
+            str(_PROBE_GRACE_SECONDS),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    # The login must fail (the proxy is a closed port) and the process must not crash.
+    assert done.returncode == 0, done.stderr[-400:]
+    assert done.stdout.strip(), "the login was expected to fail"
+
+
 class TestSnowflakeLogin:
     @pytest.mark.parametrize("block", _SNOWFLAKE_BLOCKS)
     def test_the_login_never_uses_this_hosts_aws_identity(self, sts, block):
         _needs("snowflake.connector", "boto3")
-        with pytest.raises(Exception):
-            _list_tables(_args("snowflake", block))
+        _login_in_a_fresh_process(_args("snowflake", block))
         assert sts.api_calls == []
 
     def test_operator_opt_in_keeps_todays_behaviour(self, sts):
         """Positive control: opted in, the connector signs an STS call as this host."""
         _needs("snowflake.connector", "boto3")
-        with pytest.raises(Exception):
-            _list_tables(_args("snowflake", _snowflake_password()), opted_in=True)
+        _login_in_a_fresh_process(_args("snowflake", _snowflake_password()), opted_in=True)
         assert _HOST_KEY_ID in sts.api_calls
 
     def test_inline_block_turns_platform_detection_off(self, home):
@@ -424,7 +469,9 @@ class TestSnowflakeLogin:
             _args("snowflake", _snowflake_password()), allow_inline_credentials=True
         )
         kwargs = adapter._credentials.to_connection_kwargs()
+        # Connector 4.x reads the timeout; the 5.x core ignores it and reads the switch.
         assert kwargs["platform_detection_timeout_seconds"] == 0.0
+        assert kwargs["disable_platform_detection"] is True
 
     def test_operator_opt_in_is_unchanged(self, home):
         adapter = _build_source_adapter(
@@ -432,9 +479,9 @@ class TestSnowflakeLogin:
             allow_inline_credentials=True,
             allow_metadata_service=True,
         )
-        assert "platform_detection_timeout_seconds" not in (
-            adapter._credentials.to_connection_kwargs()
-        )
+        kwargs = adapter._credentials.to_connection_kwargs()
+        assert "platform_detection_timeout_seconds" not in kwargs
+        assert "disable_platform_detection" not in kwargs
 
 
 # ---------------------------------------------------------------------------
