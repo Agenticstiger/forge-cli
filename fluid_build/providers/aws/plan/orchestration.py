@@ -43,6 +43,8 @@ Example contract:
 import logging
 from typing import Any, Dict, List, Optional, Set
 
+from fluid_build.providers.common.codegen_utils import task_upstream_ids
+
 logger = logging.getLogger(__name__)
 
 
@@ -133,7 +135,7 @@ class OrchestrationPlanner:
 
         for task in tasks:
             task_id = task.get("taskId")
-            depends_on = task.get("dependsOn", [])
+            depends_on = task_upstream_ids(task)
 
             # Check all dependencies exist
             for dep in depends_on:
@@ -165,8 +167,7 @@ class OrchestrationPlanner:
         graph: Dict[str, List[str]] = {}
         for task in tasks:
             task_id = task.get("taskId")
-            depends_on = task.get("dependsOn", [])
-            graph[task_id] = depends_on
+            graph[task_id] = task_upstream_ids(task)
 
         # Track visited and recursion stack
         visited: Set[str] = set()
@@ -244,7 +245,7 @@ class OrchestrationPlanner:
         # Add metadata
         action["orchestration"] = {
             "task_id": task_id,
-            "depends_on": task.get("dependsOn", []),
+            "depends_on": task_upstream_ids(task),
             "engine": contract.get("orchestration", {}).get("engine"),
         }
 
@@ -274,7 +275,7 @@ class OrchestrationPlanner:
 
         for task in tasks:
             task_id = task["taskId"]
-            for dep in task.get("dependsOn", []):
+            for dep in task_upstream_ids(task):
                 graph[dep].append(task_id)
                 in_degree[task_id] += 1
 

@@ -18,6 +18,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from fluid_build.attribution.keys import tags_for
+from fluid_build.providers.common.codegen_utils import task_upstream_ids
 
 from ..util.names import (
     EVENTBRIDGE_RULE_NAME,
@@ -545,7 +546,7 @@ class SchedulePlanner:
                     "taskId": t.get("taskId"),
                     "action": t.get("action"),
                     "params": t.get("params", {}),
-                    "dependsOn": t.get("dependsOn", []),
+                    "dependsOn": task_upstream_ids(t),
                 }
                 for t in tasks
                 if t.get("type") == "provider_action"

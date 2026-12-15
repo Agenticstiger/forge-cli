@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`fluid validate` warns about an orchestration task the Airflow scheduler cannot render.** The
+  renderer makes operators of `provider_action` tasks only, and `fluid generate schedule` refuses a
+  contract whose `orchestration.tasks` holds a task of another type (`bash`, `python`, `sensor` and
+  the rest of the schema's list), naming it. `validate` passed such a contract. It now warns for each
+  task (`ERR_CONTRACT_UNRENDERED_ORCHESTRATION_TASK`, pointing at the task's `type`), so `--strict`
+  fails on it, as it does on any warning. The scheduler is the contract's `orchestration.engine`, or
+  Airflow when none is named and a build is scheduled, as `generate schedule` picks it.
+- `fluid retention sweep --json` names the state folders (`runs`, `logs`, `lineage`, `dlq`) that are
+  links, and where each points, as `followed_links`.
+- `fluid retention sweep --state-root` with no contract named says, under `notes` in the report, when a
+  `contract.fluid.yaml` sits in the working folder: a named state root does not read it, so a
+  retention it declares does not apply. The exit code is unchanged.
+
 ### Changed
 
 - Snowflake products apply with the `snowflakedb/snowflake` OpenTofu provider 2.25 (was 2.23).
@@ -41,6 +56,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SNOWFLAKE_PRIVATE_KEY`, with `SNOWFLAKE_PRIVATE_KEY_PASSPHRASE`), as the provider does; it
   read only a password. The GCP live tier starts `tofu` with the GCP plugin's environment; it got
   the Snowflake one, which keeps no `GOOGLE_*` variable.
+- **`fluid retention sweep` no longer deletes a build's cursors and watermarks.** It aged every file
+  under `runs/<product>`, so a build that runs less often than its `runState` period (30 days by
+  default) lost its cursors, and its next run read the whole source again; an append build then
+  loaded every row a second time. Only run records are aged now (`runs/<product>/<build>/runs/`,
+  and the folder an Iceberg publish keeps its record in). Cursors, watermarks, a streaming build's
+  apply lock and any other file are kept. A link is aged by its own time, not its target's.
+- **A dead letter is swept at the period of the product that wrote it.** The DuckDB and Meltano
+  runners leave `dlq/<run-id>/.owner` naming the product. Run records age out at `runState` before
+  dead letters do, so a dead letter's owner was unknown for most of its life and it was held for the
+  longest `dlq` period any product declared. A marker that does not hold up is ignored, and a run
+  id two products wrote under leaves no owner, so no marker causes an earlier deletion than a
+  declaration. Folders written before this keep the old rule.
+- An orchestration task's `dependencies` (the key the schema declares) are read as well as
+  `dependsOn`, by the Airflow renderer, the Dagster scheduler, the Dagster and Prefect generators of
+  the AWS and GCP providers, the Dagster generator of the Snowflake provider and the AWS planner.
+  The Prefect scheduler reads both keys only to check that each edge names a task: the flow it
+  generates orders no task. An edge written in the schema's spelling was dropped and the DAG said
+  "No dependencies defined". A single id written without a list counts as one edge (the Airflow
+  renderer and the AWS planner read its characters one by one).
+- A GCP plan whose Composer DAG cannot be rendered fails (`fluid plan`, `generate iac`, `apply`)
+  instead of planning a deployment with no content that the apply skipped.
+- `fluid ship --explain` plans stage 11 (schedule-sync) as `skip` for a contract that names an
+  engine but whose builds are all started by a person, an event or the platform: no DAG is
+  written and stage 3 removes the empty folder.
+- `fluid policy-apply` removes the `retention.json` an earlier run wrote when the contract drops
+  its `retention` block, and its text says what it writes: only `retention.json` is read back (by
+  `fluid retention sweep`).
+- The BigQuery load pins the DuckDB session zone to UTC once connected, as every other landing
+  connection does, not as a start-up option.
 
 ### Upgrade notes
 
@@ -51,6 +95,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release (a local `terraform.tfstate`, or the S3 object's previous version).
   A saved plan made by an earlier release also holds the earlier provider's lock, so `tofu init`
   refuses it: run `fluid plan` again.
+- **The retention sweep keeps cursors and watermarks.** `retention.runState` now covers run
+  records only. A product that is retired keeps a few hundred bytes of state per stream.
+- **A non-`provider_action` task in `orchestration.tasks` is a validate warning.** `--strict` (the
+  default of `fluid ship` stage 1) fails on it. Remove the task or run it outside the DAG.
+- **A GCP contract with a Composer environment and a task the renderer refuses fails the plan.**
+  `fluid plan`, `generate iac` and `apply` now fail instead of planning a deployment with no
+  content.
+- **A `dependencies` entry that names no task is an error.** It gets the "depends on non-existent
+  task" error that a `dependsOn` entry always got.
 
 ## [0.50.2] - 2026-12-15
 

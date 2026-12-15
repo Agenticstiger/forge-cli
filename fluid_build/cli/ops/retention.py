@@ -13,6 +13,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from fluid_build.build_runners._retention import (
     ProductPolicies,
     RetentionConfig,
+    linked_categories,
     linked_category_folders,
     load_product_policies,
     product_folders,
@@ -37,6 +38,12 @@ class RetentionSummary:
     #: Products that have files here and no policy file: swept at the default horizons.
     #: A contract that declared a retention and never ran ``fluid policy-apply`` is one.
     swept_at_defaults: List[str] = field(default_factory=list)
+    #: State-root folders (``runs``, ``logs``, ``lineage``, ``dlq``) that are links, and where
+    #: each points. The sweep goes through them: say so.
+    followed_links: Dict[str, str] = field(default_factory=dict)
+    #: What the sweep did not do that its operator may expect: the contract in the working
+    #: folder, which a named state root does not read. Never an error: the exit code is unchanged.
+    notes: List[str] = field(default_factory=list)
 
 
 def checkout_root_refusal(folder: Path) -> Dict[str, str]:
@@ -63,6 +70,19 @@ def checkout_root_refusal(folder: Path) -> Dict[str, str]:
             "the working folder is then not read, so name it as an argument"
         )
     }
+
+
+def unread_working_contract(folder: Path) -> List[str]:
+    """The note for a command given a state root and no contract, run in a ``folder`` that holds
+    a ``contract.fluid.yaml``: with a named root that contract is not read, so a retention it
+    declares does not apply, and the products it covers are swept at their policy files or the
+    defaults. Nothing is read: the file is only looked for."""
+    if not (folder / "contract.fluid.yaml").exists():
+        return []
+    return [
+        "contract.fluid.yaml in the working folder is not read with --state-root, so its "
+        "retention does not apply: name it as an argument to apply it"
+    ]
 
 
 def working_contracts(folder: Path) -> Tuple[List[Path], Dict[str, str]]:
@@ -136,4 +156,6 @@ def sweep_with_summary(
         summary.swept_at_defaults = sorted(
             folders - set(policies.configs) - set(policies.problems) - set(policies.sources)
         )
+        # A bare command follows no link (they are problems above); a named root follows its own.
+        summary.followed_links = linked_categories(state_root) if named_root else {}
     return summary

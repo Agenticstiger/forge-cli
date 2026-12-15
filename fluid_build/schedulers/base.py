@@ -78,6 +78,15 @@ class ScheduleEngine(ABC):
     #: ``None`` or empty means platform-agnostic (works everywhere).
     supported_platforms: Optional[Sequence[str]] = None
 
+    def render_refusals(self, contract: Dict[str, Any]) -> List[str]:
+        """One message for each part of ``contract`` that :meth:`generate` refuses to render.
+
+        Each message starts with the path it is about (``orchestration.tasks[1].type: ...``), as
+        the checks of ``fluid validate`` write theirs, which shows them as warnings: the contract
+        is valid, and ``fluid generate schedule`` stops on them later. An engine that renders
+        everything it is given has none, which is what this returns."""
+        return []
+
     @abstractmethod
     def generate(
         self,

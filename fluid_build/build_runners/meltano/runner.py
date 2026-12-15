@@ -705,6 +705,8 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
             dlq_cfg,
             run_id=ctx.run_id,
             default_root=Path(ctx.workdir) / ".fluid",
+            product_id=ctx.product_id,
+            build_id=ctx.build_id,
         )
         quality_gates = (
             ctx.contract.get("builds", [{}])[0]

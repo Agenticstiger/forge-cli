@@ -217,17 +217,24 @@ def utc_adjusted_copy(path: str, schema: Any) -> Optional[str]:
     wanted = {name.lower(): name for name in _timestamp_columns(schema)}
     if not wanted:
         return None
+    from fluid_build.providers._duckdb_compat import pin_session_zone_to_utc
     from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+
+    def pin_zone(con: Any) -> None:
+        pin_session_zone_to_utc(con)
 
     base, _ext = os.path.splitext(str(path))
     out = f"{base}.bq-load.parquet"
     # The landed file and its UTC-adjusted copy beside it, nothing else. Read
-    # as UTC (set at connect: the sandbox locks the configuration): the cast
-    # below turns the naive wall clock into an instant.
+    # as UTC: pinned once connected and before the sandbox locks the
+    # configuration, as every connection that lands rows does it (a start-up
+    # option would make a DuckDB with ICU as an extension load it while it
+    # connects, which the sandbox does not allow). The cast below turns the
+    # naive wall clock into an instant.
     con = secure_duckdb_connect(
         ":memory:",
         allow=DuckDBAllowlist.none().with_paths(path, out),
-        config={"TimeZone": "UTC"},
+        before_lock=pin_zone,
     )
     try:
         described = con.execute("DESCRIBE SELECT * FROM read_parquet(?)", [str(path)]).fetchall()
