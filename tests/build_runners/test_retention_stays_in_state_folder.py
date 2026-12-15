@@ -464,6 +464,72 @@ def test_the_bare_command_applies_a_period_shorter_than_the_default(
     assert report["policies"]["bronze.a"]["runState"] == "P7D"
 
 
+# ── A named state root says which contract it leaves unread ─────────────
+
+
+def test_a_named_state_root_says_the_contract_in_the_working_folder_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The year the contract asks for does not apply: the product is swept at the default, and
+    the operator who ran ``--state-root .fluid`` from the project folder is told why."""
+    work = tmp_path / "work"
+    _contract(work, "bronze.a", {"runState": "P400D"})
+    swept = _record(work / ".fluid", "bronze.a", "run-1", days=100)
+
+    assert _sweep(monkeypatch, work, root=work / ".fluid") == 0
+
+    assert not swept.exists()
+    notes = _report(capsys)["notes"]
+    assert len(notes) == 1 and "contract.fluid.yaml" in notes[0] and "as an argument" in notes[0]
+
+
+def test_the_note_is_part_of_the_plain_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    work = tmp_path / "work"
+    _contract(work, "bronze.a", None)
+    monkeypatch.chdir(work)
+    args = SimpleNamespace(state_root=str(work / ".fluid"), json=False, contracts=[])
+
+    assert _cli._run_retention_sweep(args, logger=None) == 0  # type: ignore[arg-type]
+
+    assert capsys.readouterr().out.count("is not read with --state-root") == 1
+
+
+@pytest.mark.parametrize("case", ["named", "none there", "bare"])
+def test_no_note_when_the_contract_is_named_missing_or_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    work = tmp_path / "work"
+    contract = _contract(work, "bronze.a", {"runState": "P60D"})
+    if case == "none there":
+        contract.unlink()
+
+    if case == "bare":
+        assert _sweep(monkeypatch, work) == 0
+    elif case == "named":
+        assert _sweep(monkeypatch, work, root=work / ".fluid", contracts=[contract]) == 0
+    else:
+        assert _sweep(monkeypatch, work, root=work / ".fluid") == 0
+
+    assert _report(capsys)["notes"] == []
+
+
+def test_no_note_for_a_bare_command_whose_contract_is_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The bare command tried to read it and refused: that is a problem, not a note."""
+    work = tmp_path / "work"
+    real = _contract(tmp_path / "elsewhere", "bronze.a", None)
+    work.mkdir()
+    (work / "contract.fluid.yaml").symlink_to(real)
+
+    assert _sweep(monkeypatch, work) == 1
+
+    report = _report(capsys)
+    assert report["notes"] == [] and report["problems"]
+
+
 # ── The helpers ─────────────────────────────────────────────────────────
 
 
