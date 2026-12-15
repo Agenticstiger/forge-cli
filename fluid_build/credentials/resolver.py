@@ -20,6 +20,12 @@ from fluid_build._errors import FluidUserError, doc_url
 
 logger = logging.getLogger(__name__)
 
+#: Variables the operating system sets for its own use: the login name (``USER`` and ``LOGNAME``
+#: on Unix, ``LOGIN`` on some, ``USERNAME`` on Windows). A key read under its bare name is never
+#: read from one of them, or a machine with no user configured would sign in to a service as
+#: its login name (``user`` -> ``USER``).
+_OPERATING_SYSTEM_NAMES = frozenset({"USER", "LOGNAME", "LOGIN", "USERNAME"})
+
 
 class CredentialSource(Enum):
     """Credential source priority order."""
@@ -322,6 +328,8 @@ class BaseCredentialResolver(ABC):
     def _get_from_env(self, key: str) -> Optional[str]:
         """Get credential from environment variable."""
         for env_key in self._env_names(key):
+            if env_key in _OPERATING_SYSTEM_NAMES:
+                continue
             value = os.environ.get(env_key)
             if value:
                 return value
@@ -351,6 +359,8 @@ class BaseCredentialResolver(ABC):
 
             # Try provider-prefixed key first, then fallback to plain key
             for env_key in self._dotenv_names(key):
+                if env_key in _OPERATING_SYSTEM_NAMES:
+                    continue
                 value = store.get_credential(env_key)
                 if value:
                     return value

@@ -51,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   probed instance metadata endpoints and signed an AWS STS `GetCallerIdentity` with this
   machine's AWS credentials, which runs a configured `credential_process`. An operator who sets
   `SNOWFLAKE_DISABLE_PLATFORM_DETECTION` decides for themselves.
+- With no Snowflake user configured, the credential resolver no longer takes the operating
+  system's login name for one: it reads no setting from `USER`, `LOGNAME`, `LOGIN` or `USERNAME`,
+  in the environment or in a project `.env`.
 
 ### Upgrade notes
 
@@ -61,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release (a local `terraform.tfstate`, or the S3 object's previous version).
   A saved plan made by an earlier release also holds the earlier provider's lock, so `tofu init`
   refuses it: run `fluid plan` again.
+- The operating system's login name (`USER`, `LOGNAME`, `LOGIN` or `USERNAME`) is no longer
+  taken for the Snowflake user, or for any other setting forge reads under a bare name. A setup
+  that signed in with no `SNOWFLAKE_USER` set, because the login name matched the Snowflake user,
+  now stops with "Snowflake user not specified": set `SNOWFLAKE_USER`.
 
 ## [0.50.2] - 2026-12-15
 

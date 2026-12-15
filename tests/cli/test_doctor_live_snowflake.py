@@ -163,9 +163,8 @@ def test_a_missing_setting_is_named_by_its_kind(
     monkeypatch, clean_env, settings: Dict[str, str], kind: str
 ) -> None:
     pytest.importorskip("snowflake.connector")
-    # The credential chain falls back to the login name for the Snowflake user.
-    for name in ("USER", "LOGNAME", "LOGIN"):
-        monkeypatch.delenv(name, raising=False)
+    # The operating system's login name is never taken for the Snowflake user.
+    monkeypatch.setenv("USER", "gardener-login")
     for name, value in settings.items():
         monkeypatch.setenv(name, value)
     row = pf.run_live_checks(["snowflake"], {}, None)[0]
