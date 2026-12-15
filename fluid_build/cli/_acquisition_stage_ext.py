@@ -676,22 +676,39 @@ class PolicyApplyResult:
     skipped: List[str] = field(default_factory=list)
 
 
+def _remove_stale_retention(policy_root: Path) -> None:
+    """Remove the ``retention.json`` an earlier run wrote for a block the contract no longer has.
+
+    Best effort, and never at the cost of the other policy files: a file that cannot be removed
+    stays, and the sweep says the contract and the file disagree. ``policy_root`` is already
+    confined to the policy folder, and a link named ``retention.json`` is removed itself, not
+    the file it points at."""
+    try:
+        (policy_root / "retention.json").unlink(missing_ok=True)
+    except OSError as exc:
+        LOG.warning("policy_apply.retention_file_not_removed err=%s", type(exc).__name__)
+
+
 def policy_apply_acquisition(contract: Dict[str, Any], workdir: Path) -> List[PolicyApplyResult]:
     """Translate acquisition-level policy declarations into runtime actions.
 
     For each acquisition build we register:
 
-    * **PII column masking** — when the run record carries column-level
-      classifications, generate masking actions for each tagged column.
-    * **Retention** — write the contract's top-level ``retention`` block
-      into ``.fluid/policies/<product>/retention.json`` so the sweeper
-      picks it up on its next run.
-    * **DLQ alert routing** — write
-      ``observability.alert.channels`` to
-      ``.fluid/policies/<product>/alert_channels.json`` so the alerter
-      picks it up at next run.
-    * **Cost budgets** — write ``properties.cost.budget`` to
-      ``.fluid/policies/<product>/cost_budget.json``.
+    * **PII column masking**: when the run record carries column-level
+      classifications, write them to
+      ``.fluid/policies/<product>/<build>_pii_masking.json``.
+    * **Retention**: write the contract's top-level ``retention`` block
+      into ``.fluid/policies/<product>/retention.json``, which ``fluid
+      retention sweep`` reads (and compares with the contract). A contract
+      with no ``retention`` block takes a file an earlier run wrote with it:
+      a block that went away must not keep its old periods.
+    * **DLQ alert routing**: write ``observability.alert`` to
+      ``.fluid/policies/<product>/alert_channels.json``.
+    * **Cost budgets**: write each build's ``properties.cost`` to
+      ``.fluid/policies/<product>/<build>_cost_budget.json``.
+
+    Only ``retention.json`` is read back by anything in forge-cli; the other three files are
+    written for a tool that reads the policy folder.
 
     Returning a list of applied actions makes the result inspectable by
     the CLI for human-readable output.
@@ -708,6 +725,8 @@ def policy_apply_acquisition(contract: Dict[str, Any], workdir: Path) -> List[Po
         _safe_subpath(policy_root, "retention.json").write_text(
             json.dumps(retention, indent=2), encoding="utf-8"
         )
+    else:
+        _remove_stale_retention(policy_root)
 
     obs = (contract.get("observability") or {}).get("alert") or {}
     if obs:
