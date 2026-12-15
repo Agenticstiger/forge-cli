@@ -38,6 +38,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from fluid_build.cli.verify import register, run
+from tests._signed_run_records import write_signed
 
 try:
     import boto3
@@ -431,26 +432,24 @@ def _write_run_record(
     which mode, and whether ``records_total`` is the write's own count. Run ids
     sort by time, so a smaller id is an older run.
     """
-    runs = tmp_path / ".fluid" / "runs" / PRODUCT / BUILD / "runs"
-    runs.mkdir(parents=True, exist_ok=True)
     stream = "public.product_subscription"
     facets: Dict[str, Any] = {"engine": "duckdb", "duration_seconds": 1.2}
     if landed:
         facets["landed"] = {"mode": mode, "destinations": {stream: destination}}
         if rows_from is not None:
             facets["landed"]["rows_from"] = rows_from
-    (runs / f"{run_id}.json").write_text(
-        json.dumps(
-            {
-                "run_id": run_id,
-                "state": state,
-                "records_total": records_total,
-                "finished_at": "2026-09-23T20:28:16Z",
-                "streams": [{"name": stream, "records": records_total}],
-                "facets": facets,
-            }
-        ),
-        encoding="utf-8",
+    write_signed(
+        tmp_path,
+        PRODUCT,
+        BUILD,
+        {
+            "run_id": run_id,
+            "state": state,
+            "records_total": records_total,
+            "finished_at": "2026-09-23T20:28:16Z",
+            "streams": [{"name": stream, "records": records_total}],
+            "facets": facets,
+        },
     )
 
 
@@ -1654,21 +1653,23 @@ def test_an_id_that_is_a_path_never_reaches_the_filesystem(tmp_path, aws, old, n
     contract = _write_contract(tmp_path, contract=text)
     runs = tmp_path / planted / "runs"
     runs.mkdir(parents=True)
-    (runs / "0101M37Z8SDZ06AJXT.json").write_text(
-        json.dumps(
-            {
-                "run_id": "0101M37Z8SDZ06AJXT",
-                "state": "succeeded",
-                "records_total": 1,
-                "facets": {
-                    "landed": {
-                        "mode": "full_refresh",
-                        "rows_from": "write",
-                        "destinations": {"s": DATA_FILE},
-                    }
-                },
+    from fluid_build.util import record_trust
+
+    planted_record = {
+        "run_id": "0101M37Z8SDZ06AJXT",
+        "state": "succeeded",
+        "records_total": 1,
+        "facets": {
+            "landed": {
+                "mode": "full_refresh",
+                "rows_from": "write",
+                "destinations": {"s": DATA_FILE},
             }
-        ),
+        },
+    }
+    # signed and bound, so that only the path built from the id is what keeps it unread
+    (runs / "0101M37Z8SDZ06AJXT.json").write_text(
+        json.dumps(record_trust.sign(record_trust.bind(planted_record, "garden", "beds"))),
         encoding="utf-8",
     )
     aws.table()
