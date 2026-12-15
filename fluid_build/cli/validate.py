@@ -1898,28 +1898,29 @@ def _reference_check(
     it can open reads "not executed" in ``fluid test``. This reads the workspace as ``fluid test``
     does (``fluid.workspace.yaml`` and ``FLUID_UPSTREAM_CONTRACTS``) and looks at no data and no
     file. Quiet without a workspace: validating one contract alone is legitimate, and a
-    reference to a product in another repository is not an error. A warning fails only under
-    --strict.
+    reference to a product in another repository is not an error. A product outside the
+    contract's scope (itself, its ``consumes[]`` and the operator's
+    ``FLUID_QUALITY_REFERENCE_ALLOWLIST``), which ``fluid test`` refuses, warns with or without a
+    workspace, on the local and the Databricks platform. A warning fails only under --strict.
     """
     try:
         from fluid_build._validation_issues import json_pointer
-        from fluid_build.build_runners._reference_files import choose_expose, open_workspace
+        from fluid_build.build_runners._reference_files import open_workspace
         from fluid_build.providers.quality_engine import expose_columns, rule_references
-        from fluid_build.util.column_reference import split_reference
+        from fluid_build.util.column_reference import ReferenceScope, split_reference
 
         contract_path = getattr(args, "contract", None)
         if not contract_path or not isinstance(contract.get("exposes"), list):
             return
         workspace = open_workspace(Path(contract_path).resolve().parent)
-        if not workspace.roots:
-            return
+        scope = ReferenceScope.of(contract)
         for i, expose in enumerate(contract["exposes"]):
             if not isinstance(expose, Mapping):
                 continue
             binding = expose.get("binding")
             platform = str(binding.get("platform") or "") if isinstance(binding, Mapping) else ""
-            if platform not in ("", "local"):
-                continue  # only the local check reads upstream files through the workspace
+            if platform not in ("", "local", "databricks"):
+                continue  # no other platform reads another product's table for a rule
             contract_block = expose.get("contract")
             rules = (
                 contract_block.get("dq", {}).get("rules")
@@ -1935,24 +1936,79 @@ def _reference_check(
                 parsed = split_reference(text)
                 if parsed is None or parsed not in wanted:
                     continue
-                try:
-                    choose_expose(workspace, parsed[0], parsed[1], env=getattr(args, "env", None))
-                except LookupError as exc:
-                    validation_result.add_warning(
-                        f"exposes[{i}] column {column.get('name')!r}: the reference {text!r} "
-                        f"cannot be resolved in this workspace, so `fluid test` reports its "
-                        f"rule as not executed: {exc}",
-                        event="contract_reference_unresolved",
-                        pointer=json_pointer(
-                            ["exposes", i, "contract", "schema", k, "labels", "references"]
-                        ),
-                        fix="Name the expose the column is in, as "
-                        "<product id>.<expose id>.<column>, or correct the product id and "
-                        "column; keep the upstream contract under the workspace root.",
-                    )
+                pointer = json_pointer(
+                    ["exposes", i, "contract", "schema", k, "labels", "references"]
+                )
+                why, missing = _reference_refused(
+                    scope, platform, parsed, workspace, getattr(args, "env", None)
+                )
+                where = f"exposes[{i}] column {column.get('name')!r}: the reference {text!r}"
+                _warn_reference(validation_result, where, pointer, why, missing)
     except Exception as exc:  # noqa: BLE001 - the contract is validated without this check
         if getattr(args, "verbose", False):
             info(logger, f"Reference check skipped: {type(exc).__name__}")
+
+
+#: ``(what it says, event, fix)`` for a reference ``fluid test`` cannot resolve, and for one
+#: outside the contract's scope.
+_REFERENCE_WARNINGS = {
+    "missing": (
+        "cannot be resolved in this workspace",
+        "contract_reference_unresolved",
+        (
+            "Name the expose the column is in, as <product id>.<expose id>.<column>, or correct "
+            "the product id and column; keep the upstream contract under the workspace root."
+        ),
+    ),
+    "scope": (
+        "reads a product outside this contract's scope",
+        "contract_reference_outside_scope",
+        "List the product in consumes[], or name it in FLUID_QUALITY_REFERENCE_ALLOWLIST.",
+    ),
+}
+
+
+def _warn_reference(
+    validation_result: ValidationResult,
+    where: str,
+    pointer: str,
+    why: Optional[str],
+    missing: Optional[str],
+) -> None:
+    """The warning for one reference: unresolved first, else outside the scope, else none."""
+    reason, kind = (missing, "missing") if missing is not None else (why, "scope")
+    if reason is None:
+        return
+    says, event, fix = _REFERENCE_WARNINGS[kind]
+    validation_result.add_warning(
+        f"{where} {says}, so `fluid test` reports its rule as not executed: {reason}",
+        event=event,
+        pointer=pointer,
+        fix=fix,
+    )
+
+
+def _reference_refused(
+    scope: Any, platform: str, parsed: Tuple[str, str], workspace: Any, env: Any
+) -> Tuple[Optional[str], Optional[str]]:
+    """``(why the scope refuses it, why the workspace cannot resolve it)`` for one reference.
+
+    As ``fluid test`` reads it: Databricks takes the whole head as the product id, and the local
+    provider refuses a head that cannot name a product in scope, then checks the product the
+    workspace chose. Without a workspace, a head in scope is not looked up.
+    """
+    from fluid_build.build_runners._reference_files import choose_expose
+
+    head, column = parsed
+    if platform == "databricks" or not scope.may_name(head):
+        return scope.refusal(head), None
+    if not workspace.roots:
+        return None, None
+    try:
+        chosen = choose_expose(workspace, head, column, env=env)
+    except LookupError as exc:
+        return None, str(exc)
+    return scope.refusal(chosen.product_id), None
 
 
 def _data_rules_check(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:

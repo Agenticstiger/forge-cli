@@ -166,8 +166,8 @@ def test_the_user_site_packages_stay_in_the_real_appdata(
 def test_the_coding_agents_do_not_run_in_a_project_chosen_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    # llm/coding_agent.py runs the agent CLI in tempfile.gettempdir(), and
-    # Claude Code loads the .claude/settings.json hooks it finds there.
+    # llm/coding_agent.py runs the agent CLI in a new folder under the temp folder (or the
+    # cache), and Claude Code loads the .claude/settings.json hooks it finds there.
     from fluid_build.llm import coding_agent
 
     project = _project(tmp_path)
@@ -179,4 +179,5 @@ def test_the_coding_agents_do_not_run_in_a_project_chosen_directory(
     hydrate_dotenv(project)
 
     assert not any(_inside(d, project) for d in tempfile._candidate_tempdir_list())  # type: ignore[attr-defined]
-    assert not _inside(coding_agent._scratch_cwd(), project)
+    with coding_agent._scratch_folder() as cwd:
+        assert not _inside(cwd, project)

@@ -2209,6 +2209,12 @@ def _write_apply_report(
             failed_count = result.get("failed", 0)
 
             if report_format == "html":
+                from html import escape
+
+                # The name is contract text and the id may come from the environment: both
+                # are shown as text, never read as markup.
+                shown_name = escape(str(contract_name), quote=True)
+                shown_id = escape(str(execution_id), quote=True)
                 html_content = f"""<!DOCTYPE html>
 <html>
 <head>
@@ -2223,8 +2229,8 @@ def _write_apply_report(
 <body>
     <div class="header">
         <h1>FLUID Apply Report</h1>
-        <p>Contract: {contract_name}</p>
-        <p>Execution ID: {execution_id}</p>
+        <p>Contract: {shown_name}</p>
+        <p>Execution ID: {shown_id}</p>
         <p>Status: {"Success" if success else "Failed"}</p>
     </div>
     <div class="metrics">
