@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.2] - 2026-12-15
+
 ### Added
 
 - **`fluid doctor --contract ... --live` checks the Snowflake identity.** It signs in the way
