@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fluid retention sweep --state-root` with no contract named says, under `notes` in the report, when a
   `contract.fluid.yaml` sits in the working folder: a named state root does not read it, so a
   retention it declares does not apply. The exit code is unchanged.
+- `fluid viz-graph <contract> --provider-actions` renders the contract's `providerActions` as a
+  dependency graph: `--format svg` or `png` (Graphviz), `dot`, or `html` (a page that lists the
+  actions), to `--out`, or to `runtime/graph/provider_actions.<format>` when `--out` is not
+  given. Without Graphviz the DOT text is written, as the contract graph does. The output is
+  checked as the contract graph's is (no `..`, no system folder, `--force` to overwrite a file).
+  A contract with no `providerActions` exits 1.
 
 ### Changed
 

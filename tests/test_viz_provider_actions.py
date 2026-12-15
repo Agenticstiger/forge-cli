@@ -607,3 +607,99 @@ class TestContractValuesAreEscaped:
         assert "subgraph cluster_gcp {" in dot
         assert 'label="GCP";' in dot
         assert '"act-001" -> "act-002"' in dot
+
+
+# ── fluid viz-graph --provider-actions ───────────────────────────────────────
+
+
+def _garden_contract_file(tmp_path, **overrides):
+    import yaml
+
+    path = tmp_path / "contract.fluid.yaml"
+    path.write_text(yaml.safe_dump(_garden_contract(**overrides)))
+    return path
+
+
+def _viz(argv, tmp_path, monkeypatch):
+    """Run ``fluid viz-graph`` as the CLI parses it, in ``tmp_path``."""
+    from fluid_build.cli import build_parser
+
+    monkeypatch.chdir(tmp_path)
+    args = build_parser().parse_args(["viz-graph", *argv])
+    return args.func(args, logging.getLogger(__name__))
+
+
+class TestProviderActionsFlag:
+    def test_the_dot_text_goes_to_its_default_place(self, tmp_path, monkeypatch):
+        contract = _garden_contract_file(tmp_path, actionId=_MARKUP)
+        rc = _viz([str(contract), "--provider-actions", "--format", "dot"], tmp_path, monkeypatch)
+        assert rc == 0
+        dot = (tmp_path / "runtime" / "graph" / "provider_actions.dot").read_text()
+        assert dot.lstrip().startswith("digraph") and '"plant"' in dot
+
+    def test_the_html_page_goes_where_out_names_it(self, tmp_path, monkeypatch):
+        contract = _garden_contract_file(tmp_path, actionId=_MARKUP)
+        argv = [str(contract), "--provider-actions", "--format", "html", "--out", "beds.html"]
+        assert _viz(argv, tmp_path, monkeypatch) == 0
+        page = (tmp_path / "beds.html").read_text()
+        assert "&lt;img src=x onerror=" in page and "<img src=x" not in page
+
+    def test_an_svg_named_by_output_is_rendered_by_graphviz(self, tmp_path, monkeypatch):
+        import shutil
+
+        if not shutil.which("dot"):
+            pytest.skip("Graphviz is not installed")
+        contract = _garden_contract_file(tmp_path)
+        out = "runtime/graph/provider_actions.svg"
+        argv = [str(contract), "--provider-actions", "--format", "svg", "--output", out]
+        assert _viz(argv, tmp_path, monkeypatch) == 0
+        assert "<svg" in (tmp_path / out).read_text()
+
+    def test_without_graphviz_the_dot_text_is_written(self, tmp_path, monkeypatch):
+        from fluid_build.cli import viz_graph
+
+        monkeypatch.setattr(viz_graph, "_check_graphviz_installation", lambda: (False, None))
+        contract = _garden_contract_file(tmp_path)
+        assert _viz([str(contract), "--provider-actions"], tmp_path, monkeypatch) == 0
+        assert (tmp_path / "runtime" / "graph" / "provider_actions.dot").is_file()
+
+    def test_a_contract_without_provider_actions_is_an_error(self, tmp_path, monkeypatch):
+        import yaml
+
+        contract = tmp_path / "contract.fluid.yaml"
+        contract.write_text(yaml.safe_dump({"fluidVersion": "0.7.5", "id": "garden.beds"}))
+        argv = [str(contract), "--provider-actions", "--format", "dot"]
+        assert _viz(argv, tmp_path, monkeypatch) == 1
+        assert not (tmp_path / "runtime").exists()
+
+    def test_a_mesh_only_format_is_an_error(self, tmp_path, monkeypatch):
+        contract = _garden_contract_file(tmp_path)
+        argv = [str(contract), "--provider-actions", "--format", "mermaid"]
+        assert _viz(argv, tmp_path, monkeypatch) == 1
+
+    def test_a_link_at_the_output_name_is_replaced(self, tmp_path, monkeypatch):
+        contract = _garden_contract_file(tmp_path)
+        shed = tmp_path.parent / f"{tmp_path.name}-shed"
+        shed.mkdir()
+        (shed / "notes.txt").write_text("seed list\n")
+        (tmp_path / "runtime" / "graph").mkdir(parents=True)
+        (tmp_path / "runtime" / "graph" / "provider_actions.dot").symlink_to(shed / "notes.txt")
+        argv = [str(contract), "--provider-actions", "--format", "dot"]
+        # Something is there already: as for the contract graph, that takes --force.
+        assert _viz(argv, tmp_path, monkeypatch) == 1
+        assert _viz([*argv, "--force"], tmp_path, monkeypatch) == 0
+        assert (shed / "notes.txt").read_text() == "seed list\n"
+        assert not (tmp_path / "runtime" / "graph" / "provider_actions.dot").is_symlink()
+
+    def test_an_out_that_names_the_contract_graphs_default_is_kept(self, tmp_path, monkeypatch):
+        contract = _garden_contract_file(tmp_path)
+        out = "runtime/graph/contract.svg"
+        argv = [str(contract), "--provider-actions", "--format", "dot", "--out", out]
+        assert _viz(argv, tmp_path, monkeypatch) == 0
+        assert (tmp_path / "runtime" / "graph" / "contract.dot").is_file()
+
+    def test_an_out_that_climbs_out_of_the_project_is_refused(self, tmp_path, monkeypatch):
+        contract = _garden_contract_file(tmp_path)
+        argv = [str(contract), "--provider-actions", "--format", "dot", "--out", "../beds.dot"]
+        assert _viz(argv, tmp_path, monkeypatch) == 1
+        assert not (tmp_path.parent / "beds.dot").exists()

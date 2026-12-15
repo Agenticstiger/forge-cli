@@ -45,6 +45,8 @@ from .security import (
 )
 
 COMMAND = "viz-graph"  # keep name consistent (you can add aliases in bootstrap)
+#: Where the contract graph goes when ``--out`` is not given.
+_DEFAULT_GRAPH_OUT = "runtime/graph/contract.svg"
 
 # Version and metadata
 __version__ = "2.0.0"
@@ -836,6 +838,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
           
           # Custom output and styling
           {COMMAND} contract.fluid.yaml --out docs/graph.svg --title "Customer Churn Pipeline"
+
+          # The contract's providerActions as a dependency graph
+          {COMMAND} contract.fluid.yaml --provider-actions --format html
           
         Version: {__version__}
         Author: {__author__}
@@ -860,8 +865,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--out",
         "--output",
         dest="output_path",
-        default="runtime/graph/contract.svg",
-        help="Output file path (default: runtime/graph/contract.svg)",
+        default=None,
+        help=f"Output file path (default: {_DEFAULT_GRAPH_OUT})",
     )
     # Mesh mode — workspace-wide cross-product DAG.
     #
@@ -889,6 +894,14 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--mesh-root",
         default=".",
         help=("Root directory for mesh-mode walk (default: cwd). Ignored without ``--mesh``."),
+    )
+    input_group.add_argument(
+        "--provider-actions",
+        action="store_true",
+        help=(
+            "Render the contract's providerActions as a dependency graph (svg, png, dot or "
+            "html). Without --out it goes to runtime/graph/provider_actions.<format>."
+        ),
     )
 
     # Format and appearance
@@ -1016,11 +1029,14 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             },
         )
 
+    if getattr(args, "provider_actions", False):
+        return _run_provider_actions_viz(args, logger)
+
     try:
         # Create configuration from args
         config = GraphConfig(
             contract_path=args.contract,
-            output_path=getattr(args, "output_path", "runtime/graph/contract.svg"),
+            output_path=getattr(args, "output_path", None) or _DEFAULT_GRAPH_OUT,
             format=getattr(args, "format", "svg"),
             environment=getattr(args, "env", None),
             plan_path=getattr(args, "plan", None),
@@ -1237,7 +1253,7 @@ def _run_mesh_mode(args: argparse.Namespace, logger: logging.Logger) -> int:
         }
 
     fmt = getattr(args, "format", "svg")
-    out_path = getattr(args, "output_path", "runtime/graph/mesh.svg")
+    out_path = getattr(args, "output_path", None) or _DEFAULT_GRAPH_OUT
 
     # ----- Render -----
     if fmt == "json":
@@ -1444,140 +1460,107 @@ def _emit_mesh_text(
     info(logger, "viz_graph_mesh_written", output=str(p))
 
 
-def _run_provider_actions_viz(args: argparse.Namespace, logger: logging.Logger) -> int:
-    """
-    Handle provider actions visualization for FLUID 0.7.1.
+#: What ``--provider-actions`` renders: Graphviz images, the DOT text, or an HTML page.
+_PROVIDER_ACTIONS_FORMATS = ("svg", "png", "dot", "html")
+#: Where it goes when ``--out`` is left at the contract graph's default.
+_PROVIDER_ACTIONS_OUT = "runtime/graph/provider_actions"
 
-    This function is called when --provider-actions or --actions-only flags are used.
-    It extracts provider actions from the contract and generates a dependency graph.
+
+def _provider_actions_out(args: argparse.Namespace, fmt: str) -> Path:
+    """Where the provider-actions graph goes: ``--out`` as given (its suffix made the format's
+    when it names a graph format), else ``runtime/graph/provider_actions.<format>``."""
+    given = getattr(args, "output_path", None)
+    if not given:
+        return Path(f"{_PROVIDER_ACTIONS_OUT}.{fmt}")
+    path = Path(given)
+    if path.suffix.lower() in {f".{name}" for name in _PROVIDER_ACTIONS_FORMATS}:
+        return path.with_suffix(f".{fmt}")
+    return path
+
+
+def _run_provider_actions_viz(args: argparse.Namespace, logger: logging.Logger) -> int:
+    """``fluid viz-graph <contract> --provider-actions``: the contract's ``providerActions`` as
+    a dependency graph.
+
+    ``svg`` and ``png`` are rendered by Graphviz from the DOT text, to its standard output, and
+    written here; ``dot`` writes the DOT text and ``html`` a page that lists the actions. Every
+    value the contract gives is escaped (``viz_provider_actions``), and the file is written
+    where it is named, never through a link (``util/own_files``).
     """
+    from fluid_build.util.own_files import write_bytes, write_text
+
     try:
         from .viz_provider_actions import (
             add_provider_actions_to_viz,
             visualize_provider_actions_dot,
             visualize_provider_actions_html,
         )
-    except ImportError as e:
-        logger.error(f"Provider actions visualization not available: {e}")
-        logger.info(
-            "This is a FLUID 0.7.1 feature. Ensure viz_provider_actions module is available."
-        )
+    except ImportError as exc:
+        error(logger, "viz_graph_provider_actions_unavailable", error=str(exc))
         return 1
 
-    # Load contract
+    fmt = getattr(args, "format", "svg")
+    if fmt not in _PROVIDER_ACTIONS_FORMATS:
+        error(
+            logger,
+            "viz_graph_provider_actions_format",
+            format=fmt,
+            formats=", ".join(_PROVIDER_ACTIONS_FORMATS),
+        )
+        return 1
     contract = load_contract_with_overlay(args.contract, getattr(args, "env", None), logger)
-
-    # Extract provider actions
-    result = add_provider_actions_to_viz(contract, logger)
-
-    if result is None:
-        logger.warning("No provider actions found in contract")
-        logger.info(
-            "Hint: This is a FLUID 0.7.1 feature. Ensure your contract has a 'providerActions' section."
-        )
+    found = add_provider_actions_to_viz(contract, logger)
+    if found is None:
+        warn(logger, "viz_graph_no_provider_actions", contract=str(args.contract))
         return 1
-
-    actions, dependencies = result
-    logger.info(
-        f"Found {len(actions)} provider actions with {sum(len(d) for d in dependencies.values())} dependencies"
-    )
-
-    # Get output configuration
-    output_format = getattr(args, "format", "svg")
-    output_path = getattr(args, "output_path", "runtime/graph/provider_actions.svg")
-
-    # Ensure output directory exists
-    out_dir = Path(output_path).parent
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    # Generate visualization based on format
-    if output_format == "html":
-        html_content = visualize_provider_actions_html(actions, dependencies)
-        html_path = (
-            str(output_path)
-            .replace(".svg", ".html")
-            .replace(".png", ".html")
-            .replace(".dot", ".html")
+    actions, dependencies = found
+    try:
+        # The checks the contract graph makes: no `..`, no system folder, no overwrite
+        # without --force.
+        out = _prepare_output_directory(
+            str(_provider_actions_out(args, fmt)),
+            bool(getattr(args, "force_overwrite", False)),
         )
-
-        with open(html_path, "w", encoding="utf-8") as f:
-            f.write(html_content)
-
-        logger.info(f"✅ Provider actions visualization saved to: {html_path}")
-
-        if getattr(args, "open_when_done", False):
-            _shell_open(Path(html_path), logger)
-
-        return 0
-
+    except (ValueError, PermissionError) as exc:
+        error(logger, "viz_graph_output_refused", error=str(exc))
+        return 1
+    if fmt == "html":
+        write_text(out, visualize_provider_actions_html(actions, dependencies))
     else:
-        # Generate DOT format
-        dot_content = visualize_provider_actions_dot(actions, dependencies)
-
-        if output_format == "dot":
-            dot_path = (
-                str(output_path)
-                .replace(".svg", ".dot")
-                .replace(".png", ".dot")
-                .replace(".html", ".dot")
-            )
-
-            with open(dot_path, "w", encoding="utf-8") as f:
-                f.write(dot_content)
-
-            logger.info(f"✅ Provider actions DOT saved to: {dot_path}")
-            logger.info(
-                "You can paste the contents into https://dreampuf.github.io/GraphvizOnline/ to visualize"
-            )
-            return 0
-
+        dot = visualize_provider_actions_dot(actions, dependencies)
+        available = fmt != "dot" and _check_graphviz_installation()[0]
+        if fmt != "dot" and not available:
+            out = out.with_suffix(".dot")
+            warn(logger, "graphviz_not_available_writing_dot", fallback=str(out))
+        if not available:
+            write_text(out, dot)
         else:
-            # Render with Graphviz (SVG or PNG)
-            graphviz_available, graphviz_version = _check_graphviz_installation()
-
-            if not graphviz_available:
-                logger.error(
-                    "Graphviz not installed. Install with: sudo apt-get install graphviz (Linux) or brew install graphviz (macOS)"
-                )
-                logger.info("Falling back to DOT format...")
-                dot_path = str(output_path).replace(".svg", ".dot").replace(".png", ".dot")
-                with open(dot_path, "w", encoding="utf-8") as f:
-                    f.write(dot_content)
-                logger.info(f"DOT file saved to: {dot_path}")
-                return 1
-
-            # Write DOT to a secure temp file (0o600, unpredictable name).
-            tmp_dot_path = _write_dot_tempfile(dot_content)
-
             try:
-                # Render with Graphviz
-                subprocess.run(
-                    ["dot", f"-T{output_format}", tmp_dot_path, "-o", output_path],
+                rendered = subprocess.run(
+                    ["dot", f"-T{fmt}"],
+                    input=dot.encode("utf-8"),
                     check=True,
                     capture_output=True,
                     timeout=60,
-                )
-
-                logger.info(f"✅ Provider actions visualization saved to: {output_path}")
-
-                if getattr(args, "open_when_done", False):
-                    _shell_open(Path(output_path), logger)
-
-                return 0
-
-            except subprocess.CalledProcessError as e:
-                logger.error(
-                    f"Graphviz rendering failed: {e.stderr.decode() if e.stderr else str(e)}"
-                )
+                ).stdout
+            except subprocess.CalledProcessError as exc:
+                stderr = (exc.stderr or b"").decode("utf-8", "replace")
+                error(logger, "viz_graph_render_failed", error=stderr[:500])
                 return 1
             except subprocess.TimeoutExpired:
-                logger.error("Graphviz rendering timed out")
+                error(logger, "graphviz_timeout", timeout_seconds=60)
                 return 1
-            finally:
-                # Clean up temp file
-                import os
-
-                try:
-                    os.unlink(tmp_dot_path)
-                except OSError:
-                    pass
+            if not rendered:
+                error(logger, "viz_graph_render_failed", error="Graphviz wrote no output")
+                return 1
+            write_bytes(out, rendered)
+    info(
+        logger,
+        "viz_graph_provider_actions_written",
+        output=str(out),
+        format=fmt,
+        actions=len(actions),
+    )
+    if getattr(args, "open_when_done", False):
+        _shell_open(out, logger)
+    return 0
