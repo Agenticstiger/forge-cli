@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, Optional, Tuple
+from typing import Any, Dict, Iterator, Optional, Set, Tuple
 
 LOG = logging.getLogger(__name__)
 
@@ -54,7 +54,11 @@ LOG = logging.getLogger(__name__)
 STORAGE_COMPATIBILITY_VERSION = "v1.0.0"
 
 
-_ZONE_SETTING_REPORTED = False
+#: What this process has already said once, by key: a warning that would otherwise repeat on every
+#: connection. A set that is added to, so no function needs a ``global`` statement to record one.
+_REPORTED: Set[str] = set()
+
+_NO_ZONE_SETTING = "no_time_zone_setting"
 
 
 def pin_session_zone_to_utc(con: Any) -> bool:
@@ -93,9 +97,8 @@ def pin_session_zone_to_utc(con: Any) -> bool:
             or "not recognized" in text.lower()
         ):
             raise
-        global _ZONE_SETTING_REPORTED
-        if not _ZONE_SETTING_REPORTED:
-            _ZONE_SETTING_REPORTED = True
+        if _NO_ZONE_SETTING not in _REPORTED:
+            _REPORTED.add(_NO_ZONE_SETTING)
             LOG.warning(
                 "duckdb.no_time_zone_setting err=%s: this DuckDB has no TimeZone setting (it is "
                 "built without ICU), so its session zone cannot be pinned to UTC; what it writes "
