@@ -23,10 +23,11 @@ This software includes or depends on the following open-source components:
 - Jinja2 (BSD-3-Clause) — https://jinja.palletsprojects.com/
 - HTTPX (BSD-3-Clause) — https://www.python-httpx.org/
 
-The config loader (fluid_build/config_manager.py) includes the merge-key copy of
-PyYAML 6.0.3 (lib/yaml/constructor.py, SafeConstructor.flatten_mapping), adapted.
-PyYAML is MIT licensed: Copyright (c) 2017-2021 Ingy döt Net, Copyright
-(c) 2006-2016 Kirill Simonov. The permission notice is kept with the code.
+The YAML loaders (fluid_build/util/safe_yaml.py) include the merge-key copy of
+PyYAML 6.0.3 and the base60 place cap of PyYAML 6.0.5 (lib/yaml/constructor.py,
+SafeConstructor.flatten_mapping and construct_yaml_int), adapted. PyYAML is MIT
+licensed: Copyright (c) 2017-2021 Ingy döt Net, Copyright (c) 2006-2016 Kirill
+Simonov. The permission notice is kept with the code.
 
 The discrete Gaussian sampler (fluid_build/profiler/dp/discrete_gaussian.py) is
 adapted from discretegauss.py of https://github.com/IBM/discrete-gaussian-differential-privacy

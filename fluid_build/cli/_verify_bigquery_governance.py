@@ -396,19 +396,9 @@ def with_governance_severity(
     severity: Dict[str, Any], dimensions: Mapping[str, Any]
 ) -> Dict[str, Any]:
     """``severity`` raised to CRITICAL with each failed governance dimension's reason."""
-    problems = governance_problems(dimensions)
-    if not problems:
-        return severity
-    already = severity.get("level") == "CRITICAL"
-    return {
-        "level": "CRITICAL",
-        "impact": "HIGH",
-        "symbol": "🔴",
-        "remediation": "MANUAL_INTERVENTION_REQUIRED",
-        "reason": "; ".join(([severity["reason"]] if already else []) + [p[0] for p in problems]),
-        "actions": (list(severity.get("actions") or []) if already else [])
-        + [p[1] for p in problems],
-    }
+    from fluid_build.cli._verify_dimensions import critical_severity
+
+    return critical_severity(severity, governance_problems(dimensions))
 
 
 __all__ = [

@@ -510,8 +510,9 @@ def test_n09_a_merged_key_written_again_is_an_override_not_a_duplicate_sg18(
     tmp_path: Path,
 ) -> None:
     """The keys a mapping writes are checked before ``<<`` expands, so overriding a merged
-    default is not a duplicate, also for a merge source written inline and used again; and
-    a ``<<`` is a merge directive, not a data key, so a mapping may write two."""
+    default is not a duplicate, also for a merge source written inline and used again. A
+    ``<<`` is a merge directive, not a data key, and a mapping that writes two is refused:
+    PyYAML 6.0.3 merges both and 6.0.5 only the last, so one list of mappings is the fix."""
     _write(
         tmp_path / "m.yaml",
         "base: &base {a: 1, b: 1}\n"
@@ -519,13 +520,17 @@ def test_n09_a_merged_key_written_again_is_an_override_not_a_duplicate_sg18(
         "again: *mid\n",
     )
 
+    _write(tmp_path / "listed.yaml", "a: &a {x: 1}\nb: &b {y: 2}\nboth:\n  <<: [*a, *b]\n  z: 3\n")
     _write(tmp_path / "two.yaml", "a: &a {x: 1}\nb: &b {y: 2}\nboth:\n  <<: *a\n  <<: *b\n  z: 3\n")
 
-    got = _rfr({"x": {"$ref": "./m.yaml"}, "y": {"$ref": "./two.yaml"}}, tmp_path)
+    got = _rfr({"x": {"$ref": "./m.yaml"}, "y": {"$ref": "./listed.yaml"}}, tmp_path)
 
     assert got["x"]["top"] == {"a": 2, "b": 3}
     assert got["x"]["again"] == {"a": 2, "b": 1}
-    assert got["y"]["both"] == {"x": 1, "y": 2, "z": 3}, "two << lines: both merges apply"
+    assert got["y"]["both"] == {"x": 1, "y": 2, "z": 3}, "one list of mappings merges both"
+    with pytest.raises(RefResolutionError, match="second merge key") as refused:
+        _rfr({"y": {"$ref": "./two.yaml"}}, tmp_path)
+    assert "two.yaml" in str(refused.value), "the refusal names the file"
 
 
 def test_n09_a_workspace_file_with_a_duplicate_ref_root_is_refused_naming_the_key_sg18(

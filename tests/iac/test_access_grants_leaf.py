@@ -56,7 +56,8 @@ def test_read_grant_scope_reads_resources_as_a_contract_holds_them():
     and never a string read character by character."""
     one = "$.exposes[?(@.exposeId=='orders')]"
     assert leaf.read_grant_scope(None) == leaf.GrantScope()
-    assert leaf.read_grant_scope([]) == leaf.GrantScope()
+    assert leaf.read_grant_scope([]).unevaluable == ("[]",)
+    assert not leaf.read_grant_scope([]).covers("orders")
     assert leaf.read_grant_scope([one]) == leaf.parse_grant_scope([one])
     assert leaf.read_grant_scope(one) == leaf.parse_grant_scope([one])
     assert leaf.read_grant_scope("") == leaf.parse_grant_scope([""])

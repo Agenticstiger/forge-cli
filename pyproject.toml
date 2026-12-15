@@ -32,9 +32,11 @@ classifiers = [
 # Core runtime deps (keep lean; providers add heavy SDKs via extras)
 dependencies = [
   "click>=8.1",
-  # 6.0.4 (2026-11-20) lets the LAST mapping of a list of merge keys win for keys longer than
-  # one character, where YAML 1.1 and 6.0.3 let the first win (yaml/pyyaml#953). Drop the
-  # exclusion once a PyYAML release fixes it.
+  # forge's loaders copy merge keys, refuse what PyYAML releases read differently and cap base60
+  # ints themselves (fluid_build/util/safe_yaml.py), so they read as plain yaml.SafeLoader does
+  # on 6.0.3 and 6.0.5. 6.0.4 lets the LAST mapping of a merge list win for keys longer than one
+  # character (yaml/pyyaml#953), so a plain reader in the same install would read it otherwise.
+  # The floor stays at 6.0: Airflow's constraint files pin PyYAML.
   "pyyaml>=6.0,!=6.0.4",
   "jsonschema>=4.22",
   # RFC 8785 (JSON Canonicalization Scheme) — the substrate the agentPolicy
