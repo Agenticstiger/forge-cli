@@ -61,6 +61,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 from ._ids import IdentifierViolation, validate_identifier
+from ._path_safety import is_inside
 
 LOG = logging.getLogger("fluid.acquire.retention")
 
@@ -414,19 +415,11 @@ def _is_older_than(path: Path, horizon: timedelta, now: datetime) -> bool:
     return (now - mtime) > horizon
 
 
-def _within(path: Path, root: Path) -> bool:
-    """Whether the folder that holds ``path`` resolves inside ``root`` (itself resolved)."""
-    try:
-        return path.parent.resolve().is_relative_to(root)
-    except (OSError, RuntimeError, ValueError):
-        return False
-
-
 def _sweep_file(
     f: Path, horizon: timedelta, now: datetime, into: SweepResult, inside: Optional[Path] = None
 ) -> None:
     if _is_older_than(f, horizon, now):
-        if inside is not None and not _within(f, inside):
+        if inside is not None and not is_inside(f.parent, inside):
             LOG.warning("retention.skip-outside path=%s", f)  # held to ``inside``: never deleted
             return
         try:
@@ -675,6 +668,21 @@ def _sweep_dead_letter_folder(
     return result
 
 
+def _dead_letter_owner(
+    child: Path, is_folder: bool, owners: Callable[[], Dict[str, str]], declared: Dict[str, str]
+) -> Optional[str]:
+    """The product a ``dlq/`` entry belongs to, or ``None`` when nobody can be named: the one the
+    folder's ``.owner`` marker names, else the one whose run record names the run (not when the
+    marker says that two products wrote under the run id). An owner that differs from a declared
+    product only in case is not named either: on some file systems it is the same folder."""
+    state, owner = read_owner_marker(child) if is_folder else ("absent", None)
+    if owner is None and is_folder and state != "shared":
+        owner = owners().get(child.name)
+    if owner is not None and declared.get(owner.casefold(), owner) != owner:
+        return None
+    return owner
+
+
 def _sweep_dead_letters(
     children: List[Path],
     owners: Callable[[], Dict[str, str]],
@@ -702,11 +710,7 @@ def _sweep_dead_letters(
         if _is_dir(child) and child.is_symlink():
             continue
         is_folder = _is_dir(child)
-        state, owner = read_owner_marker(child) if is_folder else ("absent", None)
-        if owner is None and is_folder and state != "shared":
-            owner = owners().get(child.name)
-        if owner is not None and declared.get(owner.casefold(), owner) != owner:
-            owner = None
+        owner = _dead_letter_owner(child, is_folder, owners, declared)
         if owner is not None:
             if owner in policies.problems:
                 continue
