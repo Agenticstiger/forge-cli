@@ -41,6 +41,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `fluid` reads YAML merge keys and base60 integers one way whichever PyYAML 6.0 release is
+  installed. PyYAML 6.0.5 merges only the last `<<` key of a mapping, where 6.0.3 merges every
+  one (yaml/pyyaml#1018), so a contract, a fragment, an import file or a config file could read
+  differently on each, and a tool that parsed it with plain PyYAML on another release could see
+  other values than `fluid` did. The contract, fragment, import and config loaders now copy
+  merge keys themselves, as PyYAML 6.0.3 does (the first mapping of a list wins, and a
+  mapping's own keys win over every merge), refuse the YAML that 6.0.3 and 6.0.5 read
+  differently (see the upgrade notes), and refuse a base60 (sexagesimal) integer of more than
+  1000 places, as PyYAML 6.0.5 does (yaml/pyyaml#1036): building one takes time quadratic in
+  its length, so a scalar of a few hundred KB took seconds on 6.0.4 and earlier. `pyyaml` no
+  longer excludes 6.0.5, which carries that base60 fix for every other reader of YAML in the
+  same install. 6.0.4 stays excluded, because it reads a merge list differently
+  (yaml/pyyaml#953).
 - A Snowflake binding is now checked against the contract's `sovereignty` policy like an AWS,
   GCP, Azure or Databricks one. With no `binding.location.region` it is a finding (an error
   under `strict`), where it passed silently. The region may be written as the Snowflake region
@@ -63,6 +76,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Snowflake database. A Snowflake-managed Iceberg table whose binding names no
   `location.database`, or that is bound to another platform, now gets a warning that names it;
   its grant was dropped silently.
+- `fluid test` now finds a BigQuery table at the flat `binding.location` (`project`, `dataset`,
+  `table`) that the 0.7 schemas define, read as `fluid verify` and `fluid apply` read it:
+  `{{ env.* }}` resolved, and a dataset or table the location leaves out named as the OpenTofu
+  emitter names it. It read only a `location.properties` block, which the schemas forbid, so no
+  schema-valid BigQuery contract reached its live check. An older contract's `properties` block is
+  still read. A column's `required` is now compared with the table's mode, and against an emulator
+  (`BIGQUERY_EMULATOR_HOST`) the check sends no credentials, as `fluid verify` does.
+- `fluid test` no longer shows "Resource exists", "Schema fields" and "Row count / SLA" as passed
+  when no live table was reached, on any platform (an incomplete location, a failed connection, a
+  platform with no live check): they read "not checked".
 
 - The Snowflake Dagster export wires a dependency named twice once, and drops a task's
   dependency on itself with a warning: a repeated `dependsOn` entry wrote a repeated keyword
@@ -110,6 +133,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   password. The key file, the passphrase, the key itself (used when no key file is named) and the
   password are each an `env_var()` reference with an empty default, so whichever sign-in the
   environment holds is the one dbt uses.
+
+### Upgrade notes
+
+- **A YAML mapping with two merge keys is refused now.** In a contract, a fragment, an import
+  file or a config file, `fluid` refuses a mapping that writes `<<` more than once, and a merge
+  that brings the same mapping twice (`<<: [*a, *b, *a]`, or a mapping listed beside another
+  that merges it). PyYAML 6.0.3 merges every `<<` of a mapping and 6.0.5 only the last, so such
+  a file meant something else on each release. Until now every `<<` applied, a later one
+  winning a key two of them bring. Write the mappings in one list, the one that should win
+  first: `<<: *a` followed by `<<: *b` becomes `<<: [*b, *a]`.
+
 
 ## [0.50.1] - 2026-12-14
 

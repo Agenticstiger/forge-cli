@@ -50,13 +50,20 @@ requires unique keys. The contract composition reads every file with it, and
 checked before a ``<<`` merge expands, so a merged key the mapping writes
 again is an override, not a duplicate: the rule of yamllint's
 ``key-duplicates`` and of the PyYAML #165 loaders (torchgen, salt). A ``<<``
-is a merge directive, not a data key: a mapping may write it more than once,
-every merge applies as PyYAML applies it and nothing is dropped, as yamllint
-allows by default.
+is a merge directive, not a data key, so the duplicate check passes it by.
+
+Every loader here is :class:`SafeLoader` or a subclass of it
+(:func:`with_forge_rules`), which reads merge keys and base60 (sexagesimal)
+ints the same on every PyYAML 6.0 release or refuses the text: it copies merge
+keys itself, as PyYAML 6.0.3 does, refuses a mapping with two merge keys and a
+merge that brings a mapping twice (the YAML that PyYAML releases read
+differently), and refuses a base60 int of more than 1000 places, as PyYAML
+6.0.5 does. The note above :data:`MAX_YAML_BASE60_PLACES` says why.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import stat
@@ -246,6 +253,257 @@ def _duplicate_key_message(
     return f"{place}duplicate key {quoted(key)} ({why}); remove one of them"
 
 
+# Merge keys and base60 ints: one reading on every PyYAML 6.0 release, or a refusal.
+#
+# PyYAML decides what a merge key (``<<``) copies, and two releases changed it. Up to 6.0.3
+# every ``<<`` of a mapping merges, a later one winning a key two of them bring, the first
+# mapping of a list wins (https://yaml.org/type/merge.html), and the mapping's own keys win
+# over every merge. 6.0.4 lets the last mapping of a list win for keys longer than one
+# character (yaml/pyyaml#953). 6.0.5 merges only the last ``<<`` of a mapping, and a mapping a
+# merge brings twice takes the place of its later occurrence (yaml/pyyaml#1018). A reader that
+# parses the same text with another release then builds another tree from it, so a check that
+# reads a document one way could pass a value that a reader acting on it sees another way.
+#
+# The loaders here copy merge keys themselves, as 6.0.3 does, and refuse the two shapes that
+# 6.0.3 and 6.0.5 read differently: a mapping with more than one merge key (counted by tag, so
+# an explicit ``!!merge`` key counts too), and a merge that brings a mapping's pairs twice (a
+# list that names one mapping twice, or a mapping and another that merges it). Every document
+# they accept builds the tree that plain ``yaml.SafeLoader`` builds on 6.0.3 and on 6.0.5, key
+# order included. 6.0.4 still reads a list differently, so the package excludes it.
+#
+# 6.0.5 also refuses a base60 int of more than 1000 places (yaml/pyyaml#1036). Each place
+# multiplies a growing int by 60, so building one takes time quadratic in its length: on 6.0.4
+# and earlier a scalar of a few hundred KB takes seconds. The loaders here refuse it on every
+# release, with 6.0.5's message, before it is built.
+#
+# The merge copy is adapted from PyYAML 6.0.3, and the base60 cap follows PyYAML 6.0.5, both
+# in lib/yaml/constructor.py (``SafeConstructor.flatten_mapping`` and ``construct_yaml_int``).
+# PyYAML is distributed under the MIT license:
+#
+#   Copyright (c) 2017-2021 Ingy döt Net
+#   Copyright (c) 2006-2016 Kirill Simonov
+#
+#   Permission is hereby granted, free of charge, to any person obtaining a copy of this
+#   software and associated documentation files (the "Software"), to deal in the Software
+#   without restriction, including without limitation the rights to use, copy, modify, merge,
+#   publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+#   to whom the Software is furnished to do so, subject to the following conditions:
+#
+#   The above copyright notice and this permission notice shall be included in all copies or
+#   substantial portions of the Software.
+#
+#   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+#   INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+#   PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+#   FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+#   OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+#   DEALINGS IN THE SOFTWARE.
+
+#: The most places a base60 int may have: PyYAML 6.0.5's ``_max_base60_places``.
+MAX_YAML_BASE60_PLACES = 1000
+
+#: The tag PyYAML gives a ``<<`` merge key: a directive, never a data key.
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+#: The tag PyYAML gives a plain ``=`` (YAML 1.1's "value" key type). SafeLoader
+#: has no constructor for it: ``flatten_mapping`` makes such a key the string
+#: ``"="`` before the mapping is constructed, so ``{=: 1}`` loads as ``{"=": 1}``.
+_VALUE_TAG = "tag:yaml.org,2002:value"
+
+_STR_TAG = "tag:yaml.org,2002:str"
+_INT_TAG = "tag:yaml.org,2002:int"
+
+
+class _OwnRules:
+    """What :func:`with_forge_rules` adds to a PyYAML safe loader (see the note above): its
+    ``flatten_mapping`` is the one PyYAML's ``construct_mapping`` calls."""
+
+    def flatten_mapping(self, node: yaml.MappingNode) -> None:
+        """Put the pairs of the ``<<`` of ``node`` before its own pairs, each mapping it names
+        flattened first; the mapping is built in that order, a later pair winning. A second
+        merge key in ``node`` is refused."""
+        _refuse_unportable_merge_keys(node)
+        merge: List[Tuple[yaml.Node, yaml.Node]] = []
+        index = 0
+        while index < len(node.value):
+            key_node, value_node = node.value[index]
+            if key_node.tag == _MERGE_TAG:
+                del node.value[index]
+                for source in self._merge_sources(node, value_node):
+                    merge.extend(source.value)
+            elif key_node.tag == _VALUE_TAG:
+                key_node.tag = _STR_TAG
+                index += 1
+            else:
+                index += 1
+        if merge:
+            node.value = merge + node.value
+
+    def _merge_sources(self, node: yaml.MappingNode, value_node: Any) -> List[yaml.MappingNode]:
+        """The mappings a merge key names, flattened, in the order their pairs are copied.
+
+        Each is flattened in the order the file lists it, so the invalid merge value met first,
+        and what it raises, are PyYAML 6.0.3's: the same messages and marks. A list is copied
+        last to first, so that a key in a mapping listed earlier overrides the same key in one
+        listed later. A merge that brings a pair twice is refused. :meth:`_merging` sees each
+        mapping before its pairs are copied.
+        """
+        if isinstance(value_node, yaml.MappingNode):
+            named = [value_node]
+        elif isinstance(value_node, yaml.SequenceNode):
+            named = list(value_node.value)
+        else:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                "expected a mapping or list of mappings for merging, but found %s" % value_node.id,
+                value_node.start_mark,
+            )
+        sources: List[yaml.MappingNode] = []
+        for subnode in named:
+            if not isinstance(subnode, yaml.MappingNode):
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    "expected a mapping for merging, but found %s" % subnode.id,
+                    subnode.start_mark,
+                )
+            self.flatten_mapping(subnode)
+            self._merging(subnode, value_node)
+            sources.append(subnode)
+        _refuse_a_mapping_brought_twice(node, value_node, sources)
+        sources.reverse()
+        return sources
+
+    def _merging(self, source: yaml.MappingNode, value_node: yaml.Node) -> None:
+        """Called once ``source`` is flattened, before the merge key whose value is
+        ``value_node`` copies its pairs. Nothing here: the config loader spends its alias
+        budget in it (``fluid_build.config_manager``)."""
+
+
+def _refuse_unportable_merge_keys(node: yaml.MappingNode) -> None:
+    """Refuse ``node`` if it holds more than one merge key (PyYAML 6.0.3 merges every one and
+    6.0.5 only the last; counted by tag, so an explicit ``!!merge`` key counts too), or a merge
+    key that is not a scalar (``? !!merge [x]``, which 6.0.5 cannot read at all)."""
+    merge_keys = [key_node for key_node, _ in node.value if key_node.tag == _MERGE_TAG]
+    for key_node in merge_keys:
+        if not isinstance(key_node, yaml.ScalarNode):
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                "found a merge key that is not a scalar; PyYAML releases read it differently, "
+                "so write it as <<: *a, or for several mappings, the one that should win "
+                "first: <<: [*b, *a]",
+                key_node.start_mark,
+            )
+    if len(merge_keys) > 1:
+        raise yaml.constructor.ConstructorError(
+            "while constructing a mapping",
+            node.start_mark,
+            "found a second merge key in this mapping; PyYAML releases merge two merge keys "
+            "differently, so merge one list, the mapping that should win first: <<: *a then "
+            "<<: *b becomes <<: [*b, *a]",
+            merge_keys[1].start_mark,
+        )
+
+
+def _refuse_a_mapping_brought_twice(
+    node: yaml.MappingNode, value_node: yaml.Node, sources: List[yaml.MappingNode]
+) -> None:
+    """Refuse a merge whose flattened ``sources`` bring one pair twice (a mapping listed twice,
+    or listed beside another that merges it): PyYAML 6.0.3 and 6.0.5 order those copies
+    differently. The pairs are compared as nodes, so two mappings that only share a key text
+    are not refused."""
+    brought: Set[int] = set()
+    for source in sources:
+        for key_node, _ in source.value:
+            if id(key_node) in brought:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    "found a mapping this merge brings twice; PyYAML releases read that "
+                    "differently, so name each mapping once, the one that should win first: "
+                    "<<: [*b, *a]",
+                    value_node.start_mark,
+                )
+            brought.add(id(key_node))
+
+
+def _construct_yaml_int(loader: Any, node: yaml.ScalarNode) -> Any:
+    """PyYAML's ``construct_yaml_int``, refusing a base60 int of more than
+    :data:`MAX_YAML_BASE60_PLACES` places before it is built, with PyYAML 6.0.5's error."""
+    text = loader.construct_scalar(node).replace("_", "")
+    digits = text[1:] if text[:1] in ("+", "-") else text
+    # PyYAML reads a value that starts with 0 as 0, binary, hex or octal, never as base60.
+    if not digits.startswith("0") and digits.count(":") >= MAX_YAML_BASE60_PLACES:
+        raise yaml.constructor.ConstructorError(
+            "while constructing a sexagesimal int",
+            node.start_mark,
+            f"exceeded maximum ({MAX_YAML_BASE60_PLACES}) places",
+        )
+    return yaml.constructor.SafeConstructor.construct_yaml_int(loader, node)
+
+
+class SafeLoader(_OwnRules, yaml.SafeLoader):
+    """``yaml.SafeLoader`` with forge's rules, ``with_forge_rules(yaml.SafeLoader)``: the
+    loader :func:`load_yaml_safe` builds with, and the one to pass to PyYAML for the same
+    tree, ``yaml.load(text, Loader=SafeLoader)``."""
+
+
+SafeLoader.add_constructor(_INT_TAG, _construct_yaml_int)
+
+
+@functools.lru_cache(maxsize=64)
+def with_forge_rules(loader: type) -> type:
+    """``loader`` with forge's rules for YAML (see the note above): merge keys copied as
+    PyYAML 6.0.3 copies them, the YAML that PyYAML releases read differently refused, and a
+    base60 int of more than :data:`MAX_YAML_BASE60_PLACES` places refused. From the same text
+    it builds the tree :func:`load_yaml_safe` builds, or raises what it raises, on every
+    PyYAML 6.0 release; a reader that parses with it and a reader that parses with
+    :func:`load_yaml_safe` cannot be given two different trees.
+
+    ``loader`` is ``yaml.SafeLoader``, ``yaml.CSafeLoader`` or a subclass of either; any other
+    class is refused with ``TypeError``. A class that has the rules already is returned as it
+    is, and the result is cached, so a class is made once. A subclass keeps its own methods
+    (its ``flatten_mapping``, if it has one, reaches forge's through ``super()``), but forge's
+    int constructor replaces any ``!!int`` constructor it has, its own included, so no loader
+    passed in builds a base60 int past the cap. Constructors registered on ``yaml.SafeLoader``
+    after this module is imported are not seen: forge's loaders read what they read whatever
+    else a process registers with PyYAML.
+    """
+    if not isinstance(loader, type):
+        raise TypeError(f"with_forge_rules takes a loader class, not {loader!r}")
+    if issubclass(loader, _OwnRules):
+        return loader
+    if loader is yaml.SafeLoader:
+        return SafeLoader
+    c_safe = getattr(yaml, "CSafeLoader", None)
+    attributes = {"__module__": loader.__module__, "__doc__": loader.__doc__}
+    if c_safe is not None and loader is c_safe:
+        attributes = {"__module__": __name__, "__doc__": "libyaml's parser with forge's rules."}
+        ruled = type("CSafeLoader", (_OwnRules, loader), attributes)
+    elif issubclass(loader, yaml.SafeLoader):
+        ruled = type(loader.__name__, (loader, SafeLoader), attributes)
+    elif c_safe is not None and issubclass(loader, c_safe):
+        ruled = type(loader.__name__, (loader, with_forge_rules(c_safe)), attributes)
+    else:
+        raise TypeError(
+            "with_forge_rules takes yaml.SafeLoader, yaml.CSafeLoader or a subclass of either, "
+            f"not {loader!r}"
+        )
+    ruled.add_constructor(_INT_TAG, _construct_yaml_int)  # type: ignore[attr-defined]
+    return ruled
+
+
+#: ``with_forge_rules(yaml.CSafeLoader)``: libyaml's parser with forge's rules, for a reader
+#: that parses with libyaml; ``None`` when PyYAML was built without libyaml. libyaml's parser
+#: accepts a few texts the pure one refuses, so a reader that must agree with
+#: :func:`load_yaml_safe` on every text uses :class:`SafeLoader`.
+CSafeLoader: Optional[type] = (
+    with_forge_rules(yaml.CSafeLoader) if hasattr(yaml, "CSafeLoader") else None
+)
+
+
 def load_yaml_safe(
     source: Any,
     *,
@@ -254,14 +512,16 @@ def load_yaml_safe(
     max_alias_expansion: int = MAX_YAML_ALIAS_EXPANSION,
     max_alias_expansion_chars: int = MAX_YAML_ALIAS_EXPANSION_CHARS,
     max_depth: int = MAX_YAML_DEPTH,
-    loader: type = yaml.SafeLoader,
+    loader: type = SafeLoader,
     unique_keys: bool = False,
     name: Optional[str] = None,
 ) -> Any:
     """``yaml.safe_load`` with billion-laughs (anchor-expansion) protection.
 
-    ``loader`` is a :class:`yaml.SafeLoader` or a subclass of it (one that refuses a key given
-    twice, for example): what builds the value, once the document has passed the caps.
+    ``loader`` is :class:`SafeLoader` or a subclass of it (one that refuses a key given twice,
+    for example): what builds the value, once the document has passed the caps. Any other
+    safe loader is given forge's rules first (:func:`with_forge_rules`), so every reader here
+    reads merge keys and base60 ints one way; one that is not a safe loader is refused.
 
     Accepts a ``str``, ``bytes``, or a readable stream; ``max_bytes`` counts
     UTF-8 bytes for all three. ``yaml.parse`` does not resolve aliases, so the
@@ -279,7 +539,8 @@ def load_yaml_safe(
     PyYAML's last-wins. It builds with its own loader, so it cannot be
     combined with ``loader``.
     """
-    if unique_keys and loader is not yaml.SafeLoader:
+    loader = with_forge_rules(loader)
+    if unique_keys and loader is not SafeLoader:
         raise ValueError("unique_keys builds with its own loader: pass it or loader, not both")
     if source is None:
         return None
@@ -325,16 +586,7 @@ def load_json_unique(text: str, *, name: Optional[str] = None) -> Any:
     return json.loads(text, object_pairs_hook=unique)
 
 
-#: The tag PyYAML gives a ``<<`` merge key: a directive, never a data key.
-_MERGE_TAG = "tag:yaml.org,2002:merge"
-
-#: The tag PyYAML gives a plain ``=`` (YAML 1.1's "value" key type). SafeLoader
-#: has no constructor for it: ``flatten_mapping`` makes such a key the string
-#: ``"="`` before the mapping is constructed, so ``{=: 1}`` loads as ``{"=": 1}``.
-_VALUE_TAG = "tag:yaml.org,2002:value"
-
-
-class _UniqueKeySafeLoader(yaml.SafeLoader):
+class _UniqueKeySafeLoader(SafeLoader):
     """A ``SafeLoader`` that refuses a key written twice in one mapping (yaml/pyyaml#165).
 
     The check sits in ``flatten_mapping``, before the ``<<`` merges of a
@@ -348,9 +600,8 @@ class _UniqueKeySafeLoader(yaml.SafeLoader):
     Keys are compared as they are constructed (YAML 1.1 ``on`` and ``yes`` are
     the one key ``True``, and a plain ``=`` is the string ``"="`` it becomes in
     ``flatten_mapping``), so every key a dict would silently drop is refused.
-    A ``<<`` is not compared: it is a merge directive, not a data key, so a
-    mapping may write several and each merge applies, later ones winning a key
-    two of them bring, as PyYAML merges them.
+    A ``<<`` is not compared: it is a merge directive, not a data key, and a
+    second one in a mapping is refused by :class:`SafeLoader`'s merge rules.
     """
 
     def __init__(self, stream: Any, name: Optional[str] = None) -> None:
@@ -411,7 +662,7 @@ def _checked_document(
     max_alias_expansion_chars: int,
     *,
     construct: bool = False,
-    loader: type = yaml.SafeLoader,
+    loader: type = SafeLoader,
     unique_keys: bool = False,
     name: Optional[str] = None,
 ) -> Any:

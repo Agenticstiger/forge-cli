@@ -890,14 +890,18 @@ def parse_conventions(
 def unique_key_loader() -> Any:
     """A YAML loader that refuses a mapping that gives a key twice (YAML keeps the last, so a
     declared consumer or a driver would go unseen), in the one pass that builds the value: its
-    ``DuplicateKey`` is what it raises, with the key and the line. A merge key (``<<``) may come
-    twice; a quoted ``"<<"`` is an ordinary key, and ``1`` and ``"1"`` are two."""
+    ``DuplicateKey`` is what it raises, with the key and the line. A merge key (``<<``) is not a
+    data key, but a second one in a mapping is refused by ``SafeLoader``'s merge rules (PyYAML
+    releases read it differently); a quoted ``"<<"`` is an ordinary key, and ``1`` and ``"1"``
+    are two."""
     import yaml
+
+    from fluid_build.util.safe_yaml import SafeLoader
 
     class DuplicateKey(yaml.constructor.ConstructorError):
         pass
 
-    class UniqueKeys(yaml.SafeLoader):
+    class UniqueKeys(SafeLoader):
         def construct_mapping(self, node: Any, deep: bool = False) -> Any:
             if isinstance(node, yaml.MappingNode):
                 seen: Set[Any] = set()

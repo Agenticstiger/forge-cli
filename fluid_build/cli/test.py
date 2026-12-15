@@ -683,10 +683,16 @@ def _build_check_rows(report) -> List[tuple]:
     # are reported as skipped instead of asserted to have passed — a
     # green "Resource exists" for a table nobody queried is a false claim.
     missing = [i for i in issues if i.category == "missing_resource"]
+    # The live checks ran, yet no table was reached (an incomplete location, a failed
+    # connection): nothing was compared, so nothing below is green.
+    unreached = getattr(report, "resources_compared", None) == 0
+    not_reached = "not checked (no live table was reached)"
     if missing:
         rows.append((_FAIL, "Resource exists", "; ".join(e.message for e in missing)))
     elif not data_checked:
         rows.append((_SKIP, "Resource exists", "not checked (--no-data)"))
+    elif unreached:
+        rows.append((_SKIP, "Resource exists", not_reached))
     else:
         rows.append(
             (
@@ -727,6 +733,8 @@ def _build_check_rows(report) -> List[tuple]:
         # No table, no columns to compare — "All fields match" here would
         # assert a comparison that never happened.
         rows.append((_SKIP, "Schema fields", "not checked (resource missing)"))
+    elif unreached:
+        rows.append((_SKIP, "Schema fields", not_reached))
     elif field_warns:
         rows.append((_WARN, "Schema fields", f"{len(field_warns)} warning(s)"))
     elif field_infos:
@@ -745,6 +753,8 @@ def _build_check_rows(report) -> List[tuple]:
         rows.append((_SKIP, "Row count / SLA", "not checked (--no-data)"))
     elif missing:
         rows.append((_SKIP, "Row count / SLA", "not checked (resource missing)"))
+    elif unreached:
+        rows.append((_SKIP, "Row count / SLA", not_reached))
     else:
         rows.append((_PASS, "Row count / SLA", "OK"))
 
