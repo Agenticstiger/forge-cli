@@ -524,10 +524,17 @@ def _contract_file(
     return path
 
 
-def _sweep_in(workspace: Path, monkeypatch: pytest.MonkeyPatch, *contracts: Path) -> int:
+def _sweep_in(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, *contracts: Path, bare: bool = False
+) -> int:
+    """The command, run in ``workspace``. ``bare`` leaves ``--state-root`` out: the root is the
+    workspace's own ``.fluid`` and the contract there is read. Otherwise the root is named, and
+    only the contracts named here are read."""
     monkeypatch.chdir(workspace)
     args = SimpleNamespace(
-        state_root=str(workspace / ".fluid"), json=True, contracts=[str(c) for c in contracts]
+        state_root=None if bare else str(workspace / ".fluid"),
+        json=True,
+        contracts=[str(c) for c in contracts],
     )
     return _cli._run_retention_sweep(args, logger=None)  # type: ignore[arg-type]
 
@@ -549,7 +556,7 @@ def test_the_contract_in_the_working_folder_sets_the_retention_of_its_product(
     kept = _record(tmp_path / ".fluid", "bronze.a", "run-1", days=100)
     gone = _record(tmp_path / ".fluid", "bronze.b", "run-2", days=100)
 
-    assert _sweep_in(tmp_path, monkeypatch) == 0
+    assert _sweep_in(tmp_path, monkeypatch, bare=True) == 0
 
     assert kept.exists(), "the contract asked for a year"
     assert not gone.exists(), "a product with no declaration keeps the default of 30 days"
@@ -565,7 +572,7 @@ def test_a_contract_with_a_refused_retention_block_sweeps_nothing_of_its_product
     broken = _record(tmp_path / ".fluid", "bronze.a", "run-1", days=400)
     fine = _record(tmp_path / ".fluid", "bronze.b", "run-2", days=400)
 
-    assert _sweep_in(tmp_path, monkeypatch) == 1
+    assert _sweep_in(tmp_path, monkeypatch, bare=True) == 1
 
     assert broken.exists() and not fine.exists()
     assert "bronze.a" in json.loads(capsys.readouterr().out)["problems"]
@@ -583,7 +590,7 @@ def test_a_contract_that_cannot_be_read_stops_the_whole_sweep(
     (tmp_path / "contract.fluid.yaml").write_text(text, encoding="utf-8")
     record = _record(tmp_path / ".fluid", "bronze.a", "run-1", days=400)
 
-    assert _sweep_in(tmp_path, monkeypatch) == 1
+    assert _sweep_in(tmp_path, monkeypatch, bare=True) == 1
 
     assert record.exists()
     assert json.loads(capsys.readouterr().out)["deleted_paths"] == []
@@ -659,7 +666,7 @@ def test_a_key_given_twice_in_a_contract_stops_the_sweep(
     )
     record = _record(tmp_path / ".fluid", "bronze.a", "run-1", days=100)
 
-    assert _sweep_in(tmp_path, monkeypatch) == 1
+    assert _sweep_in(tmp_path, monkeypatch, bare=True) == 1
 
     assert record.exists()
 
@@ -669,7 +676,7 @@ def test_the_report_survives_a_key_that_looks_like_markup(
 ) -> None:
     _contract_file(tmp_path, "bronze.a", {"[/x]": "P1D"})
     monkeypatch.chdir(tmp_path)
-    args = SimpleNamespace(state_root=str(tmp_path / ".fluid"), json=False, contracts=[])
+    args = SimpleNamespace(state_root=None, json=False, contracts=[])
 
     assert _cli._run_retention_sweep(args, logger=None) == 1  # type: ignore[arg-type]
 
@@ -688,7 +695,7 @@ def test_a_folder_that_differs_from_a_declared_product_only_in_case_is_not_swept
     _contract_file(tmp_path, "foo", {"runState": "P3650D"})
     record = _record(tmp_path / ".fluid", "Foo", "run-1", days=100)
 
-    assert _sweep_in(tmp_path, monkeypatch) == 1
+    assert _sweep_in(tmp_path, monkeypatch, bare=True) == 1
 
     assert record.exists()
     assert "except for case" in json.loads(capsys.readouterr().out)["problems"]["Foo"]
@@ -772,7 +779,7 @@ def test_a_contract_picked_up_from_the_working_folder_must_agree_with_the_policy
     _policy(tmp_path / ".fluid", "bronze.a", {"runState": "P10D"})
     record = _record(tmp_path / ".fluid", "bronze.a", "run-1", days=40)
 
-    assert _sweep_in(tmp_path, monkeypatch) == 1
+    assert _sweep_in(tmp_path, monkeypatch, bare=True) == 1
 
     assert record.exists(), "P10D would have deleted it, P400D keeps it: neither is taken"
 
@@ -786,7 +793,7 @@ def test_a_contract_that_is_a_link_stops_the_sweep_until_it_is_named(
     (tmp_path / "contract.fluid.yaml").symlink_to(real)
     record = _record(tmp_path / ".fluid", "bronze.a", "run-1", days=100)
 
-    assert _sweep_in(tmp_path, monkeypatch) == 1
+    assert _sweep_in(tmp_path, monkeypatch, bare=True) == 1
 
     report = json.loads(capsys.readouterr().out)
     assert record.exists() and report["deleted_paths"] == []
@@ -848,7 +855,7 @@ def test_two_declarations_that_differ_only_in_case_leave_the_product_unswept(
     _policy(tmp_path / ".fluid", "foo", {"runState": "P90D"})
     record = _record(tmp_path / ".fluid", "Foo", "run-1", days=20)
 
-    assert _sweep_in(tmp_path, monkeypatch) == 1
+    assert _sweep_in(tmp_path, monkeypatch, bare=True) == 1
 
     assert record.exists(), "P5D would have deleted it, P90D keeps it: neither is taken"
 

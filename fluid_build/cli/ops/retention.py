@@ -13,6 +13,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from fluid_build.build_runners._retention import (
     ProductPolicies,
     RetentionConfig,
+    linked_category_folders,
     load_product_policies,
     product_folders,
     sweep_all,
@@ -38,6 +39,32 @@ class RetentionSummary:
     swept_at_defaults: List[str] = field(default_factory=list)
 
 
+def checkout_root_refusal(folder: Path) -> Dict[str, str]:
+    """The refusal for a bare command whose ``.fluid`` in ``folder`` is a link, or ``{}``.
+
+    The state root of a bare command is that folder itself, which the checkout controls: a link
+    there points the sweep wherever the checkout likes, so it is not followed unless the
+    operator names the root (``--state-root .fluid``). Nothing is read or swept."""
+    here = folder / ".fluid"
+    try:
+        # A folder that is not what it is called (a link, or on Windows a junction) resolves
+        # elsewhere; one that is not there at all resolves to itself and is nothing to sweep.
+        resolved: Optional[Path] = here.resolve()
+        plain = not here.is_symlink() and resolved == folder.resolve() / ".fluid"
+    except (OSError, RuntimeError):
+        resolved, plain = None, False
+    if plain:
+        return {}
+    target = str(resolved) if resolved is not None else "a place that cannot be resolved"
+    return {
+        ".fluid/": (
+            f"{here} is a link to {target}: not swept, because a bare command sweeps the .fluid "
+            "folder itself. Pass --state-root .fluid to sweep what it points to; the contract in "
+            "the working folder is then not read, so name it as an argument"
+        )
+    }
+
+
 def working_contracts(folder: Path) -> Tuple[List[Path], Dict[str, str]]:
     """The contract the bare command reads: ``contract.fluid.yaml`` in ``folder``, as validate,
     plan and apply find it. A link is never taken on its own (a path named as an argument is the
@@ -61,6 +88,7 @@ def sweep_with_summary(
     policies: Optional[ProductPolicies] = None,
     contracts: Sequence[Path] = (),
     refused: Optional[Dict[str, str]] = None,
+    named_root: bool = True,
 ) -> RetentionSummary:
     """Run the retention sweeper and return a structured summary.
 
@@ -70,25 +98,37 @@ def sweep_with_summary(
     files whose ``retention`` block is the declaration of their product (it must agree with its
     policy file). ``refused`` are contracts that were meant to be read and cannot be (name ->
     why): the declarations are then unknown, and nothing is swept.
+
+    ``named_root`` is False when the operator did not name ``state_root``: it is the ``.fluid``
+    of the working folder, which a checkout controls. The sweep then stays inside it: a category
+    folder that is a link is not entered (and is a problem), ``policies/`` that is a link is not
+    read (and nothing is swept), and every deletion is held to a file whose folder resolves
+    inside ``state_root``.
     """
     config = config or RetentionConfig.from_dict(None)
-    policies = load_product_policies(state_root) if policies is None else policies
+    # Decided before any folder is listed: a folder that is not entered is not read.
+    linked = {} if named_root else linked_category_folders(state_root)
+    left = frozenset(key.rstrip("/") for key in linked)
+    if policies is None:
+        policies = load_product_policies(state_root, skip_categories=left)
+    elif "policies/" in linked:  # a caller's own declarations do not settle a folder not read
+        policies = dataclasses.replace(policies, blocked=True)
     if contracts:
         policies = with_contracts(policies, contracts)
     if refused:
         policies = dataclasses.replace(
             policies, problems={**policies.problems, **refused}, blocked=True
         )
-    folders = product_folders(state_root)
+    folders = product_folders(state_root, left)
     policies = with_case_conflicts(policies, folders)
-    results = sweep_all(state_root, config, policies)
+    results = sweep_all(state_root, config, policies, skip_categories=left, confine=not named_root)
     summary = RetentionSummary()
     for category, result in results.items():
         for path in result.deleted_paths:
             summary.deleted_paths.append(str(path))
         summary.bytes_freed += result.total_bytes
         summary.by_category[category] = len(result.deleted_paths)
-    summary.problems = dict(policies.problems)
+    summary.problems = {**policies.problems, **linked}
     if not policies.blocked:  # a blocked sweep applied no horizon: the report lists none
         summary.policies = {product: dict(held) for product, held in policies.declared.items()}
         summary.policy_sources = dict(policies.sources)
