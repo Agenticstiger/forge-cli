@@ -574,7 +574,7 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     # validation (built into dlt) and the standard ``verify`` stage's
     # post-apply probes.
     try:
-        info = pipeline.run(source_obj, write_disposition=write_disposition)
+        info = _run_pipeline(pipeline, source_obj, dest_name, write_disposition=write_disposition)
     except Exception as exc:  # noqa: BLE001
         LOG.error("dlt.pipeline.run.failed err=%s", exc, exc_info=True)
         return _failed_result(ctx, started_at, str(exc), t_start)
@@ -729,6 +729,19 @@ _DLT_CREDENTIAL_SECTIONS = (
     "DESTINATION__CREDENTIALS",
     "CREDENTIALS",
 )
+
+
+def _run_pipeline(pipeline: Any, source: Any, destination: str, *, write_disposition: str) -> Any:
+    """``pipeline.run`` of ``source``. Into Snowflake, with the connector's cloud
+    platform probe off for the run: dlt builds the connect call itself, so the
+    switch is in the environment while it runs
+    (:mod:`fluid_build.providers._snowflake_sign_in`)."""
+    if _dlt_destination(destination)[1] != "snowflake":
+        return pipeline.run(source, write_disposition=write_disposition)
+    from fluid_build.providers._snowflake_sign_in import probe_off
+
+    with probe_off():
+        return pipeline.run(source, write_disposition=write_disposition)
 
 
 def _dlt_destination(destination: str) -> Tuple[str, str]:

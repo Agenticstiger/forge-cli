@@ -42,6 +42,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read only a password. The GCP live tier starts `tofu` with the GCP plugin's environment; it got
   the Snowflake one, which keeps no `GOOGLE_*` variable.
 
+### Security
+
+- Every sign-in forge makes to Snowflake turns off the connector's cloud platform probe: the
+  provider's connection (`fluid apply`, `fluid verify`, `fluid auth`, `fluid doctor --live`), the
+  DDL import, the MCP output port, dbt on this machine and in a container, a dlt load and an
+  OpenTofu run. At each sign-in, snowflake-connector-python and the OpenTofu provider's driver
+  probed instance metadata endpoints and signed an AWS STS `GetCallerIdentity` with this
+  machine's AWS credentials, which runs a configured `credential_process`. An operator who sets
+  `SNOWFLAKE_DISABLE_PLATFORM_DETECTION` decides for themselves.
+
 ### Upgrade notes
 
 - **The first `fluid plan` or `fluid apply` of a Snowflake product applied with an earlier

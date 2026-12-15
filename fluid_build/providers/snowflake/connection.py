@@ -40,6 +40,7 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+from fluid_build.providers._snowflake_sign_in import connector_arguments
 from fluid_build.providers._sql_safety import validate_ident
 
 from .types import ProviderOptions
@@ -172,6 +173,8 @@ class SnowflakeConnection:
             kwargs.get("schema"),
         )
         kwargs.update(self._timeouts)
+        # the sign-in reaches Snowflake and nothing else: no cloud platform probe
+        kwargs.update(connector_arguments())
         conn = _self.snowflake.connector.connect(**kwargs)
         self._initialize_session(conn, self.opts)
         return conn
