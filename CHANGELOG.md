@@ -41,12 +41,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A fresh install no longer picks PyYAML 6.0.5: `pyyaml` is now `>=6.0,!=6.0.4,!=6.0.5`, so it
-  stays on 6.0.3. PyYAML 6.0.5 keeps only the last merge key (`<<`) of a mapping
-  (yaml/pyyaml#1018): in a mapping that holds two, the pairs of the earlier one were dropped,
-  where 6.0.3 merges both. A contract, a fragment or an import file with two `<<` lines in one
-  mapping lost those keys without a warning. The config loader merges keys itself and was not
-  affected. Drop both exclusions once a PyYAML release merges every `<<` again.
+- `fluid` reads YAML merge keys and base60 integers one way whichever PyYAML 6.0 release is
+  installed. PyYAML 6.0.5 merges only the last `<<` key of a mapping, where 6.0.3 merges every
+  one (yaml/pyyaml#1018), so a contract, a fragment, an import file or a config file could read
+  differently on each, and a tool that parsed it with plain PyYAML on another release could see
+  other values than `fluid` did. The contract, fragment, import and config loaders now copy
+  merge keys themselves, as PyYAML 6.0.3 does (the first mapping of a list wins, and a
+  mapping's own keys win over every merge), refuse the YAML that 6.0.3 and 6.0.5 read
+  differently (see the upgrade notes), and refuse a base60 (sexagesimal) integer of more than
+  1000 places, as PyYAML 6.0.5 does (yaml/pyyaml#1036): building one takes time quadratic in
+  its length, so a scalar of a few hundred KB took seconds on 6.0.4 and earlier. `pyyaml` no
+  longer excludes 6.0.5, which carries that base60 fix for every other reader of YAML in the
+  same install. 6.0.4 stays excluded, because it reads a merge list differently
+  (yaml/pyyaml#953).
 - A Snowflake binding is now checked against the contract's `sovereignty` policy like an AWS,
   GCP, Azure or Databricks one. With no `binding.location.region` it is a finding (an error
   under `strict`), where it passed silently. The region may be written as the Snowflake region
@@ -85,6 +92,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument, which fails when Dagster loads the file. The Snowflake Prefect flow's `__main__`
   block printed with `success()` and `cprint()`, which the generated file never defines; it
   uses `print()`.
+
+### Upgrade notes
+
+- **A YAML mapping with two merge keys is refused now.** In a contract, a fragment, an import
+  file or a config file, `fluid` refuses a mapping that writes `<<` more than once, and a merge
+  that brings the same mapping twice (`<<: [*a, *b, *a]`, or a mapping listed beside another
+  that merges it). PyYAML 6.0.3 merges every `<<` of a mapping and 6.0.5 only the last, so such
+  a file meant something else on each release. Until now every `<<` applied, a later one
+  winning a key two of them bring. Write the mappings in one list, the one that should win
+  first: `<<: *a` followed by `<<: *b` becomes `<<: [*b, *a]`.
 
 
 ## [0.50.1] - 2026-12-14
