@@ -37,9 +37,10 @@ Where the state root keeps a product's files:
   contract may have asked to keep. A link under ``policies/`` is read through: reading a
   period cannot reach a file the sweep deletes.
 * Deletion never leaves a product's own folder: a product folder that is a link is not entered,
-  and the walk inside it follows no link. A category folder (``runs/``, ``logs/``, ``lineage/``,
-  ``dlq/``) that is itself a link is followed when the operator named the state root, as it
-  always was: that is their own arrangement (the state kept on another volume).
+  and the walk inside it follows no link. A link to a file is aged by its own time, and what
+  goes is the link, never the file it points at. A category folder (``runs/``, ``logs/``,
+  ``lineage/``, ``dlq/``) that is itself a link is followed when the operator named the state
+  root, as it always was: that is their own arrangement (the state kept on another volume).
 * A state root the operator did not name is the ``.fluid`` of the working folder, and a checkout
   decides what is in it. The sweep of that root keeps inside it: ``policies/`` or a category
   folder that is a link (whether it leads out of the root or into it) is not read or swept
@@ -401,11 +402,14 @@ def with_case_conflicts(policies: ProductPolicies, folders: Iterable[str]) -> Pr
 
 
 def _is_older_than(path: Path, horizon: timedelta, now: datetime) -> bool:
+    """Whether ``path`` was last modified more than ``horizon`` ago. A link is aged by its own
+    time, never its target's (what ``systemd-tmpfiles`` does): the target may be a file the sweep
+    never owned, and a new link to an old file is not an old link."""
     try:
-        mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+        mtime = datetime.fromtimestamp(path.lstat().st_mtime, tz=timezone.utc)
     except (OSError, OverflowError, ValueError):
-        # Gone, not statable (a link into a place nobody may enter, a path too long to
-        # follow), or a time no datetime holds: what cannot be aged is kept.
+        # Gone, not statable (a path too long to follow), or a time no datetime holds: what
+        # cannot be aged is kept.
         return False
     return (now - mtime) > horizon
 
@@ -426,7 +430,7 @@ def _sweep_file(
             LOG.warning("retention.skip-outside path=%s", f)  # held to ``inside``: never deleted
             return
         try:
-            size = f.stat().st_size
+            size = f.lstat().st_size
             f.unlink()
             into.total_bytes += size
             into.deleted_paths.append(f)
@@ -749,6 +753,21 @@ def linked_category_folders(state_root: Path) -> Dict[str, str]:
             "the contract in the working folder is then not read, so name it as an argument"
         )
     return refused
+
+
+def linked_categories(state_root: Path) -> Dict[str, str]:
+    """The category folders (``runs/``, ``logs/``, ``lineage/``, ``dlq/``) that are links, and
+    where each points. A sweep of a named root follows them (state kept on another volume is
+    the operator's own arrangement), so it says which ones it went through."""
+    out: Dict[str, str] = {}
+    for category in CATEGORY_FOLDERS:
+        folder = state_root / category
+        try:
+            if folder.is_symlink():
+                out[category] = os.readlink(folder)
+        except OSError:
+            continue
+    return out
 
 
 def product_folders(state_root: Path, skip_categories: FrozenSet[str] = frozenset()) -> Set[str]:

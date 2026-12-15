@@ -13,6 +13,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from fluid_build.build_runners._retention import (
     ProductPolicies,
     RetentionConfig,
+    linked_categories,
     linked_category_folders,
     load_product_policies,
     product_folders,
@@ -37,6 +38,9 @@ class RetentionSummary:
     #: Products that have files here and no policy file: swept at the default horizons.
     #: A contract that declared a retention and never ran ``fluid policy-apply`` is one.
     swept_at_defaults: List[str] = field(default_factory=list)
+    #: State-root folders (``runs``, ``logs``, ``lineage``, ``dlq``) that are links, and where
+    #: each points. The sweep goes through them: say so.
+    followed_links: Dict[str, str] = field(default_factory=dict)
 
 
 def checkout_root_refusal(folder: Path) -> Dict[str, str]:
@@ -136,4 +140,6 @@ def sweep_with_summary(
         summary.swept_at_defaults = sorted(
             folders - set(policies.configs) - set(policies.problems) - set(policies.sources)
         )
+        # A bare command follows no link (they are problems above); a named root follows its own.
+        summary.followed_links = linked_categories(state_root) if named_root else {}
     return summary

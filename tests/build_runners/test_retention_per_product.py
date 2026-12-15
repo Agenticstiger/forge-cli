@@ -233,6 +233,77 @@ def test_a_policy_bigger_than_any_retention_block_is_refused(tmp_path: Path) -> 
     assert "bronze.big" in summary.problems
 
 
+# ── A link is aged by its own time ──────────────────────────────────────
+
+needs_link_times = pytest.mark.skipif(
+    os.utime not in os.supports_follow_symlinks,
+    reason="this platform cannot set the time of a link itself",
+)
+
+
+def _link_to(target: Path, link: Path, *, days: float) -> Path:
+    """``link`` -> ``target``, with the link's own modification time ``days`` ago."""
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+    then = time.time() - days * DAY
+    os.utime(link, (then, then), follow_symlinks=False)
+    return link
+
+
+@needs_link_times
+def test_a_new_link_to_an_old_file_is_kept(tmp_path: Path) -> None:
+    """The link was made yesterday; the file it points at is a year old. Aged by its target the
+    link went at once."""
+    target = _aged(tmp_path / "elsewhere" / "old.json", days=400)
+    link = _link_to(
+        target, tmp_path / "state" / "runs" / "bronze.a" / "ingest" / "runs" / "run-1.json", days=1
+    )
+
+    sweep_with_summary(tmp_path / "state")
+
+    assert link.is_symlink()
+    assert target.exists()
+
+
+@needs_link_times
+def test_an_old_link_goes_and_the_file_it_points_at_stays(tmp_path: Path) -> None:
+    target = _aged(tmp_path / "elsewhere" / "new.json", days=1)
+    link = _link_to(
+        target, tmp_path / "state" / "runs" / "bronze.a" / "ingest" / "runs" / "run-1.json", days=90
+    )
+    freed = os.lstat(link).st_size
+
+    summary = sweep_with_summary(tmp_path / "state")
+
+    assert not link.is_symlink()
+    assert target.exists()
+    assert summary.deleted_paths == [str(link)]
+    assert summary.bytes_freed == freed, "the link's own size, not the size of what it points at"
+
+
+def test_a_category_folder_that_is_a_link_is_followed_and_the_report_names_it(
+    tmp_path: Path,
+) -> None:
+    """State kept on another volume is the operator's own arrangement, so the sweep follows it.
+    A link planted in its place would be followed the same way, so the report says so."""
+    elsewhere = tmp_path / "volume" / "runs"
+    record = _aged(elsewhere / "bronze.a" / "ingest" / "runs" / "run-1.json", days=40)
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "runs").symlink_to(elsewhere, target_is_directory=True)
+
+    summary = sweep_with_summary(state)
+
+    assert not record.exists()
+    assert summary.followed_links == {"runs": str(elsewhere)}
+
+
+def test_a_state_root_with_no_links_reports_none(tmp_path: Path) -> None:
+    _record(tmp_path, "bronze.a", "run-1", days=40)
+
+    assert sweep_with_summary(tmp_path).followed_links == {}
+
+
 # ── Never leave the product's own folder ────────────────────────────────
 
 
@@ -762,7 +833,7 @@ def test_a_time_no_datetime_holds_keeps_the_file() -> None:
         def __init__(self, mtime: float) -> None:
             self.mtime = mtime
 
-        def stat(self) -> Any:
+        def lstat(self) -> Any:
             return SimpleNamespace(st_mtime=self.mtime)
 
     now = datetime.now(timezone.utc)
