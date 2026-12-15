@@ -68,8 +68,8 @@ def test_snowflake_dict_path_masks_url_in_neutral_key() -> None:
 
 
 def test_both_layers_share_one_scanner() -> None:
-    # Drift-proofing: the twin must call the global's scanner, not a copy.
-    assert sf._redact_url_userinfo is g._redact_url_userinfo
+    # Drift-proofing: the twin runs the global layer's core, which calls the one scanner.
+    assert sf._redact_secret_text is g._redact_secret_text
 
 
 @pytest.mark.parametrize(

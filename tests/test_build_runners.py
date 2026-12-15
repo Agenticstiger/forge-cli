@@ -743,7 +743,8 @@ class TestGeneratedDbtProfile:
         profile = _build_generated_dbt_profile(build, {"profile": "rs"})
         output = profile["rs"]["outputs"]["dev"]
 
-        assert output["password"] == "hunter2"
+        # by reference: dbt reads it when it runs, so the file never holds it
+        assert output["password"] == "{{ env_var('REDSHIFT_PASSWORD', '') }}"
         assert "method" not in output
 
     def test_redshift_uses_iam_when_cluster_and_profile_set(self, monkeypatch):
@@ -788,7 +789,7 @@ class TestGeneratedDbtProfile:
         assert output["host"] == "db.internal"
         assert output["port"] == 5433
         assert output["user"] == "analytics"
-        assert output["password"] == "hunter2"
+        assert output["password"] == "{{ env_var('PGPASSWORD', '') }}"
         assert output["dbname"] == "lab"
         assert output["sslmode"] == "require"
 
@@ -827,7 +828,7 @@ class TestGeneratedDbtProfile:
         assert output["type"] == "databricks"
         assert output["host"] == "https://dbc-abc.cloud.databricks.com"
         assert output["http_path"] == "/sql/1.0/warehouses/abc123"
-        assert output["token"] == "dapi-hunter2"
+        assert output["token"] == "{{ env_var('DATABRICKS_TOKEN', '') }}"
         assert output["catalog"] == "main"
         assert output["schema"] == "analytics"
 

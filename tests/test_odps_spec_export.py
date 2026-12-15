@@ -1223,8 +1223,10 @@ def test_shlex_is_not_read_above_its_limit_and_is_read_below_it(
     monkeypatch.setattr(shlex, "split", counting)
     opds.sanitize({"note": "it's -x \"a' " * 100_000})
     assert calls == []
-    opds.sanitize({"note": "mysql -h db --password x"})
-    assert calls == ["mysql -h db --password x"]
+    # ``-p`` is a secret flag to the command reading only: the shared redactor leaves it, so
+    # this text reaches shlex
+    opds.sanitize({"note": "mysql -h db -p x"})
+    assert calls == ["mysql -h db -p x"]
 
 
 def test_a_megabyte_of_quote_dense_text_is_scrubbed_without_backtracking() -> None:

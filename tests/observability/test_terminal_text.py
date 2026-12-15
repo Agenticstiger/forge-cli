@@ -27,9 +27,10 @@ pytestmark = [pytest.mark.unit]
 _P = "***REDACTED***"
 
 
-def test_only_esc_and_the_c1_controls_open_the_readings() -> None:
+def test_only_esc_the_c1_controls_and_an_invisible_character_open_the_readings() -> None:
     for code in range(0x300):
-        expected = code == 0x1B or 0x80 <= code <= 0x9F
+        # U+00AD, the soft hyphen, is the one character below U+0300 that renders as nothing
+        expected = code == 0x1B or 0x80 <= code <= 0x9F or code == 0xAD
         assert _holds_terminal_sequence(f"a{chr(code)}b") is expected, hex(code)
 
 

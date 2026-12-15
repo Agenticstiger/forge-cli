@@ -127,8 +127,9 @@ def test_a_url_with_no_password_in_it_is_left_as_written(text):
 
 
 def test_the_twin_shares_the_rule_and_renders_it_as_a_prefix_and_a_suffix():
-    assert global_layer._ORACLE_JDBC_RE in snowflake_layer.SENSITIVE_PATTERNS
-    assert global_layer._ORACLE_JDBC_RE.groups == 2  # the twin's two-group branch renders it
+    # The twin runs the global layer's core, which holds the rule, so the two cannot drift.
+    assert snowflake_layer._redact_secret_text is global_layer._redact_secret_text
+    assert global_layer._ORACLE_JDBC_RE.groups == 2  # the user and the "@" are kept
 
 
 def test_a_long_hostile_line_is_scanned_in_linear_time():

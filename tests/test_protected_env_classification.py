@@ -404,3 +404,54 @@ def test_a_project_dotenv_cannot_move_the_schema_registry_tofu_sends_its_key_to(
 
     assert is_protected_env_key("SCHEMA_REGISTRY_REST_ENDPOINT")
     assert is_protected_env_key("SCHEMA_REGISTRY_ID")
+
+
+#: The variables whose class was weighed and confirmed as it stands: a project file may set
+#: the first list (a contract's binding names the target, or the value is the project's own),
+#: and may not set the second. The endpoint pairing rules still decide which values load.
+CONFIRMED_LOADABLE = [
+    "SNOWFLAKE_ACCOUNT",
+    "SNOWFLAKE_AUTHENTICATOR",
+    "PGHOST",
+    "DATABRICKS_HOST",
+    "REDSHIFT_HOST",
+    "FLUID_PROJECT",
+    "FLUID_REGION",
+    "FLUID_FORGE_DB_URI",
+    "FLUID_CC_ORG_ID",
+    "FLUID_ENV",
+    "FLUID_COST_LIMIT_USD",
+    "FLUID_COST_LIMIT_USD_PER_RUN",
+    "FLUID_COST_LIMIT_USD_PER_PRODUCT",
+]
+CONFIRMED_PROTECTED = [
+    "FLUID_LLM_PROVIDER",
+    "FLUID_LLM_MODEL",
+    "FLUID_LLM_ROUTING_MODEL",
+    "FLUID_STATE_BACKEND",
+    "FLUID_DBT_MCP",
+    "FLUID_GITHUB_MCP",
+    "FLUID_AGENT_WEB_TOOLS",
+    "FLUID_FORGE_DB_TOOLS",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "REQUESTS_CA_BUNDLE",
+    "SSL_CERT_FILE",
+    "PATH",
+    "PYTHONPATH",
+    "LD_PRELOAD",
+    "NODE_OPTIONS",
+]
+
+
+@pytest.mark.parametrize("name", CONFIRMED_LOADABLE)
+def test_a_confirmed_project_variable_stays_loadable(name: str) -> None:
+    assert not is_protected_env_key(name)
+    if name.startswith("FLUID_"):
+        assert name in DOTENV_LOADABLE
+
+
+@pytest.mark.parametrize("name", CONFIRMED_PROTECTED)
+def test_a_confirmed_operator_variable_stays_protected(name: str) -> None:
+    assert is_protected_env_key(name)
+    assert name not in DOTENV_LOADABLE

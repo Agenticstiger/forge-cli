@@ -141,6 +141,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   readable without them; an `incremental` model with the `merge` or `insert_overwrite` strategy, run
   without `--full-refresh`, keeps them throughout.
 
+### Security
+
+- The console, the log filter and the AWS, GCP, local and Snowflake provider loggers now run one
+  redaction core, each with its own placeholder, so a secret shape masked by one is masked by all.
+  The AWS logger masked only URL passwords before; the GCP and local loggers missed tokens,
+  `passwd=`, `api_key=`, JWTs and provider key shapes, and none of the provider loggers held the
+  credentials registered from the environment except the local and Snowflake ones.
+- Every layer now also masks: a connection string's password (`Pwd=`, `PWD=`, a braced value
+  such as `Pwd={a;b}}c}`, a value with spaces up to its `;`), `pwd=` (a path value such as
+  `PWD=/home/...` stays), `SecretString=` and the camelCase `SecretAccessKey`, `SessionToken`
+  and `clientSecret`, `sessiontoken=`, a credential flag's value on a command line
+  (`--password <value>`, `--client-secret <value>`), a `Basic` credential in any spelling of its
+  header, an Oracle login with no `jdbc:` prefix (`user/password@host:1521/svc`), a login with no
+  scheme followed by a port or a path, a URL whose `://` is percent-encoded, and a database URL
+  password that holds a space, `?` or `#`. A quoted value is masked whole up to 8,192
+  characters. Dictionary keys `connectionString` and `privateKey` are masked too; a `dsn`
+  keeps its host and loses its password.
+- A masked JSON member stays valid JSON in every layer: the Snowflake logger wrote
+  `{"password": [REDACTED]` and the GCP and local loggers `{[REDACTED]}`.
+- Every layer reads a text, and a mapping key, with the characters that render as nothing
+  dropped (Unicode format characters such as a zero-width space or a bidi control, variation
+  selectors, the word joiner), as a person reads them: `pass<U+200B>word=...` is masked like
+  `password=...`. A runner's error text has its control characters removed before it is masked,
+  so what prints is what the patterns read.
+- A private key block is masked, from its BEGIN line to the first END line after it, in time
+  linear in the length of the text. A text of many BEGIN lines and no END line took the log
+  filter, the console and the Snowflake logger time that grew with the square of its length,
+  seconds for 100 KB, since each read on from every BEGIN line to the end of the text.
+- A project `.env` may set `SNOWFLAKE_AUTHENTICATOR` only to `snowflake` (the password
+  sign-in), whichever account is in effect: the operator chooses how their own account signs in,
+  so a project value such as `externalbrowser`, an identity provider URL or `WORKLOAD_IDENTITY`
+  is not loaded, with a warning that names the file. The credential adapters are kept one per
+  provider and configuration (project root, environment), so a library caller that serves several
+  projects gets each project's own resolved values.
+- The generated dbt profile names each secret with `env_var()` instead of writing it into
+  `profiles.yml`: the Snowflake password, key passphrase and OAuth token, the Redshift and
+  PostgreSQL passwords and the Databricks token. A Snowflake profile signs in one way, in the
+  order the provider's own connection uses: a workload identity, a key pair
+  (`SNOWFLAKE_PRIVATE_KEY_PATH`; in a container, where that file is not, the same key named by
+  its text in `SNOWFLAKE_PRIVATE_KEY`), an OAuth token, another authenticator, a password.
+- The Snowflake `profiles.yml` that `fluid generate` writes signs in with a key pair beside the
+  password. The key file, the passphrase, the key itself (used when no key file is named) and the
+  password are each an `env_var()` reference with an empty default, so whichever sign-in the
+  environment holds is the one dbt uses.
+
 ### Upgrade notes
 
 - A `labels.references` rule that reads a product the contract neither is nor lists in
