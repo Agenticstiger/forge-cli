@@ -27,6 +27,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   given. Without Graphviz the DOT text is written, as the contract graph does. The output is
   checked as the contract graph's is (no `..`, no system folder, `--force` to overwrite a file).
   A contract with no `providerActions` exits 1.
+- **`fluid doctor --contract ... --live` checks the Confluent Cloud API key.** It lists one
+  environment (`GET /org/v2/environments`, the read the Confluent provider's organization data
+  source makes) with the key `fluid apply` hands OpenTofu (`CONFLUENT_CLOUD_API_KEY` and
+  `CONFLUENT_CLOUD_API_SECRET`). It goes over HTTPS with certificate checks and, like OpenTofu,
+  through `HTTPS_PROXY` unless `NO_PROXY` names the host: one request, no retry, no redirect,
+  the live check's 10 s connect and read caps, and an answer of at most 1 MiB. The contract's
+  Confluent identity row becomes "exact", or "unsupported" with the HTTP status (`401` for a key
+  Confluent does not accept), the connection error's class, or a refusal kind
+  (`confluent-cloud-api-key-unset`, `confluent-cloud-api-secret-unset`,
+  `confluent-api-unresolved`, `confluent-api-unexpected-answer`,
+  `confluent-api-answer-too-large`). The row never shows the key, the organization or the
+  API's message. A contract whose Confluent resources are only Schema Registry subjects, or
+  none, makes no Cloud API call, so its check is skipped and says why.
 
 ### Changed
 
