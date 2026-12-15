@@ -56,9 +56,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With no Snowflake user configured, the credential resolver no longer takes the operating
   system's login name for one: it reads no setting from `USER`, `LOGNAME`, `LOGIN` or `USERNAME`,
   in the environment or in a project `.env`.
-- A project `.env` may not set `SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER`, which chooses which of the
-  operator's identities a workload identity sign-in uses. Set by the operator, it keeps a
-  project's own Snowflake account from loading, as an authenticator does.
+- A project `.env` may not set `SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER` (or
+  `SNOWFLAKE__WORKLOAD_IDENTITY_PROVIDER`), which chooses which of the operator's identities a
+  workload identity sign-in uses. The Snowflake sign-in no longer reads the bare
+  `WORKLOAD_IDENTITY_PROVIDER`, which other tools use for a Google Cloud provider.
 
 ### Upgrade notes
 
@@ -74,7 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that signed in with no `SNOWFLAKE_USER` set, because the login name matched the Snowflake user,
   now stops with "Snowflake user not specified": set `SNOWFLAKE_USER`.
 - A project `.env` no longer sets `SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER`: `fluid` warns and
-  leaves it out. Set it in the shell or CI environment that runs `fluid`.
+  leaves it out. Set it in the shell or CI environment that runs `fluid`, under that name: the
+  bare `WORKLOAD_IDENTITY_PROVIDER` is no longer read for Snowflake.
 - `fluid` now turns the Snowflake connector's cloud platform probe off. To keep it, set
   `SNOWFLAKE_DISABLE_PLATFORM_DETECTION=false` in the shell or CI environment; a project `.env`
   may not set it.

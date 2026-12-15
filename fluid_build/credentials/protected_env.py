@@ -1127,9 +1127,10 @@ class EndpointGroup:
 
     ``identity_settings`` choose which of the operator's identities signs in
     (Snowflake's workload identity provider: OIDC, or this machine's AWS,
-    Azure or GCP identity). One the operator sets counts as a credential of
-    theirs, as an authenticator does, and a project file may not set one to
-    any value, whatever endpoint is in effect.
+    Azure or GCP identity). A project file may not set one to any value,
+    whatever endpoint is in effect. The operator's own value changes nothing
+    until an authenticator of theirs selects that sign-in, and that
+    authenticator already keeps a project endpoint out.
 
     ``blank_reads_project`` are the credentials of ``paired_by`` that the
     readers which also see a project endpoint behind a blank variable read
@@ -1541,12 +1542,11 @@ ENDPOINT_CREDENTIAL_GROUPS: Tuple[EndpointGroup, ...] = (
         # operator's account another way than the credential they set, and send that credential
         # on with it
         authenticators_alone=True,
-        # which identity a WORKLOAD_IDENTITY sign-in attests with; the resolver also reads the
-        # double-underscore and the bare spelling
+        # which identity a WORKLOAD_IDENTITY sign-in attests with, in both spellings the resolver
+        # reads (credentials/adapters.py never reads the bare name: other tools use it)
         identity_settings=(
             "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER",
             "SNOWFLAKE__WORKLOAD_IDENTITY_PROVIDER",
-            "WORKLOAD_IDENTITY_PROVIDER",
         ),
         # the names the resolver's .env step reads (SNOWFLAKE_<KEY>, SF_PASSWORD,
         # <KEY>); with the account behind a blank variable too, no other reader
@@ -2204,13 +2204,8 @@ def _operator_authenticators(
         for name, value in operator_values.items()
         if value
         and value.strip()
-        and (
-            _matches(name, group.identity_settings)
-            or (
-                _matches(name, group.authenticators)
-                and (supplied.get(name) != value or not _project_authenticator(group, value))
-            )
-        )
+        and _matches(name, group.authenticators)
+        and (supplied.get(name) != value or not _project_authenticator(group, value))
     }
 
 

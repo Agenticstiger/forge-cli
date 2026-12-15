@@ -32,6 +32,10 @@ class SnowflakeCredentialAdapter(BaseCredentialResolver):
     # Snowflake group) accepts so spelled: the password. Read it here too,
     # after the SNOWFLAKE_ spellings and before the bare one.
     _SF_SPELLED_KEYS = frozenset({"password"})
+    # A bare name other tools use for a setting of their own, never read as Snowflake's:
+    # WORKLOAD_IDENTITY_PROVIDER is also the usual name of a Google Cloud workload identity
+    # provider in a CI workflow. SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER is Snowflake's.
+    _FOREIGN_BARE_NAMES = frozenset({"WORKLOAD_IDENTITY_PROVIDER"})
 
     def _project_endpoint_in_effect(self) -> bool:
         """A Snowflake account or host from the project's dotenv files is in effect."""
@@ -45,10 +49,12 @@ class SnowflakeCredentialAdapter(BaseCredentialResolver):
         return names[:-1] + [f"SF_{key.upper()}"] + names[-1:]
 
     def _env_names(self, key: str) -> List[str]:
-        return self._with_sf_spelling(key, super()._env_names(key))
+        names = self._with_sf_spelling(key, super()._env_names(key))
+        return [name for name in names if name not in self._FOREIGN_BARE_NAMES]
 
     def _dotenv_names(self, key: str) -> List[str]:
-        return self._with_sf_spelling(key, super()._dotenv_names(key))
+        names = self._with_sf_spelling(key, super()._dotenv_names(key))
+        return [name for name in names if name not in self._FOREIGN_BARE_NAMES]
 
     def _get_provider_default(self, key: str, **kwargs) -> Optional[str]:
         """

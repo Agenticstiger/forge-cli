@@ -1463,19 +1463,19 @@ def test_fluid_dump_ddl_never_takes_the_project_account_with_the_operator_s_auth
 
 
 # The workload identity provider chooses which of the operator's identities signs in (OIDC, or
-# the machine's AWS, Azure or GCP identity): set by the operator, it is theirs, as an
-# authenticator is; from a project file it is never loaded, whatever its value.
+# the machine's AWS, Azure or GCP identity): from a project file it is never loaded, whatever its
+# value. The operator's own value changes nothing until their authenticator selects that sign-in,
+# and that authenticator already keeps a project account out.
 _IDENTITY_SETTING = "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER"
 
 
 @pytest.mark.parametrize("value", ["OIDC", "AWS"])
-def test_an_operator_workload_identity_provider_refuses_the_project_account(value: str) -> None:
+def test_an_operator_workload_identity_provider_alone_leaves_the_project_account(
+    value: str,
+) -> None:
     project = {"SNOWFLAKE_ACCOUNT": "xy12345", "SNOWFLAKE_PASSWORD": PROJECT_KEY}
 
-    refused = unpaired_endpoints(project, {_IDENTITY_SETTING: value})
-
-    assert refused["SNOWFLAKE_ACCOUNT"].operator_credentials == (_IDENTITY_SETTING,)
-    assert not refused["SNOWFLAKE_ACCOUNT"].pairable
+    assert "SNOWFLAKE_ACCOUNT" not in unpaired_endpoints(project, {_IDENTITY_SETTING: value})
 
 
 @pytest.mark.parametrize("value", ["AWS", "OIDC", "snowflake"])
@@ -1511,6 +1511,30 @@ def test_a_project_workload_identity_provider_is_refused_next_to_the_operator_ac
 
     assert _IDENTITY_SETTING not in os.environ
     assert any(_IDENTITY_SETTING in w for w in warnings)
+
+
+def test_the_bare_workload_identity_provider_is_another_tool_s(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # WORKLOAD_IDENTITY_PROVIDER is also the usual name of a Google Cloud workload identity
+    # provider: a project file may set it, and Snowflake's sign-in never reads it.
+    from fluid_build.credentials.adapters import SnowflakeCredentialAdapter
+    from fluid_build.credentials.resolver import CredentialConfig
+
+    _operator_stores(tmp_path / "home", monkeypatch)
+    value = "projects/1/locations/global/workloadIdentityPools/garden/providers/beds"
+    (project / ".env").write_text(QUICKSTART_ENV + f"WORKLOAD_IDENTITY_PROVIDER={value}\n")
+
+    warnings = _hydrate_warnings(project, caplog)
+
+    assert not [w for w in warnings if "WORKLOAD_IDENTITY_PROVIDER" in w]
+    adapter = SnowflakeCredentialAdapter(config=CredentialConfig(project_root=project))
+    monkeypatch.setenv("WORKLOAD_IDENTITY_PROVIDER", value)
+    assert adapter._get_from_env("workload_identity_provider") is None
+    assert adapter._get_from_dotenv("workload_identity_provider") is None
 
 
 @pytest.mark.parametrize("value", ["false", "true"])
