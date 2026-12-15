@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   report shows for the grants. Policies are read by kind and state, not by name. A grant or
   policy read that Snowflake refuses, or an empty policy read by a role that does not own the
   table, is an error, and the row reads NOT CHECKED. A tag read it refuses leaves the `tags`
-  row skipped, and the row says so.
+  row SKIPPED, reading `not checked`.
 - `SnowflakeConnection` takes `login_timeout` and `network_timeout`, passed to the connector
   only when a caller sets them.
 - The SQL/1 date moves (`ADD_DAYS`, `ADD_MONTHS`, `ADD_YEARS`: 34 vectors, 66 cases) run on a
