@@ -143,6 +143,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SNOWFLAKE__WORKLOAD_IDENTITY_PROVIDER`), which chooses which of the operator's identities a
   workload identity sign-in uses. The Snowflake sign-in no longer reads the bare
   `WORKLOAD_IDENTITY_PROVIDER`, which other tools use for a Google Cloud provider.
+- Each coding-agent call's folder is now an empty repository of its own (a `.git` holding only
+  `HEAD`, `objects` and `refs`), so it is the agent's project root: an agent that takes the first
+  folder above it holding `.git` for its project, as Codex does, reads no instruction file from a
+  folder above it, such as a shared temp folder, and git run there stops at it too. Codex is also
+  run with `-c project_root_markers=[]`, which makes its working folder the project root, and
+  Cursor with `--workspace <the call's folder>` when its CLI lists the flag. Claude Code already
+  reads no `CLAUDE.md` (`--setting-sources=`). A folder named by `FLUID_FORGE_AGENT_CWD` is left
+  as it is, and the agent keeps its own rule there.
 
 ### Upgrade notes
 

@@ -97,7 +97,7 @@ def test_each_call_runs_in_a_new_private_folder_removed_afterwards(
         assert not _inside(call["cwd"], host)
         assert _inside(call["cwd"], tmp_path / "cache" / "fluid" / "agent-scratch")
         assert call["mode"] == 0o700
-        assert call["entries"] == []
+        assert call["entries"] == [".git"]  # a repository of its own: the agent's project root
         assert not os.path.exists(call["cwd"])
 
 
@@ -140,7 +140,7 @@ def test_no_closed_place_falls_back_to_a_new_temp_folder_with_a_warning(
     first, second = recorder.calls
     for call in (first, second):
         assert os.path.dirname(call["cwd"]) == os.path.realpath(host)
-        assert call["mode"] == 0o700 and call["entries"] == []
+        assert call["mode"] == 0o700 and call["entries"] == [".git"]
         assert not os.path.exists(call["cwd"])
     warned = [r for r in caplog.records if "coding_agent_open_working_folder" in r.getMessage()]
     assert len(warned) == 1

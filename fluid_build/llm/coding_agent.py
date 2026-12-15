@@ -138,6 +138,14 @@ class AgentSpec:
     system_prompt_replace_flag: str = ""
     # Variables removed from the child environment.
     drop_env: Tuple[str, ...] = ()
+    # Flags that keep the agent's project root at the call's own folder, passed only in a
+    # folder forge made for the call (an operator's ``FLUID_FORGE_AGENT_CWD`` keeps the agent's
+    # own rule). Every version of the CLI that forge drives takes them, so they are not looked
+    # up in its ``--help``.
+    root_args: Tuple[Tuple[str, ...], ...] = ()
+    # Flag that names the agent's project folder: passed with the call's own folder, in a
+    # folder forge made for the call, when the installed CLI's ``--help`` lists it.
+    workspace_flag: str = ""
 
 
 _AGENT_SPECS: Dict[str, AgentSpec] = {
@@ -216,6 +224,11 @@ _AGENT_SPECS: Dict[str, AgentSpec] = {
         # unless CODEX_API_KEY is set; OPENAI_API_KEY does not replace it.
         endpoint_env=("OPENAI_BASE_URL",),
         endpoint_key_env=("CODEX_API_KEY",),
+        # An empty ``project_root_markers`` makes the working folder the project root, so
+        # Codex reads no ``AGENTS.md`` above it (developers.openai.com/codex/guides/agents-md).
+        # Every Codex with ``exec --output-schema`` takes ``-c``, and ignores a key it does not
+        # know.
+        root_args=(("-c", "project_root_markers=[]"),),
     ),
     "cursor": AgentSpec(
         name="cursor",
@@ -239,6 +252,9 @@ _AGENT_SPECS: Dict[str, AgentSpec] = {
             "login",
         ),
         login_hint="Run `cursor-agent login`, or set CURSOR_API_KEY.",
+        # Its rules are read from the workspace root, the working folder unless this names
+        # another (cursor.com/docs/cli/using).
+        workspace_flag="--workspace",
     ),
     "kiro": AgentSpec(
         name="kiro",
@@ -365,6 +381,14 @@ def _lists_flag(help_text: str, flag: str) -> bool:
     """
     name = flag.split("=", 1)[0]
     return re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", help_text) is not None
+
+
+def _help_and_workspace_flag(spec: "AgentSpec", binary: str) -> Tuple[str, str]:
+    """The agent's help text, probed only when a flag depends on it, and its workspace flag
+    when its CLI lists one (else ``""``)."""
+    help_text = _cli_help(binary) if spec.isolation_args or spec.workspace_flag else ""
+    listed = bool(spec.workspace_flag) and _lists_flag(help_text, spec.workspace_flag)
+    return help_text, spec.workspace_flag if listed else ""
 
 
 # ---------------------------------------------------------------------------
@@ -555,9 +579,9 @@ def _private_base() -> str:
         LOG.warning(
             "coding_agent_open_working_folder: no folder for the coding agent's working files "
             "is closed to other accounts (%s), so each call runs in a new private folder in %s, "
-            "where another account could leave instructions in a folder above it. Set "
-            "FLUID_FORGE_AGENT_CWD to a folder only you can write to, or make the temp or the "
-            "cache folder writable only by you.",
+            "a folder other accounts can write to; the call's folder is its own project root. "
+            "Set FLUID_FORGE_AGENT_CWD to a folder only you can write to, or make the temp or "
+            "the cache folder writable only by you.",
             key,
             fallback,
         )
@@ -578,9 +602,13 @@ def _scratch_folder() -> Iterator[str]:
         yield chosen
         return
     base = _private_base()
+    folder = ""
     try:
         folder = os.path.realpath(tempfile.mkdtemp(prefix="call-", dir=base))
+        _pin_project_root(folder)
     except OSError as exc:
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
         raise CopilotGenerationError(
             "coding_agent_no_private_folder",
             f"The coding agent's working folder could not be made in {base} "
@@ -596,6 +624,28 @@ def _scratch_folder() -> Iterator[str]:
         yield folder
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def _pin_project_root(folder: str) -> None:
+    """Make ``folder`` an empty repository of its own, so it is the project root.
+
+    The agent CLIs take the first folder from their working folder upward that holds ``.git``
+    for the project, and read their instruction files from there down. With a ``.git`` of its
+    own, the call's folder is that root, and a ``.git`` in a folder above it, which another
+    account may have left in a shared temp folder, is never reached; git itself stops here too.
+    ``HEAD``, ``objects`` and ``refs`` are what git needs to take a folder for a repository.
+    """
+    marker = os.path.join(folder, ".git")
+    os.mkdir(marker, 0o700)
+    for name in ("objects", "refs"):
+        os.mkdir(os.path.join(marker, name), 0o700)
+    fd = os.open(
+        os.path.join(marker, "HEAD"),
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    with os.fdopen(fd, "w", encoding="ascii") as head:
+        head.write("ref: refs/heads/main\n")
 
 
 def _agent_environment(spec: AgentSpec) -> Dict[str, str]:
@@ -632,6 +682,23 @@ def _agent_environment(spec: AgentSpec) -> Dict[str, str]:
             " or ".join(spec.endpoint_key_env),
         )
     return env
+
+
+def _in_own_folder(
+    argv: List[str],
+    at: int,
+    root_args: Tuple[Tuple[str, ...], ...],
+    workspace_flag: str,
+    cwd: str,
+) -> List[str]:
+    """``argv`` with the flags that make ``cwd`` the agent's project put in at ``at``, when
+    forge made ``cwd`` for the call; an operator's ``FLUID_FORGE_AGENT_CWD`` gets none."""
+    if os.environ.get("FLUID_FORGE_AGENT_CWD"):
+        return argv
+    added: List[str] = [token for tokens in root_args for token in tokens]
+    if workspace_flag:
+        added += [workspace_flag, cwd]
+    return [*argv[:at], *added, *argv[at:]]
 
 
 def _redact(text: str) -> str:
@@ -810,10 +877,12 @@ class CodingAgentProvider(LlmProvider):
         if spec.model_flag and config.model and config.model != spec.name:
             argv += [spec.model_flag, str(config.model)]
 
-        help_text = _cli_help(binary) if spec.isolation_args else ""
+        help_text, workspace_flag = _help_and_workspace_flag(spec, binary)
         for tokens in spec.isolation_args:
             if _lists_flag(help_text, tokens[0]):
                 argv += tokens
+        # The call-folder flags go here, before the prompt: see ``_in_own_folder``.
+        flags_end = len(argv)
 
         combined_prompt = user_prompt
         if spec.system_prompt_mode == "flag":
@@ -850,7 +919,7 @@ class CodingAgentProvider(LlmProvider):
             try:
                 with _scratch_folder() as cwd:
                     rc, stdout, stderr = _run_agent(
-                        argv,
+                        _in_own_folder(argv, flags_end, spec.root_args, workspace_flag, cwd),
                         stdin=stdin_text,
                         timeout=timeout,
                         cwd=cwd,
