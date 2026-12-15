@@ -157,11 +157,11 @@ def run(args, logger: logging.Logger) -> int:
         )
         rendered = render_tofu_json(document)
         _refuse_an_unset_aws_account(rendered)
+        from fluid_build.util.own_files import write_text
+
         out_dir = getattr(args, "out", None) or "runtime/iac"
-        os.makedirs(out_dir, exist_ok=True)
         out_path = os.path.join(out_dir, "main.tf.json")
-        with open(out_path, "w", encoding="utf-8") as f:
-            f.write(rendered)
+        write_text(out_path, rendered)
         # Next to the module, as OpenTofu expects a committed lock: `--validate`
         # and the reviewer's own `tofu init` then install the locked provider.
         write_dependency_lock(plugin, out_dir)

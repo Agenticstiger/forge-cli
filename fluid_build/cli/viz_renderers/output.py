@@ -104,10 +104,9 @@ def _write_output(
             raise
 
         try:
-            result_file = out_path if config.format != "html" else out_path.with_suffix(".svg")
-
-            # Build Graphviz command with input validation
-            cmd = ["dot", f"-T{gv_fmt}", tmp_dot_path, "-o", str(result_file)]
+            # Graphviz renders to its standard output and forge writes the file, so the
+            # output is never written through a link at its name (util/own_files).
+            cmd = ["dot", f"-T{gv_fmt}", tmp_dot_path]
 
             # Validate and sanitize custom Graphviz args
             if config.graphviz_args:
@@ -118,6 +117,8 @@ def _write_output(
                         arg.startswith("-")
                         and len(arg) > 1
                         and arg[1:].replace("=", "").replace(":", "").isalnum()
+                        # -o and -O name output files: forge writes the output itself.
+                        and not arg.startswith(("-o", "-O"))
                     ):
                         sanitized_args.append(arg)
                     else:
@@ -126,27 +127,32 @@ def _write_output(
                         )
 
                 if sanitized_args:
-                    # Insert custom args before the -o option
-                    cmd = cmd[:-2] + sanitized_args + cmd[-2:]
+                    # Custom args go before the input file.
+                    cmd = cmd[:-1] + sanitized_args + cmd[-1:]
 
-            subprocess.run(
+            rendered = subprocess.run(
                 cmd,
                 check=True,
                 capture_output=True,
-                text=True,
                 timeout=30,
                 cwd=Path.cwd(),
                 env={**os.environ, "PATH": os.environ.get("PATH", "")},
-            )
+            ).stdout
+            if not rendered:
+                # Nothing on its standard output: the DOT text is written instead, below.
+                raise subprocess.CalledProcessError(0, cmd, stderr=b"no output")
 
             if config.format == "html":
                 # Wrap SVG into HTML with secure file operations
-                from fluid_build.cli.security import read_file_secure, write_file_secure
+                from fluid_build.cli.security import write_file_secure
 
-                svg_content = read_file_secure(result_file, "generated SVG")
+                svg_content = rendered.decode("utf-8")
                 html_content = _viz._create_html_wrapper(svg_content, config, metrics)
                 write_file_secure(out_path, html_content, "HTML wrapper")
-                result_file.unlink(missing_ok=True)
+            else:
+                from fluid_build.util.own_files import write_bytes
+
+                write_bytes(out_path, rendered)
 
             metrics.output_size = _viz._get_file_size(out_path)
 

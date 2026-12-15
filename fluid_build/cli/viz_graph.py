@@ -416,6 +416,11 @@ def _prepare_output_directory(output_path: str, force_overwrite: bool = False) -
     """Prepare the output directory and validate output path - uses secure validation."""
     try:
         out_path = validate_output_file(output_path, "graph output")
+        # The place a link leads to is what was validated; the file is written at the path as
+        # named (util/own_files), so a link at the name is replaced rather than written through.
+        named = Path(os.path.abspath(output_path))
+        if named.resolve() == out_path:
+            out_path = named
 
         # Check if output file already exists
         if out_path.exists() and not force_overwrite:
@@ -1090,16 +1095,17 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
 
         # Debug output
         if getattr(args, "debug", False):
+            from fluid_build.util.own_files import write_text
+
             debug_dir = Path(config.output_path).parent / "debug"
-            debug_dir.mkdir(exist_ok=True)
 
             # Save DOT file
             dot_file = debug_dir / f"{Path(config.output_path).stem}.dot"
-            dot_file.write_text(dot_content, encoding="utf-8")
+            write_text(dot_file, dot_content)
 
             # Save metrics
             metrics_file = debug_dir / f"{Path(config.output_path).stem}_metrics.json"
-            metrics_file.write_text(json.dumps(metrics.to_dict(), indent=2), encoding="utf-8")
+            write_text(metrics_file, json.dumps(metrics.to_dict(), indent=2))
 
             info(
                 logger, "debug_files_saved", dot_file=str(dot_file), metrics_file=str(metrics_file)
@@ -1262,10 +1268,11 @@ def _run_mesh_mode(args: argparse.Namespace, logger: logging.Logger) -> int:
     # svg / png / html — write dot to a temp file and shell out to
     # graphviz. We can re-use _write_output's machinery, but it
     # expects a GraphConfig — easier here to call dot directly.
+    from fluid_build.util.own_files import write_bytes, write_text
+
     out_file = _Path(out_path)
     if out_file.suffix == "":
         out_file = out_file.with_suffix("." + fmt)
-    out_file.parent.mkdir(parents=True, exist_ok=True)
     if fmt in ("svg", "png"):
         available, _ver = _check_graphviz_installation()
         if not available:
@@ -1275,14 +1282,17 @@ def _run_mesh_mode(args: argparse.Namespace, logger: logging.Logger) -> int:
                 fallback=str(out_file.with_suffix(".dot")),
             )
             out_file = out_file.with_suffix(".dot")
-            out_file.write_text(dot, encoding="utf-8")
+            write_text(out_file, dot)
             return 0
         tmp_path = _write_dot_tempfile(dot)
         try:
-            subprocess.run(
-                ["dot", f"-T{fmt}", tmp_path, "-o", str(out_file)],
+            # Rendered to standard output, written here: never through a link at the name.
+            rendered = subprocess.run(
+                ["dot", f"-T{fmt}", tmp_path],
                 check=True,
-            )
+                capture_output=True,
+            ).stdout
+            write_bytes(out_file, rendered)
         finally:
             try:
                 os.unlink(tmp_path)
@@ -1298,14 +1308,14 @@ def _run_mesh_mode(args: argparse.Namespace, logger: logging.Logger) -> int:
                 os.unlink(tmp_path)
             except OSError:
                 pass
-        out_file.write_text(
+        write_text(
+            out_file,
             (
                 "<!doctype html>\n<html><head><meta charset='utf-8'>"
                 "<title>FLUID mesh graph</title></head><body>"
                 + svg_bytes.decode("utf-8")
                 + "</body></html>"
             ),
-            encoding="utf-8",
         )
     info(
         logger, "viz_graph_mesh_complete", output=str(out_file), nodes=len(nodes), edges=len(edges)
@@ -1425,11 +1435,12 @@ def _emit_mesh_text(
         # structured logs which would corrupt the output.
         print(body, end="" if body.endswith("\n") else "\n")  # noqa: T201
         return
+    from fluid_build.util.own_files import write_text
+
     p = Path(out_path)
     if p.suffix == "" and default_ext:
         p = p.with_suffix(default_ext)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(body, encoding="utf-8")
+    write_text(p, body)
     info(logger, "viz_graph_mesh_written", output=str(p))
 
 

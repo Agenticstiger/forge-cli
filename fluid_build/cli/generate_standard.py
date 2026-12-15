@@ -39,6 +39,15 @@ from ._common import CLIError, load_contract_with_overlay, write_json
 from ._export_env import resolve_for_export
 from ._logging import info
 
+
+def _write_text(path: str, text: str) -> None:
+    """Write an export at ``path``, never through a link (``util/own_files``, imported when
+    used so the CLI's start stays light)."""
+    from fluid_build.util.own_files import write_text
+
+    write_text(path, text)
+
+
 # ``odps`` and ``odps-bitol`` write Bitol's standard, ``odps-v4.1`` writes the
 # Specification, and ``opds`` is a deprecated alias of ``odps-v4.1``.
 SUPPORTED_FORMATS = ["odps", "odps-bitol", "odcs", "odps-v4.1", "opds"]
@@ -213,7 +222,6 @@ def _export_odps_v4_1(contract_path: str, env, out: str, logger: logging.Logger)
     # envelope so the on-disk file is the bare ODPS v4.1 doc.
     payload = rendered.get("artifacts", rendered) if isinstance(rendered, dict) else rendered
 
-    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     write_json(out, payload)
     info(logger, "generate_standard_odps_v4_1_ok", out=out)
     # Every format confirms what it wrote and where. Three of the five used to
@@ -311,29 +319,28 @@ def _export_odcs(
     # Directory mode: write one file per port.
     if out.endswith(os.sep) or os.path.isdir(out):
         out_dir = out.rstrip(os.sep)
-        os.makedirs(out_dir, exist_ok=True)
         # exposeId is document-controlled; gate it through the shared
         # provider path-safety helper so a foreign contract cannot name a
         # file outside out_dir. A schema-valid id is used verbatim.
-        from fluid_build.providers._path_safety import safe_output_path
+        from fluid_build.providers._path_safety import safe_filename_stem, safe_output_path
 
         written: list[str] = []
         for eid, doc in results:
-            path = str(
-                safe_output_path(out_dir, f"product.odcs.{eid}", ".yaml", fallback="product.odcs")
+            # Refuses a name that resolves outside out_dir; the file is written at the name in
+            # out_dir, not at the place a link there leads to.
+            safe_output_path(out_dir, f"product.odcs.{eid}", ".yaml", fallback="product.odcs")
+            path = os.path.join(
+                out_dir, f"{safe_filename_stem(f'product.odcs.{eid}', 'product.odcs')}.yaml"
             )
-            with open(path, "w", encoding="utf-8") as fh:
-                _yaml.safe_dump(doc, fh, default_flow_style=False, sort_keys=False)
+            _write_text(path, _yaml.safe_dump(doc, default_flow_style=False, sort_keys=False))
             written.append(path)
         info(logger, "generate_standard_odcs_ok", out=out_dir, ports=len(written))
         cprint(f"✓ Wrote {len(written)} ODCS {provider.odcs_version} doc(s) to {out_dir}/")
         return 0
 
     # Single-file mode: multi-document YAML stream (one ---block per port).
-    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     docs = [doc for _, doc in results]
-    with open(out, "w", encoding="utf-8") as fh:
-        _yaml.safe_dump_all(docs, fh, default_flow_style=False, sort_keys=False)
+    _write_text(out, _yaml.safe_dump_all(docs, default_flow_style=False, sort_keys=False))
     info(
         logger,
         "generate_standard_odcs_ok",
@@ -371,13 +378,9 @@ def _export_odps_bitol(contract_path: str, env, out: str, logger: logging.Logger
         bundle = provider.render(c)
         product = bundle["product"]
 
-        # ``os.path.dirname`` is "" for a bare file name like ``-o out.yaml``,
-        # and ``makedirs("")`` raises FileNotFoundError.
-        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
         import yaml as _yaml
 
-        with open(out, "w", encoding="utf-8") as f:
-            _yaml.safe_dump(product, f, default_flow_style=False)
+        _write_text(out, _yaml.safe_dump(product, default_flow_style=False))
         info(logger, "generate_standard_odps_bitol_ok", out=out)
         # Print the apiVersion actually written: ODPS_API_VERSION=v1.1.0 emits
         # a v1.1.0 document, and announcing v1.0.0 for it is simply wrong.
@@ -395,10 +398,7 @@ def _export_odps_bitol(contract_path: str, env, out: str, logger: logging.Logger
                 "x-fluidId": c.get("id"),
             },
         }
-        # Same empty-dirname guard as the try branch.
-        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-        with open(out, "w", encoding="utf-8") as f:
-            _yaml.safe_dump(odps_bitol, f, default_flow_style=False)
+        _write_text(out, _yaml.safe_dump(odps_bitol, default_flow_style=False))
         info(logger, "generate_standard_odps_bitol_ok", out=out, mode="fallback-skeleton")
         cprint(f"✓ Wrote 1 Bitol ODPS v1.0.0 doc to {out} (minimal skeleton)")
         return 0

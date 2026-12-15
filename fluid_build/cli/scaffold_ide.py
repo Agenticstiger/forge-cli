@@ -383,8 +383,8 @@ def _write_mcp_config(root: Path, rel: str, python_bin: str, force: bool) -> Pat
 def _read_instructions(path: Path) -> str:
     """The text of a CLAUDE.md / AGENTS.md; a file that is not UTF-8 is refused.
 
-    Read with universal newlines, as before: ``atomic_write`` writes in text mode, so a
-    ``\\r\\n`` kept in the text would come back as ``\\r\\r\\n`` on Windows.
+    Read with universal newlines, as before, so a file saved with ``\\r\\n`` line ends reads
+    back with ``\\n``, and ``atomic_write`` writes the text as given.
     """
     try:
         return path.read_text(encoding="utf-8")

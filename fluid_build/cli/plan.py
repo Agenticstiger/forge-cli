@@ -100,9 +100,6 @@ def write_json_idempotent(path: str, obj: Any) -> None:
     - Preserves timestamps if content unchanged
     - Better for CI/CD (doesn't trigger unnecessary rebuilds)
     """
-    # Ensure directory exists (like mkdir -p)
-    os.makedirs(os.path.dirname(path) if os.path.dirname(path) else ".", exist_ok=True)
-
     # Serialize to string with consistent formatting. Coerce non-str dict
     # keys to str first: a contract with a YAML magic-word key (on/off/
     # yes/no) yields a Python bool key, and ``sort_keys=True`` cannot
@@ -111,8 +108,8 @@ def write_json_idempotent(path: str, obj: Any) -> None:
         coerce_keys_to_str(obj), indent=2, sort_keys=True
     )  # sort_keys for determinism
 
-    # Check if file exists and content is identical
-    if Path(path).exists():
+    # Check if file exists and content is identical (a link at the name is always replaced)
+    if Path(path).exists() and not Path(path).is_symlink():
         try:
             with open(path, encoding="utf-8") as f:
                 existing_content = f.read()
@@ -124,9 +121,11 @@ def write_json_idempotent(path: str, obj: Any) -> None:
             # If we can't read the file, proceed with write
             pass
 
-    # Write only if new or changed
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(new_content)
+    # Write only if new or changed, where the path is named and never through a link
+    # (util/own_files makes the folders, as mkdir -p did).
+    from fluid_build.util.own_files import write_text
+
+    write_text(path, new_content)
 
 
 def register(subparsers: argparse._SubParsersAction):

@@ -1743,7 +1743,9 @@ class LocalProvider(BaseProvider):
             finally:
                 con.close()
         else:
-            dst.write_bytes(src.read_bytes())
+            from fluid_build.util.own_files import write_bytes
+
+            write_bytes(dst, src.read_bytes())
         self._log_info("local_copy_done", {"i": idx, "dst": str(dst)})
         return {"op": "copy", "dst": str(dst)}
 
@@ -2075,16 +2077,23 @@ class LocalProvider(BaseProvider):
             sys.stdout.write(text)
             sys.stdout.flush()
         else:
-            p = Path(out)
-            _mkdir(p.parent)
-            p.write_text(text, encoding="utf-8")
+            from fluid_build.util.own_files import write_text
+
+            write_text(out, text)
 
     def _append_jsonl(self, path: PathLike, items: List[Dict[str, Any]]) -> None:
-        p = Path(path)
-        _mkdir(p.parent)
-        with p.open("a", encoding="utf-8") as f:
-            for item in items:
-                f.write(json.dumps(item) + "\n")
+        """Append one JSON line per item to the run log at ``path``.
+
+        The log is forge's own: a link or a file with a second name at ``path``, or a folder link
+        on the way that leads outside the working folder, is not written through, and the run
+        goes on with a warning (``util/own_files``).
+        """
+        from fluid_build.util.own_files import OwnFileRefused, append_text
+
+        try:
+            append_text(path, "".join(json.dumps(item) + "\n" for item in items))
+        except OwnFileRefused as refused:
+            self._log_warn("local_apply_log_not_written", {"why": str(refused)})
 
     # ---------------------------- Logging -------------------------------- #
 
