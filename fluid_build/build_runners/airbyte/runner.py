@@ -634,23 +634,6 @@ def _execute_embedded_mode(
 
         binding = landed_expose(ctx).get("binding") or {}
         platform = binding.get("platform", "local")
-        cache = make_destination(
-            "airbyte",
-            platform,
-            binding=binding,
-            contract=ctx.contract,
-            product_id=ctx.product_id,
-        )
-        if cache is None:
-            LOG.warning(
-                "airbyte: no destination factory registered for platform=%r; "
-                "falling back to local DuckDB cache (data lands in "
-                "~/.cache/airbyte/, NOT the contract's declared destination). "
-                "Register a factory in airbyte/destinations.py to wire it.",
-                platform,
-            )
-            safe_id = ctx.product_id.replace(".", "_").replace("-", "_")
-            cache = ab.new_local_cache(cache_name=f"forge_{safe_id}")
         # Honour the contract's acquisition mode (per FLUID 0.7.3
         # ``properties.source.mode``). PyAirbyte defaults to incremental
         # which trips on relational sources that don't have a cursor field
@@ -661,14 +644,32 @@ def _execute_embedded_mode(
             ctx.source.mode.value if hasattr(ctx.source.mode, "value") else str(ctx.source.mode)
         ).lower()
         force_full_refresh = mode == "full_refresh"
-        # PyAirbyte's Snowflake cache signs in from this process, for the load and
-        # for the counts after it: no cloud platform probe while they run
+        # PyAirbyte's Snowflake cache signs in from this process: when it is built (it checks
+        # its schema and creates its own tables), for the load and for the counts after it.
+        # No cloud platform probe while they run
         scope: ContextManager[None] = nullcontext()
         if str(platform).lower() == "snowflake":
             from fluid_build.providers._snowflake_sign_in import probe_off
 
             scope = probe_off()
         with scope:
+            cache = make_destination(
+                "airbyte",
+                platform,
+                binding=binding,
+                contract=ctx.contract,
+                product_id=ctx.product_id,
+            )
+            if cache is None:
+                LOG.warning(
+                    "airbyte: no destination factory registered for platform=%r; "
+                    "falling back to local DuckDB cache (data lands in "
+                    "~/.cache/airbyte/, NOT the contract's declared destination). "
+                    "Register a factory in airbyte/destinations.py to wire it.",
+                    platform,
+                )
+                safe_id = ctx.product_id.replace(".", "_").replace("-", "_")
+                cache = ab.new_local_cache(cache_name=f"forge_{safe_id}")
             try:
                 result = source.read(cache=cache, force_full_refresh=force_full_refresh)
             except TypeError:

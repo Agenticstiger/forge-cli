@@ -21,7 +21,7 @@ import logging
 import os
 import sys
 from types import ModuleType, SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import pytest
 
@@ -332,7 +332,14 @@ def test_a_pyairbyte_load_into_snowflake_runs_with_the_switch(
     fake_airbyte = ModuleType("airbyte")
     fake_airbyte.get_source = lambda *args, **kwargs: _Source()  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "airbyte", fake_airbyte)
-    monkeypatch.setattr(_credentials, "make_destination", lambda *args, **kwargs: object())
+
+    def make_destination(*args: Any, **kwargs: Any) -> object:
+        # PyAirbyte's Snowflake cache signs in when it is built: it checks its schema and its own
+        # tables
+        seen["built"] = os.environ.get(SWITCH)
+        return object()
+
+    monkeypatch.setattr(_credentials, "make_destination", make_destination)
     contract = {
         "fluidVersion": "0.7.3",
         "kind": "DataProduct",
@@ -369,5 +376,29 @@ def test_a_pyairbyte_load_into_snowflake_runs_with_the_switch(
 
     execute_airbyte_build(contract["builds"][0], contract, tmp_path, dry_run=False)
 
-    assert seen.get("read") == "true"
+    assert seen.get("built") == seen.get("read") == "true"
     assert SWITCH not in os.environ
+
+
+@pytest.mark.parametrize(("operator", "child"), [(None, "true"), ("false", "false")])
+def test_a_soda_scan_signs_in_with_the_switch(
+    monkeypatch: pytest.MonkeyPatch, operator: Optional[str], child: str
+) -> None:
+    # ``fluid test --engine soda``: soda scan signs in to the data source the operator's Soda
+    # configuration names, Snowflake among them
+    from fluid_build.build_runners.soda import runner as soda_runner
+
+    seen: Dict[str, Any] = {}
+
+    def run(cmd: List[str], **kwargs: Any) -> Any:
+        seen["env"] = kwargs.get("env")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    if operator is not None:
+        monkeypatch.setenv(SWITCH, operator)
+    monkeypatch.setattr(soda_runner.subprocess, "run", run)
+
+    soda_runner.run_soda_scan("checks.yml", datasource="garden", executable="soda")
+
+    assert (seen["env"] or {}).get(SWITCH) == child
+    assert os.environ.get(SWITCH) == operator

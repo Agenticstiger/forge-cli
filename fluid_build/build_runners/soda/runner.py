@@ -138,11 +138,16 @@ def run_soda_scan(
         cmd.extend(extra_args)
 
     LOG.info("running soda scan: %s", " ".join(cmd))
+    # soda scan signs in to the data source the operator's Soda configuration names, Snowflake
+    # among them: without the connector's cloud platform probe
+    from fluid_build.providers._snowflake_sign_in import child_environment
+
+    base = dict(os.environ if env is None else env)
     proc = subprocess.run(
         cmd,
         capture_output=True,
         text=True,
-        env=env,
+        env=child_environment(base, environ=base),
         timeout=timeout,
         check=False,
     )

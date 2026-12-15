@@ -47,11 +47,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The sign-ins forge makes to Snowflake turn off the connector's cloud platform probe: the
   provider's connection (`fluid apply`, `fluid verify`, `fluid auth`, `fluid doctor --live`), the
   DDL import, the MCP output port, dbt on this machine and in a container, a dlt load and its row
-  counts, a Singer tap or target, a PyAirbyte load, SnowSQL under `fluid auth` and an OpenTofu
-  run. At each sign-in, snowflake-connector-python and the OpenTofu provider's driver probed
-  instance metadata endpoints and signed an AWS STS `GetCallerIdentity` with this machine's AWS
-  credentials, which runs a configured `credential_process`. An operator who sets
-  `SNOWFLAKE_DISABLE_PLATFORM_DETECTION` to `false` (or `0`, `off`, `no`) keeps the probe; a
+  counts, a Singer tap or target, a PyAirbyte load, SnowSQL under `fluid auth`, `soda scan` under
+  `fluid test` and an OpenTofu run. At each sign-in, snowflake-connector-python and the OpenTofu
+  provider's driver probed instance metadata endpoints and signed an AWS STS `GetCallerIdentity`
+  with this machine's AWS credentials, which runs a configured `credential_process`. An operator who
+  sets `SNOWFLAKE_DISABLE_PLATFORM_DETECTION` to `false` (or `0`, `off`, `no`) keeps the probe; a
   project's files may not set it.
 - With no Snowflake user configured, the credential resolver no longer takes the operating
   system's login name for one: it reads no setting from `USER`, `LOGNAME`, `LOGIN` or `USERNAME`,
