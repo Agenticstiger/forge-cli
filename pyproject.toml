@@ -33,9 +33,11 @@ classifiers = [
 dependencies = [
   "click>=8.1",
   # 6.0.4 (2026-11-20) lets the LAST mapping of a list of merge keys win for keys longer than
-  # one character, where YAML 1.1 and 6.0.3 let the first win (yaml/pyyaml#953). Drop the
-  # exclusion once a PyYAML release fixes it.
-  "pyyaml>=6.0,!=6.0.4",
+  # one character, where YAML 1.1 and 6.0.3 let the first win (yaml/pyyaml#953). 6.0.5
+  # (2026-12-15) lets the first win again but keeps only the LAST `<<` key of a mapping, so an
+  # earlier `<<` in the same mapping no longer merges, where 6.0.3 applies every one
+  # (yaml/pyyaml#1018). Drop both exclusions once a PyYAML release merges as 6.0.3 does.
+  "pyyaml>=6.0,!=6.0.4,!=6.0.5",
   "jsonschema>=4.22",
   # RFC 8785 (JSON Canonicalization Scheme) — the substrate the agentPolicy
   # policyDigest sits on (fluid_build/policy/decision.py). Chosen because the
