@@ -69,24 +69,36 @@ def _emit(args: argparse.Namespace, payload: Any) -> int:
     return 0
 
 
+def _scrub(value: Any) -> Any:
+    """``value`` with every string, and every key, passed through the secret redactor: for a
+    report that quotes what a contract wrote."""
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    if isinstance(value, dict):
+        return {_scrub(k): _scrub(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrub(v) for v in value]
+    return redact_secret_text(value) if isinstance(value, str) else value
+
+
 def _print_human(d: Any, indent: int = 0) -> None:
     pad = "  " * indent
     if isinstance(d, dict):
         for k, v in d.items():
             if isinstance(v, (dict, list)) and v:
-                cprint(f"{pad}{k}:")
+                cprint_literal(f"{pad}{k}:")
                 _print_human(v, indent + 1)
             else:
-                cprint(f"{pad}{k}: {v}")
+                cprint_literal(f"{pad}{k}: {v}")
     elif isinstance(d, list):
         for item in d:
             if isinstance(item, dict):
-                cprint(f"{pad}-")
+                cprint_literal(f"{pad}-")
                 _print_human(item, indent + 1)
             else:
-                cprint(f"{pad}- {item}")
+                cprint_literal(f"{pad}- {item}")
     else:
-        cprint(f"{pad}{d}")
+        cprint_literal(f"{pad}{d}")
 
 
 # ── `fluid runs` umbrella ──────────────────────────────────────────────
@@ -442,7 +454,28 @@ def register_retention(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser("retention", help="Retention sweep over the state directory")
     sub = p.add_subparsers(dest="retention_subcmd", required=True)
 
-    sw = sub.add_parser("sweep", help="Run a retention sweep with structured summary")
+    sw = sub.add_parser(
+        "sweep",
+        help="Run a retention sweep with structured summary",
+        description=(
+            "Delete the run state, logs, lineage and dead letters older than each product's "
+            "retention. A product's retention is the `retention` block of its contract (the "
+            "CONTRACT arguments, or the contract in the working folder) and the policy file "
+            "<state-root>/policies/<product>/retention.json that `fluid policy-apply` wrote; "
+            "when both exist they must agree. A product with neither, and a period a block "
+            "leaves out, keep the defaults (runState P30D, runLogs P90D, lineage P365D, dlq "
+            "P180D). A product whose declaration cannot be read, or is given twice or in two "
+            "ways, is not swept; nothing is swept when a contract cannot be read; and the "
+            "command exits 1."
+        ),
+    )
+    sw.add_argument(
+        "contracts",
+        nargs="*",
+        metavar="CONTRACT",
+        help="Contract(s) whose `retention` block sets the retention of their product "
+        "(default: the contract in the working folder, when there is one)",
+    )
     _add_common_flags(sw)
     sw.set_defaults(func=_run_retention_sweep)
 
@@ -791,11 +824,26 @@ def _run_runs_diff(args: argparse.Namespace, logger: logging.Logger) -> int:
 
 
 def _run_retention_sweep(args: argparse.Namespace, logger: logging.Logger) -> int:
-    from fluid_build.cli.ops.retention import sweep_with_summary
+    from fluid_build.cli.ops.retention import sweep_with_summary, working_contracts
 
     state_root = _state_root(args)
-    summary = sweep_with_summary(state_root)
-    return _emit(args, summary)
+    contracts = [Path(c) for c in getattr(args, "contracts", None) or []]
+    refused: dict = {}
+    if not contracts:
+        # The bare command in a workspace reads the contract there, as validate/plan/apply do.
+        contracts, refused = working_contracts(Path.cwd())
+    summary = sweep_with_summary(state_root, contracts=contracts, refused=refused)
+    # What a contract names (a product id, a key) reaches the report: no password in a URL.
+    exit_code = _emit(args, _scrub(asdict(summary)))
+    if summary.problems:
+        # Said apart from the report, which --json keeps clean: these products were NOT swept.
+        if not getattr(args, "json", False):
+            cprint(
+                f"Not swept: {len(summary.problems)} product(s) whose retention policy cannot "
+                "be read (see 'problems'). Fix the file or run `fluid policy-apply` again."
+            )
+        return 1
+    return exit_code
 
 
 # ── Helpers ────────────────────────────────────────────────────────────

@@ -39,8 +39,11 @@ Nothing here imports duckdb at module level: callers pass what they hold, and
 
 from __future__ import annotations
 
+import logging
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, Optional, Tuple
+
+LOG = logging.getLogger(__name__)
 
 #: Storage version 64, the one DuckDB 1.5 writes by default (its own setting
 #: reads ``v0.10.2``, which writes the same version), and which DuckDB 1.0 and
@@ -49,6 +52,58 @@ from typing import Any, Dict, Iterator, Optional, Tuple
 #: a 2.x connection accepts the same SQL on them as 1.5 does (a VARIANT column,
 #: which needs storage v1.5.0, is refused on both).
 STORAGE_COMPATIBILITY_VERSION = "v1.0.0"
+
+
+_ZONE_SETTING_REPORTED = False
+
+
+def pin_session_zone_to_utc(con: Any) -> bool:
+    """Set the session time zone of ``con``, and of its cursors, to UTC; ``False`` when this
+    DuckDB has no ``TimeZone`` setting.
+
+    DuckDB takes its session zone from the machine, and everything a zone touches goes through
+    it: a ``TIMESTAMP WITH TIME ZONE`` is written to a CSV file as text in that zone's offset,
+    a cast of it to a ``TIMESTAMP`` or a ``DATE`` and ``CURRENT_DATE`` read it. So the same
+    contract over the same input landed different bytes on two machines in two zones. A
+    connection that writes a contract's output calls this before the sandbox locks the
+    configuration (``before_lock``).
+
+    ``SET GLOBAL`` once connected, never a start-up ``TimeZone`` option: a DuckDB whose zone
+    support is a separate ICU extension loads it while it connects, which needs a network or a
+    writable home folder the sandbox does not allow, and the connection fails. ``GLOBAL``
+    reaches the cursors of the connection, which are connections of their own.
+
+    A DuckDB built without ICU has no ``TimeZone`` setting. Nothing is pinned there; the
+    refusal is let go and reported once as a warning, so the one case in which a run's bytes
+    could still follow the machine is not silent. Any other error is raised: a pin is never
+    dropped by accident.
+    """
+    import duckdb
+
+    try:
+        con.execute("SET GLOBAL TimeZone = 'UTC'")
+    except duckdb.Error as exc:
+        text = str(exc)
+        # Only the refusal of a setting DuckDB does not have is let go. Others name TimeZone too:
+        # "Cannot change configuration option "TimeZone" - the configuration has been locked" is
+        # a pin run too late, and a failure to load ICU is a run whose bytes would follow the
+        # machine without anyone being told.
+        if "TimeZone" not in text or not (
+            "unrecognized configuration parameter" in text.lower()
+            or "not recognized" in text.lower()
+        ):
+            raise
+        global _ZONE_SETTING_REPORTED
+        if not _ZONE_SETTING_REPORTED:
+            _ZONE_SETTING_REPORTED = True
+            LOG.warning(
+                "duckdb.no_time_zone_setting err=%s: this DuckDB has no TimeZone setting (it is "
+                "built without ICU), so its session zone cannot be pinned to UTC; what it writes "
+                "is not guaranteed to be the same on a machine in another zone",
+                type(exc).__name__,
+            )
+        return False
+    return True
 
 
 def first_row(result: Any) -> Optional[Tuple[Any, ...]]:
