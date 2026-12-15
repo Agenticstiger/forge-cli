@@ -507,7 +507,7 @@ privacy = [
 # the two equal.
 audit = [
   "data-product-forge[profile]",
-  "syntheval==1.7.3",
+  "syntheval==1.7.4",
 ]
 
 # Publishing a local Iceberg expose to an Iceberg REST catalogue (PyIceberg,

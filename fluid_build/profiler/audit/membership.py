@@ -1,7 +1,7 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""The membership inference check, run by SynthEval 1.7.3 (MIT).
+"""The membership inference check, run by SynthEval 1.7.4 (MIT).
 
 A classifier is trained to tell synthetic records from holdout records and is then
 asked to tell the training records from the holdout ones; a macro F1 near 0.5 means it
@@ -9,7 +9,7 @@ cannot. The metric is SynthEval's ``MIAClassifier`` (keyword ``mia``), called di
 rather than through the whole SynthEval pipeline, with the tables prepared here.
 
 NumPy's global random generator is seeded with a fixed public value before the call,
-and the metric's LightGBM runs on one thread (SynthEval 1.7.3 builds it as
+and the metric's LightGBM runs on one thread (SynthEval 1.7.4 builds it as
 ``LGBMClassifier(verbosity=-1, n_jobs=1)``), so the same tables give the same figure.
 The figure must be a share, from 0 to 1; anything else is a failure of the check.
 
@@ -37,7 +37,7 @@ __all__ = [
 #: The pin ``[audit]`` names in ``pyproject.toml``. The CLI cannot read that file once
 #: installed, so the install message repeats it; ``tests/profiler/audit/test_membership.py``
 #: keeps them equal.
-SYNTHEVAL_VERSION = "1.7.3"
+SYNTHEVAL_VERSION = "1.7.4"
 SYNTHEVAL_REQUIREMENT = f"syntheval=={SYNTHEVAL_VERSION}"
 AUDIT_INSTALL_COMMAND = "pip install 'data-product-forge[audit]'"
 
