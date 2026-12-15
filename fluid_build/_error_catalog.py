@@ -1946,6 +1946,16 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_reference_outside_scope": (
+        [
+            "List the referenced product in consumes[]: a reference reads only the contract's "
+            + "own product and the products its consumes[] lists",
+            "For a product that consumes nothing (a source-aligned one), the operator can name "
+            + "the referenced product in FLUID_QUALITY_REFERENCE_ALLOWLIST (comma-separated "
+            + "product ids, set in the environment of the run, not in a project .env file)",
+        ],
+        "validate",
+    ),
     "contract_extension": (
         [
             "Fix the extensions block the message names: the plugin that owns that key "
@@ -2142,6 +2152,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_dq_condition": _VERBOSE,
     "contract_quality_expression": _VERBOSE,
     "contract_reference_unresolved": _VERBOSE,
+    "contract_reference_outside_scope": _VERBOSE,
     "contract_privacy": _VERBOSE,
     "contract_extension": _VERBOSE,
     "contract_validator_finding": _VERBOSE,

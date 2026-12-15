@@ -14,6 +14,7 @@ from fluid_build.providers.databricks_validation import (
     table_name,
 )
 from fluid_build.providers.validation_provider import FieldSchema, ResourceSchema, ResourceType
+from fluid_build.util.column_reference import ReferenceScope
 
 
 class NotFound(Exception):
@@ -95,10 +96,14 @@ def api():
     return FakeApi()
 
 
+#: The meters product lists the sites product it checks keys against in consumes[].
+SCOPE = ReferenceScope("acme.meters", consumed=("acme.sites",))
+
+
 @pytest.fixture
 def provider(api):
     return DatabricksValidationProvider(
-        {"client_factory": lambda: FakeClient(api), "warehouse_id": "w"}
+        {"client_factory": lambda: FakeClient(api), "warehouse_id": "w", "reference_scope": SCOPE}
     )
 
 
@@ -355,6 +360,29 @@ def test_reference_lookup_uses_tag_query_with_params_then_anti_join(provider, li
     ]
     assert "FROM `main`.`ref`.`sites` AS p" in live.sql[1]["statement"]
     assert res.passed
+
+
+@pytest.mark.parametrize(
+    ("scope", "why"),
+    [
+        (ReferenceScope("acme.meters"), "acme.sites is not this product"),
+        # The tag lookup reads the whole head as the product id: a consumed ``acme`` does not
+        # cover the product ``acme.sites``.
+        (ReferenceScope("acme.meters", ("acme",)), "acme.sites is not this product"),
+        (None, "this check was given no contract to scope its references to"),
+    ],
+    ids=["not-consumed", "whole-head", "no-scope"],
+)
+def test_a_reference_outside_the_scope_runs_no_statement(api, live, scope, why):
+    provider = DatabricksValidationProvider(
+        {"client_factory": lambda: FakeClient(api), "warehouse_id": "w", "reference_scope": scope}
+    )
+    tag_rows(live, [["main", "ref", "sites"]])
+    live.tables["main.ref.sites"] = table_json("sites", [("site_id", "string", "STRING", True)])
+    (res,) = provider.run_quality_results(REF_EXPOSE, [REF_RULE])
+    assert not res.passed and res.actual == "not executed"
+    assert why in res.message
+    assert live.sql == []
 
 
 def test_reference_no_candidate_is_not_executed_with_lookup_text(provider, live):
