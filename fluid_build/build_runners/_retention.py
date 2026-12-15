@@ -29,8 +29,13 @@ Where the state root keeps a product's files:
   period cannot reach a file the sweep deletes.
 * Deletion never leaves a product's own folder: a product folder that is a link is not entered,
   and the walk inside it follows no link. A category folder (``runs/``, ``logs/``, ``lineage/``,
-  ``dlq/``) that is itself a link is followed, as it always was: that is the operator's own
-  arrangement (the state kept on another volume).
+  ``dlq/``) that is itself a link is followed when the operator named the state root, as it
+  always was: that is their own arrangement (the state kept on another volume).
+* A state root the operator did not name is the ``.fluid`` of the working folder, and a checkout
+  decides what is in it. The sweep of that root keeps inside it: ``policies/`` or a category
+  folder that is a link (whether it leads out of the root or into it) is not read or swept
+  (:func:`linked_category_folders`), and every deletion is held to a file whose folder resolves
+  inside the root (``inside`` of :func:`sweep_dir`). Naming the root lifts both.
 """
 
 from __future__ import annotations
@@ -53,6 +58,9 @@ DEFAULTS = {
     "lineage": "P365D",
     "dlq": "P180D",
 }
+
+#: The folders under the state root that a sweep walks.
+CATEGORY_FOLDERS = ("runs", "logs", "lineage", "dlq")
 
 _ISO_DURATION_RE = re.compile(
     r"^P(?!$)(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$"
@@ -183,7 +191,9 @@ def declared_periods(block: Any) -> Dict[str, str]:
     return declared
 
 
-def load_product_policies(state_root: Path) -> ProductPolicies:
+def load_product_policies(
+    state_root: Path, *, skip_categories: FrozenSet[str] = frozenset()
+) -> ProductPolicies:
     """Read ``<state_root>/policies/<product>/retention.json`` for every product that has one.
 
     Anything that keeps a policy from being read is a problem of that product, never a reason
@@ -192,8 +202,16 @@ def load_product_policies(state_root: Path) -> ProductPolicies:
     product has files to sweep). ``policies/`` that cannot be listed is a problem of every
     product (:attr:`ProductPolicies.blocked`). A link that points at a readable folder or file is
     read through.
+
+    The folders named in ``skip_categories`` (:func:`linked_category_folders`) are not read:
+    ``policies`` among them leaves every declaration unknown, so it blocks the sweep; the
+    category folders are not listed for the products that have files.
     """
     out = ProductPolicies()
+    if POLICY_DIR in skip_categories:
+        out.problems[ROOT_PROBLEM] = f"{POLICY_DIR} is not read"
+        out.blocked = True
+        return out
     root = state_root / POLICY_DIR
     try:
         entries = sorted(os.scandir(root), key=lambda e: e.name)
@@ -206,7 +224,7 @@ def load_product_policies(state_root: Path) -> ProductPolicies:
         out.problems[ROOT_PROBLEM] = f"{POLICY_DIR} cannot be listed ({type(exc).__name__})"
         out.blocked = True
         return out
-    products = {p.casefold() for p in product_folders(state_root)}
+    products = {p.casefold() for p in product_folders(state_root, skip_categories)}
     for entry in entries:
         name = entry.name
         try:
@@ -381,8 +399,21 @@ def _is_older_than(path: Path, horizon: timedelta, now: datetime) -> bool:
     return (now - mtime) > horizon
 
 
-def _sweep_file(f: Path, horizon: timedelta, now: datetime, into: SweepResult) -> None:
+def _within(path: Path, root: Path) -> bool:
+    """Whether the folder that holds ``path`` resolves inside ``root`` (itself resolved)."""
+    try:
+        return path.parent.resolve().is_relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _sweep_file(
+    f: Path, horizon: timedelta, now: datetime, into: SweepResult, inside: Optional[Path] = None
+) -> None:
     if _is_older_than(f, horizon, now):
+        if inside is not None and not _within(f, inside):
+            LOG.warning("retention.skip-outside path=%s", f)  # held to ``inside``: never deleted
+            return
         try:
             size = f.stat().st_size
             f.unlink()
@@ -393,16 +424,24 @@ def _sweep_file(f: Path, horizon: timedelta, now: datetime, into: SweepResult) -
             LOG.warning("retention.delete-failed path=%s err=%s", f, exc)
 
 
-def sweep_dir(root: Path, horizon: timedelta, now: Optional[datetime] = None) -> SweepResult:
-    """Recursively delete files older than ``horizon`` under ``root``."""
+def sweep_dir(
+    root: Path, horizon: timedelta, now: Optional[datetime] = None, inside: Optional[Path] = None
+) -> SweepResult:
+    """Recursively delete files older than ``horizon`` under ``root``. With ``inside``, a file is
+    deleted only when the folder that holds it resolves inside that folder: whatever ``root``
+    leads to, nothing outside ``inside`` is touched."""
     now = now or datetime.now(timezone.utc)
     result = SweepResult([], 0)
+    if inside is not None:
+        inside = _resolved(inside)
+        if inside is None:  # a folder that cannot be resolved holds nothing
+            return result
     if not root.exists():
         return result
     try:
         for f in root.rglob("*"):
             if _is_file(f):
-                _sweep_file(f, horizon, now, result)
+                _sweep_file(f, horizon, now, result, inside)
     except OSError as exc:  # a tree nobody may list, or deeper than a path may be
         LOG.warning("retention.unreadable path=%s err=%s", root, type(exc).__name__)
     return result
@@ -450,17 +489,19 @@ def _sweep_per_product(
     default: timedelta,
     skip: FrozenSet[str],
     now: datetime,
+    inside: Optional[Path] = None,
 ) -> SweepResult:
     """A category folder with one folder per product: each is swept at its own product's
     horizon. A product in ``skip`` is left alone, a link is not entered, and a file that lies
-    directly in ``root`` belongs to no product, so it is held to ``default``."""
+    directly in ``root`` belongs to no product, so it is held to ``default``. With ``inside``
+    nothing is deleted outside that folder (:func:`sweep_dir`)."""
     result = SweepResult([], 0)
     for child in _children(root):
         if _real_dir(child):
             if child.name not in skip:
-                _merge(result, sweep_dir(child, horizon_of(child.name), now))
+                _merge(result, sweep_dir(child, horizon_of(child.name), now, inside))
         elif not _is_dir(child) and _is_file(child):
-            _sweep_file(child, default, now, result)
+            _sweep_file(child, default, now, result, inside)
     return result
 
 
@@ -497,6 +538,7 @@ def _sweep_dead_letters(
     policies: ProductPolicies,
     config: RetentionConfig,
     now: datetime,
+    inside: Optional[Path] = None,
 ) -> SweepResult:
     """``dlq/<run-id>/``: each folder is held to the dead-letter period of its run's product.
 
@@ -520,17 +562,52 @@ def _sweep_dead_letters(
         if horizon is None:
             continue
         if _is_dir(child):
-            _merge(result, sweep_dir(child, horizon, now))
+            _merge(result, sweep_dir(child, horizon, now, inside))
         elif _is_file(child):
-            _sweep_file(child, horizon, now, result)
+            _sweep_file(child, horizon, now, result, inside)
     return result
 
 
-def product_folders(state_root: Path) -> Set[str]:
-    """The products that have files under ``runs/``, ``logs/`` or ``lineage/``."""
+def _resolved(path: Path) -> Optional[Path]:
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):  # a link loop, or a path no file system will follow
+        return None
+
+
+def linked_category_folders(state_root: Path) -> Dict[str, str]:
+    """The folders under ``state_root`` that a sweep must not read, each with why, keyed by the
+    folder and a ``/`` (``runs/``; no product's name has one): the category folders and
+    ``policies``, when one does not resolve to itself, because it is a link (out of
+    ``state_root`` or into it) or cannot be resolved.
+
+    For a state root the operator did not name, which is the checkout's own. A link there is
+    the checkout's arrangement, not the operator's, and a sweep that followed it would age the
+    files of whatever it points at: outside the root, or in the root's other folders (policy
+    files, cursors). A named root keeps following its links, as it always did."""
+    root = _resolved(state_root)
+    refused: Dict[str, str] = {}
+    for folder in (*CATEGORY_FOLDERS, POLICY_DIR):
+        target = _resolved(state_root / folder)
+        if root is not None and target == root / folder:
+            continue
+        where = f"{target}" if target is not None else "a place that cannot be resolved"
+        effect = "nothing is swept" if folder == POLICY_DIR else "not swept"
+        refused[f"{folder}/"] = (
+            f"{folder} is a link to {where}: {effect}, because a bare command does not follow a "
+            f"link in its own state folder. Pass --state-root {state_root} to sweep it as it is; "
+            "the contract in the working folder is then not read, so name it as an argument"
+        )
+    return refused
+
+
+def product_folders(state_root: Path, skip_categories: FrozenSet[str] = frozenset()) -> Set[str]:
+    """The products that have files under ``runs/``, ``logs/`` or ``lineage/`` (less the
+    category folders in ``skip_categories``, which are not entered)."""
     names: Set[str] = set()
     for category in ("runs", "logs", "lineage"):
-        names.update(c.name for c in _children(state_root / category) if _real_dir(c))
+        if category not in skip_categories:
+            names.update(c.name for c in _children(state_root / category) if _real_dir(c))
     return names
 
 
@@ -538,12 +615,19 @@ def sweep_all(
     state_root: Path,
     config: RetentionConfig,
     policies: Optional[ProductPolicies] = None,
+    *,
+    skip_categories: FrozenSet[str] = frozenset(),
+    confine: bool = False,
 ) -> Dict[str, SweepResult]:
     """Sweep ``state_root``. ``config`` holds the horizons of a product with no policy;
-    ``policies`` (:func:`load_product_policies`) holds what the others declared."""
+    ``policies`` (:func:`load_product_policies`) holds what the others declared. The category
+    folders named in ``skip_categories`` (``runs``, ``logs``, ``lineage``, ``dlq``) are not
+    entered: see :func:`linked_category_folders`. With ``confine`` every deletion is held to a
+    file whose folder resolves inside ``state_root`` (:func:`sweep_dir`)."""
     now = datetime.now(timezone.utc)
     policies = policies or ProductPolicies()
-    if policies.blocked:
+    inside = _resolved(state_root) if confine else None
+    if policies.blocked or (confine and inside is None):
         return {
             category: SweepResult([], 0) for category in ("run_state", "run_logs", "lineage", "dlq")
         }
@@ -553,17 +637,18 @@ def sweep_all(
     def of(field_name: str) -> Callable[[str], timedelta]:
         return lambda product: getattr(policies.configs.get(product, config), field_name)
 
+    def per_product(category: str, field_name: str, default: timedelta) -> SweepResult:
+        if category in skip_categories:
+            return SweepResult([], 0)
+        return _sweep_per_product(state_root / category, of(field_name), default, skip, now, inside)
+
     # The owners come from the run records, so they are read before run state is swept; and
     # only when there are dead letters to attribute.
-    dead_letters = _children(state_root / "dlq")
-    owners = run_owners(runs) if dead_letters else {}
+    dead_letters = [] if "dlq" in skip_categories else _children(state_root / "dlq")
+    owners = run_owners(runs) if dead_letters and "runs" not in skip_categories else {}
     return {
-        "run_state": _sweep_per_product(runs, of("run_state"), config.run_state, skip, now),
-        "run_logs": _sweep_per_product(
-            state_root / "logs", of("run_logs"), config.run_logs, skip, now
-        ),
-        "lineage": _sweep_per_product(
-            state_root / "lineage", of("lineage"), config.lineage, skip, now
-        ),
-        "dlq": _sweep_dead_letters(dead_letters, owners, policies, config, now),
+        "run_state": per_product("runs", "run_state", config.run_state),
+        "run_logs": per_product("logs", "run_logs", config.run_logs),
+        "lineage": per_product("lineage", "lineage", config.lineage),
+        "dlq": _sweep_dead_letters(dead_letters, owners, policies, config, now, inside),
     }
