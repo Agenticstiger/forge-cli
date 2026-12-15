@@ -13,53 +13,41 @@ import re
 from typing import Any, Dict, List
 
 from fluid_build.observability.secret_redactor import (
-    _ORACLE_JDBC_RE,
-    KNOWN_VALUE_SENTINEL,
-    _redact_distortion_key,
-    _redact_known_values,
-    _redact_url_userinfo,
+    _redact_secret_text,
+    apply_layer_patterns,
     is_sensitive_key_name,
-    mask_assigned_tails,
+    json_member_pattern,
     redact_through_terminal_readings,
 )
 
-# Patterns for sensitive data that should be redacted
+# A postgresql:// or mysql:// URL (any case) read the way SQLAlchemy reads it: the password runs
+# from the first ":" after the user to the first "@" and may hold a "/", a "?", a "#", a "[" or a
+# space. The shared core reads it so too where the text after the ":" is no port; this logger
+# also masks one that starts with digits and holds a "/" (``:1234/x@host``). The quantifiers
+# are bounded, so it stays linear on long lines.
+_DB_URL_PASSWORD_RE = re.compile(r"(?i)((?:postgresql|mysql)://[^:@/\s]{0,256}:)[^@]{1,1024}(@)")
+
+# This logger's own patterns, run after the shared core (``secret_redactor._redact_secret_text``),
+# which masks every shape the other layers know: each of these masks a value only, never the
+# key or the member around it, so a JSON line still parses.
 SENSITIVE_PATTERNS = [
-    # Service account keys and credentials
-    re.compile(r'"private_key":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"private_key_id":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"client_secret":\s*"[^"]*"', re.IGNORECASE),
-    # Authorization headers and tokens
-    re.compile(r"Authorization:\s*Bearer\s+[^\s]+", re.IGNORECASE),
-    re.compile(r'"access_token":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"refresh_token":\s*"[^"]*"', re.IGNORECASE),
-    # API keys
-    re.compile(r'"api_key":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r"key=AIza[A-Za-z0-9_-]+"),  # Google API keys
-    re.compile(r"AIza[0-9A-Za-z_\-]{35}"),  # a Google key after a word character too
-    # A Slack incoming webhook: the URL is the secret.
-    re.compile(
-        r"(?i)\bhttps?://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]{8,256}"
+    # Service account keys and credentials, tokens and passwords as JSON members, the whole
+    # string whatever its length
+    json_member_pattern(
+        r"private_key|private_key_id|client_secret|access_token|refresh_token|api_key|"
+        r"password|secret|token"
     ),
-    re.compile(r"key=AKIA[A-Za-z0-9]+"),  # AWS access keys
-    # Database passwords and connection strings
-    re.compile(r'"password":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r"password=[^\s;&]+", re.IGNORECASE),
-    # Generic secrets
-    re.compile(r'"secret":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"token":\s*"[^"]*"', re.IGNORECASE),
+    # Authorization headers and tokens
+    re.compile(r"(?i)(Authorization:\s*Bearer\s+)[^\s]+()"),
+    # Google and AWS keys after ``key=``, whatever their length
+    re.compile(r"(key=)AIza[A-Za-z0-9_-]+()"),
+    re.compile(r"(key=)AKIA[A-Za-z0-9]+()"),
+    # Database passwords and connection strings: the value up to a space, ``;`` or ``&``
+    re.compile(r"(?i)(password=)[^\s;&]+()"),
+    _DB_URL_PASSWORD_RE,
     # File paths containing sensitive data
     re.compile(r"(\.pem|\.key|\.p12|\.pfx)\b", re.IGNORECASE),
 ]
-
-# A postgresql:// or mysql:// URL (any case) read the way SQLAlchemy reads it: the password runs
-# from the first ":" after the user to the first "@" and may hold a "/", a "?", a "#", a "[" or a
-# space. The shared scan reads such a password as a port and a path when it can
-# (digits first, or a "/" first), so this pattern, the password-only successor of the two
-# whole-prefix patterns this logger used to carry, runs after it; a password that is already
-# masked stays masked. The schemes are those of the patterns it replaces, and the quantifiers are
-# bounded, so it stays linear on long lines.
-_DB_URL_PASSWORD_RE = re.compile(r"(?i)((?:postgresql|mysql)://[^:@/\s]{0,256}:)[^@]{1,1024}(@)")
 
 # Keys that should be redacted in dictionaries
 SENSITIVE_KEYS = {
@@ -103,30 +91,18 @@ def redact_string(text: str) -> str:
 
 
 def _redact_string(text: str) -> str:
-    """:func:`redact_string` on one reading of the text."""
-    # The two layers the Snowflake twin runs first: the credentials this
-    # process holds, masked whole (before a pattern below can cut one short),
-    # then the password in the userinfo of any URL, by the one scan every
-    # layer shares (the patterns below used to know ``postgresql://`` and
-    # ``mysql://`` only, and hid the scheme and the user with it; their
-    # password-only successor follows the scan). The
-    # record's ``ctx`` goes out through here, and a JSON log formatter renders
-    # it. An exception's text gets the full shared redactor where the provider
-    # logs it (``local.py``).
-    # A known value becomes a token with no delimiter in it (``KNOWN_VALUE_SENTINEL``), so
-    # the patterns below see it as one word and mask a tail glued to it; the logger's own
-    # placeholder is written last. The literal pass runs first, on the whole value.
-    redacted = _redact_known_values(text, placeholder=KNOWN_VALUE_SENTINEL, extra=())
-    redacted = _redact_distortion_key(redacted, placeholder="[REDACTED]")
-    redacted = _redact_url_userinfo(redacted, placeholder="[REDACTED]")
-    redacted = _DB_URL_PASSWORD_RE.sub(r"\1[REDACTED]\2", redacted)
-    redacted = _ORACLE_JDBC_RE.sub(r"\1[REDACTED]\2", redacted)  # jdbc:oracle:thin:user/pw@host
+    """:func:`redact_string` on one reading of the text: the shared core with this logger's
+    placeholder (the credentials this process holds first, masked whole, then every pattern),
+    then its own patterns. The record's ``ctx`` goes out through here, and a JSON log formatter
+    renders it."""
+    return _redact_secret_text(
+        text, extra_secrets=(), placeholder="[REDACTED]", extras=_redact_own_patterns
+    )
 
-    for pattern in SENSITIVE_PATTERNS:
-        redacted = pattern.sub("[REDACTED]", redacted)
 
-    redacted = mask_assigned_tails(redacted, KNOWN_VALUE_SENTINEL)
-    return redacted.replace(KNOWN_VALUE_SENTINEL, "[REDACTED]")
+def _redact_own_patterns(text: str, mark: str) -> str:
+    """This logger's own :data:`SENSITIVE_PATTERNS`, each match masked as ``mark``."""
+    return apply_layer_patterns(text, SENSITIVE_PATTERNS, mark)
 
 
 def redact_dict(data: Dict[str, Any], max_depth: int = 10) -> Dict[str, Any]:

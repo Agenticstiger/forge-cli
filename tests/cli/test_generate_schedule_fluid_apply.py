@@ -436,6 +436,9 @@ NOT_PASSED = {
 
 _ENV_READERS = {"os.getenv", "getenv", "os.environ.get", "environ.get", "os.environ.pop"}
 _ENV_READERS |= {"os.environ.setdefault", "_env_int"}
+# a generated dbt profile names a secret (``{{ env_var('PGPASSWORD') }}``) and dbt reads it, in
+# the same environment, when it runs
+_ENV_READERS |= {"_env_reference"}
 
 
 def _apply_path_modules() -> List[Path]:
@@ -596,7 +599,8 @@ class TestTheWorkerPassesWhatFluidReads:
             "type": "postgres",
             "host": "db.internal",
             "user": "fluid",
-            "password": "pg-secret",  # pragma: allowlist secret
+            # named, never written: dbt reads it from the worker's environment when it runs
+            "password": "{{ env_var('PGPASSWORD', '') }}",
             "port": 5433,
             "dbname": "warehouse",
             "schema": "analytics",

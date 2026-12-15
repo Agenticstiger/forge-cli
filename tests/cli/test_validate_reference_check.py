@@ -29,17 +29,22 @@ def _expose(expose_id: str, platform: str = "local", path: str = "data/b.parquet
     }
 
 
-def _downstream(label: str) -> Dict[str, Any]:
+#: The products the loans contract lists in consumes[]: the references below are in its scope.
+CONSUMED = (UPSTREAM, "other.product_v1")
+
+
+def _downstream(label: str, consumes: tuple = CONSUMED, platform: str = "local") -> Dict[str, Any]:
     return {
         "fluidVersion": "0.7.6",
         "kind": "DataProduct",
         "id": "example.loans_v1",
         "name": "Loans",
+        "consumes": [{"productId": product, "exposeId": "branches"} for product in consumes],
         "exposes": [
             {
                 "exposeId": "loans",
                 "kind": "table",
-                "binding": {"platform": "local", "format": "parquet", "location": {"path": "l.p"}},
+                "binding": {"platform": platform, "format": "parquet", "location": {"path": "l.p"}},
                 "contract": {
                     "schema": [
                         {"name": "loan_id", "type": "integer"},
@@ -81,11 +86,11 @@ def _upstream(tree: Path, *exposes: Dict[str, Any]) -> None:
     (tree / "branches" / "contract.fluid.yaml").write_text(yaml.safe_dump(contract), "utf-8")
 
 
-def _run(tree: Path, label: str, *, workspace: bool = True) -> ValidationResult:
+def _run(tree: Path, label: str, *, workspace: bool = True, **downstream: Any) -> ValidationResult:
     if workspace:
         (tree / "fluid.workspace.yaml").write_text("{}\n", encoding="utf-8")
     path = tree / "loans" / "contract.fluid.yaml"
-    contract = _downstream(label)
+    contract = _downstream(label, **downstream)
     path.write_text(yaml.safe_dump(contract), encoding="utf-8")
     result = ValidationResult(is_valid=True, errors=[], warnings=[], notes=[])
     args = argparse.Namespace(contract=str(path), env=None, verbose=False)
@@ -147,3 +152,35 @@ def test_a_rule_that_lists_its_values_reads_no_reference(tree: Path) -> None:
     args = argparse.Namespace(contract=str(path), env=None, verbose=False)
     validate_cmd._reference_check(result, contract, args, logging.getLogger("t"))
     assert result.warnings == []
+
+
+# ── a reference outside the contract's scope, as `fluid test` refuses it ───
+
+
+@pytest.mark.parametrize(
+    ("consumes", "workspace"),
+    [((), True), ((), False), (("example",), True)],
+    ids=["not-consumed", "not-consumed-alone", "read-as-another-product"],
+)
+def test_a_product_outside_the_scope_warns(tree: Path, consumes: tuple, workspace: bool) -> None:
+    # ``example`` is a product id the head starts with, but the workspace reads the head as
+    # the product example.branches_v1, which is not consumed.
+    _upstream(tree, _expose("branches"))
+    result = _run(tree, f"{UPSTREAM}.branch_id", workspace=workspace, consumes=consumes)
+    (warning,) = result.warnings
+    assert "reads a product outside this contract's scope" in warning
+    assert f"{UPSTREAM} is not this product and consumes[] does not list it" in warning
+
+
+def test_the_operators_allow_list_widens_the_scope(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FLUID_QUALITY_REFERENCE_ALLOWLIST", UPSTREAM)
+    _upstream(tree, _expose("branches"))
+    assert _run(tree, f"{UPSTREAM}.branch_id", consumes=()).warnings == []
+
+
+def test_on_databricks_the_whole_head_is_the_product(tree: Path) -> None:
+    assert _run(tree, f"{UPSTREAM}.branch_id", platform="databricks").warnings == []
+    (warning,) = _run(tree, f"{UPSTREAM}.branches.branch_id", platform="databricks").warnings
+    assert f"{UPSTREAM}.branches is not this product" in warning

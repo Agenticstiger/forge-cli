@@ -479,6 +479,13 @@ class ContractValidator:
             return []
         return [entry for entry in value if isinstance(entry, dict)]
 
+    def _reference_scope(self) -> Any:
+        """The products this contract's reference rules may read: itself, its ``consumes[]``
+        and the operator's allow list (``util.column_reference.ReferenceScope``)."""
+        from ..util.column_reference import ReferenceScope
+
+        return ReferenceScope.of(self.contract)
+
     def _detect_and_validate_provider(self) -> None:
         """Detect provider from contract and validate configuration."""
         LOG.info("Detecting and validating provider configuration...")
@@ -591,7 +598,7 @@ class ContractValidator:
             from ..providers.local_validation import LocalValidationProvider
 
             self.validation_provider = LocalValidationProvider(
-                {"base_dir": base_dir, "env": self.env}
+                {"base_dir": base_dir, "env": self.env, "reference_scope": self._reference_scope()}
             )
         elif self.provider_name == "databricks":
             if not DATABRICKS_VALIDATION_AVAILABLE:
@@ -608,7 +615,9 @@ class ContractValidator:
             # Host, credentials and the SQL warehouse come from the
             # environment (DATABRICKS_HOST, DATABRICKS_WAREHOUSE_ID), as for
             # `fluid apply`; the contract names neither.
-            self.validation_provider = DatabricksValidationProvider({})
+            self.validation_provider = DatabricksValidationProvider(
+                {"reference_scope": self._reference_scope()}
+            )
         elif self.provider_name in _NO_LIVE_VALIDATION:
             message, suggestion = _NO_LIVE_VALIDATION[self.provider_name]
             self.report.add_issue(

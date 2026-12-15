@@ -229,7 +229,10 @@ def _profile_for_platform(
         # the same profiles.yml works across environments. The target schema
         # comes from the contract when it declares one (see
         # ``resolve_schema_expr``); the env-var chain is only the fallback
-        # for a contract that declares no schema at all.
+        # for a contract that declares no schema at all. A key pair signs in
+        # beside the password: the key file, else the key itself (dbt-snowflake
+        # refuses both); an unset variable reads empty, so whichever sign-in
+        # the environment holds is the one dbt uses, and no secret is written.
         return {
             profile_name: {
                 "target": "dev",
@@ -238,7 +241,15 @@ def _profile_for_platform(
                         "type": "snowflake",
                         "account": "{{ env_var('SNOWFLAKE_ACCOUNT') }}",
                         "user": "{{ env_var('SNOWFLAKE_USER') }}",
-                        "password": "{{ env_var('SNOWFLAKE_PASSWORD') }}",
+                        "password": "{{ env_var('SNOWFLAKE_PASSWORD', '') }}",
+                        "private_key_path": "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PATH', '') }}",
+                        "private_key": (
+                            "{{ '' if env_var('SNOWFLAKE_PRIVATE_KEY_PATH', '') "
+                            "else env_var('SNOWFLAKE_PRIVATE_KEY', '') }}"
+                        ),
+                        "private_key_passphrase": (
+                            "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PASSPHRASE', '') }}"
+                        ),
                         "role": "{{ env_var('SNOWFLAKE_ROLE') }}",
                         "database": "{{ env_var('SNOWFLAKE_DATABASE') }}",
                         "warehouse": "{{ env_var('SNOWFLAKE_WAREHOUSE') }}",

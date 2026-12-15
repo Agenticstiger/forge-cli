@@ -13,37 +13,29 @@ import re
 from typing import Any, Dict, List
 
 from fluid_build.observability.secret_redactor import (
-    _ORACLE_JDBC_RE,
-    _redact_distortion_key,
-    _redact_url_userinfo,
+    _redact_secret_text,
+    apply_layer_patterns,
     is_sensitive_key_name,
+    json_member_pattern,
     redact_through_terminal_readings,
 )
 
-# Patterns for sensitive data that should be redacted
+# This logger's own patterns, run after the shared core (``secret_redactor._redact_secret_text``),
+# which masks every shape the other layers know: each of these masks a value only, never the
+# key or the member around it, so a JSON line still parses.
 SENSITIVE_PATTERNS = [
-    # Service account keys and credentials
-    re.compile(r'"private_key":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"private_key_id":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"client_secret":\s*"[^"]*"', re.IGNORECASE),
-    # Authorization headers and tokens
-    re.compile(r"Authorization:\s*Bearer\s+[^\s]+", re.IGNORECASE),
-    re.compile(r'"access_token":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"refresh_token":\s*"[^"]*"', re.IGNORECASE),
-    # API keys
-    re.compile(r'"api_key":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r"key=AIza[A-Za-z0-9_-]+"),
-    re.compile(r"AIza[0-9A-Za-z_\-]{35}"),  # a Google key after a word character too
-    # A Slack incoming webhook: the URL is the secret.
-    re.compile(
-        r"(?i)\bhttps?://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]{8,256}"
+    # Service account keys and credentials, tokens and passwords as JSON members, the whole
+    # string whatever its length (a key's PEM is ~1,700 characters)
+    json_member_pattern(
+        r"private_key|private_key_id|client_secret|access_token|refresh_token|api_key|"
+        r"password|secret|token"
     ),
-    # Database passwords and connection strings
-    re.compile(r'"password":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r"password=[^\s;&]+", re.IGNORECASE),
-    # Generic secrets
-    re.compile(r'"secret":\s*"[^"]*"', re.IGNORECASE),
-    re.compile(r'"token":\s*"[^"]*"', re.IGNORECASE),
+    # Authorization headers and tokens
+    re.compile(r"(?i)(Authorization:\s*Bearer\s+)[^\s]+()"),
+    # API keys
+    re.compile(r"(key=)AIza[A-Za-z0-9_-]+()"),
+    # Database passwords and connection strings: the value up to a space, ``;`` or ``&``
+    re.compile(r"(?i)(password=)[^\s;&]+()"),
 ]
 
 # Keys that should be redacted in dictionaries
@@ -84,18 +76,16 @@ def redact_string(text: str) -> str:
 
 
 def _redact_string(text: str) -> str:
-    """:func:`redact_string` on one reading of the text."""
-    # The password in the userinfo of a URL: the one scan every layer shares.
-    redacted = _redact_url_userinfo(text, placeholder="[REDACTED]")
-    redacted = _ORACLE_JDBC_RE.sub(r"\1[REDACTED]\2", redacted)  # jdbc:oracle:thin:user/pw@host
+    """:func:`redact_string` on one reading of the text: the shared core with this logger's
+    placeholder, then its own patterns."""
+    return _redact_secret_text(
+        text, extra_secrets=(), placeholder="[REDACTED]", extras=_redact_own_patterns
+    )
 
-    # The secret a keyed distortion draws its parameters from, as every other layer masks it.
-    redacted = _redact_distortion_key(redacted, placeholder="[REDACTED]")
 
-    for pattern in SENSITIVE_PATTERNS:
-        redacted = pattern.sub("[REDACTED]", redacted)
-
-    return redacted
+def _redact_own_patterns(text: str, mark: str) -> str:
+    """This logger's own :data:`SENSITIVE_PATTERNS`, each match masked as ``mark``."""
+    return apply_layer_patterns(text, SENSITIVE_PATTERNS, mark)
 
 
 def redact_dict(data: Dict[str, Any], max_depth: int = 10) -> Dict[str, Any]:

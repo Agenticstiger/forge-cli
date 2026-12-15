@@ -1686,6 +1686,14 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_grant_scope_unreadable": (
+        [
+            "Name each expose the grant is for in resources "
+            + "($.exposes[?(@.exposeId=='<id>')]), use $.exposes[*] for every expose, "
+            + "or drop resources to grant it on every expose",
+        ],
+        "validate",
+    ),
     "contract_task_runner_misplaced": (
         [
             "Move the block to the build it is for: "
@@ -1946,6 +1954,16 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_reference_outside_scope": (
+        [
+            "List the referenced product in consumes[]: a reference reads only the contract's "
+            + "own product and the products its consumes[] lists",
+            "For a product that consumes nothing (a source-aligned one), the operator can name "
+            + "the referenced product in FLUID_QUALITY_REFERENCE_ALLOWLIST (comma-separated "
+            + "product ids, set in the environment of the run, not in a project .env file)",
+        ],
+        "validate",
+    ),
     "contract_extension": (
         [
             "Fix the extensions block the message names: the plugin that owns that key "
@@ -2078,6 +2096,11 @@ _EXAMPLES: Dict[str, str] = {
         "accessPolicy:\n  grants:\n  - principal: group:analysts@example.com\n"
         "    permissions: [read]\n"
     ),
+    "contract_grant_scope_unreadable": (
+        "accessPolicy:\n  grants:\n  - principal: group:analysts@example.com\n"
+        "    permissions: [read]\n"
+        "    resources: [\"$.exposes[?(@.exposeId=='loans')]\"]\n"
+    ),
     "contract_task_runner_misplaced": (
         "builds:\n- id: ingest\n  execution:\n    orchestration:\n      engine: airflow\n"
         "      airflow:\n        dagId: ingest_dag\n        taskRunner:\n          kind: bash\n"
@@ -2142,6 +2165,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_dq_condition": _VERBOSE,
     "contract_quality_expression": _VERBOSE,
     "contract_reference_unresolved": _VERBOSE,
+    "contract_reference_outside_scope": _VERBOSE,
     "contract_privacy": _VERBOSE,
     "contract_extension": _VERBOSE,
     "contract_validator_finding": _VERBOSE,

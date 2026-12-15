@@ -53,7 +53,7 @@ from fluid_build.api.runner import (
 from fluid_build.api.schema import SchemaFingerprint
 from fluid_build.api.source import AcquisitionMode
 from fluid_build.credentials.host_db_env import ATTACH_HOST_ENV, host_credential_env_suppressed
-from fluid_build.providers._duckdb_compat import first_row
+from fluid_build.providers._duckdb_compat import first_row, pin_session_zone_to_utc
 from fluid_build.providers._duckdb_sandbox import (
     DuckDBAllowlist,
     confine_declared,
@@ -2523,11 +2523,11 @@ def _cursor_comparison(field_sql: str, value: Any, column_type: Optional[str]) -
     timestamp-looking strings produces a cursor indistinguishable from a real
     timestamp's.
 
-    Pinning the session zone to UTC would also have worked and is NOT used:
-    ``TimeZone`` is an ICU-backed setting, the sandbox forbids autoloading
-    extensions, and where ICU is absent DuckDB does not even recognise the
-    option -- so a pin would fail the connection in exactly the hardened
-    environments the sandbox exists for. ``epoch_us`` needs no extension
+    The comparison does not lean on the pin either: the connections that land rows
+    set their session zone to UTC (``pin_session_zone_to_utc``, ``SET GLOBAL`` once
+    connected, which a DuckDB without ICU lets go), but ``TimeZone`` is an ICU-backed
+    setting, so where ICU is absent there is nothing to pin, and a connection that is
+    not pinned keeps the host's zone. ``epoch_us`` needs no extension and no setting
     (verified with autoload disabled and an empty extension directory).
 
     The cost, accepted deliberately: wrapping the column in a function can stop
@@ -2767,7 +2767,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
         con = secure_duckdb_connect(
             ":memory:",
             allow=_run_allowlist(ctx, streams_to_run, sink_format),
-            before_lock=lambda c: runner._load_extensions(c, ctx),
+            before_lock=lambda c: _prepare_landing(c, runner, ctx),
         )
     except _SourceAttachError as exc:
         # The source database is attached as the connection opens. Its connect
@@ -3412,6 +3412,18 @@ def _landed_facet(ctx: RunContext, destinations: Dict[str, str], rows_from: str)
     return {"mode": _mode_name(ctx), "rows_from": rows_from, "destinations": dict(destinations)}
 
 
+def _prepare_landing(con: Any, runner: Any, ctx: RunContext) -> None:
+    """Set up the connection that lands a run's rows, before the sandbox locks it.
+
+    The session zone is UTC: a CSV file holds a ``TIMESTAMP WITH TIME ZONE`` as text in the
+    session zone's offset, and a cast of one reads it too, so the bytes of a landed file
+    followed the zone of the machine that ran the build, and any digest over them differed
+    between two machines.
+    """
+    pin_session_zone_to_utc(con)
+    runner._load_extensions(con, ctx)
+
+
 def _connect_for_destination(ctx: RunContext) -> Any:
     """A DuckDB connection that can READ back what this run wrote.
 
@@ -3431,6 +3443,8 @@ def _connect_for_destination(ctx: RunContext) -> Any:
     dest = _binding_destination_uri(ctx)
 
     def _prepare(con: Any) -> None:
+        # The late-arrival split rewrites what this run landed, so it lands bytes too.
+        pin_session_zone_to_utc(con)
         if not dest:
             return
         for ext in _required_extensions("filesystem", dest):

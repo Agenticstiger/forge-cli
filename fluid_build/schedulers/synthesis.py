@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 
-from fluid_build.util.contract import is_unscheduled_build
+from fluid_build.util.contract import is_unscheduled_build, unscheduled_trigger_type
 
 # Provider + engine → scheduler action mapping.
 # Keys are (provider, engine) tuples; values are the action string used
@@ -106,11 +106,13 @@ def synthesize_orchestration_from_builds(
     # A Flink job, a dbt build Databricks runs as a job, or any build whose
     # trigger is continuous, runs on its own platform: there is nothing to
     # schedule for it, and a nightly task that "runs" it would at best log its
-    # SQL and at worst start a second copy.
+    # SQL and at worst start a second copy. A build that declares a ``manual``,
+    # ``event`` or ``timetable`` trigger is started by a person, another system
+    # or a timetable, so a nightly task would run it at a time nobody asked for.
     builds: List[Dict[str, Any]] = [
         b
         for b in contract.get("builds", []) or []
-        if not (isinstance(b, dict) and is_unscheduled_build(b))
+        if not (isinstance(b, dict) and (is_unscheduled_build(b) or unscheduled_trigger_type(b)))
     ]
     if not builds:
         return {}
