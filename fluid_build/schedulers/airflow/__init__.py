@@ -28,6 +28,8 @@ from fluid_build.providers.common.codegen_utils import (
     generate_file_header,
     py_str_literal,
     sanitize_identifier,
+    task_edges,
+    task_upstream_ids,
     unique_task_identifiers,
 )
 from fluid_build.schedulers.airflow._alerts import (
@@ -169,13 +171,13 @@ class AirflowScheduler(ScheduleEngine):
         # Validate dependencies reference existing tasks
         task_id_set = set(task_ids)
         for task in tasks or []:
-            for dep in task.get("dependsOn", []):
+            for dep, key in task_edges(task):
                 if dep not in task_id_set:
                     issues.append(
                         ValidationIssue(
                             message=f"Task '{task.get('taskId')}' depends on non-existent task '{dep}'",
                             severity=Severity.ERROR,
-                            field=f"orchestration.tasks[{task.get('taskId')}].dependsOn",
+                            field=f"orchestration.tasks[{task.get('taskId')}].{key}",
                         )
                     )
 
@@ -391,7 +393,7 @@ def _generate_dependencies(tasks: List[Dict[str, Any]], identifiers: Dict[str, s
     """
     lines = ["# Task dependencies"]
     for task in tasks:
-        depends_on = task.get("dependsOn") or []
+        depends_on = task_upstream_ids(task)
         downstream = identifiers[task.get("taskId") or ""]
         present = [identifiers[d] for d in depends_on if d in identifiers]
         for dep in depends_on:

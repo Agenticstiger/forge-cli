@@ -30,6 +30,7 @@ from fluid_build.providers.common.codegen_utils import (
     json_literal,
     py_str_literal,
     task_identifier,
+    task_upstream_ids,
 )
 
 
@@ -277,7 +278,7 @@ def _generate_flow(contract_id: str, contract_name: str, tasks: List[Dict[str, A
 
     for task in tasks:
         task_id = task.get("taskId")
-        depends_on = task.get("dependsOn", [])
+        depends_on = task_upstream_ids(task)
         # The `def` emitted by _generate_single_task and every reference built
         # here must come from the SAME call, or the flow body (and the wait_for
         # wiring below) names something the generated module never defined.

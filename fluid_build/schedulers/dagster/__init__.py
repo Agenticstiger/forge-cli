@@ -19,6 +19,8 @@ from fluid_build.engines.base import Severity, ValidationIssue
 from fluid_build.providers.common.codegen_utils import (
     convert_schedule_to_cron,
     sanitize_identifier,
+    task_edges,
+    task_upstream_ids,
 )
 from fluid_build.schedulers.base import ScheduleEngine, ScheduleGenerationResult, ScheduleIntent
 from fluid_build.schedulers.registry import register_scheduler
@@ -107,13 +109,13 @@ class DagsterScheduler(ScheduleEngine):
 
         task_id_set = set(task_ids)
         for task in tasks or []:
-            for dep in task.get("dependsOn", []):
+            for dep, key in task_edges(task):
                 if dep not in task_id_set:
                     issues.append(
                         ValidationIssue(
                             message=f"Task '{task.get('taskId')}' depends on non-existent task '{dep}'",
                             severity=Severity.ERROR,
-                            field=f"orchestration.tasks[{task.get('taskId')}].dependsOn",
+                            field=f"orchestration.tasks[{task.get('taskId')}].{key}",
                         )
                     )
 
@@ -242,7 +244,7 @@ def _generate_single_op(
     task_id = task.get("taskId")
     action = task.get("action", "")
     params = task.get("params", {})
-    depends_on = task.get("dependsOn", [])
+    depends_on = task_upstream_ids(task)
 
     if depends_on:
         dep_items = ", ".join([f'"dep_{d}": In(Nothing)' for d in depends_on])
@@ -315,7 +317,7 @@ def _generate_job(
     op_calls = []
     for task in tasks:
         task_id = task.get("taskId")
-        depends_on = task.get("dependsOn", [])
+        depends_on = task_upstream_ids(task)
         if depends_on:
             dep_args = ", ".join([f"dep_{d}={d}_result" for d in depends_on])
             op_calls.append(f"    {task_id}_result = {task_id}({dep_args})")
