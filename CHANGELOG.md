@@ -117,6 +117,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   selectors, the word joiner), as a person reads them: `pass<U+200B>word=...` is masked like
   `password=...`. A runner's error text has its control characters removed before it is masked,
   so what prints is what the patterns read.
+- A private key block is masked, from its BEGIN line to the first END line after it, in time
+  linear in the length of the text. A text of many BEGIN lines and no END line took the log
+  filter, the console and the Snowflake logger time that grew with the square of its length,
+  seconds for 100 KB, since each read on from every BEGIN line to the end of the text.
 - A project `.env` may set `SNOWFLAKE_AUTHENTICATOR` only to `snowflake` (the password
   sign-in), whichever account is in effect: the operator chooses how their own account signs in,
   so a project value such as `externalbrowser`, an identity provider URL or `WORKLOAD_IDENTITY`

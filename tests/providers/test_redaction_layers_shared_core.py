@@ -337,6 +337,46 @@ def test_every_layer_reads_a_long_hostile_line_in_linear_time(layer: str, name: 
     assert time.perf_counter() - started < 5, (layer, name)
 
 
+#: The start of a shape that a pattern reads on to its closing mark, repeated with no closing
+#: mark anywhere in the text. A pattern that reads from each one to the end of the text before it
+#: gives up takes time that grows with the square of the text's length.
+UNCLOSED = {
+    "private key blocks": "-----BEGIN PRIVATE KEY-----",  # pragma: allowlist secret
+    "RSA key blocks, one a line": "-----BEGIN RSA PRIVATE KEY-----\n",  # pragma: allowlist secret
+    "private key blocks with a body": "-----BEGIN ENCRYPTED PRIVATE KEY-----MIIE ",
+    "quoted values": 'password="',
+    "quoted flag values": '--password "',
+    "braced values": "Pwd={",
+    "open members": '{"secret": [',
+    "URL logins": "https://a:b",
+    "terminal titles": "\x1b]0;",
+}
+
+
+def _fastest(read: Callable[[str], str], text: str) -> float:
+    """The least processor time of three readings of ``text``: time spent waiting for a processor
+    on a busy machine is not counted, and that wait is most of the noise in a wall clock."""
+    best = float("inf")
+    for _ in range(3):
+        started = time.process_time()
+        read(text)
+        best = min(best, time.process_time() - started)
+    return best
+
+
+@pytest.mark.parametrize("layer", sorted(LAYERS))
+@pytest.mark.parametrize("name", sorted(UNCLOSED))
+def test_every_layer_reads_repeated_unclosed_shapes_in_linear_time(layer: str, name: str) -> None:
+    # Four times the text takes about four times as long when each opening is read once, and
+    # sixteen times as long when each is read to the end of the text. The check is that ratio,
+    # not a time limit, so a slow machine does not fail it; a reading that is fast outright
+    # passes whatever the ratio, since a ratio of very short times is mostly noise.
+    unit = UNCLOSED[name]
+    small = _fastest(LAYERS[layer], unit * (20_000 // len(unit)))
+    large = _fastest(LAYERS[layer], unit * (80_000 // len(unit)))
+    assert large < 0.2 or large < 8 * small, (layer, name, round(small, 3), round(large, 3))
+
+
 def test_every_unicode_format_character_is_read_as_nothing() -> None:
     import unicodedata
 

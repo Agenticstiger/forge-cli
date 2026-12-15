@@ -353,13 +353,13 @@ _ORACLE_JDBC_RE = re.compile(
     r"(?i)(jdbc:oracle:(?:thin|oci8?|kprb):(?:\\?\"[^\"\r\n]{1,128}\\?\"|[^/@\s'\"]{1,128})/)"
     r"(?:\\?\"[^\"\r\n]{0,512}\"|[^\s'\"]{1,512})(@)"
 )
-# PEM private-key block (RSA / EC / OPENSSH / DSA / bare PKCS#8 ...).
-# ``[^-]*`` (zero-or-more) so the algorithm word is optional and the bare
-# ``-----BEGIN PRIVATE KEY-----`` PKCS#8 header is covered. ``(?s)`` so
-# ``.`` spans newlines — multiline tracebacks must be scrubbed wholesale.
-_PEM_PRIVATE_KEY_RE = re.compile(
-    r"(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----"
-)
+# The BEGIN and END lines of a PEM private-key block (RSA, EC, OPENSSH, DSA, ENCRYPTED, or the
+# bare PKCS#8 ``-----BEGIN PRIVATE KEY-----``: the algorithm word is optional).
+# :func:`_mask_pem_blocks` masks from each BEGIN line to the first END line after it, across
+# lines, so a key in a multiline traceback is masked whole. ``[^-]*`` stops at the next dash, so
+# each search stays linear in the length of the text.
+_PEM_BEGIN_RE = re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----")
+_PEM_END_RE = re.compile(r"-----END [^-]*PRIVATE KEY-----")
 # A ``Basic`` credential in any spelling of the header that carries it (``Authorization =>
 # Basic``, ``headers['Authorization'] = 'Basic ...'``, ``auth=Basic ...``): base64 of
 # ``user:password`` (RFC 7617). Masked when the value decodes to text that holds a ``:``
@@ -1173,6 +1173,31 @@ def _mask_basic_credential(match: "re.Match[str]", mark: str) -> str:
     return match.group(0)
 
 
+def _mask_pem_blocks(text: str, mark: str) -> str:
+    """``text`` with each PEM private-key block, from its BEGIN line to the first END line after
+    it, replaced by ``mark``.
+
+    The END line is looked for once per block: when a BEGIN line has no END line after it, no
+    later BEGIN line has one either, so the scan stops there. A text of many BEGIN lines and no
+    END line costs time linear in its length, where a ``BEGIN.*?END`` pattern reads from every
+    BEGIN line to the end of the text, which costs the square of its length.
+    """
+    if "PRIVATE KEY-----" not in text:
+        return text
+    pieces: list[str] = []
+    done = 0
+    while (begin := _PEM_BEGIN_RE.search(text, done)) is not None:
+        end = _PEM_END_RE.search(text, begin.end())
+        if end is None:
+            break
+        pieces += (text[done : begin.start()], mark)
+        done = end.end()
+    if not pieces:
+        return text
+    pieces.append(text[done:])
+    return "".join(pieces)
+
+
 def _mask_value(match: "re.Match[str]", mark: str) -> str:
     """``key``, ``sep`` and a masked ``value`` (a pattern's named groups): a quoted value keeps its
     quotes."""
@@ -1547,7 +1572,7 @@ def _redact_secret_text(
     redacted = _BASIC_CREDENTIAL_RE.sub(lambda m: _mask_basic_credential(m, mark), redacted)
     # PEM blocks first: a multiline key block can itself contain ``.``/``=``
     # runs that would otherwise be partially mangled by the token regexes.
-    redacted = _PEM_PRIVATE_KEY_RE.sub(mark, redacted)
+    redacted = _mask_pem_blocks(redacted, mark)
     redacted = _redact_jose_tokens(redacted, placeholder=mark)
     # S-010: provider-token shapes run before the assignment regex so
     # ``api_key=sk_live_...`` hits the Stripe pattern in addition to the
@@ -2004,8 +2029,8 @@ class SecretRedactingFilter(logging.Filter):
                 _mask_rendered_message(record)
         elif hasattr(record, "msg"):
             record.msg = redact_value(record.msg)
-        # Exception text is a multiline string — ``redact_secret_text``
-        # applies the ``(?s)`` PEM-block pattern, so a private key embedded
+        # Exception text is a multiline string: ``redact_secret_text`` masks
+        # a PEM block from its BEGIN line to its END line, so a private key
         # in a traceback is scrubbed across line boundaries. Cover both an
         # unformatted ``exc_info`` tuple and an already-rendered ``exc_text``
         # (a prior formatter may have populated one without the other).
