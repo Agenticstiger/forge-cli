@@ -92,16 +92,19 @@ def grant_resources(resources: Any) -> Tuple[str, ...]:
     """A grant's ``resources`` as a contract holds it, as the strings to parse.
 
     For a reader that runs before the schema has vetted the contract. Absent (``None``)
-    is no resource (every expose), a string is that one resource, and a list of strings
-    is kept as written. Anything else is kept as its ``repr``, one resource no shape
-    matches: it reads as unevaluable, never as every expose (``""``, ``{}`` and
-    ``false`` used to), and a string is never read character by character.
+    is no resource (every expose), a string is that one resource, and a non-empty list
+    of strings is kept as written. Anything else is kept as its ``repr``, one resource
+    no shape matches: it reads as unevaluable, never as every expose (``""``, ``{}`` and
+    ``false`` used to), and a string is never read character by character. That
+    includes an empty list: more often a scope emptied by an edit or a template that
+    rendered nothing than a request for every expose, which omitting ``resources``
+    says; it used to read as every expose.
     """
     if resources is None:
         return ()
     if isinstance(resources, str):
         return (resources,)
-    if isinstance(resources, list) and all(isinstance(r, str) for r in resources):
+    if isinstance(resources, list) and resources and all(isinstance(r, str) for r in resources):
         return tuple(resources)
     return (repr(resources),)
 

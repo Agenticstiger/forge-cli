@@ -124,7 +124,8 @@ _GRANT_CASES = [
     ("conditions-set", [_grant(conditions={"expression": "request.time < x"})], False),
     ("conditions-text", [_grant(conditions="weekdays")], False),
     ("conditions-list", [_grant(conditions=[])], False),
-    ("resources-empty", [_grant(resources=[])], True),
+    # An emptied scope names no expose: it is never read as every expose.
+    ("resources-empty", [_grant(resources=[])], False),
     ("resources-every", [_grant(resources=["$.exposes[*]"])], True),
     ("resources-exposes", [_grant(resources=["$.exposes"])], True),
     ("resources-this", [_grant(resources=["$.exposes[?(@.exposeId=='orders')]"])], True),
