@@ -491,3 +491,119 @@ class TestAddProviderActionsToViz:
 
             fn({}, logger)
         logger.debug.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# Tests: contract values are escaped in the HTML page and in the DOT text
+# ---------------------------------------------------------------------------
+
+_MARKUP = "<img src=x onerror=alert(document.domain)>"
+
+
+def _garden_contract(**overrides):
+    """A contract whose second action carries ``_MARKUP`` in the field ``overrides`` names."""
+    second = {
+        "actionId": "water",
+        "action": "provisionDataset",
+        "provider": "gcp",
+        "dependsOn": ["plant"],
+    }
+    second.update(overrides)
+    return {
+        "fluidVersion": "0.7.5",
+        "kind": "DataProduct",
+        "id": "garden.beds",
+        "name": "beds",
+        "providerActions": [
+            {"actionId": "plant", "action": "provisionDataset", "provider": "gcp"},
+            second,
+        ],
+    }
+
+
+class TestContractValuesAreEscaped:
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"actionId": _MARKUP},
+            {"provider": _MARKUP},
+            {"dependsOn": [_MARKUP]},
+        ],
+        ids=["action-id", "provider", "depends-on"],
+    )
+    def test_the_html_page_shows_markup_as_text(self, overrides):
+        contract = _garden_contract(**overrides)
+        if "dependsOn" in overrides:
+            contract["providerActions"].insert(
+                0, {"actionId": _MARKUP, "action": "provisionDataset", "provider": "gcp"}
+            )
+        result = add_provider_actions_to_viz(contract, logging.getLogger(__name__))
+        page = visualize_provider_actions_html(*result)
+        assert "&lt;img src=x onerror=" in page
+        assert "<img src=x" not in page
+
+    def test_an_action_item_escapes_every_value(self):
+        action = {"action_id": _MARKUP, "action_type": _MARKUP, "provider": _MARKUP}
+        item = _render_action_item(action, {_MARKUP: [_MARKUP]})
+        assert "<img" not in item
+        assert item.count("&lt;img src=x onerror=") == 4
+
+    def test_a_quote_in_an_action_id_stays_inside_its_dot_string(self):
+        actions = [
+            {
+                "action_id": 'bed" URL="javascript:alert(1)" x="',
+                "action_type": "create",
+                "provider": "gcp",
+                "resource": 'soil\\" color="red',
+            }
+        ]
+        dot = visualize_provider_actions_dot(actions, {})
+        assert 'URL="javascript' not in dot
+        assert 'color="red' not in dot
+        assert '"bed\\" URL=\\"javascript:alert(1)\\" x=\\""' in dot
+
+    def test_a_dependency_edge_quotes_both_ends(self):
+        actions = [{"action_id": "b", "action_type": "create", "provider": "gcp"}]
+        dot = visualize_provider_actions_dot(actions, {"b": ['a" URL="javascript:alert(1)']})
+        assert 'URL="javascript' not in dot
+        assert '"a\\" URL=\\"javascript:alert(1)" -> "b"' in dot
+
+    def test_a_provider_cannot_add_graph_statements(self):
+        provider = 'gcp { x [URL="javascript:alert(1)"] } subgraph y'
+        actions = [{"action_id": "a", "action_type": "create", "provider": provider}]
+        dot = visualize_provider_actions_dot(actions, {})
+        assert 'URL="javascript' not in dot
+        assert 'URL="JAVASCRIPT' not in dot
+        assert "subgraph cluster_gcp___x__URL__javascript_alert_1______subgraph_y {" in dot
+        assert 'label="GCP { X [URL=\\"JAVASCRIPT:ALERT(1)\\"] } SUBGRAPH Y";' in dot
+
+    def test_providers_that_keep_the_same_characters_get_a_cluster_each(self):
+        actions = [
+            {"action_id": "a", "action_type": "create", "provider": "seed-bank"},
+            {"action_id": "b", "action_type": "create", "provider": "seed bank"},
+        ]
+        dot = visualize_provider_actions_dot(actions, {})
+        assert dot.count("subgraph cluster_seed_bank {") == 1
+        assert dot.count("subgraph cluster_seed_bank_2 {") == 1
+
+    @pytest.mark.timeout(10)
+    def test_a_numbered_name_already_taken_is_skipped(self):
+        providers = ["seed-bank", "seed_bank_3", "seed bank", "seed.bank"]
+        actions = [
+            {"action_id": f"a{i}", "action_type": "create", "provider": p}
+            for i, p in enumerate(providers)
+        ]
+        dot = visualize_provider_actions_dot(actions, {})
+        names = [line.split()[1] for line in dot.splitlines() if "subgraph cluster_" in line]
+        assert names == [
+            "cluster_seed_bank",
+            "cluster_seed_bank_3",
+            "cluster_seed_bank_2",
+            "cluster_seed_bank_4",
+        ]
+
+    def test_ordinary_values_are_unchanged(self):
+        dot = visualize_provider_actions_dot(SIMPLE_ACTIONS, {"act-002": ["act-001"]})
+        assert "subgraph cluster_gcp {" in dot
+        assert 'label="GCP";' in dot
+        assert '"act-001" -> "act-002"' in dot

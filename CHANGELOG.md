@@ -41,6 +41,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `fluid test` follows a column's `labels.references` only into the products in the contract's
+  scope: the contract itself, a product its `consumes[]` lists, or one the operator names in the
+  new `FLUID_QUALITY_REFERENCE_ALLOWLIST` (comma-separated product ids; a project's `.env` files
+  cannot set it). Each provider checks the product it would read before any query or file grant:
+  Databricks takes the whole head of the label as the product id, and the local provider the
+  product the workspace chose. A rule outside the scope is reported as not executed at its own
+  severity, with the product and the fix, and `fluid validate` warns about it
+  (`contract_reference_outside_scope`).
+- The provider-actions graph (`fluid_build.cli.viz_provider_actions`, which only the Python API
+  reaches: `fluid viz-graph` has no flag that calls it) writes each action id, type, provider,
+  resource and dependency as text: entity-encoded in the HTML page, the DOT text in it included,
+  and quoted in the DOT text, where a cluster name keeps letters, digits and underscores only and
+  two providers that keep the same ones get a cluster each. The HTML report of `fluid apply`
+  encodes the contract name and the run id the same way.
+- The coding-agent providers (`--llm-provider claude-code`, `codex`, `cursor`, `kiro`) run each
+  call in a new folder of their own (mode 0700, removed afterwards), and the `--help` probe in a new
+  temporary folder. The call's folder sits in the system temp folder when no other account can
+  change that folder or any folder above it (a folder its group may write counts as closed when
+  the group is the account's alone), and in `<XDG cache>/fluid/agent-scratch` otherwise, so a temp
+  folder every account can write to, as `/tmp` is on Linux, is no longer the working folder. Where
+  neither place is closed (a container or a CI runner whose home is shared), the call's folder is a
+  new one in the temp folder, with a warning (`coding_agent_open_working_folder`).
+  `FLUID_FORGE_AGENT_CWD` still names a folder of the operator's choice.
 - `fluid` reads YAML merge keys and base60 integers one way whichever PyYAML 6.0 release is
   installed. PyYAML 6.0.5 merges only the last `<<` key of a mapping, where 6.0.3 merges every
   one (yaml/pyyaml#1018), so a contract, a fragment, an import file or a config file could read
@@ -95,6 +118,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- A `labels.references` rule that reads a product the contract neither is nor lists in
+  `consumes[]` is now reported as not executed by `fluid test`. List the product in `consumes[]`,
+  or, for a product that consumes nothing (a source-aligned one), have the operator add it to
+  `FLUID_QUALITY_REFERENCE_ALLOWLIST`.
+- When neither the temp folder nor the cache folder is closed to other accounts, a coding-agent
+  call warns (`coding_agent_open_working_folder`) and runs in a new private folder in the temp
+  folder. To keep the folders above it closed too, set `FLUID_FORGE_AGENT_CWD`, or make one of the
+  two folders writable only by you.
 - **A YAML mapping with two merge keys is refused now.** In a contract, a fragment, an import
   file or a config file, `fluid` refuses a mapping that writes `<<` more than once, and a merge
   that brings the same mapping twice (`<<: [*a, *b, *a]`, or a mapping listed beside another
