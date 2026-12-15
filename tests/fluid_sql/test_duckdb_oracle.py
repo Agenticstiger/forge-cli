@@ -18,8 +18,6 @@ break out of its quotes would fail to run, or compute the wrong value.
 
 from __future__ import annotations
 
-import datetime
-from decimal import Decimal
 from fractions import Fraction
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -30,6 +28,7 @@ from fluid_build.fluid_sql._render import duckdb_column
 from fluid_build.fluid_sql._types import Column, Model, column_type
 from fluid_build.fluid_sql._vectors import build_models, decode, load_vectors
 from fluid_build.providers._sql_safety import quote_identifier_for
+from tests.fluid_sql import _oracle
 
 duckdb = pytest.importorskip("duckdb")
 
@@ -40,27 +39,22 @@ CASES = [
 ]
 
 
+#: DuckDB's DECIMAL is at most 38 digits wide (``_oracle.sql_type`` clamps a wider one).
+_TYPES = {
+    "float": "DOUBLE",
+    "decimal": "DECIMAL({width}, {scale})",
+    "integer": "BIGINT",
+    "number": "DECIMAL(38, 10)",
+    "bool": "BOOLEAN",
+    "string": "VARCHAR",
+    "date": "DATE",
+    "timestamp": "TIMESTAMP",
+    "timestamptz": "TIMESTAMPTZ",
+}
+
+
 def _sql_type(model: Model, name: str) -> str:
-    column = model.columns[name]
-    if column.type is None:
-        return "VARCHAR"
-    kind = column.type.type.kind
-    if kind == "number":
-        if column.type.is_float:
-            return "DOUBLE"
-        if column.type.precision is not None:
-            # DuckDB's DECIMAL is at most 38 digits wide, its scale at most its width, so a
-            # wider column (decimal(1000, 1000)) is clamped; the vectors' values fit the clamp.
-            width = min(column.type.precision, 38)
-            return f"DECIMAL({width}, {min(column.type.type.scale, width)})"
-        return "BIGINT" if column.type.type.scale == 0 else "DECIMAL(38, 10)"
-    return {
-        "bool": "BOOLEAN",
-        "string": "VARCHAR",
-        "date": "DATE",
-        "timestamp": "TIMESTAMP",
-        "timestamptz": "TIMESTAMPTZ",
-    }[kind]
+    return _oracle.sql_type(model, name, _TYPES)
 
 
 def _table(model: Model, row: Optional[Dict[str, Any]]) -> Tuple[str, List[Any]]:
@@ -78,29 +72,7 @@ def _table(model: Model, row: Optional[Dict[str, Any]]) -> Tuple[str, List[Any]]
 
 
 def _query(vector: Dict[str, Any], case: Dict[str, Any], rendered: str) -> Tuple[str, List[Any]]:
-    model = MODELS[vector["model"]]
-    base, params = _table(model, case.get("row") or {})
-    sql = f"SELECT {rendered} AS result FROM {base} AS {quote_identifier_for('duckdb', 't')}"
-    links = case.get("links") or {}
-    for link_name, link in sorted(model.links.items()):
-        if link.target is None:
-            continue
-        joined, more = _table(link.target, links.get(link_name))
-        sql += f" LEFT JOIN {joined} AS {quote_identifier_for('duckdb', link_name)} ON TRUE"
-        params += more
-    return sql, params
-
-
-def _from_duckdb(value: Any) -> Any:
-    if isinstance(value, bool) or value is None or isinstance(value, str):
-        return value
-    if isinstance(value, (int, Decimal)):
-        return Fraction(value)
-    if isinstance(value, float):
-        return Fraction(Decimal(repr(value)))
-    if isinstance(value, (datetime.datetime, datetime.date)):
-        return value
-    raise TypeError(f"unexpected DuckDB value {value!r}")
+    return _oracle.query(MODELS, vector, case, rendered, _table, "duckdb")
 
 
 @pytest.fixture(scope="module")
@@ -120,7 +92,7 @@ def test_duckdb_computes_the_vector(vector: Dict[str, Any], connection: Any) -> 
     rendered = fs.render_duckdb(tree, checked, duckdb_column("t"), predicate=site == fs.PREDICATE)
     for case in vector["expect"]["eval"]:
         sql, params = _query(vector, case, rendered)
-        got = _from_duckdb(connection.execute(sql, params).fetchone()[0])
+        got = _oracle.engine_value(connection.execute(sql, params).fetchone()[0])
         if checked.approximate:
             continue  # exact in FLUID SQL/1, approximate in DuckDB (RFC 2.8)
         expected = case["result"]
@@ -223,7 +195,7 @@ def test_wide_decimals_keep_their_scale(text, site, row, expected, connection) -
     )
     params = [row.get(name) for name in sorted(model.columns)]
     sql = f'SELECT {rendered} FROM (SELECT {selects}) AS "t"'
-    got = _from_duckdb(connection.execute(sql, params).fetchone()[0])
+    got = _oracle.engine_value(connection.execute(sql, params).fetchone()[0])
     assert got == expected, rendered
     decoded = {k: (None if v is None else Fraction(v)) for k, v in row.items()}
     assert fs.evaluate(tree, decoded, predicate=site == fs.PREDICATE) == expected
