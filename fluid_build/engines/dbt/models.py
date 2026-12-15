@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Optional
 
 from fluid_build.util import type_table
+from fluid_build.util.dbt_jinja import UnsafeDbtName, dbt_name, jinja_literal
 
 from .._stages import stage_model_names
 from ..base import GenerationResult, TransformationIntent
@@ -128,6 +130,7 @@ def _generate_hybrid(
 
 def _staging_skeleton(source_id: str) -> str:
     """Generate a staging model skeleton."""
+    dbt_name(source_id, "consumes[].id")  # dbt renders the file as Jinja; checked, kept as typed
     return (
         f"{_HEADER}"
         f"{{{{ config(materialized='view') }}}}\n\n"
@@ -146,6 +149,10 @@ def _mart_skeleton(
     adapter: Optional[str] = None,
 ) -> str:
     """Generate a mart model skeleton."""
+    # dbt renders the file as Jinja, so every name written below is checked, kept as typed.
+    dbt_name(expose_id, "exposeId")
+    for ref_name in staging_refs:
+        dbt_name(ref_name, "consumes[].id")
     _types.refuse_decimal_arguments(expose_id, schema_cols, adapter)
     lines = [_HEADER, "{{ config(materialized='table') }}\n\n"]
 
@@ -153,9 +160,10 @@ def _mart_skeleton(
         lines.append("select\n")
         col_lines = []
         for col in schema_cols:
+            col_sql = _column_sql(col["name"], f"exposes[{expose_id}] column name")
             col_lines.append(
                 f"    cast(null as {_sql_type(col.get('type', 'string'), adapter)})"
-                f" as {col['name']}"
+                f" as {col_sql}"
             )
         lines.append(",\n".join(col_lines))
         lines.append("\n\n")
@@ -193,7 +201,7 @@ def _generate_embedded(
     if not sql:
         return {}
 
-    model_name = build.get("id", "main")
+    model_name = dbt_name(build.get("id", "main"), "build id")
     # Rewrite FLUID env placeholders to dbt env_var() before writing the file.
     sql_rewritten = _rewrite_env_to_dbt(sql) or sql
     content = f"{_HEADER}{{{{ config(materialized='table') }}}}\n\n{sql_rewritten.strip()}\n"
@@ -246,7 +254,7 @@ def _generate_multi_stage(
             continue
 
         name = stage.get("name", "unnamed")
-        model_name = model_names.get(name, name)
+        model_name = _model_name(name, model_names)
         stage_sql = stage.get("properties", {}).get("sql", "")
         # dependsOn names STAGES; the refs emitted below must name MODELS.
         depends_on = [model_names.get(d, d) for d in stage.get("dependsOn", [])]
@@ -266,7 +274,11 @@ def _generate_multi_stage(
                 f"{stage_sql_rewritten.strip()}\n"
             )
         else:
-            # Skeleton with refs to dependencies
+            # Skeleton with refs to dependencies. dbt renders the file as Jinja, so every
+            # name written below is checked, kept as typed.
+            dbt_name(name, "stages[].name")
+            for dep in depends_on:
+                dbt_name(dep, "stages[].dependsOn")
             ref_lines = "".join(f"-- depends on: {{{{ ref('{dep}') }}}}\n" for dep in depends_on)
             content = (
                 f"{_HEADER}"
@@ -306,13 +318,15 @@ def _generate_from_intent(
 
     for stage in intent.stages:
         name = stage.get("name", "unnamed")
-        model_name = model_names.get(name, name)
+        model_name = _model_name(name, model_names)
         sql = stage.get("sql", "")
         layer = stage.get("layer", _infer_layer(name))
         materialization = _layer_materialization(layer)
 
         # Rewrite FLUID env placeholders to dbt env_var() in AI-generated SQL.
         sql_rewritten = (_rewrite_env_to_dbt(sql) or sql) if sql else ""
+        if not sql_rewritten:
+            dbt_name(name, "stages[].name")  # the comment below writes it
         content = (
             f"{_HEADER}{{{{ config(materialized='{materialization}') }}}}\n\n{sql_rewritten.strip()}\n"
             if sql_rewritten
@@ -329,6 +343,33 @@ def _generate_from_intent(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _model_name(name: str, model_names: Dict[str, str]) -> str:
+    """The model a stage is written as, checked (``dbt_name``): its first output, else its own name."""
+    model_name = model_names.get(name, name)
+    return dbt_name(model_name, "stages[].name" if model_name == name else "stages[].outputs")
+
+
+#: A column the skeleton writes into the SELECT list bare: one plain identifier.
+_PLAIN_COLUMN = re.compile(r"[^\W\d]\w*")
+#: What closes an identifier the adapters quote with (``"``, a backtick, ``]``). Adapters differ
+#: in whether ``adapter.quote`` doubles an embedded one, so a name holding one is refused.
+_QUOTE_CLOSERS = re.compile(r"[\"`\[\]]")
+
+
+def _column_sql(value: Any, what: str) -> str:
+    """A column for the SELECT list: as written when it is one plain identifier, else through the
+    adapter's own quoting, so a ``;`` or a ``)`` in a name cannot end the select."""
+    text = dbt_name(value, what)
+    if _PLAIN_COLUMN.fullmatch(text):
+        return text
+    if _QUOTE_CLOSERS.search(text):
+        raise UnsafeDbtName(
+            f"{what} {text!r} cannot be quoted for every dbt adapter: it holds a double quote, "
+            "a backtick or a square bracket"
+        )
+    return "{{ adapter.quote(" + jinja_literal(text) + ") }}"
 
 
 def _infer_layer(stage_name: str) -> str:

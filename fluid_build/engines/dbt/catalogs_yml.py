@@ -74,6 +74,7 @@ from fluid_build.providers._iceberg_catalog import (
     iceberg_storage_uri,
     known_catalog_kinds,
 )
+from fluid_build.util.dbt_jinja import inert
 
 logger = logging.getLogger(__name__)
 
@@ -275,8 +276,9 @@ def _write_integration(
 
 
 def _render_v1(catalogs: List[Dict[str, Any]]) -> str:
+    # Location text from the contract, which dbt renders as Jinja: written as text.
     return _HEADER + yaml.dump(
-        {"catalogs": catalogs}, sort_keys=False, default_flow_style=False, width=100
+        {"catalogs": inert(catalogs)}, sort_keys=False, default_flow_style=False, width=100
     )
 
 

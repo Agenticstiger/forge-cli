@@ -17,6 +17,7 @@ from ..base import (
     ValidationIssue,
 )
 from ..registry import register_engine
+from ._sqlx_text import js_key, js_string, sql_identifier, sqlx_name
 
 try:
     from fluid_build.util.contract import get_expose_id, get_exposes
@@ -81,7 +82,7 @@ def _generate_sqlx_model(
     transformation_intent: Optional[TransformationIntent] = None,
 ) -> str:
     """Generate a single Dataform SQLX file for an expose."""
-    expose_id = get_expose_id(expose) or "output"
+    expose_id = sqlx_name(get_expose_id(expose) or "output", "exposeId")
     schema = expose.get("schema") or expose.get("columns") or {}
     props = build.get("properties", {})
 
@@ -89,18 +90,20 @@ def _generate_sqlx_model(
     embedded_sql = props.get("sql", "")
 
     # Build column list for documentation
+    column_what = f"exposes[{expose_id}] column name"
     columns: List[Dict[str, str]] = []
     if isinstance(schema, list):
         for col in schema:
             columns.append(
                 {
-                    "name": col.get("name", "unknown"),
+                    "name": sqlx_name(col.get("name", "unknown"), column_what),
                     "type": col.get("type", "string"),
                     "description": col.get("description", ""),
                 }
             )
     elif isinstance(schema, dict):
         for col_name, col_def in schema.items():
+            col_name = sqlx_name(col_name, column_what)
             if isinstance(col_def, str):
                 columns.append({"name": col_name, "type": col_def, "description": ""})
             else:
@@ -114,22 +117,22 @@ def _generate_sqlx_model(
 
     lines = [_SQLX_HEADER]
 
-    # SQLX config block
+    # SQLX config block: Dataform runs it as JavaScript, so every text is a string literal
     lines.append("config {")
     lines.append('  type: "table",')
-    lines.append(f'  schema: "{props.get("dataset", "analytics")}",')
-    lines.append(f'  description: "Generated model for {expose_id}",')
+    lines.append(f"  schema: {js_string(props.get('dataset', 'analytics'))},")
+    lines.append(f"  description: {js_string(f'Generated model for {expose_id}')},")
     if columns:
         lines.append("  columns: {")
         for col in columns:
             desc = col["description"] or f"{col['name']} column"
-            lines.append(f'    {col["name"]}: "{desc}",')
+            lines.append(f"    {js_key(col['name'])}: {js_string(desc)},")
         lines.append("  },")
     lines.append("  assertions: {")
     lines.append("    nonNull: [")
     if columns:
         # Add non-null assertion for first column as example
-        lines.append(f'      "{columns[0]["name"]}",')
+        lines.append(f"      {js_string(sql_identifier(columns[0]['name']))},")
     lines.append("      // TODO: Add non-null assertions for required columns")
     lines.append("    ],")
     lines.append("    uniqueKey: [")
@@ -147,7 +150,9 @@ def _generate_sqlx_model(
         if columns:
             col_lines = []
             for col in columns:
-                col_lines.append(f"  CAST(NULL AS {_bq_type(col['type'])}) AS {col['name']}")
+                col_lines.append(
+                    f"  CAST(NULL AS {_bq_type(col['type'])}) AS {sql_identifier(col['name'])}"
+                )
             lines.append(",\n".join(col_lines))
         else:
             lines.append("  -- TODO: Add column selections")
@@ -188,7 +193,7 @@ def _generate_multi_stage_sqlx(
 
     if transformation_intent and transformation_intent.stages:
         for stage in transformation_intent.stages:
-            stage_name = stage.get("name", "stage")
+            stage_name = sqlx_name(stage.get("name", "stage"), "stage name")
             sql = stage.get("sql", f"-- TODO: Implement stage '{stage_name}'")
             layer = stage.get("layer", "staging")
             path = f"definitions/{layer}/{stage_name}.sqlx"
@@ -196,7 +201,7 @@ def _generate_multi_stage_sqlx(
             lines = [_SQLX_HEADER]
             lines.append("config {")
             lines.append('  type: "view",')
-            lines.append(f'  description: "Stage: {stage_name}",')
+            lines.append(f"  description: {js_string(f'Stage: {stage_name}')},")
             lines.append("}\n")
             lines.append(sql)
             lines.append("")
@@ -205,12 +210,12 @@ def _generate_multi_stage_sqlx(
         # Fallback: generate stubs from exposes
         exposes = get_exposes(contract)
         for expose in exposes:
-            expose_id = get_expose_id(expose) or "output"
+            expose_id = sqlx_name(get_expose_id(expose) or "output", "exposeId")
             path = f"definitions/staging/stg_{expose_id}.sqlx"
             lines = [_SQLX_HEADER]
             lines.append("config {")
             lines.append('  type: "view",')
-            lines.append(f'  description: "Staging for {expose_id}",')
+            lines.append(f"  description: {js_string(f'Staging for {expose_id}')},")
             lines.append("}\n")
             lines.append(f"-- TODO: Implement staging transformation for '{expose_id}'")
             lines.append("SELECT *")

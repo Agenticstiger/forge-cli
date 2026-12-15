@@ -12,6 +12,8 @@ from typing import Any, Dict, Optional, Tuple
 
 import yaml
 
+from fluid_build.util.dbt_jinja import inert
+
 from .project_yml import _sanitize_project_name
 from .sources import rewrite_placeholders
 
@@ -285,7 +287,9 @@ def _profile_for_platform(
     # Default: local / DuckDB. Use a project-local absolute path when
     # the generator knows the output directory so `dbt run --project-dir`
     # works from any current working directory.
-    duckdb_path = (
+    # The output folder can come from the contract (``builds[].repository``), and dbt renders
+    # profiles.yml as Jinja: the path is written as text.
+    duckdb_path = inert(
         str((output_dir / "dev.duckdb").resolve()) if output_dir is not None else "dev.duckdb"
     )
     return {
