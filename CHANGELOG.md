@@ -41,6 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A fresh install no longer picks PyYAML 6.0.5: `pyyaml` is now `>=6.0,!=6.0.4,!=6.0.5`, so it
+  stays on 6.0.3. PyYAML 6.0.5 keeps only the last merge key (`<<`) of a mapping
+  (yaml/pyyaml#1018): in a mapping that holds two, the pairs of the earlier one were dropped,
+  where 6.0.3 merges both. A contract, a fragment or an import file with two `<<` lines in one
+  mapping lost those keys without a warning. The config loader merges keys itself and was not
+  affected. Drop both exclusions once a PyYAML release merges every `<<` again.
 - A Snowflake binding is now checked against the contract's `sovereignty` policy like an AWS,
   GCP, Azure or Databricks one. With no `binding.location.region` it is a finding (an error
   under `strict`), where it passed silently. The region may be written as the Snowflake region

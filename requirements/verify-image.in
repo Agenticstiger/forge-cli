@@ -1,11 +1,11 @@
 # Source for requirements/verify-image.txt: what Dockerfile.verify installs.
 # The image is Python 3.12; the bounds below are the ones the Dockerfile carried.
-# pyyaml 6.0.4 is excluded as in pyproject.toml (yaml/pyyaml#953).
+# pyyaml 6.0.4 and 6.0.5 are excluded as in pyproject.toml (yaml/pyyaml#953, #1018).
 pip
 setuptools
 wheel
 click>=8.1
-pyyaml>=6.0,!=6.0.4
+pyyaml>=6.0,!=6.0.4,!=6.0.5
 jsonschema>=4.22
 rich>=13.7
 pydantic>=2.7
