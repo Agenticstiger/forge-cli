@@ -1122,6 +1122,12 @@ class EndpointGroup:
     they set to another login of theirs (Databricks' azure-cli runs the az
     CLI).
 
+    ``identity_settings`` choose which of the operator's identities signs in
+    (Snowflake's workload identity provider: OIDC, or this machine's AWS,
+    Azure or GCP identity). One the operator sets counts as a credential of
+    theirs, as an authenticator does, and a project file may not set one to
+    any value, whatever endpoint is in effect.
+
     ``blank_reads_project`` are the credentials of ``paired_by`` that the
     readers which also see a project endpoint behind a blank variable read
     from the project's files when the operator's variable of that name is
@@ -1152,6 +1158,7 @@ class EndpointGroup:
     authenticators: Tuple[str, ...] = ()
     project_authenticators: Tuple[str, ...] = ()
     authenticators_alone: bool = False
+    identity_settings: Tuple[str, ...] = ()
     blank_reads_project: Tuple[str, ...] = ()
     connection_strings: Tuple[str, ...] = ()
     connection_string_passwords: Tuple[str, ...] = ()
@@ -1531,6 +1538,13 @@ ENDPOINT_CREDENTIAL_GROUPS: Tuple[EndpointGroup, ...] = (
         # operator's account another way than the credential they set, and send that credential
         # on with it
         authenticators_alone=True,
+        # which identity a WORKLOAD_IDENTITY sign-in attests with; the resolver also reads the
+        # double-underscore and the bare spelling
+        identity_settings=(
+            "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER",
+            "SNOWFLAKE__WORKLOAD_IDENTITY_PROVIDER",
+            "WORKLOAD_IDENTITY_PROVIDER",
+        ),
         # the names the resolver's .env step reads (SNOWFLAKE_<KEY>, SF_PASSWORD,
         # <KEY>); with the account behind a blank variable too, no other reader
         # sees the project's account (dbt, OpenTofu, the MCP server and the dlt
@@ -2187,8 +2201,13 @@ def _operator_authenticators(
         for name, value in operator_values.items()
         if value
         and value.strip()
-        and _matches(name, group.authenticators)
-        and (supplied.get(name) != value or not _project_authenticator(group, value))
+        and (
+            _matches(name, group.identity_settings)
+            or (
+                _matches(name, group.authenticators)
+                and (supplied.get(name) != value or not _project_authenticator(group, value))
+            )
+        )
     }
 
 
@@ -2224,14 +2243,15 @@ def refused_project_authenticators(
     ``project_authenticators`` would sign in to the host the project chose
     with the operator's identity or material; for a group with
     ``authenticators_alone`` such a value is refused whichever host is in
-    effect. Returns each such name, as the
+    effect. A project value of one of ``identity_settings`` is refused
+    whatever it is. Returns each such name, as the
     project file spells it, with its group. Names compare in any case: the
     pydantic-settings readers (the dlt bridge's ``SnowflakeCredentials``) do.
     """
     operator_values = {k.strip().upper(): v for k, v in operator.items()}
     refused: Dict[str, EndpointGroup] = {}
     for group in ENDPOINT_CREDENTIAL_GROUPS:
-        if not group.authenticators:
+        if not group.authenticators and not group.identity_settings:
             continue
         if not group.authenticators_alone and not any(
             _project_endpoint_in_effect(group, key, value, operator_values)
@@ -2239,11 +2259,17 @@ def refused_project_authenticators(
         ):
             continue
         for key, value in project.items():
+            name = key.strip().upper()
             if (
                 value
                 and value.strip()
-                and _matches(key.strip().upper(), group.authenticators)
-                and not _project_authenticator(group, value)
+                and (
+                    _matches(name, group.identity_settings)
+                    or (
+                        _matches(name, group.authenticators)
+                        and not _project_authenticator(group, value)
+                    )
+                )
             ):
                 refused[key] = group
     return refused

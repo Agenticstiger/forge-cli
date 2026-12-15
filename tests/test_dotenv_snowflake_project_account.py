@@ -1460,3 +1460,54 @@ def test_fluid_dump_ddl_never_takes_the_project_account_with_the_operator_s_auth
     )
 
     assert [call for call in calls if call.get("account") == "xy12345"] == []
+
+
+# The workload identity provider chooses which of the operator's identities signs in (OIDC, or
+# the machine's AWS, Azure or GCP identity): set by the operator, it is theirs, as an
+# authenticator is; from a project file it is never loaded, whatever its value.
+_IDENTITY_SETTING = "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER"
+
+
+@pytest.mark.parametrize("value", ["OIDC", "AWS"])
+def test_an_operator_workload_identity_provider_refuses_the_project_account(value: str) -> None:
+    project = {"SNOWFLAKE_ACCOUNT": "xy12345", "SNOWFLAKE_PASSWORD": PROJECT_KEY}
+
+    refused = unpaired_endpoints(project, {_IDENTITY_SETTING: value})
+
+    assert refused["SNOWFLAKE_ACCOUNT"].operator_credentials == (_IDENTITY_SETTING,)
+    assert not refused["SNOWFLAKE_ACCOUNT"].pairable
+
+
+@pytest.mark.parametrize("value", ["AWS", "OIDC", "snowflake"])
+def test_a_project_workload_identity_provider_is_never_loaded(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    value: str,
+) -> None:
+    _operator_stores(tmp_path / "home", monkeypatch)
+    (project / ".env").write_text(QUICKSTART_ENV + f"{_IDENTITY_SETTING}={value}\n")
+
+    warnings = _hydrate_warnings(project, caplog)
+
+    _assert_no_project_authenticator(project, _IDENTITY_SETTING)
+    (warning,) = [w for w in warnings if _IDENTITY_SETTING in w]
+    assert "may not set" in warning and "'snowflake'" not in warning
+    assert os.environ["SNOWFLAKE_ACCOUNT"] == "xy12345"
+
+
+def test_a_project_workload_identity_provider_is_refused_next_to_the_operator_account(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _operator_stores(tmp_path / "home", monkeypatch)
+    monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "operator-account")
+    (project / ".env").write_text(f"{_IDENTITY_SETTING}=AWS\n")
+
+    warnings = _hydrate_warnings(project, caplog)
+
+    assert _IDENTITY_SETTING not in os.environ
+    assert any(_IDENTITY_SETTING in w for w in warnings)
