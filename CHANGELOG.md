@@ -37,9 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   id two products wrote under leaves no owner, so no marker causes an earlier deletion than a
   declaration. Folders written before this keep the old rule.
 - An orchestration task's `dependencies` (the key the schema declares) are read as well as
-  `dependsOn`, by every scheduler, generator and planner. An edge written in the schema's spelling
-  was dropped and the DAG said "No dependencies defined". A single id written without a list
-  counts as one edge (the Airflow renderer and the AWS planner read its characters one by one).
+  `dependsOn`, by the Airflow renderer, the Dagster scheduler, the Dagster and Prefect generators of
+  the AWS and GCP providers, the Dagster generator of the Snowflake provider and the AWS planner.
+  The Prefect scheduler reads both keys only to check that each edge names a task: the flow it
+  generates orders no task. An edge written in the schema's spelling was dropped and the DAG said
+  "No dependencies defined". A single id written without a list counts as one edge (the Airflow
+  renderer and the AWS planner read its characters one by one).
 - A GCP plan whose Composer DAG cannot be rendered fails (`fluid plan`, `generate iac`, `apply`)
   instead of planning a deployment with no content that the apply skipped.
 - `fluid ship --explain` plans stage 11 (schedule-sync) as `skip` for a contract that names an
@@ -58,7 +61,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A non-`provider_action` task in `orchestration.tasks` is a validate warning.** `--strict` (the
   default of `fluid ship` stage 1) fails on it. Remove the task or run it outside the DAG.
 - **A GCP contract with a Composer environment and a task the renderer refuses fails the plan.**
-  A `dependencies` entry that names no task is an error, as a `dependsOn` entry always was.
+  `fluid plan`, `generate iac` and `apply` now fail instead of planning a deployment with no
+  content.
+- **A `dependencies` entry that names no task is an error.** It gets the "depends on non-existent
+  task" error that a `dependsOn` entry always got.
 
 ## [0.50.2] - 2026-12-15
 
