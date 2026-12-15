@@ -101,6 +101,7 @@ def apply_via_opentofu(
     contract: Optional[Mapping[str, Any]] = None,
     *,
     applied_state: Optional[List[Dict[str, Any]]] = None,
+    redeclare: bool = False,
 ) -> int:
     """Run ``fluid apply`` through the OpenTofu engine. Returns an exit code.
 
@@ -117,9 +118,14 @@ def apply_via_opentofu(
 
     Every compile of the run sees the contract's file (``iac/source.py``), so a
     plugin that ships a build's local files finds them as the runners do.
+
+    ``redeclare`` is the second apply after a build (:func:`bigquery_governance_after_dbt`):
+    it plans afresh, as a saved plan was made before the build and cannot declare again what
+    the build dropped, and it reports nothing to the Command Center, which the first apply
+    of the run already did.
     """
     with contract_source(source_contract_file(getattr(args, "contract", None))):
-        return _apply_via_opentofu(args, logger, contract, applied_state)
+        return _apply_via_opentofu(args, logger, contract, applied_state, redeclare)
 
 
 @dataclass
@@ -151,6 +157,7 @@ def _apply_via_opentofu(
     logger: logging.Logger,
     contract: Optional[Mapping[str, Any]],
     applied_state: Optional[List[Dict[str, Any]]] = None,
+    redeclare: bool = False,
 ) -> int:
     # Plan-binding verification — must run BEFORE any tofu apply so a
     # tampered plan.json is rejected before infra changes. The native
@@ -164,10 +171,12 @@ def _apply_via_opentofu(
     _name_planned_project(args, plan_data)
     # A plan.json from ``fluid plan --tofu`` binds a saved OpenTofu plan: read
     # once and checked here, before init, and those bytes are what is applied.
-    bound = _bound_tofu_plan(args, plan_data, logger)
+    bound = None if redeclare else _bound_tofu_plan(args, plan_data, logger)
     _refuse_answer_with_a_saved_plan(args, bound)
 
-    eng = _open_engine(args, logger, contract, bound=bound[0] if bound else None)
+    eng = _open_engine(
+        args, logger, contract, bound=bound[0] if bound else None, with_report=not redeclare
+    )
     # Consumed subjects whose registry needs a credential: plan leaves them to apply,
     # which resolves it. Before any tofu apply, saved plan or not (schema_registry/verify.py).
     _verify_registry_at_apply(
@@ -367,6 +376,7 @@ def _open_engine(
     contract: Optional[Mapping[str, Any]],
     *,
     bound: Optional[Mapping[str, Any]] = None,
+    with_report: bool = True,
 ) -> _Engine:
     """Everything up to and including ``tofu init``, shared by ``fluid apply`` and
     ``fluid plan --tofu``: the contract, the plugin, a usable ``tofu``, the state
@@ -374,10 +384,11 @@ def _open_engine(
 
     ``bound`` is the ``opentofuPlan`` record of a saved plan being applied: one
     made for another provider or state is refused before anything is initialised.
+    ``with_report=False`` leaves the run's Command Center report alone.
     """
     contract = _load_contract(args, logger, contract)
     provider = _resolve_provider(contract, getattr(args, "provider", None) or "auto")
-    report = current_report()
+    report = current_report() if with_report else None
     if report is not None:
         # Known from here on, so a refusal before the run is registered (a
         # sovereignty refusal in the emitter, an init that fails) still
@@ -1617,7 +1628,108 @@ def build_after_apply(
     rc = run_builds_from_args(args, logger, force_run=True, **build_kwargs)
     if not getattr(args, "dry_run", False):
         after_builds(args, logger, contract)
+        # After a failed build too: one that failed part way may already have rebuilt a table.
+        governed = bigquery_governance_after_dbt(args, logger, contract)
+        rc = rc or governed
     return rc
+
+
+def _runs_dbt_here(build: Mapping[str, Any]) -> bool:
+    """Whether the build runner runs ``build`` as a dbt project in this process. Not a dbt job
+    that runs in a Databricks workspace, not a build another platform runs, and not inline
+    ``properties.sql``, which runs as forge's own build, whose BigQuery load keeps a table's
+    row access policies (``WRITE_TRUNCATE_DATA``)."""
+    from fluid_build.build_runners.base import is_dbt_build, is_embedded_sql_build
+    from fluid_build.util.contract import is_databricks_job_build, is_externally_run_build
+
+    return (
+        is_dbt_build(dict(build))
+        and not is_embedded_sql_build(dict(build))
+        and not is_databricks_job_build(build)
+        and not is_externally_run_build(build)
+    )
+
+
+def _governs_bigquery(contract: Mapping[str, Any]) -> bool:
+    """Whether the contract governs a BigQuery table with row filters or column restrictions
+    (row access policies, policy tags)."""
+    from fluid_build.iac.column_access import restrictions_for
+    from fluid_build.iac.providers.gcp import BIGQUERY_TABLE, resolve_gcp_target
+    from fluid_build.iac.row_access import row_filters_for
+
+    for index, exposure in enumerate(contract.get("exposes") or []):
+        binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
+        if not isinstance(binding, Mapping) or resolve_gcp_target(binding) != BIGQUERY_TABLE:
+            continue
+        try:
+            if restrictions_for(exposure, index) or row_filters_for(
+                exposure, index, dialect="bigquery"
+            ):
+                return True
+        except Exception:  # noqa: BLE001 - the apply refused a malformed one; when unsure, declare
+            return True
+    return False
+
+
+def bigquery_governance_after_dbt(args, logger: logging.Logger, contract: Mapping[str, Any]) -> int:
+    """Apply the module again after a dbt build into a governed BigQuery table.
+
+    dbt-bigquery builds a ``table`` model, and an ``incremental`` one under ``--full-refresh``
+    (``--mode replace-and-build``), with CREATE OR REPLACE TABLE. BigQuery drops every row
+    access policy of a replaced table, and the new table takes its schema from the SELECT, so
+    its column policy tags go too. The second apply declares both again: ``tofu`` finds the
+    policies gone and creates them, and puts the policy tags back on the schema. The data-loss
+    gate stays on whatever the run passed, so a change that would replace the table is refused,
+    not run. Between the build and this apply the table is readable without them; an
+    ``incremental`` model with the ``merge`` or ``insert_overwrite`` strategy, run without
+    ``--full-refresh``, keeps them throughout. Returns the apply's exit code, 0 when nothing ran.
+    """
+    from fluid_build.build_runners._databricks_job_run import selected_builds
+
+    try:
+        resolved = _load_contract(args, logger, contract)
+        provider = _resolve_provider(resolved, getattr(args, "provider", None) or "auto")
+    except Exception:  # noqa: BLE001 - the apply resolved it already; when unsure, declare
+        resolved, provider = dict(contract), "gcp"
+    build_id = getattr(args, "build_id", None)
+    # The runner reads a contract's builds as written and a plan's resolved: either may run dbt.
+    ran_dbt = any(selected_builds(c, build_id, _runs_dbt_here) for c in (contract, resolved))
+    # Only the GCP module declares a BigQuery table's policies.
+    if provider != "gcp" or not ran_dbt or not _governs_bigquery(resolved):
+        return 0
+    cprint_literal(
+        "\n  A dbt build can recreate a governed BigQuery table, which drops its row access "
+        "policies and policy tags: applying them again."
+    )
+    again = replace_namespace(args, allow_data_loss=False)
+    try:
+        return apply_via_opentofu(again, logger, contract=contract, redeclare=True)
+    except CLIError as exc:
+        if exc.event != "opentofu_data_loss_gate":
+            raise
+        losses = str(exc.context.get("error", "")).split("; `tofu`", 1)[0]
+        raise CLIError(
+            1,
+            "apply_governance_after_build_refused",
+            {
+                "error": "applying the module again after the dbt build, to declare the row "
+                "access policies and policy tags a rebuilt BigQuery table loses, was refused "
+                f"({losses}), so a governed table the build rebuilt stays without them. "
+                "--allow-data-loss does not apply to this step. Make the dbt model build the "
+                "contract's schema (the same column types and modes; a required column is NOT "
+                "NULL), then run fluid apply again"
+            },
+        ) from exc
+
+
+def replace_namespace(args: Any, **changes: Any) -> Any:
+    """A copy of the parsed arguments with ``changes`` set, the run's own left as they were."""
+    import argparse
+
+    copied = argparse.Namespace(**vars(args))
+    for key, value in changes.items():
+        setattr(copied, key, value)
+    return copied
 
 
 def after_builds(args, logger: logging.Logger, contract: Mapping[str, Any]) -> None:

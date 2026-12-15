@@ -120,6 +120,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument, which fails when Dagster loads the file. The Snowflake Prefect flow's `__main__`
   block printed with `success()` and `cprint()`, which the generated file never defines; it
   uses `print()`.
+- `fluid apply --mode amend-and-build` and `--mode replace-and-build` on the OpenTofu engine now
+  apply the module a second time after a dbt build when the contract governs a BigQuery table with
+  row filters or column restrictions. dbt-bigquery builds a `table` model, and an `incremental`
+  model under `--full-refresh`, with CREATE OR REPLACE TABLE, which drops the table's row access
+  policies and, with the new schema, its column policy tags; a filtered or restricted reader then
+  read every row and column until the next apply. The second apply declares them again and keeps the
+  data-loss gate on, so a change that would replace the table is refused, not run: the run then
+  fails with `apply_governance_after_build_refused`, which says a governed table the build rebuilt
+  stays without them and that `--allow-data-loss` does not apply to that step. That happens when the
+  dbt model does not build the contract's schema, for example a NULLABLE column where the contract
+  marks it required. With a saved plan (`fluid plan --tofu`), the second apply plans afresh from the
+  plan's verified contract, since the saved plan was made before the build, and it reports nothing
+  more to the Command Center. Only a dbt project the run builds itself on the GCP module counts:
+  inline `properties.sql` runs as forge's own build, whose BigQuery load keeps the policies, and a
+  dbt job runs in its Databricks workspace. Between the build and that apply the table is still
+  readable without them; an `incremental` model with the `merge` or `insert_overwrite` strategy, run
+  without `--full-refresh`, keeps them throughout.
 
 ### Upgrade notes
 
