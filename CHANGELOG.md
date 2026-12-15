@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- On the DuckDB 2.0 releases (2.0.0 and 2.0.1 so far), a connection that grants local folders
+  or files logs `duckdb_path_check_folds_dotdot` once per run. Those releases check a path
+  against the allowed folders with `..` folded before the links in the path are followed, so a
+  path through a link can name a file outside them (duckdb/duckdb#29765 changes this; no DuckDB
+  release carries it yet). The operator setting `FLUID_DUCKDB_PATH_CHECK=strict` refuses such
+  a connection instead; `warn` is the default, any other value is refused, and a project `.env`
+  cannot set it. A connection that grants no local file, such as in-memory work, is not checked.
+
+### Upgrade notes
+
+- With a DuckDB 2.0 release installed (2.0.0 or 2.0.1 so far), a run that reads or writes
+  local files through DuckDB logs `duckdb_path_check_folds_dotdot` once. Pin `duckdb<2` until a
+  DuckDB release carries duckdb/duckdb#29765, or, to refuse forge's DuckDB connections to local
+  files on those releases instead, set `FLUID_DUCKDB_PATH_CHECK=strict` in the operator's
+  environment. A dbt build opens DuckDB through dbt-duckdb, not through these connections.
+
 ## [0.50.3] - 2026-12-16
 
 ### Added
