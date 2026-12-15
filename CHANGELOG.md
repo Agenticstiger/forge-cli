@@ -93,6 +93,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fluid policy compile` warns, naming the grant. It used to apply to every expose, in policy
   compile, the GCP and Databricks emitters and the MCP gateway's row-filter readers. Omit
   `resources` to grant on every expose.
+- `fluid validate` warns on an `accessPolicy` grant whose `resources` scope it cannot read (not
+  `$.exposes[*]` or an expose by id, an empty list included), naming the grant, so `--strict` and
+  `fluid ship` stop on it on every platform. `fluid policy compile` binds such a grant to no
+  expose; only GCP and Databricks contracts (whose emitters refuse it) and a Kafka topic used to
+  say so, and a Snowflake, AWS or local contract with the schema's own example scope passed.
 - `fluid policy compile` grants a Snowflake Iceberg table cataloged in AWS Glue in Snowflake and
   in Glue, in the Glue database it lives in (`location.glue_database`, else
   `location.database`). It used to compile only an AWS grant, on a Glue table named after the

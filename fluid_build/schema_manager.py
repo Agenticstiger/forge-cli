@@ -1665,16 +1665,26 @@ class FluidSchemaManager:
         as one. A grant scoped to other exposes does not touch the topic and gets none. A grant
         whose scope cannot be read may cover the topic, so it is warned about too, by name. The
         topic's access stays with the broker's own ACLs.
+
+        A grant whose scope cannot be read at all (an empty list included) is bound to no
+        expose by ``fluid policy compile``, on every platform, read grant or not, so it gets
+        a warning of its own that names it, unless the topic's warning already does or every
+        expose is a Kafka topic. On GCP and Databricks it stands beside the emitters' refusal,
+        which covers only the exposes they place a grant on.
         """
         exposes = contract.get("exposes")
-        grants = self._read_grants(contract)
-        if not grants or not isinstance(exposes, list):
+        policy = contract.get("accessPolicy")
+        every = policy.get("grants") if isinstance(policy, dict) else None
+        if not every or not isinstance(every, list) or not isinstance(exposes, list):
             return
+        grants = self._read_grants(contract)
         # Imported where used, as ``streaming.rules`` does, so a validate that meets no grant
         # does not import ``fluid_build.providers``.
         from fluid_build.providers._access_grants import read_grant_scope
 
-        scoped = [(g["principal"], read_grant_scope(g.get("resources"))) for g in grants]
+        scopes = [read_grant_scope(g.get("resources")) for g in grants]
+        scoped = [(g["principal"], scope) for g, scope in zip(grants, scopes, strict=True)]
+        named = set()  # the grants a topic warning names, by identity
         for i, expose in enumerate(exposes):
             if not self._is_kafka_topic_expose(expose):
                 continue
@@ -1695,6 +1705,7 @@ class FluidSchemaManager:
                 )
             elif unclear:
                 who, scope = unclear[0]
+                named.add(id(next(g for g, s in zip(grants, scopes, strict=True) if s.unevaluable)))
                 result.add_warning(
                     f"exposes[{i}]: accessPolicy grants read access ({who!r}) scoped with "
                     f"{scope.unevaluable[0]!r}, which does not name an expose, so it may cover "
@@ -1705,6 +1716,28 @@ class FluidSchemaManager:
                     event="contract_topic_grant_not_enforced",
                     pointer=json_pointer(["accessPolicy", "grants"]),
                 )
+
+        if all(self._is_kafka_topic_expose(e) for e in exposes):
+            return  # nothing grants on a Kafka topic; the topic warning names the grant
+        for n, grant in enumerate(every):
+            who = grant.get("principal") if isinstance(grant, dict) else None
+            scope = read_grant_scope(grant.get("resources")) if isinstance(who, str) else None
+            if scope is None or not scope.unevaluable or id(grant) in named:
+                continue
+            shown = (
+                "an empty resources list"
+                if grant.get("resources") == []
+                else repr(scope.unevaluable[0])
+            )
+            result.add_warning(
+                f"accessPolicy.grants[{n}] ({who!r}) is scoped with {shown}, which does not name "
+                "an expose by id or $.exposes[*], so fluid policy compile binds it to no expose "
+                "and nothing grants what it declares. Name each expose it is for in resources "
+                "(for example $.exposes[?(@.exposeId=='<id>')]), use $.exposes[*] for every "
+                "expose, or drop resources to grant it on every expose.",
+                event="contract_grant_scope_unreadable",
+                pointer=json_pointer(["accessPolicy", "grants", n]),
+            )
 
     def _warn_unexecuted_dq_rules(self, contract: Dict[str, Any], result: ValidationResult) -> None:
         """A finding for each ``exposes[].contract.dq.rules[]`` entry the native quality engine
