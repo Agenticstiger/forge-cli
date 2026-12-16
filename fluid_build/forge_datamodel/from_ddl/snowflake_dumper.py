@@ -167,6 +167,11 @@ def dump_schema_ddl(
     # found" surprises.
     params["database"] = db_id.label
     params["schema"] = schema_id.label
+    # the sign-in reaches Snowflake and nothing else: no cloud platform probe
+    from fluid_build.providers._snowflake_sign_in import connector_arguments
+
+    for name, value in connector_arguments().items():
+        params.setdefault(name, value)
 
     _logger.info("dumping DDL from %s.%s", db_id.label, schema_id.label)
 

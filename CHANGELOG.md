@@ -86,6 +86,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The BigQuery load pins the DuckDB session zone to UTC once connected, as every other landing
   connection does, not as a start-up option.
 
+### Security
+
+- The sign-ins forge makes to Snowflake turn off the connector's cloud platform probe: the
+  provider's connection (`fluid apply`, `fluid verify`, `fluid auth`, `fluid doctor --live`), the
+  DDL import, the MCP output port, dbt on this machine and in a container, a dlt load and its row
+  counts, a Singer tap or target, a PyAirbyte load, SnowSQL under `fluid auth`, `soda scan` under
+  `fluid test` and an OpenTofu run. At each sign-in, snowflake-connector-python and the OpenTofu
+  provider's driver probed instance metadata endpoints and signed an AWS STS `GetCallerIdentity`
+  with this machine's AWS credentials, which runs a configured `credential_process`. An operator who
+  sets `SNOWFLAKE_DISABLE_PLATFORM_DETECTION` to `false` (or `0`, `off`, `no`) keeps the probe; a
+  project's files may not set it.
+- With no Snowflake user configured, the credential resolver no longer takes the operating
+  system's login name for one: it reads no setting from `USER`, `LOGNAME`, `LOGIN` or `USERNAME`,
+  in the environment or in a project `.env`.
+- A project `.env` may not set `SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER` (or
+  `SNOWFLAKE__WORKLOAD_IDENTITY_PROVIDER`), which chooses which of the operator's identities a
+  workload identity sign-in uses. The Snowflake sign-in no longer reads the bare
+  `WORKLOAD_IDENTITY_PROVIDER`, which other tools use for a Google Cloud provider.
+
 ### Upgrade notes
 
 - **The first `fluid plan` or `fluid apply` of a Snowflake product applied with an earlier
@@ -104,6 +123,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   content.
 - **A `dependencies` entry that names no task is an error.** It gets the "depends on non-existent
   task" error that a `dependsOn` entry always got.
+- The operating system's login name (`USER`, `LOGNAME`, `LOGIN` or `USERNAME`) is no longer
+  taken for the Snowflake user, or for any other setting forge reads under a bare name. A setup
+  that signed in with no `SNOWFLAKE_USER` set, because the login name matched the Snowflake user,
+  now stops with "Snowflake user not specified": set `SNOWFLAKE_USER`.
+- A project `.env` no longer sets `SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER`: `fluid` warns and
+  leaves it out. Set it in the shell or CI environment that runs `fluid`, under that name: the
+  bare `WORKLOAD_IDENTITY_PROVIDER` is no longer read for Snowflake.
+- `fluid` now turns the Snowflake connector's cloud platform probe off. To keep it, set
+  `SNOWFLAKE_DISABLE_PLATFORM_DETECTION=false` in the shell or CI environment; a project `.env`
+  may not set it.
 
 ## [0.50.2] - 2026-12-15
 

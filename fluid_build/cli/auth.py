@@ -101,7 +101,11 @@ class AuthProvider:
         raise NotImplementedError("Subclasses must implement check_auth method")
 
     def _run_command(
-        self, command: List[str], capture_output: bool = True, check: bool = True
+        self,
+        command: List[str],
+        capture_output: bool = True,
+        check: bool = True,
+        env: Optional[Dict[str, str]] = None,
     ) -> subprocess.CompletedProcess:
         """Run an external command as an argv list.
 
@@ -114,7 +118,10 @@ class AuthProvider:
             # ``%s`` + positional keeps the SecretRedactingFilter in the
             # logging chain as defense-in-depth.
             self.logger.debug("Running command: %s", " ".join(_sanitize_argv(command)))
-            result = subprocess.run(command, capture_output=capture_output, text=True, check=check)
+            extra: Dict[str, Any] = {} if env is None else {"env": env}
+            result = subprocess.run(
+                command, capture_output=capture_output, text=True, check=check, **extra
+            )
             return result
         except subprocess.CalledProcessError as e:
             # S-011: ``CalledProcessError.__str__`` embeds the full argv,
