@@ -182,6 +182,100 @@ def test_the_mcp_output_port_s_sign_in_turns_the_probe_off(monkeypatch: pytest.M
     assert {name: calls[0].get(name) for name in OFF} == OFF
 
 
+def _stand_in_connector(monkeypatch: pytest.MonkeyPatch, connect: Any) -> None:
+    """The ``snowflake.connector`` the catalog adapter imports when it connects, installed or
+    not: CI installs no connector."""
+    connector = ModuleType("snowflake.connector")
+    connector.connect = connect  # type: ignore[attr-defined]
+    package = ModuleType("snowflake")
+    package.connector = connector  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "snowflake", package)
+    monkeypatch.setitem(sys.modules, "snowflake.connector", connector)
+
+
+@pytest.fixture
+def catalog_connect_calls(monkeypatch: pytest.MonkeyPatch) -> List[Dict[str, Any]]:
+    calls: List[Dict[str, Any]] = []
+
+    def connect(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        raise _Stop
+
+    _stand_in_connector(monkeypatch, connect)
+    return calls
+
+
+def _garden_source() -> Any:
+    from fluid_build.copilot.catalog.credentials import SnowflakeCredentials
+
+    return SnowflakeCredentials(
+        account="garden-shed", user="GARDENER", auth_method="password", password=PASSWORD
+    )
+
+
+def _sign_in_through_the_catalog(credentials: Any) -> None:
+    from fluid_build.copilot.catalog.snowflake import SnowflakeCatalogAdapter
+
+    with pytest.raises(Exception):
+        with SnowflakeCatalogAdapter(credentials=credentials)._connect():
+            pass
+
+
+def test_the_catalog_s_sign_in_turns_the_probe_off(
+    catalog_connect_calls: List[Dict[str, Any]],
+) -> None:
+    _sign_in_through_the_catalog(_garden_source())
+
+    assert {name: catalog_connect_calls[0].get(name) for name in OFF} == OFF
+
+
+def test_an_operator_who_sets_the_switch_off_keeps_the_catalog_s_probe(
+    monkeypatch: pytest.MonkeyPatch, catalog_connect_calls: List[Dict[str, Any]]
+) -> None:
+    monkeypatch.setenv(SWITCH, "false")
+
+    _sign_in_through_the_catalog(_garden_source())
+
+    assert not set(OFF) & set(catalog_connect_calls[0])
+
+
+def test_a_catalog_login_with_a_callers_own_block_turns_the_probe_off_whatever_the_switch(
+    monkeypatch: pytest.MonkeyPatch, catalog_connect_calls: List[Dict[str, Any]]
+) -> None:
+    # A block an MCP caller sent inline signs in with its own material only: the probe would
+    # sign with this machine's AWS identity for the caller, so the operator's switch, a setting
+    # of this machine's, does not turn it back on.
+    from fluid_build.copilot.catalog.credentials import pin_to_own_material
+
+    monkeypatch.setenv(SWITCH, "false")
+
+    _sign_in_through_the_catalog(pin_to_own_material(_garden_source()))
+
+    assert {name: catalog_connect_calls[0].get(name) for name in OFF} == OFF
+
+
+def test_the_connector_s_warning_is_not_shown_for_a_catalog_login(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fluid_build.copilot.catalog.credentials import pin_to_own_material
+
+    def connect(**kwargs: Any) -> Any:
+        if "disable_platform_detection" in kwargs:
+            warnings.warn(
+                "Unknown parameter 'disable_platform_detection'", UserWarning, stacklevel=2
+            )
+        raise _Stop
+
+    _stand_in_connector(monkeypatch, connect)
+
+    for credentials in (_garden_source(), pin_to_own_material(_garden_source())):
+        with warnings.catch_warnings(record=True) as shown:
+            warnings.simplefilter("always")
+            _sign_in_through_the_catalog(credentials)
+
+        assert not [w for w in shown if "disable_platform_detection" in str(w.message)]
+
+
 def test_dbt_in_a_container_gets_the_switch(monkeypatch: pytest.MonkeyPatch) -> None:
     from fluid_build.build_runners.dbt import runner
 
