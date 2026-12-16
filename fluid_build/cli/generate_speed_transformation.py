@@ -127,7 +127,10 @@ Examples:
             "``exposes[].contract.schema[]``. ``dbt build`` then fails in "
             "producer CI whenever the model's output diverges from the "
             "contract schema (dbt-core >= 1.5). Opt-in because enforcement "
-            "fails builds for already-drifted user SQL. dbt-only; ignored "
+            "fails builds for already-drifted user SQL, except on a model that "
+            "builds a BigQuery table the contract governs with row filters or "
+            "column restrictions, which gets one without the flag so its "
+            "rebuild keeps the required columns REQUIRED. dbt-only; ignored "
             "with a warning for other engines."
         ),
     )

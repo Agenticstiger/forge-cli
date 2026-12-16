@@ -160,8 +160,10 @@ def generate_schema_yml(
     the hub project this data product participates in (dbt Mesh's
     hub-and-spoke pattern for cross-product lineage).
 
-    When ``model_contracts`` is set (opt-in ``--model-contracts``),
-    each expose model additionally gets a dbt model contract
+    When ``model_contracts`` is set (opt-in ``--model-contracts``), and by
+    default for a model that builds a BigQuery table the contract governs with
+    row filters or column restrictions (its rebuild would otherwise leave every
+    column NULLABLE), each expose model additionally gets a dbt model contract
     (dbt-core >= 1.5): ``config: {contract: {enforced: true}}``,
     per-column ``data_type`` (adapter-correct via ``adapter``), and
     ``constraints`` (``not_null`` for required columns, plus
@@ -197,6 +199,8 @@ def generate_schema_yml(
     ref-repointing question ("which stage *is* the expose?") is a
     mapping decision that is still open, and is not guessed here.
     """
+    from fluid_build.iac.providers.gcp import governs_bigquery_table
+
     resolved_tests_key = normalize_tests_key(tests_key)
     exposes = get_exposes(contract)
     if not exposes:
@@ -210,7 +214,7 @@ def generate_schema_yml(
     # All mart models go into a single schema.yml for now
     model_defs: List[Dict[str, Any]] = []
 
-    for expose in exposes:
+    for index, expose in enumerate(exposes):
         if not isinstance(expose, dict):
             continue
         expose_id = get_expose_id(expose)
@@ -288,16 +292,18 @@ def generate_schema_yml(
         if model_tests:
             model_def[resolved_tests_key] = _nest_args(model_tests, capabilities)
 
-        # Opt-in dbt model contract (build-time schema enforcement).
-        if model_contracts:
-            _apply_model_contract(
-                model_def,
-                columns,
-                schema_cols,
-                adapter,
-                tests_key=resolved_tests_key,
-                capabilities=capabilities,
-            )
+        # A dbt model contract: opt-in with --model-contracts, and by default on a model that
+        # builds a BigQuery table the contract governs (_contract_model).
+        _contract_model(
+            model_def,
+            columns,
+            schema_cols,
+            adapter,
+            opted_in=model_contracts,
+            governed=adapter == "bigquery" and governs_bigquery_table(expose, index),
+            tests_key=resolved_tests_key,
+            capabilities=capabilities,
+        )
 
         # Semantic versioning for public interfaces: read ``version``
         # from ``exposes[].contract.version`` and thread it through.
@@ -347,6 +353,49 @@ def _mesh_only_output(mesh_hub: str) -> GenerationResult:
     return {"dependencies.yml": content}
 
 
+def _contract_model(
+    model_def: Dict[str, Any],
+    columns: List[Dict[str, Any]],
+    schema_cols: List[Dict[str, Any]],
+    adapter: Optional[str],
+    *,
+    opted_in: bool,
+    governed: bool,
+    tests_key: str,
+    capabilities: Optional["DbtCapabilities"],
+) -> None:
+    """Hold one emitted model to a dbt model contract when ``--model-contracts`` asks for it
+    (``opted_in``) or, by default, when it builds a BigQuery table the contract governs.
+
+    dbt-bigquery rebuilds a table with CREATE OR REPLACE TABLE; under an enforced contract it
+    writes the column list with its constraints, so a required column stays REQUIRED and the
+    apply after the build declares the table's row access policies and policy tags again
+    without replacing it. The default contract holds exactly what the GCP module declares:
+    ``not_null`` on the required columns, and no key constraint. A governed model that cannot
+    take a contract is named in a warning when it has a required column to lose."""
+    if not (opted_in or governed):
+        return
+    _apply_model_contract(
+        model_def,
+        columns,
+        schema_cols,
+        adapter,
+        tests_key=tests_key,
+        capabilities=capabilities,
+        enforce_keys=opted_in,
+    )
+    required = any(isinstance(c, dict) and _tm.is_truthy(c.get("required")) for c in schema_cols)
+    if governed and required and "contract" not in (model_def.get("config") or {}):
+        logger.warning(
+            "dbt_model_contract_skipped: model %r builds a governed BigQuery table, but no "
+            "contract can be written for it (every data rule's column must be in schema[], "
+            "and the model a table). Its rebuild leaves its required columns NULLABLE, so the "
+            "apply after the build cannot declare the table's row access policies and policy "
+            "tags again without replacing it.",
+            model_def.get("name"),
+        )
+
+
 def _apply_model_contract(
     model_def: Dict[str, Any],
     columns: List[Dict[str, Any]],
@@ -355,8 +404,12 @@ def _apply_model_contract(
     *,
     tests_key: str = TESTS_KEY_LEGACY,
     capabilities: Optional["DbtCapabilities"] = None,
+    enforce_keys: bool = True,
 ) -> None:
     """Turn one emitted model into a dbt model contract (in place).
+
+    ``enforce_keys`` holds a declared key column NOT NULL with a ``primary_key`` constraint
+    too (``--model-contracts``); without it only the required columns get ``not_null``.
 
     Adds ``config: {contract: {enforced: true}}`` plus per-column
     ``data_type`` and ``constraints``. Mirrors datacontract-cli's
@@ -411,7 +464,7 @@ def _apply_model_contract(
         col = schema_by_name[entry["name"]]
 
         constraints: List[Dict[str, Any]] = []
-        is_key = _tm.column_is_key(col)
+        is_key = enforce_keys and _tm.column_is_key(col)
         if _tm.is_truthy(col.get("required")) or is_key:
             constraints.append({"type": "not_null"})
         if is_key:

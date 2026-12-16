@@ -18,8 +18,11 @@ the table in place.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
+import time
 import types
+from pathlib import Path
 from typing import Any, Dict, Tuple
 
 import pytest
@@ -56,7 +59,12 @@ def _contract(
             "format": "bigquery_table",
             "location": {"project": "garden-demo-001", "dataset": "sales", "table": "orders"},
         },
-        "contract": {"schema": [{"name": "consent", "type": "boolean"}]},
+        "contract": {
+            "schema": [
+                {"name": "order_id", "type": "string", "required": True},
+                {"name": "consent", "type": "boolean"},
+            ]
+        },
     }
     if governed:
         exposure["policy"] = {
@@ -95,11 +103,11 @@ def ran(monkeypatch: pytest.MonkeyPatch) -> types.SimpleNamespace:
     return state
 
 
-def _run(contract: Dict[str, Any], **options: Any) -> int:
+def _run(document: Dict[str, Any], **options: Any) -> int:
     args = argparse.Namespace(
         **{"dry_run": False, "build_id": None, "allow_data_loss": True, **options}
     )
-    return engine.build_after_apply(args, logging.getLogger("test"), contract, {})
+    return engine.build_after_apply(args, logging.getLogger("test"), document, {})
 
 
 def test_a_dbt_build_into_a_governed_table_applies_again_with_the_gate_on(ran) -> None:
@@ -135,6 +143,96 @@ def test_a_build_the_runner_reads_as_written_counts_as_written(
     monkeypatch.setenv("GARDEN_RUNTIME", "databricks")
     assert _run(_contract(execution={"runtime": {"platform": "{{ env.GARDEN_RUNTIME }}"}})) == 0
     assert len(ran.applied) == 1
+
+
+def _built_by_dbt(monkeypatch: pytest.MonkeyPatch, workspace: Path, model: Dict[str, Any]) -> str:
+    """A contract file whose dbt project (``repository: ./``) a build writes ``target/
+    manifest.json`` into, as dbt does, with ``model`` building ``garden-demo-001.sales.orders``.
+    Returns the contract file's path."""
+    (workspace / "dbt_project.yml").write_text("name: garden\n", encoding="utf-8")
+    node = {
+        "resource_type": "model",
+        "name": "orders",
+        "database": "garden-demo-001",
+        "schema": "sales",
+        "alias": "orders",
+        "original_file_path": "models/marts/orders.sql",
+        "config": {"materialized": "table"},
+        "columns": {},
+        **model,
+    }
+
+    def build(*_a: Any, **_k: Any) -> int:
+        (workspace / "target").mkdir(exist_ok=True)
+        manifest = {"nodes": {"model.garden.orders": node}}
+        results = {"results": [{"unique_id": "model.garden.orders", "status": "success"}]}
+        (workspace / "target" / "manifest.json").write_text(json.dumps(manifest), "utf-8")
+        (workspace / "target" / "run_results.json").write_text(json.dumps(results), "utf-8")
+        return 0
+
+    monkeypatch.setattr("fluid_build.build_runners.run_builds_from_args", build)
+    path = workspace / "contract.fluid.yaml"
+    path.write_text("id: garden.orders\n", encoding="utf-8")
+    return str(path)
+
+
+def test_a_model_that_leaves_required_columns_nullable_is_named(
+    ran, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _built_by_dbt(monkeypatch, tmp_path, {})
+    assert _run(_contract(), contract=path) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "dbt model orders (models/marts/orders.sql)" in out
+    assert "garden-demo-001.sales.orders (expose orders)" in out
+    assert "no enforced contract" in out and "order_id NULLABLE" in out
+    assert len(ran.applied) == 1
+
+
+@pytest.mark.parametrize(
+    ("mode", "named"), [("amend-and-build", False), ("replace-and-build", True)]
+)
+def test_an_incremental_model_is_named_only_under_a_full_refresh(
+    ran,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    named: bool,
+) -> None:
+    """dbt merges into an incremental model's table, which keeps its schema and policies;
+    only ``--full-refresh`` (``--mode replace-and-build``) rebuilds it."""
+    path = _built_by_dbt(monkeypatch, tmp_path, {"config": {"materialized": "incremental"}})
+    assert _run(_contract(), contract=path, mode=mode) == 0
+    assert ("dbt model orders" in capsys.readouterr().out) is named
+
+
+def test_a_contracted_model_is_not_named(
+    ran, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    held = {
+        "config": {"materialized": "table", "contract": {"enforced": True}},
+        "columns": {"order_id": {"constraints": [{"type": "not_null"}]}},
+    }
+    path = _built_by_dbt(monkeypatch, tmp_path, held)
+    assert _run(_contract(), contract=path) == 0
+    assert "dbt model" not in capsys.readouterr().out
+
+
+def test_a_manifest_older_than_the_build_is_not_read(
+    ran, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _built_by_dbt(monkeypatch, tmp_path, {})
+    monkeypatch.setattr("fluid_build.build_runners.run_builds_from_args", lambda *a, **k: 0)
+    (tmp_path / "target").mkdir()
+    (tmp_path / "target" / "manifest.json").write_text(
+        json.dumps({"nodes": {"model.garden.orders": {"resource_type": "model"}}}), "utf-8"
+    )
+    earlier = time.time() - 3600
+    import os
+
+    os.utime(tmp_path / "target" / "manifest.json", (earlier, earlier))
+    assert _run(_contract(), contract=path) == 0
+    assert "dbt model" not in capsys.readouterr().out
 
 
 def test_a_dry_run_applies_nothing_again(ran) -> None:

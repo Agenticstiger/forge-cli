@@ -29,6 +29,7 @@ import re
 import shlex
 import stat
 import tempfile
+import time
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -1625,11 +1626,12 @@ def build_after_apply(
     runs no hook (its plan already printed what the apply would declare)."""
     from fluid_build.build_runners import run_builds_from_args
 
+    started = time.time()
     rc = run_builds_from_args(args, logger, force_run=True, **build_kwargs)
     if not getattr(args, "dry_run", False):
         after_builds(args, logger, contract)
         # After a failed build too: one that failed part way may already have rebuilt a table.
-        governed = bigquery_governance_after_dbt(args, logger, contract)
+        governed = bigquery_governance_after_dbt(args, logger, contract, built_since=started)
         rc = rc or governed
     return rc
 
@@ -1653,25 +1655,119 @@ def _runs_dbt_here(build: Mapping[str, Any]) -> bool:
 def _governs_bigquery(contract: Mapping[str, Any]) -> bool:
     """Whether the contract governs a BigQuery table with row filters or column restrictions
     (row access policies, policy tags)."""
-    from fluid_build.iac.column_access import restrictions_for
-    from fluid_build.iac.providers.gcp import BIGQUERY_TABLE, resolve_gcp_target
-    from fluid_build.iac.row_access import row_filters_for
+    from fluid_build.iac.providers.gcp import governs_bigquery_table
 
-    for index, exposure in enumerate(contract.get("exposes") or []):
-        binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
-        if not isinstance(binding, Mapping) or resolve_gcp_target(binding) != BIGQUERY_TABLE:
+    exposes = contract.get("exposes") or []
+    return any(governs_bigquery_table(exposure, index) for index, exposure in enumerate(exposes))
+
+
+def _governed_tables(
+    resolved: Mapping[str, Any],
+) -> Dict[Tuple[str, str, str], Tuple[str, List[str]]]:
+    """``(project, dataset, table)`` of each governed BigQuery table with required columns, as
+    the OpenTofu emitter names it (the project case-folded), to its expose id and required
+    column names."""
+    from fluid_build.build_runners._bigquery_load import bigquery_load_target
+    from fluid_build.iac.providers.gcp import governs_bigquery_table
+
+    tables: Dict[Tuple[str, str, str], Tuple[str, List[str]]] = {}
+    for index, exposure in enumerate(resolved.get("exposes") or []):
+        if not isinstance(exposure, Mapping) or not governs_bigquery_table(exposure, index):
             continue
-        try:
-            if restrictions_for(exposure, index) or row_filters_for(
-                exposure, index, dialect="bigquery"
-            ):
-                return True
-        except Exception:  # noqa: BLE001 - the apply refused a malformed one; when unsure, declare
-            return True
-    return False
+        target = bigquery_load_target(exposure.get("binding") or {}, exposure)
+        schema = (exposure.get("contract") or {}).get("schema") or []
+        required = [
+            str(c["name"])
+            for c in schema
+            if isinstance(c, Mapping) and c.get("required") and c.get("name")
+        ]
+        if target and target.get("project") and required:
+            key = (str(target["project"]).casefold(), target["dataset"], target["table"])
+            tables[key] = (str(exposure.get("exposeId") or index), required)
+    return tables
 
 
-def bigquery_governance_after_dbt(args, logger: logging.Logger, contract: Mapping[str, Any]) -> int:
+def _dbt_projects(args, contract: Mapping[str, Any], resolved: Mapping[str, Any]) -> List[Path]:
+    """The dbt project of each dbt build this run ran here, read as written and as resolved
+    (the runner reads a contract's builds as written and a plan's resolved)."""
+    from fluid_build.build_runners._databricks_job_run import selected_builds
+    from fluid_build.build_runners.dbt.runner import resolve_dbt_project_path
+    from fluid_build.iac.source import source_contract_file
+
+    source = source_contract_file(getattr(args, "contract", None))
+    if source is None:
+        return []
+    build_id = getattr(args, "build_id", None)
+    projects = {
+        resolve_dbt_project_path(source, dict(build))
+        for form in (contract, resolved)
+        for build in selected_builds(form, build_id, _runs_dbt_here)
+    }
+    return sorted(p for p in projects if p is not None)
+
+
+def _dbt_model_notes(
+    args, contract: Mapping[str, Any], resolved: Mapping[str, Any], built_since: float
+) -> List[str]:
+    """One line for each dbt model this run rebuilt into a governed BigQuery table that leaves
+    a required column NULLABLE: the model, its file, the table, the expose, and the fix. Read
+    from the manifest and run results the run's dbt wrote
+    (:func:`~fluid_build.build_runners.dbt.artifacts.built_models`); a model only counts when
+    its build replaced the table (:func:`~fluid_build.build_runners.dbt.artifacts.replaces_table`).
+    """
+    from fluid_build.build_runners.dbt.artifacts import built_models, contract_gaps, replaces_table
+    from fluid_build.build_runners.dbt.runner import full_refresh_mode
+
+    tables = _governed_tables(resolved)
+    full_refresh = full_refresh_mode(getattr(args, "mode", None))
+    notes: List[str] = []
+    for project in _dbt_projects(args, contract, resolved) if tables else []:
+        for model in built_models(project, written_since=built_since) or []:
+            key = (
+                str(model.get("database") or "").casefold(),
+                model.get("schema"),
+                model.get("alias") or model.get("name"),
+            )
+            if key not in tables or not replaces_table(model, full_refresh=full_refresh):
+                continue
+            expose_id, required = tables[key]
+            notes.extend(
+                f"  dbt model {model.get('name')} ({model.get('original_file_path')}) rebuilt "
+                f"the governed BigQuery table {'.'.join(key)} (expose {expose_id}) with {gap}, "
+                f"so the rebuild leaves {', '.join(required)} NULLABLE and the table cannot keep "
+                "its row access policies and policy tags without being replaced. Enforce a "
+                "contract on the model, `config: {contract: {enforced: true}}`, with a not_null "
+                "constraint on each of those columns; `fluid generate transformation` writes one."
+                for gap in contract_gaps(model, required)
+            )
+    return notes
+
+
+def _print_dbt_model_notes(
+    args,
+    logger: logging.Logger,
+    contract: Mapping[str, Any],
+    resolved: Mapping[str, Any],
+    built_since: float,
+) -> None:
+    """Print :func:`_dbt_model_notes`. Advisory: anything it cannot read prints nothing, and
+    the apply that follows decides."""
+    try:
+        notes = _dbt_model_notes(args, contract, resolved, built_since)
+    except Exception as exc:  # noqa: BLE001 - advisory: the apply below decides
+        logger.debug("dbt_model_notes_unread: %s", type(exc).__name__)
+        return
+    for note in notes:
+        cprint_literal(note)
+
+
+def bigquery_governance_after_dbt(
+    args,
+    logger: logging.Logger,
+    contract: Mapping[str, Any],
+    *,
+    built_since: Optional[float] = None,
+) -> int:
     """Apply the module again after a dbt build into a governed BigQuery table.
 
     dbt-bigquery builds a ``table`` model, and an ``incremental`` one under ``--full-refresh``
@@ -1683,6 +1779,7 @@ def bigquery_governance_after_dbt(args, logger: logging.Logger, contract: Mappin
     not run. Between the build and this apply the table is readable without them; an
     ``incremental`` model with the ``merge`` or ``insert_overwrite`` strategy, run without
     ``--full-refresh``, keeps them throughout. Returns the apply's exit code, 0 when nothing ran.
+    ``built_since``, when the build phase started, names models first (:func:`_dbt_model_notes`).
     """
     from fluid_build.build_runners._databricks_job_run import selected_builds
 
@@ -1701,6 +1798,8 @@ def bigquery_governance_after_dbt(args, logger: logging.Logger, contract: Mappin
         "\n  A dbt build can recreate a governed BigQuery table, which drops its row access "
         "policies and policy tags: applying them again."
     )
+    if built_since is not None:
+        _print_dbt_model_notes(args, logger, contract, resolved, built_since)
     again = replace_namespace(args, allow_data_loss=False)
     try:
         return apply_via_opentofu(again, logger, contract=contract, redeclare=True)
