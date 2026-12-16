@@ -89,6 +89,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`GITHUB_EVENT_NAME=merge_group`) as a change-request build, as they do a pull-request build:
   a merge group runs the queued pull requests' code on a branch of the base repository before
   any of it merges, so `custom-scaffold` no longer renders a contract's bundle templates there.
+- **The Dagster and Prefect schedule engines write contract text into the generated file as data.**
+  `fluid generate schedule --scheduler dagster` and `--scheduler prefect` put a contract's name, id,
+  schedule and timezone text, task ids, actions, parameter values, dependency ids (under `dependsOn`
+  or `dependencies`) and provider settings into the file as they were given, so a value with quotes,
+  a triple quote, a line break, braces or a trailing backslash could change the code of the file.
+  Text is now written as a string literal (`repr`) or an escaped docstring line, as the provider
+  emitters and the Airflow renderer write it, and a generated f-string no longer holds the BigQuery
+  dataset id. Ids become valid, distinct names: ids that clean up alike (`a-b`, `a.b`) get a numeric
+  suffix, an id that starts with a digit or with two underscores gets a `task_` prefix, a Python
+  keyword gets a trailing underscore, and a task never takes a name the file reads (an import it
+  uses, a resource, the job or flow function, another task's `<name>_result` variable): an id equal
+  to one gets a numeric suffix, while one equal to a name the file only imports (`json`, `storage`)
+  keeps its name, and a Dagster job whose contract id equals a name the file reads gets the suffix
+  too. A file generated from ordinary text holds the same code as before; text values are now quoted
+  by `repr` (`'orders'`), and a dataset reference reads `cfg["project"] + "." + 'dataset'`.
+  `fluid validate` for these engines compares task ids as text, as generation does. The provider
+  emitters share `task_identifier`: an id that cleans up to a name starting with two underscores now
+  gets the `task_` prefix there as well.
 
 ### Security
 

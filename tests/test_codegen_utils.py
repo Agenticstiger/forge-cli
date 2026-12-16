@@ -17,6 +17,8 @@ from fluid_build.providers.common.codegen_utils import (
     generate_file_header,
     generate_task_dependencies_code,
     sanitize_identifier,
+    task_identifier,
+    unique_task_identifiers,
     validate_contract_for_export,
 )
 
@@ -267,3 +269,66 @@ class TestCalculateCodeMetrics:
         m = calculate_code_metrics("")
         assert m["line_count"] == 1  # split gives ['']
         assert m["non_empty_lines"] == 0
+
+
+# ── task_identifier ─────────────────────────────────────────────────
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("load", "load"),
+        ("a-b", "a_b"),
+        ("2024_run", "task_2024_run"),
+        ("__name__", "task___name__"),
+        ("..name..", "task___name__"),  # cleans to a dunder name, so it is prefixed too
+        ("_private", "_private"),
+        ("class", "class_"),
+        ("", "unnamed"),
+        (None, "unnamed"),
+    ],
+)
+def test_task_identifier(raw, expected):
+    assert task_identifier(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["__name__", "__builtins__", "-_x", "é_x", "2024", "a b\nc"])
+def test_task_identifier_is_a_plain_valid_name(raw):
+    result = task_identifier(raw)
+    assert result.isidentifier() and not keyword.iskeyword(result)
+    assert not result.startswith("__")
+
+
+# ── unique_task_identifiers ─────────────────────────────────────────
+def _tasks(*ids):
+    return [{"taskId": i} for i in ids]
+
+
+@pytest.mark.parametrize(
+    "ids, kwargs, expected",
+    [
+        (("a-b", "a.b", "a b"), {}, {"a-b": "a_b", "a.b": "a_b_2", "a b": "a_b_3"}),
+        (("dag",), {"reserved": ("dag",)}, {"dag": "dag_2"}),
+        (("2024_run", "9999_run"), {}, {"2024_run": "_run", "9999_run": "_run_2"}),
+        (
+            ("2024_run", "9999_run"),
+            {"identifier": task_identifier},
+            {"2024_run": "task_2024_run", "9999_run": "task_9999_run"},
+        ),
+        # ``x_result`` is the result variable of ``x``: the task of that name moves.
+        (
+            ("x", "x_result"),
+            {"identifier": task_identifier, "derived_suffixes": ("_result",)},
+            {"x": "x", "x_result": "x_result_2"},
+        ),
+        (("a",), {"reserved": ("a_flow",), "derived_suffixes": ("_flow",)}, {"a": "a_2"}),
+        (("x", "x_result"), {}, {"x": "x", "x_result": "x_result"}),  # defaults as before
+    ],
+)
+def test_unique_task_identifiers(ids, kwargs, expected):
+    assert unique_task_identifiers(_tasks(*ids), **kwargs) == expected
+
+
+def test_a_repeated_task_id_warns_and_names_the_generator(caplog):
+    with caplog.at_level("WARNING"):
+        names = unique_task_identifiers(_tasks("a", "a"), label="dagster")
+    assert names == {"a": "a"}
+    assert "dagster: duplicate taskId 'a'" in caplog.text

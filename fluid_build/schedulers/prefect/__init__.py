@@ -6,23 +6,56 @@
 Generates Prefect flow definitions from FLUID contracts.  Provider-aware:
 generates GCP, AWS, or Snowflake task implementations based on the
 ``provider`` parameter.
+
+Every value that comes from the contract is written into the file as data:
+text through :func:`py_str_literal` (string literals) or
+:func:`escape_for_docstring` (docstrings), ids through :func:`task_identifier`
+and :func:`unique_task_identifiers` (names).  The provider emitters under
+``fluid_build/providers/*/codegen`` use the same helpers.
 """
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 from datetime import timezone as dt_timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fluid_build.engines.base import Severity, ValidationIssue
 from fluid_build.providers.common.codegen_utils import (
     convert_schedule_to_cron,
+    escape_for_docstring,
+    py_str_literal,
     sanitize_identifier,
     task_edges,
 )
+from fluid_build.schedulers._codegen import (
+    name_of,
+    own_name,
+    params_of,
+    setting,
+    task_id,
+    task_names,
+)
 from fluid_build.schedulers.base import ScheduleEngine, ScheduleGenerationResult, ScheduleIntent
 from fluid_build.schedulers.registry import register_scheduler
+
+#: Names the generated file reads after its tasks are defined, or while they run: Prefect's
+#: decorators and classes, the logger, the BigQuery setting, the deployment and ``print``. A task
+#: id must not take one of them, or a later line of the file would call the task instead. A name
+#: the file only imports or sets and never reads (``storage``, ``timedelta``, ``GCP_REGION``)
+#: is not listed, so a task of that name keeps it.
+_MODULE_NAMES: Tuple[str, ...] = (
+    "flow",
+    "task",
+    "Deployment",
+    "CronSchedule",
+    "logging",
+    "logger",
+    "bigquery",
+    "GCP_PROJECT",
+    "deployment",
+    "print",
+)
 
 
 @register_scheduler
@@ -40,37 +73,37 @@ class PrefectScheduler(ScheduleEngine):
         provider_config: Optional[Dict[str, Any]] = None,
         schedule_intent: Optional[ScheduleIntent] = None,
     ) -> ScheduleGenerationResult:
-        orchestration = contract.get("orchestration", {})
-        tasks = orchestration.get("tasks", [])
-        contract_id = contract.get("id", "unknown")
-        contract_name = contract.get("name", contract_id)
-        schedule = orchestration.get("schedule", "0 2 * * *")
-        timezone = orchestration.get("timezone", "UTC")
+        orchestration = contract.get("orchestration") or {}
+        tasks = orchestration.get("tasks") or []
+        contract_id = str(contract.get("id") or "unknown")
+        contract_name = str(contract.get("name") or contract_id)
+        schedule = str(orchestration.get("schedule") or "0 2 * * *")
+        timezone = str(orchestration.get("timezone") or "UTC")
 
         if schedule_intent:
-            schedule = schedule_intent.schedule or schedule
-            timezone = schedule_intent.timezone or timezone
+            schedule = str(schedule_intent.schedule or schedule)
+            timezone = str(schedule_intent.timezone or timezone)
             if schedule_intent.tasks:
                 tasks = schedule_intent.tasks
 
-        provider = provider or contract.get("provider", "")
+        provider = str(provider or contract.get("provider") or "")
         provider_config = provider_config or {}
         provider_tasks = [t for t in tasks if t.get("type") == "provider_action"]
 
-        code = _generate_header(contract_id, contract_name, schedule, timezone, provider)
-        code += "\n\n"
-        code += _generate_imports(provider)
-        code += "\n\n"
-        code += _generate_config(provider, provider_config)
-        code += "\n\n"
-        code += _generate_tasks(provider_tasks, provider, provider_config)
-        code += "\n\n"
-        code += _generate_flow(contract_id, contract_name, provider_tasks)
-        code += "\n\n"
-        code += _generate_deployment(contract_id, contract_name, schedule, timezone)
+        # Only ``<flow_name>_flow`` is bound as a name, so the flow's own name keeps its plain form.
+        flow_name = own_name(contract_id, (), "_flow", "prefect")
+        names = task_names(provider_tasks, (*_MODULE_NAMES, f"{flow_name}_flow"), "prefect")
 
+        parts = [
+            _generate_header(contract_id, contract_name, schedule, timezone, provider),
+            _generate_imports(provider),
+            _generate_config(provider, provider_config),
+            _generate_tasks(provider_tasks, provider, provider_config, names),
+            _generate_flow(flow_name, contract_name, provider_tasks, names),
+            _generate_deployment(flow_name, contract_id, schedule, timezone),
+        ]
         filename = f"{sanitize_identifier(contract_id)}_flow.py"
-        return {filename: code}
+        return {filename: "\n\n".join(parts)}
 
     def validate(
         self,
@@ -98,7 +131,8 @@ class PrefectScheduler(ScheduleEngine):
                 )
             )
 
-        task_ids = [t.get("taskId") for t in (tasks or [])]
+        # Ids are compared as text: the generated names are made from the text.
+        task_ids = [task_id(t) for t in (tasks or [])]
         if len(task_ids) != len(set(task_ids)):
             issues.append(
                 ValidationIssue(
@@ -128,10 +162,6 @@ class PrefectScheduler(ScheduleEngine):
 # ---------------------------------------------------------------------------
 
 
-def _sanitize_name(name: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9_]", "_", name)
-
-
 def _generate_header(
     contract_id: str,
     contract_name: str,
@@ -140,12 +170,12 @@ def _generate_header(
     provider: Optional[str],
 ) -> str:
     return f'''"""
-FLUID Generated Prefect Flow: {contract_name}
+FLUID Generated Prefect Flow: {escape_for_docstring(contract_name)}
 
-Contract ID: {contract_id}
-Schedule: {schedule}
-Timezone: {timezone}
-Provider: {(provider or "generic").upper()}
+Contract ID: {escape_for_docstring(contract_id)}
+Schedule: {escape_for_docstring(schedule)}
+Timezone: {escape_for_docstring(timezone)}
+Provider: {escape_for_docstring((provider or "generic").upper())}
 
 Auto-generated by FLUID Forge - DO NOT EDIT MANUALLY
 Generated: {datetime.now(dt_timezone.utc).replace(tzinfo=None).isoformat()}Z
@@ -176,16 +206,16 @@ def _generate_config(provider: Optional[str], config: Dict[str, Any]) -> str:
     provider_lower = (provider or "").lower()
 
     if provider_lower == "gcp":
-        project = config.get("project", "my-project")
-        region = config.get("region", "us-central1")
+        project = py_str_literal(setting(config, "project", "my-project"))
+        region = py_str_literal(setting(config, "region", "us-central1"))
         return f"""# GCP Configuration
-GCP_PROJECT = "{project}"
-GCP_REGION = "{region}" """
+GCP_PROJECT = {project}
+GCP_REGION = {region}"""
 
     elif provider_lower == "aws":
-        region = config.get("region", "us-east-1")
+        region = py_str_literal(setting(config, "region", "us-east-1"))
         return f"""# AWS Configuration
-AWS_REGION = "{region}" """
+AWS_REGION = {region}"""
 
     elif provider_lower == "snowflake":
         return """# Snowflake Configuration
@@ -198,10 +228,11 @@ def _generate_tasks(
     tasks: List[Dict[str, Any]],
     provider: Optional[str],
     config: Dict[str, Any],
+    names: Optional[Dict[str, str]] = None,
 ) -> str:
     tasks_code = "# Prefect Tasks\n"
     for task_spec in tasks:
-        tasks_code += _generate_single_task(task_spec, provider, config)
+        tasks_code += _generate_single_task(task_spec, provider, config, names)
         tasks_code += "\n\n"
     return tasks_code.rstrip()
 
@@ -210,11 +241,13 @@ def _generate_single_task(
     task_spec: Dict[str, Any],
     provider: Optional[str],
     config: Dict[str, Any],
+    names: Optional[Dict[str, str]] = None,
 ) -> str:
-    task_id = task_spec.get("taskId")
-    action = task_spec.get("action", "")
-    params = task_spec.get("params", {})
+    name = name_of(task_id(task_spec), names)
+    action = str(task_spec.get("action") or "")
+    params = params_of(task_spec, "prefect")
     provider_lower = (provider or "").lower()
+    doc_action = escape_for_docstring(action)
 
     action_parts = action.split(".")
     if len(action_parts) >= 3:
@@ -223,80 +256,88 @@ def _generate_single_task(
 
         if provider_lower == "gcp" and service == "bigquery":
             if operation == "create_dataset":
-                dataset_id = params.get("dataset_id", "unknown_dataset")
+                dataset_id = str(params.get("dataset_id", "unknown_dataset"))
+                dataset_literal = py_str_literal(dataset_id)
                 return f'''@task(retries=3, retry_delay_seconds=30, timeout_seconds=600)
-def {task_id}():
-    """Create BigQuery dataset: {dataset_id}"""
+def {name}():
+    """Create BigQuery dataset: {escape_for_docstring(dataset_id)}"""
     client = bigquery.Client(project=GCP_PROJECT)
-    dataset = bigquery.Dataset(f"{{GCP_PROJECT}}.{dataset_id}")
+    dataset = bigquery.Dataset(GCP_PROJECT + "." + {dataset_literal})
     dataset = client.create_dataset(dataset, exists_ok=True)
     logger.info(f"Created dataset {{dataset.dataset_id}}")
     return dataset.dataset_id'''
 
             elif operation in ("query", "run_query"):
-                query_sql = params.get("query", "SELECT 1").replace('"', '\\"')
+                query_literal = py_str_literal(str(params.get("query", "SELECT 1")))
                 return f'''@task(retries=3, retry_delay_seconds=30, timeout_seconds=1800)
-def {task_id}():
+def {name}():
     """Run BigQuery query"""
     client = bigquery.Client(project=GCP_PROJECT)
-    results = client.query("{query_sql}").result()
+    results = client.query({query_literal}).result()
     logger.info(f"Query completed: {{results.total_rows}} rows")
     return results.total_rows'''
 
         if provider_lower == "snowflake":
-            sql = params.get("sql", params.get("query", f"-- TODO: {action}"))
+            sql = str(params.get("sql", params.get("query", f"-- TODO: {action}")))
+            sql_line = py_str_literal("SQL: " + sql)
             return f'''@task(retries=3, retry_delay_seconds=30, timeout_seconds=600)
-def {task_id}():
-    """Execute Snowflake: {action}"""
+def {name}():
+    """Execute Snowflake: {doc_action}"""
     # TODO: connect via snowflake.connector
-    logger.info("SQL: {sql}")
+    logger.info({sql_line})
     return True'''
 
+    action_line = py_str_literal("Action: " + action)
+    params_line = py_str_literal(f"Params: {params!r}")
     return f'''@task(retries=2, retry_delay_seconds=30)
-def {task_id}():
-    """Generic task: {action}"""
-    logger.info("Action: {action}")
-    logger.info("Params: {params!r}")
+def {name}():
+    """Generic task: {doc_action}"""
+    logger.info({action_line})
+    logger.info({params_line})
     return True'''
 
 
-def _generate_flow(contract_id: str, contract_name: str, tasks: List[Dict[str, Any]]) -> str:
-    flow_name = _sanitize_name(contract_id)
+def _generate_flow(
+    flow_name: str,
+    contract_name: str,
+    tasks: List[Dict[str, Any]],
+    names: Optional[Dict[str, str]] = None,
+) -> str:
     task_executions = []
     for task_spec in tasks:
-        task_id = task_spec.get("taskId")
-        task_executions.append(f"    {task_id}_result = {task_id}()")
+        name = name_of(task_id(task_spec), names)
+        task_executions.append(f"    {name}_result = {name}()")
 
     task_exec_str = "\n".join(task_executions)
 
     return f'''# Flow definition
 @flow(
-    name="{flow_name}",
-    description="{contract_name}",
+    name={py_str_literal(flow_name)},
+    description={py_str_literal(contract_name)},
     retries=1,
     retry_delay_seconds=60,
 )
 def {flow_name}_flow():
-    """{contract_name} flow."""
+    """{escape_for_docstring(contract_name)} flow."""
 {task_exec_str}
     logger.info("Flow completed successfully")
     return True'''
 
 
-def _generate_deployment(contract_id: str, contract_name: str, schedule: str, timezone: str) -> str:
-    flow_name = _sanitize_name(contract_id)
-    cron_schedule = convert_schedule_to_cron(schedule)
+def _generate_deployment(flow_name: str, contract_id: str, schedule: str, timezone: str) -> str:
+    cron_schedule = py_str_literal(convert_schedule_to_cron(schedule))
+    deployment_name = py_str_literal(f"{flow_name}-deployment")
 
     return f"""# Deployment configuration
 if __name__ == "__main__":
     deployment = Deployment.build_from_flow(
         flow={flow_name}_flow,
-        name="{flow_name}-deployment",
+        name={deployment_name},
         version="1.0",
-        tags=["fluid", "auto-generated", "{contract_id}"],
+        tags=["fluid", "auto-generated", {py_str_literal(contract_id)}],
         schedule=CronSchedule(
-            cron="{cron_schedule}",
-            timezone="{timezone}",
+            cron={cron_schedule},
+            timezone={py_str_literal(timezone)},
         ),
         work_queue_name="default",
     )
