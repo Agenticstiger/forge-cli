@@ -25,6 +25,7 @@ from fluid_build.providers.common.codegen_utils import (
     json_literal,
     py_str_literal,
     task_identifier,
+    task_upstream_ids,
 )
 
 logger = logging.getLogger(__name__)
@@ -177,7 +178,7 @@ def _resolve_dependencies(
     op_names: Sequence[str],
     op_name_by_task_id: Dict[str, str],
 ) -> Dict[str, Tuple[List[str], List[str]]]:
-    """Resolve each task's ``dependsOn`` into (kept op names, skipped raw ids).
+    """Resolve each task's ``dependsOn`` and ``dependencies`` into (kept op names, skipped raw ids).
 
     Resolved ONCE and shared by the ``ins`` keys and the ``@job`` call kwargs,
     so the two sides cannot disagree about which dependencies exist or what they
@@ -194,7 +195,7 @@ def _resolve_dependencies(
     for task, op_name in zip(tasks, op_names, strict=False):
         kept: List[str] = []
         skipped: List[str] = []
-        for dep in task.get("dependsOn") or []:
+        for dep in task_upstream_ids(task):
             raw_dep = str(dep or "")
             dep_name = op_name_by_task_id.get(raw_dep)
             if dep_name is None or dep_name == op_name:

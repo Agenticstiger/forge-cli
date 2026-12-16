@@ -175,12 +175,16 @@ def _apply_with_provider(args, data: dict, logger: logging.Logger) -> dict:
 
 
 def _register_acquisition_policies(data: dict, logger: logging.Logger) -> None:
-    """Acquisition pattern: register retention + alert + cost policies.
+    """Acquisition pattern: write a contract's policy files, when ``data`` carries the contract.
 
-    Bronze acquisition contracts emit retention sweeper schedules,
-    alerter-channel config, PII-masking actions for classified columns, and
-    cost-budget guards. These land under ``.fluid/policies/<contract-id>/``
-    and are picked up at next apply by the acquisition runtime.
+    For a Bronze acquisition contract that is the ``retention`` block (as
+    ``retention.json``), the alert channels, the PII-masking actions of
+    classified columns and the cost budgets, under ``.fluid/policies/<contract-id>/``.
+    Only ``retention.json`` is read back, by ``fluid retention sweep``, which reads
+    the contract too and needs the two to agree; this command does not run the sweep.
+
+    The bindings files ``fluid generate artifacts`` and ``fluid policy compile`` write
+    carry no contract, so ``fluid policy-apply`` of either registers nothing here.
     """
     try:
         contract = data.get("contract") or {}

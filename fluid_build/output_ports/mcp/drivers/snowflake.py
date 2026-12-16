@@ -219,6 +219,10 @@ class SnowflakeDriver(EngineDriver):
                 "SnowflakeDriver requires SNOWFLAKE_PASSWORD or "
                 "SNOWFLAKE_PRIVATE_KEY_PATH in the environment."
             )
+        # the sign-in reaches Snowflake and nothing else: no cloud platform probe
+        from fluid_build.providers._snowflake_sign_in import connector_arguments
+
+        kwargs.update(connector_arguments())
         # Drop None-valued kwargs so the connector applies its own defaults.
         kwargs = {k: v for k, v in kwargs.items() if v is not None}
         connection = snowflake.connector.connect(**kwargs)

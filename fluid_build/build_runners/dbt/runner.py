@@ -834,14 +834,16 @@ def _refuse_unreadable_aws_credentials(
     )
 
 
-def _container_env() -> Dict[str, str]:
+def _container_env(adapter: Optional[str] = None) -> Dict[str, str]:
     """What the container gets: the dbt environment, without the host-only AWS
     settings, pip's (a project .env must not choose the index) or the
     interpreter's. A ``PYTHON*`` name passes only when it is one forge sets
     (``DBT_ENV_EXACT_KEYS``) or the operator forwards it (``FLUID_DBT_FORWARD_ENV``):
-    a project .env must not steer the Python that runs pip and dbt."""
+    a project .env must not steer the Python that runs pip and dbt. For the
+    ``snowflake`` adapter, the switch that turns the connector's cloud platform
+    probe off too (:mod:`fluid_build.providers._snowflake_sign_in`)."""
     forwarded = _user_configured_forward_env()
-    return {
+    env = {
         key: value
         for key, value in _collect_dbt_container_env().items()
         if key not in _HOST_ONLY_AWS_ENV
@@ -852,6 +854,21 @@ def _container_env() -> Dict[str, str]:
             or _env_is_user_forwarded(key, forwarded)
         )
     }
+    if adapter == "snowflake":
+        from fluid_build.providers._snowflake_sign_in import child_environment
+
+        child_environment(env)
+    return env
+
+
+def _host_env() -> Dict[str, str]:
+    """This process's environment for the dbt child process (``docker`` for a run
+    in a container, which hands the container each ``-e NAME`` from it), with the
+    Snowflake connector's cloud platform probe off: only that connector reads the
+    switch (:mod:`fluid_build.providers._snowflake_sign_in`)."""
+    from fluid_build.providers._snowflake_sign_in import child_environment
+
+    return dict(child_environment(dict(os.environ)))
 
 
 def _build_containerized_dbt_command(
@@ -871,7 +888,7 @@ def _build_containerized_dbt_command(
     # ``-e KEY`` (no ``=value``) tells docker to inherit the value from the current
     # process env. That keeps secrets out of argv (visible via ``ps``) and out of
     # the command-log line printed by ``cprint``.
-    env_keys = sorted(_container_env())
+    env_keys = sorted(_container_env(adapter))
     container_args = _rewrite_dbt_args_for_container(args, project_dir, profiles_dir)
 
     cmd = [
@@ -1502,6 +1519,7 @@ def execute_dbt_build(
                         cwd=contract_dir,
                         capture_output=no_output,
                         text=True,
+                        env=_host_env(),
                     )
 
                     duration = time.time() - start_time

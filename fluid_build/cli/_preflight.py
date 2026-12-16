@@ -53,10 +53,9 @@ import platform as _platform
 import re
 import shutil
 import sys
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from types import SimpleNamespace
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 #: The report's format. A field is only ever added under this name; a change that
 #: removes or renames one bumps it, as pip's inspect report does.
@@ -1446,28 +1445,12 @@ def _snowflake_connection() -> Any:
     )
 
 
-#: snowflake-connector-python 5 probes the cloud it runs on at every sign-in, for its
-#: telemetry: instance metadata endpoints, and an STS ``GetCallerIdentity`` with this
-#: machine's AWS credentials. ``true`` turns that off; the connector reads it at sign-in.
-_SNOWFLAKE_NO_PLATFORM_PROBE = "SNOWFLAKE_DISABLE_PLATFORM_DETECTION"
-
-
-@contextmanager
-def _without_platform_probe() -> Iterator[None]:
-    """The identity check touches Snowflake and nothing else, so the connector's platform
-    probe is off while it signs in, unless the operator set the variable themselves."""
-    if _SNOWFLAKE_NO_PLATFORM_PROBE in os.environ:
-        yield
-        return
-    os.environ[_SNOWFLAKE_NO_PLATFORM_PROBE] = "true"
-    try:
-        yield
-    finally:
-        os.environ.pop(_SNOWFLAKE_NO_PLATFORM_PROBE, None)
-
-
 def _snowflake_identity() -> str:
-    with _without_platform_probe(), _snowflake_connection() as conn:
+    # The identity check touches Snowflake and nothing else: the connector's cloud platform
+    # probe is off while it signs in, unless the operator set the switch themselves.
+    from fluid_build.providers._snowflake_sign_in import probe_off
+
+    with probe_off(), _snowflake_connection() as conn:
         rows = conn.execute("SELECT CURRENT_USER(), CURRENT_ROLE()")
     if not rows:
         raise SnowflakeSignInRefused("snowflake-identity-unanswered")

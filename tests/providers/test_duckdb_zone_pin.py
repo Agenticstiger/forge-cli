@@ -38,7 +38,7 @@ class _Refusing:
 
 @pytest.fixture(autouse=True)
 def _report_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_duckdb_compat, "_ZONE_SETTING_REPORTED", False)
+    monkeypatch.setattr(_duckdb_compat, "_REPORTED", set())
 
 
 def test_the_zone_of_the_connection_and_of_its_cursors_is_utc() -> None:

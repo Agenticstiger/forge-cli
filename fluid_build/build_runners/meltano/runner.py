@@ -198,6 +198,15 @@ def _private_singer_config(config: Dict[str, Any], workdir: Path, name: str) -> 
         yield path
 
 
+def _singer_env() -> Dict[str, str]:
+    """This process's environment for a Singer tap or target: one for Snowflake signs in with
+    snowflake-connector-python, so the connector's cloud platform probe is off
+    (:mod:`fluid_build.providers._snowflake_sign_in`)."""
+    from fluid_build.providers._snowflake_sign_in import child_environment
+
+    return dict(child_environment(dict(os.environ)))
+
+
 def invoke_tap(
     binary: str,
     *,
@@ -239,6 +248,7 @@ def invoke_tap(
             text=True,
             timeout=timeout_seconds,
             check=False,
+            env=_singer_env(),
         )
     return collect_singer_output(stream_singer_messages(iter(proc.stdout.splitlines()))) | {
         "exit_code": proc.returncode,
@@ -274,6 +284,7 @@ def discover_tap_catalog(
                 text=True,
                 timeout=timeout_seconds,
                 check=False,
+                env=_singer_env(),
             )
         except subprocess.TimeoutExpired:
             return None
@@ -463,6 +474,7 @@ def invoke_target(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            env=_singer_env(),
         )
         try:
             _stdout, stderr = proc.communicate(input=singer_input, timeout=timeout_seconds)
@@ -705,6 +717,8 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
             dlq_cfg,
             run_id=ctx.run_id,
             default_root=Path(ctx.workdir) / ".fluid",
+            product_id=ctx.product_id,
+            build_id=ctx.build_id,
         )
         quality_gates = (
             ctx.contract.get("builds", [{}])[0]

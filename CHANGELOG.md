@@ -7,12 +7,136 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`fluid validate` warns about an orchestration task the Airflow scheduler cannot render.** The
+  renderer makes operators of `provider_action` tasks only, and `fluid generate schedule` refuses a
+  contract whose `orchestration.tasks` holds a task of another type (`bash`, `python`, `sensor` and
+  the rest of the schema's list), naming it. `validate` passed such a contract. It now warns for each
+  task (`ERR_CONTRACT_UNRENDERED_ORCHESTRATION_TASK`, pointing at the task's `type`), so `--strict`
+  fails on it, as it does on any warning. The scheduler is the contract's `orchestration.engine`, or
+  Airflow when none is named and a build is scheduled, as `generate schedule` picks it.
+- `fluid retention sweep --json` names the state folders (`runs`, `logs`, `lineage`, `dlq`) that are
+  links, and where each points, as `followed_links`.
+- `fluid retention sweep --state-root` with no contract named says, under `notes` in the report, when a
+  `contract.fluid.yaml` sits in the working folder: a named state root does not read it, so a
+  retention it declares does not apply. The exit code is unchanged.
+
+### Changed
+
+- Snowflake products apply with the `snowflakedb/snowflake` OpenTofu provider 2.25 (was 2.23).
+  The emitter writes `column.not_null` in place of `column.nullable`, which 2.24 removed (a module
+  with `nullable` failed `tofu validate` on any workspace that resolved 2.24), and adopts an
+  existing table by its quoted path `"DB"."SCHEMA"."TABLE"` in place of `DB|SCHEMA|TABLE`. It
+  leaves the five table properties 2.24 added and forge never sets (`is_transient`,
+  `change_tracking`, `enable_schema_evolution`, `error_logging`, `row_timestamp`) as Snowflake has
+  them: `tofu import` reads `is_transient = "false"` where the module reads `"default"`, so adopting
+  an existing table with `fluid apply` planned to replace it, a drop of its rows. forge-cli now
+  ships the provider's lock file (`fluid_build/iac/providers/locks/snowflake.terraform.lock.hcl`, 2.25.0 for
+  Linux, macOS and Windows), so `tofu init` installs exactly the tested release and
+  checks it against the recorded checksums; the pin holds one minor (`~> 2.25.0`) and moves with
+  the lock.
+
 ### Fixed
 
+- A Snowflake login built from credentials an MCP caller sent inline no longer probes this
+  host's cloud identity on snowflake-connector-python 5.x. Its Rust core ignores
+  `platform_detection_timeout_seconds` and signed an STS `GetCallerIdentity` with this host's AWS
+  credentials; the login now also sets `disable_platform_detection`, which 5.x reads and 4.x
+  ignores.
+- The live OpenTofu test tiers no longer drop each other's objects. Every live name carries a
+  token unique to the process that made it, and the session sweep of each cloud (Snowflake, AWS,
+  GCP) drops its own run's objects and another run's only once they are older than
+  `FLUID_IAC_LIVE_SWEEP_AFTER_HOURS` (12 by default); an object whose age the service does not
+  report is kept. A sweep used to drop every `fluid-iactest-*` bucket and every
+  `FLUID_IACTEST_*` database in the account, including those of a run still in flight. Each sweep
+  prints what it dropped, kept and could not drop. `FLUID_IAC_LIVE_NAME_PREFIX` now applies to all
+  three clouds.
+- The live Snowflake tier signs in with a key pair (`SNOWFLAKE_PRIVATE_KEY_PATH` or
+  `SNOWFLAKE_PRIVATE_KEY`, with `SNOWFLAKE_PRIVATE_KEY_PASSPHRASE`), as the provider does; it
+  read only a password. The GCP live tier starts `tofu` with the GCP plugin's environment; it got
+  the Snowflake one, which keeps no `GOOGLE_*` variable.
+- **`fluid retention sweep` no longer deletes a build's cursors and watermarks.** It aged every file
+  under `runs/<product>`, so a build that runs less often than its `runState` period (30 days by
+  default) lost its cursors, and its next run read the whole source again; an append build then
+  loaded every row a second time. Only run records are aged now (`runs/<product>/<build>/runs/`,
+  and the folder an Iceberg publish keeps its record in). Cursors, watermarks, a streaming build's
+  apply lock and any other file are kept. A link is aged by its own time, not its target's.
+- **A dead letter is swept at the period of the product that wrote it.** The DuckDB and Meltano
+  runners leave `dlq/<run-id>/.owner` naming the product. Run records age out at `runState` before
+  dead letters do, so a dead letter's owner was unknown for most of its life and it was held for the
+  longest `dlq` period any product declared. A marker that does not hold up is ignored, and a run
+  id two products wrote under leaves no owner, so no marker causes an earlier deletion than a
+  declaration. Folders written before this keep the old rule.
+- An orchestration task's `dependencies` (the key the schema declares) are read as well as
+  `dependsOn`, by the Airflow renderer, the Dagster scheduler, the Dagster and Prefect generators of
+  the AWS and GCP providers, the Dagster generator of the Snowflake provider and the AWS planner.
+  The Prefect scheduler reads both keys only to check that each edge names a task: the flow it
+  generates orders no task. An edge written in the schema's spelling was dropped and the DAG said
+  "No dependencies defined". A single id written without a list counts as one edge (the Airflow
+  renderer and the AWS planner read its characters one by one).
+- A GCP plan whose Composer DAG cannot be rendered fails (`fluid plan`, `generate iac`, `apply`)
+  instead of planning a deployment with no content that the apply skipped.
+- `fluid ship --explain` plans stage 11 (schedule-sync) as `skip` for a contract that names an
+  engine but whose builds are all started by a person, an event or the platform: no DAG is
+  written and stage 3 removes the empty folder.
+- `fluid policy-apply` removes the `retention.json` an earlier run wrote when the contract drops
+  its `retention` block, and its text says what it writes: only `retention.json` is read back (by
+  `fluid retention sweep`).
+- The BigQuery load pins the DuckDB session zone to UTC once connected, as every other landing
+  connection does, not as a start-up option.
 - `fluid ship` and `fluid generate artifacts` treat a GitHub merge-queue build
   (`GITHUB_EVENT_NAME=merge_group`) as a change-request build, as they do a pull-request build:
   a merge group runs the queued pull requests' code on a branch of the base repository before
   any of it merges, so `custom-scaffold` no longer renders a contract's bundle templates there.
+
+### Security
+
+- The sign-ins forge makes to Snowflake turn off the connector's cloud platform probe: the
+  provider's connection (`fluid apply`, `fluid verify`, `fluid auth`, `fluid doctor --live`), the
+  DDL import, the MCP output port, dbt on this machine and in a container, a dlt load and its row
+  counts, a Singer tap or target, a PyAirbyte load, SnowSQL under `fluid auth`, `soda scan` under
+  `fluid test` and an OpenTofu run. At each sign-in, snowflake-connector-python and the OpenTofu
+  provider's driver probed instance metadata endpoints and signed an AWS STS `GetCallerIdentity`
+  with this machine's AWS credentials, which runs a configured `credential_process`. An operator who
+  sets `SNOWFLAKE_DISABLE_PLATFORM_DETECTION` to `false` (or `0`, `off`, `no`) keeps the probe; a
+  project's files may not set it.
+- With no Snowflake user configured, the credential resolver no longer takes the operating
+  system's login name for one: it reads no setting from `USER`, `LOGNAME`, `LOGIN` or `USERNAME`,
+  in the environment or in a project `.env`.
+- A project `.env` may not set `SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER` (or
+  `SNOWFLAKE__WORKLOAD_IDENTITY_PROVIDER`), which chooses which of the operator's identities a
+  workload identity sign-in uses. The Snowflake sign-in no longer reads the bare
+  `WORKLOAD_IDENTITY_PROVIDER`, which other tools use for a Google Cloud provider.
+
+### Upgrade notes
+
+- **The first `fluid plan` or `fluid apply` of a Snowflake product applied with an earlier
+  release upgrades its OpenTofu state** (the provider's own state upgrade moves each table's id
+  and `nullable`; nothing in Snowflake is recreated). An earlier release cannot read that state
+  afterwards. To be able to go back, keep a copy of the state before the first run with this
+  release (a local `terraform.tfstate`, or the S3 object's previous version).
+  A saved plan made by an earlier release also holds the earlier provider's lock, so `tofu init`
+  refuses it: run `fluid plan` again.
+- **The retention sweep keeps cursors and watermarks.** `retention.runState` now covers run
+  records only. A product that is retired keeps a few hundred bytes of state per stream.
+- **A non-`provider_action` task in `orchestration.tasks` is a validate warning.** `--strict` (the
+  default of `fluid ship` stage 1) fails on it. Remove the task or run it outside the DAG.
+- **A GCP contract with a Composer environment and a task the renderer refuses fails the plan.**
+  `fluid plan`, `generate iac` and `apply` now fail instead of planning a deployment with no
+  content.
+- **A `dependencies` entry that names no task is an error.** It gets the "depends on non-existent
+  task" error that a `dependsOn` entry always got.
+- The operating system's login name (`USER`, `LOGNAME`, `LOGIN` or `USERNAME`) is no longer
+  taken for the Snowflake user, or for any other setting forge reads under a bare name. A setup
+  that signed in with no `SNOWFLAKE_USER` set, because the login name matched the Snowflake user,
+  now stops with "Snowflake user not specified": set `SNOWFLAKE_USER`.
+- A project `.env` no longer sets `SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER`: `fluid` warns and
+  leaves it out. Set it in the shell or CI environment that runs `fluid`, under that name: the
+  bare `WORKLOAD_IDENTITY_PROVIDER` is no longer read for Snowflake.
+- `fluid` now turns the Snowflake connector's cloud platform probe off. To keep it, set
+  `SNOWFLAKE_DISABLE_PLATFORM_DETECTION=false` in the shell or CI environment; a project `.env`
+  may not set it.
 
 ## [0.50.2] - 2026-12-15
 

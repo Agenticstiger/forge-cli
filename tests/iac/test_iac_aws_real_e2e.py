@@ -42,7 +42,6 @@ from fluid_build.iac.providers import aws_adoption
 
 from .conftest import (
     AWS_LIVE_ENABLED,
-    AWS_LIVE_PREFIX,
     AWS_LIVE_SKIP_REASON,
     aws_iceberg_contract,
     aws_real_boto,

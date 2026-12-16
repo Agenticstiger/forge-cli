@@ -626,19 +626,35 @@ def emits(opts: ShipOptions, key: str) -> bool:
 def schedules_expected(opts: ShipOptions) -> bool:
     """Whether stage 3 writes schedule DAGs for this contract, by the rule
     ``generate artifacts`` applies (an ``orchestration.engine``, or a build with
-    ``execution.trigger.schedule``). Only ``--explain`` asks; a run looks."""
+    ``execution.trigger.schedule``), and then by the rule ``generate schedule`` applies to a
+    contract that names an engine: no DAG is written when every build is started by a person,
+    an event or its own platform, and stage 3 removes the empty folder, so stage 11 has
+    nothing to mirror. Hand-declared ``orchestration.tasks`` always get a DAG. Only
+    ``--explain`` asks; a run looks."""
     from fluid_build.forge.core.artifact_fanout import (
         FanoutError,
         _load_schedule_contract,
+        _orchestration_engine,
         _schedule_skip_reason,
     )
+    from fluid_build.schedulers.airflow import fluid_apply
 
     with _quiet_probe():
         try:
             contract = _load_schedule_contract(Path(opts.contract), opts.env, logging.getLogger())
         except FanoutError:  # a contract stage 3 cannot load fails stage 3 itself
             return False
-        return _schedule_skip_reason(contract) is None
+        if contract is None or _schedule_skip_reason(contract) is not None:
+            return False
+        if fluid_apply.has_explicit_tasks(contract):
+            return True
+        # Only the Airflow DAGs keep a stream running, as in ``generate schedule``.
+        engine = _orchestration_engine(contract) or fluid_apply.DEFAULT_ENGINE
+        keepalive = engine == fluid_apply.DEFAULT_ENGINE
+        return not (
+            fluid_apply.runs_only_outside_schedulers(contract, keepalive=keepalive)
+            or fluid_apply.nothing_to_schedule(contract, keepalive=keepalive)
+        )
 
 
 def _effective_build_id(opts: ShipOptions) -> str:

@@ -21,7 +21,9 @@ from fluid_build.credentials.protected_env import (
     ENDPOINT_CREDENTIAL_GROUPS,
     NOT_PROCESS_ENV,
     PROTECTED_ENV_KEYS,
+    EndpointGroup,
     is_protected_env_key,
+    refused_project_authenticators,
     unpaired_endpoints,
 )
 
@@ -441,6 +443,7 @@ CONFIRMED_PROTECTED = [
     "PYTHONPATH",
     "LD_PRELOAD",
     "NODE_OPTIONS",
+    "SNOWFLAKE_DISABLE_PLATFORM_DETECTION",
 ]
 
 
@@ -455,3 +458,28 @@ def test_a_confirmed_project_variable_stays_loadable(name: str) -> None:
 def test_a_confirmed_operator_variable_stays_protected(name: str) -> None:
     assert is_protected_env_key(name)
     assert name not in DOTENV_LOADABLE
+
+
+def test_a_project_file_never_sets_an_identity_setting_whatever_endpoint_is_in_effect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An identity setting chooses which of the operator's identities signs in: it is refused next
+    # to the operator's endpoint too, in a group whose authenticators are checked only next to a
+    # project endpoint.
+    from fluid_build.credentials import protected_env
+
+    group = EndpointGroup(
+        service="Garden",
+        endpoints=("GARDEN_HOST",),
+        credentials=("GARDEN_PASSWORD",),
+        ambient=False,
+        read_by="the garden client",
+        authenticators=("GARDEN_AUTHENTICATOR",),
+        project_authenticators=("password",),
+        identity_settings=("GARDEN_IDENTITY_PROVIDER",),
+    )
+    monkeypatch.setattr(protected_env, "ENDPOINT_CREDENTIAL_GROUPS", (group,))
+    project = {"GARDEN_IDENTITY_PROVIDER": "AWS", "GARDEN_AUTHENTICATOR": "oauth"}
+    operator = {"GARDEN_HOST": "beds.garden.example"}
+
+    assert refused_project_authenticators(project, operator) == {"GARDEN_IDENTITY_PROVIDER": group}

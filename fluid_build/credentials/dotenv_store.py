@@ -379,6 +379,18 @@ def _warn_refused_authenticators(
     if not new:
         return
     _WARNED_PROTECTED_KEYS.update((key, str(sources[key])) for key in new)
+    identities = [key for key in new if key.strip().upper() in refused[key].identity_settings]
+    if identities:
+        logger.warning(
+            "Ignored %s from project dotenv files: %s. %s which of your identities signs in, so "
+            "a project file may not set %s. If you mean to sign in that way, export it in your "
+            "shell or CI environment.",
+            "1 sign-in setting" if len(identities) == 1 else f"{len(identities)} sign-in settings",
+            ", ".join(f"{key} ({sources[key].name})" for key in identities),
+            "It chooses" if len(identities) == 1 else "They choose",
+            "it" if len(identities) == 1 else "them",
+        )
+    new = [key for key in new if key not in identities]
     for service in sorted({refused[key].service for key in new}):
         keys = [key for key in new if refused[key].service == service]
         one = len(keys) == 1

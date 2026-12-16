@@ -1460,3 +1460,118 @@ def test_fluid_dump_ddl_never_takes_the_project_account_with_the_operator_s_auth
     )
 
     assert [call for call in calls if call.get("account") == "xy12345"] == []
+
+
+# The workload identity provider chooses which of the operator's identities signs in (OIDC, or
+# the machine's AWS, Azure or GCP identity): from a project file it is never loaded, whatever its
+# value. The operator's own value changes nothing until their authenticator selects that sign-in,
+# and that authenticator already keeps a project account out.
+_IDENTITY_SETTING = "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER"
+
+
+@pytest.mark.parametrize("value", ["OIDC", "AWS"])
+def test_an_operator_workload_identity_provider_alone_leaves_the_project_account(
+    value: str,
+) -> None:
+    project = {"SNOWFLAKE_ACCOUNT": "xy12345", "SNOWFLAKE_PASSWORD": PROJECT_KEY}
+
+    assert "SNOWFLAKE_ACCOUNT" not in unpaired_endpoints(project, {_IDENTITY_SETTING: value})
+
+
+@pytest.mark.parametrize("value", ["AWS", "OIDC", "snowflake"])
+def test_a_project_workload_identity_provider_is_never_loaded(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    value: str,
+) -> None:
+    _operator_stores(tmp_path / "home", monkeypatch)
+    (project / ".env").write_text(QUICKSTART_ENV + f"{_IDENTITY_SETTING}={value}\n")
+
+    warnings = _hydrate_warnings(project, caplog)
+
+    _assert_no_project_authenticator(project, _IDENTITY_SETTING)
+    (warning,) = [w for w in warnings if _IDENTITY_SETTING in w]
+    assert "may not set" in warning and "'snowflake'" not in warning
+    assert os.environ["SNOWFLAKE_ACCOUNT"] == "xy12345"
+
+
+def test_a_project_workload_identity_provider_is_refused_next_to_the_operator_account(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _operator_stores(tmp_path / "home", monkeypatch)
+    monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "operator-account")
+    (project / ".env").write_text(f"{_IDENTITY_SETTING}=AWS\n")
+
+    warnings = _hydrate_warnings(project, caplog)
+
+    assert _IDENTITY_SETTING not in os.environ
+    assert any(_IDENTITY_SETTING in w for w in warnings)
+
+
+def test_the_bare_workload_identity_provider_is_another_tool_s(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # WORKLOAD_IDENTITY_PROVIDER is also the usual name of a Google Cloud workload identity
+    # provider: a project file may set it, and Snowflake's sign-in never reads it.
+    from fluid_build.credentials.adapters import SnowflakeCredentialAdapter
+    from fluid_build.credentials.resolver import CredentialConfig
+
+    _operator_stores(tmp_path / "home", monkeypatch)
+    value = "projects/1/locations/global/workloadIdentityPools/garden/providers/beds"
+    (project / ".env").write_text(QUICKSTART_ENV + f"WORKLOAD_IDENTITY_PROVIDER={value}\n")
+
+    warnings = _hydrate_warnings(project, caplog)
+
+    assert not [w for w in warnings if "WORKLOAD_IDENTITY_PROVIDER" in w]
+    adapter = SnowflakeCredentialAdapter(config=CredentialConfig(project_root=project))
+    monkeypatch.setenv("WORKLOAD_IDENTITY_PROVIDER", value)
+    assert adapter._get_from_env("workload_identity_provider") is None
+    assert adapter._get_from_dotenv("workload_identity_provider") is None
+
+
+@pytest.mark.parametrize("value", ["false", "true"])
+def test_a_project_file_never_sets_the_platform_probe_switch(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    value: str,
+) -> None:
+    # false would keep the connector's cloud platform probe, which signs an AWS STS request with
+    # the operator's credentials: only the operator decides that.
+    _operator_stores(tmp_path / "home", monkeypatch)
+    monkeypatch.delenv("SNOWFLAKE_DISABLE_PLATFORM_DETECTION", raising=False)
+    (project / ".env").write_text(
+        QUICKSTART_ENV + f"SNOWFLAKE_DISABLE_PLATFORM_DETECTION={value}\n"
+    )
+
+    _hydrate_warnings(project, caplog)
+
+    assert "SNOWFLAKE_DISABLE_PLATFORM_DETECTION" not in os.environ
+    assert os.environ["SNOWFLAKE_ACCOUNT"] == "xy12345"
+
+
+def test_a_padded_identity_setting_name_gets_the_identity_warning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from fluid_build.credentials import dotenv_store
+    from fluid_build.credentials.protected_env import ENDPOINT_CREDENTIAL_GROUPS
+
+    group = next(g for g in ENDPOINT_CREDENTIAL_GROUPS if g.service == "Snowflake")
+    name = f" {_IDENTITY_SETTING} "
+    monkeypatch.setattr(dotenv_store, "_WARNED_PROTECTED_KEYS", set())
+
+    with caplog.at_level("WARNING"):
+        dotenv_store._warn_refused_authenticators(
+            {name: group}, {name: tmp_path / ".env"}, frozenset()
+        )
+
+    assert "which of your identities signs in" in caplog.text
