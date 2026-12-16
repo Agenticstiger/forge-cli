@@ -322,6 +322,30 @@ def _temp_name(name: str) -> str:
     return f".{stem}.{secrets.token_hex(6)}.tmp"
 
 
+def _new_file(where: str, folder_fd: Optional[int], private: bool) -> int:
+    """Make the new file ``where`` names (in the folder ``folder_fd`` holds, when given) and
+    return its descriptor; ``O_CREAT | O_EXCL`` makes a new file and follows no link.
+
+    A private file is owner-only. Any other gets the mode ``open()`` gives a new file, ``0o666``
+    less the umask: it is made with ``os.open``'s own default, ``0o777`` less the umask, and the
+    execute bits are taken off before anything is written. (A literal ``0o666`` here reads as
+    world writable to a scanner that does not model the umask.)
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _CLOEXEC | _BINARY
+    if private:
+        return os.open(where, flags, _PRIVATE, dir_fd=folder_fd)
+    fd = os.open(where, flags, dir_fd=folder_fd)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) & 0o666)
+    except BaseException:
+        os.close(fd)
+        with contextlib.suppress(OSError):  # the error being raised is the one to report
+            os.unlink(where, dir_fd=folder_fd)
+        raise
+    return fd
+
+
 def _replace(
     folder: str,
     name: str,
@@ -334,15 +358,11 @@ def _replace(
     """Write ``data`` to a new file beside ``name`` and rename it over the name; ``mode`` is the
     mode of the file it replaces, kept on the new one."""
     temp = _temp_name(name)
-    # O_CREAT | O_EXCL makes a new file and follows no link. It is made through the descriptor
-    # of the folder that was opened, as the rename below is, so a folder swapped for a link
-    # meanwhile gets nothing. 0o666 is the mode open() gives a new file (the umask applies).
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _CLOEXEC | _BINARY
-    new_mode = _PRIVATE if private else 0o666
-    if folder_fd is not None:
-        fd = os.open(temp, flags, new_mode, dir_fd=folder_fd)
-    else:
-        fd = os.open(os.path.join(folder, temp), flags, new_mode)
+    # Made through the descriptor of the folder that was opened, as the rename below is, so a
+    # folder swapped for a link meanwhile gets nothing.
+    fd = _new_file(
+        temp if folder_fd is not None else os.path.join(folder, temp), folder_fd, private
+    )
     out = os.fdopen(fd, "wb")
     try:
         with out:

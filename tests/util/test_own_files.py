@@ -59,6 +59,23 @@ def test_a_new_file_gets_the_mode_open_gives_it_with_its_folders(project, umask_
     assert sorted(os.listdir(written.parent)) == ["beds.svg"]
 
 
+@pytest.mark.parametrize("umask", [0o002, 0o022, 0o077])
+def test_a_new_file_gets_the_mode_open_gives_it_under_any_umask(project, umask: int) -> None:
+    """Under any umask a new file gets what ``open()`` gives one in the same place, never an
+    execute bit."""
+    root, _ = project
+    old = os.umask(umask)
+    try:
+        write_text("runtime/beds.txt", "rows")
+        with open(root / "runtime" / "seeds.txt", "x"):  # what open() gives
+            pass
+    finally:
+        os.umask(old)
+    made = stat.S_IMODE((root / "runtime" / "beds.txt").stat().st_mode)
+    assert made == stat.S_IMODE((root / "runtime" / "seeds.txt").stat().st_mode)
+    assert made == 0o666 & ~umask
+
+
 def test_a_private_new_file_is_owner_only(project, umask_022) -> None:
     root, _ = project
     write_text(".claude/settings.local.json", "{}", private=True)
