@@ -363,6 +363,53 @@ def test_a_failed_write_leaves_no_file_behind(project) -> None:
     assert sorted(os.listdir(root / "runtime")) == ["report.html"]
 
 
+@pytest.mark.parametrize("private", [False, True], ids=["umask", "private"])
+def test_a_folder_swapped_for_a_link_after_it_is_opened_gets_nothing(
+    project, monkeypatch: pytest.MonkeyPatch, private: bool
+) -> None:
+    """The new file is made and renamed through the descriptor of the folder that was opened,
+    so a folder swapped for a link to another place meanwhile gets nothing written there."""
+    root, outside = project
+    if not own_files._DIR_FD:
+        pytest.skip("the walk by path has no descriptor to hold")
+    (root / "runtime").mkdir()
+    open_folder = own_files._open_folder
+
+    def open_then_swap(*args, **kwargs):
+        fd = open_folder(*args, **kwargs)
+        (root / "runtime").rename(root / "runtime.old")
+        (root / "runtime").symlink_to(outside, target_is_directory=True)
+        return fd
+
+    monkeypatch.setattr(own_files, "_open_folder", open_then_swap)
+    write_text("runtime/report.html", "harvest totals", private=private)
+    assert sorted(os.listdir(outside)) == ["notes.txt"]
+    assert (root / "runtime.old" / "report.html").read_text() == "harvest totals"
+
+
+@pytest.mark.parametrize("private", [False, True], ids=["umask", "private"])
+def test_the_file_made_beside_a_long_name_fits_where_the_name_fits(
+    project, monkeypatch: pytest.MonkeyPatch, private: bool
+) -> None:
+    """The name of the new file made beside the target is cut by bytes, not letters: a name of
+    255 bytes, the most most file systems take, gets a new file beside it of 255 bytes at most."""
+    root, _ = project
+    name = "花" * 85  # 255 bytes in UTF-8
+    made: list = []
+    real_open = os.open
+
+    def recording_open(path, flags, *args, **kwargs):
+        if flags & os.O_CREAT:
+            made.append(os.path.basename(os.fsencode(path)))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(own_files.os, "open", recording_open)
+    write_text(f"beds/{name}", "planted", private=private)
+    assert made and all(len(new) <= 255 for new in made)
+    assert (root / "beds" / name).read_text() == "planted"
+    assert os.listdir(root / "beds") == [name]
+
+
 def test_lines_are_appended_to_a_file_of_its_own(project) -> None:
     root, _ = project
     append_text("runtime/out/apply_log.jsonl", '{"a": 1}\n')

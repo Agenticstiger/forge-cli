@@ -313,6 +313,15 @@ def _written_in_place(folder: str, name: str, folder_fd: Optional[int], data: by
         os.close(fd)
 
 
+def _temp_name(name: str) -> str:
+    """A new name beside ``name``: at most its first 100 bytes, cut where a letter ends, so a
+    name that fits the file system's limit (255 bytes on most) still fits with what is added."""
+    stem = name
+    while len(os.fsencode(stem)) > 100:
+        stem = stem[:-1]
+    return f".{stem}.{secrets.token_hex(6)}.tmp"
+
+
 def _replace(
     folder: str,
     name: str,
@@ -324,17 +333,17 @@ def _replace(
 ) -> None:
     """Write ``data`` to a new file beside ``name`` and rename it over the name; ``mode`` is the
     mode of the file it replaces, kept on the new one."""
-    temp = f".{name[:100]}.{secrets.token_hex(6)}.tmp"
-    if private:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _CLOEXEC | _BINARY
-        if folder_fd is not None:
-            fd = os.open(temp, flags, _PRIVATE, dir_fd=folder_fd)
-        else:
-            fd = os.open(os.path.join(folder, temp), flags, _PRIVATE)
-        out = os.fdopen(fd, "wb")
+    temp = _temp_name(name)
+    # O_CREAT | O_EXCL makes a new file and follows no link. It is made through the descriptor
+    # of the folder that was opened, as the rename below is, so a folder swapped for a link
+    # meanwhile gets nothing. 0o666 is the mode open() gives a new file (the umask applies).
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _CLOEXEC | _BINARY
+    new_mode = _PRIVATE if private else 0o666
+    if folder_fd is not None:
+        fd = os.open(temp, flags, new_mode, dir_fd=folder_fd)
     else:
-        # The mode open() gives a new file; "x" is O_CREAT | O_EXCL, so no link is followed.
-        out = open(os.path.join(folder, temp), "xb")  # noqa: SIM115 - closed below
+        fd = os.open(os.path.join(folder, temp), flags, new_mode)
+    out = os.fdopen(fd, "wb")
     try:
         with out:
             if mode is not None and hasattr(os, "fchmod"):
