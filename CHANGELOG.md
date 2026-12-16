@@ -174,6 +174,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   data-quality rule) then say so, with its age. The JSON report carries it as a `cache` info
   issue, and the JUnit report as a passing `cache` case that prints it. `--cache-clear` empties
   the cache whether or not the run uses it. A Databricks table was already read live.
+- **`fluid apply` writes a dbt build's contract text into the generated profile as text.** dbt
+  renders every string of `profiles.yml` as Jinja, so a Snowflake, BigQuery, Athena, Glue, Redshift,
+  Postgres or Databricks value that a contract chose (`execution.runtime.resources`, and the
+  `properties` the profile reads, such as `s3_staging_dir` and `target`) and that held
+  `{{ env_var('NAME') }}`, or any other `{{`, `{%` or `{#`, was read by dbt when it loaded the
+  profile. Such a value is now written as a Jinja literal of itself, which dbt renders back to the
+  same text, the way the generated project files already do. A contract that wrote Jinja into one of
+  these fields on purpose (`schema: "{{ env_var('USER') }}_dev"`) now gets that text as written:
+  write `{{ env.USER }}_dev`, which forge fills in. The references the profile makes to its own
+  secrets (`env_var('PGPASSWORD')`) and a Databricks catalog or schema that is exactly
+  `{{ env_var('NAME') }}` are read by dbt as before. A `{{ env.NAME }}` placeholder that names a
+  credential (a name the redactor flags, one ending in `_KEY`, `_PAT`, `_PASS` and the like, or the
+  BigQuery service account key variable) in a field the profile writes is now refused on every
+  platform, with an error that names the field and the variable, as a Databricks catalog and a
+  DuckDB path already did: `fluid apply` stops that build before dbt starts. dbt also reads a
+  `DBT_ENV_SECRET_` variable out of text written in its secret marker with no Jinja at all, so a
+  profile value that holds `DBT_ENV_SECRET`, from the contract, from a variable it names or from the
+  environment, is refused too. An AWS profile name written as Jinja is the name as written, and the
+  check that a container has the profile reads it so. A profile for a contract with plain values is
+  the same as before.
 
 ### Security
 

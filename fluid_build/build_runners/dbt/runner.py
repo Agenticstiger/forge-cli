@@ -16,6 +16,7 @@ Entry points:
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import functools
 import json
@@ -681,6 +682,10 @@ _ENV_VAR_TEMPLATE_RE = re.compile(
     r"(?:,\s*['\"]([^'\"]*)['\"]\s*)?\)\s*\}\}"
 )
 
+#: A string literal of the text it holds, ``{{ "..." }}``, which is how the profile writes a value
+#: that holds Jinja (``fluid_build.util.dbt_jinja.jinja_text``): dbt renders it back to that text.
+_JINJA_TEXT_RE = re.compile(r'\{\{ "((?:[^"\\]|\\.)*)" \}\}')
+
 
 def _digest_pinned_image(image: str, env_name: str) -> str:
     """``image`` when it is an image reference pinned by digest; ``RuntimeError`` otherwise."""
@@ -775,6 +780,14 @@ def _profile_name_value(value: Any, env: Dict[str, str]) -> Optional[str]:
     if not isinstance(value, str) or not value.strip():
         return None
     text = value.strip()
+    written = _JINJA_TEXT_RE.fullmatch(text)
+    if written is not None:
+        # A name that holds Jinja is written as a Jinja literal of itself (``inert``); dbt renders
+        # it back to the text, which is the profile's name.
+        try:
+            return codecs.decode(written.group(1).encode("ascii"), "unicode_escape").strip() or None
+        except (UnicodeError, ValueError):
+            return None
     if "{{" not in text and "{%" not in text:
         return text
     match = _ENV_VAR_TEMPLATE_RE.fullmatch(text)
