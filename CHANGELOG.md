@@ -218,6 +218,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Databricks Lakeflow check that references a product `consumes[]` does not list now stops the
   plan. List the product in `consumes[]`, or, for a product that consumes nothing, have the
   operator name it in `FLUID_QUALITY_REFERENCE_ALLOWLIST`.
+- On Windows, the reports and files that forge now writes where they are named end their lines
+  with LF, as on other systems. They were written in text mode, which turned each line ending
+  into CRLF.
 
 ## [0.50.2] - 2026-12-15
 
