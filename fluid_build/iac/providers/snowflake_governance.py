@@ -70,11 +70,8 @@ _COLUMN_ARG = "COL_"
 
 #: Policy names this module creates start with these, so a policy a person made is never one of
 #: ours.
-# Snowflake object names, not environment variables: built from parts so a scan for
-# ``FLUID_*`` variable names in the package does not read them as one.
-_OBJECT_FAMILY = "FLUID"
-MASK_PREFIX = _OBJECT_FAMILY + "_MASK_"
-ROW_FILTER_PREFIX = _OBJECT_FAMILY + "_RF_"
+MASK_PREFIX = "FLUID_MASK_"
+ROW_FILTER_PREFIX = "FLUID_RF_"
 
 _STRING_TYPES = ("VARCHAR", "STRING", "TEXT", "CHAR", "CHARACTER", "NVARCHAR")
 

@@ -1008,6 +1008,9 @@ NOT_PROCESS_ENV: FrozenSet[str] = frozenset(
         "FLUID_LAYER",
         "FLUID_PRODUCT_TYPE",
         "FLUID_TEAM",
+        # Snowflake masking and row-filter policy name prefixes
+        "FLUID_MASK_",
+        "FLUID_RF_",
         # generated Airflow DAG / CI pipeline / Lambda environment
         "FLUID_DAG_BUILD_ID",
         "FLUID_DAG_CONTRACT",
