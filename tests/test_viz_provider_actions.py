@@ -663,6 +663,21 @@ class TestProviderActionsFlag:
         assert _viz([str(contract), "--provider-actions"], tmp_path, monkeypatch) == 0
         assert (tmp_path / "runtime" / "graph" / "provider_actions.dot").is_file()
 
+    def test_without_graphviz_a_dot_file_already_there_takes_force(self, tmp_path, monkeypatch):
+        from fluid_build.cli import viz_graph
+
+        monkeypatch.setattr(viz_graph, "_check_graphviz_installation", lambda: (False, None))
+        contract = _garden_contract_file(tmp_path)
+        graph = tmp_path / "runtime" / "graph"
+        graph.mkdir(parents=True)
+        (graph / "provider_actions.dot").write_text("planting plan\n")
+        argv = [str(contract), "--provider-actions"]
+        # The svg falls back to the DOT text: the name written is the one checked.
+        assert _viz(argv, tmp_path, monkeypatch) == 1
+        assert (graph / "provider_actions.dot").read_text() == "planting plan\n"
+        assert _viz([*argv, "--force"], tmp_path, monkeypatch) == 0
+        assert (graph / "provider_actions.dot").read_text().lstrip().startswith("digraph")
+
     def test_a_contract_without_provider_actions_is_an_error(self, tmp_path, monkeypatch):
         import yaml
 

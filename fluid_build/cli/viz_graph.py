@@ -1478,6 +1478,16 @@ def _provider_actions_out(args: argparse.Namespace, fmt: str) -> Path:
     return path
 
 
+def _checked_output(path: Path, args: argparse.Namespace, logger: logging.Logger) -> Optional[Path]:
+    """``path`` after the checks the contract graph makes (no ``..``, no system folder, no
+    overwrite without ``--force``); ``None``, with the refusal logged, when one fails."""
+    try:
+        return _prepare_output_directory(str(path), bool(getattr(args, "force_overwrite", False)))
+    except (ValueError, PermissionError) as exc:
+        error(logger, "viz_graph_output_refused", error=str(exc))
+        return None
+
+
 def _run_provider_actions_viz(args: argparse.Namespace, logger: logging.Logger) -> int:
     """``fluid viz-graph <contract> --provider-actions``: the contract's ``providerActions`` as
     a dependency graph.
@@ -1514,15 +1524,8 @@ def _run_provider_actions_viz(args: argparse.Namespace, logger: logging.Logger) 
         warn(logger, "viz_graph_no_provider_actions", contract=str(args.contract))
         return 1
     actions, dependencies = found
-    try:
-        # The checks the contract graph makes: no `..`, no system folder, no overwrite
-        # without --force.
-        out = _prepare_output_directory(
-            str(_provider_actions_out(args, fmt)),
-            bool(getattr(args, "force_overwrite", False)),
-        )
-    except (ValueError, PermissionError) as exc:
-        error(logger, "viz_graph_output_refused", error=str(exc))
+    out = _checked_output(_provider_actions_out(args, fmt), args, logger)
+    if out is None:
         return 1
     if fmt == "html":
         write_text(out, visualize_provider_actions_html(actions, dependencies))
@@ -1530,7 +1533,10 @@ def _run_provider_actions_viz(args: argparse.Namespace, logger: logging.Logger) 
         dot = visualize_provider_actions_dot(actions, dependencies)
         available = fmt != "dot" and _check_graphviz_installation()[0]
         if fmt != "dot" and not available:
-            out = out.with_suffix(".dot")
+            # The DOT text goes under its own name, and that is the name checked.
+            out = _checked_output(out.with_suffix(".dot"), args, logger)
+            if out is None:
+                return 1
             warn(logger, "graphviz_not_available_writing_dot", fallback=str(out))
         if not available:
             write_text(out, dot)
