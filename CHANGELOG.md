@@ -140,6 +140,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (embedded SQL is written to a model named after the build, a multi-stage build's to its stages,
   and the dimensional and Data Vault layouts, which write no schema.yml to alias, to their own
   models).
+- **dbt and Dataform generated files keep a contract's text as text.**
+  `fluid generate transformation` writes a contract's names and text into dbt model files,
+  `dbt_project.yml`, `catalogs.yml` and `profiles.yml`, and into Dataform SQLX files. dbt renders
+  those files as Jinja, and Dataform runs a SQLX file's `config { ... }` block and its `${ ... }`
+  expressions as JavaScript when a project compiles, so a stage name, a `dependsOn` id, an expose
+  id, a column name, the dataset, a materialization, a catalog location or an output folder that
+  held a quote, a brace or a line break could end the call or string it was written into and add
+  code of its own, and a column name could end the SELECT it was written into. The dbt model writers
+  now send every name through `dbt_name`, the guard the schema, source and test writers already use:
+  a name with a quote, a backslash, a brace or a control character is refused with a message that
+  names the field. A column that is not one plain identifier (`Order Date`, `order-id`) is written
+  through the adapter's quoting (dbt) or in backticks (Dataform) instead of bare; a dbt column name
+  holding a double quote, a backtick or a square bracket is refused. `dbt_project.yml`,
+  `catalogs.yml` and `profiles.yml` write the contract's text as a Jinja literal of itself where dbt
+  would read it as Jinja. The Dataform writer writes the dataset and every description as one
+  JavaScript string literal and refuses a name (expose id, column name, stage name) that holds a
+  quote, a backtick, a backslash, a brace, a dollar sign or a control character; a column name that
+  is not a plain identifier is now a quoted config key (before, it wrote a config block Dataform
+  could not read). Non-ASCII text in a description is written as `\u` escapes, which JavaScript
+  reads back as the same text. A contract with plain names generates the same files as before.
 
 ### Security
 
