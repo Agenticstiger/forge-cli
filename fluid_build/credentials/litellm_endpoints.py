@@ -15,8 +15,8 @@ name-shape rule.
 
 Vendored because importing litellm takes seconds and dotenv hydration runs on
 every command. Generated from the litellm 1.83.14, 1.97.0, 1.105.0, 1.106.0,
-1.108.0, 1.109.0, 1.110.0, 1.112.0 and 1.113.0 wheels (FLUID's floor, the last release
-Python 3.10 can import, and the newest), as the union of:
+1.108.0, 1.109.0, 1.110.0, 1.112.0, 1.113.0 and 1.114.0 wheels (FLUID's floor, the last
+release Python 3.10 can import, and the newest), as the union of:
 
 * ``<PROVIDER>_API_BASE`` for every ``litellm.provider_list`` entry (``-``
   read as ``_``);
@@ -184,6 +184,7 @@ LITELLM_ENDPOINT_NAMES: FrozenSet[str] = frozenset(
         "LLAMAFILE_API_BASE",
         "LLAMA_API_BASE",
         "LM_STUDIO_API_BASE",
+        "LYCEUM_API_BASE",
         "MANUS_API_BASE",
         "MARITALK_API_BASE",
         "META_API_BASE",
@@ -262,6 +263,7 @@ LITELLM_ENDPOINT_NAMES: FrozenSet[str] = frozenset(
         "SCX_API_BASE",
         "SEARCHAPI_API_BASE",
         "SEARXNG_API_BASE",
+        "SELTZ_API_BASE",
         "SERPER_API_BASE",
         "SNOWFLAKE_ACCOUNT_ID",
         "SNOWFLAKE_API_BASE",
@@ -311,6 +313,7 @@ LITELLM_ENDPOINT_NAMES: FrozenSet[str] = frozenset(
         "YOUCOM_API_BASE",
         "ZAI_API_BASE",
         "ZEROGPU_API_BASE",
+        "ZOOM_AI_API_BASE",
     }
 )
 
@@ -342,6 +345,11 @@ LITELLM_NOT_PROVIDER_ENDPOINTS: FrozenSet[str] = frozenset(
         "CLICKHOUSE_READER_URL",
         # a proxy guardrail's setting (types/proxy/guardrails)
         "ZSCALER_AI_GUARD_URL",
+        # the host of the proxy's daily spend check against OpenAI's bill; the
+        # request carries OPENAI_ADMIN_KEY, never a key a caller passes, and
+        # only proxy/spend_tracking/spend_capture_rate.py calls it
+        # (cost/billing/openai.py, litellm 1.114.0)
+        "OPENAI_ADMIN_API_BASE",
         # account ids that fill a path under the vendor's fixed host
         # (https://api.cloudflare.com/client/v4/accounts/<id>/...,
         # <FIREWORKS_API_BASE>/v1/accounts/<id>/models)
