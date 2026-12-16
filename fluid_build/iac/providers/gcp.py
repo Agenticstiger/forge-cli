@@ -2599,6 +2599,16 @@ def resolve_gcp_target(binding: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def bigquery_table_name(exposure: Mapping[str, Any]) -> Optional[str]:
+    """The table this module declares for ``exposure``, or ``None`` when its binding is not a
+    BigQuery table: ``binding.location.table``, else the expose id (:func:`_bq_table_name`)."""
+    binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
+    if not isinstance(binding, Mapping) or resolve_gcp_target(binding) != BIGQUERY_TABLE:
+        return None
+    location = binding.get("location")
+    return _bq_table_name(exposure, location if isinstance(location, Mapping) else {})
+
+
 def governs_bigquery_table(exposure: Mapping[str, Any], index: int = 0) -> bool:
     """Whether ``exposure`` is a BigQuery table this module declares row access policies or
     column policy tags on: its row filters, its column restrictions. A rebuild of the table
