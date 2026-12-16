@@ -139,6 +139,12 @@ def resolve_dbt_project_path(contract_path: Path, build: Dict[str, Any]) -> Opti
     return None
 
 
+def full_refresh_mode(apply_mode: Optional[str]) -> bool:
+    """Whether ``fluid apply --mode <apply_mode>`` runs dbt with ``--full-refresh``: the
+    destructive modes (``replace``, ``replace-and-build``) rebuild incremental models too."""
+    return bool(apply_mode) and str(apply_mode).lower() in ("replace", "replace-and-build")
+
+
 def _resolve_dbt_executable() -> Optional[str]:
     """Resolve a usable ``dbt`` binary.
 
@@ -1042,7 +1048,7 @@ def build_dbt_command(
     # is a no-op for ``table`` / ``view`` materializations (they
     # always rebuild) so this is safe to add unconditionally for
     # destructive modes.
-    if apply_mode and apply_mode.lower() in ("replace", "replace-and-build"):
+    if full_refresh_mode(apply_mode):
         dbt_args.append("--full-refresh")
 
     launch = _dbt_launch(build)
