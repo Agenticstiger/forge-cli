@@ -9,11 +9,64 @@ Pytest configuration and shared fixtures for FLUID tests.
 import argparse
 import logging
 import os
+import subprocess
 import sys
 import warnings
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+
+# ── DuckDB extensions: installed once, before the xdist workers start ──
+#
+# INSTALL writes an extension into the folder every DuckDB on the machine shares
+# (~/.duckdb/extensions/<version>/<platform>), through a temporary file and its metadata, each
+# locked while it is written. On DuckDB 1.5, a connection that lists the extensions meanwhile
+# reads that metadata too, and fails with "Could not set lock on file
+# ...duckdb_extension.tmp-<uuid>.duckdb_extension.info". The sandbox lists them
+# (duckdb_extensions()) on every connection it opens, so under xdist one worker's first INSTALL
+# failed an unrelated test on another. The controller installs the extensions the suite uses
+# before any worker starts, and a test's INSTALL then finds the extension and writes nothing.
+# The installs run in a child process with a deadline: the first one that fails (no network, no
+# build for this platform) ends them, a repository that does not answer costs at most the
+# deadline, and the tests install what they still need, as before.
+
+#: The DuckDB extensions the suite's tests install. A test that installs another one adds it
+#: here. A connection opened with a TimeZone option installs icu too, even where icu is built
+#: in: pin the zone once connected instead (fluid_build/providers/_duckdb_compat.py).
+_SUITE_DUCKDB_EXTENSIONS = ("httpfs", "sqlite", "postgres", "mysql", "azure", "aws")
+
+#: How long the controller waits for those installs, in seconds.
+_DUCKDB_INSTALL_DEADLINE_S = 60
+
+#: Installs each extension named on its command line, and stops at the first that fails.
+_DUCKDB_INSTALL_SCRIPT = """
+import sys
+
+import duckdb
+
+con = duckdb.connect()
+for name in sys.argv[1:]:
+    con.execute(f"INSTALL {name}")
+"""
+
+
+def pytest_configure(config):
+    """Install the suite's DuckDB extensions in the xdist controller (see above)."""
+    _install_duckdb_extensions_before_workers(config)
+
+
+def _install_duckdb_extensions_before_workers(config) -> None:
+    if hasattr(config, "workerinput") or not getattr(config.option, "numprocesses", 0):
+        return  # a worker, which the controller served, or a run with no workers to race
+    try:
+        subprocess.run(
+            [sys.executable, "-c", _DUCKDB_INSTALL_SCRIPT, *_SUITE_DUCKDB_EXTENSIONS],
+            capture_output=True,
+            timeout=_DUCKDB_INSTALL_DEADLINE_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # the tests install what they still need, as before
 
 
 # ── Root-logger isolation: no test may leak global logging state ──────

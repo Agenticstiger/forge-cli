@@ -26,6 +26,7 @@ pytestmark = [pytest.mark.unit]
         ({"GITHUB_EVENT_NAME": "pull_request_target"}, "GITHUB_EVENT_NAME=pull_request_target"),
         ({"GITHUB_EVENT_NAME": "pull_request_review"}, "GITHUB_EVENT_NAME=pull_request_review"),
         ({"GITHUB_EVENT_NAME": "pull_request_review_comment"}, "=pull_request_review_comment"),
+        ({"GITHUB_EVENT_NAME": "merge_group"}, "GITHUB_EVENT_NAME=merge_group"),
         ({"CI_MERGE_REQUEST_IID": "3"}, "CI_MERGE_REQUEST_IID"),
         ({"CI_MERGE_REQUEST_ID": "301"}, "CI_MERGE_REQUEST_ID"),
         ({"CI_PIPELINE_SOURCE": "merge_request_event"}, "CI_PIPELINE_SOURCE=merge_request_event"),
@@ -77,6 +78,7 @@ def test_a_default_branch_or_local_run_is_not_one(env: dict) -> None:
 def test_values_are_compared_without_regard_to_case() -> None:
     assert change_request_marker({"BUILD_REASON": "pullrequest"}) is not None
     assert change_request_marker({"GITHUB_EVENT_NAME": "PULL_REQUEST"}) is not None
+    assert change_request_marker({"GITHUB_EVENT_NAME": "Merge_Group"}) is not None
     assert change_request_marker({CHANGE_REQUEST_ENV: "TRUE"}) is not None
 
 
