@@ -191,7 +191,7 @@ NAME_POSITIONS: Dict[str, Callable[[str], Dict[str, str]]] = {
     "expose id": lambda text: hybrid(expose=text),
     "column name": lambda text: hybrid(columns=listed(text)),
     "column name in a mapping": lambda text: hybrid(columns=mapped(text)),
-    "stage name": lambda text: staged(text),
+    "stage name": staged,
     "stage name without sql": lambda text: staged(text, sql=None),
     "expose id in the fallback stage": lambda text: hybrid(expose=text, pattern="multi-stage"),
 }
