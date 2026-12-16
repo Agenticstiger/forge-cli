@@ -253,6 +253,29 @@ def shared_table_refusal(where: str, other: str) -> UnsupportedBindingError:
     )
 
 
+def is_governed(held: Any) -> bool:
+    """Whether ``held`` (a resource body already emitted) is one this module wrote: a policy
+    named with its prefixes, or a grant on a table or view the module references."""
+    if not isinstance(held, Mapping):
+        return False
+    name = str(held.get("name") or "")
+    if name.startswith((MASK_PREFIX, ROW_FILTER_PREFIX)):
+        return True
+    target = held.get("on_schema_object")
+    return isinstance(target, Mapping) and str(target.get("object_name", "")).startswith("${")
+
+
+def governed_clash(key: str) -> UnsupportedBindingError:
+    """Another emitter's resource would take the name of one this module wrote."""
+    return _refusal(
+        "governance-key-clash",
+        f"a security.policies or security.access_control entry resolves to the resource {key!r}, "
+        "which holds a grant, mask or row filter derived from accessPolicy or policy.authz. "
+        "Written as it is, it would replace that one and leave the declared restriction unapplied.",
+        "Rename the policy or give the contract a different id.",
+    )
+
+
 def _put(section: Dict[str, Any], key: str, body: Dict[str, Any]) -> None:
     """Set ``section[key]``. A key already holding something else is two resources sharing a
     name: one would silently replace the other, so refuse."""
@@ -674,6 +697,8 @@ __all__ = [
     "compile_governance",
     "compile_grants",
     "emit_governance",
+    "governed_clash",
+    "is_governed",
     "shared_table_refusal",
     "validate_snowflake_governance",
 ]

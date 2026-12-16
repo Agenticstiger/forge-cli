@@ -559,6 +559,67 @@ class TestTwoExposesOneTable:
         assert held == {"k": {"body": "a"}}
 
 
+class TestAnotherEmitterCannotTakeAGovernedName:
+    """``security.policies`` writes policies under names built from the contract id and the
+    policy name; with the right id and name one would replace a mask or filter derived from
+    ``policy.authz`` while the column still points at it."""
+
+    @pytest.mark.parametrize(
+        ("cid", "kind", "section", "field", "signature"),
+        [
+            (
+                "masking",
+                "snowflake_masking_policy",
+                "masking",
+                "body",
+                "(VAL VARCHAR) RETURNS VARCHAR",
+            ),
+            (
+                "rowaccess",
+                "snowflake_row_access_policy",
+                "row_access",
+                "condition",
+                "(COL_1 VARCHAR)",
+            ),
+        ],
+    )
+    def test_a_named_policy_with_the_same_resource_name_is_refused(
+        self, cid: str, kind: str, section: str, field: str, signature: str
+    ) -> None:
+        contract = _contract(id=cid)
+        honest = SnowflakeIacPlugin().emit(contract)
+        (governed_key,) = [k for k in honest[kind] if "FLUID_" in k][:1]
+        stem = f"{cid}_{'masking' if kind == 'snowflake_masking_policy' else 'rowaccess'}_"
+        name = governed_key[len(stem + DB + "_CIRC_") :]
+        assert governed_key.startswith(stem + DB + "_CIRC_"), governed_key
+        contract["security"] = {
+            "policies": {
+                section: [
+                    {
+                        "name": name,
+                        field: "VAL" if field == "body" else "TRUE",
+                        "signature": signature,
+                    }
+                ]
+            }
+        }
+        with pytest.raises(UnsupportedBindingError) as caught:
+            SnowflakeIacPlugin().emit(contract)
+        assert caught.value.kind == "snowflake-governance-key-clash"
+
+    def test_a_policy_with_its_own_name_is_still_written(self) -> None:
+        contract = _contract(id="masking")
+        contract["security"] = {
+            "policies": {
+                "masking": [
+                    {"name": "PLAIN", "body": "VAL", "signature": "(VAL VARCHAR) RETURNS VARCHAR"}
+                ]
+            }
+        }
+        written = SnowflakeIacPlugin().emit(contract)["snowflake_masking_policy"]
+        assert any(v["name"] == "PLAIN" for v in written.values())
+
+
 class TestTheDataLossGate:
     def test_dropping_governance_is_not_data_loss(self) -> None:
         from fluid_build.cli._apply_opentofu_engine import (

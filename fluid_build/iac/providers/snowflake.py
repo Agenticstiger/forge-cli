@@ -1228,7 +1228,9 @@ def _emit_grants(resources: Dict[str, Any], contract: Mapping[str, Any], cid: st
         name = safe_ident(
             f"{cid}_grant_{role}_{privilege}_{object_name or object_type or 'account'}"
         )
-        resources.setdefault("snowflake_grant_privileges_to_account_role", {})[name] = body
+        _claim_unless_governed(
+            resources.setdefault("snowflake_grant_privileges_to_account_role", {}), name, body
+        )
 
 
 def _emit_governance(
@@ -1596,6 +1598,15 @@ def _emit_policies(
             _emit_row_access_policy(resources, policy, cid, database, schema)
 
 
+def _claim_unless_governed(section: Dict[str, Any], key: str, body: Dict[str, Any]) -> None:
+    """``section[key] = body``, refused when the key holds what the contract's access
+    declarations derived: two names of the contract author's making must not leave a declared
+    mask, filter or grant unapplied."""
+    if snowflake_governance.is_governed(section.get(key)):
+        raise snowflake_governance.governed_clash(key)
+    section[key] = body
+
+
 def _emit_masking_policy(
     resources: Dict[str, Any], policy: Mapping[str, Any], cid: str, database: str, schema: str
 ) -> None:
@@ -1617,7 +1628,7 @@ def _emit_masking_policy(
     deps = _container_deps(resources, cid, database, schema)
     if deps:
         masking["depends_on"] = deps
-    resources.setdefault("snowflake_masking_policy", {})[res] = masking
+    _claim_unless_governed(resources.setdefault("snowflake_masking_policy", {}), res, masking)
 
 
 def _emit_row_access_policy(
@@ -1640,7 +1651,7 @@ def _emit_row_access_policy(
     deps = _container_deps(resources, cid, database, schema)
     if deps:
         row_access["depends_on"] = deps
-    resources.setdefault("snowflake_row_access_policy", {})[res] = row_access
+    _claim_unless_governed(resources.setdefault("snowflake_row_access_policy", {}), res, row_access)
 
 
 def _expose_view_statement(loc: Mapping[str, Any]) -> Optional[str]:
