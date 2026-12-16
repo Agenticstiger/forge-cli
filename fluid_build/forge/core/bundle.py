@@ -251,8 +251,10 @@ def write_tgz(out_path: Path, files: Dict[str, bytes]) -> None:
         gz_buf,
         ((path, len(data), functools.partial(io.BytesIO, data)) for path, data in files.items()),
     )
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(gz_buf.getvalue())
+    from fluid_build.util.own_files import write_bytes
+
+    # Written where it is named, never through a link (util/own_files makes its folders).
+    write_bytes(out_path, gz_buf.getvalue())
 
 
 def write_tgz_stream(

@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fluid retention sweep --state-root` with no contract named says, under `notes` in the report, when a
   `contract.fluid.yaml` sits in the working folder: a named state root does not read it, so a
   retention it declares does not apply. The exit code is unchanged.
+- `fluid viz-graph <contract> --provider-actions` renders the contract's `providerActions` as a
+  dependency graph: `--format svg` or `png` (Graphviz), `dot`, or `html` (a page that lists the
+  actions), to `--out`, or to `runtime/graph/provider_actions.<format>` when `--out` is not
+  given. Without Graphviz the DOT text is written, as the contract graph does. The output is
+  checked as the contract graph's is (no `..`, no system folder, `--force` to overwrite a file).
+  A contract with no `providerActions` exits 1.
 
 ### Changed
 
@@ -187,6 +193,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SNOWFLAKE__WORKLOAD_IDENTITY_PROVIDER`), which chooses which of the operator's identities a
   workload identity sign-in uses. The Snowflake sign-in no longer reads the bare
   `WORKLOAD_IDENTITY_PROVIDER`, which other tools use for a Google Cloud provider.
+- Each coding-agent call's folder is now an empty repository of its own (a `.git` holding only
+  `HEAD`, `objects` and `refs`), so it is the agent's project root: an agent that takes the first
+  folder above it holding `.git` for its project, as Codex does, reads no instruction file from a
+  folder above it, such as a shared temp folder, and git run there stops at it too. Codex is also
+  run with `-c project_root_markers=[]`, which makes its working folder the project root, and
+  Cursor with `--workspace <the call's folder>` when its CLI lists the flag. Claude Code already
+  reads no `CLAUDE.md` (`--setting-sources=`). A folder named by `FLUID_FORGE_AGENT_CWD` is left
+  as it is, and the agent keeps its own rule there.
+- forge writes its own files where they are named, never where a symbolic link leads: the `fluid
+  apply` reports (`--report`, `runtime/apply_report.html`) and its state file
+  (`runtime/apply_state.json`), the local run's log (`runtime/out/local_apply_log.jsonl`), the
+  `fluid plan` file, the `fluid bundle` archive, the `fluid viz-graph` and `fluid viz-plan`
+  output, the files of `fluid generate iac`, `generate flink`, `generate vector`, `generate
+  standard`, `generate ci`, `export-opds`, `policy-compile` and `diff --out`, the DAG of `fluid
+  scaffold-composer`, and the project files `fluid scaffold-ide`, `product-new` and `product-add`
+  write. An existing regular file is written in place without following a link, so it keeps its
+  mode (the project files are replaced in one step and keep theirs); a new file, or one with a
+  second hard link, is written beside the name and renamed over it. A link at the name is
+  replaced, unless it leads to a file in the same folder or below it, which is written through. A
+  folder on the way, below the folder forge runs in, that is a link leading outside it is refused,
+  and missing folders are made. A link at the local run's log is not appended to: the run goes on
+  with a warning (`local_apply_log_not_written`). A path given to `--out` or `--report` is
+  validated where it leads, and its folder is made and the file written where it is named, so
+  such a folder link stops the command (`output_path_leads_outside`) before anything is made
+  where it leads. `generate standard`, `export-opds` and `policy-compile` write a name in `/dev`
+  or `/dev/fd`, such as `--out /dev/stdout`, as named. Graphviz now renders to its standard
+  output, and the output folder's write check uses a new file of an unpredictable name.
+- The Databricks Lakeflow check views read a `labels.references` product only within the
+  contract's scope, as `fluid test` does: the contract itself, a product its `consumes[]` lists,
+  or one the operator names in `FLUID_QUALITY_REFERENCE_ALLOWLIST`. A reference to any other
+  product is refused when the contract is planned (`databricks-lakeflow-reference-outside-scope`),
+  before the workspace is read; it used to be resolved through the workspace.
 
 ### Upgrade notes
 
@@ -220,6 +258,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fluid` now turns the Snowflake connector's cloud platform probe off. To keep it, set
   `SNOWFLAKE_DISABLE_PLATFORM_DETECTION=false` in the shell or CI environment; a project `.env`
   may not set it.
+- A symbolic link at a report's or generated file's name is replaced by the file, unless it leads
+  to a file in the same folder or below it. The local run's log is made owner-only (`0600`) when
+  it is new. A folder link below the working folder that leads outside it (a `runtime` that points
+  elsewhere, say) now stops the write with an error that names it: point the output flag (`--out`,
+  `--report`) at the folder you want, or make the link lead inside the project.
+- A Databricks Lakeflow check that references a product `consumes[]` does not list now stops the
+  plan. List the product in `consumes[]`, or, for a product that consumes nothing, have the
+  operator name it in `FLUID_QUALITY_REFERENCE_ALLOWLIST`.
+- On Windows, the reports and files that forge now writes where they are named end their lines
+  with LF, as on other systems. They were written in text mode, which turned each line ending
+  into CRLF.
 
 ## [0.50.2] - 2026-12-15
 

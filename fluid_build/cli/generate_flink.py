@@ -30,21 +30,20 @@ def _write_session(output: Path, artifact: Any) -> dict[str, Any]:
     The build id is a safe path part (the compiler refuses any other), and the script holds
     the job's name and settings, never a token: the gateway's own is not in the statements.
     """
+    from fluid_build.util.own_files import write_text
+
     directory = output / "session" / artifact.build_id
-    directory.mkdir(parents=True, exist_ok=True)
     names = []
     for index, statement in enumerate(artifact.statements):
         head = statement.lstrip().upper()
         kind = "insert" if head.startswith(("INSERT", "EXECUTE STATEMENT SET")) else "setup"
         name = f"{index:02d}-{kind}.sql"
-        (directory / name).write_text(statement + ";\n", encoding="utf-8")
+        write_text(directory / name, statement + ";\n")
         names.append(name)
     job_name = artifact.extra["jobName"]
     lines = [f"SET {_quote('pipeline.name')} = {_quote(job_name)};"]
     lines += [f"SET {_quote(key)} = {_quote(value)};" for key, value in artifact.settings]
-    (directory / "submit.sql").write_text(
-        "\n".join(lines) + "\n\n" + artifact.sql, encoding="utf-8"
-    )
+    write_text(directory / "submit.sql", "\n".join(lines) + "\n\n" + artifact.sql)
     return {
         "build": artifact.build_id,
         "digest": artifact.digest,
@@ -89,8 +88,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 ),
             },
         )
+    from fluid_build.util.own_files import write_text
+
     output = Path(output)
-    output.mkdir(parents=True, exist_ok=True)
     manifest = []
     for artifact in artifacts:
         if artifact.target == "session":
@@ -98,13 +98,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             continue
         # Resource names are validated DNS labels, unlike arbitrary build IDs.
         metadata = artifact.resources[1]["metadata"]
-        (output / metadata["namespace"]).mkdir(exist_ok=True)
         name = f"{metadata['namespace']}/{metadata['name']}"
-        (output / f"{name}.sql").write_text(artifact.sql, encoding="utf-8")
-        (output / f"{name}.yaml").write_text(
-            yaml.safe_dump_all(artifact.resources, sort_keys=False),
-            encoding="utf-8",
-        )
+        write_text(output / f"{name}.sql", artifact.sql)
+        write_text(output / f"{name}.yaml", yaml.safe_dump_all(artifact.resources, sort_keys=False))
         manifest.append(
             {
                 "build": artifact.build_id,
@@ -113,8 +109,6 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 "resources": f"{name}.yaml",
             }
         )
-    (output / "manifest.json").write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    write_text(output / "manifest.json", json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     cprint(f"Generated {len(artifacts)} managed Flink application(s) in {output}", markup=False)
     return 0

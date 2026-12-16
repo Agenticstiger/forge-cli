@@ -1079,6 +1079,7 @@ class TestRunProviderActionsViz:
 
         mock_run = Mock()
         mock_run.returncode = 0
+        mock_run.stdout = b"<svg/>"  # Graphviz renders to its standard output
 
         with patch(
             "fluid_build.cli.viz_graph.load_contract_with_overlay",
@@ -1095,6 +1096,7 @@ class TestRunProviderActionsViz:
                     ):
                         result = _run_provider_actions_viz(args, logger)
         assert result == 0
+        assert (tmp_path / "out.svg").read_bytes() == b"<svg/>"
 
     def test_svg_format_graphviz_not_available_writes_dot(self, tmp_path):
         from fluid_build.cli.viz_graph import _run_provider_actions_viz
@@ -1120,4 +1122,5 @@ class TestRunProviderActionsViz:
                     {"fluid_build.cli.viz_provider_actions": mock_pav},
                 ):
                     result = _run_provider_actions_viz(args, logger)
-        assert result == 1
+        assert result == 0  # the DOT text instead, as the contract graph and the mesh do
+        assert (tmp_path / "out.dot").read_text() == "digraph {}"

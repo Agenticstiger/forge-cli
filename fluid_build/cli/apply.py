@@ -2200,8 +2200,9 @@ def _write_apply_report(
     # Generate report if requested (simple mode)
     if hasattr(args, "report") and args.report:
         try:
+            from fluid_build.util.own_files import write_text
+
             report_path = Path(args.report)
-            report_path.parent.mkdir(parents=True, exist_ok=True)
 
             report_format = getattr(args, "report_format", "html")
             contract_name = contract.get("name") or contract.get("id") or "Unknown"
@@ -2241,13 +2242,13 @@ def _write_apply_report(
     </div>
 </body>
 </html>"""
-                with open(report_path, "w", encoding="utf-8") as f:
-                    f.write(html_content)
+                write_text(report_path, html_content)
             elif report_format == "json":
                 import json as json_mod
 
-                with open(report_path, "w", encoding="utf-8") as f:
-                    json_mod.dump(
+                write_text(
+                    report_path,
+                    json_mod.dumps(
                         {
                             "execution_id": execution_id,
                             "contract": contract_name,
@@ -2257,9 +2258,9 @@ def _write_apply_report(
                             "duration_seconds": round(total_time, 2),
                             "mode": "simple",
                         },
-                        f,
                         indent=2,
-                    )
+                    ),
+                )
 
             logger.info(f"📄 Execution report generated: {report_path}")
         except Exception as e:

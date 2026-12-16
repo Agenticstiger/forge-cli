@@ -263,11 +263,11 @@ def contract_for_attribution(contract: Any, *, stage: Optional[str] = None) -> A
 
 
 def write_json(path: str, obj: Any) -> None:
-    dir_name = os.path.dirname(path)
-    if dir_name:  # Only create dir if path has a directory component
-        os.makedirs(dir_name, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(obj, f, indent=2)
+    """Write ``obj`` as JSON at ``path``, making its folders; never through a link
+    (``util/own_files``)."""
+    from fluid_build.util.own_files import write_text
+
+    write_text(path, json.dumps(obj, indent=2))
 
 
 def read_json(path: str) -> Any:

@@ -259,14 +259,18 @@ def test_no_makedirs_in_the_module_is_handed_a_bare_dirname() -> None:
     and checks every ``makedirs`` whose path comes from ``dirname`` instead.
     """
     source = Path(generate_standard.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    # The exports are written through ``util/own_files``, which makes the folders of a path
+    # itself and gives a bare file name the working folder (its own test covers that): no
+    # makedirs is left here to hand a bare dirname to.
+    assert any(
+        isinstance(node, ast.Name) and node.id == "_write_text" for node in ast.walk(tree)
+    ), "generate_standard.py no longer writes through _write_text"
     sites = [
         node
-        for node in ast.walk(ast.parse(source))
+        for node in ast.walk(tree)
         if _is_makedirs_call(node) and any(_is_dirname_call(n) for n in ast.walk(node.args[0]))
     ]
-    # A scan that matches nothing would pass vacuously. If the sites were folded into a
-    # helper, point this test at the helper's makedirs call instead of deleting it.
-    assert sites, "found no makedirs(dirname(...)) call in generate_standard.py"
 
     bare = sorted(node.lineno for node in sites if not _guards_the_empty_dirname(node.args[0]))
     assert not bare, (
