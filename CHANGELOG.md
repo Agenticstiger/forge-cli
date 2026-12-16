@@ -256,6 +256,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or one the operator names in `FLUID_QUALITY_REFERENCE_ALLOWLIST`. A reference to any other
   product is refused when the contract is planned (`databricks-lakeflow-reference-outside-scope`),
   before the workspace is read; it used to be resolved through the workspace.
+- **litellm 1.114.0 reads four endpoint names the dotenv guard did not list.** `LYCEUM_API_BASE`,
+  `SELTZ_API_BASE` and `ZOOM_AI_API_BASE` choose the host litellm sends the provider key to. They
+  are now in `credentials/litellm_endpoints.py`, so a project dotenv file cannot point them
+  elsewhere while `FLUID_LLM_API_KEY` or a stored key is in play, as for every other provider
+  endpoint. `OPENAI_ADMIN_API_BASE` is read only by the litellm proxy's daily spend check, which
+  sends its own `OPENAI_ADMIN_KEY`, so it is listed as a name that chooses no provider host.
 
 ### Upgrade notes
 
