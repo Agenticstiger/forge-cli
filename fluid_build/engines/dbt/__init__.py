@@ -168,13 +168,20 @@ class DbtEngine(TransformationEngine):
 
             if any(UNIQUE_COMBINATION_TEST_NAME in text for text in schema_files.values()):
                 files[f"macros/{UNIQUE_COMBINATION_MACRO_FILE}"] = UNIQUE_COMBINATION_MACRO
-        elif mesh_hub:
-            # DV2 / dimensional techniques own schema.yml themselves.
-            # dependencies.yml is orthogonal to schema.yml, so we still
-            # emit it when mesh_hub is set.
-            from .schema_yml import _mesh_only_output
+        else:
+            # DV2 / dimensional techniques own schema.yml themselves: a governed BigQuery
+            # table cannot be aliased there, so it must be built by a model named after it.
+            from .schema_yml import refuse_unaliased_governed
 
-            files.update(_mesh_only_output(mesh_hub))
+            refuse_unaliased_governed(
+                contract, adapter=adapter, emitted_models=_emitted_model_names
+            )
+            if mesh_hub:
+                # dependencies.yml is orthogonal to schema.yml, so we still
+                # emit it when mesh_hub is set.
+                from .schema_yml import _mesh_only_output
+
+                files.update(_mesh_only_output(mesh_hub))
 
         # profiles.yml
         profiles_content = generate_profiles(contract, build, output_dir=output_dir)
