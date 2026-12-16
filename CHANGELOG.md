@@ -85,6 +85,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fluid retention sweep`).
 - The BigQuery load pins the DuckDB session zone to UTC once connected, as every other landing
   connection does, not as a start-up option.
+- `fluid ship` and `fluid generate artifacts` treat a GitHub merge-queue build
+  (`GITHUB_EVENT_NAME=merge_group`) as a change-request build, as they do a pull-request build:
+  a merge group runs the queued pull requests' code on a branch of the base repository before
+  any of it merges, so `custom-scaffold` no longer renders a contract's bundle templates there.
 
 ### Security
 

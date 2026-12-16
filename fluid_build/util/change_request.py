@@ -18,7 +18,9 @@ adapted rather than depended on (they are npm packages), plus what each vendor d
   ``gitlabMergeRequestId`` (GitLab plugin);
 * GitHub Actions: ``GITHUB_EVENT_NAME`` ``pull_request`` or ``pull_request_target``, and
   ``pull_request_review`` / ``pull_request_review_comment``, which also run the pull
-  request's merge commit;
+  request's merge commit, and ``merge_group``, a merge queue's build of the queued pull
+  requests on top of the base branch, before they merge (GitLab's merged-results pipelines
+  are its counterpart);
 * GitLab CI: ``CI_MERGE_REQUEST_IID`` / ``CI_MERGE_REQUEST_ID``, ``CI_PIPELINE_SOURCE``
   ``merge_request_event`` (merge request and merged-results pipelines) or
   ``external_pull_request_event``, and ``CI_EXTERNAL_PULL_REQUEST_IID``;
@@ -65,6 +67,7 @@ _MARKERS: Tuple[Tuple[str, str, Optional[FrozenSet[str]]], ...] = (
                 "pull_request_target",
                 "pull_request_review",
                 "pull_request_review_comment",
+                "merge_group",
             }
         ),
     ),
