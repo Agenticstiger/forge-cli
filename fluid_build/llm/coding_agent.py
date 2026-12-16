@@ -206,7 +206,8 @@ _AGENT_SPECS: Dict[str, AgentSpec] = {
         schema_mode="file",
         schema_flag="--output-schema",
         # Read-only sandbox, and no git check: the one-call run happens in a new private
-        # folder, which is not a git repository, and it needs no writes.
+        # folder whose only repository is the empty one that makes it the project root, and
+        # it needs no writes.
         base_args=("exec", "--sandbox", "read-only", "--skip-git-repo-check"),
         model_flag="--model",
         output_mode="raw",
