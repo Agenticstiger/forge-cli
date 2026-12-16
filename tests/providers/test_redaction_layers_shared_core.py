@@ -18,6 +18,7 @@ import base64
 import json
 import logging
 import time
+import timeit
 from typing import Callable, Dict
 
 import pytest
@@ -332,9 +333,11 @@ HOSTILE = {
 @pytest.mark.parametrize("layer", sorted(LAYERS))
 @pytest.mark.parametrize("name", sorted(HOSTILE))
 def test_every_layer_reads_a_long_hostile_line_in_linear_time(layer: str, name: str) -> None:
-    started = time.perf_counter()
-    LAYERS[layer](HOSTILE[name])
-    assert time.perf_counter() - started < 5, (layer, name)
+    read, text = LAYERS[layer], HOSTILE[name]
+    # Processor time with the cycle collector off, as ``_fastest`` reads it: a wait for a
+    # processor on a busy runner does not count, nor does a collection of the whole process.
+    took = timeit.timeit(lambda: read(text), timer=time.process_time, number=1)
+    assert took < 5, (layer, name, round(took, 3))
 
 
 #: The start of a shape that a pattern reads on to its closing mark, repeated with no closing
@@ -354,27 +357,27 @@ UNCLOSED = {
 
 
 def _fastest(read: Callable[[str], str], text: str) -> float:
-    """The least processor time of three readings of ``text``: time spent waiting for a processor
-    on a busy machine is not counted, and that wait is most of the noise in a wall clock."""
-    best = float("inf")
-    for _ in range(3):
-        started = time.process_time()
-        read(text)
-        best = min(best, time.process_time() - started)
-    return best
+    """The least processor time of three readings of ``text``. Time spent waiting for a processor
+    on a busy machine is not counted, and ``timeit`` turns the cycle collector off for each
+    reading: a full collection costs what the whole test process holds, not what the reading
+    did."""
+    return min(timeit.repeat(lambda: read(text), timer=time.process_time, repeat=3, number=1))
 
 
 @pytest.mark.parametrize("layer", sorted(LAYERS))
 @pytest.mark.parametrize("name", sorted(UNCLOSED))
 def test_every_layer_reads_repeated_unclosed_shapes_in_linear_time(layer: str, name: str) -> None:
-    # Four times the text takes about four times as long when each opening is read once, and
-    # sixteen times as long when each is read to the end of the text. The check is that ratio,
-    # not a time limit, so a slow machine does not fail it; a reading that is fast outright
-    # passes whatever the ratio, since a ratio of very short times is mostly noise.
+    # Sixteen times the text takes about sixteen times as long when each opening is read once,
+    # and 256 times as long when each is read to the end of the text. The bound, 64, is four
+    # times the one and a quarter of the other: room for a busy runner on one side, and a
+    # quadratic reading still fails on the other. The check is that ratio, not a time limit, so
+    # a slow machine does not fail it; a reading that is fast outright passes whatever the ratio,
+    # since a ratio of very short times is mostly noise.
     unit = UNCLOSED[name]
-    small = _fastest(LAYERS[layer], unit * (20_000 // len(unit)))
-    large = _fastest(LAYERS[layer], unit * (80_000 // len(unit)))
-    assert large < 0.2 or large < 8 * small, (layer, name, round(small, 3), round(large, 3))
+    count = 5_000 // len(unit)
+    small = _fastest(LAYERS[layer], unit * count)
+    large = _fastest(LAYERS[layer], unit * (16 * count))
+    assert large < 0.2 or large < 64 * small, (layer, name, round(small, 4), round(large, 3))
 
 
 def test_every_unicode_format_character_is_read_as_nothing() -> None:
