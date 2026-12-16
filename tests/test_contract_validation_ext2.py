@@ -568,7 +568,7 @@ class TestValidateGenericResourceExt(unittest.TestCase):
         v = _make_validator_new(provider_name="snowflake")
         v.use_cache = True
         mock_cache = MagicMock()
-        mock_cache.get_schema.return_value = {"col1": "string"}
+        mock_cache.get_schema_and_age.return_value = ({"col1": "string"}, 5.0)
         v.cache = mock_cache
 
         mock_provider = MagicMock()

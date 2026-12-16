@@ -199,3 +199,25 @@ def test_fluid_test_strict_checks_a_bigquery_table_at_its_flat_location(
 
     assert result.returncode == returncode, result.stdout + result.stderr
     assert reported in result.stdout
+
+
+def test_fluid_test_reads_a_dropped_column_live_and_names_a_cached_schema(
+    floci_gcp: FlociGcp, books_contract: Dict[str, Any], tmp_path: Path
+) -> None:
+    """A column dropped after a passing run fails the next ``fluid test``. With ``--cache`` the
+    schema read before the drop still answers, and the report says it came from the cache."""
+    env = {**books_contract["env"], "HOME": str(tmp_path / "home")}
+    run = ["test", "contract.fluid.yaml", "--provider", "gcp", "--strict"]
+
+    _books_table(floci_gcp, books_contract["dataset"], ("isbn", "pages"))
+    filled = _fluid([*run, "--cache"], books_contract["dir"], env)
+    _books_table(floci_gcp, books_contract["dataset"], ("isbn",))
+    cached = _fluid([*run, "--cache"], books_contract["dir"], env)
+    live = _fluid(run, books_contract["dir"], env)
+
+    assert filled.returncode == 0, filled.stdout + filled.stderr
+    assert "from the cache" not in filled.stdout
+    assert cached.returncode == 0, cached.stdout + cached.stderr
+    assert "schema read from the cache for 1 resource(s)" in cached.stdout
+    assert live.returncode == 1, live.stdout + live.stderr
+    assert "Field 'pages' is missing from actual schema" in live.stdout
