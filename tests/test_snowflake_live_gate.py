@@ -1177,7 +1177,7 @@ _PASSING = (
 )
 
 
-def _stub_pytest(monkeypatch, *, returncode=0, xml=_PASSING, raises=None, log=""):
+def _stub_pytest(monkeypatch, *, returncode=0, xml=_PASSING, raises=None, log="", leaked=False):
     """Replace the pytest child: write the JUnit file the command names, return a code."""
     seen: Dict[str, Any] = {"stopped": 0}
 
@@ -1202,6 +1202,8 @@ def _stub_pytest(monkeypatch, *, returncode=0, xml=_PASSING, raises=None, log=""
                 raise raises
             return returncode
 
+    # The fake pid names no real group: nothing is left running after it, and none is signalled.
+    monkeypatch.setattr(gate, "_wait_group_gone", lambda proc, pgid, seconds: not leaked)
     monkeypatch.setattr(gate.subprocess, "run", _run)
     monkeypatch.setattr(gate.subprocess, "Popen", _Proc)
     monkeypatch.setattr(gate, "_stop_group", lambda proc: seen.update(stopped=seen["stopped"] + 1))
@@ -2112,3 +2114,54 @@ class TestOutputThatFails:
         assert run["sweeps"] == [FAMILY]
         report = json.loads((run["dir"] / RUN / "report.json").read_text())
         assert report["sweep"]["left"] == [] and report["verdict"] == "failed"
+
+
+# ---------------------------------------------------------------------------
+# What is still running when pytest has ended
+# ---------------------------------------------------------------------------
+
+_LEADER_THAT_LEAVES_A_CHILD = """
+import pathlib, shutil, subprocess, sys
+pidfile, passing, report = sys.argv[1:4]
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+pathlib.Path(pidfile).write_text(str(child.pid))
+shutil.copy(passing, report)
+"""
+
+
+class TestWhatOutlivesPytest:
+    def test_a_process_left_in_the_group_is_stopped_and_fails_the_tier(self, monkeypatch, tmp_path):
+        script, passing, pidfile = (tmp_path / n for n in ("leader.py", "ok.xml", "child.pid"))
+        script.write_text(_LEADER_THAT_LEAVES_A_CHILD)
+        passing.write_text(_PASSING)
+        monkeypatch.setattr(
+            gate,
+            "_pytest_command",
+            lambda tier, report, args: [
+                sys.executable,
+                str(script),
+                str(pidfile),
+                str(passing),
+                str(report),
+            ],
+        )
+        monkeypatch.setattr(gate, "LEFTOVER_GRACE", 0.2)
+        monkeypatch.setattr(gate, "STOP_GRACE_INT", 5.0)
+        result = gate.run_tier(_ONE, {}, tmp_path, allow_skips=False, timeout=30)
+        # The JUnit file says passed and pytest exited 0: only the process left behind fails it.
+        assert result.passed == 1 and result.returncode == 0
+        assert result.stopped and not result.ok
+        assert result.problems == ["a process of the tier was still running after pytest ended"]
+        assert _gone(int(pidfile.read_text()))
+
+    def test_a_tier_that_leaves_nothing_behind_is_not_stopped(self, monkeypatch, tmp_path):
+        seen = _stub_pytest(monkeypatch)
+        result = gate.run_tier(_ONE, {}, tmp_path, allow_skips=False)
+        assert result.ok and not result.stopped and seen["stopped"] == 0
+
+    def test_a_leftover_makes_the_run_wait_before_it_sweeps(self, run):
+        left = _result("iac", ok=False)
+        left.stopped = True
+        run["behaviour"]["tier"] = lambda tier: left if tier.name == "iac" else _result(tier.name)
+        assert _main(run) == 1
+        assert ("settle", 7) in run["events"] and run["sweeps"] == [FAMILY]

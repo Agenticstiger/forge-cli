@@ -100,6 +100,10 @@ STOP_GRACE_INT = 90.0
 STOP_GRACE_TERM = 30.0
 STOP_GRACE_KILL = 10.0
 
+#: Seconds the processes of a tier get to wind down after pytest has ended (a provider plugin
+#: exits a moment after ``tofu``) before one still running counts as left behind.
+LEFTOVER_GRACE = 5.0
+
 #: Seconds to wait after a tier was stopped or the run interrupted, before the sweep lists:
 #: a statement already sent to the account can still commit after its client has gone.
 SETTLE_SECONDS = 30.0
@@ -698,7 +702,8 @@ def run_tier(
 
     ``timeout`` (seconds) bounds the process: past it the tier's whole process group is stopped
     (see ``_stop_group``) and the tier fails. An interrupt stops the group the same way and is
-    raised again. The child gets a fixed terminal width and no colour, so its output is the
+    raised again, and so does a process still running in the group after pytest has ended.
+    The child gets a fixed terminal width and no colour, so its output is the
     same everywhere.
     """
     _private_dir(out_dir)
@@ -716,8 +721,15 @@ def run_tier(
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+        leaked = False
         try:
             returncode = proc.wait(timeout=timeout)
+            # pytest can end by itself while ``tofu`` or a provider process lives on in its
+            # group (pytest-timeout ends a run with os._exit, and an out-of-memory kill is
+            # SIGKILL). Nothing may still be working on the account when the sweep lists.
+            leaked = not _wait_group_gone(proc, proc.pid, LEFTOVER_GRACE)
+            if leaked:
+                _stop_group(proc)
         except subprocess.TimeoutExpired:
             _stop_group(proc)
             seconds = time.monotonic() - started
@@ -732,6 +744,9 @@ def run_tier(
             raise
     seconds = time.monotonic() - started
     result = TierResult(tier.name, tier.files, returncode, round(seconds, 1), log=log.name)
+    if leaked:
+        result.stopped = True
+        result.problems.append("a process of the tier was still running after pytest ended")
     if not report.exists():
         result.problems.append(
             f"pytest wrote no report (exit {returncode}); see {_display_path(log)}"
@@ -741,10 +756,10 @@ def run_tier(
     result.passed = sum(c.status == "passed" for c in cases)
     result.skipped = sum(c.status == "skipped" for c in cases)
     result.failed = sum(c.status == "failed" for c in cases)
-    result.problems = evaluate(tier, cases, allow_skips=allow_skips)
-    if returncode not in (0, 1) and not result.problems:
-        result.problems.append(f"pytest exited {returncode}")
-    result.problems = [scrub(problem, env) for problem in result.problems]
+    found = evaluate(tier, cases, allow_skips=allow_skips)
+    if returncode not in (0, 1) and not found:
+        found.append(f"pytest exited {returncode}")
+    result.problems = [scrub(problem, env) for problem in result.problems + found]
     return result
 
 
