@@ -130,6 +130,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `binding.properties.comment` on a Snowflake table is now the table's description in its comment,
   in place of the product's description. An object description (`purpose`, `usage`,
   `limitations`) is written as labelled lines, not as the text form of a mapping.
+- The plan digests no longer read as a signature. `fluid plan --out` help, the
+  skip warning of `--no-verify-plan-binding` and the stage table say what they are: unkeyed SHA-256,
+  integrity against an accidental edit or a stale plan, not authenticity. Anyone who can write
+  `plan.json` can recompute them, so they do not show who made a plan. The wording said
+  "tamper" and "cryptographic binding". Behaviour and the event names are unchanged.
 
 ### Security
 
@@ -152,6 +157,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   folders a run grants (`sqlite_scan` and `ATTACH ... (TYPE sqlite)` read any SQLite file the
   process can read, `postgres_scan` connects to any host). No command runs contract SQL on such
   a connection today: the engine runs only its own queries there.
+- The catalog's Snowflake sign-in (`fluid forge data-model from-source --source snowflake` and the
+  MCP `source_catalog` tool) turns the connector's cloud platform probe off as well. A login with
+  the operator's own settings (a saved source, or a block the operator allowed with
+  `--allow-metadata-service`) still probed; the operator keeps the probe for those by setting
+  `SNOWFLAKE_DISABLE_PLATFORM_DETECTION` to `false`. A block an MCP caller sent inline signs in
+  without the probe whatever that variable says, and the connector's warning that it does not know
+  `disable_platform_detection` is no longer shown for it.
 
 ### Upgrade notes
 

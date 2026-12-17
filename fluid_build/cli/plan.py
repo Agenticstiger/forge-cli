@@ -22,9 +22,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from fluid_build.attribution.keys import environment_scoped
 from fluid_build.cli.console import cprint, cprint_literal, warning
 
-# 11-stage pipeline: stage-6 → stage-7 cryptographic plan-binding. ``plan.json``
-# carries ``bundleDigest`` (pins input bundle) + ``planDigest`` (catches
-# plan-file tampering). ``fluid apply`` re-verifies both before any DDL.
+# 11-stage pipeline: stage-6 → stage-7 plan-binding. ``plan.json`` carries
+# ``bundleDigest`` (pins input bundle) + ``planDigest`` (catches an accidental
+# edit of the plan file). Both are unkeyed SHA-256: integrity against accident,
+# not authenticity. ``fluid apply`` re-verifies both before any DDL.
 from ..forge.core.plan_digest import TOFU_PLAN_FIELD as _TOFU_PLAN_FIELD
 from ..forge.core.plan_digest import coerce_keys_to_str, inject_digests, is_bundle_path
 from ..observability.tracing import traced_stage as _traced_stage
@@ -195,7 +196,9 @@ transformations, access grants, and orchestration tasks.
         "--output",
         dest="out",
         default="plan.json",
-        help="output file for the execution plan (default: plan.json in the current directory)",
+        help="output file for the execution plan (default: plan.json in the current directory). "
+        "The plan carries digests that `fluid apply` checks; they catch an accidental edit, "
+        "not a deliberate one, and do not show who made the plan.",
     )
     p.add_argument(
         "--verbose",
@@ -567,8 +570,9 @@ def run(args, logger: logging.Logger) -> int:
 
         # --- Plan-binding digests (stage 6 ⇒ stage 7 pipeline) --------------
         # ``bundleDigest`` pins the input bundle when the contract is a tgz;
-        # ``planDigest`` catches tampering of plan.json between stages 6 and
-        # 7. Both are verified by ``fluid apply`` before any DDL runs.
+        # ``planDigest`` catches an accidental edit of plan.json between stages 6
+        # and 7. Both are unkeyed, so they do not show who made the plan. Both are
+        # verified by ``fluid apply`` before any DDL runs.
         bundle_path: Path | None = Path(args.contract) if is_bundle_path(args.contract) else None
         if bundle_path is not None:
             # ``contract_metadata.source_path`` names the BUNDLE, whose
@@ -712,7 +716,7 @@ def run(args, logger: logging.Logger) -> int:
                 plan["cost_estimate"] = estimate.to_dict()
                 # Re-inject digests — cost_estimate was added AFTER the
                 # first inject, so planDigest no longer covers the plan
-                # body. Recompute to keep the stage-7 tamper gate honest.
+                # body. Recompute to keep the stage-7 digest gate honest.
                 # ``force=True``: the plan is already bound from the
                 # injection above; this is a deliberate, in-process
                 # re-bind over a mutation we just made ourselves, so we
