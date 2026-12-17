@@ -1243,7 +1243,7 @@ class TestRunTier:
         result = gate.run_tier(_ONE, {}, tmp_path, allow_skips=False)
         log = tmp_path / "policy.log"
         assert not result.ok
-        assert result.problems == [f"pytest wrote no report (exit 3); see {log}"]
+        assert result.problems == [gate.scrub(f"pytest wrote no report (exit 3); see {log}", {})]
 
     def test_a_missing_report_points_to_the_log_relative_to_the_repository(
         self, monkeypatch, tmp_path
@@ -2245,3 +2245,39 @@ class TestInputsTheGateMustNotMisread:
         tier = gate.Tier("iac", ("tests/iac/test_a.py",))
         # Even with skips allowed the tier says why it fails.
         assert gate.evaluate(tier, cases, allow_skips=True) == ["1 test(s) failed"]
+
+
+# ---------------------------------------------------------------------------
+# What reaches the report and the console from outside the repository
+# ---------------------------------------------------------------------------
+
+_PEM = "-----BEGIN PRIVATE KEY-----\nMIIsentinelkeybody\n-----END PRIVATE KEY-----"  # pragma: allowlist secret
+
+
+class TestWhatLeavesTheMachineOrTheRepository:
+    @pytest.mark.parametrize("setting", ["SNOWFLAKE_PRIVATE_KEY", "SNOWFLAKE_JWT"])
+    def test_an_inline_key_and_a_token_are_hidden_like_the_other_credentials(self, setting):
+        value = _PEM if setting == "SNOWFLAKE_PRIVATE_KEY" else "sentinel.jwt.token-value"
+        text = gate.scrub(f"the connector said: {value}", {setting: value})
+        assert value not in text and "MIIsentinelkeybody" not in text and "<redacted>" in text
+
+    def test_a_missing_report_names_a_log_under_the_home_directory_without_it(
+        self, monkeypatch, tmp_path
+    ):
+        home = tmp_path / "home-sentinel"
+        monkeypatch.setenv("HOME", str(home))
+        _stub_pytest(monkeypatch, returncode=3, xml=None)
+        result = gate.run_tier(_ONE, {}, home / "reports" / RUN, allow_skips=False)
+        assert str(home) not in " ".join(result.problems)
+        assert result.problems == [
+            "pytest wrote no report (exit 3); see <redacted>/reports/3F9A1C/policy.log"
+        ]
+
+    def test_the_report_line_hides_the_home_directory_when_the_report_is_outside_the_repo(
+        self, run, monkeypatch, capsys
+    ):
+        monkeypatch.setenv("HOME", str(run["dir"]))
+        assert _main(run) == 0
+        out = capsys.readouterr().out
+        assert str(run["dir"]) not in out
+        assert f"report: <redacted>/{RUN}/report.json" in out

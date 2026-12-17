@@ -264,6 +264,8 @@ _CREDENTIAL_SETTINGS = (
     "PRIVATE_KEY_PASSPHRASE",
     "SNOWFLAKE_PASSWORD",
     "SNOWFLAKE_OAUTH_TOKEN",
+    "SNOWFLAKE_PRIVATE_KEY",
+    "SNOWFLAKE_JWT",
 )
 
 
@@ -754,8 +756,9 @@ def run_tier(
         result.stopped = True
         result.problems.append("a process of the tier was still running after pytest ended")
     if not report.exists():
+        # A report directory outside the repository puts the home directory in this path.
         result.problems.append(
-            f"pytest wrote no report (exit {returncode}); see {_display_path(log)}"
+            scrub(f"pytest wrote no report (exit {returncode}); see {_display_path(log)}", env)
         )
         return result
     cases = read_junit(report, env)
@@ -1352,7 +1355,7 @@ def _conclude(ctx: _Run, outcome: _Outcome) -> _Verdict:
         pytest_args=ctx.pytest_args,
         verdict=verdict,
     )
-    _say(f"report: {_display_path(report)}")
+    _say(f"report: {scrub(_display_path(report), os.environ)}")
     return _Verdict(sweep, verdict, reasons, tests_ok)
 
 
