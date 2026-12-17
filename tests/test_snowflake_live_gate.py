@@ -42,6 +42,8 @@ _spec.loader.exec_module(gate)
 _REAL_RUN_TIER = gate.run_tier  # the fixtures below replace it on the module
 _REAL_PREFLIGHT = gate.preflight
 
+_GATE_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
 RUN = "3F9A1C"
 FAMILY = f"FLUID_GATE_{RUN}"
 ROLE = "FLUID_IACTEST"
@@ -107,6 +109,8 @@ class _Cursor:
             ]
         elif drop:
             name = drop.group(2).replace('""', '"')
+            if name in self.conn.interrupt:
+                raise KeyboardInterrupt  # a second Ctrl-C that reaches the drop
             if name in self.conn.refuse:
                 raise RuntimeError(f"insufficient privileges on account {ACCOUNT}")
             group = _KIND_OF[drop.group(1)]
@@ -125,6 +129,7 @@ class _Conn:
         self.role = role
         self.statements: List[str] = []
         self.refuse: set = set()
+        self.interrupt: set = set()
         self.in_session: set = set()  # roles that reach the session through grants
         self.closed = False
 
@@ -334,6 +339,15 @@ class TestSweep:
         assert result.dropped == [mine] and not result.clean
         assert result.left == [f"EXTERNAL VOLUME {theirs} (owned by another role, not dropped)"]
         assert conn.names("EXTERNAL VOLUMES") == [theirs]
+
+    def test_an_interrupt_that_reaches_a_drop_does_not_end_the_sweep(self):
+        first, second = f"{FAMILY}_A", f"{FAMILY}_B"
+        conn = _Conn({"DATABASES": [(first, ROLE), (second, ROLE)]})
+        conn.interrupt.add(first)
+        result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        assert result.failed == [(first, "KeyboardInterrupt")]
+        assert result.dropped == [second] and result.left == [first] and not result.clean
+        assert conn.closed
 
     def test_a_family_object_of_another_owner_is_not_dropped_and_is_reported(self):
         theirs = [(f"{FAMILY}_A", "SOMEONE_ELSE")]
@@ -608,6 +622,9 @@ def run(monkeypatch, tmp_path):
     def _sweep(environ, family, **_kw):
         seen["sweeps"].append(family)
         seen["events"].append("sweep")
+        seen["handlers_in_sweep"] = {n: signal.getsignal(n) for n in _GATE_SIGNALS}
+        if "on_sweep" in behaviour:
+            behaviour["on_sweep"]()
         return behaviour["sweep"]
 
     monkeypatch.setattr(gate, "SETTLE_SECONDS", 7)
@@ -777,6 +794,96 @@ class TestTheGate:
         assert _main(run) == 0
         assert run["events"] == ["sweep"]
 
+    def test_a_hangup_is_handled_like_an_interrupt_and_the_handler_is_restored(self, run):
+        before = signal.getsignal(signal.SIGHUP)
+        seen: Dict[str, Any] = {}
+
+        def _hung_up(tier):
+            handler = signal.getsignal(signal.SIGHUP)
+            seen["installed"] = handler is not before
+            handler(signal.SIGHUP, None)
+
+        run["behaviour"]["tier"] = _hung_up
+        assert _main(run) == 130
+        assert seen["installed"] and run["sweeps"] == [FAMILY]
+        assert signal.getsignal(signal.SIGHUP) is before
+
+    def test_the_sweep_runs_with_interrupt_terminate_and_hangup_ignored_and_they_are_restored(
+        self, run
+    ):
+        before = {n: signal.getsignal(n) for n in _GATE_SIGNALS}
+
+        def _interrupt(tier):
+            raise KeyboardInterrupt
+
+        run["behaviour"]["tier"] = _interrupt
+        assert _main(run) == 130
+        assert run["handlers_in_sweep"] == {n: signal.SIG_IGN for n in _GATE_SIGNALS}
+        assert {n: signal.getsignal(n) for n in _GATE_SIGNALS} == before
+
+    def test_a_second_real_signal_during_the_sweep_does_not_cut_it_or_the_report_short(self, run):
+        class _SecondSignalReachedTheSweep(Exception):
+            pass
+
+        def _raises(_number, _frame):
+            raise _SecondSignalReachedTheSweep
+
+        def _interrupt(tier):
+            raise KeyboardInterrupt
+
+        def _signals_arrive():
+            for number in _GATE_SIGNALS:
+                os.kill(os.getpid(), number)
+
+        previous = {n: signal.signal(n, _raises) for n in (signal.SIGINT,)}
+        try:
+            run["behaviour"]["tier"] = _interrupt
+            run["behaviour"]["on_sweep"] = _signals_arrive
+            assert _main(run) == 130
+            assert signal.getsignal(signal.SIGINT) is _raises  # put back for the caller
+        finally:
+            for number, handler in previous.items():
+                signal.signal(number, handler)
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["sweep"]["family"] == FAMILY and run["sweeps"] == [FAMILY]
+
+    def test_an_interrupt_with_a_dirty_sweep_exits_3_and_says_how_to_rerun_it(self, run, capsys):
+        def _interrupt(tier):
+            raise KeyboardInterrupt
+
+        run["behaviour"]["tier"] = _interrupt
+        run["behaviour"]["sweep"] = gate.SweepResult(FAMILY, left=[f"{FAMILY}_LIVE_0A0A0A"])
+        assert _main(run) == 3
+        out = capsys.readouterr().out
+        assert "interrupted" in out
+        assert (
+            f"rerun the sweep: python scripts/snowflake_live_gate.py --sweep-only {FAMILY}" in out
+        )
+
+    def test_an_interrupt_with_a_clean_sweep_exits_130_and_says_how_to_rerun_it(self, run, capsys):
+        def _interrupt(tier):
+            raise KeyboardInterrupt
+
+        run["behaviour"]["tier"] = _interrupt
+        assert _main(run) == 130
+        out = capsys.readouterr().out
+        assert (
+            f"rerun the sweep: python scripts/snowflake_live_gate.py --sweep-only {FAMILY}" in out
+        )
+
+    def test_a_sweep_that_could_not_run_exits_3_and_says_how_to_rerun_it(self, run, capsys):
+        run["behaviour"]["sweep"] = gate.SweepResult(FAMILY, error="could not sign in to sweep")
+        assert _main(run) == 3
+        assert f"--sweep-only {FAMILY}" in capsys.readouterr().out
+
+    def test_a_clean_run_and_a_failed_test_with_a_clean_sweep_print_no_rerun_hint(
+        self, run, capsys
+    ):
+        assert _main(run) == 0
+        run["behaviour"]["tier"] = lambda tier: _result(tier.name, ok=False)
+        assert _main(run) == 1
+        assert "rerun the sweep" not in capsys.readouterr().out
+
     def test_a_terminate_signal_is_handled_like_an_interrupt_and_the_handler_is_restored(self, run):
         before = signal.getsignal(signal.SIGTERM)
         seen: Dict[str, Any] = {}
@@ -869,6 +976,9 @@ class TestTheGate:
         assert run["sweeps"] == [FAMILY] and run["tiers"] == []
         run["behaviour"]["sweep"] = gate.SweepResult(FAMILY, left=["x"])
         assert _main(run, "--sweep-only", RUN.lower()) == 3
+        assert f"rerun the sweep: python scripts/snowflake_live_gate.py --sweep-only {FAMILY}" in (
+            capsys.readouterr().out
+        )
 
     @pytest.mark.parametrize("role", ["ACCOUNTADMIN", "ORGADMIN", "SECURITYADMIN"])
     def test_sweep_only_under_an_admin_role_refuses_before_it_sweeps(self, run, role, capsys):

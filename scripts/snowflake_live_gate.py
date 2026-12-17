@@ -43,15 +43,23 @@ everything it ran passed): ``--tier`` that leaves a tier out, arguments after ``
 ``allow_skips`` and ``allow_dirty``, and a line starting ``options:`` names them at the start.
 The report directory is private to its owner (mode 0700).
 
-Exit codes: 0 every tier passed and the sweep left nothing; 1 a test failed, skipped or a
+Ctrl-C, SIGTERM and a closed terminal (SIGHUP) stop the running tier with its whole process
+group (SIGINT first, so pytest runs its fixture teardown, then SIGTERM, then SIGKILL), wait for
+statements already sent to the account to commit, and then sweep. While the sweep and the report
+run these signals are ignored, so a second Ctrl-C cannot cut them short. Whenever the exit code
+is 3 or 130 the last lines say how to run the sweep again.
+
+Exit codes, in the order they win: 2 the gate could not start (settings, tools, sign-in, a
+dirty tree, an admin role); 3 the sweep left objects behind or could not run, also after an
+interrupt; 130 the run was interrupted (the sweep left nothing); 1 a test failed, skipped or a
 file contributed nothing, or a tier stopped with an exception or ran past ``--tier-timeout``;
-2 the gate could not start (settings, tools, sign-in, a dirty tree); 3 the sweep left objects
-behind or could not run; 130 the run was interrupted (Ctrl-C or SIGTERM), after the sweep.
+0 every tier that ran passed and the sweep left nothing (``passed`` or ``partial``).
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import getpass
 import importlib.util
@@ -63,6 +71,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
@@ -559,6 +568,31 @@ def _pytest_command(tier: Tier, report: Path, pytest_args: Sequence[str]) -> Lis
     ]
 
 
+#: What ends a run early: Ctrl-C, ``kill`` and a closed terminal.
+_STOP_SIGNALS = tuple(
+    getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name)
+)
+
+
+@contextlib.contextmanager
+def _signals_ignored() -> Any:
+    """Ignore the signals that end a run early, then put the handlers back.
+
+    Used while a tier is stopped and while the sweep and the report run, so a second Ctrl-C or a
+    closed terminal cannot leave an orphaned process or an object behind. Only the main thread
+    can change a handler; elsewhere this does nothing.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = {number: signal.signal(number, signal.SIG_IGN) for number in _STOP_SIGNALS}
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
 def _signal_group(pgid: int, number: int) -> None:
     try:
         os.killpg(pgid, number)
@@ -589,14 +623,15 @@ def _stop_group(proc: "subprocess.Popen[Any]") -> None:
     to run its fixture teardown, and ``tofu`` and any provider process die with it.
     """
     pgid = proc.pid
-    for number, grace in ((signal.SIGINT, STOP_GRACE_INT), (signal.SIGTERM, STOP_GRACE_TERM)):
-        _signal_group(pgid, number)
-        if _wait_group_gone(proc, pgid, grace):
-            break
-    else:
-        _signal_group(pgid, signal.SIGKILL)
-        _wait_group_gone(proc, pgid, STOP_GRACE_KILL)
-    proc.wait()
+    with _signals_ignored():
+        for number, grace in ((signal.SIGINT, STOP_GRACE_INT), (signal.SIGTERM, STOP_GRACE_TERM)):
+            _signal_group(pgid, number)
+            if _wait_group_gone(proc, pgid, grace):
+                break
+        else:
+            _signal_group(pgid, signal.SIGKILL)
+            _wait_group_gone(proc, pgid, STOP_GRACE_KILL)
+        proc.wait()
 
 
 def run_tier(
@@ -793,7 +828,8 @@ def sweep_family(
                 cur = conn.cursor()
                 try:
                     cur.execute(kind.drop.format(name=_quoted(name)))
-                except Exception as exc:  # noqa: BLE001 - one failure must not end the sweep
+                # An interrupt that reaches a drop is a failed drop: the rest still goes.
+                except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001
                     result.failed.append((name, type(exc).__name__))
                 else:
                     result.dropped.append(name)
@@ -804,7 +840,7 @@ def sweep_family(
         for kind in _KINDS:
             for name, owned in _family_listing(conn, family, role, kind):
                 result.left.append(name if owned else f"{kind.label.upper()} {name} {_NOT_OWNED}")
-    except Exception as exc:  # noqa: BLE001
+    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001
         result.error = f"the sweep stopped ({type(exc).__name__})"
     finally:
         conn.close()
@@ -976,6 +1012,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 2
         swept = sweep_family(os.environ, family)
         print(_sweep_line(swept))
+        if not swept.clean:
+            print(f"rerun the sweep: python scripts/snowflake_live_gate.py --sweep-only {family}")
         return 0 if swept.clean else 3
 
     files, problems = discover()
@@ -998,11 +1036,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     def _terminate(_signum: int, _frame: Any) -> None:
         raise KeyboardInterrupt
 
-    previous = signal.signal(signal.SIGTERM, _terminate)
+    # SIGTERM and SIGHUP (a closed terminal) end the run the way Ctrl-C does: the tier is
+    # stopped, the sweep runs, the report is written.
+    previous = {
+        number: signal.signal(number, _terminate)
+        for number in _STOP_SIGNALS
+        if number != signal.SIGINT
+    }
     try:
         return _run_gate(args, tiers, selected, pytest_args)
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for number, handler in previous.items():
+            signal.signal(number, handler)
 
 
 def _partial_reasons(
@@ -1106,39 +1151,52 @@ def _run_gate(
     except KeyboardInterrupt:
         interrupted = True
     finally:
-        if interrupted or cut_short:
-            print(f"waiting {SETTLE_SECONDS:g}s for statements already sent to finish", flush=True)
-            _settle(SETTLE_SECONDS)
-        sweep = sweep_family(os.environ, family)
-        print(_sweep_line(sweep))
-        # A run cut short is never a pass: the tiers that did not run count against it.
-        tests_ok = bool(results) and all(r.ok for r in results) and len(results) == len(selected)
-        reasons = _partial_reasons(args, tiers, selected, pytest_args)
-        if not (tests_ok and sweep.clean):
-            verdict = "failed"
-        else:
-            verdict = "partial" if reasons else "passed"
-        report = write_report(
-            out_dir,
-            run=run,
-            facts=facts,
-            results=results,
-            sweep=sweep,
-            allow_skips=args.allow_skips,
-            allow_dirty=args.allow_dirty,
-            selected_tiers=[t.name for t in selected],
-            all_tiers=[t.name for t in tiers],
-            pytest_args=pytest_args,
-            verdict=verdict,
-        )
-        print(f"report: {_display_path(report)}")
+        # Nothing ends the sweep and the report early: a second Ctrl-C or a closed terminal
+        # would leave objects behind that nobody listed.
+        with _signals_ignored():
+            if interrupted or cut_short:
+                print(
+                    f"waiting {SETTLE_SECONDS:g}s for statements already sent to finish",
+                    flush=True,
+                )
+                _settle(SETTLE_SECONDS)
+            sweep = sweep_family(os.environ, family)
+            print(_sweep_line(sweep))
+            # A run cut short is never a pass: the tiers that did not run count against it.
+            tests_ok = (
+                bool(results) and all(r.ok for r in results) and len(results) == len(selected)
+            )
+            reasons = _partial_reasons(args, tiers, selected, pytest_args)
+            if not (tests_ok and sweep.clean):
+                verdict = "failed"
+            else:
+                verdict = "partial" if reasons else "passed"
+            report = write_report(
+                out_dir,
+                run=run,
+                facts=facts,
+                results=results,
+                sweep=sweep,
+                allow_skips=args.allow_skips,
+                allow_dirty=args.allow_dirty,
+                selected_tiers=[t.name for t in selected],
+                all_tiers=[t.name for t in tiers],
+                pytest_args=pytest_args,
+                verdict=verdict,
+            )
+            print(f"report: {_display_path(report)}")
     if interrupted:
         print(f"Snowflake live gate {run}: interrupted, {verdict}")
-        return 130
-    detail = f" ({'; '.join(reasons)})" if verdict == "partial" else ""
-    print(f"Snowflake live gate {run}: {verdict}{detail}")
+    else:
+        detail = f" ({'; '.join(reasons)})" if verdict == "partial" else ""
+        print(f"Snowflake live gate {run}: {verdict}{detail}")
+    if interrupted or not sweep.clean:
+        print(f"rerun the sweep: python scripts/snowflake_live_gate.py --sweep-only {family}")
+    # Objects left behind come first: they need an action whatever else happened.
     if not sweep.clean:
         return 3
+    if interrupted:
+        return 130
     return 0 if tests_ok else 1
 
 
