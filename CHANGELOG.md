@@ -83,6 +83,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `FLUID_AUDIT_ROOT` set, the gateway's audit records are also written to the configured
   Store (`FLUID_STORE_BACKEND`), as they are when it is not set. Setting a root had switched the
   Store copy off.
+- The plan digests no longer read as a signature. `fluid plan --out` help, the
+  skip warning of `--no-verify-plan-binding` and the stage table say what they are: unkeyed SHA-256,
+  integrity against an accidental edit or a stale plan, not authenticity. Anyone who can write
+  `plan.json` can recompute them, so they do not show who made a plan. The wording said
+  "tamper" and "cryptographic binding". Behaviour and the event names are unchanged.
 
 ### Security
 
