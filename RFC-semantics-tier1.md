@@ -1,6 +1,8 @@
 # RFC: Tier-1 semantic-layer correctness — cumulative metrics, structured filters, time spine, relationships, SCD validity
 
-**Status:** Proposed (2026-07-18) · **Target schema:** 0.7.6 (preview, per `schema_manager.PREVIEW_VERSIONS`) · **Scope:** `$defs.semanticModel` + its three consumers (MCP query compiler, dbt MetricFlow bridge, dbt manifest importer) + validator lint
+**Status:** Partly built (2026-12-17): §4 and §5 are built; §1 to §3 are still Proposed · **Schema:** 0.7.7 (preview, per `schema_manager.PREVIEW_VERSIONS`); the RFC was written for 0.7.6, which went stable without these members · **Scope:** `$defs.semanticModel` + its three consumers (MCP query compiler, dbt MetricFlow bridge, dbt manifest importer) + validator lint
+
+**Built:** §4 relationships and §5 validity windows, in the 0.7.7 preview schema, the validator and the dbt MetricFlow bridge (#894, first released in v0.31.0). `RFC-versioned-relationships.md` builds on both. The MCP query compiler describes relationships and joins only through one that reads as of a date (#1117). **Not built:** §1 cumulative metrics (the dbt manifest importer still drops them), §2 structured filters, and the §3 `timeSpine` and null-filling members; the dbt bridge's time spine model came before this RFC (#426).
 
 ---
 
