@@ -611,9 +611,10 @@ class HeldColumns(Mapping[str, List[Any]]):
 
         confine_connection_sql(self._con, sql)
         try:
-            return self._con.execute(sql, list(parameters)).fetchall()
+            rows: List[Tuple[Any, ...]] = self._con.execute(sql, list(parameters)).fetchall()
         except Exception as exc:  # noqa: BLE001 - as a read's failure: it can depend on a record
             raise _read_error(exc, self._subject) from None
+        return rows
 
     def close(self) -> None:
         self._con.close()
