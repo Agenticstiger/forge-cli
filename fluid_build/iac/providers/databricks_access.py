@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ...providers._sql_safety import (
     quote_string_literal_for,
@@ -292,13 +292,18 @@ def render_predicate(
     columns: Mapping[str, str],
     at: str,
     types: Optional[Mapping[str, str]] = None,
+    *,
+    dialect: str = "databricks",
+    column_name: Optional[Callable[[str], str]] = None,
 ) -> Tuple[str, Tuple[str, ...]]:
-    """``(databricks SQL, columns read)`` for a predicate, or a ``row-filter-invalid`` refusal.
+    """``(SQL, columns read)`` for a predicate, or a ``row-filter-invalid`` refusal.
 
     ``columns`` is ``{lower-case name: table column name}`` and ``types`` ``{column name:
     type}``, which a predicate that is a lone column must have as BOOLEAN. The SQL is written from the
-    parsed tree with every column back-quoted, then parsed again: it must give the same
-    text, or it is refused.
+    parsed tree, then parsed again: it must give the same text, or it is refused. Every
+    column is back-quoted (Databricks), or, with ``column_name``, written as the unquoted
+    name that function gives the table column: the argument a policy function binds it to.
+    ``dialect`` is the sqlglot dialect the text is read and written in.
     """
     import sqlglot
     from sqlglot import expressions as exp
@@ -321,9 +326,11 @@ def render_predicate(
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
         raise invalid("holds a control character.")
     try:
-        statements = sqlglot.parse(text, read="databricks")
+        statements = sqlglot.parse(text, read=dialect)
     except sqlglot.errors.SqlglotError as exc:
-        raise invalid(f"does not parse as Databricks SQL: {str(exc).splitlines()[0]}") from exc
+        raise invalid(
+            f"does not parse as {dialect.capitalize()} SQL: {str(exc).splitlines()[0]}"
+        ) from exc
     if len(statements) != 1 or statements[0] is None:
         raise invalid("is not exactly one expression.")
     tree = statements[0]
@@ -342,7 +349,7 @@ def render_predicate(
     for node in tree.walk():
         if type(node) not in allowed:
             raise invalid(
-                f"uses {type(node).__name__} ({node.sql(dialect='databricks')[:40]!r}), which a "
+                f"uses {type(node).__name__} ({node.sql(dialect=dialect)[:40]!r}), which a "
                 "row filter may not: a subquery, a statement, a session function such as "
                 "current_user() or is_member(), or a function outside "
                 f"{', '.join(ALLOWED_FUNCTIONS)}."
@@ -373,14 +380,16 @@ def render_predicate(
         if canonical is None:
             raise invalid(f"reads {node.name!r}, which the table's schema does not declare.")
         used.setdefault(canonical, None)
+        if column_name is not None:
+            return exp.column(column_name(canonical), quoted=False)
         return exp.column(canonical, quoted=True)
 
     tree = tree.transform(requote)
     if not used:
         raise invalid("reads no column, so it would keep or hide every row for everyone.")
-    rendered = tree.sql(dialect="databricks")
-    again = sqlglot.parse(rendered, read="databricks")
-    if len(again) != 1 or again[0] is None or again[0].sql(dialect="databricks") != rendered:
+    rendered = tree.sql(dialect=dialect)
+    again = sqlglot.parse(rendered, read=dialect)
+    if len(again) != 1 or again[0] is None or again[0].sql(dialect=dialect) != rendered:
         raise invalid("does not render back to the same expression, so it is refused.")
     return rendered, tuple(used)
 

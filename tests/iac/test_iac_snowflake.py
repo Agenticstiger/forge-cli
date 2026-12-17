@@ -644,6 +644,7 @@ class TestSnowflakeProviderBlock:
     def test_provider_block_enables_table_preview(self):
         feats = _sf().provider_block()["preview_features_enabled"]
         assert "snowflake_table_resource" in feats
+        assert "snowflake_table_column_masking_policy_application_resource" in feats
 
     def test_emitted_module_carries_the_preview_block(self):
         doc = json.loads(

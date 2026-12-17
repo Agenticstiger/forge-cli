@@ -46,7 +46,23 @@ from fluid_build.iac.runner import _MIN_REQUIRED_VERSION, tofu_path, tofu_versio
 # Pinned default — a recent OpenTofu stable at/above the engine's floor
 # (``_MIN_REQUIRED_VERSION``). Override per-environment with
 # ``FLUID_OPENTOFU_VERSION`` (e.g. to match an org-standardised tofu).
-PINNED_OPENTOFU_VERSION = "1.13.9"
+PINNED_OPENTOFU_VERSION = "1.13.11"
+
+# SHA-256 of each release archive of the pinned version, from the release's SHA256SUMS
+# (signed by the OpenTofu release key). The pinned version is checked against this table, so a
+# changed archive and a changed sums file published beside it cannot agree. A version set with
+# ``FLUID_OPENTOFU_VERSION`` has no entry here and is checked against that release's own sums.
+# Moving the pin means moving this table in the same change.
+# fmt: off
+_PINNED_SHA256 = {
+    ("darwin", "amd64"): "52cb9745f7d2c0c60429afa2f775c5462345baed6888168c1df42b8ac32d873e",  # pragma: allowlist secret
+    ("darwin", "arm64"): "4566b9368d342ea4761705f2b617a05af78fac37970aa9e7b572bd5027c50449",  # pragma: allowlist secret
+    ("linux", "amd64"): "3bbd03884e96daa05e11c94ae3d785ba4506d945993c636868eb9b847e3298ba",  # pragma: allowlist secret
+    ("linux", "arm64"): "9ac9aba534832edfa9d667a818841374ec04c3355dd22d746fc3ca66a50f4c6a",  # pragma: allowlist secret
+    ("windows", "amd64"): "69c12bbd6b32a1f65bf7450a81085beae105ba40a06fc9d71f3009eac91182f0",  # pragma: allowlist secret
+    ("windows", "arm64"): "33e9dababe43f41d4a497e8a6c463a60776a3285fb7d99a4daa3b0a5ba2b36e0",  # pragma: allowlist secret
+}
+# fmt: on
 
 # Fixed host + scheme — never user-derived, so there is no SSRF surface.
 _RELEASE_BASE = "https://github.com/opentofu/opentofu/releases/download"
@@ -110,6 +126,9 @@ def ensure_opentofu(
     """
     log = logger or logging.getLogger(__name__)
     version = version or os.environ.get("FLUID_OPENTOFU_VERSION") or PINNED_OPENTOFU_VERSION
+    # ``v1.13.11`` and `` 1.13.11`` name the pinned release too; compared as written they would
+    # skip the committed hashes and trust the sums file served beside the archive.
+    version = version.strip().removeprefix("v")
 
     existing = tofu_path()
     if existing:
@@ -124,8 +143,12 @@ def ensure_opentofu(
     log.info("Provisioning OpenTofu v%s (%s/%s)…", version, os_tag, arch_tag)
 
     zip_bytes = _download(f"{base}/{zip_name}")
-    sums_text = _download(f"{base}/tofu_{version}_SHA256SUMS").decode("utf-8", "replace")
-    expected = _expected_sha(sums_text, zip_name)
+    expected = (
+        _PINNED_SHA256.get((os_tag, arch_tag)) if version == PINNED_OPENTOFU_VERSION else None
+    )
+    if expected is None:
+        sums_text = _download(f"{base}/tofu_{version}_SHA256SUMS").decode("utf-8", "replace")
+        expected = _expected_sha(sums_text, zip_name)
     actual = hashlib.sha256(zip_bytes).hexdigest()
     if actual != expected:
         raise OpenTofuInstallError(
