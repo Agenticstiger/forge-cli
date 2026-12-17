@@ -885,6 +885,13 @@ class TestMixedPerExposurePackaging:
         "snowflake_schema.silver_fixmisc2_mix_v1_FLUID_FIXMISC2_MIX_OWNSCH",
         "snowflake_table.silver_fixmisc2_mix_v1_FLUID_FIXMISC2_MIX_OWNSCH_OWN_TABLE",
         "snowflake_table.silver_fixmisc2_mix_v1_FLUID_FIXMISC2_POOL2_MPOOL2_POOL_TABLE",
+        # The product's tags: it owns a schema, so it holds them (adopted when they exist).
+        "snowflake_tag.silver_fixmisc2_mix_v1_tag_fluid_contract_id",
+        "snowflake_tag.silver_fixmisc2_mix_v1_tag_fluid_domain",
+        "snowflake_tag.silver_fixmisc2_mix_v1_tag_fluid_managed_by",
+        "snowflake_tag.silver_fixmisc2_mix_v1_tag_fluid_product_hash",
+        "snowflake_tag.silver_fixmisc2_mix_v1_tag_fluid_product_id",
+        "snowflake_tag.silver_fixmisc2_mix_v1_tag_fluid_version",
     ]
 
     def test_the_fixture_state_is_what_the_plugin_really_emits(self):
@@ -892,7 +899,8 @@ class TestMixedPerExposurePackaging:
 
         A REFERENCED container is never an import candidate, so for the
         shared form the plugin's list IS the applied state: the product's
-        own database + schema + table, and the pool's leaf table only.
+        own database + schema + table, the pool's leaf table, and the tags
+        the product holds in its own schema.
         """
         assert _sf_imports(_mix_contract("shared")) == self.MIX_STATE
 
@@ -917,6 +925,16 @@ class TestMixedPerExposurePackaging:
             import_candidates=_sf_imports(_mix_contract("isolated")),
         )
         assert not any("FLUID_FIXMISC2_MIX" in t.address for t in transitions)
+
+    def test_the_flip_moves_no_tag(self):
+        """The product's tags stay in the schema it owns, so a pool that becomes owned does
+        not drop and recreate them (a tag's schema cannot change in place)."""
+        from fluid_build.iac import get_iac_plugin
+
+        plugin = get_iac_plugin("snowflake")
+        shared = plugin.emit(_mix_contract("shared"), [])["snowflake_tag"]
+        isolated = plugin.emit(_mix_contract("isolated"), [])["snowflake_tag"]
+        assert shared and shared == isolated
 
     def test_it_is_blocked_without_the_flag(self):
         with pytest.raises(PackagingTransitionError) as excinfo:

@@ -20,8 +20,8 @@ It is offline. It reads the bundled schemas, the installed distributions' metada
 and the tools' ``--version``; it never fetches a schema, a provider or a tool, and
 never installs one. ``--live`` adds a read-only check of the cloud identity and the
 state backend the operation needs (STS ``GetCallerIdentity``, a token refresh, the
-Databricks ``Me`` read, a Snowflake ``CURRENT_USER()``, a bucket read); nothing else
-touches the network.
+Databricks ``Me`` read, a Snowflake ``CURRENT_USER()``, a Confluent Cloud environments
+list, a bucket read); nothing else touches the network.
 
 Every capability comes from the code the operation itself runs: the column types
 from the emitters' type tables (:func:`fluid_build.iac.providers.gcp.bigquery_column_outcome`,
@@ -122,7 +122,7 @@ _DBT_ADAPTERS = {
 
 #: Clouds ``--live`` has a read-only identity check for. The others stay
 #: ``requires-live-proof`` with the reason.
-_LIVE_IDENTITY = ("aws", "gcp", "databricks", "snowflake")
+_LIVE_IDENTITY = ("aws", "gcp", "databricks", "snowflake", "confluent")
 
 _MAX_TEXT = 2000
 
@@ -324,7 +324,9 @@ def build_report(
         probe, contract, operation, needs.clouds, state_backend, provider
     )
     capabilities += _live_capabilities(probe, operation, needs.clouds, backend)
-    live_checks = run_live_checks(needs.clouds, backend, backend_spec) if live else None
+    live_checks = (
+        run_live_checks(needs.clouds, backend, backend_spec, contract=contract) if live else None
+    )
     if live_checks is not None:
         capabilities = _apply_live_checks(capabilities, live_checks)
 
@@ -1211,10 +1213,15 @@ def _live_capabilities(
 
 
 def run_live_checks(
-    clouds: Sequence[str], state_backend: Mapping[str, Any], spec: Optional[str]
+    clouds: Sequence[str],
+    state_backend: Mapping[str, Any],
+    spec: Optional[str],
+    *,
+    contract: Optional[Mapping[str, Any]] = None,
 ) -> List[Dict[str, str]]:
     """Read-only live checks. Each says ok, failed or skipped, and why, never the
-    identity or bucket it found."""
+    identity or bucket it found. ``contract`` tells the Confluent check whether ``apply``
+    calls the Cloud API at all."""
     rows = []
     for cloud in clouds:
         if cloud == "aws":
@@ -1225,6 +1232,8 @@ def run_live_checks(
             rows.append(_check("databricks-identity", _databricks_identity))
         elif cloud == "snowflake":
             rows.append(_check("snowflake-identity", _snowflake_identity))
+        elif cloud == "confluent":
+            rows.append(_check("confluent-identity", lambda: _confluent_identity(contract)))
         else:
             rows.append(
                 {
@@ -1455,6 +1464,133 @@ def _snowflake_identity() -> str:
     if not rows:
         raise SnowflakeSignInRefused("snowflake-identity-unanswered")
     return "CURRENT_USER answered"
+
+
+#: The Confluent Cloud API the ``confluentinc/confluent`` provider calls: its ``endpoint``
+#: default, which no variable overrides and forge's provider block leaves unset.
+_CONFLUENT_CLOUD_API = "https://api.confluent.cloud"
+#: The largest answer the identity read takes: one environment is a few hundred bytes.
+_CONFLUENT_MAX_ANSWER = 1024 * 1024
+#: What ``apply`` creates with the Schema Registry key; every other Confluent resource
+#: (a Tableflow table's) goes through the Cloud API.
+_CONFLUENT_REGISTRY_RESOURCES = frozenset({"confluent_schema", "confluent_subject_config"})
+
+
+class ConfluentCheckFailed(ValueError):
+    """The Cloud API key is unset, the API's host does not resolve, or its answer is not one
+    the check takes. ``kind`` names which; the text is the kind, never a value."""
+
+    def __init__(self, kind: str) -> None:
+        super().__init__(kind)
+        self.kind = kind
+
+
+class ConfluentApiError(Exception):
+    """The Confluent Cloud API answered with a status other than 200. ``code`` is the
+    status; the answer's body, which can quote the key, is never read."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP {status}")
+        self.code = status
+
+
+def _confluent_skip(contract: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """Why ``apply`` makes no Cloud API call for ``contract``, or ``None`` when it does.
+
+    Read from the Confluent module ``apply`` would build: a Tableflow table goes through the
+    Cloud API, a Schema Registry subject through the Schema Registry key. No contract, or one
+    the emitter cannot read, gives ``None``, so the key is still checked."""
+    if contract is None:
+        return None
+    try:
+        from fluid_build.iac.providers.confluent import ConfluentIacPlugin
+
+        resources = ConfluentIacPlugin().emit(contract)
+    except Exception:  # noqa: BLE001 - validate reports the refusal; the key is still checked
+        return None
+    if not resources:
+        return "apply creates no Confluent resource for this contract"
+    if all(kind in _CONFLUENT_REGISTRY_RESOURCES for kind in resources):
+        return (
+            "apply creates only Schema Registry subjects, with the Schema Registry key; "
+            "--live checks the Cloud API key"
+        )
+    return None
+
+
+def _confluent_client(auth: Tuple[str, str]) -> Any:
+    """A client for the one Confluent Cloud API host.
+
+    Not ``safe_httpx_client``: the host is a constant, so its SSRF guard has nothing to
+    refuse, and its DNS pinning (resolve here, connect to the address) would take another
+    route than ``tofu``: a proxy that allows hosts by name, ``NO_PROXY`` and a network where
+    only the proxy resolves names all see the address instead of the name. TLS verification
+    ties the key to ``api.confluent.cloud``; redirects are not followed."""
+    import httpx
+
+    return httpx.Client(
+        base_url=_CONFLUENT_CLOUD_API,
+        auth=auth,
+        headers={"Accept": "application/json"},
+        timeout=_LIVE_TIMEOUT_S,
+        follow_redirects=False,
+        verify=True,
+    )
+
+
+def _unresolved(exc: BaseException) -> bool:
+    """Whether a connection failed because the host name did not resolve (``gaierror``
+    anywhere in the exception's chain)."""
+    import socket
+
+    seen: List[BaseException] = []
+    current: Optional[BaseException] = exc
+    while current is not None and len(seen) < 8 and not any(current is s for s in seen):
+        if isinstance(current, socket.gaierror):
+            return True
+        seen.append(current)
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _confluent_identity(contract: Optional[Mapping[str, Any]] = None) -> str:
+    """List one environment with the Cloud API key ``apply`` hands ``tofu``.
+
+    Borrowed: the read the ``confluentinc/confluent`` provider's organization data source
+    makes (``ListOrgV2Environments``), with the provider's own variables. One request, no
+    retry and no redirect; the answer's status and shape are read, never its content."""
+    skip = _confluent_skip(contract)
+    if skip:
+        raise LiveCheckSkipped(skip)
+    key = os.environ.get("CONFLUENT_CLOUD_API_KEY") or ""
+    secret = os.environ.get("CONFLUENT_CLOUD_API_SECRET") or ""
+    if not key:
+        raise ConfluentCheckFailed("confluent-cloud-api-key-unset")
+    if not secret:
+        raise ConfluentCheckFailed("confluent-cloud-api-secret-unset")
+    import httpx
+
+    try:
+        with _confluent_client((key, secret)) as client:
+            with client.stream("GET", "/org/v2/environments", params={"page_size": 1}) as answer:
+                if answer.status_code != 200:
+                    raise ConfluentApiError(answer.status_code)
+                body = bytearray()
+                for chunk in answer.iter_bytes():
+                    body += chunk
+                    if len(body) > _CONFLUENT_MAX_ANSWER:
+                        raise ConfluentCheckFailed("confluent-api-answer-too-large")
+    except httpx.ConnectError as exc:
+        if _unresolved(exc):
+            raise ConfluentCheckFailed("confluent-api-unresolved") from None
+        raise
+    try:
+        listing = json.loads(bytes(body))
+    except ValueError:
+        listing = None
+    if not isinstance(listing, dict) or not isinstance(listing.get("data"), list):
+        raise ConfluentCheckFailed("confluent-api-unexpected-answer")
+    return "org/v2 environments answered"
 
 
 def _backend_reachable(spec: str) -> str:

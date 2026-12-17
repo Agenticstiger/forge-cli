@@ -50,6 +50,13 @@ What the sandbox can and cannot promise (and why the floor is DuckDB 1.5.0):
   open on anything older.
 * DuckDB 1.5 and 2.x are supported (``duckdb>=1.5.0,<3``). A path a contract declares is
   confined here as it is opened too (:func:`_confine_as_opened`).
+* The DuckDB 2.0 releases (2.0.0 and 2.0.1 so far) check a path against
+  ``allowed_directories`` and ``allowed_paths`` with ``..`` folded by text, before the links in
+  the path are followed, so a path built while the query runs can pass through a link and name
+  a file outside the allowed folders (DuckDB #29765 changes this; no release carries it yet).
+  On those releases a connection that grants local files logs
+  ``duckdb_path_check_folds_dotdot`` once per run, or is refused when the operator sets
+  ``FLUID_DUCKDB_PATH_CHECK=strict`` (:func:`_check_path_release`).
 * A folder the connection may use is checked for links before the connection opens
   (:func:`_refuse_outward_links`). Each folder granted whole is listed without following
   links (and the directory of each single file granted, when the contract's SQL is about to
@@ -166,7 +173,9 @@ What the sandbox can and cannot promise (and why the floor is DuckDB 1.5.0):
   refuses any other read. On both, an ``ATTACH`` of a postgres or mysql
   database after the lock is refused, so ``postgres_query`` / ``mysql_query``
   reach only what the engine attached before it. Only the engine's own SQL runs
-  on a connection that loads a scanner; contract SQL never does.
+  on a connection that loads a scanner, directly; contract SQL never does, and
+  :func:`confine_connection_sql`, the check SQL from a contract passes before it
+  runs, refuses any SQL on one, or on a cursor of one.
 * DuckDB shares one database instance per file per process, and the lock is
   instance-wide: a second connection to a file database that is already open
   cannot be sandboxed, and is refused with :class:`DuckDBSandboxError`. Each
@@ -280,6 +289,23 @@ LINK_WALK_MAX_ENTRIES_ENV = "FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES"
 
 #: The default for :data:`LINK_WALK_MAX_ENTRIES_ENV`: a few seconds of listing.
 LINK_WALK_DEFAULT_MAX_ENTRIES = 250_000
+
+#: The DuckDB releases that check a path against ``allowed_directories`` and ``allowed_paths``
+#: with ``..`` folded before the links in the path are followed: the 2.0 releases (2.0.0 and
+#: 2.0.1 so far). DuckDB #29765 changes this; it has been on DuckDB's main branch since
+#: 2026-12-03, and no release carries it yet. Releases from 2.1.0 on, the next minor release
+#: that comes from that branch, are taken to carry it.
+FOLDS_DOTDOT_FROM: Tuple[int, int, int] = (2, 0, 0)
+FOLDS_DOTDOT_UNTIL: Tuple[int, int, int] = (2, 1, 0)
+
+#: Operator-only: what a connection that grants local files does on those releases.
+#: ``warn`` (the default) logs once per run, ``strict`` refuses the connection. An
+#: environment variable, not a contract field, and a project ``.env`` cannot set it.
+PATH_CHECK_ENV = "FLUID_DUCKDB_PATH_CHECK"
+
+_PATH_CHECK_MODES = ("warn", "strict")
+#: The DuckDB releases this run has warned about: the warning is given once per run.
+_PATH_CHECK_WARNED: set = set()
 
 #: How long a clean check for links stands for the next connection on the same allowed
 #: folders and files, in seconds. A run opens several connections on one set (``fluid apply``
@@ -1100,6 +1126,22 @@ _CONNECTION_ALLOWLISTS: "weakref.WeakKeyDictionary[Any, DuckDBAllowlist]" = (
     weakref.WeakKeyDictionary()
 )
 
+#: The database scanners DuckDB has loaded, by the names ``duckdb_extensions()`` gives them. One
+#: stays loaded after the lock and reaches beyond it through DuckDB 1.5 (the module docstring).
+_DATABASE_SCANNERS = ("mysql_scanner", "postgres_scanner", "sqlite_scanner")
+
+#: A function each scanner puts in the catalog, on DuckDB 1.5 and 2.0 alike: a catalog that holds
+#: one has the scanner loaded, whichever connection or cursor of the instance asks.
+_SCANNER_FUNCTIONS = {
+    "mysql_query": "mysql_scanner",
+    "postgres_query": "postgres_scanner",
+    "sqlite_scan": "sqlite_scanner",
+}
+
+#: The scanners each connection from :func:`secure_duckdb_connect` had loaded when it locked, for a
+#: connection that has one: :func:`confine_connection_sql` refuses any SQL on it.
+_CONNECTION_SCANNERS: "weakref.WeakKeyDictionary[Any, FrozenSet[str]]" = weakref.WeakKeyDictionary()
+
 
 #: The kinds of statement a build's SQL may hold, as the connection's own parser names them
 #: (``StatementType``): queries and the statements that change tables in memory. Read from the
@@ -1455,17 +1497,61 @@ def _is_space_like(ch: str) -> bool:
     return ord(ch) >= 128 and unicodedata.category(ch) in ("Zs", "Cf")
 
 
+def _scanners_in_catalog(con: Any) -> FrozenSet[str]:
+    """The database scanners loaded in the database ``con`` reads, from its catalog.
+
+    The catalog is the database's, so a cursor sees what its connection loaded; it is readable
+    after the lock, where ``duckdb_extensions()`` is not. An object that is no DuckDB connection (a
+    test double) has none. A failure to read the catalog is raised as it is.
+    """
+    try:
+        import duckdb
+    except ImportError:  # pragma: no cover - nothing to ask without duckdb
+        return frozenset()
+    if not isinstance(con, duckdb.DuckDBPyConnection):
+        return frozenset()
+    names = ", ".join(quote_ansi_string_literal(name) for name in sorted(_SCANNER_FUNCTIONS))
+    with con.cursor() as cursor:
+        rows = cursor.execute(
+            f"SELECT DISTINCT function_name FROM duckdb_functions() WHERE function_name IN ({names})"
+        ).fetchall()
+    return frozenset(_SCANNER_FUNCTIONS[str(row[0])] for row in rows)
+
+
 def confine_connection_sql(con: Any, sql: str) -> None:
     """:func:`confine_sql_paths`, the check of the folders for links and the check of the
     statements, for ``sql`` about to run on ``con``, a connection from here.
 
-    The one call every place that runs contract SQL makes first. A connection this module did
-    not open (a test double, say) has no allowlist to check against and is let through.
+    The one call every place that runs contract SQL makes first. On a connection that has a
+    database scanner loaded, any SQL is refused, on every DuckDB version: through DuckDB 1.5 the
+    scanner reaches files and hosts the allowlist does not grant, so only the engine's own queries
+    run there, directly. A connection from here carries a record of its scanners. Any other
+    object, such as a cursor from ``con.cursor()`` (which shares its connection's database, scanner
+    and all) or a connection this module did not open, is asked its database's catalog instead.
+    Such an object has no allowlist to check against, so SQL on it is otherwise let through.
     """
     try:
         allow = _CONNECTION_ALLOWLISTS.get(con)
+        scanners = _CONNECTION_SCANNERS.get(con)
     except TypeError:
-        return
+        allow = scanners = None
+    if allow is None and scanners is None:
+        scanners = _scanners_in_catalog(con)
+    if scanners:
+        raise _sandbox_error(
+            what="SQL was about to run on a connection that reads a source database",
+            why=(
+                "A database scanner is loaded on this connection, and through DuckDB 1.5 it "
+                "reaches files and hosts the allowlist does not grant: sqlite_scan and ATTACH ... "
+                "(TYPE sqlite) open any SQLite file the process can read, and postgres_scan "
+                "connects to any host. So only the engine's own queries run on such a "
+                f"connection, on every DuckDB version. Loaded here: {', '.join(sorted(scanners))}."
+            ),
+            fix=(
+                "This is a fault in fluid, not in the contract: report it with the command "
+                "that was run. The SQL does not run until it is fixed."
+            ),
+        )
     if allow is not None:
         # The directory of a single granted file is looked at now, not when the connection
         # opened: only the contract's SQL names paths of its own.
@@ -1849,6 +1935,60 @@ def _require_supported(module: Any) -> Tuple[int, int, int]:
             fix=f"pip install '{SUPPORTED_DUCKDB_SPEC}'",
         )
     return version
+
+
+def folds_dotdot_before_links(version: Tuple[int, int, int]) -> bool:
+    """Whether this DuckDB checks a path with ``..`` folded before the links in it are
+    followed (:data:`FOLDS_DOTDOT_FROM` up to :data:`FOLDS_DOTDOT_UNTIL`)."""
+    return FOLDS_DOTDOT_FROM <= version < FOLDS_DOTDOT_UNTIL
+
+
+def _check_path_release(version: Tuple[int, int, int], allow: "DuckDBAllowlist") -> None:
+    """On a DuckDB that folds ``..`` before links, warn once per run, or refuse when the
+    operator sets ``FLUID_DUCKDB_PATH_CHECK=strict``.
+
+    Only a connection that grants local folders or files is checked: one that grants none
+    has only its own new spill folder, which holds no link, so in-memory work runs as before,
+    and the setting is not read for it. For a connection that grants local files, a value of
+    the setting other than ``warn`` or ``strict`` is refused on every release, without
+    echoing it (an operator may have pasted a secret into the wrong variable).
+    """
+    if not (allow.dirs or allow.paths):
+        return
+    raw = os.environ.get(PATH_CHECK_ENV, "")
+    mode = raw.strip().lower() or "warn"
+    if mode not in _PATH_CHECK_MODES:
+        raise _sandbox_error(
+            what=f"{PATH_CHECK_ENV} is not 'warn' or 'strict'",
+            why="It takes 'warn' (the default) or 'strict'; any other value is refused.",
+            fix=f"Set {PATH_CHECK_ENV} to warn or strict, or unset it.",
+        )
+    if not folds_dotdot_before_links(version):
+        return
+    have = ".".join(str(n) for n in version)
+    why = (
+        f"DuckDB {have} checks a file path against the allowed folders with '..' folded "
+        "before the links in the path are followed, so a path through a link can name a file "
+        "outside them (DuckDB #29765 changes this; no release carries it yet)."
+    )
+    if mode == "strict":
+        raise _sandbox_error(
+            what=(
+                f"DuckDB {have} is refused for a connection to local files "
+                f"({PATH_CHECK_ENV}=strict)"
+            ),
+            why=why,
+            fix="pip install 'duckdb<2' until a DuckDB release carries #29765.",
+        )
+    if have not in _PATH_CHECK_WARNED:
+        _PATH_CHECK_WARNED.add(have)
+        _log.warning(
+            "duckdb_path_check_folds_dotdot: %s Pin duckdb<2 (pip install 'duckdb<2') until a "
+            "release carries the change, or set %s=strict to refuse forge's DuckDB connections "
+            "to local files on this DuckDB.",
+            why,
+            PATH_CHECK_ENV,
+        )
 
 
 def _sql_list(values: Iterable[str]) -> str:
@@ -2739,14 +2879,17 @@ def secure_duckdb_connect(
     ``config`` names ``storage_compatibility_version`` itself.
 
     Raises :class:`DuckDBSandboxError` for an older DuckDB, a bad allowlist
-    entry, or a file ``database`` this process already has open (its one
+    entry, a file ``database`` this process already has open (its one
     shared instance is locked, so this connection could not be confined to
-    ``allow``); whatever ``duckdb.connect``, an extension or ``before_lock`` raises
-    is raised as it is, with the connection closed.
+    ``allow``), or, for a connection that grants local files, a DuckDB 2.0 release
+    under ``FLUID_DUCKDB_PATH_CHECK=strict`` or a value of that setting it does not
+    take (:func:`_check_path_release`); whatever ``duckdb.connect``, an extension or
+    ``before_lock`` raises is raised as it is, with the connection closed.
     """
     import duckdb
 
     version = _require_supported(duckdb)
+    _check_path_release(version, allow)
     _refuse_caller_spill_dir(config)
     # Before DuckDB is touched, and outside the open lock: one check per connection.
     _refuse_outward_links(allow)
@@ -2768,7 +2911,7 @@ def secure_duckdb_connect(
         # so a failure can run it AFTER the connection is closed.
         spill_cleanup: List["weakref.finalize"] = []
         try:
-            _confine_connection(
+            scanners = _confine_connection(
                 con,
                 duckdb,
                 target=target,
@@ -2788,6 +2931,8 @@ def secure_duckdb_connect(
     # A connection type that cannot be weakly referenced is opened without the record.
     with contextlib.suppress(TypeError):
         _CONNECTION_ALLOWLISTS[con] = allow
+        if scanners:
+            _CONNECTION_SCANNERS[con] = scanners
     return con
 
 
@@ -2979,8 +3124,10 @@ def _confine_connection(
     before_lock: Optional[Callable[[Any], None]],
     spill_cleanup: List["weakref.finalize"],
     s3_listing: bool = False,
-) -> None:
-    """Apply the sandbox to an open connection, in the order the module docstring gives.
+) -> FrozenSet[str]:
+    """Apply the sandbox to an open connection, in the order the module docstring gives, and
+    return the database scanners loaded on it (:data:`_DATABASE_SCANNERS`), whether ``extensions``
+    named them or ``before_lock`` loaded them.
 
     Called with that database file's :func:`_open_lock` held, so no other
     thread is configuring this instance while these settings land.
@@ -3008,15 +3155,16 @@ def _confine_connection(
     if before_lock is not None:
         before_lock(con)
     _refuse_the_aws_extension(con)
-    # Only with httpfs in: naming one of its settings otherwise makes DuckDB autoload (and, when
-    # it is not installed, install) the extension on a connection that never reads a URL.
-    loaded = frozenset(
+    in_use = frozenset(
         str(row[0])
         for row in con.execute(
-            "SELECT extension_name FROM duckdb_extensions() "
-            "WHERE loaded AND extension_name IN ('httpfs', 'azure')"
+            "SELECT extension_name FROM duckdb_extensions() WHERE loaded"
         ).fetchall()
     )
+    scanners = in_use & frozenset(_DATABASE_SCANNERS)
+    # Only with httpfs in: naming one of its settings otherwise makes DuckDB autoload (and, when
+    # it is not installed, install) the extension on a connection that never reads a URL.
+    loaded = in_use & frozenset({"httpfs", "azure"})
     if "httpfs" in loaded:
         _turn_off_s3_url_parameters(con, duckdb, s3_listing=s3_listing)
     _clear_environment_credentials(con, duckdb, loaded)
@@ -3081,6 +3229,7 @@ def _confine_connection(
     con.execute("SET enable_external_access = false")
     con.execute("SET lock_configuration = true")
     _refuse_ungranted_dirs(con, allow, spill)
+    return scanners
 
 
 def _already_open(target: str) -> DuckDBSandboxError:

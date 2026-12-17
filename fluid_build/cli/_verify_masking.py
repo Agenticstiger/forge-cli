@@ -356,8 +356,6 @@ def local_dimension(
 
 # ── The run record of the landing ───────────────────────────────────────
 
-#: At most this many run records are read for one expose, newest first.
-_MAX_RECORDS_READ = 200
 #: A run record larger than this is not read: the records forge writes are a few kilobytes.
 _MAX_RECORD_BYTES = 4 << 20
 
@@ -411,7 +409,10 @@ class LandedFile:
 
 
 def _record_paths(landed: LandedFile) -> List[Any]:
-    """The newest run records of the product, newest first; none for an id that is not a folder."""
+    """Every run record of the product, newest first; none for an id that is not a folder.
+
+    No limit on how many: a record this machine did not sign is passed over when it is read,
+    so any number of them cannot push a signed one out of view."""
     from pathlib import Path
 
     product_id = landed.product_id or ""
@@ -422,20 +423,15 @@ def _record_paths(landed: LandedFile) -> List[Any]:
         found = sorted(base.glob("*/runs/*.json"), key=lambda p: p.name, reverse=True)
     except (OSError, ValueError):
         return []
-    return found[:_MAX_RECORDS_READ]
+    return found
 
 
 def _read_record(path: Any) -> Optional[Dict[str, Any]]:
-    """The run record at ``path`` when it is a JSON object of a size forge writes."""
-    import json
+    """The run record at ``path`` when it is a JSON object of a size forge writes, in a regular
+    file (never a link or a pipe, which would wait for a writer)."""
+    from fluid_build.build_runners._state import read_record_file
 
-    try:
-        if path.stat().st_size > _MAX_RECORD_BYTES:
-            return None
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return None
-    return record if isinstance(record, dict) else None
+    return read_record_file(path)
 
 
 def _vouching_columns(record: Mapping[str, Any], landed: LandedFile, now: Any) -> Any:
@@ -472,6 +468,8 @@ def _find_record(
     there; when none was trusted, ``(file name, carries a check)`` of each is in ``untrusted`` (a
     list the caller passes) on return, and when a trusted one was found the list is left empty.
     """
+    from pathlib import Path
+
     from fluid_build.util import record_trust
 
     for path in _record_paths(landed):
@@ -479,7 +477,9 @@ def _find_record(
         columns = _vouching_columns(record, landed, now) if record is not None else None
         if columns is None or record is None:
             continue
-        if not record_trust.is_trusted(record):
+        if not record_trust.is_trusted_for(
+            record, landed.product_id or "", Path(path).parent.parent.name
+        ):
             if untrusted is not None:
                 untrusted.append((path.name, record_trust.FIELD in record))
             continue

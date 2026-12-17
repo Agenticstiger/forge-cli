@@ -163,6 +163,54 @@ def test_ensure_opentofu_happy_path_installs_and_updates_path(monkeypatch, tmp_p
     assert oti.os.environ["PATH"].split(os.pathsep)[0] == str(tmp_path)
 
 
+def test_pinned_version_has_a_hash_for_every_platform():
+    expected = {
+        (os_tag, arch_tag)
+        for os_tag in ("linux", "darwin", "windows")
+        for arch_tag in ("amd64", "arm64")
+    }
+    assert set(oti._PINNED_SHA256) == expected
+    for digest in oti._PINNED_SHA256.values():
+        assert len(digest) == 64 and set(digest) <= set("0123456789abcdef")
+
+
+def test_pinned_hash_matches_the_hash_the_workflows_pin():
+    """The installer and the CI lanes install the same archive of the pinned release."""
+    import pathlib
+    import re
+
+    text = (
+        pathlib.Path(__file__).resolve().parents[2] / ".github" / "workflows" / "iac-tests.yml"
+    ).read_text(encoding="utf-8")
+    found = set(re.findall(r"sha256:\s*([0-9a-f]{64})", text))
+    assert oti._PINNED_SHA256[("linux", "amd64")] in found
+
+
+@pytest.mark.parametrize("spelling", ["{v}", "v{v}", " {v} ", " v{v}"])
+def test_pinned_version_is_checked_against_the_committed_hash(monkeypatch, tmp_path, spelling):
+    """A changed archive with a matching changed sums file beside it is still refused, however
+    the pinned version is spelled."""
+    monkeypatch.setattr(oti, "tofu_path", lambda: None)
+    monkeypatch.setattr(oti, "_platform_tags", lambda: ("linux", "amd64"))
+    monkeypatch.setattr(oti, "_install_dir", lambda: str(tmp_path))
+    zip_bytes = _make_release_zip()
+    forged = hashlib.sha256(zip_bytes).hexdigest()
+    name = f"tofu_{oti.PINNED_OPENTOFU_VERSION}_linux_amd64.zip"
+    seen = []
+
+    def _download(url):
+        seen.append(url)
+        if url.endswith(".zip"):
+            return zip_bytes
+        return f"{forged}  {name}\n".encode()
+
+    monkeypatch.setattr(oti, "_download", _download)
+    with pytest.raises(oti.OpenTofuInstallError, match="SHA-256 mismatch"):
+        oti.ensure_opentofu(version=spelling.format(v=oti.PINNED_OPENTOFU_VERSION))
+    assert not any("SHA256SUMS" in u for u in seen)
+    assert not (tmp_path / "tofu").exists()
+
+
 def test_ensure_opentofu_url_is_pinned_official_host(monkeypatch, tmp_path):
     """No user-derived host/scheme — the release base is a fixed HTTPS constant."""
     monkeypatch.setattr(oti, "tofu_path", lambda: None)

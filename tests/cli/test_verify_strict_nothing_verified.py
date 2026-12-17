@@ -32,6 +32,7 @@ import yaml
 
 from fluid_build.cli import build_parser
 from fluid_build.cli import verify as verify_mod
+from tests._signed_run_records import write_signed
 
 _LOG = logging.getLogger("test_verify_strict_nothing_verified")
 _SCHEMA = [{"name": "id", "type": "string"}]
@@ -309,10 +310,8 @@ def test_each_documented_escape_accepts_a_run_that_verified_nothing(
 
 def _dbt_run_record(tmp_path: Path, **facets: int) -> None:
     """The run record the dbt runner writes, where verify's probes read it."""
-    runs = tmp_path / ".fluid" / "runs" / _PRODUCT_ID / _DBT_BUILD["id"] / "runs"
-    runs.mkdir(parents=True)
-    record = {"state": "SUCCEEDED", "facets": facets}
-    (runs / "0001.json").write_text(json.dumps(record), encoding="utf-8")
+    record = {"run_id": "0001", "state": "SUCCEEDED", "facets": facets}
+    write_signed(tmp_path, _PRODUCT_ID, _DBT_BUILD["id"], record)
 
 
 def test_a_dbt_run_record_the_probes_read_is_a_check(tmp_path: Path, capsys) -> None:

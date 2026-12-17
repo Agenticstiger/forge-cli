@@ -6,10 +6,11 @@
 One source of truth for the question every cloud asks of a masked expose. Only forge-cli's
 DuckDB acquisition runner masks, at landing, before the rows leave the machine
 (``build_runners/_masking.py``); a dbt model, another engine, or no build at all writes rows
-nothing masked. The Databricks emitter refuses an expose that declares masking nothing
-applies (``iac/providers/databricks.py``), reading its reason from here. AWS, GCP and Snowflake
-accept it, so ``fluid validate`` and ``fluid plan`` warn instead (:func:`masking_notes`):
-nothing breaks, and ``fluid verify`` checks the landed values.
+nothing masked. The Databricks and Snowflake emitters refuse an expose that declares masking nothing applies
+(``iac/providers/databricks.py``, ``iac/providers/snowflake_governance.py``); Databricks reads its
+reason from here, and Snowflake has no build that applies masking at all. AWS and GCP accept it,
+so ``fluid validate`` and ``fluid plan`` warn instead (:func:`masking_notes`): nothing breaks,
+and ``fluid verify`` checks the landed values.
 """
 
 from __future__ import annotations
@@ -48,7 +49,6 @@ def masking_unapplied_reason(exposure: Mapping[str, Any], builds: Any) -> Option
 
 
 #: Where a DuckDB acquisition build lands masked rows: S3 on AWS, a BigQuery load on GCP.
-#: Snowflake has no acquisition loader, so no build applies masking there.
 _ACQUISITION_HINT = " An acquisition build on DuckDB applies it at landing."
 
 
@@ -72,7 +72,7 @@ def declared_masking_columns(exposure: Mapping[str, Any]) -> Optional[List[str]]
 
 
 def _noted_cloud(binding: Any) -> Optional[str]:
-    """``aws``, ``gcp`` or ``snowflake`` for a binding one of those emitters writes, else ``None``.
+    """``aws`` or ``gcp`` for a binding one of those emitters writes, else ``None``.
 
     The tests the emitters filter ``exposes[]`` with: ``is_cloud`` for AWS and Snowflake, and
     the GCP ownership helper (platform gcp, or no cloud named) for GCP, which also needs a
@@ -85,8 +85,6 @@ def _noted_cloud(binding: Any) -> Optional[str]:
         return None
     if is_cloud(binding, "aws"):
         return "aws"
-    if is_cloud(binding, "snowflake"):
-        return "snowflake"
     from .providers import gcp as _gcp
     from .providers import gcp_governance as _gov
 
@@ -100,13 +98,9 @@ def _noted_cloud(binding: Any) -> Optional[str]:
 def _is_applied(
     exposure: Mapping[str, Any], cloud: str, writers: Sequence[Any], builds: Any
 ) -> bool:
-    """Whether a build that writes the expose applies its masking: some build writes it, the
-    platform has a loader that can apply it (not Snowflake), and every writer is one that does."""
-    return (
-        bool(writers)
-        and cloud != "snowflake"
-        and masking_unapplied_reason(exposure, builds) is None
-    )
+    """Whether a build that writes the expose applies its masking: some build writes it, and
+    every writer is one that does."""
+    return bool(writers) and masking_unapplied_reason(exposure, builds) is None
 
 
 def _unapplied_text(
@@ -127,15 +121,13 @@ def _unapplied_text(
     where = "the build that writes this expose" if writers else "whatever lands its rows"
     fix = f"Treat these columns in {where}"
     fix += (
-        "; fluid verify checks the landed values."
-        if cloud == "snowflake"
-        else ", or land it with an acquisition build on DuckDB where the platform has one; "
+        ", or land it with an acquisition build on DuckDB where the platform has one; "
         "fluid verify checks the landed values."
     )
     note = (
         f"exposes[{exposure.get('exposeId') or index}]: {cloud} does not apply the declared "
         f"policy.privacy.masking{named}. {who}; fluid verify checks the landed values."
-        + (_ACQUISITION_HINT if cloud != "snowflake" else "")
+        + _ACQUISITION_HINT
     )
     return note, fix
 
@@ -157,15 +149,12 @@ def _expose_finding(index: int, exposure: Any, builds: Any) -> Optional[Tuple[st
 
 
 def masking_findings(contract: Mapping[str, Any]) -> List[Tuple[str, str]]:
-    """``(note, fix)`` for each AWS, GCP or Snowflake expose whose declared masking nothing applies.
-
-    One entry per AWS, GCP or Snowflake expose whose declared masking nothing applies.
+    """``(note, fix)`` for each AWS or GCP expose whose declared masking nothing applies.
 
     ``policy.privacy.masking`` holds on a cloud table only when forge-cli's DuckDB acquisition
-    runner lands it. So an expose is reported when no build in the contract writes it, when
-    (AWS and GCP) any build writing it is not such a build (:func:`masking_unapplied_reason`),
-    and on Snowflake whenever a build writes it, since no acquisition loader writes a Snowflake
-    table. Databricks is not here: it refuses the declaration.
+    runner lands it. So an expose is reported when no build in the contract writes it, or when
+    any build writing it is not such a build (:func:`masking_unapplied_reason`). Databricks and
+    Snowflake are not here: they refuse the declaration.
 
     A note, not a warning: the contract is accepted and the module is emitted as before, and
     ``fluid validate --strict`` (which ``fluid ship`` runs) does not fail on a note.

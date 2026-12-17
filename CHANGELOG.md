@@ -9,6 +9,176 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`fluid apply` sets grants, column masks and row filters on Snowflake.** Until now the
+  contract's access intent reached Snowflake only as a check in `fluid verify`. Apply now writes
+  it, as resources the provider owns, so a later apply finds nothing to do and removes what the
+  contract no longer declares:
+  - `accessPolicy.grants[]`: each role holds the table privileges `fluid policy compile` gives the
+    permissions (`read` is `SELECT`; `insert`, `update`, `delete` and `write` add the matching
+    privileges), and `USAGE` on the database and schema the product creates. A database or
+    schema the product only references keeps the grants its owner made.
+  - `policy.authz.columnRestrictions[]`: one masking policy per restricted column. `deny` shows
+    the column as NULL to the named roles and `mask` shows `last_four`, `first_four` or `nullify`
+    values.
+  - `policy.authz.rowFilters[]`: one row access policy per table, attached to the table. A role no
+    filter names reads every row, and a role in several filtered principals reads the union.
+  Principals map to roles in `binding.principals` (`group:analysts: ANALYST`); a binding with no
+  `binding.principals` takes a principal written `role:<NAME>` as that role. A restriction covers
+  the roles it names and no others, so the owner of the table and the build that writes it keep
+  reading what they wrote, as long as neither holds a covered role. Membership is
+  `IS_ROLE_IN_SESSION`: a role that holds a covered role through the role hierarchy (a parent
+  such as `SYSADMIN`, when the covered role is granted to it) and is active in the session is
+  covered too, and a build that runs as such a role writes the masked or filtered values. The
+  policies are named `FLUID_MASK_<TABLE>_<COLUMN>_<hash>` and `FLUID_RF_<TABLE>_<hash>`. Tags,
+  tag-based masking and restrictions on a view or an Iceberg table are not set by this release.
+  Two exposes that write one table are refused when either declares grants, restrictions or
+  filters, since each would replace the other's policies.
+- On the DuckDB 2.0 releases (2.0.0 and 2.0.1 so far), a connection that grants local folders
+  or files logs `duckdb_path_check_folds_dotdot` once per run. Those releases check a path
+  against the allowed folders with `..` folded before the links in the path are followed, so a
+  path through a link can name a file outside them (duckdb/duckdb#29765 changes this; no DuckDB
+  release carries it yet). The operator setting `FLUID_DUCKDB_PATH_CHECK=strict` refuses such
+  a connection instead; `warn` is the default, any other value refuses such a connection on
+  every DuckDB release, and a project `.env` cannot set it. A connection that grants no local
+  file, such as in-memory work, is not checked, and the setting is not read for it.
+- **`fluid doctor --contract ... --live` checks the Confluent Cloud API key.** It lists one
+  environment (`GET /org/v2/environments`, the read the Confluent provider's organization data
+  source makes) with the key `fluid apply` hands OpenTofu (`CONFLUENT_CLOUD_API_KEY` and
+  `CONFLUENT_CLOUD_API_SECRET`). It goes over HTTPS with certificate checks and, like OpenTofu,
+  through `HTTPS_PROXY` unless `NO_PROXY` names the host: one request, no retry, no redirect,
+  the live check's 10 s connect and read caps, and an answer of at most 1 MiB. The contract's
+  Confluent identity row becomes "exact", or "unsupported" with the HTTP status (`401` for a key
+  Confluent does not accept), the connection error's class, or a refusal kind
+  (`confluent-cloud-api-key-unset`, `confluent-cloud-api-secret-unset`,
+  `confluent-api-unresolved`, `confluent-api-unexpected-answer`,
+  `confluent-api-answer-too-large`). The row never shows the key, the organization or the
+  API's message. A contract whose Confluent resources are only Schema Registry subjects, or
+  none, makes no Cloud API call, so its check is skipped and says why.
+
+### Changed
+
+- `fluid apply --ensure-opentofu` installs OpenTofu 1.13.11 (was 1.13.9) and checks the archive
+  against a SHA-256 table in the code, one value per platform, instead of the sums file published
+  beside it. A version set with `FLUID_OPENTOFU_VERSION` is still checked against its release's
+  own sums.
+- Removing a Snowflake grant, masking policy, row access policy or a mask's attachment from a
+  contract no longer needs `--allow-data-loss`: none of them holds rows. This covers the policies
+  of `security.policies` too.
+
+### Fixed
+
+- `fluid workspace changes approve` could not approve anything: it takes a request that is in
+  review, and nothing moved a request there. `fluid workspace changes review <id> [--reviewer
+  NAME]` now does, and a failed `approve` or `review` says which state the change is in and what
+  to run. Both steps take the id `changes list` shows, or any prefix of at least 4 characters that
+  names one request (a prefix two requests share is refused), where only the full id worked before.
+- `fluid plan --mode` takes the modes a plan can be applied in (`dry-run`, `create-only`, `amend`,
+  `amend-and-build`, `replace`, `replace-and-build`) and exits 2 on any other value, as `fluid apply
+  --mode` does. It took any text and stamped it into `plan.json`, a mode no `apply` could match.
+
+### Security
+
+- `fluid verify` reads a run record from the contract folder only if this machine signed it for
+  the product and build whose folder holds it. The state store now adds a `bound` field naming
+  the product and build to each record it keeps and signs the whole record with this machine's
+  key, so a record copied into another product's or build's folder, or put there unsigned, is
+  not used, and neither is a record kept under a name other than its own run id. The
+  acquisition and dbt gates, lineage reconcile, the Iceberg publish check and the Athena and
+  BigQuery row counts read the latest run: while a record this machine cannot use is newer than
+  the newest one it signed, the check reads "not checkable" and never passes, naming the file,
+  as it does when none can be used. The masking check, whose record vouches for a file's exact
+  bytes, looks at every record newest to oldest (it no longer stops at the 200 newest), and its
+  note is now kept per verify run. A cursor file counts as evidence of a read only beside a run
+  record this machine signed for the build. A record file that is a link, a pipe or a device
+  is not read.
+- The check that SQL from a contract passes before it runs now refuses any SQL on a connection
+  that reads a source database (one with DuckDB's sqlite, postgres or mysql scanner loaded), on
+  every DuckDB version. Through DuckDB 1.5 a loaded scanner reaches files and hosts outside the
+  folders a run grants (`sqlite_scan` and `ATTACH ... (TYPE sqlite)` read any SQLite file the
+  process can read, `postgres_scan` connects to any host). No command runs contract SQL on such
+  a connection today: the engine runs only its own queries there.
+- The catalog's Snowflake sign-in (`fluid forge data-model from-source --source snowflake` and the
+  MCP `source_catalog` tool) turns the connector's cloud platform probe off as well. A login with
+  the operator's own settings (a saved source, or a block the operator allowed with
+  `--allow-metadata-service`) still probed; the operator keeps the probe for those by setting
+  `SNOWFLAKE_DISABLE_PLATFORM_DETECTION` to `false`. A block an MCP caller sent inline signs in
+  without the probe whatever that variable says, and the connector's warning that it does not know
+  `disable_platform_detection` is no longer shown for it.
+
+### Upgrade notes
+
+- **Snowflake: three declarations that nothing applied are refused now.** `fluid validate`,
+  `fluid plan` and `fluid apply` stop with the fix for each:
+  - A principal of `accessPolicy.grants[]`, `columnRestrictions` or `rowFilters` that the Snowflake
+    binding does not map to a role. Add it to the binding's `binding.principals`
+    (`group:analysts: ANALYST`), or map it to `[]` for none. A binding with no
+    `binding.principals` takes `role:<NAME>` as written.
+  - `policy.privacy.masking` on a Snowflake expose (it was a note). No build masks rows while it
+    writes a Snowflake table. Declare `policy.authz.columnRestrictions` with `access: mask`.
+  - `binding.encryption` on a Snowflake binding (it was ignored), `kms: none` apart; a block with
+    no `kms` counts as `product`. A key of your own is Tri-Secret Secure, a Business Critical
+    feature set up for the whole account with Snowflake.
+  Also refused: `access: allow` (a masking policy can only name the roles it covers, so a role it
+  does not know would read the column; use `deny` or `mask`), a row filter that reads a column a
+  restriction masks (Snowflake rejects that combination), and a mask or filter on a view or an
+  Iceberg table, and two exposes that write one table when either declares
+  grants, restrictions or filters (each builds the table, so one would replace the other's
+  policies).
+- **A build that replaces a Snowflake table drops its policies and grants.** `CREATE OR REPLACE
+  TABLE` removes what `fluid apply` attached; the next `fluid apply` puts them back, and until
+  then the table is readable as the build left it. Run `fluid apply` after such a build.
+- **A contract's labels, classification and lineage become Snowflake object tags.** `fluid apply`
+  now tags every table, view, task, stream and isolated warehouse it creates with the product's
+  name, layer, type, owner team, FLUID version, contract version and `FLUID_MANAGED_BY`, the
+  contract's labels, classification, jurisdiction, regulation and residency, and its `tags`
+  (`FLUID_TAGS`, sorted). An expose's own labels, classification, version and tags go on its table
+  or view only. The name, layer, type, owner team and version keys match the Unity Catalog tags
+  Databricks gets. The cost-attribution tags keep their addresses; every other tag has one
+  association per object, so a new value is one in-place change. To get the new tags on a product
+  that is already applied, run `fluid apply` once; `fluid verify` reports them as missing until
+  then, and fails on it only under `--strict`.
+- A Snowflake tag that already exists is adopted instead of failing the apply, once its schema is
+  in state, and a tag's allowed values, comment, masking policies and propagation are left as a
+  person set them. An adopted tag is dropped like any other when its label leaves the contract,
+  and that asks for `--allow-data-loss`: dropping a tag also unassigns the masking policies
+  attached to it and removes every assignment of it.
+- `fluid validate` and `fluid apply` refuse two labels that meet at one tag name, a label named like
+  a tag forge sets itself, a label that is not text, a label key that is not ASCII or runs over 63
+  characters, a tag value over 256 characters and more than 50 tags on one object
+  (`snowflake-tag-collision`, `snowflake-tag-value-invalid`, `snowflake-tag-key-invalid`,
+  `snowflake-tag-value-too-long`, `snowflake-tags-too-many`), naming what to change. A product with
+  no schema of its own gets no tags, and `fluid apply` now names the tags it could not apply.
+- `fluid verify` checks every tag apply sets on a table or view, not only the cost-attribution
+  ones, and an expose that declares only labels, a classification or the like now gets a tags row.
+
+### Changed
+
+- A Snowflake product whose labels meet at one tag name, are named like a tag forge sets, are not
+  text, or whose tags would not fit on one object is now refused; until now its labels were not
+  applied at all.
+- The tags in the Snowflake plan file are the ones apply sets. The older planner-only names
+  (`DATA_CLASSIFICATION`, `AUTHN_METHOD`, `TAG_*`, `POLICY_*`, `SOVEREIGNTY_*` and the like) are
+  gone.
+- With a DuckDB 2.0 release installed (2.0.0 or 2.0.1 so far), a run that reads or writes
+  local files through DuckDB logs `duckdb_path_check_folds_dotdot` once. Pin `duckdb<2` until a
+  DuckDB release carries duckdb/duckdb#29765, or, to refuse forge's DuckDB connections to local
+  files on those releases instead, set `FLUID_DUCKDB_PATH_CHECK=strict` in the operator's
+  environment. A dbt build opens DuckDB through dbt-duckdb, not through these connections.
+- **Run records without this machine's signature read as "not checkable" until the next
+  `fluid apply`.** `fluid verify` no longer uses a run record that is unsigned, was signed by
+  another machine's key, was written before this release (it carries no `bound` field), or sits
+  in another product's or build's folder. Apply again on the machine that verifies and the
+  records it writes are used. To verify on another machine, such as a CI runner, place the same
+  key file at `<FLUID_USER_HOME>/trust/record.key` (mode 0600, in a folder of mode 0700) on
+  both, written from a CI secret before both `fluid apply` and `fluid verify`. The key is never
+  read from an environment variable, and no setting was added. A record names its product and
+  build, not the contract folder: one copied between two folders of the same product and build
+  ids reads as that folder's own.
+
+## [0.50.3] - 2026-12-16
+
+### Added
+
 - **`fluid validate` warns about an orchestration task the Airflow scheduler cannot render.** The
   renderer makes operators of `provider_action` tasks only, and `fluid generate schedule` refuses a
   contract whose `orchestration.tasks` holds a task of another type (`bash`, `python`, `sensor` and
@@ -16,15 +186,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   task (`ERR_CONTRACT_UNRENDERED_ORCHESTRATION_TASK`, pointing at the task's `type`), so `--strict`
   fails on it, as it does on any warning. The scheduler is the contract's `orchestration.engine`, or
   Airflow when none is named and a build is scheduled, as `generate schedule` picks it.
-- `fluid retention sweep --json` names the state folders (`runs`, `logs`, `lineage`, `dlq`) that are
-  links, and where each points, as `followed_links`.
+- `fluid retention sweep --state-root` names the state folders (`runs`, `logs`, `lineage`, `dlq`)
+  that are links, and where each points, as `followed_links` in its report.
 - `fluid retention sweep --state-root` with no contract named says, under `notes` in the report, when a
   `contract.fluid.yaml` sits in the working folder: a named state root does not read it, so a
   retention it declares does not apply. The exit code is unchanged.
 - `fluid viz-graph <contract> --provider-actions` renders the contract's `providerActions` as a
   dependency graph: `--format svg` or `png` (Graphviz), `dot`, or `html` (a page that lists the
-  actions), to `--out`, or to `runtime/graph/provider_actions.<format>` when `--out` is not
-  given. Without Graphviz the DOT text is written, as the contract graph does. The output is
+  actions), to `--out` (an ending of `.svg`, `.png`, `.dot` or `.html` becomes the format's), or to
+  `runtime/graph/provider_actions.<format>` when `--out` is not given. Without Graphviz the DOT text
+  is written, as the contract graph does. The output is
   checked as the contract graph's is (no `..`, no system folder, `--force` to overwrite a file).
   A contract with no `providerActions` exits 1.
 
@@ -42,6 +213,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Linux, macOS and Windows), so `tofu init` installs exactly the tested release and
   checks it against the recorded checksums; the pin holds one minor (`~> 2.25.0`) and moves with
   the lock.
+- **The dependency and action pins are updated.** The `audit` extra pins SynthEval 1.7.4 (was
+  1.7.3), the code scanning action points to the commit of v4.39.6, the CI tool locks are
+  regenerated for uv 0.13.14 and ruff 0.17.7, and `examples/bitcoin-price-api-imperative-part-a`
+  raises its floors to idna 3.22, google-cloud-bigquery 3.47.2, google-cloud-storage 3.18.1,
+  google-cloud-logging 3.17.3 and tenacity 9.2.1.
 
 ### Fixed
 
@@ -99,7 +275,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fluid generate schedule --scheduler dagster` and `--scheduler prefect` put a contract's name, id,
   schedule and timezone text, task ids, actions, parameter values, dependency ids (under `dependsOn`
   or `dependencies`) and provider settings into the file as they were given, so a value with quotes,
-  a triple quote, a line break, braces or a trailing backslash could change the code of the file.
+  a triple quote, a line break, braces or a trailing backslash was not kept as text in the file.
   Text is now written as a string literal (`repr`) or an escaped docstring line, as the provider
   emitters and the Airflow renderer write it, and a generated f-string no longer holds the BigQuery
   dataset id. Ids become valid, distinct names: ids that clean up alike (`a-b`, `a.b`) get a numeric
@@ -152,10 +328,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   those files as Jinja, and Dataform runs a SQLX file's `config { ... }` block and its `${ ... }`
   expressions as JavaScript when a project compiles, so a stage name, a `dependsOn` id, an expose
   id, a column name, the dataset, a materialization, a catalog location or an output folder that
-  held a quote, a brace or a line break could end the call or string it was written into and add
-  code of its own, and a column name could end the SELECT it was written into. The dbt model writers
+  held a quote, a brace or a line break was not kept as text, and a column name could end the
+  SELECT it was written into. The dbt model writers
   now send every name through `dbt_name`, the guard the schema, source and test writers already use:
-  a name with a quote, a backslash, a brace or a control character is refused with a message that
+  a name with a single quote, a backslash, a brace or a control character is refused with a message
+  that
   names the field. A column that is not one plain identifier (`Order Date`, `order-id`) is written
   through the adapter's quoting (dbt) or in backticks (Dataform) instead of bare; a dbt column name
   holding a double quote, a backtick or a square bracket is refused. `dbt_project.yml`,
@@ -198,7 +375,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - The sign-ins forge makes to Snowflake turn off the connector's cloud platform probe: the
-  provider's connection (`fluid apply`, `fluid verify`, `fluid auth`, `fluid doctor --live`), the
+  provider's connection (`fluid apply`, `fluid verify`, `fluid auth`), the
   DDL import, the MCP output port, dbt on this machine and in a container, a dlt load and its row
   counts, a Singer tap or target, a PyAirbyte load, SnowSQL under `fluid auth`, `soda scan` under
   `fluid test` and an OpenTofu run. At each sign-in, snowflake-connector-python and the OpenTofu
@@ -214,13 +391,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   workload identity sign-in uses. The Snowflake sign-in no longer reads the bare
   `WORKLOAD_IDENTITY_PROVIDER`, which other tools use for a Google Cloud provider.
 - Each coding-agent call's folder is now an empty repository of its own (a `.git` holding only
-  `HEAD`, `objects` and `refs`), so it is the agent's project root: an agent that takes the first
-  folder above it holding `.git` for its project, as Codex does, reads no instruction file from a
-  folder above it, such as a shared temp folder, and git run there stops at it too. Codex is also
-  run with `-c project_root_markers=[]`, which makes its working folder the project root, and
-  Cursor with `--workspace <the call's folder>` when its CLI lists the flag. Claude Code already
-  reads no `CLAUDE.md` (`--setting-sources=`). A folder named by `FLUID_FORGE_AGENT_CWD` is left
-  as it is, and the agent keeps its own rule there.
+  `HEAD`, `objects` and `refs`), so it is the project root of the CLI that runs there: a CLI that
+  takes the first folder above it holding `.git` for its project reads no instruction file from a
+  folder above it, such as a shared temp folder, and git run there stops at it too. The `codex`
+  provider also runs with `-c project_root_markers=[]`, which makes its working folder the project
+  root, and the `cursor` provider with `--workspace <the call's folder>` when its CLI lists the
+  flag. The `claude-code` provider already reads no `CLAUDE.md` (`--setting-sources=`). A folder
+  named by `FLUID_FORGE_AGENT_CWD` is left as it is, and the CLI keeps its own rule there.
 - forge writes its own files where they are named, never where a symbolic link leads: the `fluid
   apply` reports (`--report`, `runtime/apply_report.html`) and its state file
   (`runtime/apply_state.json`), the local run's log (`runtime/out/local_apply_log.jsonl`), the
@@ -234,7 +411,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaced, unless it leads to a file in the same folder or below it, which is written through. A
   folder on the way, below the folder forge runs in, that is a link leading outside it is refused,
   and missing folders are made. A link at the local run's log is not appended to: the run goes on
-  with a warning (`local_apply_log_not_written`). A path given to `--out` or `--report` is
+  with a warning (`local_apply_log_not_written`). A folder link that keeps the default
+  `runtime/apply_state.json` from being written does not fail an apply that succeeded: it logs
+  `apply_state_not_written`. A path given to `--out` or `--report` is
   validated where it leads, and its folder is made and the file written where it is named, so
   such a folder link stops the command (`output_path_leads_outside`) before anything is made
   where it leads. `generate standard`, `export-opds` and `policy-compile` write a name in `/dev`
@@ -245,13 +424,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or one the operator names in `FLUID_QUALITY_REFERENCE_ALLOWLIST`. A reference to any other
   product is refused when the contract is planned (`databricks-lakeflow-reference-outside-scope`),
   before the workspace is read; it used to be resolved through the workspace.
-- The catalog's Snowflake sign-in (`fluid forge data-model from-source --source snowflake` and the
-  MCP `source_catalog` tool) turns the connector's cloud platform probe off as well. A login with
-  the operator's own settings (a saved source, or a block the operator allowed with
-  `--allow-metadata-service`) still probed; the operator keeps the probe for those by setting
-  `SNOWFLAKE_DISABLE_PLATFORM_DETECTION` to `false`. A block an MCP caller sent inline signs in
-  without the probe whatever that variable says, and the connector's warning that it does not know
-  `disable_platform_detection` is no longer shown for it.
+- **litellm 1.114.0 reads four endpoint names the dotenv guard did not list.** `LYCEUM_API_BASE`,
+  `SELTZ_API_BASE` and `ZOOM_AI_API_BASE` choose the host litellm sends the provider key to. They
+  are now in `credentials/litellm_endpoints.py`, so a project dotenv file cannot point them
+  elsewhere while `FLUID_LLM_API_KEY` or a stored key is in play, as for every other provider
+  endpoint. `OPENAI_ADMIN_API_BASE` is read only by the litellm proxy's daily spend check, which
+  sends its own `OPENAI_ADMIN_KEY`, so it is listed as a name that chooses no provider host.
 
 ### Upgrade notes
 
@@ -271,13 +449,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   content.
 - **A `dependencies` entry that names no task is an error.** It gets the "depends on non-existent
   task" error that a `dependsOn` entry always got.
+- **`fluid test` and `fluid contract-validation` read each table's schema live.** To reuse a
+  schema read in the last `--cache-ttl` seconds, as before, add `--cache`. `--no-cache` is the
+  default now and is still accepted.
 - The operating system's login name (`USER`, `LOGNAME`, `LOGIN` or `USERNAME`) is no longer
   taken for the Snowflake user, or for any other setting forge reads under a bare name. A setup
   that signed in with no `SNOWFLAKE_USER` set, because the login name matched the Snowflake user,
-
-- **`fluid test` reads each table's schema live.** To reuse a schema read in the last
-  `--cache-ttl` seconds, as before, add `--cache`. `--no-cache` is the default now and is still
-  accepted.
   now stops with "Snowflake user not specified": set `SNOWFLAKE_USER`.
 - A project `.env` no longer sets `SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER`: `fluid` warns and
   leaves it out. Set it in the shell or CI environment that runs `fluid`, under that name: the
@@ -296,6 +473,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On Windows, the reports and files that forge now writes where they are named end their lines
   with LF, as on other systems. They were written in text mode, which turned each line ending
   into CRLF.
+- **A merge-queue build no longer renders `custom-scaffold` templates.** On a GitHub build with
+  `GITHUB_EVENT_NAME=merge_group`, `fluid ship` leaves `custom-scaffold` out of `--emit`, and
+  `fluid generate artifacts --emit custom-scaffold` stops with `custom_scaffold_change_request`, as
+  on a pull-request build. Pass `--allow-scaffold-on-change-request` only when the queued changes
+  are trusted.
+- **A dbt model that builds a governed BigQuery table gets an enforced model contract, and its
+  table name is checked.** `fluid generate` writes `config: {contract: {enforced: true}}` for such
+  a model without `--model-contracts`, so `dbt build` fails when the model's output does not match
+  the contract's columns, a required column is held by a `not_null` constraint in place of a
+  `not_null` test, and a column type dbt on BigQuery does not map is refused. Generation is
+  also refused, naming the expose, for a governed table that no generated model is named after
+  (embedded SQL, a multi-stage build, the dimensional and Data Vault layouts) and for a table name
+  dbt cannot be given. Name the model that builds the table after it, and write the table name
+  plainly or as `{{ env.NAME }}`.
+- **`fluid generate transformation` refuses a name that dbt or Dataform would read as code.** A
+  stage name, `dependsOn` id, expose id, build id or column name with a single quote, a backslash,
+  a brace or a control character is refused, naming the field (Dataform also refuses a double
+  quote, a backtick and a dollar sign, and a dbt column name a double quote, a backtick or a
+  square bracket). Rename it in the contract. A column name that is not one plain identifier is
+  now written quoted, not bare.
+- **Jinja a contract writes into the generated dbt profile, `dbt_project.yml` or `catalogs.yml` is
+  written as text, and a credential placeholder in a profile field is refused.** `fluid apply`
+  writes `schema: "{{ env_var('USER') }}_dev"` as that text: write `{{ env.USER }}_dev`, which
+  forge fills in. A `{{ env.NAME }}` placeholder in a field the profile writes stops `fluid apply`
+  before dbt starts, on every platform, naming the field and the variable, when the variable's
+  name looks like a credential: a name ending in `_KEY`, `_PAT` or `_PASS`, the BigQuery service
+  account key variable, or a name the redactor matches in part (`AUTHOR_SCHEMA`, `TOKEN_SCHEMA`,
+  `SNOWFLAKE_PRIVATE_KEY_PATH` and `GOOGLE_APPLICATION_CREDENTIALS` all count). A profile value
+  that holds `DBT_ENV_SECRET` stops it too. Rename a variable that holds no secret, or leave the
+  field out and set it in the environment that runs the build.
+- **The local provider's `copy` step writes where its output path names it.** A relative output
+  path whose folder is a link leading outside the working folder (`data` pointing at another disk,
+  say) now stops the apply with an error that names the link, as forge's reports do. Give the
+  output an absolute path, or make the link lead inside the project.
 
 ## [0.50.2] - 2026-12-15
 

@@ -52,6 +52,7 @@ Prior art, adapted rather than depended on (none is a library for this):
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 
 from ..providers._access_grants import AWS_ACCOUNT_RE as _AWS_ACCOUNT_RE
@@ -92,6 +93,7 @@ GCP = "gcp"
 AWS = "aws"
 DATABRICKS = "databricks"
 LAKEKEEPER = "lakekeeper"
+SNOWFLAKE = "snowflake"
 
 #: An example identity per platform, for the unmapped-principal remediation.
 _EXAMPLE_IDENTITY = {
@@ -99,6 +101,7 @@ _EXAMPLE_IDENTITY = {
     AWS: "arn:aws:iam::<account>:role/<name>",
     DATABRICKS: "data-platform",
     LAKEKEEPER: "role:data-platform",
+    SNOWFLAKE: "ANALYST",
 }
 
 #: Lakekeeper principal prefixes, lower-cased, to their one spelling. Lakekeeper
@@ -116,6 +119,10 @@ _LAKEKEEPER_PREFIXES = {
 #: A control character (a tab or line break among them): no Lakekeeper id, name or
 #: e-mail holds one. A space can be there: a user's name is a display name.
 _LAKEKEEPER_BAD_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+#: Unicode categories no Snowflake role name holds (control, format, surrogate, private use,
+#: unassigned, line and paragraph separators).
+_NOT_IN_A_ROLE = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
 PrincipalMap = Dict[str, Tuple[str, ...]]
 
@@ -286,6 +293,68 @@ def _databricks_identity(identity: str, *, raw: str, where: str, mapped: bool = 
     return name
 
 
+def snowflake_role(identity: str) -> Optional[str]:
+    """The role ``identity`` names, as Snowflake stores it, or ``None`` if it names none.
+
+    ``ANALYST`` and ``role:ANALYST`` give ``ANALYST`` (an unquoted name is stored upper case),
+    and ``"Mixed Case"`` gives ``Mixed Case`` (a quoted name keeps its case). A quoted name
+    holding a quote, or a control, format (a bidi override among them) or line separator
+    character, is no role: it could make a statement written with it read as another.
+    """
+    text = identity.strip()
+    if text.lower().startswith("role:"):
+        text = text[len("role:") :].strip()
+    if len(text) >= 2 and text.startswith('"') and text.endswith('"'):
+        inner = text[1:-1]
+        # No quote inside: the provider writes the name into a statement, and a role with a
+        # quote in its name is rarer than a name that reads as another statement.
+        if (
+            inner
+            and '"' not in inner
+            and not any(unicodedata.category(c) in _NOT_IN_A_ROLE for c in inner)
+        ):
+            return inner
+        return None
+    if (
+        text
+        and all(c.isascii() and (c.isalnum() or c in "_$") for c in text)
+        and (text[0].isalpha() or text[0] == "_")
+    ):
+        return text.upper()
+    return None
+
+
+def _snowflake_identity(identity: str, *, raw: str, where: str, mapped: bool = True) -> str:
+    """A Snowflake account role, written bare (``ANALYST``) or as ``role:ANALYST``.
+
+    Snowflake grants and policies name roles. A principal the binding does not map is only
+    taken as written when it already says ``role:``: a user or a group of the contract is not a
+    role, and writing one into a grant would name whichever role has that name.
+    """
+    if not mapped and not identity.strip().lower().startswith("role:"):
+        raise UnsupportedBindingError(
+            "principal-unmapped",
+            f"{where}: principal {raw!r} names no Snowflake role, and this binding's "
+            "binding.principals does not map it.",
+            (
+                f"Map it in binding.principals to a role: {{'{raw}': 'ANALYST'}}.",
+                "Or write the principal as role:<NAME>: it is then the role as written.",
+            ),
+        )
+    role = snowflake_role(identity)
+    if role is None:
+        raise UnsupportedBindingError(
+            "principal-invalid",
+            f"{where}: principal {raw!r} maps to {identity!r}, which is not a Snowflake role name.",
+            (
+                "Write the role as ANALYST, role:ANALYST, or in double quotes when its name "
+                "has lower case or spaces.",
+                "Map it to [] if it has no role on Snowflake; nothing is granted to it.",
+            ),
+        )
+    return role
+
+
 def _lakekeeper_identity(identity: str, *, raw: str, where: str, mapped: bool = True) -> str:
     """A Lakekeeper principal: ``user:``, ``serviceAccount:``, ``role:`` or ``group:``.
 
@@ -372,6 +441,7 @@ def resolve_principal(
         AWS: _aws_identity,
         DATABRICKS: _databricks_identity,
         LAKEKEEPER: _lakekeeper_identity,
+        SNOWFLAKE: _snowflake_identity,
     }[platform]
     mapped = mapping is not None
     return tuple(

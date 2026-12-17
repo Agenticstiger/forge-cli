@@ -163,7 +163,7 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     from .providers import gcp as _gcp
     from .providers import gcp_governance as _gov
     from .providers.aws import validate_aws_column_types
-    from .providers.snowflake import validate_snowflake_column_types
+    from .providers.snowflake import validate_snowflake_column_types, validate_snowflake_governance
 
     errors: List[str] = []
     warnings: List[str] = []
@@ -177,6 +177,18 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     type_errors, type_warnings = validate_snowflake_column_types(contract)
     errors.extend(type_errors)
     warnings.extend(type_warnings)
+    # Grants, column masks and row filters Snowflake cannot express, and what nothing applies
+    # there (a customer-managed key, declared masking): refused by the emitter.
+    governance_errors, governance_warnings = validate_snowflake_governance(contract)
+    errors.extend(governance_errors)
+    warnings.extend(governance_warnings)
+    # Labels that meet one tag name, a value or a count a Snowflake tag cannot hold: refused
+    # by the emitter too.
+    from .providers.snowflake_tags import validate_snowflake_tags
+
+    tag_errors, tag_warnings = validate_snowflake_tags(contract)
+    errors.extend(tag_errors)
+    warnings.extend(tag_warnings)
     grants = normalize_access_grants(contract)
     unenforced: List[str] = []
     # AWS Iceberg tables in another catalog: Lake Formation cannot reach them,

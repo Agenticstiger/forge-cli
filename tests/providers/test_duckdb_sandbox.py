@@ -14,6 +14,7 @@ own guarantees, and fail if any new ``duckdb.connect`` bypasses the helper.
 from __future__ import annotations
 
 import ast
+import logging
 import os
 import re
 import shutil
@@ -1601,6 +1602,78 @@ def test_after_the_lock_no_database_can_be_attached_through_a_loaded_scanner(ext
         con.execute(f"ATTACH 'host=127.0.0.1 port=9 connect_timeout=1' AS x (TYPE {extension})")
 
 
+@pytest.mark.parametrize("extension", ["sqlite", "postgres", "mysql"])
+def test_the_sql_check_refuses_every_statement_on_a_connection_that_loads_a_scanner(
+    tmp_path, extension
+):
+    """The rule above, kept by the check every place that runs contract SQL calls first: on a
+    connection that loads a database scanner, it refuses any SQL, on every DuckDB version, so
+    SQL from a contract cannot reach a file or a host through the scanner (``sqlite_scan`` and
+    ``postgres_scan`` through 1.5), and an ATTACH is refused before DuckDB sees it."""
+    from fluid_build.providers._duckdb_sandbox import confine_connection_sql
+
+    db = tmp_path / "elsewhere.sqlite"
+    con = _with_extension(extension)
+    for sql in (
+        "SELECT 1",
+        f"SELECT v FROM sqlite_scan('{db}', 't')",
+        f"ATTACH '{db}' AS z (TYPE sqlite)",
+        "SELECT * FROM postgres_scan('host=127.0.0.1 port=9 connect_timeout=1', 'public', 't')",
+    ):
+        with pytest.raises(DuckDBSandboxError, match="reads a source database"):
+            confine_connection_sql(con, sql)
+
+
+def test_a_scanner_loaded_before_the_lock_counts_as_one_named(tmp_path):
+    """A call site that loads the scanner in ``before_lock`` (as the duckdb runner does for a
+    sqlite source) gets the same connection as one that names it in ``extensions``."""
+    from fluid_build.providers._duckdb_sandbox import confine_connection_sql
+
+    db = tmp_path / "elsewhere.sqlite"
+    _seed_sqlite(db)
+    con = secure_duckdb_connect(
+        allow=DuckDBAllowlist.none(), before_lock=lambda c: c.execute("LOAD sqlite")
+    )
+    with pytest.raises(DuckDBSandboxError, match="reads a source database"):
+        confine_connection_sql(con, f"SELECT v FROM sqlite_scan('{db}', 't')")
+
+
+def test_a_cursor_of_a_connection_that_loads_a_scanner_is_refused_as_well(tmp_path):
+    """A cursor shares its connection's database instance, scanner and all, and is another
+    object with no record of its own: the check reads the scanner from the instance's catalog.
+    So does a connection this module did not open."""
+    from fluid_build.providers._duckdb_sandbox import confine_connection_sql
+
+    db = tmp_path / "elsewhere.sqlite"
+    con = _with_extension("sqlite")
+    with pytest.raises(DuckDBSandboxError, match="reads a source database"):
+        confine_connection_sql(con.cursor(), f"SELECT v FROM sqlite_scan('{db}', 't')")
+    plain = duckdb.connect()
+    try:
+        plain.execute("LOAD sqlite")
+        with pytest.raises(DuckDBSandboxError, match="reads a source database"):
+            confine_connection_sql(plain, "SELECT 1")
+    finally:
+        plain.close()
+
+
+def test_a_cursor_of_a_connection_with_no_scanner_is_let_through():
+    from fluid_build.providers._duckdb_sandbox import confine_connection_sql
+
+    con = secure_duckdb_connect(allow=DuckDBAllowlist.none())
+    cursor = con.cursor()
+    confine_connection_sql(cursor, "SELECT 1")
+    assert cursor.execute("SELECT 41 + 1").fetchone() == (42,)
+
+
+def test_the_sql_check_still_lets_a_query_through_on_a_connection_with_no_scanner():
+    from fluid_build.providers._duckdb_sandbox import confine_connection_sql
+
+    con = secure_duckdb_connect(allow=DuckDBAllowlist.none())
+    confine_connection_sql(con, "SELECT 1")
+    assert con.execute("SELECT 41 + 1").fetchone() == (42,)
+
+
 # ── the helper's own guarantees ──────────────────────────────────────────
 
 
@@ -1818,6 +1891,116 @@ def test_duckdb_2_is_accepted(version, monkeypatch):
 def test_duckdb_1_5_and_later_1_x_are_accepted(version, monkeypatch):
     monkeypatch.setattr(duckdb, "__version__", version, raising=False)
     assert sandbox._require_supported(duckdb) == tuple(int(n) for n in version.split("."))
+
+
+# ── DuckDB 2.0 releases fold '..' before the links in a path ─────────────
+
+
+@pytest.fixture
+def new_run(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """A run that has not warned yet, with no operator setting."""
+    monkeypatch.setattr(sandbox, "_PATH_CHECK_WARNED", set())
+    monkeypatch.delenv(sandbox.PATH_CHECK_ENV, raising=False)
+    return monkeypatch
+
+
+def _path_check_warnings(caplog: pytest.LogCaptureFixture) -> List[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("duckdb_path_check_folds_dotdot")
+    ]
+
+
+@pytest.mark.parametrize(
+    "version, folds",
+    [
+        ((2, 0, 0), True),
+        ((2, 0, 1), True),
+        ((2, 0, 2), True),  # a later 2.0 release, until one is known to carry the change
+        ((1, 5, 6), False),
+        ((2, 1, 0), False),  # cut from DuckDB's main branch, which carries the change
+    ],
+)
+def test_the_2_0_releases_fold_dotdot_before_links(version, folds) -> None:
+    assert sandbox.folds_dotdot_before_links(version) is folds
+
+
+@pytest.mark.parametrize("version", [(2, 0, 0), (2, 0, 1)])
+def test_a_folding_duckdb_warns_once_per_run(version, new_run, tmp_path, caplog) -> None:
+    allow = DuckDBAllowlist.none().with_dirs(tmp_path)
+    with caplog.at_level(logging.WARNING, logger=sandbox.__name__):
+        sandbox._check_path_release(version, allow)
+        sandbox._check_path_release(version, allow)
+    (message,) = _path_check_warnings(caplog)
+    have = ".".join(str(n) for n in version)
+    assert f"DuckDB {have}" in message
+    assert "duckdb<2" in message
+    assert "#29765" in message
+    assert f"{sandbox.PATH_CHECK_ENV}=strict" in message
+
+
+@pytest.mark.parametrize("value", ["strict", "STRICT", " strict "])
+def test_the_operator_can_refuse_a_folding_duckdb(value, new_run, tmp_path) -> None:
+    new_run.setenv(sandbox.PATH_CHECK_ENV, value)
+    new_run.setattr(duckdb, "__version__", "2.0.1", raising=False)
+    with pytest.raises(DuckDBSandboxError) as refused:
+        secure_duckdb_connect(allow=DuckDBAllowlist.none().with_dirs(tmp_path))
+    assert "DuckDB 2.0.1" in refused.value.what
+    assert f"{sandbox.PATH_CHECK_ENV}=strict" in refused.value.what
+    assert "#29765" in refused.value.why
+    assert "duckdb<2" in refused.value.fix
+
+
+@pytest.mark.parametrize("value", ["", "warn", "Warn"])
+def test_warn_is_the_default(value, new_run, tmp_path, caplog) -> None:
+    new_run.setenv(sandbox.PATH_CHECK_ENV, value)
+    with caplog.at_level(logging.WARNING, logger=sandbox.__name__):
+        sandbox._check_path_release((2, 0, 1), DuckDBAllowlist.none().with_paths(tmp_path / "a"))
+    assert len(_path_check_warnings(caplog)) == 1
+
+
+@pytest.mark.parametrize("version", [(2, 0, 1), (1, 5, 6), (2, 1, 0)])
+def test_an_unknown_path_check_value_is_refused(version, new_run, tmp_path) -> None:
+    """A mistyped value is said on every release, not only where it would apply."""
+    new_run.setenv(sandbox.PATH_CHECK_ENV, "sometimes")
+    with pytest.raises(DuckDBSandboxError) as refused:
+        sandbox._check_path_release(version, DuckDBAllowlist.none().with_dirs(tmp_path))
+    assert sandbox.PATH_CHECK_ENV in refused.value.what
+    assert "warn" in refused.value.why and "strict" in refused.value.why
+    assert "sometimes" not in str(refused.value)  # a value is never echoed
+
+
+@pytest.mark.parametrize("value", ["", "strict"])
+def test_a_connection_that_reads_no_file_is_not_checked(value, new_run, caplog) -> None:
+    """With no folder or file granted, no path can pass the check: in-memory work runs."""
+    new_run.setenv(sandbox.PATH_CHECK_ENV, value)
+    with caplog.at_level(logging.WARNING, logger=sandbox.__name__):
+        sandbox._check_path_release((2, 0, 1), DuckDBAllowlist.none())
+        sandbox._check_path_release((2, 0, 1), DuckDBAllowlist.none().with_remote("s3://beds/"))
+    assert _path_check_warnings(caplog) == []
+
+
+@pytest.mark.parametrize("version", [(1, 5, 6), (2, 1, 0), (2, 2, 0)])
+def test_other_releases_are_not_checked(version, new_run, tmp_path, caplog) -> None:
+    new_run.setenv(sandbox.PATH_CHECK_ENV, "strict")
+    with caplog.at_level(logging.WARNING, logger=sandbox.__name__):
+        sandbox._check_path_release(version, DuckDBAllowlist.none().with_dirs(tmp_path))
+    assert _path_check_warnings(caplog) == []
+
+
+def test_the_installed_duckdb_is_checked_when_a_connection_opens(new_run, tmp_path, caplog):
+    """The real connection path, on the DuckDB this run has installed."""
+    if not sandbox.folds_dotdot_before_links(sandbox.duckdb_version(duckdb)):
+        pytest.skip("the installed DuckDB does not fold '..' before links")
+    allow = DuckDBAllowlist.none().with_dirs(tmp_path)
+    with caplog.at_level(logging.WARNING, logger=sandbox.__name__):
+        for _ in range(2):
+            secure_duckdb_connect(allow=allow).close()
+    assert len(_path_check_warnings(caplog)) == 1
+    new_run.setenv(sandbox.PATH_CHECK_ENV, "strict")
+    with pytest.raises(DuckDBSandboxError):
+        secure_duckdb_connect(allow=allow)
 
 
 def test_another_application_can_still_open_a_connection_the_way_it_does():

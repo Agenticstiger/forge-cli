@@ -16,9 +16,9 @@ Provides severity-based drift assessment with clear remediation guidance.
 """
 
 import argparse
+import contextvars
 import json
 import logging
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -1374,8 +1374,12 @@ def _masking_with_run_record(
     return applied
 
 
-#: Whether this run has said that a run record was found and not used (once per run).
-_UNTRUSTED_RECORD_NOTED = False
+#: Whether this verify run has said that a run record was found and not used (once per run):
+#: a list made by :func:`run`, holding ``True`` once said. Two runs in one process each get their
+#: own, and a call made outside a run gets one that lasts for its context.
+_UNTRUSTED_RECORD_NOTED: contextvars.ContextVar[Optional[List[bool]]] = contextvars.ContextVar(
+    "fluid_verify_untrusted_record_noted", default=None
+)
 
 
 def _note_untrusted_run_record(found: List[Tuple[str, bool]]) -> None:
@@ -1387,13 +1391,18 @@ def _note_untrusted_run_record(found: List[Tuple[str, bool]]) -> None:
     named, and only when it is a plain one: it comes from a folder the operator may not have
     made, so no path, no digest and nothing else of the record.
     """
-    global _UNTRUSTED_RECORD_NOTED
-    if _UNTRUSTED_RECORD_NOTED:
+    state = _UNTRUSTED_RECORD_NOTED.get()
+    if state is None:
+        state = []
+        _UNTRUSTED_RECORD_NOTED.set(state)
+    if state:
         return
-    _UNTRUSTED_RECORD_NOTED = True
+    state.append(True)
     checked = [name for name, has_check in found if has_check]
     name = (checked or [n for n, _ in found])[0]
-    shown = f" ({name})" if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", name) else ""
+    from fluid_build.build_runners._state import shown_record_name
+
+    shown = shown_record_name(name)
     if checked:
         warning(
             f"A run record{shown} was found that this machine did not write; it is not used as "
@@ -2175,9 +2184,11 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     # A contract with managed Flink builds beside other work is verified in two halves; the
     # managed half's result is kept here and the run ends with the worse of the two.
     managed_half: Dict[str, Any] = {}
-    global _UNTRUSTED_RECORD_NOTED
-    _UNTRUSTED_RECORD_NOTED = False
-    rc = _run(args, logger, managed_half)
+    token = _UNTRUSTED_RECORD_NOTED.set([])
+    try:
+        rc = _run(args, logger, managed_half)
+    finally:
+        _UNTRUSTED_RECORD_NOTED.reset(token)
     return max(rc, int(managed_half.get("rc", 0)))
 
 

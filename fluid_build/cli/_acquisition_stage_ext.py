@@ -129,17 +129,28 @@ def is_acquisition_contract(contract: Dict[str, Any]) -> bool:
 
 
 def latest_run_record(workdir: Path, product_id: str, build_id: str) -> Optional[Dict[str, Any]]:
-    """Return the newest run record for ``product_id/build_id`` or None."""
-    runs_dir = workdir / ".fluid" / "runs" / product_id / build_id / "runs"
-    if not runs_dir.exists():
-        return None
-    candidates = sorted(runs_dir.glob("*.json"))
-    if not candidates:
-        return None
-    try:
-        return json.loads(candidates[-1].read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001
-        return None
+    """Return the newest run record for ``product_id/build_id`` that this machine signed for
+    that product and build, or None (``fluid_build.util.record_trust``)."""
+    from fluid_build.build_runners._state import latest_trusted_run_record
+
+    return latest_trusted_run_record(workdir, product_id, build_id).latest
+
+
+def unusable_record_detail(workdir: Path, product_id: str, build_id: str) -> str:
+    """Why a build with no usable latest run record cannot be checked: ``not checkable`` and,
+    when records exist that were not used, the first one's file name (a plain name only)."""
+    from fluid_build.build_runners._state import latest_trusted_run_record, shown_record_name
+
+    found = latest_trusted_run_record(workdir, product_id, build_id).skipped
+    if not found:
+        return ""
+    checked = [n for n, has_check in found if has_check]
+    shown = shown_record_name((checked or [n for n, _ in found])[0])
+    return (
+        f"not checkable: {len(found)} run record(s) found{shown} that this machine did not "
+        "sign for this build, so none is used as evidence; apply again on this machine, with "
+        "a FLUID_USER_HOME where its key can be kept"
+    )
 
 
 # ── Stage: verify ────────────────────────────────────────────────────────
@@ -195,7 +206,8 @@ def verify_acquisition(contract: Dict[str, Any], workdir: Path) -> List[VerifyRe
                 VerifyCheck(
                     name="run_record_present",
                     passed=False,
-                    detail="no run record found — has the build been applied?",
+                    detail=unusable_record_detail(workdir, product_id, bid)
+                    or "no run record found: has the build been applied?",
                 )
             )
             results.append(result)

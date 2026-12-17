@@ -197,6 +197,7 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         # ── sandbox and confinement roots ────────────────────────────────
         "FLUID_DUCKDB_ALLOWED_DIRS",  # providers/_duckdb_sandbox.OPERATOR_DIRS_ENV
         "FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES",  # providers/_duckdb_sandbox.LINK_WALK_MAX_ENTRIES_ENV
+        "FLUID_DUCKDB_PATH_CHECK",  # providers/_duckdb_sandbox.PATH_CHECK_ENV
         "FLUID_REF_ROOT",  # util/ref_confinement.REF_ROOT_ENV
         "FLUID_UPSTREAM_CONTRACTS",  # extra roots the DuckDB sandbox allows
         "FLUID_WORKSPACE_ROOT",
@@ -1008,6 +1009,9 @@ NOT_PROCESS_ENV: FrozenSet[str] = frozenset(
         "FLUID_LAYER",
         "FLUID_PRODUCT_TYPE",
         "FLUID_TEAM",
+        # Snowflake masking and row-filter policy name prefixes
+        "FLUID_MASK_",
+        "FLUID_RF_",
         # generated Airflow DAG / CI pipeline / Lambda environment
         "FLUID_DAG_BUILD_ID",
         "FLUID_DAG_CONTRACT",

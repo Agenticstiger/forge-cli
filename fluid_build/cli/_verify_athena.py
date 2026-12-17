@@ -142,7 +142,6 @@ Borrowed, not built:
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -853,23 +852,26 @@ def _comparison_rule(mode: str) -> str:
     return RULE_REPORTED
 
 
-def _run_records(workdir: Path, product_id: str, build_id: str) -> List[Optional[Dict[str, Any]]]:
-    """The build's run records, newest first; ``None`` for one that does not parse.
+def _run_records(
+    workdir: Path,
+    product_id: str,
+    build_id: str,
+    skipped: Optional[List[Tuple[str, bool]]] = None,
+) -> List[Optional[Dict[str, Any]]]:
+    """The build's run records, newest first: each one this machine signed for this product
+    and build (``fluid_build.util.record_trust``), ``None`` in the place of any other.
 
-    The directory and order ``latest_run_record`` reads (run ids sort by time).
-    An unreadable record is kept as ``None``, not skipped: it may be the run
-    that last replaced the table, so the runs before it bound nothing.
+    The directory and order ``latest_run_record`` reads (run ids sort by time). A record
+    that is not usable (unsigned, edited, renamed, copied from another product or build, or
+    one that does not parse) is kept as ``None``, not skipped: it may be the run that last
+    replaced the table, so the runs before it bound nothing. When ``skipped`` is given, each
+    one is added to it as ``(file name, carries a check)``.
     """
-    runs_dir = workdir / ".fluid" / "runs" / product_id / build_id / "runs"
-    if not runs_dir.is_dir():
-        return []
-    records: List[Optional[Dict[str, Any]]] = []
-    for path in sorted(runs_dir.glob("*.json"), reverse=True)[:MAX_RUN_RECORDS]:
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            record = None
-        records.append(record if isinstance(record, dict) else None)
+    from fluid_build.build_runners._state import run_record_entries
+
+    records, unusable = run_record_entries(workdir, product_id, build_id, MAX_RUN_RECORDS)
+    if skipped is not None:
+        skipped.extend(unusable)
     return records
 
 
@@ -966,6 +968,24 @@ def _landed_since_full_load(
     return total, runs, False
 
 
+def _no_usable_record(build_id: str, unused: List[Tuple[str, bool]]) -> Dict[str, Any]:
+    """The note of a build none of whose run records is used: ``not checkable`` naming the
+    first record found and not used, or ``no run record`` when none was found."""
+    if not unused:
+        return {"source": "none", "build_id": build_id, "note": "no run record"}
+    from fluid_build.build_runners._state import shown_record_name
+
+    return {
+        "source": "none",
+        "build_id": build_id,
+        "note": (
+            f"not checkable: {len(unused)} run record(s) found"
+            f"{shown_record_name(unused[0][0])} that this machine did not sign for this build, "
+            "so none is used as evidence"
+        ),
+    }
+
+
 def _landed_rows(
     contract: Mapping[str, Any],
     expose_id: str,
@@ -1023,9 +1043,10 @@ def _landed_rows(
         # and a path built from them must not be read.
         return None, {"source": "none", "note": "contract or build id is not a valid identifier"}
 
-    records = _run_records(workdir, product_id, build_id)
+    unused: List[Tuple[str, bool]] = []
+    records = _run_records(workdir, product_id, build_id, unused)
     if not records:
-        return None, {"source": "none", "build_id": build_id, "note": "no run record"}
+        return None, _no_usable_record(build_id, unused)
     # Runs that landed in another target (a local run from the same directory)
     # never touched this table, so the newest run that may have is the one.
     skipped = 0
@@ -1043,7 +1064,10 @@ def _landed_rows(
         return None, {
             "source": "none",
             "build_id": build_id,
-            "note": "the newest run record that may be this table's does not parse",
+            "note": (
+                "not checkable: the newest run record that may be this table's is not one this "
+                "machine signed for this build"
+            ),
         }
     landed = _landed_facet(record) or {}
     info: Dict[str, Any] = {
