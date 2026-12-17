@@ -98,6 +98,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fluid plan --mode` takes the modes a plan can be applied in (`dry-run`, `create-only`, `amend`,
   `amend-and-build`, `replace`, `replace-and-build`) and exits 2 on any other value, as `fluid apply
   --mode` does. It took any text and stamped it into `plan.json`, a mode no `apply` could match.
+- `fluid mcp output-port` no longer serves a call whose audit record it could not write, when
+  the expose declares `policy.agentPolicy.auditRequired: true`: the call is refused with
+  `AuditUnavailable` and nothing is served. A failed audit write was logged at DEBUG and the rows
+  were served anyway. For an expose that does not require the audit, the call is still served, and
+  the failure is now a WARNING (`output_port_audit_write_failed`, with the tool and the error).
+- With `FLUID_AUDIT_ROOT` set, the gateway's audit records are also written to the configured
+  Store (`FLUID_STORE_BACKEND`), as they are when it is not set. Setting a root had switched the
+  Store copy off.
+- **A Snowflake binding the module cannot apply as written is refused by `fluid validate`, `fluid
+  generate iac` and `fluid apply`, before anything reaches the account.** Such a contract used to
+  validate and then apply as something else: a location with no table wrote only its database and
+  schema, a `delta_table` or `parquet` format became a plain table, and keys such as
+  `binding.properties.change_tracking` or `binding.icebergConfig.partitionSpec` were dropped.
+  Refused now:
+  - a location missing its database, schema or table, including the older shape that nests them
+    under `location.properties`;
+  - a format other than `snowflake_table`, `snowflake_view` or `iceberg`, or one of those spelled
+    another way;
+  - two exposes that name one table but describe it differently (format, columns or properties),
+    since the second would replace the first, and two exposes whose table names differ only by
+    case: the module writes them as two tables, while dbt writes names unquoted, which Snowflake
+    folds to upper case, so it builds both into one;
+  - location and property keys that nothing reads;
+  - a `cluster_by` that is not a list of column names, or that is set on a view;
+  - a `user` or `authenticator` in the binding. Both come from `SNOWFLAKE_USER` and
+    `SNOWFLAKE_AUTHENTICATOR` only;
+  - `icebergConfig` settings other than the external volume, unless a Flink build writes the table.
+
+  A view with no query that no build writes is a warning.
+- `binding.properties.comment` on a Snowflake table is now the table's description in its comment,
+  in place of the product's description. An object description (`purpose`, `usage`,
+  `limitations`) is written as labelled lines, not as the text form of a mapping.
 
 ### Security
 
@@ -114,6 +146,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   note is now kept per verify run. A cursor file counts as evidence of a read only beside a run
   record this machine signed for the build. A record file that is a link, a pipe or a device
   is not read.
+- The check that SQL from a contract passes before it runs now refuses any SQL on a connection
+  that reads a source database (one with DuckDB's sqlite, postgres or mysql scanner loaded), on
+  every DuckDB version. Through DuckDB 1.5 a loaded scanner reaches files and hosts outside the
+  folders a run grants (`sqlite_scan` and `ATTACH ... (TYPE sqlite)` read any SQLite file the
+  process can read, `postgres_scan` connects to any host). No command runs contract SQL on such
+  a connection today: the engine runs only its own queries there.
 
 ### Upgrade notes
 
@@ -160,9 +198,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no schema of its own gets no tags, and `fluid apply` now names the tags it could not apply.
 - `fluid verify` checks every tag apply sets on a table or view, not only the cost-attribution
   ones, and an expose that declares only labels, a classification or the like now gets a tags row.
-
-### Changed
-
 - A Snowflake product whose labels meet at one tag name, are named like a tag forge sets, are not
   text, or whose tags would not fit on one object is now refused; until now its labels were not
   applied at all.
@@ -184,6 +219,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read from an environment variable, and no setting was added. A record names its product and
   build, not the contract folder: one copied between two folders of the same product and build
   ids reads as that folder's own.
+- **A Snowflake contract that applied before can now be refused** (see Fixed). The refusal names
+  the expose, the key and the fix. Two exposes whose tables differ only by case, such as `Loans`
+  and `LOANS`, are refused: write the name the same way in both, or give each its own table.
 
 ## [0.50.3] - 2026-12-16
 

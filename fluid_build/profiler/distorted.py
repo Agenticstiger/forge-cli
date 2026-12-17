@@ -890,13 +890,14 @@ class Distorter:
         con.execute(f'CREATE TEMP TABLE "{table}" ({columns})')
         width = len(names) + 1
         step = max(1, _ROWS_PER_INSERT_PARAMS // width)
+        held = [read.values[name] for name in names]  # each column once, not once per value
         for start in range(0, read.row_count, step):
             rows: List[Any] = []
             for index in range(start, min(start + step, read.row_count)):
                 rows.append(index)
-                for name, kind in zip(names, db_types, strict=True):
+                for name, kind, column in zip(names, db_types, held, strict=True):
                     try:
-                        rows.append(_loaded(kind, read.values[name][index]))
+                        rows.append(_loaded(kind, column[index]))
                     except (ValueError, KeyError, ArithmeticError):
                         raise DistortedRefused(
                             "profile_distorted_read",

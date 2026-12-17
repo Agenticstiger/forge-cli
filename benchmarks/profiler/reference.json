@@ -1,0 +1,17 @@
+{
+  "format": "fluid-profile-bench-reference/1",
+  "taken_on": "forge-cli 0.50.3 (main 036609963), Python 3.12.13, DuckDB 2.0.1, Apple M4 Max (12 performance and 4 efficiency cores), shared and loaded (load average 24 to 54), every run alone with numeric thread variables at 1",
+  "cases": {
+    "wide-100000": {"wall_s": 18.4, "peak_mib": 461, "measure_s": 16.4},
+    "wide-1000000": {"wall_s": 193.9, "peak_mib": 3830, "read_s": 8.9, "measure_s": 183.6},
+    "release-100000": {"wall_s": 11.9, "peak_mib": 557},
+    "release-1000000": {"wall_s": 22.1, "peak_mib": 1468},
+    "billing-20000": {"wall_s": 4.0, "peak_mib": 200},
+    "billing-100000": {"wall_s": 16.4, "peak_mib": 620},
+    "billing-300000": {"wall_s": 48.3, "peak_mib": 1786},
+    "billing-release-20000": {"wall_s": 9.0, "peak_mib": 577},
+    "billing-release-100000": {"wall_s": 19.1, "peak_mib": 1045},
+    "billing-release-300000": {"wall_s": 49.8, "peak_mib": 2428}
+  },
+  "floor": {"table": "wide-1000000", "aggregates_1_thread_s": 0.91, "aggregates_12_threads_s": 0.31, "fetch_into_python_s": 3.09}
+}

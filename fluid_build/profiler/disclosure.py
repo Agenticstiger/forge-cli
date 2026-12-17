@@ -197,7 +197,11 @@ __all__ = [
     "Verdict",
     "check_count",
     "check_group_count",
+    "SumShape",
     "check_magnitude",
+    "check_sum_shape",
+    "shape_keeps",
+    "sum_shape",
     "check_mean",
     "check_order_statistic",
     "check_rounding",
@@ -428,6 +432,43 @@ def _on_common_scale(values: Sequence[Exact]) -> Tuple[int, List[int]]:
     return common, [value.numerator * (common // value.denominator) for value in exact]
 
 
+@dataclass(frozen=True)
+class SumShape:
+    """What the sum checks read of a sum's contributions, and nothing more.
+
+    Every field keeps its meaning when every contribution is multiplied by one positive
+    number, so a shape formed on any common scale (a column's own decimal scale in DuckDB, or
+    the least common denominator here) decides as the contributions themselves do:
+
+    - *contributors*: how many contributions are not zero;
+    - *distinct*: how many distinct values the contributions hold;
+    - *total*: the sum of their absolute values;
+    - *largest*: their largest absolute values, largest first, as many as the rule reads
+      (:func:`shape_keeps`) or all of them when there are fewer.
+    """
+
+    contributors: int
+    distinct: int
+    total: int
+    largest: Tuple[int, ...]
+
+
+def shape_keeps(rule: DisclosureRule) -> int:
+    """How many of the largest contributions the sum checks read under *rule*."""
+    return max(2, rule.dominance_n)
+
+
+def sum_shape(values: Sequence[int], rule: DisclosureRule) -> SumShape:
+    """The :class:`SumShape` of integer contributions *values*."""
+    sizes = sorted((abs(value) for value in values), reverse=True)
+    return SumShape(
+        contributors=sum(1 for value in values if value != 0),
+        distinct=len(set(values)),
+        total=sum(sizes),
+        largest=tuple(sizes[: shape_keeps(rule)]),
+    )
+
+
 def check_magnitude(
     contributions: Iterable[Exact], rule: DisclosureRule, unit: str = "records"
 ) -> Verdict:
@@ -438,9 +479,17 @@ def check_magnitude(
     contribution is in the reasons: ``records``, or ``contributors`` when each
     contribution is a contributor's total.
     """
+    return _check_magnitude_shape(_scaled_shape(contributions, rule), rule, unit)
+
+
+def _scaled_shape(contributions: Iterable[Exact], rule: DisclosureRule) -> SumShape:
+    """The :class:`SumShape` of *contributions* placed on one common integer scale."""
     _, scaled = _on_common_scale(list(contributions))
-    sizes = sorted((abs(value) for value in scaled), reverse=True)
-    total = sum(sizes)
+    return sum_shape(scaled, rule)
+
+
+def _check_magnitude_shape(shape: SumShape, rule: DisclosureRule, unit: str) -> Verdict:
+    sizes, total = shape.largest, shape.total
     if total == 0:
         return PUBLISHED
     one = unit[:-1]
@@ -467,12 +516,6 @@ def check_magnitude(
     return PUBLISHED
 
 
-def _holds_few_values(values: Sequence[int]) -> bool:
-    """Whether *values* hold one or two values, and not only zeros: a sum of them is a count."""
-    distinct = set(values)
-    return len(distinct) <= 2 and distinct != {0} and bool(distinct)
-
-
 def check_sum(
     contributions: Sequence[Exact], rule: DisclosureRule, unit: str = "records"
 ) -> Verdict:
@@ -492,18 +535,24 @@ def check_sum(
        and 1s is the count of the 1s). ACRO's ``AllSameValuesCheck`` flags the
        one-value case;
     3. :func:`check_magnitude`, dominance then the p-ratio.
+
+    It reads the contributions' :class:`SumShape` only (:func:`check_sum_shape`).
     """
-    _, values = _on_common_scale(contributions)
-    contributors = sum(1 for value in values if value != 0)
-    counted = check_count(contributors, rule)
+    return check_sum_shape(_scaled_shape(contributions, rule), rule, unit)
+
+
+def check_sum_shape(shape: SumShape, rule: DisclosureRule, unit: str = "records") -> Verdict:
+    """:func:`check_sum` on the :class:`SumShape` of the contributions."""
+    counted = check_count(shape.contributors, rule)
     if not counted.published:
-        if contributors == 0:
+        if shape.contributors == 0:
             return counted
         return Verdict(SMALL_COUNT, f"fewer than {rule.minimum_cell} {unit} contribute to the sum")
-    if _holds_few_values(values):
-        # An all-zero sum is 0 whatever the count, so it gives no count back.
+    # One or two values, and not only zeros: a sum of them is a count. (An all-zero sum is 0
+    # whatever the count, so it gives no count back.)
+    if shape.contributors and shape.distinct <= 2:
         return Verdict(WITHHELD, f"the {unit} hold at most two values, so the sum is a count")
-    return check_magnitude(values, rule, unit)
+    return _check_magnitude_shape(shape, rule, unit)
 
 
 def check_sum_held(
