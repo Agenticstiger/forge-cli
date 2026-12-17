@@ -154,11 +154,17 @@ def _refused(cursor: Any, sql: str) -> bool:
     return False
 
 
+def scratch_database_name() -> str:
+    """``<prefix>_<hex>``: the prefix is ``FLUID_POLICY_LIVE_DB_PREFIX``, which the release gate
+    sets to the run's family, or ``FLUID_POLICYTEST``."""
+    prefix = os.getenv("FLUID_POLICY_LIVE_DB_PREFIX", "").strip() or "FLUID_POLICYTEST"
+    return validate_ident(f"{prefix}_{uuid.uuid4().hex[:6].upper()}")
+
+
 @pytest.fixture()
 def session() -> Iterator[Dict[str, Any]]:
     """A connection, the session's region and role, and a throwaway database."""
-    prefix = os.getenv("FLUID_POLICY_LIVE_DB_PREFIX", "").strip() or "FLUID_POLICYTEST"
-    database = validate_ident(f"{prefix}_{uuid.uuid4().hex[:6].upper()}")
+    database = scratch_database_name()
     connection = _connect()
     cursor = connection.cursor()
     cursor.execute("select current_region(), current_role()")

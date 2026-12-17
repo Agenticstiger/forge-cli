@@ -182,13 +182,26 @@ def _build_secure_cli_env(*, warehouse: str, database: str, schema: str) -> dict
     return env
 
 
+def warehouse_name(suffix: str) -> str:
+    """Named from the live-test prefix, so a sweep of the run's family finds it."""
+    return f"{live_snowflake.name_prefix()}HP_WH_{suffix}"
+
+
+def database_name(suffix: str) -> str:
+    """Named from the live-test prefix, so a sweep of the run's family finds it."""
+    return f"{live_snowflake.name_prefix()}HP_DB_{suffix}"
+
+
+def schema_name(suffix: str) -> str:
+    """A schema of the database above, which is dropped with it."""
+    return f"HP_{suffix}"
+
+
 def test_snowflake_live_happy_path(tmp_path: Path):
     suffix = uuid4().hex[:8].upper()
-    # Named from the live-test prefix, so a sweep of the run's family finds them.
-    prefix = live_snowflake.name_prefix()
-    warehouse = f"{prefix}HP_WH_{suffix}"
-    database = f"{prefix}HP_DB_{suffix}"
-    schema = f"HP_{suffix}"
+    warehouse = warehouse_name(suffix)
+    database = database_name(suffix)
+    schema = schema_name(suffix)
     contract_file = tmp_path / "contract.fluid.yaml"
     plan_file = tmp_path / "runtime" / "plan.json"
     plan_file.parent.mkdir(parents=True, exist_ok=True)

@@ -202,8 +202,60 @@ class TestTheRunsFamily:
         monkeypatch.setenv("FLUID_SNOWFLAKE_TEST_PREFIX", env["FLUID_SNOWFLAKE_TEST_PREFIX"])
         assert live_snowflake.database_name().startswith(f"{FAMILY}_")
         assert live_snowflake.name_prefix().startswith(f"{FAMILY}_")
-        # the policy test names its database ``<prefix>_<hex>``
-        assert f"{env['FLUID_POLICY_LIVE_DB_PREFIX']}_ABCDEF".startswith(f"{FAMILY}_")
+        # the policy test names its database through its own helper
+        from tests.policy.test_policy_snowflake_live import scratch_database_name
+
+        monkeypatch.setenv("FLUID_POLICY_LIVE_DB_PREFIX", env["FLUID_POLICY_LIVE_DB_PREFIX"])
+        assert scratch_database_name().startswith(f"{FAMILY}_")
+
+    def test_the_policy_and_happy_path_helpers_name_their_objects_from_the_family(
+        self, monkeypatch
+    ):
+        """The names are built by helpers the live tests call, so these checks fail when a
+        helper stops using the run's prefix; the calls themselves are checked below."""
+        import ast
+
+        from tests.policy import test_policy_snowflake_live as policy
+        from tests.providers import test_snowflake_live_happy_path as happy
+
+        env = gate.run_environment({"PATH": "/bin"}, RUN)
+        for name in ("FLUID_SNOWFLAKE_TEST_PREFIX", "FLUID_POLICY_LIVE_DB_PREFIX"):
+            monkeypatch.setenv(name, env[name])
+
+        database = policy.scratch_database_name()
+        assert re.fullmatch(f"{FAMILY}_POLICY_[0-9A-F]{{6}}", database)
+        assert policy.scratch_database_name() != database  # a fresh token each time
+        monkeypatch.delenv("FLUID_POLICY_LIVE_DB_PREFIX")
+        assert policy.scratch_database_name().startswith("FLUID_POLICYTEST_")
+
+        for name in (happy.warehouse_name("0A1B2C3D"), happy.database_name("0A1B2C3D")):
+            assert name.startswith(f"{FAMILY}_") and name.endswith("_0A1B2C3D")
+        assert happy.warehouse_name("0A1B2C3D") != happy.database_name("0A1B2C3D")
+        assert happy.schema_name("0A1B2C3D") == "HP_0A1B2C3D"  # inside the family's database
+
+        def _called(path: Path, function: str, helpers: set) -> set:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            node = next(
+                n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == function
+            )
+            return {
+                n.func.id
+                for n in ast.walk(node)
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in helpers
+            }
+
+        assert _called(
+            _ROOT / "tests/providers/test_snowflake_live_happy_path.py",
+            "test_snowflake_live_happy_path",
+            {"warehouse_name", "database_name", "schema_name"},
+        ) == {"warehouse_name", "database_name", "schema_name"}
+        iceberg = _ROOT / "tests/iac/test_iac_snowflake_live.py"
+        assert "iceberg_contract_id" in iceberg.read_text(encoding="utf-8")
+        assert _called(
+            _ROOT / "tests/policy/test_policy_snowflake_live.py",
+            "session",
+            {"scratch_database_name"},
+        ) == {"scratch_database_name"}
 
     def test_the_account_is_derived_from_the_organization_and_account_names(self):
         env = gate.run_environment(
@@ -504,6 +556,59 @@ class TestEvaluate:
         cases = gate.read_junit(report)
         assert [c.status for c in cases] == ["passed", "skipped", "failed", "failed"]
         assert cases[1].detail == "opt-in"
+
+    @pytest.mark.parametrize(
+        "message, expected",
+        [
+            (
+                'failed on setup with "snowflake.connector.errors.ProgrammingError: 001003"',
+                "snowflake.connector.errors.ProgrammingError",
+            ),
+            ('failed on teardown with "RuntimeError: boom"', "RuntimeError"),
+            ('failed on setup with "KeyError"', "KeyError"),
+            ("AssertionError: assert 1 == 2", "AssertionError"),
+            ("", "error"),
+            ("   ", "error"),
+            ("12345 is not a class", "error"),
+        ],
+    )
+    def test_the_exception_class_comes_from_the_message_and_never_the_message(
+        self, tmp_path, message, expected
+    ):
+        report = _junit(
+            tmp_path,
+            f'<testcase classname="tests.iac.test_a" name="t"><error message=\'{message}\'/>'
+            "</testcase>",
+        )
+        case = gate.read_junit(report)[0]
+        assert case.status == "failed" and case.error_type == expected
+        assert "001003" not in case.error_type and "boom" not in case.error_type
+
+    def test_a_declared_exception_type_wins_over_the_message(self, tmp_path):
+        report = _junit(
+            tmp_path,
+            '<testcase classname="tests.iac.test_a" name="t">'
+            '<failure type="ValueError" message="KeyError: x"/></testcase>',
+        )
+        assert gate.read_junit(report)[0].error_type == "ValueError"
+
+    def test_a_declared_type_that_is_not_a_class_name_is_not_used(self, tmp_path):
+        report = _junit(
+            tmp_path,
+            '<testcase classname="tests.iac.test_a" name="t">'
+            '<failure type="not a name!" message="TypeError: x"/></testcase>',
+        )
+        assert gate.read_junit(report)[0].error_type == "TypeError"
+
+    def test_the_file_attribute_names_the_source_before_the_class_name(self, tmp_path):
+        report = _junit(
+            tmp_path,
+            '<testcase classname="unrelated.module" name="t" file="tests/iac/test_a.py"/>'
+            '<testcase classname="tests.iac.test_b.TestB" name="t"/>',
+        )
+        cases = gate.read_junit(report)
+        assert [c.source for c in cases] == ["tests/iac/test_a", "tests/iac/test_b/TestB"]
+        assert gate.evaluate(_IAC, cases, allow_skips=False) == []
 
     def test_every_file_passing_proves_the_tier(self, tmp_path):
         cases = gate.read_junit(
@@ -1825,9 +1930,38 @@ class TestTheSwitch:
         assert module._setting("SNOWFLAKE_WAREHOUSE") == "WH"
 
     def test_the_iac_live_tests_read_the_warehouse_and_role_through_the_helper(self):
-        text = (_ROOT / "tests/iac/test_iac_snowflake_live.py").read_text(encoding="utf-8")
-        assert 'os.environ["SNOWFLAKE_WAREHOUSE"]' not in text
-        assert 'os.environ["SNOWFLAKE_ROLE"]' not in text
+        source = (_ROOT / "tests/iac/test_iac_snowflake_live.py").read_text(encoding="utf-8")
+        assert _environment_reads(source, _GATE_SETTINGS) == []
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            "os.environ['SNOWFLAKE_ROLE']",
+            'os.environ["SNOWFLAKE_WAREHOUSE"]',
+            'os.environ["""SNOWFLAKE_ROLE"""]',
+            "os.environ.get('SNOWFLAKE_ROLE')",
+            'os.environ.get("SNOWFLAKE_WAREHOUSE", "WH")',
+            "os.getenv('SNOWFLAKE_ROLE', None)",
+            'getenv("SNOWFLAKE_WAREHOUSE")',
+            'environ["SNOWFLAKE_ROLE"]',
+            'os.environ.pop("SNOWFLAKE_ROLE")',
+        ],
+    )
+    def test_the_environment_guard_sees_every_way_to_read_a_setting(self, snippet):
+        assert len(_environment_reads(f"x = {snippet}\n", _GATE_SETTINGS)) == 1
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            "os.environ[name]",
+            "os.environ.get(name)",
+            '_setting("SNOWFLAKE_ROLE")',
+            'os.environ["SNOWFLAKE_USER"]',
+            'monkeypatch.setenv("SNOWFLAKE_ROLE", "R")',
+        ],
+    )
+    def test_the_environment_guard_leaves_the_helper_and_other_settings_alone(self, snippet):
+        assert _environment_reads(f"x = {snippet}\n", _GATE_SETTINGS) == []
 
     def test_the_happy_path_checks_its_cleanup_after_the_drops_not_inside_the_finally(self):
         import ast
@@ -1840,6 +1974,77 @@ class TestTheSwitch:
                 assert not [
                     n for n in inside if isinstance(n, ast.Assert)
                 ], "an assertion in a finally block can hide the error that is being raised"
+
+    def test_the_happy_path_asserts_that_its_database_and_warehouse_are_gone_after_the_drops(self):
+        path = _ROOT / "tests/providers/test_snowflake_live_happy_path.py"
+        assert _asserts_after_the_drops(path.read_text(encoding="utf-8")) >= 2
+
+    def test_the_cleanup_guard_counts_only_assertions_after_a_try_that_drops(self):
+        with_asserts = (
+            "def t():\n    try:\n        pass\n    finally:\n"
+            "        conn.execute(f'DROP DATABASE IF EXISTS {d}')\n"
+            "    assert not a\n    assert not b\n"
+        )
+        assert _asserts_after_the_drops(with_asserts) == 2
+        assert _asserts_after_the_drops(with_asserts.replace("    assert not b\n", "")) == 1
+        without = with_asserts.split("    assert not a")[0]
+        assert _asserts_after_the_drops(without) == 0
+        inside = (
+            "def t():\n    try:\n        pass\n    finally:\n"
+            "        conn.execute(f'DROP DATABASE IF EXISTS {d}')\n        assert not a\n"
+        )
+        assert _asserts_after_the_drops(inside) == 0
+        assert _asserts_after_the_drops("def t():\n    assert x\n") == 0
+
+
+_GATE_SETTINGS = frozenset({"SNOWFLAKE_WAREHOUSE", "SNOWFLAKE_ROLE"})
+
+
+def _environment_reads(source: str, names: Any) -> List[Tuple[int, str]]:
+    """``(line, name)`` of every read of one of ``names`` from the process environment:
+    ``environ[...]``, ``environ.get/pop/setdefault(...)`` and ``getenv(...)``, in any quote style.
+    """
+    import ast
+
+    def _is_environ(node: ast.AST) -> bool:
+        return (isinstance(node, ast.Attribute) and node.attr == "environ") or (
+            isinstance(node, ast.Name) and node.id == "environ"
+        )
+
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        key = None
+        if isinstance(node, ast.Subscript) and _is_environ(node.value):
+            key = node.slice
+        elif isinstance(node, ast.Call) and node.args:
+            func = node.func
+            if isinstance(func, ast.Attribute) and (
+                (func.attr in {"get", "pop", "setdefault"} and _is_environ(func.value))
+                or func.attr == "getenv"
+            ):
+                key = node.args[0]
+            elif isinstance(func, ast.Name) and func.id == "getenv":
+                key = node.args[0]
+        if isinstance(key, ast.Constant) and key.value in names:
+            found.append((node.lineno, key.value))
+    return found
+
+
+def _asserts_after_the_drops(source: str) -> int:
+    """How many assertions follow, in the same block, a ``try`` whose ``finally`` drops."""
+    import ast
+
+    count = 0
+    for node in ast.walk(ast.parse(source)):
+        body = getattr(node, "body", None)
+        if not isinstance(body, list):
+            continue
+        for index, statement in enumerate(body):
+            if isinstance(statement, ast.Try) and any(
+                "DROP " in ast.unparse(final) for final in statement.finalbody
+            ):
+                count += sum(isinstance(later, ast.Assert) for later in body[index + 1 :])
+    return count
 
 
 class TestTheMakeTarget:
