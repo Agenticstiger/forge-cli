@@ -3524,6 +3524,15 @@ def _dates_read(plan: ExposePlan, read: sources.SourceColumns) -> sources.Source
     days = [column.name for column in plan.columns if column.date]
     if not days:
         return read
+    if isinstance(read.values, sources.HeldColumns):
+        # A DATE or TIMESTAMP column arrives as RFC 3339 already, and stays where it is held;
+        # a column of any other type can hold a YYYY-MM-DD text, so it is converted as before.
+        texts = [
+            name for name in days if read.values.types.get(name) not in sources.HELD_AS_INSTANTS
+        ]
+        if not texts:
+            return read
+        return replace(read, values=read.values.converting({name: _as_day for name in texts}))
     values = dict(read.values)
     for name in days:
         values[name] = [_as_day(value) for value in read.values[name]]
