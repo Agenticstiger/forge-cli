@@ -179,6 +179,11 @@ class TestTheRunsFamily:
         iac = LiveNames.for_this_process(env)
         for database in (iac.snowflake_database(), iac.snowflake_database("CAPPROBE")):
             assert database.startswith(f"{FAMILY}_")
+        # the external volume is account level: its name comes from the contract id
+        from fluid_build.providers._iceberg_catalog import iceberg_external_volume_name
+
+        volume = iceberg_external_volume_name({"id": iac.iceberg_contract_id()})
+        assert volume.startswith(f"{FAMILY}_") and volume.endswith("_VOL")
 
         monkeypatch.setenv("FLUID_SNOWFLAKE_TEST_PREFIX", env["FLUID_SNOWFLAKE_TEST_PREFIX"])
         assert live_snowflake.database_name().startswith(f"{FAMILY}_")

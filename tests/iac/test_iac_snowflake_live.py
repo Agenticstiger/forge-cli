@@ -533,11 +533,10 @@ def test_live_iceberg_external_volume(tofu_project, live_db, sf_connection):
     """
     from fluid_build.providers._iceberg_catalog import iceberg_external_volume_name
 
-    # The volume is account-level and named from the contract id: the run's token keeps
-    # two runs from creating, and then destroying, the same volume.
-    contract = table_contract(
-        live_db, _SCHEMA, "EVENTS", cid=f"iac.livetest.iceberg.r{LIVE_NAMES.run}"
-    )
+    # The volume is account-level and named from the contract id: an id built from the run's
+    # family keeps two runs from creating, and then destroying, the same volume, and lets a
+    # sweep of the family find it.
+    contract = table_contract(live_db, _SCHEMA, "EVENTS", cid=LIVE_NAMES.iceberg_contract_id())
     binding = contract["exposes"][0]["binding"]
     binding["format"] = "iceberg"
     binding["location"]["warehouse"] = "s3://fluid-iactest-iceberg-lab/products/livetest/"
