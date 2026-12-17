@@ -596,7 +596,9 @@ def emit_governance(
                 "on": list(row.columns),
             }
         ]
-    object_type = "VIEW" if kind == "snowflake_view" else "TABLE"
+    object_type = {"snowflake_view": "VIEW", "snowflake_iceberg_table": "ICEBERG TABLE"}.get(
+        kind, "TABLE"
+    )
     for grant in spec.grants:
         role = grant.role
         grants = resources.setdefault("snowflake_grant_privileges_to_account_role", {})

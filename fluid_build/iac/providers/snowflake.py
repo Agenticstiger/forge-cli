@@ -35,7 +35,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 import yaml
 
@@ -45,7 +45,6 @@ from ...providers._iceberg_catalog import (
     STORAGE_PROVIDERS,
     binding_catalog_kind,
     catalog_kind_info,
-    iceberg_external_volume_is_override,
     iceberg_external_volume_name,
 )
 from ...providers._sql_safety import validate_ident
@@ -57,6 +56,16 @@ from ..packaging import ContainerDecision, PackagingResolution, resolve_packagin
 from ..provider_match import is_cloud
 from ..versions import required_providers
 from . import snowflake_governance, snowflake_tags
+from .snowflake_platform import (
+    SNOWFLAKE_CATALOG,
+    dbt_base_location,
+    iceberg_outcome,
+    iceberg_storage,
+    is_snowflake_cataloged,
+    is_snowflake_iceberg,
+    replacement_notices,
+    replacement_refusal,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -121,8 +130,17 @@ def _sf_outcome(raw: Any) -> column_types.TypeOutcome:
 
 
 def _sf_column_type_findings(
-    expose: str, schema: Iterable[Any]
+    expose: str, schema: Iterable[Any], iceberg: bool = False
 ) -> Tuple[Optional[UnsupportedBindingError], List[str]]:
+    """``(refusal, warnings)`` for the columns of a Snowflake table, or of a Snowflake Iceberg
+    table when ``iceberg`` (:func:`snowflake_platform.iceberg_outcome`)."""
+    if iceberg:
+        return column_types.column_type_findings(
+            expose,
+            schema,
+            lambda raw: iceberg_outcome(_sf_outcome(raw)),
+            "a Snowflake Iceberg table",
+        )
     return column_types.column_type_findings(expose, schema, _sf_outcome, "Snowflake")
 
 
@@ -135,32 +153,42 @@ def _sf_table_binding(binding: Mapping[str, Any]) -> bool:
     return bool(loc.get("database") and loc.get("schema") and (loc.get("table") or loc.get("view")))
 
 
-def snowflake_tables(contract: Mapping[str, Any]) -> Iterator[Tuple[str, List[Any]]]:
-    """``(expose id, columns)`` for each Snowflake table :func:`_emit_snowflake` writes
+def snowflake_tables(
+    contract: Mapping[str, Any],
+) -> Iterator[Tuple[str, List[Any], Mapping[str, Any]]]:
+    """``(expose id, columns, binding)`` for each Snowflake table :func:`_emit_snowflake` writes
     typed columns for: the tables :func:`validate_snowflake_column_types` judges."""
     for exposure in column_types.exposes_of(contract):
         binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
         if not isinstance(binding, Mapping) or not is_cloud(binding, "snowflake"):
             continue
         if _sf_table_binding(binding):
-            yield _expose_id(exposure) or "?", column_types.schema_of(exposure)
+            yield _expose_id(exposure) or "?", column_types.schema_of(exposure), binding
 
 
 def validate_snowflake_column_types(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
     """``(errors, warnings)`` for what the emitter refuses for Snowflake bindings: the
-    column types of its tables and the shape of each binding (``snowflake_bindings``).
-    ``fluid validate`` runs this, so ``generate iac`` finds nothing new."""
+    column types of its tables and the shape of each binding (``snowflake_bindings``). The
+    warnings name each column of an Iceberg table the module writes, in Snowflake's own
+    catalog, that is not written as declared. ``fluid validate`` runs this, so
+    ``generate iac`` finds nothing new."""
     from .snowflake_bindings import binding_shape_findings
 
     errors: List[str] = []
-    for expose, schema in snowflake_tables(contract):
-        refusal, _lossy = _sf_column_type_findings(expose, schema)
+    lossy: List[str] = []
+    for expose, schema, binding in snowflake_tables(contract):
+        # Judged by its own binding, as the emitter judges it.
+        iceberg = is_snowflake_cataloged(binding)
+        refusal, warned = _sf_column_type_findings(expose, schema, iceberg=iceberg)
+        if iceberg:
+            # A declared length, or a scale above 6, that the Iceberg table does not keep.
+            lossy.extend(warned)
         if refusal is not None:
             errors.append(f"{refusal} {' '.join(refusal.remediation)}".strip())
     refusals, warnings = binding_shape_findings(contract)
     for refusal in refusals:
         errors.append(f"{refusal} {' '.join(refusal.remediation)}".strip())
-    return errors, warnings
+    return errors, lossy + warnings
 
 
 @dataclass(frozen=True)
@@ -238,7 +266,7 @@ def _literal_ident(name: Any) -> str:
 class _Emitted:
     """Where :func:`_emit_snowflake` put an expose's relation."""
 
-    kind: str  # "snowflake_table" or "snowflake_view"
+    kind: str  # "snowflake_table", "snowflake_iceberg_table" or "snowflake_view"
     key: str  # its resource name
     database: Any  # a reference to the database, or its literal name
     schema: Any  # a reference to the schema, or its literal name
@@ -363,6 +391,7 @@ class SnowflakeIacPlugin:
                 placement=placement,
                 properties=binding.get("properties") or {},
                 expose_id=_expose_id(exposure) or "?",
+                binding=binding,
             )
             _emit_governance(resources, contract, exposure, index, cid, emitted, fmt, claimed)
             _emit_warehouse(resources, loc, cid, placement=placement)
@@ -526,6 +555,15 @@ class SnowflakeIacPlugin:
                     if _expose_view_statement(loc) is not None:
                         _add(f"snowflake_view.{tkey}", f'"{database}"."{schema}"."{table}"')
                         tagged.append(exposure)
+                elif is_snowflake_iceberg(binding):
+                    # A Glue or REST table is created by the build, through the
+                    # catalog-linked database: the module has no address for it.
+                    if is_snowflake_cataloged(binding):
+                        _add(
+                            f"snowflake_iceberg_table.{tkey}",
+                            f'"{database}"."{schema}"."{table}"',
+                        )
+                        tagged.append(exposure)
                 else:
                     _add(f"snowflake_table.{tkey}", f'"{database}"."{schema}"."{table}"')
                     tagged.append(exposure)
@@ -543,8 +581,9 @@ class SnowflakeIacPlugin:
     def provider_block(self) -> Dict[str, Any]:
         """Enable the v2 provider's preview resources the emitter relies on.
 
-        ``snowflake_table``, the column masking policy application and the SQL
-        ``procedure`` / ``function`` resources are still preview-gated in the ``snowflakedb/snowflake`` v2 provider;
+        ``snowflake_table``, ``snowflake_iceberg_table``, the column masking policy
+        application and the SQL ``procedure`` / ``function`` resources are still
+        preview-gated in the ``snowflakedb/snowflake`` v2 provider;
         ``tofu`` rejects them unless the feature is named in
         ``preview_features_enabled``. Feature flags only — no credentials, so
         the emitted ``provider {}`` block stays commit-safe.
@@ -552,11 +591,52 @@ class SnowflakeIacPlugin:
         return {
             "preview_features_enabled": [
                 "snowflake_function_sql_resource",
+                "snowflake_iceberg_table_resource",
                 "snowflake_procedure_sql_resource",
                 "snowflake_table_column_masking_policy_application_resource",
                 "snowflake_table_resource",
             ]
         }
+
+    def removal_notices(
+        self, contract: Mapping[str, Any], removals: Iterable[Tuple[str, str]]
+    ) -> List[str]:
+        """One line per plain table the plan drops because the contract now declares it
+        Iceberg: the module emits ``snowflake_iceberg_table.<key>`` where state holds
+        ``snowflake_table.<key>``, or, for a Glue or REST catalog, no table at all.
+
+        ``removals`` is the plan's ``(address, resource type)`` pairs, the ones the
+        data-loss gate counts. Advisory: the gate stops such a plan, and
+        :meth:`prepare_destroys` refuses it under ``--allow-data-loss`` too.
+        """
+        return replacement_notices(contract, removals)
+
+    def prepare_destroys(
+        self,
+        contract: Mapping[str, Any],
+        destroyed: Iterable[Mapping[str, Any]],
+        say: Optional[Callable[[str], None]] = None,
+        dry_run: bool = False,
+    ) -> None:
+        """Before ``tofu apply``: refuse a plan that replaces a plain table by an Iceberg table
+        of the same name, which ``--allow-data-loss`` let past the data-loss gate.
+
+        OpenTofu creates the new table and drops the old one in the same apply with no order
+        between them. Snowflake refuses the create while the plain table exists (001998), and
+        the provider drops the plain table with ``DROP TABLE IF EXISTS``, which drops an Iceberg
+        table of that name too if it runs second. The plain table is dropped by hand first; the
+        next apply then only creates. ``dry_run`` prints the refusal instead.
+        """
+        destroyed = list(destroyed)
+        removals = [(str(d.get("address") or ""), str(d.get("type") or "")) for d in destroyed]
+        befores = {str(d.get("address") or ""): d.get("before") for d in destroyed}
+        refusal = replacement_refusal(contract, removals, befores)
+        if refusal is None:
+            return
+        if dry_run:
+            (say or print)(f"  apply would refuse: {refusal}")
+            return
+        raise refusal
 
     def suppressed_drift(
         self,
@@ -566,7 +646,7 @@ class SnowflakeIacPlugin:
         """Report column drift this emitter's ``ignore_changes`` swallows.
 
         ``_emit_snowflake`` pins ``lifecycle.ignore_changes = ["column"]`` on
-        every ``snowflake_table`` so a re-apply never fights the build
+        every ``snowflake_table`` and ``snowflake_iceberg_table`` so a re-apply never fights the build
         engine's ``CREATE OR REPLACE`` (Snowflake rejects most in-place scale
         changes anyway). The cost is that ``tofu`` reports ``~1``/``+0 ~0 -0``
         and exit 0 for a contract whose declared column types no longer match
@@ -596,7 +676,7 @@ class SnowflakeIacPlugin:
         for resource in prior_resources or []:
             if not isinstance(resource, Mapping):
                 continue
-            if resource.get("type") != "snowflake_table":
+            if resource.get("type") not in ("snowflake_table", "snowflake_iceberg_table"):
                 continue
             name = resource.get("name")
             if isinstance(name, str):
@@ -701,7 +781,7 @@ def _container_deps(
             deps.append(f"snowflake_schema.{sc_key}")
         if table:
             tbl_key = safe_ident(f"{cid}_{database}_{schema}_{table}")
-            for resource_type in ("snowflake_table", "snowflake_view"):
+            for resource_type in ("snowflake_table", "snowflake_iceberg_table", "snowflake_view"):
                 if tbl_key in resources.get(resource_type, {}):
                     deps.append(f"{resource_type}.{tbl_key}")
     return deps
@@ -756,6 +836,7 @@ def _emit_snowflake(
     placement: _Placement = _LEGACY_PLACEMENT,
     properties: Mapping[str, Any] = MappingProxyType({}),
     expose_id: str = "?",
+    binding: Mapping[str, Any] = MappingProxyType({}),
 ) -> Optional[_Emitted]:
     """Emit a Snowflake exposure — its database, schema, and table (or view).
 
@@ -765,6 +846,9 @@ def _emit_snowflake(
     the table carries the contract's column schema. ``snowflake_table`` is a
     v2 preview resource, so :meth:`SnowflakeIacPlugin.provider_block` enables
     ``snowflake_table_resource``.
+
+    An Iceberg expose (``binding.format: iceberg``) is written by
+    :func:`_emit_iceberg_table`, never as a plain table.
 
     Catalog-style enrichments (table COMMENT + per-column comments) are
     folded in here from the retired ``catalog_registrars.snowflake_horizon``
@@ -869,27 +953,56 @@ def _emit_snowflake(
         )
 
     # The same refusal ``fluid validate`` reports (:func:`validate_snowflake_column_types`).
-    refusal, _lossy = _sf_column_type_findings(expose_id, schema_cols)
+    # Only a table in Snowflake's own catalog is written here with Iceberg columns: the build
+    # creates a Glue or REST one through the catalog-linked database.
+    iceberg = is_snowflake_iceberg(binding)
+    iceberg_columns = iceberg and is_snowflake_cataloged(binding)
+    refusal, _lossy = _sf_column_type_findings(expose_id, schema_cols, iceberg=iceberg_columns)
     if refusal is not None:
         raise refusal
+
+    columns = [
+        {
+            "name": col.get("name"),
+            "type": (
+                iceberg_outcome(_sf_outcome(col.get("type"))).target
+                if iceberg_columns
+                else _sf_type(col.get("type"))
+            ),
+            # Provider 2.24 replaced ``nullable`` with ``not_null``, its inverse.
+            "not_null": bool(col.get("required", False)),
+            # Per-column ``comment``, absorbed from the retired Snowflake Horizon
+            # registrar's ``columns[].comment``. Snowflake shows it in DESC TABLE
+            # and Snowsight.
+            **({"comment": col["description"]} if col.get("description") else {}),
+        }
+        for col in schema_cols
+    ]
+    if iceberg:
+        return _emit_iceberg_table(
+            resources,
+            contract,
+            binding,
+            loc,
+            columns,
+            cid=cid,
+            table=table,
+            tbl_res=tbl_res,
+            table_comment=table_comment,
+            cluster_by=_cluster_by(properties),
+            db_ref=db_ref,
+            sc_ref=sc_ref,
+            placement=placement,
+            db_res=db_res,
+            sc_res=sc_res,
+            expose_id=expose_id,
+        )
 
     table_body: Dict[str, Any] = {
         "name": table,
         "database": db_ref,
         "schema": sc_ref,
-        "column": [
-            {
-                "name": col.get("name"),
-                "type": _sf_type(col.get("type")),
-                # Provider 2.24 replaced ``nullable`` with ``not_null``, its inverse.
-                "not_null": bool(col.get("required", False)),
-                # Per-column ``comment`` — absorbed from the retired
-                # Snowflake Horizon registrar's ``columns[].comment``.
-                # Snowflake surfaces this in DESC TABLE + Snowsight.
-                **({"comment": col["description"]} if col.get("description") else {}),
-            }
-            for col in schema_cols
-        ],
+        "column": columns,
         # An exposure table is materialized by the contract's build engine
         # (dbt for silver, the acquisition runner for bronze), which sets the
         # real column types from its own SQL. tofu provisions the table from
@@ -907,6 +1020,129 @@ def _emit_snowflake(
     resources.setdefault("snowflake_table", {})[tbl_res] = table_body
     return _Emitted(
         "snowflake_table",
+        tbl_res,
+        db_ref,
+        sc_ref,
+        placement,
+        table,
+        None if placement.database_referenced else db_res,
+        None if placement.schema_referenced else sc_res,
+    )
+
+
+def _emit_iceberg_table(
+    resources: Dict[str, Any],
+    contract: Optional[Mapping[str, Any]],
+    binding: Mapping[str, Any],
+    loc: Mapping[str, Any],
+    columns: List[Dict[str, Any]],
+    *,
+    cid: str,
+    table: Any,
+    tbl_res: str,
+    table_comment: str,
+    cluster_by: Any,
+    db_ref: Any,
+    sc_ref: Any,
+    placement: _Placement,
+    db_res: str,
+    sc_res: str,
+    expose_id: str,
+) -> Optional[_Emitted]:
+    """The ``snowflake_iceberg_table`` of an Iceberg expose in Snowflake's own catalog, or
+    ``None`` for a Glue or REST catalog.
+
+    An Iceberg expose (``binding.format: iceberg``) in Snowflake's own catalog is a
+    ``snowflake_iceberg_table`` (a preview resource too), never a plain table. Its
+    files sit on the external volume of :func:`snowflake_platform.iceberg_storage`:
+    the volume this module creates, one the operator names, or none for Snowflake's
+    own storage (``SNOWFLAKE_MANAGED``, which the provider would quote as a name). A
+    table in a Glue or REST catalog is created by the build through the
+    catalog-linked database, so the module writes no table for it.
+
+    ``lifecycle.ignore_changes`` of an Iceberg table lists four attributes, each
+    hiding drift the build causes:
+
+    * ``column``: a build that rebuilds the table with its own column types
+      (``fluid verify`` compares the columns);
+    * ``base_location``: dbt rebuilds the table under ``_dbt/<schema>/<identifier>``
+      with its own names, and the first table's files stay on the volume;
+    * ``external_volume`` and ``catalog``: a table recreated on another volume or
+      catalog (``fluid verify`` reports both).
+
+    Without the list every plan after an apply would replace the table.
+    """
+    if not is_snowflake_cataloged(binding):
+        from .snowflake_bindings import external_catalog_access_refusal
+
+        exposure = next(
+            (
+                e
+                for e in (contract or {}).get("exposes") or []
+                if isinstance(e, Mapping) and _expose_id(e) == expose_id
+            ),
+            {"exposeId": expose_id, "binding": binding},
+        )
+        refusal = external_catalog_access_refusal(f"exposes[{expose_id}]", contract or {}, exposure)
+        if refusal is not None:
+            raise refusal
+        return None
+    try:
+        storage = iceberg_storage(contract or {}, binding)
+    except ValueError as exc:
+        raise UnsupportedBindingError(
+            "snowflake-iceberg-storage",
+            f"exposes[{expose_id}]: binding.icebergConfig.properties.external_volume is not a "
+            f"Snowflake identifier ({exc}).",
+            (
+                "Name an existing volume with letters, digits, _ and $ only, or "
+                "SNOWFLAKE_MANAGED for Snowflake's own storage.",
+            ),
+        ) from exc
+    if storage is None:
+        raise UnsupportedBindingError(
+            "snowflake-iceberg-storage",
+            f"exposes[{expose_id}] is an Iceberg table in Snowflake's catalog and names no "
+            "storage for its files: Snowflake needs an external volume, and the binding gives "
+            "neither a location the module can create one on nor a volume of its own.",
+            (
+                "Set binding.location.warehouse (s3:// or gs://) or binding.location.bucket, "
+                "with binding.location.iam_role_arn for S3.",
+                "Or set binding.icebergConfig.properties.external_volume to the name of an "
+                "existing volume, or to SNOWFLAKE_MANAGED for Snowflake's own storage.",
+            ),
+        )
+    body: Dict[str, Any] = {
+        "name": table,
+        "database": db_ref,
+        "schema": sc_ref,
+        "column": columns,
+        # The account's CATALOG parameter is empty by default, and Snowflake refuses an
+        # Iceberg table on an external volume that names no catalog (dbt names it too).
+        "catalog": SNOWFLAKE_CATALOG,
+    }
+    if not storage.managed:
+        if storage.created_by_module:
+            volume_key = safe_ident(f"{cid}_vol_{storage.volume}")
+            body["external_volume"] = tofu_ref(f"snowflake_external_volume.{volume_key}.name")
+        else:
+            # Snowflake folds the unquoted name dbt writes to upper case, and the provider
+            # quotes what it is given, so a lower-case name would name another volume.
+            body["external_volume"] = storage.volume.upper()
+        # The base location dbt gives its table on a volume, so a first build finds it.
+        body["base_location"] = dbt_base_location(loc.get("schema"), table)
+    if table_comment:
+        body["comment"] = table_comment
+    if cluster_by:
+        body["cluster_by"] = cluster_by
+    # Each attribute here is rewritten by the build (see ``_emit_snowflake``); without
+    # the list every plan after an apply would replace the table.
+    body["lifecycle"] = {
+        "ignore_changes": ["column", "base_location", "external_volume", "catalog"]
+    }
+    resources.setdefault("snowflake_iceberg_table", {})[tbl_res] = body
+    return _Emitted(
+        "snowflake_iceberg_table",
         tbl_res,
         db_ref,
         sc_ref,
@@ -1017,8 +1253,12 @@ def _emit_iceberg_prereqs(
         # Snowflake cannot integrate the catalog at all.
         return
 
-    if iceberg_external_volume_is_override(binding):
-        # Operator-owned volume: reference-only on the dbt side, no CREATE.
+    storage = iceberg_storage(contract, binding)
+    if storage is None or not storage.created_by_module:
+        # A volume the operator names (reference-only on the dbt side, no CREATE,
+        # SNOWFLAKE_MANAGED included), or storage the module cannot build one on (an S3
+        # volume needs the role Snowflake assumes). The table decides through the same
+        # rule, so it never names a volume this function does not create.
         return
 
     # Snowflake-managed (Horizon) catalog: the EXTERNAL VOLUME path. An
@@ -1035,13 +1275,7 @@ def _emit_iceberg_prereqs(
         path = str(loc.get("path") or "").strip("/")
         base_url = f"s3://{loc['bucket']}/{path}" if path else f"s3://{loc['bucket']}/"
         provider = "S3"
-    if not base_url:
-        return
-
     role_arn = loc.get("iam_role_arn")
-    if provider == "S3" and not role_arn:
-        # Snowflake requires storage_aws_role_arn for S3 volumes.
-        return
 
     volume_name = iceberg_external_volume_name(contract, binding)
     storage_location: Dict[str, Any] = {

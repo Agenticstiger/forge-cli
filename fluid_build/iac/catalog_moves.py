@@ -86,6 +86,7 @@ from ..providers._iceberg_catalog import (
     is_iceberg_format,
 )
 from . import data_dir
+from .base import UnsupportedBindingError
 from .naming import safe_ident
 from .provider_match import is_cloud
 
@@ -409,9 +410,17 @@ def _detect(
     flagged: Set[str] = set()
     owners: List[Tuple[str, str]] = []
     for index in indexes:
-        before = _addresses(
-            plugin.emit(_as_before(contract, index, spec), actions), spec.resource_types
-        )
+        try:
+            before = _addresses(
+                plugin.emit(_as_before(contract, index, spec), actions), spec.resource_types
+            )
+        except UnsupportedBindingError as exc:
+            # Today's location may name no storage for the table the old release wrote
+            # (a Lakekeeper warehouse name, no role): the module refuses that table now.
+            # What the old release created is still found by ``addresses_before``.
+            if exc.kind != "snowflake-iceberg-storage":
+                raise
+            before = set()
         before |= {
             address
             for address in spec.addresses_before(contract, exposes[index]["binding"])
