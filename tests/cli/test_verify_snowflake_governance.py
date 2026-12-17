@@ -69,9 +69,10 @@ def _grant(privilege: str, grantee: str) -> tuple:
 
 
 def _tags(contract: Dict[str, Any]) -> List[tuple]:
-    from fluid_build.attribution.keys import tags_for
+    from fluid_build.providers.snowflake.util.metadata import extract_snowflake_tags
 
-    return [(name, value, "TABLE") for name, value in tags_for("snowflake", contract).items()]
+    tags = extract_snowflake_tags(contract, contract["exposes"][0])
+    return [(name, value, "TABLE") for name, value in tags.items()]
 
 
 class _Refused(Exception):

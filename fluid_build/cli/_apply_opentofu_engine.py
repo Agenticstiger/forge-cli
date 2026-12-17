@@ -3795,6 +3795,9 @@ def _report_suppressed_drift(
 #: Snowflake grant, masking policy, row access policy or a mask's attachment to a column
 #: is access too: dropping one lifts a restriction or revokes a role, and the table keeps
 #: its rows (a changed row filter creates its new policy first and drops the old one).
+#: A ``snowflake_tag_association`` is one tag on one object: removing it deletes metadata, not
+#: data. A ``snowflake_tag`` is not listed: dropping it also unassigns the masking policies on
+#: it and removes every assignment of the tag, including ones a person made, so it keeps the gate.
 ACCESS_ONLY_RESOURCE_TYPES = frozenset(
     {
         "google_bigquery_dataset_iam_member",
@@ -3810,6 +3813,7 @@ ACCESS_ONLY_RESOURCE_TYPES = frozenset(
         "snowflake_masking_policy",
         "snowflake_row_access_policy",
         "snowflake_table_column_masking_policy_application",
+        "snowflake_tag_association",
     }
 )
 
