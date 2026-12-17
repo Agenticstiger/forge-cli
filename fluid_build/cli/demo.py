@@ -137,12 +137,16 @@ def _find_artifacts(project_dir: Path) -> Tuple[List[Path], List[Path]]:
     return contracts, data
 
 
-def _print_success_panel(name: str, project_dir: Path) -> None:
-    """The 'here's what you just built + what to try next' panel."""
+def _print_success_panel(name: str, project_dir: Path, cd_to: str = "") -> None:
+    """The 'here's what you just built + what to try next' panel.
+
+    ``name`` is the folder as shown; ``cd_to`` is the same folder quoted for a shell.
+    """
+    cd_to = cd_to or name
     if not RICH_AVAILABLE or _console is None:
         cprint(f"✅ Demo ready in ./{name}/")
         cprint("Next steps:")
-        cprint(f"  cd {name}")
+        cprint(f"  cd {cd_to}")
         cprint("  fluid validate")
         cprint("  fluid viz --open")
         return
@@ -182,7 +186,7 @@ def _print_success_panel(name: str, project_dir: Path) -> None:
     next_cmds.add_column(style="bright_cyan", width=40)
     next_cmds.add_column(style="dim bright_white")
 
-    next_cmds.add_row("1.", f"cd {name}", "Move into the project")
+    next_cmds.add_row("1.", f"cd {cd_to}", "Move into the project")
     next_cmds.add_row("2.", "cat contract.fluid.yaml", "Read the contract you just built")
     next_cmds.add_row("3.", "fluid validate", "Check the contract is still valid")
     next_cmds.add_row("4.", "fluid viz --open", "See the data product as a diagram")
@@ -200,7 +204,7 @@ def _print_success_panel(name: str, project_dir: Path) -> None:
             "[dim]← AI will help you design it (a free Gemini key works)[/dim]\n"
             "  [bright_cyan]fluid init --list-templates[/bright_cyan]   "
             "[dim]← browse other templates[/dim]\n\n"
-            f"[dim]Done playing? Clean up with [bold]rm -rf {name}[/bold].[/dim]",
+            f"[dim]Done playing? Clean up with [bold]rm -rf {cd_to}[/bold].[/dim]",
             title="[bold bright_white]What's next?[/bold bright_white]",
             border_style="bright_white",
             padding=(1, 2),
@@ -258,7 +262,11 @@ def run(args: Any, logger: logging.Logger) -> int:
     """
     name = getattr(args, "name", None) or DEFAULT_NAME
 
-    target = Path(name)
+    from fluid_build.cli._init_modes import _cd_target, _product_dir, _shown
+
+    target = _product_dir(name)
+    shown = _shown(target)
+    shown_plain = _shown(target, markup=False)
 
     # Refuse symlinks — mirrors demo_mode's guard.  A malicious
     # symlink pointing at a system directory would otherwise let us
@@ -266,27 +274,27 @@ def run(args: Any, logger: logging.Logger) -> int:
     if target.is_symlink():
         if RICH_AVAILABLE and _console is not None:
             _console.print(
-                f"\n[red]❌ '{name}' is a symlink — refusing to write.[/red]\n"
+                f"\n[red]❌ '{shown}' is a symlink: refusing to write.[/red]\n"
                 f"[dim]Pick a different name ([bold]fluid demo my-other-name[/bold]).[/dim]\n"
             )
         else:
-            console_error(f"'{name}' is a symlink — refusing to write")
+            console_error(f"'{shown_plain}' is a symlink: refusing to write")
         return 1
 
     # Refuse to clobber an existing non-empty directory — mirrors demo_mode.
     if target.exists() and any(target.iterdir()):
         if RICH_AVAILABLE and _console is not None:
             _console.print(
-                f"\n[yellow]A directory called [bold]{name}[/bold] already exists "
+                f"\n[yellow]A directory called [bold]{shown}[/bold] already exists "
                 f"and is not empty.[/yellow]\n"
-                f"[dim]Remove it first ([bold]rm -rf {name}[/bold]) or pick a "
+                f"[dim]Remove it first ([bold]rm -rf {_cd_target(target)}[/bold]) or pick a "
                 f"different name ([bold]fluid demo my-other-name[/bold]).[/dim]\n"
             )
         else:
-            console_error(f"Directory '{name}' already exists and is not empty")
+            console_error(f"Directory '{shown_plain}' already exists and is not empty")
         return 1
 
-    _print_intro_panel(name)
+    _print_intro_panel(shown)
 
     # Snapshot the parent directory so the receipt can report everything
     # demo_mode wrote under target/.
@@ -309,7 +317,7 @@ def run(args: Any, logger: logging.Logger) -> int:
         rc = demo_mode(shim, logger)
     except Exception as exc:  # noqa: BLE001 — we want friendly recovery for any failure
         logger.exception("fluid demo: demo_mode raised")
-        _print_failure_panel(name, exc)
+        _print_failure_panel(_cd_target(target, markup=False), exc)
         return 1
 
     if rc == 0 and not getattr(args, "dry_run", False):
@@ -320,7 +328,7 @@ def run(args: Any, logger: logging.Logger) -> int:
             scan_root=scan_root,
             logger=logger,
         )
-        _print_success_panel(name, target.resolve())
+        _print_success_panel(shown, target.resolve(), _cd_target(target))
         # Slice UX-C: show the shared next-steps panel after the demo's
         # own success panel.  Skips when --quiet is passed.
         print_next_steps(
@@ -329,7 +337,7 @@ def run(args: Any, logger: logging.Logger) -> int:
             args=args,
         )
     elif rc != 0:
-        _print_failure_panel(name, RuntimeError(f"exit code {rc}"))
+        _print_failure_panel(_cd_target(target, markup=False), RuntimeError(f"exit code {rc}"))
 
     return rc
 
