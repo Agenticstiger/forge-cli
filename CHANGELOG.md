@@ -75,6 +75,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fluid plan --mode` takes the modes a plan can be applied in (`dry-run`, `create-only`, `amend`,
   `amend-and-build`, `replace`, `replace-and-build`) and exits 2 on any other value, as `fluid apply
   --mode` does. It took any text and stamped it into `plan.json`, a mode no `apply` could match.
+- `fluid mcp output-port` no longer serves a call whose audit record it could not write, when
+  the expose declares `policy.agentPolicy.auditRequired: true`: the call is refused with
+  `AuditUnavailable` and nothing is served. A failed audit write was logged at DEBUG and the rows
+  were served anyway. For an expose that does not require the audit, the call is still served, and
+  the failure is now a WARNING (`output_port_audit_write_failed`, with the tool and the error).
+- With `FLUID_AUDIT_ROOT` set, the gateway's audit records are also written to the configured
+  Store (`FLUID_STORE_BACKEND`), as they are when it is not set. Setting a root had switched the
+  Store copy off.
 
 ### Security
 
