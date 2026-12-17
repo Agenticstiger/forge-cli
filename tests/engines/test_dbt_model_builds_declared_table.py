@@ -128,8 +128,8 @@ def test_an_unversioned_model_is_aliased_only_when_its_table_has_another_name() 
 
 @pytest.mark.parametrize(
     ("options", "adapter"),
-    [({"governed": False}, "bigquery"), ({"platform": "snowflake"}, "snowflake")],
-    ids=["ungoverned-bigquery-table", "other-platform"],
+    [({"governed": False}, "bigquery")],
+    ids=["ungoverned-bigquery-table"],
 )
 def test_other_models_keep_dbt_s_own_names(options: Dict[str, Any], adapter: str) -> None:
     model = _model(_contract(table="orders_governed", **options), adapter=adapter)

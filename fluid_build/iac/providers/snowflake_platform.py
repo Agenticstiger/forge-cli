@@ -337,3 +337,41 @@ def replacement_refusal(
         "new one shares.",
         (remediation,),
     )
+
+
+def declared_snowflake_table(exposure: Mapping[str, Any]) -> Optional[Tuple[str, str, str]]:
+    """``(database, schema, table)`` of the table the module declares for a Snowflake
+    ``exposure``, or ``None`` when the expose is not a Snowflake table binding."""
+    from .snowflake import _sf_table_binding
+
+    binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
+    if not isinstance(binding, Mapping) or not is_cloud(binding, "snowflake"):
+        return None
+    if not _sf_table_binding(binding):
+        return None
+    location = binding.get("location") or {}
+    table = location.get("table") or location.get("view")
+    return str(location["database"]), str(location["schema"]), str(table)
+
+
+def governs_snowflake_table(
+    contract: Mapping[str, Any], exposure: Mapping[str, Any], index: int = 0
+) -> bool:
+    """Whether ``exposure`` is a Snowflake table this module puts grants, masking policies
+    or row access policies on. ``index`` is the expose's place in ``exposes[]``, which the
+    policy readers name in their errors. A policy they refuse counts: the apply refuses it
+    too, and a caller that has to decide keeps the table governed."""
+    from ..access import grants_covering, normalize_access_grants
+    from ..column_access import restrictions_for
+    from ..row_access import row_filters_for
+
+    if declared_snowflake_table(exposure) is None:
+        return False
+    try:
+        return bool(
+            grants_covering(normalize_access_grants(contract), exposure)
+            or restrictions_for(exposure, index)
+            or row_filters_for(exposure, index, dialect="snowflake")
+        )
+    except Exception:  # noqa: BLE001 - malformed, so refused at apply; keep it governed
+        return True
