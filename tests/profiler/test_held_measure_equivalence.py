@@ -263,3 +263,13 @@ def test_duckdb_and_python_give_the_sum_checks_the_same_shape(tmp_path):
         assert (by_duck.status, by_duck.reason) == (by_python.status, by_python.reason), name
         verdicts[name] = by_duck.published
     assert verdicts["dominated"] is False and verdicts["spread"] is True
+
+
+def test_a_level_a_float_cannot_hold_is_not_sent_to_quantile_disc():
+    """quantile_disc takes its level as a float: 1/2 + 2^-60 would arrive as 1/2, a rank off."""
+    from fractions import Fraction
+
+    for measured in (_duck_measure, _duck_declared):
+        assert measured._is_binary_fraction(Fraction(1, 4))
+        assert not measured._is_binary_fraction(Fraction(1, 2) + Fraction(1, 2**60))
+        assert not measured._is_binary_fraction(Fraction(1, 3))

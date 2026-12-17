@@ -177,7 +177,7 @@ def _counted_levels(held: Any, categories: Dict[str, Any]) -> Dict[str, Tuple[Di
 
 
 def _is_binary_fraction(level: Fraction) -> bool:
-    return 0 <= level <= 1 and level.denominator & (level.denominator - 1) == 0
+    return _duck_measure._is_binary_fraction(level)
 
 
 def _index(count: int, level: Fraction) -> int:

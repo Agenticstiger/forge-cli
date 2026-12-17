@@ -156,7 +156,10 @@ def projected(plans: Sequence[_Plan]) -> Tuple[str, List[str]]:
 
 def _is_binary_fraction(level: Fraction) -> bool:
     denominator = level.denominator
-    return 0 <= level <= 1 and denominator & (denominator - 1) == 0
+    # quantile_disc takes the level as a float: only a level the float holds exactly is its own.
+    return (
+        0 <= level <= 1 and denominator & (denominator - 1) == 0 and Fraction(float(level)) == level
+    )
 
 
 def summarise(
