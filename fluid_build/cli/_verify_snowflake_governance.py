@@ -383,9 +383,14 @@ def _product_owns_a_schema(contract: Mapping[str, Any]) -> bool:
 
 
 def _declares_governance(contract: Mapping[str, Any], expose: Mapping[str, Any]) -> bool:
-    """Whether ``expose`` declares a grant, a masking rule or a row filter. A grant whose
-    principal cannot be resolved is still a declaration (the grants row reports it)."""
+    """Whether ``expose`` declares a grant, a masking rule, a row filter or a tag (a label, a
+    classification and the like). A grant whose principal cannot be resolved is still a
+    declaration (the grants row reports it)."""
     if _restricted_columns(expose) or _authz_list(expose, "rowFilters"):
+        return True
+    from fluid_build.iac.providers.snowflake_tags import declares_tags
+
+    if declares_tags(contract, expose):  # a label, a classification or the like
         return True
     try:
         return bool(expected_grants(contract, expose))
@@ -434,7 +439,7 @@ def _tags_dimension(
     if findings:
         return {
             "status": "fail",
-            "message": f"{len(findings)} attribution tag(s) are missing or differ",
+            "message": f"{len(findings)} tag(s) are missing or differ",
             "findings": findings,
             "fix": "Run fluid apply after the last build (its default mode runs none), or have "
             "the build replace the table with COPY TAGS: a CREATE OR REPLACE (a dbt table) "
@@ -442,7 +447,7 @@ def _tags_dimension(
         }
     return {
         "status": "pass",
-        "message": f"the table carries every attribution tag ({len(expected)})",
+        "message": f"the table carries every tag ({len(expected)})",
     }
 
 
@@ -453,18 +458,19 @@ def _attribution_tags(
     database: str,
     qualified: str,
 ) -> Optional[Dict[str, Any]]:
-    """The ``tags`` row of an expose that declares governance: ``None`` when apply sets no tag
-    (the product owns no schema), skipped on a view apply does not create."""
-    from fluid_build.attribution.keys import tags_for
+    """The ``tags`` row of an expose that declares governance: every tag apply sets on the
+    expose's table or view (``iac/providers/snowflake_tags.py``). ``None`` when apply sets no
+    tag (the product owns no schema), skipped on a view apply does not create."""
+    from fluid_build.iac.providers.snowflake_tags import expose_tags
 
-    expected = tags_for("snowflake", contract)
+    expected = expose_tags(contract, expose)
     if not expected or not _product_owns_a_schema(contract):
         return None
     if not _apply_creates(expose):
         return {
             "status": "skip",
             "message": "fluid apply does not create this view (its build does), so it sets no "
-            "attribution tag on it",
+            "tag on it",
         }
     return _tags_dimension(query, database, qualified, expected)
 
