@@ -14,15 +14,15 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
 
+import fluid_build.credentials as credentials_pkg
 from fluid_build.cli import _preflight as pf
-from tests._infrastructure import live_snowflake
+from tests._infrastructure import doctor_live, live_snowflake
 
 pytestmark = [pytest.mark.unit, pytest.mark.snowflake]
 
@@ -65,6 +65,9 @@ class _Connection:
 @pytest.fixture
 def clean_env(monkeypatch, tmp_path) -> Path:
     """No Snowflake setting from this machine, and no project files to read one from."""
+    # The credential chain keeps one adapter per process, with what it resolved: start empty,
+    # so a user another test resolved is not read back here.
+    monkeypatch.setattr(credentials_pkg, "_adapters", {})
     for name in list(os.environ):
         if name.startswith(("SNOWFLAKE_", "SF_", "AWS_", "FLUID_CREDENTIAL")):
             monkeypatch.delenv(name)
@@ -242,28 +245,6 @@ def test_the_identity_capability_offers_the_live_check() -> None:
     assert "snowflake" in pf._LIVE_IDENTITY
 
 
-def _doctor(cwd: Path, env: Dict[str, str]) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [sys.executable, "-m", "fluid_build.cli", "doctor", "--contract", str(CONTRACT)]
-        + ["--operation", "apply", "--live", "--json"],
-        cwd=cwd,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
-
-
-def _identity(report: Dict[str, Any]) -> tuple:
-    rows = [r for r in report["live_checks"] if r["check"] == "snowflake-identity"]
-    caps = [
-        c["class"]
-        for c in report["capabilities"]
-        if c["area"] == "identity" and c["target"] == "snowflake"
-    ]
-    return rows, caps
-
-
 def test_doctor_live_without_an_account_reports_the_kind(tmp_path: Path) -> None:
     pytest.importorskip("snowflake.connector")
     env = {
@@ -277,9 +258,9 @@ def test_doctor_live_without_an_account_reports_the_kind(tmp_path: Path) -> None
         PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring",
         SNOWFLAKE_PASSWORD=PASSWORD,
     )
-    result = _doctor(tmp_path, env)
+    result = doctor_live.run(CONTRACT, tmp_path, env)
     assert PASSWORD not in result.stdout + result.stderr
-    rows, caps = _identity(json.loads(result.stdout))
+    rows, caps = doctor_live.identity(json.loads(result.stdout), "snowflake")
     assert rows == [
         {
             "check": "snowflake-identity",
@@ -297,14 +278,14 @@ def test_doctor_live_on_a_real_account(tmp_path: Path) -> None:
     if reason:
         pytest.skip(reason)
     env = {**os.environ, "NO_COLOR": "1"}
-    result = _doctor(tmp_path, env)
+    result = doctor_live.run(CONTRACT, tmp_path, env)
     for name in ("SNOWFLAKE_PASSWORD", "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE", "SNOWFLAKE_OAUTH_TOKEN"):
         if os.environ.get(name):
             assert os.environ[name] not in result.stdout + result.stderr
     # The report names no account and no user (an INFO log line may name the account).
     for name in ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER"):
         assert os.environ[name] not in result.stdout
-    rows, caps = _identity(json.loads(result.stdout))
+    rows, caps = doctor_live.identity(json.loads(result.stdout), "snowflake")
     assert rows == [
         {"check": "snowflake-identity", "status": "ok", "detail": "CURRENT_USER answered"}
     ]

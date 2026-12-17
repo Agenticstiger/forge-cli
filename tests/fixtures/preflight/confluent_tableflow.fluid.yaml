@@ -1,0 +1,33 @@
+# One Confluent Tableflow table, for the preflight's live identity check.
+fluidVersion: "0.7.7"
+kind: DataProduct
+id: demo.confluent_tableflow
+name: Confluent Tableflow demo
+description: a Confluent Tableflow table for the preflight fixture
+domain: demo
+metadata:
+  layer: Bronze
+  owner:
+    team: data
+exposes:
+  - exposeId: loans
+    version: "1.0.0"
+    kind: table
+    binding:
+      platform: confluent
+      format: iceberg
+      location:
+        environment_id: env-a1b2c3
+        kafka_cluster_id: lkc-d4e5f6
+        bucket: library-loans-example
+        confluent_role_arn: arn:aws:iam::111122223333:role/tableflow-library
+        database: library_lake
+        table: loans
+        topic: loans
+    contract:
+      schema:
+        - name: loan_id
+          type: string
+          required: true
+        - name: lent_on
+          type: date

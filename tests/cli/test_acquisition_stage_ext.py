@@ -29,6 +29,7 @@ from fluid_build.cli._acquisition_stage_ext import (
     schedule_sync_acquisition,
     verify_acquisition,
 )
+from tests._signed_run_records import write_signed
 
 
 def _base_contract(**overrides: Any) -> Dict[str, Any]:
@@ -93,8 +94,6 @@ def _seed_run_record(
     dlq_records: int = 0,
     classifications: Dict[str, Any] = None,
 ) -> Path:
-    runs_dir = workdir / ".fluid" / "runs" / product_id / build_id / "runs"
-    runs_dir.mkdir(parents=True, exist_ok=True)
     rec = {
         "run_id": "01HXX000000000000000000000",
         "state": state,
@@ -104,9 +103,7 @@ def _seed_run_record(
     }
     if classifications:
         rec["facets"]["classifications"] = classifications
-    p = runs_dir / "001.json"
-    p.write_text(json.dumps(rec))
-    return p
+    return write_signed(workdir, product_id, build_id, rec)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────

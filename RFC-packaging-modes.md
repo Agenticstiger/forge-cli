@@ -1,10 +1,10 @@
 # RFC: Declarative packaging modes — isolated vs shared infrastructure
 
-> Status: PROPOSED (2026-07-18). Preview target retargeted 0.7.5→0.7.6: this RFC was
-> authored while 0.7.5 was the open preview; 0.7.5 went GA in v0.12.0, so the
-> additive packaging fields land in the 0.7.6 preview per the schema lifecycle.
+**Status:** Accepted, partly built (2026-12-17) · **Schema:** 0.7.6, stable since 2026-10-29 · **Scope:** `fluid_build/iac/` emit path + schema + validators
 
-**Status:** Proposed · **Target schema:** 0.7.6 (preview, per `schema_manager.PREVIEW_VERSIONS`) · **Scope:** `fluid_build/iac/` emit path + schema + validators
+- **Built (v1, first released in v0.13.0):** the `packaging` block in schema 0.7.6 with `iac/packaging.py::resolve_packaging` and its `LEGACY` sentinel (#433), the AWS, GCP, Snowflake and Confluent emitters and `discover_imports` gating (#435), the ownership-transition guard, `--adopt-shared-container` and their audit events, and the `packaging` summary in `plan.json` (#441). The per-contract state key for a contract with a packaging block shipped with the feature. Without a block, #1252 (v0.47.0) gives a bucket-only `--state-backend` one key per contract, provider and `--env`.
+- **Not built:** snapshotting `poolManifest` into the bundle (file 11) and the guard's refusal when the manifest lists other tenants (file 10); the `fluid verify` pool-reachability probe (file 9), which today only names a shared pool in its error; everything under "v2+".
+- Written while 0.7.5 was the open preview; the fields landed in the 0.7.6 preview, which is now stable.
 
 ---
 

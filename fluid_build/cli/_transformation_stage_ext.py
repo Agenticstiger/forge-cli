@@ -32,6 +32,7 @@ from fluid_build.cli._acquisition_stage_ext import (
     VerifyCheck,
     VerifyResult,
     latest_run_record,
+    unusable_record_detail,
 )
 
 # ``cli/verify.py`` consults this set to decide which failed transformation
@@ -97,7 +98,8 @@ def verify_transformation(contract: Dict[str, Any], workdir: Path) -> List[Verif
                 VerifyCheck(
                     name="run_record_present",
                     passed=False,
-                    detail="no dbt run record found — has 'apply --mode amend-and-build' run?",
+                    detail=unusable_record_detail(workdir, product_id, bid)
+                    or "no dbt run record found: has 'apply --mode amend-and-build' run?",
                 )
             )
             results.append(result)

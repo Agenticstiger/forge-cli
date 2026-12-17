@@ -41,6 +41,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a connection instead; `warn` is the default, any other value refuses such a connection on
   every DuckDB release, and a project `.env` cannot set it. A connection that grants no local
   file, such as in-memory work, is not checked, and the setting is not read for it.
+- **`fluid doctor --contract ... --live` checks the Confluent Cloud API key.** It lists one
+  environment (`GET /org/v2/environments`, the read the Confluent provider's organization data
+  source makes) with the key `fluid apply` hands OpenTofu (`CONFLUENT_CLOUD_API_KEY` and
+  `CONFLUENT_CLOUD_API_SECRET`). It goes over HTTPS with certificate checks and, like OpenTofu,
+  through `HTTPS_PROXY` unless `NO_PROXY` names the host: one request, no retry, no redirect,
+  the live check's 10 s connect and read caps, and an answer of at most 1 MiB. The contract's
+  Confluent identity row becomes "exact", or "unsupported" with the HTTP status (`401` for a key
+  Confluent does not accept), the connection error's class, or a refusal kind
+  (`confluent-cloud-api-key-unset`, `confluent-cloud-api-secret-unset`,
+  `confluent-api-unresolved`, `confluent-api-unexpected-answer`,
+  `confluent-api-answer-too-large`). The row never shows the key, the organization or the
+  API's message. A contract whose Confluent resources are only Schema Registry subjects, or
+  none, makes no Cloud API call, so its check is skipped and says why.
 
 ### Changed
 
@@ -51,6 +64,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removing a Snowflake grant, masking policy, row access policy or a mask's attachment from a
   contract no longer needs `--allow-data-loss`: none of them holds rows. This covers the policies
   of `security.policies` too.
+
+### Fixed
+
+- `fluid workspace changes approve` could not approve anything: it takes a request that is in
+  review, and nothing moved a request there. `fluid workspace changes review <id> [--reviewer
+  NAME]` now does, and a failed `approve` or `review` says which state the change is in and what
+  to run. Both steps take the id `changes list` shows, or any prefix of at least 4 characters that
+  names one request (a prefix two requests share is refused), where only the full id worked before.
+- `fluid plan --mode` takes the modes a plan can be applied in (`dry-run`, `create-only`, `amend`,
+  `amend-and-build`, `replace`, `replace-and-build`) and exits 2 on any other value, as `fluid apply
+  --mode` does. It took any text and stamped it into `plan.json`, a mode no `apply` could match.
+- `fluid mcp output-port` no longer serves a call whose audit record it could not write, when
+  the expose declares `policy.agentPolicy.auditRequired: true`: the call is refused with
+  `AuditUnavailable` and nothing is served. A failed audit write was logged at DEBUG and the rows
+  were served anyway. For an expose that does not require the audit, the call is still served, and
+  the failure is now a WARNING (`output_port_audit_write_failed`, with the tool and the error).
+- With `FLUID_AUDIT_ROOT` set, the gateway's audit records are also written to the configured
+  Store (`FLUID_STORE_BACKEND`), as they are when it is not set. Setting a root had switched the
+  Store copy off.
+
+### Security
+
+- `fluid verify` reads a run record from the contract folder only if this machine signed it for
+  the product and build whose folder holds it. The state store now adds a `bound` field naming
+  the product and build to each record it keeps and signs the whole record with this machine's
+  key, so a record copied into another product's or build's folder, or put there unsigned, is
+  not used, and neither is a record kept under a name other than its own run id. The
+  acquisition and dbt gates, lineage reconcile, the Iceberg publish check and the Athena and
+  BigQuery row counts read the latest run: while a record this machine cannot use is newer than
+  the newest one it signed, the check reads "not checkable" and never passes, naming the file,
+  as it does when none can be used. The masking check, whose record vouches for a file's exact
+  bytes, looks at every record newest to oldest (it no longer stops at the 200 newest), and its
+  note is now kept per verify run. A cursor file counts as evidence of a read only beside a run
+  record this machine signed for the build. A record file that is a link, a pipe or a device
+  is not read.
+- The check that SQL from a contract passes before it runs now refuses any SQL on a connection
+  that reads a source database (one with DuckDB's sqlite, postgres or mysql scanner loaded), on
+  every DuckDB version. Through DuckDB 1.5 a loaded scanner reaches files and hosts outside the
+  folders a run grants (`sqlite_scan` and `ATTACH ... (TYPE sqlite)` read any SQLite file the
+  process can read, `postgres_scan` connects to any host). No command runs contract SQL on such
+  a connection today: the engine runs only its own queries there.
 
 ### Upgrade notes
 
@@ -74,11 +128,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A build that replaces a Snowflake table drops its policies and grants.** `CREATE OR REPLACE
   TABLE` removes what `fluid apply` attached; the next `fluid apply` puts them back, and until
   then the table is readable as the build left it. Run `fluid apply` after such a build.
+- **A contract's labels, classification and lineage become Snowflake object tags.** `fluid apply`
+  now tags every table, view, task, stream and isolated warehouse it creates with the product's
+  name, layer, type, owner team, FLUID version, contract version and `FLUID_MANAGED_BY`, the
+  contract's labels, classification, jurisdiction, regulation and residency, and its `tags`
+  (`FLUID_TAGS`, sorted). An expose's own labels, classification, version and tags go on its table
+  or view only. The name, layer, type, owner team and version keys match the Unity Catalog tags
+  Databricks gets. The cost-attribution tags keep their addresses; every other tag has one
+  association per object, so a new value is one in-place change. To get the new tags on a product
+  that is already applied, run `fluid apply` once; `fluid verify` reports them as missing until
+  then, and fails on it only under `--strict`.
+- A Snowflake tag that already exists is adopted instead of failing the apply, once its schema is
+  in state, and a tag's allowed values, comment, masking policies and propagation are left as a
+  person set them. An adopted tag is dropped like any other when its label leaves the contract,
+  and that asks for `--allow-data-loss`: dropping a tag also unassigns the masking policies
+  attached to it and removes every assignment of it.
+- `fluid validate` and `fluid apply` refuse two labels that meet at one tag name, a label named like
+  a tag forge sets itself, a label that is not text, a label key that is not ASCII or runs over 63
+  characters, a tag value over 256 characters and more than 50 tags on one object
+  (`snowflake-tag-collision`, `snowflake-tag-value-invalid`, `snowflake-tag-key-invalid`,
+  `snowflake-tag-value-too-long`, `snowflake-tags-too-many`), naming what to change. A product with
+  no schema of its own gets no tags, and `fluid apply` now names the tags it could not apply.
+- `fluid verify` checks every tag apply sets on a table or view, not only the cost-attribution
+  ones, and an expose that declares only labels, a classification or the like now gets a tags row.
+
+### Changed
+
+- A Snowflake product whose labels meet at one tag name, are named like a tag forge sets, are not
+  text, or whose tags would not fit on one object is now refused; until now its labels were not
+  applied at all.
+- The tags in the Snowflake plan file are the ones apply sets. The older planner-only names
+  (`DATA_CLASSIFICATION`, `AUTHN_METHOD`, `TAG_*`, `POLICY_*`, `SOVEREIGNTY_*` and the like) are
+  gone.
 - With a DuckDB 2.0 release installed (2.0.0 or 2.0.1 so far), a run that reads or writes
   local files through DuckDB logs `duckdb_path_check_folds_dotdot` once. Pin `duckdb<2` until a
   DuckDB release carries duckdb/duckdb#29765, or, to refuse forge's DuckDB connections to local
   files on those releases instead, set `FLUID_DUCKDB_PATH_CHECK=strict` in the operator's
   environment. A dbt build opens DuckDB through dbt-duckdb, not through these connections.
+- **Run records without this machine's signature read as "not checkable" until the next
+  `fluid apply`.** `fluid verify` no longer uses a run record that is unsigned, was signed by
+  another machine's key, was written before this release (it carries no `bound` field), or sits
+  in another product's or build's folder. Apply again on the machine that verifies and the
+  records it writes are used. To verify on another machine, such as a CI runner, place the same
+  key file at `<FLUID_USER_HOME>/trust/record.key` (mode 0600, in a folder of mode 0700) on
+  both, written from a CI secret before both `fluid apply` and `fluid verify`. The key is never
+  read from an environment variable, and no setting was added. A record names its product and
+  build, not the contract folder: one copied between two folders of the same product and build
+  ids reads as that folder's own.
 
 ## [0.50.3] - 2026-12-16
 

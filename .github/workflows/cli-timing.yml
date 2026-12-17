@@ -2,7 +2,8 @@
 # revision (the latest v* tag by default), with pyperf's command benchmark (a fresh process per
 # value, a warm-up, the spread). Both trees are installed side by side and timed alternately,
 # base first and then head first, so drift on the runner falls on both. Also measures the wall
-# time and peak memory of `fluid profile` on a wide table of DATE columns.
+# time and peak memory of `fluid profile` on a wide table of DATE columns, and the profile benchmark
+# (benchmarks/profiler) at its smoke scale.
 #
 # tests/perf/test_startup_budget.py holds the absolute budgets of the cold path and gates in
 # ci.yml; here it runs on both trees so its module counts read as head against base, beside the
@@ -20,6 +21,7 @@ on:
       - fluid_build/**
       - pyproject.toml
       - scripts/cli_timing_gate.py
+      - benchmarks/profiler/**
       - tests/perf/test_startup_budget.py
       - .github/workflows/cli-timing.yml
   workflow_dispatch:
@@ -185,11 +187,34 @@ jobs:
               echo "| $label | $round | $wall | $((kib / 1024)) |" >> "$GITHUB_STEP_SUMMARY"
             done
           done
+      - name: Profile benchmark at the smoke scale, trees alternating
+        # benchmarks/profiler: a 16-column table and five related tables at about 20,000 rows,
+        # output-checked; the head's harness times each tree's own fluid on the same tables.
+        run: |
+          B="$RUNNER_TEMP/profile-bench"
+          mkdir -p "$B"
+          for round in 1 2 3; do
+            if [ "$round" = 2 ]; then order="head base"; else order="base head"; fi
+            for label in $order; do
+              "$RUNNER_TEMP/v-head/bin/python" -m benchmarks.profiler run --preset smoke \
+                --case 'wide-.*' --case 'billing-[0-9]+' --no-floor \
+                --work "$B" --fluid "$RUNNER_TEMP/v-$label/bin/fluid" \
+                --out "$RUNNER_TEMP/out/bench-$label-$round.json"
+            done
+          done
       - name: Gate, each case against the base and the base's own spread
         run: |
           python scripts/cli_timing_gate.py \
             --base "$RUNNER_TEMP/out/base.json" --head "$RUNNER_TEMP/out/head.json" \
             --profile-dir "$RUNNER_TEMP/out" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Gate the profile benchmark, each case against the base
+        if: ${{ !cancelled() }}
+        run: |
+          "$RUNNER_TEMP/v-head/bin/python" -m benchmarks.profiler compare \
+            --base "$RUNNER_TEMP/out/bench-base-1.json" --base "$RUNNER_TEMP/out/bench-base-2.json" \
+            --base "$RUNNER_TEMP/out/bench-base-3.json" \
+            --head "$RUNNER_TEMP/out/bench-head-1.json" --head "$RUNNER_TEMP/out/bench-head-2.json" \
+            --head "$RUNNER_TEMP/out/bench-head-3.json" --summary "$GITHUB_STEP_SUMMARY"
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

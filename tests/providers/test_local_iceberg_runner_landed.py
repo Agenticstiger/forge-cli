@@ -31,6 +31,7 @@ from fluid_build.providers.local.planner import (  # noqa: E402
     local_iceberg_exposes,
     local_masking_exposes,
 )
+from tests._signed_run_records import write_signed  # noqa: E402
 
 # The catalogue double, the console reader and the contract of the SQL-build tests: imported,
 # not copied, so both suites read the same words and judge the same table.
@@ -420,10 +421,11 @@ def test_a_publish_record_never_stands_in_for_the_record_of_the_build(
     from fluid_build.cli._acquisition_stage_ext import latest_run_record
 
     _write(_landed(DBT))
-    runs = Path(".fluid/runs") / PRODUCT / "model_loans" / "runs"
-    runs.mkdir(parents=True)
-    (runs / "20260101T000000Z-aaaa.json").write_text(
-        '{"state": "succeeded", "facets": {"tests_total": 4}}'
+    write_signed(
+        Path.cwd(),
+        PRODUCT,
+        "model_loans",
+        {"run_id": "20260101T000000Z-aaaa", "state": "succeeded", "facets": {"tests_total": 4}},
     )
 
     code, output = cli.apply("amend-and-build")
