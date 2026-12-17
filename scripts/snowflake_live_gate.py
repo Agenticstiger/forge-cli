@@ -373,6 +373,22 @@ def check_session_role(conn: Any) -> Tuple[str, List[str]]:
     problems: List[str] = []
     if role.upper() in FORBIDDEN_ROLES:
         problems.append(f"the session role is {role}; the gate never runs as an admin role")
+    # A role granted an admin role, or a user whose default secondary roles include one, passes
+    # the check above and still runs every statement with that authority.
+    ordered = sorted(FORBIDDEN_ROLES)
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT " + ", ".join(f"IS_ROLE_IN_SESSION('{name}')" for name in ordered))
+        flags = cur.fetchall()[0]
+    finally:
+        cur.close()
+    reached = [name for name, flag in zip(ordered, flags, strict=True) if flag]
+    if reached:
+        problems.append(
+            f"the admin role(s) {', '.join(reached)} reach the session through a grant or a "
+            "default secondary role; use a test user that holds none of the admin roles, or turn off "
+            "the user's default secondary roles"
+        )
     return role, problems
 
 

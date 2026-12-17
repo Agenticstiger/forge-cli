@@ -40,6 +40,7 @@ gate = importlib.util.module_from_spec(_spec)
 sys.modules["snowflake_live_gate"] = gate
 _spec.loader.exec_module(gate)
 _REAL_RUN_TIER = gate.run_tier  # the fixtures below replace it on the module
+_REAL_PREFLIGHT = gate.preflight
 
 RUN = "3F9A1C"
 FAMILY = f"FLUID_GATE_{RUN}"
@@ -83,6 +84,10 @@ class _Cursor:
         show, grants, drop = _SHOW.fullmatch(sql), _GRANTS.fullmatch(sql), _DROP.fullmatch(sql)
         if sql == "SELECT CURRENT_ROLE()":
             self.description, self._rows = [("CURRENT_ROLE()",)], [(self.conn.role,)]
+        elif sql.startswith("SELECT IS_ROLE_IN_SESSION("):
+            asked = re.findall(r"IS_ROLE_IN_SESSION\('(\w+)'\)", sql)
+            self.description = [(f"IS_ROLE_IN_SESSION('{name}')",) for name in asked]
+            self._rows = [tuple(name in self.conn.in_session for name in asked)]
         elif show:
             kind, pattern = show.group(1), show.group(2)
             matching = [o for o in self.conn.objects[kind] if _like(o[0], pattern)]
@@ -120,6 +125,7 @@ class _Conn:
         self.role = role
         self.statements: List[str] = []
         self.refuse: set = set()
+        self.in_session: set = set()  # roles that reach the session through grants
         self.closed = False
 
     def cursor(self) -> _Cursor:
@@ -406,6 +412,33 @@ class TestPreflight:
         conn = _Conn(_account(), role=role)
         problems, _facts = gate.preflight(_SETTINGS, allow_dirty=False, connect=_connect(conn))
         assert any("admin role" in p for p in problems)
+
+    @pytest.mark.parametrize("admin", ["ACCOUNTADMIN", "ORGADMIN", "SECURITYADMIN"])
+    def test_an_admin_role_that_reaches_the_session_through_a_grant_is_refused(self, tools, admin):
+        conn = _Conn(_account())
+        conn.in_session.add(admin)
+        problems, facts = gate.preflight(_SETTINGS, allow_dirty=False, connect=_connect(conn))
+        text = " ".join(problems)
+        assert admin in text and "secondary roles" in text and facts["role"] == ROLE
+        for other in {"ACCOUNTADMIN", "ORGADMIN", "SECURITYADMIN"} - {admin}:
+            assert other not in text
+        assert ACCOUNT not in text and "sentinel-user" not in text and SECRET not in text
+
+    def test_every_admin_role_in_the_session_is_named(self, tools):
+        conn = _Conn(_account())
+        conn.in_session.update({"ACCOUNTADMIN", "SECURITYADMIN"})
+        problems, _facts = gate.preflight(_SETTINGS, allow_dirty=False, connect=_connect(conn))
+        assert "ACCOUNTADMIN" in " ".join(problems) and "SECURITYADMIN" in " ".join(problems)
+
+    def test_no_admin_role_in_the_session_passes_and_asks_about_all_three(self, tools):
+        conn = _Conn(_account())
+        problems, _facts = gate.preflight(_SETTINGS, allow_dirty=False, connect=_connect(conn))
+        assert problems == []
+        asked = [s for s in conn.statements if "IS_ROLE_IN_SESSION" in s]
+        assert asked == [
+            "SELECT IS_ROLE_IN_SESSION('ACCOUNTADMIN'), IS_ROLE_IN_SESSION('ORGADMIN'), "
+            "IS_ROLE_IN_SESSION('SECURITYADMIN')"
+        ]
 
     def test_a_dirty_tree_is_refused_unless_allowed(self, tools, monkeypatch):
         monkeypatch.setattr(gate, "git_state", lambda: {"commit": "abc123", "dirty": True})
@@ -755,6 +788,28 @@ class TestTheGate:
         assert run["sweeps"] == [] and role in shown.err and "admin role" in shown.err
         assert ACCOUNT not in shown.out + shown.err and "sentinel-user" not in shown.out + shown.err
         assert "/sentinel/key.p8" not in shown.out + shown.err
+
+    @pytest.mark.parametrize("admin", ["ACCOUNTADMIN", "ORGADMIN", "SECURITYADMIN"])
+    def test_a_granted_admin_role_stops_the_gate_with_exit_2_before_any_tier(
+        self, run, tools, monkeypatch, admin, capsys
+    ):
+        conn = _Conn(_account())
+        conn.in_session.add(admin)
+        monkeypatch.setattr(
+            gate,
+            "preflight",
+            lambda environ, allow_dirty, connect=None: _REAL_PREFLIGHT(
+                environ, allow_dirty=allow_dirty, connect=_connect(conn)
+            ),
+        )
+        assert _main(run) == 2
+        assert admin in capsys.readouterr().err
+        assert run["tiers"] == [] and run["sweeps"] == []
+
+    def test_sweep_only_refuses_a_granted_admin_role_too(self, run, capsys):
+        run["conn"].in_session.add("SECURITYADMIN")
+        assert _main(run, "--sweep-only", FAMILY) == 2
+        assert "SECURITYADMIN" in capsys.readouterr().err and run["sweeps"] == []
 
     def test_sweep_only_names_the_class_of_a_sign_in_failure_and_does_not_sweep(
         self, run, monkeypatch, capsys
