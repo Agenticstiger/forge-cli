@@ -23,13 +23,19 @@ except ImportError:
 from fluid_build.providers._sql_safety import validate_ident
 from fluid_build.providers.snowflake.connection import SnowflakeConnection
 from fluid_build.providers.snowflake.types import ProviderOptions
+from tests._infrastructure import live_snowflake
+from tests.iac._live_snowflake import snowflake_account
 
 REQUIRED_ENV_VARS = [
     "SNOWFLAKE_ACCOUNT",
     "SNOWFLAKE_USER",
     "SNOWFLAKE_WAREHOUSE",
 ]
-MISSING_ENV_VARS = [name for name in REQUIRED_ENV_VARS if not os.getenv(name)]
+MISSING_ENV_VARS = [
+    name
+    for name in REQUIRED_ENV_VARS
+    if not (snowflake_account(os.environ) if name == "SNOWFLAKE_ACCOUNT" else os.getenv(name))
+]
 HAS_KEY_PAIR_AUTH = bool(os.getenv("SNOWFLAKE_PRIVATE_KEY_PATH"))
 HAS_OAUTH_AUTH = bool(os.getenv("SNOWFLAKE_OAUTH_TOKEN"))
 HAS_SECURE_AUTH = HAS_KEY_PAIR_AUTH or HAS_OAUTH_AUTH
@@ -38,10 +44,15 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.snowflake,
     pytest.mark.skipif(
-        not HAS_SNOWFLAKE or MISSING_ENV_VARS or not HAS_SECURE_AUTH,
+        not live_snowflake.switch_is_on()
+        or not HAS_SNOWFLAKE
+        or bool(MISSING_ENV_VARS)
+        or not HAS_SECURE_AUTH,
         reason=(
-            "Snowflake live happy-path test requires snowflake-connector-python and env vars: "
+            "Snowflake live happy-path test requires FLUID_IAC_LIVE_SNOWFLAKE=1, "
+            "snowflake-connector-python and env vars: "
             + ", ".join(REQUIRED_ENV_VARS)
+            + " (SNOWFLAKE_ORGANIZATION_NAME and SNOWFLAKE_ACCOUNT_NAME also name the account)"
             + " plus secure auth via SNOWFLAKE_PRIVATE_KEY_PATH or SNOWFLAKE_OAUTH_TOKEN"
         ),
     ),
@@ -50,7 +61,7 @@ pytestmark = [
 
 def _bootstrap_options() -> ProviderOptions:
     options = ProviderOptions(
-        account=os.environ["SNOWFLAKE_ACCOUNT"],
+        account=snowflake_account(os.environ),
         user=os.environ["SNOWFLAKE_USER"],
         warehouse=os.environ["SNOWFLAKE_WAREHOUSE"],
         role=os.getenv("SNOWFLAKE_ROLE"),
@@ -146,7 +157,7 @@ def _run_cli(
 def _build_secure_cli_env(*, warehouse: str, database: str, schema: str) -> dict[str, str]:
     env = {
         **os.environ,
-        "SNOWFLAKE_ACCOUNT": os.environ["SNOWFLAKE_ACCOUNT"],
+        "SNOWFLAKE_ACCOUNT": snowflake_account(os.environ),
         "SNOWFLAKE_USER": os.environ["SNOWFLAKE_USER"],
         "SNOWFLAKE_WAREHOUSE": warehouse,
         "SNOWFLAKE_DATABASE": database,
@@ -173,8 +184,10 @@ def _build_secure_cli_env(*, warehouse: str, database: str, schema: str) -> dict
 
 def test_snowflake_live_happy_path(tmp_path: Path):
     suffix = uuid4().hex[:8].upper()
-    warehouse = f"FLUID_HP_WH_{suffix}"
-    database = f"FLUID_HP_DB_{suffix}"
+    # Named from the live-test prefix, so a sweep of the run's family finds them.
+    prefix = live_snowflake.name_prefix()
+    warehouse = f"{prefix}HP_WH_{suffix}"
+    database = f"{prefix}HP_DB_{suffix}"
     schema = f"HP_{suffix}"
     contract_file = tmp_path / "contract.fluid.yaml"
     plan_file = tmp_path / "runtime" / "plan.json"
@@ -184,12 +197,19 @@ def test_snowflake_live_happy_path(tmp_path: Path):
     cli_env = _build_secure_cli_env(warehouse=warehouse, database=database, schema=schema)
 
     with SnowflakeConnection(_bootstrap_options()) as conn:
-        conn.execute(
-            f"CREATE WAREHOUSE IF NOT EXISTS {validate_ident(warehouse)} "
-            "WAREHOUSE_SIZE = 'XSMALL' AUTO_SUSPEND = 60 AUTO_RESUME = TRUE INITIALLY_SUSPENDED = TRUE"
-        )
-
         try:
+            conn.execute(
+                f"CREATE WAREHOUSE IF NOT EXISTS {validate_ident(warehouse)} "
+                "WAREHOUSE_SIZE = 'XSMALL' AUTO_SUSPEND = 60 AUTO_RESUME = TRUE "
+                "INITIALLY_SUSPENDED = TRUE"
+            )
+            # The session context the command line opens (USE DATABASE, USE SCHEMA) must exist
+            # before its first command: the contract creates the table, not the places for it.
+            conn.execute(f"CREATE DATABASE IF NOT EXISTS {validate_ident(database)}")
+            conn.execute(
+                f"CREATE SCHEMA IF NOT EXISTS {validate_ident(database)}.{validate_ident(schema)}"
+            )
+
             auth_result = _run_cli(["auth", "status", "snowflake"], cwd=tmp_path, env=cli_env)
             assert auth_result.returncode == 0, auth_result.stdout + auth_result.stderr
 
@@ -233,7 +253,8 @@ def test_snowflake_live_happy_path(tmp_path: Path):
             conn.execute(f"DROP DATABASE IF EXISTS {validate_ident(database)}")
             conn.execute(f"DROP WAREHOUSE IF EXISTS {validate_ident(warehouse)}")
 
-            warehouse_rows = conn.execute(f"SHOW WAREHOUSES LIKE '{warehouse}'")
-            database_rows = conn.execute(f"SHOW DATABASES LIKE '{database}'")
-            assert not warehouse_rows
-            assert not database_rows
+        # Checked after the block, so a failed check never hides the error that ended the test.
+        warehouse_rows = conn.execute(f"SHOW WAREHOUSES LIKE '{warehouse}'")
+        database_rows = conn.execute(f"SHOW DATABASES LIKE '{database}'")
+        assert not warehouse_rows
+        assert not database_rows
