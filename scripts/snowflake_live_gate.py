@@ -49,8 +49,10 @@ statements already sent to the account to commit, and then sweep. While the swee
 run these signals are ignored, so a second Ctrl-C cannot cut them short (``--sweep-only`` too).
 A process still running
 in the group after pytest has ended by itself is stopped the same way, and fails the tier. A gate
-started with ``nohup`` keeps ignoring SIGHUP, so it runs on after the terminal closes. Whenever
-the exit code is 3 or 130 the last lines say how to run the sweep again.
+started with ``nohup`` keeps ignoring SIGHUP, so it runs on after the terminal closes. A connection
+to the account gives up on a request it has retried for ``NETWORK_TIMEOUT`` seconds, which is what
+ends a sweep that hangs while these signals are ignored. Whenever the exit code is 3 or 130 the
+last lines say how to run the sweep again.
 
 Exit codes, in the order they win: 2 the gate could not start (settings, tools, sign-in, a
 dirty tree, an admin role); 3 the sweep left objects behind or could not run, also after an
@@ -107,6 +109,11 @@ STOP_GRACE_KILL = 10.0
 #: Seconds the processes of a tier get to wind down after pytest has ended (a provider plugin
 #: exits a moment after ``tofu``) before one still running counts as left behind.
 LEFTOVER_GRACE = 5.0
+
+#: Seconds a request to the account keeps being retried before the connection gives up. The
+#: sweep ignores the stop signals, so this is what ends one that hangs (a drop that takes long
+#: still fits: it is not a limit on a statement).
+NETWORK_TIMEOUT = 300
 
 #: Seconds to wait after a tier was stopped or the run interrupted, before the sweep lists:
 #: a statement already sent to the account can still commit after its client has gone.
@@ -270,6 +277,10 @@ _CREDENTIAL_SETTINGS = (
     "SNOWFLAKE_OAUTH_TOKEN",
     "SNOWFLAKE_PRIVATE_KEY",
     "SNOWFLAKE_JWT",
+    "SNOWFLAKE_TOKEN",
+    "SNOWFLAKE_PAT",
+    "SNOWFLAKE_PASSCODE",
+    "SNOWFLAKE_OAUTH_CLIENT_SECRET",
 )
 
 
@@ -380,6 +391,7 @@ def _connect_kwargs(environ: Mapping[str, str]) -> Dict[str, Any]:
 
     kwargs = connect_kwargs(environ)
     kwargs.setdefault("login_timeout", 60)
+    kwargs.setdefault("network_timeout", NETWORK_TIMEOUT)
     return kwargs
 
 
@@ -1041,7 +1053,7 @@ def write_report(
         "versions": _versions(),
         "selected_tiers": list(selected_tiers),
         "all_tiers": list(all_tiers),
-        "pytest_args": list(pytest_args),
+        "pytest_args": [scrub(arg, os.environ) for arg in pytest_args],
         "allow_skips": allow_skips,
         "allow_dirty": allow_dirty,
         "tiers": [asdict(r) for r in results],

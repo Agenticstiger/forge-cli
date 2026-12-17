@@ -1534,6 +1534,10 @@ class TestScrub:
             "PRIVATE_KEY_PASSPHRASE",
             "SNOWFLAKE_PASSWORD",
             "SNOWFLAKE_OAUTH_TOKEN",
+            "SNOWFLAKE_TOKEN",
+            "SNOWFLAKE_PAT",
+            "SNOWFLAKE_PASSCODE",
+            "SNOWFLAKE_OAUTH_CLIENT_SECRET",
         ],
     )
     def test_a_credential_value_is_hidden_wherever_it_appears(self, name):
@@ -2410,3 +2414,57 @@ class TestTheRecoverySweepIsNotCutShort:
         assert set(run["handlers_in_sweep"].values()) == {signal.SIG_IGN}
         # ... and puts the handlers back.
         assert signal.getsignal(signal.SIGTERM) is not signal.SIG_IGN
+
+
+# ---------------------------------------------------------------------------
+# The report hides what the console hides, and a connection cannot hang for ever
+# ---------------------------------------------------------------------------
+
+
+class TestWhatTheReportAndTheConnectionDo:
+    def test_the_report_hides_the_home_directory_in_the_pytest_arguments(
+        self, monkeypatch, tmp_path
+    ):
+        home = tmp_path / "home-sentinel"
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setattr(gate, "_versions", lambda: {})
+        path = gate.write_report(
+            tmp_path / RUN,
+            run=RUN,
+            facts={"commit": "abc123", "dirty": False, "role": ROLE},
+            results=[],
+            sweep=None,
+            allow_skips=False,
+            allow_dirty=False,
+            selected_tiers=[],
+            all_tiers=[],
+            pytest_args=[f"--basetemp={home}/tmp", "-k", "region"],
+            verdict="failed",
+        )
+        report = json.loads(path.read_text())
+        assert report["pytest_args"] == ["--basetemp=<redacted>/tmp", "-k", "region"]
+        assert str(home) not in path.read_text()
+
+    def test_every_connection_of_the_gate_has_a_login_and_a_network_timeout(
+        self, tools, monkeypatch
+    ):
+        seen: Dict[str, Any] = {}
+        monkeypatch.setattr(
+            "tests.iac._live_snowflake.connect_kwargs",
+            lambda environ: {"account": "an-account", "user": "a-user"},
+        )
+        monkeypatch.setattr(
+            sys.modules["snowflake.connector"],
+            "connect",
+            lambda **kwargs: seen.update(kwargs) or "a connection",
+            raising=False,
+        )
+        assert gate.open_connection({}) == "a connection"
+        assert seen["login_timeout"] == 60
+        assert seen["network_timeout"] == gate.NETWORK_TIMEOUT > 0
+
+    def test_the_sweep_signs_in_with_that_connection(self):
+        import inspect
+
+        default = inspect.signature(gate.sweep_family).parameters["connect"].default
+        assert default is gate.open_connection
