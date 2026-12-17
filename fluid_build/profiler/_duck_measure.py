@@ -19,7 +19,8 @@ the way the statistics registry reads them:
 A column outside those types, or whose values fall outside them, is not measured here: the
 caller measures it in Python, where the reader reads or refuses it as before. So is a column
 whose sums could leave DuckDB's 128-bit integers (``count * max|m| * 2^b`` at or above
-``2^126``), since DuckDB adds such integers without an overflow check.
+``2^126``): DuckDB raises on such an overflow, which would send every column of the table to
+Python.
 
 A quantile is DuckDB's ``quantile_disc`` at a level ``k / 2^j``: there it is the
 ``ceil(level * n)``-th order statistic the registry takes (checked for every ``n`` up to 400 at
@@ -56,7 +57,8 @@ _INTEGERS = frozenset(
 )
 _DECIMAL = re.compile(r"DECIMAL\((\d+),(\d+)\)\Z")
 _TIMES = frozenset({"TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS", "TIMESTAMP_NS"})
-#: The sums below are formed in DuckDB's HUGEINT, which wraps on overflow without an error.
+#: The sums below are formed in DuckDB's HUGEINT, which raises on an overflow; a column whose sums
+#: could reach this is measured in Python alone.
 _SAFE = 2**126
 
 
@@ -114,7 +116,10 @@ def _plan(held: Any, name: str, domain: str) -> Optional[_Plan]:
             precision, scale = int(found.group(1)), int(found.group(2))
             kind = "BIGINT" if precision <= 18 else "HUGEINT"
             # DECIMAL arithmetic is exact: x * 10^s is the whole number m, cast without rounding.
-            return _Plan(name, domain, f"({column} * {10**scale})::{kind}", scale)
+            # Widened first, so the product of a value of up to 18 digits does not overflow.
+            return _Plan(
+                name, domain, f"({column}::DECIMAL(38,{scale}) * {10**scale})::{kind}", scale
+            )
         return None
     if domain == "timestamp":
         if held_type == "DATE":
@@ -156,10 +161,9 @@ def projected(plans: Sequence[_Plan]) -> Tuple[str, List[str]]:
 
 def _is_binary_fraction(level: Fraction) -> bool:
     denominator = level.denominator
-    # quantile_disc takes the level as a float: only a level the float holds exactly is its own.
-    return (
-        0 <= level <= 1 and denominator & (denominator - 1) == 0 and Fraction(float(level)) == level
-    )
+    # quantile_disc takes the level as a float and multiplies it by the count: only a level of at
+    # most 2^20 in its denominator keeps that product exact.
+    return 0 <= level <= 1 and denominator & (denominator - 1) == 0 and denominator <= 2**20
 
 
 def summarise(
@@ -288,7 +292,8 @@ def _second_pass(
         mean = plan.domain == "number" and plan.name in means and first["count"] > 0
         if mean:
             # BIGINT arithmetic where every product fits it, else HUGEINT (checked above)
-            kind = "BIGINT" if int(first["max_abs"]) << fractional_bits < 2**62 else "HUGEINT"
+            small = int(first["max_abs"]) << fractional_bits < 2**62 and 10**plan.scale < 2**62
+            kind = "BIGINT" if small else "HUGEINT"
             unit = f"{10**plan.scale}::{kind}"
             num = f"({plan.value}::{kind} * (1::{kind} << {fractional_bits}))"
             # floor(num / 10^s): DuckDB's // on integers truncates toward zero.

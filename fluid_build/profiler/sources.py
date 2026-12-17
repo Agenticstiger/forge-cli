@@ -519,8 +519,9 @@ HELD_AS_INSTANTS = frozenset({"DATE", "TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS"
 #: The name of the table a read is held in, on the read's own connection.
 _HELD = "fluid_profile_read"
 
-#: From how many records a file's read is held in DuckDB (:class:`HeldColumns`) and its columns
-#: measured there; ``None`` holds no read. A smaller read runs as it always has: every column comes
+#: From how many records a Parquet file's read is held in DuckDB (:class:`HeldColumns`) and its
+#: columns measured there; ``None`` holds no read. A CSV file is never held: it is read as text,
+#: which DuckDB does not measure as the reader reads it. A smaller read runs as it always has: every column comes
 #: into Python in one read (:func:`_fetch`) on DuckDB's own settings, and the connection is closed.
 #: A held read keeps a DuckDB instance of its own and the measuring's working memory, a few tens of
 #: megabytes that a small read's columns in Python do not reach; from about a hundred thousand
@@ -880,7 +881,7 @@ def _read_file_with_duckdb(path: Path, kind: str, columns: Sequence[str]) -> Sou
     subject = f"{path} could not be read as {kind.upper()}"
     con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none().with_paths(location))
     try:
-        if HOLD_FROM_ROWS is None or _count(con, reader) < HOLD_FROM_ROWS:
+        if HOLD_FROM_ROWS is None or kind != "parquet" or _count(con, reader) < HOLD_FROM_ROWS:
             # Not held: the read every column comes into Python whole from, and the connection
             # closed, on DuckDB's own settings.
             rows, whole = _fetch(con, reader, columns, subject=subject)
@@ -901,7 +902,7 @@ def _read_file_with_duckdb(path: Path, kind: str, columns: Sequence[str]) -> Sou
 
 
 def _count(con: Any, reader: str) -> int:
-    """The records *reader* reads (from a Parquet file's metadata), or ``-1`` if it cannot count
+    """The records *reader* reads (from the Parquet file's metadata), or ``-1`` if it cannot count
     them: the whole read then runs and reports why, as before."""
     from fluid_build.providers._duckdb_compat import one_row
 

@@ -187,7 +187,9 @@ def test_a_profile_of_a_held_file_is_the_profile_of_the_file_read_whole(
             contract, [ExposeSource("wide", str(path))], backend=load_backend()
         )
         documents.append(result.canonical)
-    assert kinds == [sources.HeldColumns, dict]
+    # A CSV file is never held (read as text, it is measured in Python): read whole both times.
+    held_kind = sources.HeldColumns if kind == "parquet" else dict
+    assert kinds == [held_kind, dict]
     assert documents[0] == documents[1] and b'"order_date"' in documents[0]
 
 

@@ -272,4 +272,32 @@ def test_a_level_a_float_cannot_hold_is_not_sent_to_quantile_disc():
     for measured in (_duck_measure, _duck_declared):
         assert measured._is_binary_fraction(Fraction(1, 4))
         assert not measured._is_binary_fraction(Fraction(1, 2) + Fraction(1, 2**60))
+        assert not measured._is_binary_fraction(Fraction(1, 2**21))
+        assert measured._is_binary_fraction(Fraction(3, 2**20))
         assert not measured._is_binary_fraction(Fraction(1, 3))
+
+
+def test_a_decimal_of_eighteen_digits_is_measured_in_duckdb(tmp_path):
+    """A DECIMAL(18,6) value of 2,000,000.5 overflowed the scaling product, which sent the whole
+    table to Python; widened first, the column is measured in DuckDB."""
+    from fluid_build.profiler import disclosure, runner
+
+    path = tmp_path / "wide-decimal.parquet"
+    con = duckdb.connect()
+    try:
+        con.execute(
+            "COPY (SELECT range AS a, (CASE WHEN range = 0 THEN 2000000.5 ELSE range * 0.25 END)"
+            f"::DECIMAL(18,6) AS b FROM range(50)) TO '{path}'"
+        )
+    finally:
+        con.close()
+    read = sources.read_columns(str(path), ["a", "b"])
+    found = _duck_measure.summarise(
+        read.values,
+        [("a", "number"), ("b", "number")],
+        levels=runner.DEFAULT_QUANTILE_LEVELS,
+        fractional_bits=16,
+        rule=disclosure.ACRO_DEFAULT,
+        means=["b"],
+    )
+    assert set(found) == {"a", "b"} and found["b"].maximum is not None
