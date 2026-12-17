@@ -6,7 +6,7 @@
 Opt-in (``tests/_infrastructure/live_snowflake.py``): ``FLUID_IAC_LIVE_SNOWFLAKE=1`` and a
 Snowflake credential. The test builds a table in a scratch database with plain SQL, the way
 an administrator or ``fluid apply`` leaves it (a grant, a masking policy, a projection policy,
-a row access policy and the product's attribution tags), runs the real ``fluid verify``
+a row access policy and the tags apply writes), runs the real ``fluid verify``
 command on a contract that declares them, then removes some and runs it again. The database
 is dropped when the test ends, whatever happens.
 
@@ -198,21 +198,22 @@ def test_verify_reads_the_live_governance_and_sees_it_drift(tmp_path: Path) -> N
     reason = live_snowflake.skip_reason()
     if reason:
         pytest.skip(reason)
-    from fluid_build.attribution.keys import tags_for
-
     with live_snowflake.scratch_database() as (conn, database):
         role = f"{database}_READER"
         conn.execute(f"CREATE ROLE {role}")
         try:
-            _check(conn, database, role, tmp_path, tags_for)
+            _check(conn, database, role, tmp_path)
         finally:
             conn.execute(f"DROP ROLE IF EXISTS {role}")
 
 
-def _check(conn: Any, database: str, role: str, tmp_path: Path, tags_for: Any) -> None:
+def _check(conn: Any, database: str, role: str, tmp_path: Path) -> None:
+    from fluid_build.iac.providers.snowflake_tags import expose_tags
+
     table = f"{database}.LENDING.LOANS"
     contract = _contract(database, role)
-    tags = tags_for("snowflake", contract)
+    # Every tag apply sets on the table: the cost-attribution keys and the product's own.
+    tags = expose_tags(contract, contract["exposes"][0])
     for statement in [
         f"CREATE SCHEMA {database}.LENDING",
         f"CREATE TABLE {table} (LOAN_ID VARCHAR, EMAIL VARCHAR, CARD_NUMBER VARCHAR, "
