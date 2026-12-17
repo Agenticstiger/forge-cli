@@ -1827,7 +1827,7 @@ def test_duckdb_1_5_and_later_1_x_are_accepted(version, monkeypatch):
 @pytest.fixture
 def new_run(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     """A run that has not warned yet, with no operator setting."""
-    monkeypatch.setattr(sandbox, "_path_check_warned", False)
+    monkeypatch.setattr(sandbox, "_PATH_CHECK_WARNED", set())
     monkeypatch.delenv(sandbox.PATH_CHECK_ENV, raising=False)
     return monkeypatch
 

@@ -302,7 +302,8 @@ FOLDS_DOTDOT_UNTIL: Tuple[int, int, int] = (2, 1, 0)
 PATH_CHECK_ENV = "FLUID_DUCKDB_PATH_CHECK"
 
 _PATH_CHECK_MODES = ("warn", "strict")
-_path_check_warned = False
+#: The DuckDB releases this run has warned about: the warning is given once per run.
+_PATH_CHECK_WARNED: set = set()
 
 #: How long a clean check for links stands for the next connection on the same allowed
 #: folders and files, in seconds. A run opens several connections on one set (``fluid apply``
@@ -1890,7 +1891,6 @@ def _check_path_release(version: Tuple[int, int, int], allow: "DuckDBAllowlist")
     the setting other than ``warn`` or ``strict`` is refused on every release, without
     echoing it (an operator may have pasted a secret into the wrong variable).
     """
-    global _path_check_warned
     if not (allow.dirs or allow.paths):
         return
     raw = os.environ.get(PATH_CHECK_ENV, "")
@@ -1918,8 +1918,8 @@ def _check_path_release(version: Tuple[int, int, int], allow: "DuckDBAllowlist")
             why=why,
             fix="pip install 'duckdb<2' until a DuckDB release carries #29765.",
         )
-    if not _path_check_warned:
-        _path_check_warned = True
+    if have not in _PATH_CHECK_WARNED:
+        _PATH_CHECK_WARNED.add(have)
         _log.warning(
             "duckdb_path_check_folds_dotdot: %s Pin duckdb<2 (pip install 'duckdb<2') until a "
             "release carries the change, or set %s=strict to refuse forge's DuckDB connections "
