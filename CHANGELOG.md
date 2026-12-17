@@ -129,6 +129,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   folders a run grants (`sqlite_scan` and `ATTACH ... (TYPE sqlite)` read any SQLite file the
   process can read, `postgres_scan` connects to any host). No command runs contract SQL on such
   a connection today: the engine runs only its own queries there.
+- The catalog's Snowflake sign-in (`fluid forge data-model from-source --source snowflake` and the
+  MCP `source_catalog` tool) turns the connector's cloud platform probe off as well. A login with
+  the operator's own settings (a saved source, or a block the operator allowed with
+  `--allow-metadata-service`) still probed; the operator keeps the probe for those by setting
+  `SNOWFLAKE_DISABLE_PLATFORM_DETECTION` to `false`. A block an MCP caller sent inline signs in
+  without the probe whatever that variable says, and the connector's warning that it does not know
+  `disable_platform_detection` is no longer shown for it.
 
 ### Upgrade notes
 
