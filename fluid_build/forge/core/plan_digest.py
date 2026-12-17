@@ -4,8 +4,9 @@
 """Plan-binding digests for ``fluid plan`` → ``fluid apply``.
 
 The 11-stage pipeline's stage-6 → stage-7 boundary is the Terraform-style
-"apply consumes exact plan" guarantee, enforced cryptographically via two
-digest fields emitted into ``plan.json``:
+"apply consumes exact plan" check, made with two digest fields emitted into
+``plan.json``. The digests are unkeyed SHA-256, so they give integrity against
+accident, not authenticity: anyone who can write ``plan.json`` can recompute them.
 
 - ``bundleDigest`` — SHA-256 merkle root of the input bundle's MANIFEST.
   When the plan is computed against a ``.tgz`` bundle, this pins the exact
@@ -13,8 +14,8 @@ digest fields emitted into ``plan.json``:
   the empty string (no bundle to pin).
 - ``planDigest``  — SHA-256 over the plan body itself (with the derived
   digest fields and the volatile ``generated_at`` timestamp masked out),
-  canonicalized via sorted-keys JSON. Catches tampering of the plan file
-  between stages 6 and 7, while staying identical across two identical runs.
+  canonicalized via sorted-keys JSON. Catches an accidental edit of the plan
+  file between stages 6 and 7, while staying identical across two identical runs.
 
 ``fluid apply`` re-verifies both before any DDL. Mismatch → hard-fail
 with a message pointing at the specific divergence ("bundle swap" vs
