@@ -1,5 +1,6 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
+
 """The connection a JDBC source is attached to runs only the engine's own SQL.
 
 The scanner that reads the source stays loaded after the sandbox locks, and through DuckDB 1.5
