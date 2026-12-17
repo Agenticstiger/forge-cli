@@ -522,17 +522,9 @@ class SnowflakeIacPlugin:
                     _add(f"snowflake_table.{tkey}", f'"{database}"."{schema}"."{table}"')
                     tagged.append(exposure)
         # A tag that already exists is adopted once its schema is in state.
-        if schema_keys:
-            try:
-                blocks.extend(
-                    snowflake_tags.import_blocks(
-                        contract, cid, min(schema_keys), tagged, bool(planned)
-                    )
-                )
-            except (
-                Exception
-            ):  # noqa: BLE001 - adoption is best effort; apply reports a real problem
-                _logger.debug("snowflake: no tag import candidates", exc_info=True)
+        blocks.extend(
+            snowflake_tags.import_blocks(contract, cid, schema_keys, tagged, bool(planned))
+        )
         return blocks
 
     def plan_notices(self, contract: Mapping[str, Any]) -> List[str]:

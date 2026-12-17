@@ -38,6 +38,7 @@ is one in-place change and no object moves between groups.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -49,6 +50,8 @@ from ..importer import ImportBlock
 from ..naming import safe_ident, tofu_ref, unique_ident
 from ..packaging import ContainerDecision, PackagingError, resolve_packaging
 from ..provider_match import is_cloud
+
+_LOG = logging.getLogger(__name__)
 
 #: A Snowflake tag value holds at most this many characters.
 MAX_TAG_VALUE = attribution_keys.SNOWFLAKE_VALUE_MAX
@@ -199,61 +202,53 @@ def _tags_list(*sources: Any) -> str:
     return ",".join(sorted(names))
 
 
-def _scope(
-    contract: Mapping[str, Any],
-    exposure: Optional[Mapping[str, Any]],
-    where: str,
-    findings: Optional[List[_Finding]],
-) -> Dict[str, str]:
-    """The tags of one scope: the product (``exposure`` is ``None``: every object of it) or
-    one expose's table or view. Problems go to ``findings`` when it is given."""
-    expose: Mapping[str, Any] = exposure if isinstance(exposure, Mapping) else {}
-    found: List[_Finding] = [] if findings is None else findings
-    reserved = _module_tag_names()
-    tags: Dict[str, str] = {}
+def _label_problem(raw_key: Any, raw_value: Any, where: str) -> Optional[_Finding]:
+    """Why one label cannot become a tag, or ``None``."""
+    label = str(raw_key)
+    if not _key_fits(raw_key):
+        return _Finding(
+            "snowflake-tag-key-invalid",
+            (label,),
+            f"{where}: the label key {label!r} cannot become a Snowflake tag name without losing "
+            "characters (it is longer than 63 characters or holds a character outside ASCII).",
+            "Rename the label with ASCII letters, digits, '_' and '-', at most 63.",
+        )
+    if isinstance(raw_value, (Mapping, list, tuple, set)):
+        return _Finding(
+            "snowflake-tag-value-invalid",
+            (label,),
+            f"{where}: the label {label!r} is not text, and a Snowflake tag value is one string.",
+            f"Write the value of the label {label!r} as a string.",
+        )
+    return None
 
-    # The user's own labels: the contract's, then the expose's.
+
+def _label_tags(
+    contract: Mapping[str, Any], expose: Mapping[str, Any], where: str, found: List[_Finding]
+) -> Dict[str, str]:
+    """The user's own labels as tags: the contract's, then the expose's. A label that cannot
+    become a tag, or meets another label or a tag the module writes, is a finding."""
+    reserved = _module_tag_names()
     labels: Dict[str, str] = {}
     source: Dict[str, Any] = {}
     for level in (contract.get("labels"), expose.get("labels")):
         if not isinstance(level, Mapping):
             continue
         for raw_key, raw_value in level.items():
-            if not _key_fits(raw_key):
-                found.append(
-                    _Finding(
-                        "snowflake-tag-key-invalid",
-                        (str(raw_key),),
-                        f"{where}: the label key {str(raw_key)!r} cannot become a Snowflake tag "
-                        "name without losing characters (it is longer than 63 characters or "
-                        "holds a character outside ASCII).",
-                        "Rename the label with ASCII letters, digits, '_' and '-', at most 63.",
-                    )
-                )
-                continue
-            if isinstance(raw_value, (Mapping, list, tuple, set)):
-                found.append(
-                    _Finding(
-                        "snowflake-tag-value-invalid",
-                        (str(raw_key),),
-                        f"{where}: the label {str(raw_key)!r} is not text, and a Snowflake tag "
-                        "value is one string.",
-                        f"Write the value of the label {str(raw_key)!r} as a string.",
-                    )
-                )
-                continue
-            try:
-                one = _label(raw_key, raw_value)
-            except (ValueError, RecursionError):  # a value too large to print
-                found.append(
-                    _Finding(
+            problem = _label_problem(raw_key, raw_value, where)
+            if problem is None:
+                try:
+                    one = _label(raw_key, raw_value)
+                except (ValueError, RecursionError):  # a value too large to print
+                    problem = _Finding(
                         "snowflake-tag-value-invalid",
                         (str(raw_key),),
                         f"{where}: the label {str(raw_key)!r} holds a value that cannot be "
                         "written as text.",
                         f"Write the value of the label {str(raw_key)!r} as a short string.",
                     )
-                )
+            if problem is not None:
+                found.append(problem)
                 continue
             if one is None:
                 continue
@@ -281,7 +276,51 @@ def _scope(
                 )
             source[name] = raw_key
             labels[name] = value
-    tags.update(labels)
+    return labels
+
+
+def _limit_findings(tags: Mapping[str, str], where: str) -> List[_Finding]:
+    """Values over what a tag holds, and more tags than an object holds."""
+    found = [
+        _Finding(
+            "snowflake-tag-value-too-long",
+            (name,),
+            f"{where}: the value of the Snowflake tag {name} is {len(value)} characters, "
+            f"and a tag value holds at most {MAX_TAG_VALUE}, so it would be cut.",
+            f"Shorten it to {MAX_TAG_VALUE} characters or fewer.",
+        )
+        for name, value in sorted(tags.items())
+        if len(value) > MAX_TAG_VALUE
+    ]
+    # The environment key counts even where no environment is chosen yet (``fluid validate``),
+    # so validate and apply agree on the count.
+    counted = set(tags) | {_name(attribution_keys.KEY_ENV)}
+    if len(counted) > MAX_TAGS_PER_OBJECT:
+        found.append(
+            _Finding(
+                "snowflake-tags-too-many",
+                (),  # one report: the product's objects count first, an expose's repeat them
+                f"{where} would carry {len(counted)} tags, and a Snowflake object holds at most "
+                f"{MAX_TAGS_PER_OBJECT}, so the rest would be dropped without a word.",
+                f"Remove labels from the contract (or the expose) until {MAX_TAGS_PER_OBJECT} or "
+                "fewer tags remain in all; the cost-attribution keys, the product's own tags, "
+                "the classification, jurisdiction, regulation and residency each count as one.",
+            )
+        )
+    return found
+
+
+def _scope(
+    contract: Mapping[str, Any],
+    exposure: Optional[Mapping[str, Any]],
+    where: str,
+    findings: Optional[List[_Finding]],
+) -> Dict[str, str]:
+    """The tags of one scope: the product (``exposure`` is ``None``: every object of it) or
+    one expose's table or view. Problems go to ``findings`` when it is given."""
+    expose: Mapping[str, Any] = exposure if isinstance(exposure, Mapping) else {}
+    found: List[_Finding] = [] if findings is None else findings
+    tags = _label_tags(contract, expose, where, found)
 
     # The labels are read one by one above; this call is for what the contract states besides.
     gov = governance_labels(
@@ -299,43 +338,16 @@ def _scope(
         if value:
             tags[_name(key)] = value
     tags[_name(_KEY_MANAGED_BY)] = _VALUE_MANAGED_BY
-    if expose:
-        version = _text(expose.get("version"))
-        if version:
-            tags[_name(_KEY_EXPOSE_VERSION)] = version
+    version = _text(expose.get("version"))
+    if expose and version:
+        tags[_name(_KEY_EXPOSE_VERSION)] = version
     joined = _tags_list(contract.get("tags"), expose.get("tags"))
     if joined:
         tags[_name(_KEY_TAGS)] = joined
 
     # Last, so nothing the contract writes replaces a cost-attribution key.
     tags.update(tags_for("snowflake", contract))
-
-    for name, value in sorted(tags.items()):
-        if len(value) > MAX_TAG_VALUE:
-            found.append(
-                _Finding(
-                    "snowflake-tag-value-too-long",
-                    (name,),
-                    f"{where}: the value of the Snowflake tag {name} is {len(value)} characters, "
-                    f"and a tag value holds at most {MAX_TAG_VALUE}, so it would be cut.",
-                    f"Shorten it to {MAX_TAG_VALUE} characters or fewer.",
-                )
-            )
-    # The environment key counts even where no environment is chosen yet (``fluid validate``),
-    # so validate and apply agree on the count.
-    counted = set(tags) | {_name(attribution_keys.KEY_ENV)}
-    if len(counted) > MAX_TAGS_PER_OBJECT:
-        found.append(
-            _Finding(
-                "snowflake-tags-too-many",
-                (),  # one report: the product's objects count first, an expose's repeat them
-                f"{where} would carry {len(counted)} tags, and a Snowflake object holds at most "
-                f"{MAX_TAGS_PER_OBJECT}, so the rest would be dropped without a word.",
-                f"Remove labels from the contract (or the expose) until {MAX_TAGS_PER_OBJECT} or "
-                "fewer tags remain in all; the cost-attribution keys, the product's own tags, "
-                "the classification, jurisdiction, regulation and residency each count as one.",
-            )
-        )
+    found.extend(_limit_findings(tags, where))
     return tags
 
 
@@ -623,31 +635,39 @@ def _expose_object(exposure: Mapping[str, Any], cid: str) -> Optional[Tuple[str,
 def import_blocks(
     contract: Mapping[str, Any],
     cid: str,
-    schema_key: str,
+    schema_keys: Sequence[str],
     exposes: Sequence[Mapping[str, Any]],
     other_objects: bool = False,
 ) -> List[ImportBlock]:
     """One best-effort import per tag the emitter writes, so a tag that already exists is adopted.
 
-    ``exposes`` are the exposes whose table or view the emitter writes, and ``other_objects`` is
-    whether planned objects (a task, a stream) come with them; with neither, nothing is tagged.
-    The tags are the ones :func:`emit_tags` writes, planned from the contract alone, so adoption
-    never runs the emitter. Creating a tag over an existing one fails, so each is imported once
-    the schema that holds it is in state (``id_from``): its ``fully_qualified_name`` completes the
-    id. Associations are never imported: creating one sets the tag, which is idempotent.
+    ``schema_keys`` are the schemas the module creates (the home of the tags is the first, as in
+    ``_tag_home``), ``exposes`` the exposes whose table or view the emitter writes, and
+    ``other_objects`` whether planned objects (a task, a stream) come with them; with no schema,
+    or neither, nothing is tagged. The tags are the ones :func:`emit_tags` writes, planned from the
+    contract alone, so adoption never runs the emitter, and never fails the apply: a contract
+    this cannot plan is the emitter's to refuse. Creating a tag over an existing one fails, so
+    each is imported once the schema that holds it is in state (``id_from``): its
+    ``fully_qualified_name`` completes the id. Associations are never imported: creating one sets
+    the tag, which is idempotent.
     """
-    if not exposes and not other_objects:
+    if not schema_keys or (not exposes and not other_objects):
         return []
-    registry = set(tags_for("snowflake", contract))
-    names = set(registry) | set(_scope(contract, None, "", None))
-    for exposure in exposes:
-        names.update(_scope(contract, exposure, "", None))
+    try:
+        registry = set(tags_for("snowflake", contract))
+        names = registry | set(_scope(contract, None, "", None))
+        for exposure in exposes:
+            names.update(_scope(contract, exposure, "", None))
+    except Exception:  # noqa: BLE001 - adoption is best effort; apply reports a real problem
+        _LOG.warning("snowflake: no tag import candidates", exc_info=True)
+        return []
+    home = min(schema_keys)
     return [
         ImportBlock(
             to=f"snowflake_tag.{tag_key(cid, name)}",
             id='{}."' + name + '"',
             best_effort=True,
-            id_from=(f"snowflake_schema.{schema_key}", "fully_qualified_name"),
+            id_from=(f"snowflake_schema.{home}", "fully_qualified_name"),
         )
         for name in sorted(names)
     ]
