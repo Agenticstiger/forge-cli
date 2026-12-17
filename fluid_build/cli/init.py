@@ -33,6 +33,7 @@ from fluid_build.cli.workspace_config import (
     discover_workspace_products,
     find_workspace_root,
     load_workspace_config,
+    product_parent_dir,
     save_workspace_config,
 )
 from fluid_build.util.contract import slugify_identifier
@@ -953,16 +954,7 @@ def _ai_mode(args, logger: logging.Logger) -> int:
         product_name = product_name or "my-data-product"
 
         ws_root = find_workspace_root(Path.cwd())
-        if ws_root:
-            ws_config = load_workspace_config(ws_root)
-            products_dir = (ws_root / ws_config.products_dir).resolve()
-            # Guard against path traversal in products_dir from workspace YAML.
-            try:
-                products_dir.relative_to(ws_root.resolve())
-            except ValueError:
-                products_dir = ws_root
-        else:
-            products_dir = Path.cwd()
+        products_dir = product_parent_dir()
 
         target = products_dir / slugify_identifier(product_name)
         target.mkdir(parents=True, exist_ok=True)
@@ -1163,8 +1155,10 @@ from fluid_build.cli._init_interactive_helpers import (  # noqa: E402,F401
 # functions.
 from fluid_build.cli._init_modes import (  # noqa: E402,F401
     _bridge_init_template_to_forge,
+    _cd_target,
     _finalise_template_product,
     _should_copy_template_entry,
+    _shown,
     blank_mode,
     blueprint_mode,
     demo_mode,
@@ -1314,7 +1308,7 @@ def run_local_pipeline(project_dir: Path, logger: logging.Logger):
     except Exception as e:
         console.print(f"[yellow]⚠️  Could not auto-run pipeline: {e}[/yellow]")
         console.print("You can run it manually:")
-        console.print(f"  [cyan]$ cd {project_dir.name}[/cyan]")
+        console.print(f"  [cyan]$ cd {_cd_target(project_dir)}[/cyan]")
         console.print("  [cyan]$ fluid apply contract.fluid.yaml --provider local[/cyan]")
 
 
@@ -1331,7 +1325,7 @@ def show_success_message(
         if has_dag:
             cprint("\n📅 Airflow DAG created in dags/ folder")
         cprint("\nNext steps:")
-        cprint(f"  $ cd {project_dir.name}")
+        cprint(f"  $ cd {_cd_target(project_dir)}")
         cprint("  $ fluid validate contract.fluid.yaml")
         return
 
@@ -1339,7 +1333,7 @@ def show_success_message(
     console.print(
         Panel(
             f"[bold green]Your data product is ready![/bold green]\n\n"
-            f"Project: [bold cyan]{project_dir.name}/[/bold cyan]",
+            f"Project: [bold cyan]{_shown(project_dir)}/[/bold cyan]",
             title="[bold bright_white]🎉 Success[/bold bright_white]",
             title_align="left",
             border_style="green",
@@ -1373,7 +1367,7 @@ def show_success_message(
     # Concise numbered next-steps — always 3
     console.print()
     console.print("[bold bright_white]Next steps:[/bold bright_white]\n")
-    console.print(f"  [bold yellow]1.[/bold yellow]  [cyan]cd {project_dir.name}[/cyan]")
+    console.print(f"  [bold yellow]1.[/bold yellow]  [cyan]cd {_cd_target(project_dir)}[/cyan]")
     console.print(
         "  [bold yellow]2.[/bold yellow]  [cyan]fluid validate contract.fluid.yaml[/cyan]   [dim]# check the contract[/dim]"
     )

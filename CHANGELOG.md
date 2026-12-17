@@ -135,6 +135,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   integrity against an accidental edit or a stale plan, not authenticity. Anyone who can write
   `plan.json` can recompute them, so they do not show who made a plan. The wording said
   "tamper" and "cryptographic binding". Behaviour and the event names are unchanged.
+- `fluid init --quickstart`, `--blank`, `--template` and `--blueprint`, and `fluid demo`, write the
+  product in the workspace's `products_dir`, as the AI path always did. They wrote `./<name>` in
+  the current folder and ignored the setting. A `products_dir` that leaves the workspace (`..`, an
+  absolute path, a link out), is not a usable folder (itself a file, a link loop, a name too long) or
+  cannot be read is held to the workspace root, with a warning. The next steps name the folder the
+  product is in, quoted for a shell. A workspace that sets no `products_dir` behaves as before:
+  the product goes in the current folder. `--template` now refuses a product folder that is a link,
+  as the other modes do, instead of writing wherever the link points.
 
 ### Security
 
