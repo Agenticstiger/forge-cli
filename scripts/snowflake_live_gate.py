@@ -879,12 +879,14 @@ def _versions() -> Dict[str, str]:
 
         versions["forge"] = str(forge)
     except Exception:  # noqa: BLE001
+        # Versions are best effort: one that cannot be read is left out of the report.
         pass
     try:
         import snowflake.connector as connector
 
         versions["connector"] = str(getattr(connector, "__version__", "unknown"))
     except ImportError:
+        # Without the connector the gate stops at preflight; the report just omits it.
         pass
     tofu = shutil.which("tofu")
     if tofu:
@@ -894,6 +896,7 @@ def _versions() -> Dict[str, str]:
             )
             versions["tofu"] = (done.stdout.splitlines() or ["unknown"])[0]
         except (OSError, subprocess.SubprocessError):
+            # A tofu that will not print its version was already found on PATH: leave it out.
             pass
     return versions
 
