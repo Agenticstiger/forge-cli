@@ -518,13 +518,12 @@ HELD_AS_INSTANTS = frozenset({"DATE", "TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS"
 #: The name of the table a read is held in, on the read's own connection.
 _HELD = "fluid_profile_read"
 
-#: A file's read of at least this many records stays held in DuckDB (:class:`HeldColumns`); a
-#: smaller one comes into Python whole, from the same held table, and its connection is closed.
-#: A held read keeps a DuckDB instance of its own (a few megabytes before any record) and its
-#: table for as long as the read lives. While every column is still measured in Python, a held
-#: read's columns come into Python as well, so holding costs memory and saves none: the line keeps
-#: that cost off small reads, where the instance alone would outweigh the records.
-HOLD_FROM_ROWS = 100_000
+#: From how many records a file's read stays held in DuckDB (:class:`HeldColumns`); ``None``, the
+#: default, holds no read. A read not held comes into Python whole, from the same held table, and
+#: its connection is closed. A held read keeps a DuckDB instance of its own (a few megabytes before
+#: any record) and its table for as long as the read lives; while every column is measured in
+#: Python, its columns come into Python as well, so holding costs memory and saves none.
+HOLD_FROM_ROWS: Optional[int] = None
 
 
 class HeldColumns(Mapping[str, List[Any]]):
@@ -886,10 +885,10 @@ def _read_file_with_duckdb(path: Path, kind: str, columns: Sequence[str]) -> Sou
         rows, held = _fetch_held(
             con, reader, columns, subject=f"{path} could not be read as {kind.upper()}"
         )
-        if rows >= HOLD_FROM_ROWS:
+        if HOLD_FROM_ROWS is not None and rows >= HOLD_FROM_ROWS:
             values = held
         else:
-            # Too small to pay for its instance (HOLD_FROM_ROWS): every column into Python now.
+            # Not held (HOLD_FROM_ROWS): every column into Python now.
             values = {name: held[name] for name in held}
             held.close()
     except BaseException:

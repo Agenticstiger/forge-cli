@@ -4,9 +4,9 @@
 """A file's records are held in DuckDB and brought into Python one column at a time, when asked.
 
 The values a held column gives are the ones the whole read used to give, in the read's order,
-and a read that cannot be read is refused as before. A read smaller than
-``sources.HOLD_FROM_ROWS`` comes into Python whole; these tests hold every read unless they say
-otherwise.
+and a read that cannot be read is refused as before. By default no read is held
+(``sources.HOLD_FROM_ROWS`` is ``None``): every read comes into Python whole. These tests hold
+every read unless they say otherwise.
 """
 
 from __future__ import annotations
@@ -22,6 +22,9 @@ import pytest
 duckdb = pytest.importorskip("duckdb")
 
 from fluid_build.profiler import disclosure, sources  # noqa: E402
+
+#: What a profile holds when nothing sets it, before the fixture below holds every read.
+DEFAULT_HOLD = sources.HOLD_FROM_ROWS
 
 
 @pytest.fixture(autouse=True)
@@ -179,7 +182,7 @@ def test_a_profile_of_a_held_file_is_the_profile_of_the_file_read_whole(
 
     monkeypatch.setattr(sources, "read_columns", noting)
     documents = []
-    for hold in (0, 10**9):
+    for hold in (0, DEFAULT_HOLD):
         monkeypatch.setattr(sources, "HOLD_FROM_ROWS", hold)
         result = profile_exposes(
             contract, [ExposeSource("wide", str(path))], backend=load_backend()
@@ -187,6 +190,33 @@ def test_a_profile_of_a_held_file_is_the_profile_of_the_file_read_whole(
         documents.append(result.canonical)
     assert kinds == [sources.HeldColumns, dict]
     assert documents[0] == documents[1] and b'"order_date"' in documents[0]
+
+
+def test_by_default_a_large_read_comes_into_python_whole_and_closes(tmp_path, monkeypatch):
+    from fluid_build.providers import _duckdb_sandbox
+
+    assert DEFAULT_HOLD is None
+    monkeypatch.setattr(sources, "HOLD_FROM_ROWS", DEFAULT_HOLD)
+    path = tmp_path / "beds.parquet"
+    con = duckdb.connect()
+    try:
+        con.execute(f"COPY (SELECT range AS bed, range % 7 AS row FROM range(100001)) TO '{path}'")
+    finally:
+        con.close()
+    opened = []
+    connect = _duckdb_sandbox.secure_duckdb_connect
+
+    def spy(*args, **kwargs):
+        opened.append(connect(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(_duckdb_sandbox, "secure_duckdb_connect", spy)
+    read = sources.read_columns(str(path), ["bed", "row"])
+    assert type(read.values) is dict and read.row_count == 100001
+    assert read.values["bed"][-1] == 100000 and read.values["row"][:3] == [0, 1, 2]
+    (con,) = opened
+    with pytest.raises(duckdb.ConnectionException):
+        con.execute("SELECT 1")
 
 
 def test_a_view_keeps_the_records_after_the_read_is_gone(parquet):
