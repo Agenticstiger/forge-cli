@@ -65,10 +65,11 @@ def test_listed_names_are_upper_case() -> None:
 
 def test_the_names_agree_with_the_modules_that_read_them() -> None:
     pytest.importorskip("duckdb")
-    from fluid_build.providers._duckdb_sandbox import OPERATOR_DIRS_ENV
+    from fluid_build.providers._duckdb_sandbox import OPERATOR_DIRS_ENV, PATH_CHECK_ENV
     from fluid_build.util.ref_confinement import REF_ROOT_ENV
 
     assert is_protected_env_key(OPERATOR_DIRS_ENV)
+    assert is_protected_env_key(PATH_CHECK_ENV)
     assert is_protected_env_key(REF_ROOT_ENV)
 
 
@@ -76,6 +77,7 @@ def test_the_names_agree_with_the_modules_that_read_them() -> None:
     "name",
     [
         "FLUID_DUCKDB_ALLOWED_DIRS",
+        "FLUID_DUCKDB_PATH_CHECK",
         "FLUID_REF_ROOT",
         "FLUID_SECRETS_FILE",
         "FLUID_OPENLINEAGE_ALLOW_PRIVATE",
