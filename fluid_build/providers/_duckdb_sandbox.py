@@ -50,6 +50,13 @@ What the sandbox can and cannot promise (and why the floor is DuckDB 1.5.0):
   open on anything older.
 * DuckDB 1.5 and 2.x are supported (``duckdb>=1.5.0,<3``). A path a contract declares is
   confined here as it is opened too (:func:`_confine_as_opened`).
+* The DuckDB 2.0 releases (2.0.0 and 2.0.1 so far) check a path against
+  ``allowed_directories`` and ``allowed_paths`` with ``..`` folded by text, before the links in
+  the path are followed, so a path built while the query runs can pass through a link and name
+  a file outside the allowed folders (DuckDB #29765 changes this; no release carries it yet).
+  On those releases a connection that grants local files logs
+  ``duckdb_path_check_folds_dotdot`` once per run, or is refused when the operator sets
+  ``FLUID_DUCKDB_PATH_CHECK=strict`` (:func:`_check_path_release`).
 * A folder the connection may use is checked for links before the connection opens
   (:func:`_refuse_outward_links`). Each folder granted whole is listed without following
   links (and the directory of each single file granted, when the contract's SQL is about to
@@ -280,6 +287,23 @@ LINK_WALK_MAX_ENTRIES_ENV = "FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES"
 
 #: The default for :data:`LINK_WALK_MAX_ENTRIES_ENV`: a few seconds of listing.
 LINK_WALK_DEFAULT_MAX_ENTRIES = 250_000
+
+#: The DuckDB releases that check a path against ``allowed_directories`` and ``allowed_paths``
+#: with ``..`` folded before the links in the path are followed: the 2.0 releases (2.0.0 and
+#: 2.0.1 so far). DuckDB #29765 changes this; it has been on DuckDB's main branch since
+#: 2026-12-03, and no release carries it yet. Releases from 2.1.0 on, the next minor release
+#: that comes from that branch, are taken to carry it.
+FOLDS_DOTDOT_FROM: Tuple[int, int, int] = (2, 0, 0)
+FOLDS_DOTDOT_UNTIL: Tuple[int, int, int] = (2, 1, 0)
+
+#: Operator-only: what a connection that grants local files does on those releases.
+#: ``warn`` (the default) logs once per run, ``strict`` refuses the connection. An
+#: environment variable, not a contract field, and a project ``.env`` cannot set it.
+PATH_CHECK_ENV = "FLUID_DUCKDB_PATH_CHECK"
+
+_PATH_CHECK_MODES = ("warn", "strict")
+#: The DuckDB releases this run has warned about: the warning is given once per run.
+_PATH_CHECK_WARNED: set = set()
 
 #: How long a clean check for links stands for the next connection on the same allowed
 #: folders and files, in seconds. A run opens several connections on one set (``fluid apply``
@@ -1851,6 +1875,60 @@ def _require_supported(module: Any) -> Tuple[int, int, int]:
     return version
 
 
+def folds_dotdot_before_links(version: Tuple[int, int, int]) -> bool:
+    """Whether this DuckDB checks a path with ``..`` folded before the links in it are
+    followed (:data:`FOLDS_DOTDOT_FROM` up to :data:`FOLDS_DOTDOT_UNTIL`)."""
+    return FOLDS_DOTDOT_FROM <= version < FOLDS_DOTDOT_UNTIL
+
+
+def _check_path_release(version: Tuple[int, int, int], allow: "DuckDBAllowlist") -> None:
+    """On a DuckDB that folds ``..`` before links, warn once per run, or refuse when the
+    operator sets ``FLUID_DUCKDB_PATH_CHECK=strict``.
+
+    Only a connection that grants local folders or files is checked: one that grants none
+    has only its own new spill folder, which holds no link, so in-memory work runs as before,
+    and the setting is not read for it. For a connection that grants local files, a value of
+    the setting other than ``warn`` or ``strict`` is refused on every release, without
+    echoing it (an operator may have pasted a secret into the wrong variable).
+    """
+    if not (allow.dirs or allow.paths):
+        return
+    raw = os.environ.get(PATH_CHECK_ENV, "")
+    mode = raw.strip().lower() or "warn"
+    if mode not in _PATH_CHECK_MODES:
+        raise _sandbox_error(
+            what=f"{PATH_CHECK_ENV} is not 'warn' or 'strict'",
+            why="It takes 'warn' (the default) or 'strict'; any other value is refused.",
+            fix=f"Set {PATH_CHECK_ENV} to warn or strict, or unset it.",
+        )
+    if not folds_dotdot_before_links(version):
+        return
+    have = ".".join(str(n) for n in version)
+    why = (
+        f"DuckDB {have} checks a file path against the allowed folders with '..' folded "
+        "before the links in the path are followed, so a path through a link can name a file "
+        "outside them (DuckDB #29765 changes this; no release carries it yet)."
+    )
+    if mode == "strict":
+        raise _sandbox_error(
+            what=(
+                f"DuckDB {have} is refused for a connection to local files "
+                f"({PATH_CHECK_ENV}=strict)"
+            ),
+            why=why,
+            fix="pip install 'duckdb<2' until a DuckDB release carries #29765.",
+        )
+    if have not in _PATH_CHECK_WARNED:
+        _PATH_CHECK_WARNED.add(have)
+        _log.warning(
+            "duckdb_path_check_folds_dotdot: %s Pin duckdb<2 (pip install 'duckdb<2') until a "
+            "release carries the change, or set %s=strict to refuse forge's DuckDB connections "
+            "to local files on this DuckDB.",
+            why,
+            PATH_CHECK_ENV,
+        )
+
+
 def _sql_list(values: Iterable[str]) -> str:
     return "[" + ", ".join(quote_ansi_string_literal(v) for v in values) + "]"
 
@@ -2739,14 +2817,17 @@ def secure_duckdb_connect(
     ``config`` names ``storage_compatibility_version`` itself.
 
     Raises :class:`DuckDBSandboxError` for an older DuckDB, a bad allowlist
-    entry, or a file ``database`` this process already has open (its one
+    entry, a file ``database`` this process already has open (its one
     shared instance is locked, so this connection could not be confined to
-    ``allow``); whatever ``duckdb.connect``, an extension or ``before_lock`` raises
-    is raised as it is, with the connection closed.
+    ``allow``), or, for a connection that grants local files, a DuckDB 2.0 release
+    under ``FLUID_DUCKDB_PATH_CHECK=strict`` or a value of that setting it does not
+    take (:func:`_check_path_release`); whatever ``duckdb.connect``, an extension or
+    ``before_lock`` raises is raised as it is, with the connection closed.
     """
     import duckdb
 
     version = _require_supported(duckdb)
+    _check_path_release(version, allow)
     _refuse_caller_spill_dir(config)
     # Before DuckDB is touched, and outside the open lock: one check per connection.
     _refuse_outward_links(allow)

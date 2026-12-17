@@ -31,6 +31,7 @@ from fluid_build.credentials.dotenv_store import (  # noqa: E402
 
 _KEYS = (
     "FLUID_DUCKDB_ALLOWED_DIRS",
+    "FLUID_DUCKDB_PATH_CHECK",
     "FLUID_REF_ROOT",
     "FLUID_SECRETS_FILE",
     "FLUID_COMMAND_CENTER_URL",
@@ -313,6 +314,24 @@ def test_the_warning_names_each_project_that_sets_a_protected_key(
     assert len(messages) == 2, messages
     assert "FLUID_DUCKDB_ALLOWED_DIRS (.env)" in messages[0]
     assert "FLUID_DUCKDB_ALLOWED_DIRS (.env.local)" in messages[1]
+
+
+def test_a_project_dotenv_cannot_relax_the_duckdb_path_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The operator's ``strict`` stands, and a project file cannot set the check at all."""
+    monkeypatch.setenv("FLUID_DUCKDB_PATH_CHECK", "strict")
+    (tmp_path / ".env").write_text("FLUID_DUCKDB_PATH_CHECK=warn\n")
+    with caplog.at_level(logging.WARNING):
+        hydrate_dotenv(tmp_path)
+    assert os.environ["FLUID_DUCKDB_PATH_CHECK"] == "strict"
+
+    monkeypatch.delenv("FLUID_DUCKDB_PATH_CHECK")
+    reset_dotenv_load_log()
+    with caplog.at_level(logging.WARNING):
+        hydrate_dotenv(tmp_path)
+    assert "FLUID_DUCKDB_PATH_CHECK" not in os.environ
+    assert any("FLUID_DUCKDB_PATH_CHECK" in r.getMessage() for r in _warnings(caplog))
 
 
 def test_a_protected_key_set_in_the_shell_still_applies(
