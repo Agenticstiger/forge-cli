@@ -18,6 +18,7 @@ could cost, not a profile: it forms no output check.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import platform
@@ -301,10 +302,13 @@ def passed(result: Dict[str, Any]) -> bool:
 
 
 def _signal(pid: int, sig: int) -> None:
-    try:
+    """Send *sig* to *pid*, unless it has already exited and been reaped.
+
+    The watchdog and the cleanup path can both signal a run that has just ended on its own; a
+    run that is gone has nothing left to stop, so that is not an error.
+    """
+    with contextlib.suppress(ProcessLookupError):
         os.kill(pid, sig)
-    except ProcessLookupError:
-        pass
 
 
 def peak_bytes(ru_maxrss: int) -> int:
