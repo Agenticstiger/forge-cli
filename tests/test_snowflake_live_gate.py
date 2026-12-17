@@ -223,7 +223,7 @@ class TestTheRunsFamily:
 
 
 class TestSweep:
-    def test_drops_the_runs_family_the_session_role_owns_and_nothing_else(self):
+    def test_drops_the_family_the_session_role_owns_and_reports_the_rest_of_the_family(self):
         conn = _Conn(_account())
         result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
         assert sorted(result.dropped) == sorted(
@@ -235,10 +235,12 @@ class TestSweep:
                 f"{FAMILY}_LIVE_HP_WH_01234567",
             ]
         )
-        assert result.clean and result.left == [] and conn.closed
+        foreign = f"{FAMILY}_POLICY_FFFFFF"
+        assert result.left == [f"DATABASE {foreign} (owned by another role, not dropped)"]
+        assert not result.clean and conn.closed
         assert sorted(conn.names("DATABASES")) == sorted(
             [
-                f"{FAMILY}_POLICY_FFFFFF",
+                foreign,
                 "FLUID_GATE_77AA00_LIVE_000000",
                 f"{FAMILY}XYZ",
                 "FLUID_IACTEST_3F9A1C_0123456789",
@@ -320,8 +322,34 @@ class TestSweep:
         result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
         assert f"SHOW EXTERNAL VOLUMES LIKE '{FAMILY}%'" in conn.statements
         assert f'SHOW GRANTS ON EXTERNAL VOLUME "{mine}"' in conn.statements
-        assert result.dropped == [mine] and result.left == [] and result.clean
+        assert result.dropped == [mine] and not result.clean
+        assert result.left == [f"EXTERNAL VOLUME {theirs} (owned by another role, not dropped)"]
         assert conn.names("EXTERNAL VOLUMES") == [theirs]
+
+    def test_a_family_object_of_another_owner_is_not_dropped_and_is_reported(self):
+        theirs = [(f"{FAMILY}_A", "SOMEONE_ELSE")]
+        conn = _Conn({"DATABASES": theirs, "ROLES": theirs, "WAREHOUSES": theirs})
+        result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        assert not [s for s in conn.statements if s.startswith("DROP ")]
+        assert result.dropped == [] and not result.clean
+        assert result.left == [
+            f"DATABASE {FAMILY}_A (owned by another role, not dropped)",
+            f"ROLE {FAMILY}_A (owned by another role, not dropped)",
+            f"WAREHOUSE {FAMILY}_A (owned by another role, not dropped)",
+        ]
+        assert "as the role that made the objects" in gate._sweep_line(result)
+
+    def test_an_object_of_another_owner_without_the_family_is_neither_dropped_nor_reported(self):
+        others = [
+            ("LIBRARY_ARCHIVE", "SOMEONE_ELSE"),
+            (f"{FAMILY.lower()}_x", "SOMEONE_ELSE"),
+            ("FLUID_GATE_77AA00_LIVE_000000", "SOMEONE_ELSE"),
+            (f"{FAMILY}XYZ", "SOMEONE_ELSE"),
+        ]
+        conn = _Conn({"DATABASES": others})
+        result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        assert not [s for s in conn.statements if s.startswith("DROP ")]
+        assert result.left == [] and result.clean
 
     def test_an_external_volume_that_cannot_be_dropped_is_left_and_fails_the_sweep(self):
         stuck = f"{FAMILY}_VOL_STUCK"
@@ -540,6 +568,8 @@ def run(monkeypatch, tmp_path):
 
     monkeypatch.setattr(gate, "run_tier", _tier)
     monkeypatch.setattr(gate, "sweep_family", _sweep)
+    seen["conn"] = _Conn(_account())  # what the role check of ``--sweep-only`` signs in to
+    monkeypatch.setattr(gate, "open_connection", lambda _environ: seen["conn"])
     for name, value in _SETTINGS.items():
         monkeypatch.setenv(name, value)
     seen["behaviour"] = behaviour
@@ -681,6 +711,27 @@ class TestTheGate:
         assert run["sweeps"] == [FAMILY] and run["tiers"] == []
         run["behaviour"]["sweep"] = gate.SweepResult(FAMILY, left=["x"])
         assert _main(run, "--sweep-only", RUN.lower()) == 3
+
+    @pytest.mark.parametrize("role", ["ACCOUNTADMIN", "ORGADMIN", "SECURITYADMIN"])
+    def test_sweep_only_under_an_admin_role_refuses_before_it_sweeps(self, run, role, capsys):
+        run["conn"].role = role
+        assert _main(run, "--sweep-only", FAMILY) == 2
+        shown = capsys.readouterr()
+        assert run["sweeps"] == [] and role in shown.err and "admin role" in shown.err
+        assert ACCOUNT not in shown.out + shown.err and "sentinel-user" not in shown.out + shown.err
+        assert "/sentinel/key.p8" not in shown.out + shown.err
+
+    def test_sweep_only_names_the_class_of_a_sign_in_failure_and_does_not_sweep(
+        self, run, monkeypatch, capsys
+    ):
+        def _refused(_environ):
+            raise ConnectionError(f"account {ACCOUNT} is locked")
+
+        monkeypatch.setattr(gate, "open_connection", _refused)
+        assert _main(run, "--sweep-only", FAMILY) == 2
+        shown = capsys.readouterr()
+        assert run["sweeps"] == [] and "ConnectionError" in shown.err
+        assert ACCOUNT not in shown.out + shown.err
 
     @pytest.mark.parametrize("bad", ["FLUID_IACTEST", "FLUID_GATE_", "%", "FLUID_GATE_ZZZZZZ"])
     def test_sweep_only_refuses_a_name_that_is_not_a_gate_family(self, run, bad, capsys):

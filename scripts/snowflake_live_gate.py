@@ -25,7 +25,9 @@ holds the account's credentials. What it adds to running the live test files by 
   registry outage during ``tofu init`` turns a failure into a skip in ``tests/iac``);
 * each file of each tier must contribute a passing test;
 * the sweep runs last, also after a failure or an interrupt, drops what carries the run's
-  family and that the session role owns, then lists again: anything left fails the gate;
+  family and that the session role owns, then lists the whole family again, whoever owns it:
+  anything left fails the gate. ``--sweep-only`` refuses an admin role, like the gate itself,
+  and must run as the role that made the objects;
 * a report (commit, versions, per-tier counts, sweep) is written under
   ``build/snowflake-live-gate/<run>/``. It holds no credential and no account id.
 
@@ -341,18 +343,44 @@ def preflight(
         problems.append(f"sign-in failed ({type(exc).__name__}); check the SNOWFLAKE_* settings")
         return problems, facts
     try:
-        cur = conn.cursor()
-        try:
-            cur.execute("SELECT CURRENT_ROLE()")
-            role = str(cur.fetchall()[0][0])
-        finally:
-            cur.close()
+        role, role_problems = check_session_role(conn)
     finally:
         conn.close()
     facts["role"] = role
+    problems.extend(role_problems)
+    return problems, facts
+
+
+def check_session_role(conn: Any) -> Tuple[str, List[str]]:
+    """``(role, problems)``: the session role, and why the gate must not run as it."""
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT CURRENT_ROLE()")
+        role = str(cur.fetchall()[0][0])
+    finally:
+        cur.close()
+    problems: List[str] = []
     if role.upper() in FORBIDDEN_ROLES:
         problems.append(f"the session role is {role}; the gate never runs as an admin role")
-    return problems, facts
+    return role, problems
+
+
+def refuse_unsafe_session(
+    environ: Mapping[str, str],
+    *,
+    connect: Optional[Callable[[Mapping[str, str]], Any]] = None,
+) -> List[str]:
+    """What stops a sweep on its own (``--sweep-only``): the same role check as ``preflight``."""
+    try:
+        conn = (connect or open_connection)(environ)
+    except Exception as exc:  # noqa: BLE001 - the class only: a message can name the account
+        return [f"sign-in failed ({type(exc).__name__}); check the SNOWFLAKE_* settings"]
+    try:
+        return check_session_role(conn)[1]
+    except Exception as exc:  # noqa: BLE001
+        return [f"the role check failed ({type(exc).__name__})"]
+    finally:
+        conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -576,6 +604,10 @@ _KINDS = (
 )
 
 
+#: Said after the name of a family object the session role does not own.
+_NOT_OWNED = "(owned by another role, not dropped)"
+
+
 @dataclass
 class SweepResult:
     family: str
@@ -614,16 +646,24 @@ def _owns_by_grant(conn: Any, kind: _Kind, name: str, role: str) -> bool:
     )
 
 
-def _listing(conn: Any, family: str, role: str, kind: _Kind) -> List[str]:
-    """The names of one kind that carry the family and that ``role`` owns."""
+def _family_listing(conn: Any, family: str, role: str, kind: _Kind) -> List[Tuple[str, bool]]:
+    """``(name, owned)`` of every object of one kind that carries the family.
+
+    ``owned`` is whether ``role`` owns it.
+    """
     rows = _rows(conn, kind.show.format(like=f"{family}%"))
     # ``_`` is a one-character wildcard in LIKE, and LIKE ignores case: the exact prefix, in
     # the exact case, is decided here, so a quoted look-alike in another case is never dropped.
     names = [str(row["name"]) for row in rows if str(row.get("name", "")).startswith(f"{family}_")]
     if kind.owner_from_grants:
-        return [name for name in names if _owns_by_grant(conn, kind, name, role)]
+        return [(name, _owns_by_grant(conn, kind, name, role)) for name in names]
     owners = {str(row["name"]): str(row.get("owner") or "") for row in rows}
-    return [name for name in names if owners[name] == role]
+    return [(name, owners[name] == role) for name in names]
+
+
+def _listing(conn: Any, family: str, role: str, kind: _Kind) -> List[str]:
+    """The names of one kind that carry the family and that ``role`` owns: what is dropped."""
+    return [name for name, owned in _family_listing(conn, family, role, kind) if owned]
 
 
 def sweep_family(
@@ -632,7 +672,7 @@ def sweep_family(
     *,
     connect: Callable[[Mapping[str, str]], Any] = open_connection,
 ) -> SweepResult:
-    """Drop what carries ``family`` and the session role owns, then list again."""
+    """Drop what carries ``family`` and the session role owns, then list the whole family again."""
     if not _FAMILY_RE.fullmatch(family):
         raise ValueError(f"refusing to sweep {family!r}: not a gate family")
     result = SweepResult(family)
@@ -659,8 +699,11 @@ def sweep_family(
                     result.dropped.append(name)
                 finally:
                     cur.close()
+        # What is left counts the whole family, whoever owns it: an object this role may not
+        # drop is still an object the run left behind.
         for kind in _KINDS:
-            result.left.extend(_listing(conn, family, role, kind))
+            for name, owned in _family_listing(conn, family, role, kind):
+                result.left.append(name if owned else f"{kind.label.upper()} {name} {_NOT_OWNED}")
     except Exception as exc:  # noqa: BLE001
         result.error = f"the sweep stopped ({type(exc).__name__})"
     finally:
@@ -810,6 +853,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         except ValueError as exc:
             print(exc, file=sys.stderr)
             return 2
+        refused = refuse_unsafe_session(os.environ)
+        if refused:
+            print("The sweep cannot start:", file=sys.stderr)
+            for problem in refused:
+                print(f"  - {scrub(problem, os.environ)}", file=sys.stderr)
+            return 2
         swept = sweep_family(os.environ, family)
         print(_sweep_line(swept))
         return 0 if swept.clean else 3
@@ -923,6 +972,10 @@ def _sweep_line(sweep: SweepResult) -> str:
         )
     if sweep.left:
         parts.append(f"{len(sweep.left)} left: " + ", ".join(sweep.left))
+    if any(entry.endswith(_NOT_OWNED) for entry in sweep.left):
+        parts.append(
+            f"run --sweep-only {sweep.family} as the role that made the objects to drop them"
+        )
     if sweep.error:
         parts.append(sweep.error)
     if sweep.clean:
