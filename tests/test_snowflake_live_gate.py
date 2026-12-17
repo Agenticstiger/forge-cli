@@ -1,0 +1,1216 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for ``scripts/snowflake_live_gate.py``, the release gate for the live Snowflake tests.
+
+The gate decides whether a release has been proven against a real account, so each rule it
+states is pinned here with a fake connection: no account, no tofu, no network. The rules:
+
+* every live harness names its objects from the run's family, so the sweep can be exact;
+* a skipped or failed live test, or a live file that proved nothing, fails the gate;
+* the sweep runs last, also after a failure or an interrupt, and drops only what carries the
+  run's family and the session role owns;
+* nothing it prints or writes holds a credential or an account id;
+* a live test file the gate does not know about fails this suite.
+"""
+
+from __future__ import annotations
+
+import getpass
+import importlib.util
+import json
+import re
+import signal
+import sys
+import types
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[1]
+_SCRIPT = _ROOT / "scripts" / "snowflake_live_gate.py"
+_spec = importlib.util.spec_from_file_location("snowflake_live_gate", _SCRIPT)
+assert _spec and _spec.loader
+gate = importlib.util.module_from_spec(_spec)
+sys.modules["snowflake_live_gate"] = gate
+_spec.loader.exec_module(gate)
+_REAL_RUN_TIER = gate.run_tier  # the fixtures below replace it on the module
+
+RUN = "3F9A1C"
+FAMILY = f"FLUID_GATE_{RUN}"
+ROLE = "FLUID_IACTEST"
+# Test values only: the secrets a leak check looks for.
+SECRET = "sentinel-passphrase-value"  # pragma: allowlist secret
+ACCOUNT = "SENTINELORG-SENTINELACCT"
+
+
+# ---------------------------------------------------------------------------
+# A connection that answers SHOW and DROP the way the gate reads them
+# ---------------------------------------------------------------------------
+
+_SHOW = re.compile(r"SHOW (DATABASES|ROLES|WAREHOUSES|EXTERNAL VOLUMES) LIKE '(.*)'")
+_GRANTS = re.compile(r'SHOW GRANTS ON EXTERNAL VOLUME "(.*)"')
+_DROP = re.compile(r'DROP (DATABASE|ROLE|WAREHOUSE|EXTERNAL VOLUME) IF EXISTS "(.*)"')
+_KIND_OF = {
+    "DATABASE": "DATABASES",
+    "ROLE": "ROLES",
+    "WAREHOUSE": "WAREHOUSES",
+    "EXTERNAL VOLUME": "EXTERNAL VOLUMES",
+}
+_KINDS = tuple(_KIND_OF.values())
+
+
+def _like(name: str, pattern: str) -> bool:
+    """Snowflake's LIKE: ``%`` any run, ``_`` any one character, ignoring case."""
+    regex = "".join(".*" if c == "%" else "." if c == "_" else re.escape(c) for c in pattern)
+    return re.fullmatch(regex, name, re.IGNORECASE) is not None
+
+
+class _Cursor:
+    def __init__(self, conn: "_Conn") -> None:
+        self.conn = conn
+        self.description: Any = None
+        self._rows: List[Tuple[Any, ...]] = []
+
+    def execute(self, sql: str) -> None:
+        self.conn.statements.append(sql)
+        self.description, self._rows = None, []
+        show, grants, drop = _SHOW.fullmatch(sql), _GRANTS.fullmatch(sql), _DROP.fullmatch(sql)
+        if sql == "SELECT CURRENT_ROLE()":
+            self.description, self._rows = [("CURRENT_ROLE()",)], [(self.conn.role,)]
+        elif show:
+            kind, pattern = show.group(1), show.group(2)
+            matching = [o for o in self.conn.objects[kind] if _like(o[0], pattern)]
+            if kind == "EXTERNAL VOLUMES":  # the listing has no owner column
+                self.description = [("name",), ("allow_writes",), ("comment",)]
+                self._rows = [(name, "true", "") for name, _owner in matching]
+            else:
+                self.description = [("created_on",), ("name",), ("owner",)]
+                self._rows = [("2026-12-17", name, owner) for name, owner in matching]
+        elif grants:
+            name = grants.group(1).replace('""', '"')
+            self.description = [("privilege",), ("granted_on",), ("name",), ("grantee_name",)]
+            self._rows = [("USAGE", "EXTERNAL_VOLUME", name, "A_READER")] + [
+                ("OWNERSHIP", "EXTERNAL_VOLUME", name, owner)
+                for volume, owner in self.conn.objects["EXTERNAL VOLUMES"]
+                if volume == name
+            ]
+        elif drop:
+            name = drop.group(2).replace('""', '"')
+            if name in self.conn.refuse:
+                raise RuntimeError(f"insufficient privileges on account {ACCOUNT}")
+            group = _KIND_OF[drop.group(1)]
+            self.conn.objects[group] = [o for o in self.conn.objects[group] if o[0] != name]
+
+    def fetchall(self) -> List[Tuple[Any, ...]]:
+        return list(self._rows)
+
+    def close(self) -> None:
+        return None
+
+
+class _Conn:
+    def __init__(self, objects: Dict[str, List[Tuple[str, str]]], role: str = ROLE) -> None:
+        self.objects = {kind: list(objects.get(kind, [])) for kind in _KINDS}
+        self.role = role
+        self.statements: List[str] = []
+        self.refuse: set = set()
+        self.closed = False
+
+    def cursor(self) -> _Cursor:
+        return _Cursor(self)
+
+    def close(self) -> None:
+        self.closed = True
+
+    def names(self, kind: str) -> List[str]:
+        return [name for name, _owner in self.objects[kind]]
+
+
+def _account() -> Dict[str, List[Tuple[str, str]]]:
+    return {
+        "DATABASES": [
+            (f"{FAMILY}_AB12CD_0123456789", ROLE),  # the IaC tier's database
+            (f"{FAMILY}_LIVE_0A0A0A", ROLE),  # the shared helper's
+            (f"{FAMILY}_POLICY_ABCDEF", ROLE),  # the policy test's
+            (f"{FAMILY}_POLICY_FFFFFF", "SOMEONE_ELSE"),  # another role's: not ours to drop
+            ("FLUID_GATE_77AA00_LIVE_000000", ROLE),  # another run
+            (f"{FAMILY}XYZ", ROLE),  # LIKE lists it, the family does not own it
+            ("FLUID_IACTEST_3F9A1C_0123456789", ROLE),  # a lane's own run
+            ("LIBRARY_ARCHIVE", ROLE),
+        ],
+        "ROLES": [(f"{FAMILY}_LIVE_0A0A0A_READER", ROLE), ("FLUID_IACTEST", "ACCOUNTADMIN")],
+        "WAREHOUSES": [(f"{FAMILY}_LIVE_HP_WH_01234567", ROLE), ("FLUID_IACTEST_WH", "SYSADMIN")],
+    }
+
+
+def _connect(conn: _Conn):
+    return lambda _environ: conn
+
+
+# ---------------------------------------------------------------------------
+# One family names every object of a run
+# ---------------------------------------------------------------------------
+
+
+class TestTheRunsFamily:
+    @pytest.mark.parametrize("bad", ["", "3f9a1c", "3F9A1", "3F9A1CD", "3F9A1G", "../x", "3F9A1C%"])
+    def test_a_run_id_is_six_upper_case_hex_digits(self, bad):
+        with pytest.raises(ValueError):
+            gate.family_for(bad)
+
+    def test_a_new_run_id_is_accepted_by_the_family_rule(self):
+        for _ in range(20):
+            assert gate.family_for(gate.new_run()).startswith("FLUID_GATE_")
+
+    def test_every_harness_names_its_objects_from_the_family(self, monkeypatch):
+        """The names the three harnesses build all start with ``<family>_``, which is what lets
+        the sweep be exact: it drops the family and touches nothing of a lane's own run."""
+        from tests._infrastructure import live_snowflake
+        from tests.iac._live_names import LiveNames
+
+        env = gate.run_environment({"PATH": "/bin"}, RUN)
+        assert env["FLUID_IAC_LIVE_SNOWFLAKE"] == "1"
+        for name in ("FLUID_SNOWFLAKE_TEST_PREFIX", "FLUID_POLICY_LIVE_DB_PREFIX"):
+            assert env[name].startswith(f"{FAMILY}_")
+
+        iac = LiveNames.for_this_process(env)
+        for database in (iac.snowflake_database(), iac.snowflake_database("CAPPROBE")):
+            assert database.startswith(f"{FAMILY}_")
+
+        monkeypatch.setenv("FLUID_SNOWFLAKE_TEST_PREFIX", env["FLUID_SNOWFLAKE_TEST_PREFIX"])
+        assert live_snowflake.database_name().startswith(f"{FAMILY}_")
+        assert live_snowflake.name_prefix().startswith(f"{FAMILY}_")
+        # the policy test names its database ``<prefix>_<hex>``
+        assert f"{env['FLUID_POLICY_LIVE_DB_PREFIX']}_ABCDEF".startswith(f"{FAMILY}_")
+
+    def test_the_account_is_derived_from_the_organization_and_account_names(self):
+        env = gate.run_environment(
+            {
+                "SNOWFLAKE_ORGANIZATION_NAME": "SENTINELORG",
+                "SNOWFLAKE_ACCOUNT_NAME": "SENTINELACCT",
+            },
+            RUN,
+        )
+        assert env["SNOWFLAKE_ACCOUNT"] == ACCOUNT
+
+    def test_an_explicit_account_is_left_alone(self):
+        base = {
+            "SNOWFLAKE_ACCOUNT": "explicit-account",
+            "SNOWFLAKE_ORGANIZATION_NAME": "SENTINELORG",
+            "SNOWFLAKE_ACCOUNT_NAME": "SENTINELACCT",
+        }
+        assert gate.run_environment(base, RUN)["SNOWFLAKE_ACCOUNT"] == "explicit-account"
+        assert "SNOWFLAKE_ACCOUNT" not in gate.run_environment({}, RUN)
+
+    def test_the_run_environment_keeps_the_callers_settings_and_caps_threads(self):
+        env = gate.run_environment({"SNOWFLAKE_USER": "someone", "OMP_NUM_THREADS": "4"}, RUN)
+        assert env["SNOWFLAKE_USER"] == "someone"
+        assert env["OMP_NUM_THREADS"] == "4"  # an operator's own cap stands
+        assert env["MKL_NUM_THREADS"] == "1"
+
+
+# ---------------------------------------------------------------------------
+# The sweep
+# ---------------------------------------------------------------------------
+
+
+class TestSweep:
+    def test_drops_the_runs_family_the_session_role_owns_and_nothing_else(self):
+        conn = _Conn(_account())
+        result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        assert sorted(result.dropped) == sorted(
+            [
+                f"{FAMILY}_AB12CD_0123456789",
+                f"{FAMILY}_LIVE_0A0A0A",
+                f"{FAMILY}_POLICY_ABCDEF",
+                f"{FAMILY}_LIVE_0A0A0A_READER",
+                f"{FAMILY}_LIVE_HP_WH_01234567",
+            ]
+        )
+        assert result.clean and result.left == [] and conn.closed
+        assert sorted(conn.names("DATABASES")) == sorted(
+            [
+                f"{FAMILY}_POLICY_FFFFFF",
+                "FLUID_GATE_77AA00_LIVE_000000",
+                f"{FAMILY}XYZ",
+                "FLUID_IACTEST_3F9A1C_0123456789",
+                "LIBRARY_ARCHIVE",
+            ]
+        )
+        assert conn.names("ROLES") == ["FLUID_IACTEST"]
+        assert conn.names("WAREHOUSES") == ["FLUID_IACTEST_WH"]
+        assert f'DROP DATABASE IF EXISTS "{FAMILY}_LIVE_0A0A0A"' in conn.statements
+
+    def test_an_object_that_cannot_be_dropped_is_left_and_fails_the_sweep(self):
+        conn = _Conn(_account())
+        stuck = f"{FAMILY}_LIVE_0A0A0A"
+        conn.refuse.add(stuck)
+        result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        assert result.failed == [(stuck, "RuntimeError")]
+        assert stuck in result.left and not result.clean
+        assert ACCOUNT not in repr(result)  # the service's message never reaches the result
+
+    def test_a_sign_in_failure_is_reported_by_class_only(self):
+        def _refused(_environ):
+            raise ConnectionError(f"account {ACCOUNT} is locked")
+
+        result = gate.sweep_family({}, FAMILY, connect=_refused)
+        assert not result.clean and "ConnectionError" in result.error
+        assert ACCOUNT not in repr(result)
+
+    @pytest.mark.parametrize(
+        "family",
+        ["FLUID_IACTEST", "FLUID_GATE_", "FLUID_GATE_XYZ", "FLUID_GATE_3f9a1c", "fluid_gate_3F9A1C"]
+        + ["FLUID_GATE_3F9A1C%", "FLUID_GATE_3F9A1C_X", "", "%"],
+    )
+    def test_it_refuses_a_name_that_is_not_a_gate_family(self, family):
+        conn = _Conn(_account())
+        with pytest.raises(ValueError):
+            gate.sweep_family({}, family, connect=_connect(conn))
+        assert conn.statements == []
+
+    def test_an_empty_account_is_clean(self):
+        conn = _Conn({"DATABASES": [], "ROLES": [], "WAREHOUSES": []})
+        assert gate.sweep_family({}, FAMILY, connect=_connect(conn)).clean
+
+    def test_a_name_with_a_double_quote_is_dropped_with_the_quote_doubled(self):
+        name = f'{FAMILY}_A"B'
+        conn = _Conn({"DATABASES": [(name, ROLE)]})
+        result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        assert f'DROP DATABASE IF EXISTS "{FAMILY}_A""B"' in conn.statements
+        assert result.dropped == [name] and result.clean
+
+    def test_a_lower_or_mixed_case_look_alike_is_never_dropped(self):
+        look_alikes = [(f"{FAMILY.lower()}_x", ROLE), (f"Fluid_Gate_{RUN}_y", ROLE)]
+        conn = _Conn({"DATABASES": look_alikes, "ROLES": look_alikes})
+        result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        assert result.dropped == [] and result.clean
+        assert not [s for s in conn.statements if s.startswith("DROP ")]
+        assert conn.names("DATABASES") == [name for name, _ in look_alikes]
+
+    def test_the_drop_order_is_databases_then_external_volumes_roles_warehouses(self):
+        conn = _Conn(
+            {
+                "WAREHOUSES": [(f"{FAMILY}_W", ROLE)],
+                "ROLES": [(f"{FAMILY}_R", ROLE)],
+                "EXTERNAL VOLUMES": [(f"{FAMILY}_V", ROLE)],
+                "DATABASES": [(f"{FAMILY}_D", ROLE)],
+            }
+        )
+        gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        drops = [s for s in conn.statements if s.startswith("DROP ")]
+        assert drops == [
+            f'DROP DATABASE IF EXISTS "{FAMILY}_D"',
+            f'DROP EXTERNAL VOLUME IF EXISTS "{FAMILY}_V"',
+            f'DROP ROLE IF EXISTS "{FAMILY}_R"',
+            f'DROP WAREHOUSE IF EXISTS "{FAMILY}_W"',
+        ]
+
+    def test_an_external_volume_is_listed_with_like_and_owned_by_grant(self):
+        mine, theirs = f"{FAMILY}_VOL_MINE", f"{FAMILY}_VOL_THEIRS"
+        conn = _Conn({"EXTERNAL VOLUMES": [(mine, ROLE), (theirs, "SOMEONE_ELSE")]})
+        result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        assert f"SHOW EXTERNAL VOLUMES LIKE '{FAMILY}%'" in conn.statements
+        assert f'SHOW GRANTS ON EXTERNAL VOLUME "{mine}"' in conn.statements
+        assert result.dropped == [mine] and result.left == [] and result.clean
+        assert conn.names("EXTERNAL VOLUMES") == [theirs]
+
+    def test_an_external_volume_that_cannot_be_dropped_is_left_and_fails_the_sweep(self):
+        stuck = f"{FAMILY}_VOL_STUCK"
+        conn = _Conn({"EXTERNAL VOLUMES": [(stuck, ROLE)]})
+        conn.refuse.add(stuck)
+        result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        assert result.left == [stuck] and not result.clean
+
+
+# ---------------------------------------------------------------------------
+# Starting: what stops the gate, said without a value
+# ---------------------------------------------------------------------------
+
+_SETTINGS = {
+    "SNOWFLAKE_ACCOUNT": ACCOUNT,
+    "SNOWFLAKE_USER": "sentinel-user",
+    "SNOWFLAKE_ROLE": ROLE,
+    "SNOWFLAKE_WAREHOUSE": "SENTINEL_WH",
+    "SNOWFLAKE_PRIVATE_KEY_PATH": "/sentinel/key.p8",
+    "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE": SECRET,
+}
+
+
+@pytest.fixture()
+def tools(monkeypatch):
+    """tofu on PATH, a connector module, and a clean tree: what a ready machine has."""
+    monkeypatch.setattr(gate.shutil, "which", lambda name: f"/usr/bin/{name}")
+    package = types.ModuleType("snowflake")
+    package.connector = types.ModuleType("snowflake.connector")  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "snowflake", package)
+    monkeypatch.setitem(sys.modules, "snowflake.connector", package.connector)
+    monkeypatch.setattr(gate, "git_state", lambda: {"commit": "abc123", "dirty": False})
+
+
+class TestPreflight:
+    def test_a_ready_machine_has_no_problem_and_the_role_is_read(self, tools):
+        problems, facts = gate.preflight(
+            _SETTINGS, allow_dirty=False, connect=_connect(_Conn(_account()))
+        )
+        assert problems == [] and facts["role"] == ROLE and facts["commit"] == "abc123"
+
+    def test_missing_settings_are_named_and_no_value_is_printed(self, tools):
+        env = {k: v for k, v in _SETTINGS.items() if k not in {"SNOWFLAKE_ROLE", "SNOWFLAKE_USER"}}
+        problems, _facts = gate.preflight(env, allow_dirty=False, connect=_connect(_Conn({})))
+        text = " ".join(problems)
+        assert "SNOWFLAKE_ROLE" in text and "SNOWFLAKE_USER" in text
+        assert SECRET not in text and ACCOUNT not in text
+
+    @pytest.mark.parametrize("role", ["ACCOUNTADMIN", "accountadmin", "ORGADMIN", "SECURITYADMIN"])
+    def test_an_admin_role_is_refused(self, tools, role):
+        conn = _Conn(_account(), role=role)
+        problems, _facts = gate.preflight(_SETTINGS, allow_dirty=False, connect=_connect(conn))
+        assert any("admin role" in p for p in problems)
+
+    def test_a_dirty_tree_is_refused_unless_allowed(self, tools, monkeypatch):
+        monkeypatch.setattr(gate, "git_state", lambda: {"commit": "abc123", "dirty": True})
+        refused, _ = gate.preflight(_SETTINGS, allow_dirty=False, connect=_connect(_Conn({})))
+        assert any("uncommitted" in p for p in refused)
+        allowed, facts = gate.preflight(_SETTINGS, allow_dirty=True, connect=_connect(_Conn({})))
+        assert allowed == [] and facts["dirty"] is True
+
+    def test_a_missing_tofu_is_named(self, tools, monkeypatch):
+        monkeypatch.setattr(gate.shutil, "which", lambda name: None)
+        problems, _ = gate.preflight(_SETTINGS, allow_dirty=False, connect=_connect(_Conn({})))
+        assert any("tofu" in p for p in problems)
+
+    def test_a_sign_in_failure_names_the_class_only(self, tools):
+        def _refused(_environ):
+            raise PermissionError(f"{ACCOUNT} rejected the key {SECRET}")
+
+        problems, _ = gate.preflight(_SETTINGS, allow_dirty=False, connect=_refused)
+        text = " ".join(problems)
+        assert "PermissionError" in text and ACCOUNT not in text and SECRET not in text
+
+
+# ---------------------------------------------------------------------------
+# Reading what a tier did
+# ---------------------------------------------------------------------------
+
+_IAC = gate.Tier("iac", ("tests/iac/test_a.py", "tests/iac/test_b.py"))
+
+
+def _junit(tmp_path: Path, body: str) -> Path:
+    path = tmp_path / "tier.xml"
+    path.write_text(f'<?xml version="1.0"?><testsuites><testsuite>{body}</testsuite></testsuites>')
+    return path
+
+
+def _case(module: str, name: str, outcome: str = "") -> str:
+    return f'<testcase classname="{module}" name="{name}">{outcome}</testcase>'
+
+
+class TestEvaluate:
+    def test_junit_outcomes_are_read(self, tmp_path):
+        report = _junit(
+            tmp_path,
+            _case("tests.iac.test_a", "t1")
+            + _case("tests.iac.test_a", "t2", '<skipped message="opt-in"/>')
+            + _case("tests.iac.test_a", "t3", "<failure/>")
+            + _case("tests.iac.test_a", "t4", "<error/>"),
+        )
+        cases = gate.read_junit(report)
+        assert [c.status for c in cases] == ["passed", "skipped", "failed", "failed"]
+        assert cases[1].detail == "opt-in"
+
+    def test_every_file_passing_proves_the_tier(self, tmp_path):
+        cases = gate.read_junit(
+            _junit(tmp_path, _case("tests.iac.test_a", "t") + _case("tests.iac.test_b.TestB", "t"))
+        )
+        assert gate.evaluate(_IAC, cases, allow_skips=False) == []
+
+    def test_a_skipped_live_test_fails_the_tier(self, tmp_path):
+        cases = gate.read_junit(
+            _junit(
+                tmp_path,
+                _case("tests.iac.test_a", "t")
+                + _case("tests.iac.test_b", "t")
+                + _case("tests.iac.test_b", "u", '<skipped message="provider registry outage"/>'),
+            )
+        )
+        problems = gate.evaluate(_IAC, cases, allow_skips=False)
+        assert len(problems) == 1 and "skipped" in problems[0] and "registry outage" in problems[0]
+        assert gate.evaluate(_IAC, cases, allow_skips=True) == []
+
+    def test_a_file_that_contributed_no_passing_test_fails_the_tier(self, tmp_path):
+        cases = gate.read_junit(
+            _junit(
+                tmp_path,
+                _case("tests.iac.test_a", "t")
+                + _case("tests.iac.test_b", "t", '<skipped message="no credential"/>'),
+            )
+        )
+        problems = gate.evaluate(_IAC, cases, allow_skips=True)
+        assert problems == ["tests/iac/test_b.py contributed no passing test"]
+
+    def test_a_longer_file_name_does_not_stand_in_for_the_file(self, tmp_path):
+        cases = gate.read_junit(
+            _junit(
+                tmp_path,
+                _case("tests.iac.test_a", "t") + _case("tests.iac.test_b_extra", "t"),
+            )
+        )
+        assert "tests/iac/test_b.py contributed no passing test" in gate.evaluate(
+            _IAC, cases, allow_skips=False
+        )
+
+    def test_a_failure_is_counted(self, tmp_path):
+        cases = gate.read_junit(
+            _junit(
+                tmp_path,
+                _case("tests.iac.test_a", "t")
+                + _case("tests.iac.test_b", "t")
+                + _case("tests.iac.test_b", "u", "<failure/>"),
+            )
+        )
+        assert gate.evaluate(_IAC, cases, allow_skips=False) == ["1 test(s) failed"]
+
+
+# ---------------------------------------------------------------------------
+# The whole run
+# ---------------------------------------------------------------------------
+
+
+_FOUND = (
+    "tests/iac/test_x_live.py",
+    "tests/iac/test_y_live.py",
+    "tests/cli/test_z_live.py",
+    "tests/policy/test_w_live.py",
+)
+_TIERS = ["policy", "cli", "iac"]  # quick folders first, as the gate orders them
+
+
+def _result(name: str, *, ok: bool = True) -> Any:
+    return gate.TierResult(
+        name,
+        (f"tests/{name}.py",),
+        returncode=0 if ok else 1,
+        seconds=1.0,
+        passed=3 if ok else 1,
+        failed=0 if ok else 2,
+        problems=[] if ok else ["2 test(s) failed"],
+        log=f"{name}.log",
+    )
+
+
+@pytest.fixture()
+def run(monkeypatch, tmp_path):
+    """``main`` with the tiers and the sweep replaced; returns what they were asked."""
+    seen: Dict[str, Any] = {"tiers": [], "sweeps": [], "pytest_args": [], "timeouts": []}
+    behaviour: Dict[str, Any] = {
+        "tier": lambda tier: _result(tier.name),
+        "sweep": gate.SweepResult(FAMILY),
+    }
+
+    monkeypatch.setattr(
+        gate,
+        "preflight",
+        lambda environ, allow_dirty, connect=None: (
+            [],
+            {"commit": "abc123", "dirty": False, "role": ROLE},
+        ),
+    )
+    monkeypatch.setattr(gate, "new_run", lambda: RUN)
+    monkeypatch.setattr(gate, "discover", lambda *a, **k: (list(_FOUND), []))
+
+    def _tier(tier, env, out_dir, *, allow_skips, pytest_args=(), timeout=None):
+        seen["tiers"].append(tier.name)
+        seen["timeouts"].append(timeout)
+        seen["pytest_args"].append(list(pytest_args))
+        seen["env"] = env
+        return behaviour["tier"](tier)
+
+    def _sweep(environ, family, **_kw):
+        seen["sweeps"].append(family)
+        return behaviour["sweep"]
+
+    monkeypatch.setattr(gate, "run_tier", _tier)
+    monkeypatch.setattr(gate, "sweep_family", _sweep)
+    for name, value in _SETTINGS.items():
+        monkeypatch.setenv(name, value)
+    seen["behaviour"] = behaviour
+    seen["dir"] = tmp_path
+    return seen
+
+
+def _main(run: Dict[str, Any], *args: str) -> int:
+    return gate.main(["--report-dir", str(run["dir"]), *args])
+
+
+class TestTheGate:
+    def test_every_tier_passing_and_a_clean_sweep_pass(self, run, capsys):
+        assert _main(run) == 0
+        assert run["tiers"] == _TIERS
+        assert run["sweeps"] == [FAMILY]
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["verdict"] == "passed" and report["family"] == FAMILY
+        assert report["commit"] == "abc123" and len(report["tiers"]) == len(_TIERS)
+
+    def test_a_failed_tier_fails_the_gate_and_the_sweep_still_runs(self, run):
+        run["behaviour"]["tier"] = lambda tier: _result(tier.name, ok=tier.name != "cli")
+        assert _main(run) == 1
+        assert run["sweeps"] == [FAMILY]
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["verdict"] == "failed"
+
+    def test_an_interrupt_still_sweeps_writes_the_report_and_returns_130(self, run, capsys):
+        def _interrupt(tier):
+            raise KeyboardInterrupt
+
+        run["behaviour"]["tier"] = _interrupt
+        assert _main(run) == 130
+        assert run["sweeps"] == [FAMILY]
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["verdict"] == "failed"
+        assert "interrupted" in capsys.readouterr().out
+
+    def test_an_interrupt_after_passing_tiers_is_not_a_pass(self, run):
+        def _second_tier_interrupts(tier):
+            if tier.name == "cli":
+                raise KeyboardInterrupt
+            return _result(tier.name)
+
+        run["behaviour"]["tier"] = _second_tier_interrupts
+        assert _main(run) == 130
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["verdict"] == "failed" and len(report["tiers"]) == 1
+
+    def test_a_terminate_signal_is_handled_like_an_interrupt_and_the_handler_is_restored(self, run):
+        before = signal.getsignal(signal.SIGTERM)
+        seen: Dict[str, Any] = {}
+
+        def _terminated(tier):
+            handler = signal.getsignal(signal.SIGTERM)
+            seen["installed"] = handler is not before
+            handler(signal.SIGTERM, None)
+
+        run["behaviour"]["tier"] = _terminated
+        assert _main(run) == 130
+        assert seen["installed"] and run["sweeps"] == [FAMILY]
+        assert signal.getsignal(signal.SIGTERM) is before
+
+    @pytest.mark.parametrize("error", [ET.ParseError("no element found"), RuntimeError("boom")])
+    def test_a_tier_that_raises_fails_the_gate_and_the_sweep_still_runs(self, run, capsys, error):
+        def _raises(tier):
+            raise error
+
+        run["behaviour"]["tier"] = _raises
+        assert _main(run) == 1
+        assert run["sweeps"] == [FAMILY] and run["tiers"] == _TIERS
+        shown = capsys.readouterr()
+        assert type(error).__name__ in shown.out and "boom" not in shown.out + shown.err
+        assert "Traceback" not in shown.out + shown.err
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["verdict"] == "failed" and len(report["tiers"]) == len(_TIERS)
+
+    def test_a_tier_that_raises_and_a_sweep_that_leaves_an_object_exit_with_3(self, run):
+        def _raises(tier):
+            raise RuntimeError("boom")
+
+        run["behaviour"]["tier"] = _raises
+        run["behaviour"]["sweep"] = gate.SweepResult(FAMILY, left=[f"{FAMILY}_LIVE_0A0A0A"])
+        assert _main(run) == 3
+
+    def test_a_preflight_that_raises_names_the_class_only_and_exits_with_2(
+        self, run, monkeypatch, capsys
+    ):
+        def _raises(environ, allow_dirty, connect=None):
+            raise RuntimeError(f"account {ACCOUNT} said no")
+
+        monkeypatch.setattr(gate, "preflight", _raises)
+        assert _main(run) == 2
+        shown = capsys.readouterr()
+        assert "RuntimeError" in shown.err and ACCOUNT not in shown.out + shown.err
+        assert "Traceback" not in shown.err and run["tiers"] == [] and run["sweeps"] == []
+
+    def test_the_tier_timeout_is_given_to_every_tier_in_seconds(self, run):
+        assert _main(run) == 0
+        assert run["timeouts"] == [3600] * len(_TIERS)
+        run["timeouts"].clear()
+        assert _main(run, "--tier-timeout", "2") == 0
+        assert run["timeouts"] == [120] * len(_TIERS)
+
+    def test_a_leftover_after_the_sweep_fails_the_gate_with_its_own_code(self, run, capsys):
+        run["behaviour"]["sweep"] = gate.SweepResult(FAMILY, left=[f"{FAMILY}_LIVE_0A0A0A"])
+        assert _main(run) == 3
+        assert f"{FAMILY}_LIVE_0A0A0A" in capsys.readouterr().out
+
+    def test_a_gate_that_cannot_start_runs_and_sweeps_nothing(self, run, monkeypatch, capsys):
+        monkeypatch.setattr(
+            gate, "preflight", lambda environ, allow_dirty, connect=None: (["no tofu"], {})
+        )
+        assert _main(run) == 2
+        assert run["tiers"] == [] and run["sweeps"] == []
+        assert "no tofu" in capsys.readouterr().err
+
+    def test_tier_selects_and_pytest_arguments_follow_the_double_dash(self, run):
+        assert _main(run, "--tier", "iac", "--tier", "policy", "--", "-k", "region") == 0
+        assert run["tiers"] == ["iac", "policy"]
+        assert run["pytest_args"] == [["-k", "region"]] * 2
+
+    def test_the_harnesses_get_the_family_through_the_environment(self, run):
+        _main(run, "--tier", "policy")
+        assert run["env"]["FLUID_POLICY_LIVE_DB_PREFIX"] == f"{FAMILY}_POLICY"
+
+    def test_an_unknown_tier_is_refused(self, run, capsys):
+        assert _main(run, "--tier", "nope") == 2
+        assert run["tiers"] == [] and "nope" in capsys.readouterr().err
+
+    def test_a_run_where_every_tier_raised_is_not_a_pass(self, run):
+        run["behaviour"]["tier"] = lambda tier: (_ for _ in ()).throw(RuntimeError("boom"))
+        assert _main(run) == 1
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["verdict"] == "failed"
+
+    def test_sweep_only_sweeps_the_named_family(self, run, capsys):
+        assert _main(run, "--sweep-only", FAMILY) == 0
+        assert run["sweeps"] == [FAMILY] and run["tiers"] == []
+        run["behaviour"]["sweep"] = gate.SweepResult(FAMILY, left=["x"])
+        assert _main(run, "--sweep-only", RUN.lower()) == 3
+
+    @pytest.mark.parametrize("bad", ["FLUID_IACTEST", "FLUID_GATE_", "%", "FLUID_GATE_ZZZZZZ"])
+    def test_sweep_only_refuses_a_name_that_is_not_a_gate_family(self, run, bad, capsys):
+        assert _main(run, "--sweep-only", bad) == 2
+        assert run["sweeps"] == []
+
+    def test_list_prints_every_tier_and_every_exclusion(self, run, capsys):
+        assert gate.main(["--list"]) == 0
+        out = capsys.readouterr().out
+        assert all(name in out for name in _TIERS) and all(path in out for path in _FOUND)
+        assert gate.MARK_EXPRESSION in out
+        for path, reason in gate.EXCLUDED.items():
+            assert path in out and reason in out
+        assert run["tiers"] == [] and run["sweeps"] == []
+
+    def test_a_gate_that_finds_no_live_test_does_not_pass_by_running_nothing(
+        self, run, monkeypatch, capsys
+    ):
+        monkeypatch.setattr(gate, "discover", lambda *a, **k: ([], []))
+        assert _main(run) == 2
+        assert run["tiers"] == [] and run["sweeps"] == []
+        assert "no live test" in capsys.readouterr().err
+
+    def test_a_collection_error_is_not_read_as_no_test(self, run, monkeypatch, capsys):
+        monkeypatch.setattr(gate, "discover", lambda *a, **k: ([], ["pytest could not collect"]))
+        assert _main(run) == 2
+        assert "could not collect" in capsys.readouterr().err
+
+    def test_nothing_printed_or_written_holds_a_credential_or_the_account(self, run, capsys):
+        _main(run)
+        shown = capsys.readouterr()
+        written = (run["dir"] / RUN / "report.json").read_text()
+        for text in (shown.out, shown.err, written):
+            for secret in (SECRET, ACCOUNT, "sentinel-user", "/sentinel/key.p8", "SENTINEL_WH"):
+                assert secret not in text
+
+
+# ---------------------------------------------------------------------------
+# Running one tier
+# ---------------------------------------------------------------------------
+
+_ONE = gate.Tier("policy", ("tests/policy/test_p.py",))
+_PASSING = (
+    '<?xml version="1.0"?><testsuites><testsuite>'
+    '<testcase classname="tests.policy.test_p" name="t"/></testsuite></testsuites>'
+)
+
+
+def _stub_pytest(monkeypatch, *, returncode=0, xml=_PASSING, raises=None, log=""):
+    """Replace ``subprocess.run``: write the JUnit file the command names, return a code."""
+    seen: Dict[str, Any] = {}
+
+    def _run(cmd, **kwargs):
+        if cmd[0] != sys.executable:  # git, tofu: not under test here
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        seen["cmd"], seen["kwargs"] = list(cmd), kwargs
+        if kwargs.get("stdout") is not None and log:
+            kwargs["stdout"].write(log)
+        if raises is not None:
+            raise raises
+        report = next(a.split("=", 1)[1] for a in cmd if a.startswith("--junitxml="))
+        if xml is not None:
+            Path(report).write_text(xml)
+        return types.SimpleNamespace(returncode=returncode)
+
+    monkeypatch.setattr(gate.subprocess, "run", _run)
+    return seen
+
+
+class TestRunTier:
+    def test_the_mark_expression_is_exactly_the_live_selection(self):
+        assert (
+            gate.MARK_EXPRESSION
+            == "integration and snowflake and not emulated and not emulated_heavy"
+        )
+
+    def test_the_command_selects_by_marks_and_writes_a_report_without_a_cache(
+        self, monkeypatch, tmp_path
+    ):
+        seen = _stub_pytest(monkeypatch)
+        result = gate.run_tier(_ONE, {"PATH": "/bin"}, tmp_path, allow_skips=False)
+        cmd = seen["cmd"]
+        assert cmd[cmd.index(gate.MARK_EXPRESSION) - 1] == "-m"
+        assert f"--junitxml={tmp_path / 'policy.xml'}" in cmd
+        assert cmd[cmd.index("-p") + 1] == "no:cacheprovider"
+        assert "tests/policy/test_p.py" in cmd
+        assert result.ok and result.passed == 1
+
+    def test_the_child_gets_a_fixed_width_and_no_colour(self, monkeypatch, tmp_path):
+        seen = _stub_pytest(monkeypatch)
+        gate.run_tier(_ONE, {"PATH": "/bin", "COLUMNS": "500"}, tmp_path, allow_skips=False)
+        env = seen["kwargs"]["env"]
+        assert env["COLUMNS"] == "120" and env["NO_COLOR"] == "1" and env["PATH"] == "/bin"
+
+    def test_a_missing_report_is_a_problem(self, monkeypatch, tmp_path):
+        _stub_pytest(monkeypatch, returncode=3, xml=None)
+        result = gate.run_tier(_ONE, {}, tmp_path, allow_skips=False)
+        assert not result.ok and result.problems == ["pytest wrote no report (exit 3)"]
+
+    def test_an_exit_code_of_2_with_no_other_problem_is_a_problem(self, monkeypatch, tmp_path):
+        _stub_pytest(monkeypatch, returncode=2)
+        result = gate.run_tier(_ONE, {}, tmp_path, allow_skips=False)
+        assert not result.ok and result.problems == ["pytest exited 2"]
+
+    def test_a_tier_that_runs_too_long_fails_with_a_timed_out_problem(self, monkeypatch, tmp_path):
+        seen = _stub_pytest(monkeypatch, raises=subprocess_timeout())
+        result = gate.run_tier(_ONE, {}, tmp_path, allow_skips=False, timeout=90)
+        assert seen["kwargs"]["timeout"] == 90
+        assert not result.ok and any("timed out" in p for p in result.problems)
+
+    def test_a_problem_that_carries_a_skip_reason_is_scrubbed(self, monkeypatch, tmp_path):
+        xml = (
+            '<testsuites><testsuite><testcase classname="tests.policy.test_p" name="t">'
+            f'<skipped message="no access for {ACCOUNT}"/></testcase></testsuite></testsuites>'
+        )
+        _stub_pytest(monkeypatch, xml=xml)
+        env = {"SNOWFLAKE_ACCOUNT": ACCOUNT}
+        result = gate.run_tier(_ONE, env, tmp_path, allow_skips=False)
+        assert result.problems and ACCOUNT not in " ".join(result.problems)
+
+
+def subprocess_timeout() -> Exception:
+    return gate.subprocess.TimeoutExpired(cmd="pytest", timeout=1)
+
+
+# ---------------------------------------------------------------------------
+# What is printed: no account, user, key path or home path
+# ---------------------------------------------------------------------------
+
+_LEAKY = {
+    "SNOWFLAKE_ACCOUNT": ACCOUNT,
+    "SNOWFLAKE_USER": "sentinel-user",
+    "SNOWFLAKE_PRIVATE_KEY_PATH": "/sentinel/key.p8",
+}
+
+
+class TestScrub:
+    def test_every_identifying_value_is_replaced(self, monkeypatch):
+        monkeypatch.setenv("HOME", "/sentinel-home/someone")
+        monkeypatch.setattr(getpass, "getuser", lambda: "sentinel-login")
+        environ = {
+            **_LEAKY,
+            "SNOWFLAKE_ORGANIZATION_NAME": "SENTINELORG",
+            "SNOWFLAKE_ACCOUNT_NAME": "SENTINELACCT",
+        }
+        text = (
+            f"{ACCOUNT} SENTINELORG SENTINELACCT sentinel-user /sentinel/key.p8 "
+            "sentinel-login /sentinel-home/someone/work"
+        )
+        out = gate.scrub(text, environ)
+        for value in (
+            ACCOUNT,
+            "SENTINELORG",
+            "SENTINELACCT",
+            "sentinel-user",
+            "/sentinel/key.p8",
+            "sentinel-login",
+            "/sentinel-home/someone",
+        ):
+            assert value not in out
+        assert out.count("<redacted>") >= 7
+
+    def test_the_account_derived_from_organization_and_name_is_replaced(self):
+        environ = {"SNOWFLAKE_ORGANIZATION_NAME": "ORGX", "SNOWFLAKE_ACCOUNT_NAME": "ACCTY"}
+        assert gate.scrub("signed in to ORGX-ACCTY", environ) == "signed in to <redacted>"
+
+    def test_a_key_path_shorter_than_four_characters_is_left_alone(self):
+        short = {"SNOWFLAKE_PRIVATE_KEY_PATH": "a/b"}  # pragma: allowlist secret
+        assert gate.scrub("a/b and /k", short) == "a/b and /k"
+        assert gate.scrub("x /ab.p8", {"SNOWFLAKE_PRIVATE_KEY_PATH": "/ab.p8"}) == "x <redacted>"
+
+    def test_text_with_nothing_to_hide_is_unchanged(self):
+        assert gate.scrub("3 passed in 2s", {}) == "3 passed in 2s"
+
+
+def _leaky_junit() -> str:
+    detail = f"{ACCOUNT} user sentinel-user key /sentinel/key.p8"
+    return (
+        '<?xml version="1.0"?><testsuites><testsuite>'
+        '<testcase classname="tests.policy.test_p" name="test_ok"/>'
+        '<testcase classname="tests.policy.test_p" name="test_bad">'
+        f'<failure message="AssertionError: {detail}">trace {detail}</failure></testcase>'
+        '<testcase classname="tests.policy.test_p" name="test_skip">'
+        f'<skipped message="cannot reach {detail}"/></testcase>'
+        "</testsuite></testsuites>"
+    )
+
+
+class TestWhatIsPrinted:
+    def _run_through_main(self, run, monkeypatch, capsys):
+        for name, value in _LEAKY.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setenv("COLUMNS", "500")
+        monkeypatch.setattr(gate, "run_tier", _REAL_RUN_TIER)
+        monkeypatch.setattr(gate, "discover", lambda *a, **k: (["tests/policy/test_p.py"], []))
+        log = f"FAILED tests/policy/test_p.py::test_bad - AssertionError: {ACCOUNT}\n"
+        _stub_pytest(monkeypatch, returncode=1, xml=_leaky_junit(), log=log)
+        code = _main(run, "--tier", "policy")
+        return code, capsys.readouterr()
+
+    def test_failures_and_skips_come_from_the_report_without_the_message(
+        self, run, monkeypatch, capsys
+    ):
+        code, shown = self._run_through_main(run, monkeypatch, capsys)
+        assert code == 1
+        assert "FAILED tests/policy/test_p.py::test_bad (AssertionError)" in shown.out
+        assert "SKIPPED tests/policy/test_p.py::test_skip: cannot reach" in shown.out
+
+    def test_no_account_user_or_key_path_reaches_the_terminal(self, run, monkeypatch, capsys):
+        _code, shown = self._run_through_main(run, monkeypatch, capsys)
+        for text in (shown.out, shown.err):
+            for secret in (ACCOUNT, "sentinel-user", "/sentinel/key.p8"):
+                assert secret not in text
+        assert "<redacted>" in shown.out
+
+    def test_the_report_is_shown_relative_to_the_repository_when_inside_it(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setattr(gate, "ROOT", tmp_path)
+        assert gate._display_path(tmp_path / "build" / "r.json") == "build/r.json"
+        elsewhere = Path("/elsewhere/r.json")
+        assert gate._display_path(elsewhere) == str(elsewhere)
+
+
+# ---------------------------------------------------------------------------
+# The commit under test
+# ---------------------------------------------------------------------------
+
+
+class TestGitState:
+    def _git(self, monkeypatch, *, head="abc123\n", status="", missing=False):
+        def _fake(cmd, **kwargs):
+            if missing:
+                raise FileNotFoundError("git")
+            return types.SimpleNamespace(stdout=head if cmd[1] == "rev-parse" else status)
+
+        monkeypatch.setattr(gate.subprocess, "run", _fake)
+
+    def test_a_clean_tree_names_its_commit(self, monkeypatch):
+        self._git(monkeypatch)
+        assert gate.git_state() == {"commit": "abc123", "dirty": False}
+
+    def test_a_tree_with_changes_is_dirty(self, monkeypatch):
+        self._git(monkeypatch, status=" M scripts/x.py\n")
+        assert gate.git_state() == {"commit": "abc123", "dirty": True}
+
+    def test_a_machine_without_git_knows_neither(self, monkeypatch):
+        self._git(monkeypatch, missing=True)
+        assert gate.git_state() == {"commit": None, "dirty": None}
+
+
+# ---------------------------------------------------------------------------
+# Finding the live tests, and a live test cannot be left out
+# ---------------------------------------------------------------------------
+
+
+class TestDiscovery:
+    def test_only_files_that_name_the_snowflake_mark_are_candidates(self, tmp_path):
+        tests = tmp_path / "tests" / "iac"
+        tests.mkdir(parents=True)
+        (tests / "test_live.py").write_text("pytestmark = [pytest.mark.snowflake]\n")
+        (tests / "test_other.py").write_text("def test_x():\n    pass\n")
+        (tests / "helper.py").write_text("pytest.mark.snowflake\n")  # not a test file
+        assert gate.candidate_files(tmp_path) == ["tests/iac/test_live.py"]
+
+    def _collected(self, monkeypatch, stdout: str, returncode: int = 0):
+        calls: List[List[str]] = []
+
+        def _fake(cmd, **kwargs):
+            calls.append(list(cmd))
+            return types.SimpleNamespace(returncode=returncode, stdout=stdout, stderr="")
+
+        monkeypatch.setattr(gate.subprocess, "run", _fake)
+        monkeypatch.setattr(gate, "candidate_files", lambda root=gate.ROOT: ["tests/a/test_a.py"])
+        return calls
+
+    def test_the_files_come_from_what_pytest_collects_with_the_marks(self, monkeypatch):
+        calls = self._collected(
+            monkeypatch,
+            "tests/iac/test_b.py::test_1\ntests/iac/test_b.py::test_2[x]\n"
+            "tests/cli/test_a.py::test_1\n\nthree tests collected\n",
+        )
+        files, problems = gate.discover()
+        assert files == ["tests/cli/test_a.py", "tests/iac/test_b.py"] and problems == []
+        assert "--collect-only" in calls[0] and gate.MARK_EXPRESSION in calls[0]
+
+    def test_collection_ignores_the_repos_addopts_and_asks_for_node_ids(self, monkeypatch):
+        calls = self._collected(monkeypatch, "tests/iac/test_b.py::test_1\n")
+        gate.discover()
+        cmd = calls[0]
+        assert cmd[cmd.index("-o") + 1] == "addopts="
+        assert "-q" in cmd and "-qq" not in cmd
+
+    def test_only_node_id_lines_are_read(self, monkeypatch):
+        self._collected(
+            monkeypatch,
+            "tests/iac/test_b.py: 3\ntests/iac/test_b.py::test_1\n"
+            "other/test_c.py::test_1\nthree tests collected\n",
+        )
+        assert gate.discover()[0] == ["tests/iac/test_b.py"]
+
+    def test_an_excluded_file_is_not_run(self, monkeypatch):
+        excluded = next(iter(gate.EXCLUDED))
+        self._collected(monkeypatch, f"{excluded}::test_1\ntests/cli/test_a.py::test_1\n")
+        assert gate.discover()[0] == ["tests/cli/test_a.py"]
+
+    def test_a_collection_error_is_a_problem_not_an_empty_list(self, monkeypatch):
+        self._collected(monkeypatch, "", returncode=2)
+        files, problems = gate.discover()
+        assert files == [] and "could not collect" in problems[0]
+
+    def test_nothing_collected_is_an_empty_list_without_a_problem(self, monkeypatch):
+        self._collected(monkeypatch, "", returncode=5)
+        assert gate.discover() == ([], [])
+
+    def test_tiers_are_the_folders_under_tests_quick_ones_first(self):
+        tiers = gate.group_tiers(
+            [
+                "tests/iac/test_b.py",
+                "tests/zeta/test_z.py",
+                "tests/cli/test_a.py",
+                "tests/iac/test_a.py",
+                "tests/test_top.py",
+                "tests/policy/test_p.py",
+            ]
+        )
+        assert [t.name for t in tiers] == ["policy", "cli", "iac", "tests", "zeta"]
+        assert tiers[2].files == ("tests/iac/test_b.py", "tests/iac/test_a.py")
+
+    @pytest.mark.slow
+    def test_the_real_tree_gives_the_known_live_files(self):
+        """Collection against the repository itself: the marks, the expression and the
+        candidates agree on what is live."""
+        files, problems = gate.discover()
+        assert problems == []
+        assert {
+            "tests/iac/test_iac_snowflake_live.py",
+            "tests/iac/test_iac_snowflake_apply_engine.py",
+            "tests/policy/test_policy_snowflake_live.py",
+            "tests/cli/test_verify_snowflake_governance_live.py",
+            "tests/cli/test_doctor_live_snowflake.py",
+            "tests/fluid_sql/test_snowflake_oracle.py",
+            "tests/providers/test_snowflake_live_happy_path.py",
+        } <= set(files)
+
+
+#: Files that name the live gates without being live tests: the harness and its own tests.
+_HELPERS = {
+    "tests/iac/conftest.py",
+    "tests/test_snowflake_live_gate.py",
+    "tests/iac/test_live_harness.py",
+}
+_LIVE_TEXT = ("FLUID_IAC_LIVE_SNOWFLAKE", "LIVE_SNOWFLAKE_ENABLED", "live_snowflake")
+_FIXTURE_PARAM = re.compile(r"def test_\w+\([^)]*\b(?:sf_connection|live_db)\b")
+_KEY_FILE_FROM_ENV = re.compile(
+    r"""os\.(?:environ\[|environ\.get\(|getenv\()\s*["']SNOWFLAKE_PRIVATE_KEY_PATH["']"""
+)
+
+
+def _is_live(path: Path, text: str) -> bool:
+    rel = path.relative_to(_ROOT).as_posix()
+    if rel in _HELPERS or rel.startswith("tests/_infrastructure/") or "/_live_" in rel:
+        return False
+    return (
+        any(marker in text for marker in _LIVE_TEXT)
+        or bool(_FIXTURE_PARAM.search(text))
+        or bool(_KEY_FILE_FROM_ENV.search(text))
+    )
+
+
+def _live_files() -> List[str]:
+    found = []
+    for path in sorted((_ROOT / "tests").rglob("*.py")):
+        if _is_live(path, path.read_text(encoding="utf-8", errors="replace")):
+            found.append(path.relative_to(_ROOT).as_posix())
+    return found
+
+
+class TestNoLiveFileIsLeftOut:
+    def test_every_file_that_signs_in_for_real_carries_both_marks_or_is_excluded(self):
+        """The gate finds live tests by ``integration`` and ``snowflake``; a live file without
+        them would pass every run and never be proven."""
+        unmarked = []
+        for rel in _live_files():
+            text = (_ROOT / rel).read_text(encoding="utf-8", errors="replace")
+            if rel not in gate.EXCLUDED and not (
+                "mark.snowflake" in text and "mark.integration" in text
+            ):
+                unmarked.append(rel)
+        assert not unmarked, (
+            f"{unmarked} sign in to Snowflake for real but do not carry both "
+            "@pytest.mark.integration and @pytest.mark.snowflake, so the release gate "
+            "(scripts/snowflake_live_gate.py) would not run them: add the marks, or add the "
+            "file to EXCLUDED there with the reason it cannot run"
+        )
+
+    @pytest.mark.slow
+    def test_every_such_file_is_actually_collected_by_the_gate(self):
+        """Text is not proof: the marks must sit on the tests, which collection shows."""
+        found, problems = gate.discover()
+        assert problems == []
+        missing = [p for p in _live_files() if p not in found and p not in gate.EXCLUDED]
+        assert not missing, (
+            f"{missing} read the live switch but the gate collects no test from them: check "
+            "that each live test carries @pytest.mark.integration and @pytest.mark.snowflake"
+        )
+
+    def test_every_exclusion_exists_and_says_why(self):
+        for path, reason in gate.EXCLUDED.items():
+            assert (_ROOT / path).is_file(), f"{path} is excluded but does not exist"
+            assert len(reason.split()) >= 4, f"{path} is excluded without a reason"
+
+    def test_the_guard_sees_the_files_it_is_meant_to_see(self):
+        """It is not green because it looks at nothing."""
+        live = set(_live_files())
+        assert {
+            "tests/iac/test_iac_snowflake_live.py",
+            "tests/policy/test_policy_snowflake_live.py",
+            "tests/cli/test_verify_snowflake_governance_live.py",
+        } <= live
+
+    def test_a_new_live_file_would_be_caught(self):
+        probe = _ROOT / "tests" / "iac" / "test_a_probe_live.py"
+        assert _is_live(probe, "def test_x(live_db, sf_connection):\n    pass\n")
+        assert _is_live(probe, 'os.environ["SNOWFLAKE_PRIVATE_KEY_PATH"]')
+        assert not _is_live(probe, "def test_x(tmp_path):\n    pass\n")
+
+
+# ---------------------------------------------------------------------------
+# Every live test honours the one switch the gate sets
+# ---------------------------------------------------------------------------
+
+_SIGN_IN = {
+    "SNOWFLAKE_ORGANIZATION_NAME": "SENTINELORG",
+    "SNOWFLAKE_ACCOUNT_NAME": "SENTINELACCT",
+    "SNOWFLAKE_USER": "sentinel-user",
+    "SNOWFLAKE_WAREHOUSE": "SENTINEL_WH",
+    "SNOWFLAKE_PRIVATE_KEY_PATH": "/sentinel/key.p8",
+}
+
+
+def _skipif_of(relative: str, monkeypatch, *, switch: str):
+    """``(condition, reason)`` of a live module's ``skipif`` when it is imported with the
+    sign-in settings above, the account given as organization and name only."""
+    pytest.importorskip("snowflake.connector")
+    for name in list(__import__("os").environ):
+        if name.startswith("SNOWFLAKE_") or name == "FLUID_IAC_LIVE_SNOWFLAKE":
+            monkeypatch.delenv(name)
+    for name, value in _SIGN_IN.items():
+        monkeypatch.setenv(name, value)
+    if switch:
+        monkeypatch.setenv("FLUID_IAC_LIVE_SNOWFLAKE", switch)
+    path = _ROOT / relative
+    spec = importlib.util.spec_from_file_location(f"_probe_{path.stem}", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    mark = next(m for m in module.pytestmark if m.name == "skipif")
+    return mark.args[0], mark.kwargs["reason"]
+
+
+class TestTheSwitch:
+    @pytest.mark.parametrize("value", ["1", "true", "YES", " on "])
+    def test_the_switch_is_on_for_the_truthy_values(self, monkeypatch, value):
+        from tests._infrastructure import live_snowflake
+
+        monkeypatch.setenv("FLUID_IAC_LIVE_SNOWFLAKE", value)
+        assert live_snowflake.switch_is_on() is True
+
+    @pytest.mark.parametrize("value", [None, "", "0", "false", "no", "off", "2"])
+    def test_the_switch_is_off_otherwise_and_the_skip_reason_says_so(self, monkeypatch, value):
+        from tests._infrastructure import live_snowflake
+
+        if value is None:
+            monkeypatch.delenv("FLUID_IAC_LIVE_SNOWFLAKE", raising=False)
+        else:
+            monkeypatch.setenv("FLUID_IAC_LIVE_SNOWFLAKE", value)
+        assert live_snowflake.switch_is_on() is False
+        assert "FLUID_IAC_LIVE_SNOWFLAKE=1" in (live_snowflake.skip_reason() or "")
+
+    @pytest.mark.parametrize(
+        "relative",
+        [
+            "tests/policy/test_policy_snowflake_live.py",
+            "tests/providers/test_snowflake_live_happy_path.py",
+        ],
+    )
+    def test_a_live_module_skips_without_the_switch_and_names_it(self, monkeypatch, relative):
+        condition, reason = _skipif_of(relative, monkeypatch, switch="")
+        assert condition is True and "FLUID_IAC_LIVE_SNOWFLAKE" in reason
+
+    @pytest.mark.parametrize(
+        "relative",
+        [
+            "tests/policy/test_policy_snowflake_live.py",
+            "tests/providers/test_snowflake_live_happy_path.py",
+        ],
+    )
+    def test_a_live_module_runs_with_the_switch_and_the_account_as_organization_and_name(
+        self, monkeypatch, relative
+    ):
+        condition, _reason = _skipif_of(relative, monkeypatch, switch="1")
+        assert not condition
+
+    def test_a_missing_setting_skips_the_test_and_names_it(self, monkeypatch):
+        from tests.iac import test_iac_snowflake_live as module
+
+        monkeypatch.delenv("SNOWFLAKE_WAREHOUSE", raising=False)
+        with pytest.raises(pytest.skip.Exception, match="SNOWFLAKE_WAREHOUSE is not set"):
+            module._setting("SNOWFLAKE_WAREHOUSE")
+        monkeypatch.setenv("SNOWFLAKE_WAREHOUSE", "WH")
+        assert module._setting("SNOWFLAKE_WAREHOUSE") == "WH"
+
+    def test_the_iac_live_tests_read_the_warehouse_and_role_through_the_helper(self):
+        text = (_ROOT / "tests/iac/test_iac_snowflake_live.py").read_text(encoding="utf-8")
+        assert 'os.environ["SNOWFLAKE_WAREHOUSE"]' not in text
+        assert 'os.environ["SNOWFLAKE_ROLE"]' not in text
+
+    def test_the_happy_path_checks_its_cleanup_after_the_drops_not_inside_the_finally(self):
+        import ast
+
+        path = _ROOT / "tests/providers/test_snowflake_live_happy_path.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Try):
+                inside = [n for stmt in node.finalbody for n in ast.walk(stmt)]
+                assert not [
+                    n for n in inside if isinstance(n, ast.Assert)
+                ], "an assertion in a finally block can hide the error that is being raised"
+
+
+class TestTheMakeTarget:
+    def test_the_target_runs_the_script_with_the_projects_python(self):
+        makefile = (_ROOT / "Makefile").read_text(encoding="utf-8")
+        match = re.search(r"^snowflake-live-gate:[^\n]*\n((?:[^\n]+\n)+)", makefile, re.MULTILINE)
+        assert match, "no snowflake-live-gate target in the Makefile"
+        assert "scripts/snowflake_live_gate.py" in match.group(1)
+        assert "$(ARGS)" in match.group(1)

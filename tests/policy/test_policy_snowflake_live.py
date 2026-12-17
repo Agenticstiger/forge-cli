@@ -3,8 +3,10 @@
 
 """Live Snowflake check of what ``fluid policy compile`` and the sovereignty policy say.
 
-Skipped unless snowflake-connector-python is installed and ``SNOWFLAKE_ACCOUNT``,
-``SNOWFLAKE_USER`` and ``SNOWFLAKE_WAREHOUSE`` are set with key-pair auth
+Skipped unless ``FLUID_IAC_LIVE_SNOWFLAKE=1`` is set (the one switch every live Snowflake
+test honours), snowflake-connector-python is installed, an account is named
+(``SNOWFLAKE_ACCOUNT``, or ``SNOWFLAKE_ORGANIZATION_NAME`` with ``SNOWFLAKE_ACCOUNT_NAME``)
+and ``SNOWFLAKE_USER`` and ``SNOWFLAKE_WAREHOUSE`` are set with key-pair auth
 (``SNOWFLAKE_PRIVATE_KEY_PATH``, optionally ``SNOWFLAKE_PRIVATE_KEY_PASSPHRASE``) or
 ``SNOWFLAKE_OAUTH_TOKEN``. The role needs CREATE DATABASE. Everything is made in one
 throwaway database, ``FLUID_POLICYTEST_<hex>`` (``FLUID_POLICY_LIVE_DB_PREFIX`` names
@@ -37,9 +39,15 @@ from fluid_build.policy.sovereignty import (
     region_jurisdiction_map,
 )
 from fluid_build.providers._sql_safety import validate_ident
+from tests._infrastructure import live_snowflake
+from tests.iac._live_snowflake import snowflake_account
 
 REQUIRED_ENV_VARS = ["SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_WAREHOUSE"]
-MISSING_ENV_VARS = [name for name in REQUIRED_ENV_VARS if not os.getenv(name)]
+MISSING_ENV_VARS = [
+    name
+    for name in REQUIRED_ENV_VARS
+    if not (snowflake_account(os.environ) if name == "SNOWFLAKE_ACCOUNT" else os.getenv(name))
+]
 HAS_SECURE_AUTH = bool(
     os.getenv("SNOWFLAKE_PRIVATE_KEY_PATH") or os.getenv("SNOWFLAKE_OAUTH_TOKEN")
 )
@@ -48,10 +56,15 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.snowflake,
     pytest.mark.skipif(
-        not HAS_SNOWFLAKE or bool(MISSING_ENV_VARS) or not HAS_SECURE_AUTH,
+        not live_snowflake.switch_is_on()
+        or not HAS_SNOWFLAKE
+        or bool(MISSING_ENV_VARS)
+        or not HAS_SECURE_AUTH,
         reason=(
-            "live Snowflake policy test needs snowflake-connector-python, "
+            "live Snowflake policy test needs FLUID_IAC_LIVE_SNOWFLAKE=1, "
+            "snowflake-connector-python, "
             + ", ".join(REQUIRED_ENV_VARS)
+            + " (or SNOWFLAKE_ORGANIZATION_NAME and SNOWFLAKE_ACCOUNT_NAME for the account)"
             + " and SNOWFLAKE_PRIVATE_KEY_PATH or SNOWFLAKE_OAUTH_TOKEN"
         ),
     ),
@@ -62,7 +75,7 @@ ROLES = ("LIBRARIAN", "CATALOGUER", "VISITOR", "KEEPER")
 
 def _connect() -> Any:
     kwargs: Dict[str, Any] = {
-        "account": os.environ["SNOWFLAKE_ACCOUNT"],
+        "account": snowflake_account(os.environ),
         "user": os.environ["SNOWFLAKE_USER"],
         "warehouse": os.environ["SNOWFLAKE_WAREHOUSE"],
         "session_parameters": {"QUERY_TAG": "fluid-policy-live-test"},

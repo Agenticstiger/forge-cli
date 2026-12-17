@@ -58,23 +58,33 @@ python tests/test_runner.py diff product_add
 python tests/cli/test_diff.py
 ```
 
-### Optional Live Snowflake Smoke Test
+### Snowflake Live Tests (the release gate)
+
+Live Snowflake tests sign in to a test account with a key pair and create and drop
+real objects, so they skip unless asked and run on a person's machine, never in a
+workflow. Put the account in the environment first, and never in a file of the
+repository:
 
 ```bash
-# Required env vars:
-#   SNOWFLAKE_ACCOUNT
-#   SNOWFLAKE_USER
-#   SNOWFLAKE_PASSWORD
-#   SNOWFLAKE_WAREHOUSE
-#   FLUID_TEST_SNOWFLAKE_DATABASE
-# Optional:
-#   SNOWFLAKE_ROLE
+export SNOWFLAKE_ACCOUNT=<org>-<account>   # or SNOWFLAKE_ORGANIZATION_NAME and SNOWFLAKE_ACCOUNT_NAME
+export SNOWFLAKE_USER=<service user>
+export SNOWFLAKE_ROLE=<a role with CREATE DATABASE, CREATE ROLE and CREATE WAREHOUSE; never an admin role>
+export SNOWFLAKE_WAREHOUSE=<warehouse>
+export SNOWFLAKE_PRIVATE_KEY_PATH=<key.p8>  # with SNOWFLAKE_PRIVATE_KEY_PASSPHRASE when encrypted
 
-.venv/bin/pytest tests/providers/test_snowflake_governance_live.py -q
+make snowflake-live-gate                       # every live tier, then the sweep
+make snowflake-live-gate ARGS="--list"         # what it would run
+make snowflake-live-gate ARGS="--tier policy"  # one folder under tests/
 ```
 
-Use a disposable Snowflake database for `FLUID_TEST_SNOWFLAKE_DATABASE`. The smoke
-test creates and drops a temporary schema inside that database.
+`scripts/snowflake_live_gate.py` finds the live tests by their marks
+(`integration` and `snowflake`), runs them folder by folder, fails on any failed or
+skipped test, drops what the run made (every object name starts with
+`FLUID_GATE_<run>`), and writes a report under `build/snowflake-live-gate/`. Besides
+`FLUID_IAC_LIVE_SNOWFLAKE`, it sets `FLUID_POLICY_LIVE_DB_PREFIX` and
+`FLUID_SNOWFLAKE_TEST_PREFIX` so each harness names its objects from the run. The role
+also needs `USAGE` on the warehouse it signs in with, because the live tests create and
+drop a scratch warehouse and roles. One file runs alone with `FLUID_IAC_LIVE_SNOWFLAKE=1 .venv/bin/pytest <file>`.
 
 ## New Test Coverage (Recent Additions)
 
