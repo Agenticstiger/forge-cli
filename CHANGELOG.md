@@ -97,6 +97,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   folders a run grants (`sqlite_scan` and `ATTACH ... (TYPE sqlite)` read any SQLite file the
   process can read, `postgres_scan` connects to any host). No command runs contract SQL on such
   a connection today: the engine runs only its own queries there.
+- The `--report` of `fluid validate`, `validate-artifacts` and `schedule-sync`, the `--output`
+  and `--output-file` reports of `fluid test`, `policy-check` and `contract-validation`, the files
+  `fluid generate schedule` writes and a contract `fluid bundle` writes as YAML or JSON are now
+  written where they are named, as forge's own files are. A symbolic link at the name is
+  replaced, unless it leads to a file in the same folder or below it. A folder on the way, below
+  the folder forge runs in, that is a link leading outside it is refused
+  (`output_path_leads_outside` for the reports), and a missing folder is made. `validate
+  --report` and `validate-artifacts --report` no longer write first to `<report>.tmp`, a name
+  anyone could know in advance and plant a link at: like the scheduler files, which a scheduler
+  may read at any moment, they are written as a new file under a name no one can know and
+  renamed over the name. The other reports are written in place, as before. With `--overwrite`,
+  `generate schedule` removes no earlier DAG from a folder it refuses. The `.terraform.lock.hcl`
+  written beside an OpenTofu module for a provider whose lock forge ships (`generate iac`,
+  `apply`, `diff`) replaces a link at its name instead of writing through it.
 
 ### Upgrade notes
 
@@ -143,6 +157,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no schema of its own gets no tags, and `fluid apply` now names the tags it could not apply.
 - `fluid verify` checks every tag apply sets on a table or view, not only the cost-attribution
   ones, and an expose that declares only labels, a classification or the like now gets a tags row.
+- A report, scheduler file, bundled contract or OpenTofu dependency lock at a name that is a
+  symbolic link is replaced by the file instead of being written where the link leads, unless the
+  link leads to a file in the same folder or below it. A link at a report's name that leads to
+  `/dev/stdout` is replaced too: name `/dev/stdout` itself as the output instead. A folder link
+  below the working folder that leads outside it now stops the reports of `fluid test`,
+  `policy-check`, `contract-validation`, `validate-artifacts` and `schedule-sync`, and the
+  scheduler files, with an error that names it (`validate --report` and `bundle --out` already
+  stopped there): point the output flag at the folder you want, or make the link lead inside the
+  project. A named pipe inside the project is no longer taken as an output path; one outside it,
+  or `/dev/fd/N`, still is. A scheduler file is replaced rather than rewritten: it takes the owner
+  of the user who ran the command, its folder must be one that user may write, and a DAG file
+  mounted into a container on its own cannot be replaced. On Windows these files now end their
+  lines with LF, as on other systems.
 
 ### Changed
 

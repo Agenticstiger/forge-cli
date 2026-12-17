@@ -100,7 +100,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-from fluid_build.cli._common import CLIError
+from fluid_build.cli._common import CLIError, write_report
 from fluid_build.cli.auth import _sanitize_argv
 from fluid_build.cli.console import cprint
 from fluid_build.observability.secret_redactor import redact_secret_text
@@ -2127,12 +2127,9 @@ def run(args, _logger: Optional[logging.Logger] = None) -> int:
         report["pools"] = {"commands": pool_commands}
 
     if args.report:
-        report_path = Path(args.report).resolve()
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(
-            json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
-        cprint(f"[schedule-sync] report → {report_path}", markup=False)
+        # Written where it is named, never where a link there leads (``write_report``).
+        write_report(args.report, json.dumps(report, indent=2, sort_keys=True) + "\n")
+        cprint(f"[schedule-sync] report → {Path(args.report).resolve()}", markup=False)
 
     cprint(
         _outcome_line(

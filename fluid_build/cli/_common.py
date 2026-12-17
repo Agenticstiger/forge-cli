@@ -270,6 +270,27 @@ def write_json(path: str, obj: Any) -> None:
     write_text(path, json.dumps(obj, indent=2))
 
 
+def write_report(path: str, text: str, *, atomic: bool = False) -> None:
+    """Write a report at ``path`` where it is named: a link at the name is replaced, never
+    written through, and an existing report is written in place (``util/own_files``).
+    ``atomic`` writes a new file under a name no one can know in advance and renames it over
+    the name instead, so a reader never sees half of it.
+
+    Its folder is reached first, as ``validate_cli_path`` reaches an output's folder: one that
+    a link on the way leads outside the working folder is refused with the same
+    ``output_path_leads_outside`` error, and a missing one is made.
+    """
+    from fluid_build.util.own_files import OwnFileRefused, make_folder, write_text
+
+    try:
+        make_folder(path)
+    except OwnFileRefused as refused:
+        from .security import output_path_leads_outside
+
+        raise output_path_leads_outside(refused, path) from None
+    write_text(path, text, atomic=atomic)
+
+
 def read_json(path: str) -> Any:
     with open(path, encoding="utf-8") as f:
         return json.load(f)

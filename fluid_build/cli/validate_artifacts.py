@@ -24,7 +24,7 @@ import json
 import logging
 from pathlib import Path
 
-from fluid_build.cli._common import CLIError
+from fluid_build.cli._common import CLIError, write_report
 from fluid_build.cli.console import cprint, cprint_json, cprint_literal
 from fluid_build.observability.tracing import traced_stage as _traced_stage
 from fluid_build.util.masked_values import mask_emitted
@@ -182,18 +182,14 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                     f"   [{issue.severity}] {issue.validator}: {issue.file}{loc}: {issue.message}"
                 )
 
-    # Structured report file (atomic write — matches stage-2 pattern).
+    # Structured report file, written as ``fluid validate --report`` writes its own
+    # (``write_report``). The file stays on disk and an issue quotes the artifact, which quotes
+    # the contract: masked as emitted output is (``mask_emitted``), as the console of the same
+    # run prints it.
     if args.report:
-        rp = Path(args.report)
-        rp.parent.mkdir(parents=True, exist_ok=True)
-        tmp = rp.with_suffix(rp.suffix + ".tmp")
-        # The file stays on disk and an issue quotes the artifact, which quotes the contract: masked
-        # as emitted output is (``mask_emitted``), as the console of the same run prints it.
-        tmp.write_text(
-            json.dumps(mask_emitted(report.to_dict()), indent=2) + "\n", encoding="utf-8"
-        )
-        tmp.replace(rp)
+        document = json.dumps(mask_emitted(report.to_dict()), indent=2) + "\n"
+        write_report(args.report, document, atomic=True)
         if verbose and not quiet:
-            cprint(f"   report written: {rp}")
+            cprint(f"   report written: {Path(args.report)}")
 
     return 0 if report.status == "pass" else 1

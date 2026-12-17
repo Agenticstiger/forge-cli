@@ -279,16 +279,7 @@ class SecurePathValidator:
         try:
             make_folder(path)
         except OwnFileRefused as e:
-            raise FluidCLIError(
-                1,
-                "output_path_leads_outside",
-                str(e),
-                context={"path": str(path)},
-                suggestions=[
-                    "Remove the link, or point it at a folder inside the working folder",
-                    "Name the folder the link leads to directly, as an absolute path",
-                ],
-            )
+            raise output_path_leads_outside(e, path)
         except PermissionError:
             raise FluidCLIError(
                 1,
@@ -330,6 +321,21 @@ class SecurePathValidator:
 # CLI-path helper below widens the extension allowlist for exactly these
 # pipeline inputs without loosening the generic file-read surface.
 _BUNDLE_EXTENSIONS = (".tgz", ".tar.gz")
+
+
+def output_path_leads_outside(refused: OSError, path: Union[str, Path]) -> FluidCLIError:
+    """The error for an output ``path`` that ``util/own_files`` refused to reach: a folder link
+    on the way leads outside the working folder (``refused`` says which)."""
+    return FluidCLIError(
+        1,
+        "output_path_leads_outside",
+        str(refused),
+        context={"path": str(path)},
+        suggestions=[
+            "Remove the link, or point it at a folder inside the working folder",
+            "Name the folder the link leads to directly, as an absolute path",
+        ],
+    )
 
 
 def validate_cli_path(

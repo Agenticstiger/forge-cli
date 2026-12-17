@@ -27,6 +27,7 @@ Output formats:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import logging
 import os
@@ -38,7 +39,7 @@ from typing import Any, Dict, List, Optional
 from fluid_build.cli.console import cprint, cprint_literal, literal_text, success, warning
 from fluid_build.cli.console import error as console_error
 
-from ._common import CLIError
+from ._common import CLIError, write_report
 from .core import FluidCLIError
 
 # Rich imports (optional)
@@ -515,7 +516,9 @@ def _output_rich(report, output_file: Optional[str] = None) -> None:
         _output_plain(report, output_file)
         return
 
-    console = Console(file=open(output_file, "w", encoding="utf-8") if output_file else sys.stdout)
+    # A report file is written whole once it is rendered (``write_report``).
+    rendered = io.StringIO()
+    console = Console(file=rendered if output_file else sys.stdout)
 
     # ── header panel ──
     passed = report.is_valid()
@@ -583,6 +586,7 @@ def _output_rich(report, output_file: Optional[str] = None) -> None:
         console.print(f"[dim]Data-quality rules: {rules_passed}/{len(report.checks)} passed[/dim]")
 
     if output_file:
+        write_report(output_file, rendered.getvalue())
         cprint(f"Report saved to: {output_file}")
 
 
@@ -854,8 +858,7 @@ def _output_plain(report, output_file: Optional[str] = None) -> None:
 
     text = "\n".join(lines)
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as f:
-            f.write(text)
+        write_report(output_file, text)
         cprint(f"Report saved to: {output_file}")
     else:
         # The report quotes contract text; as markup, the console's Rich-less
@@ -918,8 +921,7 @@ def _output_json(report, output_file: Optional[str] = None) -> None:
     }
     text = json.dumps(data, indent=2)
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as f:
-            f.write(text)
+        write_report(output_file, text)
         cprint(f"Report saved to: {output_file}")
     else:
         # Print raw so it's pipe-friendly
@@ -1018,7 +1020,7 @@ def _output_junit(report, output_file: Optional[str] = None) -> None:
     tree = ET.ElementTree(ts)
 
     if output_file:
-        tree.write(output_file, encoding="unicode", xml_declaration=True)
+        write_report(output_file, _xml_document(tree))
         cprint(f"JUnit XML saved to: {output_file}")
     else:
         ET.indent(ts)
@@ -1029,6 +1031,15 @@ def _output_junit(report, output_file: Optional[str] = None) -> None:
 # ======================================================================
 # Helpers
 # ======================================================================
+
+
+def _xml_document(tree: ET.ElementTree) -> str:
+    """The document ``tree.write(path, encoding="unicode", xml_declaration=True)`` wrote to a
+    file it opened itself: a character UTF-8 cannot hold, such as a lone surrogate, is kept as a
+    character reference."""
+    out = io.StringIO()
+    tree.write(out, encoding="unicode", xml_declaration=True)
+    return out.getvalue().encode("utf-8", "xmlcharrefreplace").decode("utf-8")
 
 
 def _detect_provider_label(report) -> str:
@@ -1307,8 +1318,7 @@ def _emit_soda_json(result, datasource: str, output_file: Optional[str], renderi
     }
     text = json.dumps(data, indent=2)
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as f:
-            f.write(text + "\n")
+        write_report(output_file, text + "\n")
         cprint(f"Report saved to: {output_file}")
     else:
         sys.stdout.write(text + "\n")
@@ -1383,7 +1393,7 @@ def _emit_soda_junit(result, datasource: str, output_file: Optional[str], render
             fail.text = redact_secret_text(result.raw_stderr.strip(), short_values=False)[:2000]
 
     if output_file:
-        ET.ElementTree(ts).write(output_file, encoding="unicode", xml_declaration=True)
+        write_report(output_file, _xml_document(ET.ElementTree(ts)))
         cprint(f"JUnit XML saved to: {output_file}")
     else:
         ET.indent(ts)

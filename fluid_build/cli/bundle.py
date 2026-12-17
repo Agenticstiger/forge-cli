@@ -674,10 +674,11 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     if out == "-":
         sys.stdout.write(output)
     else:
-        p = Path(out)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(output, encoding="utf-8")
-        sys.stderr.write(f"✅ Bundled contract written to {p}\n")
+        from fluid_build.util.own_files import write_text
+
+        # Written where it is named, never through a link (util/own_files makes its folders).
+        write_text(out, output)
+        sys.stderr.write(f"✅ Bundled contract written to {Path(out)}\n")
 
     return 0
 

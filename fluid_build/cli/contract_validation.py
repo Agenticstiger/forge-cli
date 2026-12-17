@@ -49,7 +49,7 @@ from ..providers.validation_provider import ValidationProvider
 from ..severity import is_error as _is_error_severity
 from ..severity import is_warning as _is_warning_severity
 from ..util.masked_values import mask_printed
-from ._common import load_contract_with_overlay
+from ._common import load_contract_with_overlay, write_report
 
 if TYPE_CHECKING:  # resolve annotation names for ruff/type-checkers only
     from ..schema_manager import FluidSchemaManager
@@ -2217,12 +2217,8 @@ def output_rich_report(report: ValidationReport, output_file: Optional[str] = No
 
     # Save to file if requested
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as f:
-            f.write(report.get_summary())
-            f.write("\n\n")
-            for issue in report.issues:
-                f.write(str(issue))
-                f.write("\n\n")
+        parts = [report.get_summary(), *(str(issue) for issue in report.issues)]
+        write_report(output_file, "".join(part + "\n\n" for part in parts))
         success(f"Report saved to: {output_file}")
 
 
@@ -2246,8 +2242,7 @@ def output_plain_report(report: ValidationReport, output_file: Optional[str] = N
     report_text = "\n".join(output)
 
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as f:
-            f.write(report_text)
+        write_report(output_file, report_text)
         success(f"Report saved to: {output_file}")
     else:
         # The report quotes contract text; as markup, the console's Rich-less
@@ -2288,8 +2283,7 @@ def output_json_report(report: ValidationReport, output_file: Optional[str] = No
     json_output = json.dumps(report_dict, indent=2)
 
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as f:
-            f.write(json_output)
+        write_report(output_file, json_output)
         success(f"Report saved to: {output_file}")
     else:
         cprint_json(json_output)

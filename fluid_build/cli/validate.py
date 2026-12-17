@@ -25,7 +25,7 @@ from ..structured_logging import (
     log_operation_start,
     log_operation_success,
 )
-from ._common import CLIError, load_contract_with_overlay
+from ._common import CLIError, load_contract_with_overlay, write_report
 from ._logging import error, info, warn
 from .core import FluidCLIError
 
@@ -3981,15 +3981,12 @@ def _run_bundle_validation(
             if warnings:
                 _explain_strict_failure(warnings, quiet=False)
 
-    # Structured report file — atomic write.
+    # Structured report file: a new file under a name no one can know in advance, renamed
+    # over the report's name.
     if report_path:
-        p = Path(report_path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(p.suffix + ".tmp")
-        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(p)
+        write_report(report_path, json.dumps(payload, indent=2) + "\n", atomic=True)
         if verbose and not quiet:
-            cprint(f"   report written: {p}")
+            cprint(f"   report written: {Path(report_path)}")
 
     elapsed = time.time() - start_time
     if verbose and not quiet:
