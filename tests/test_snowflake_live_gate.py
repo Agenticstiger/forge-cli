@@ -906,18 +906,23 @@ class TestTheGate:
         assert run["events"] == ["sweep"]
 
     def test_a_hangup_is_handled_like_an_interrupt_and_the_handler_is_restored(self, run):
-        before = signal.getsignal(signal.SIGHUP)
-        seen: Dict[str, Any] = {}
+        found = signal.getsignal(signal.SIGHUP)
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)  # a worker started under nohup ignores it
+        try:
+            before = signal.getsignal(signal.SIGHUP)
+            seen: Dict[str, Any] = {}
 
-        def _hung_up(tier):
-            handler = signal.getsignal(signal.SIGHUP)
-            seen["installed"] = handler is not before
-            handler(signal.SIGHUP, None)
+            def _hung_up(tier):
+                handler = signal.getsignal(signal.SIGHUP)
+                seen["installed"] = handler is not before
+                handler(signal.SIGHUP, None)
 
-        run["behaviour"]["tier"] = _hung_up
-        assert _main(run) == 130
-        assert seen["installed"] and run["sweeps"] == [FAMILY]
-        assert signal.getsignal(signal.SIGHUP) is before
+            run["behaviour"]["tier"] = _hung_up
+            assert _main(run) == 130
+            assert seen["installed"] and run["sweeps"] == [FAMILY]
+            assert signal.getsignal(signal.SIGHUP) is before
+        finally:
+            signal.signal(signal.SIGHUP, found)
 
     def test_the_sweep_runs_with_interrupt_terminate_and_hangup_ignored_and_they_are_restored(
         self, run
@@ -2303,25 +2308,59 @@ class TestWhatLeavesTheMachineOrTheRepository:
 class TestStopHandlers:
     @pytest.fixture()
     def handlers(self):
+        """Put back what the three signals had: a worker process can start with any handler."""
         saved = {n: signal.getsignal(n) for n in _GATE_SIGNALS}
         yield
         for number, handler in saved.items():
             signal.signal(number, handler)
 
-    def test_sigterm_and_sighup_end_the_run_like_ctrl_c(self, handlers):
+    @pytest.mark.parametrize(
+        "at_start",
+        [
+            pytest.param(signal.default_int_handler, id="python-default"),
+            pytest.param(signal.SIG_DFL, id="sig-dfl"),
+            pytest.param(signal.SIG_IGN, id="sig-ign"),
+        ],
+    )
+    def test_sigterm_and_sighup_end_the_run_like_ctrl_c_and_sigint_is_left_as_found(
+        self, handlers, at_start
+    ):
+        signal.signal(signal.SIGINT, at_start)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
         signal.signal(signal.SIGHUP, signal.SIG_DFL)
         installed = gate._install_stop_handlers()
-        assert set(installed) == {signal.SIGTERM, signal.SIGHUP}
+        # What it hands back is what it found, to be put back.
+        assert installed == {signal.SIGTERM: signal.SIG_DFL, signal.SIGHUP: signal.SIG_DFL}
         for number in installed:
             assert signal.getsignal(number) is gate._terminate
-        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+        assert signal.getsignal(signal.SIGINT) is at_start
 
     def test_a_hangup_that_was_ignored_at_start_stays_ignored(self, handlers):
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
         signal.signal(signal.SIGHUP, signal.SIG_IGN)  # what nohup leaves
         installed = gate._install_stop_handlers()
-        assert set(installed) == {signal.SIGTERM}
+        assert installed == {signal.SIGTERM: signal.SIG_DFL}
         assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
         assert signal.getsignal(signal.SIGTERM) is gate._terminate
+
+    @pytest.mark.parametrize(
+        "sigint_at_start",
+        [
+            pytest.param(signal.default_int_handler, id="python-default"),
+            pytest.param(signal.SIG_DFL, id="sig-dfl"),
+        ],
+    )
+    def test_a_run_puts_back_the_handlers_it_found(self, run, handlers, sigint_at_start):
+        def host_handler(_number, _frame):
+            return None
+
+        signal.signal(signal.SIGINT, sigint_at_start)
+        signal.signal(signal.SIGTERM, host_handler)
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        assert _main(run) == 0
+        assert signal.getsignal(signal.SIGINT) is sigint_at_start
+        assert signal.getsignal(signal.SIGTERM) is host_handler
+        assert signal.getsignal(signal.SIGHUP) is signal.SIG_DFL
 
 
 # ---------------------------------------------------------------------------
@@ -2410,10 +2449,11 @@ class TestOutputAfterTheReaderLeaves:
 
 class TestTheRecoverySweepIsNotCutShort:
     def test_sweep_only_ignores_the_stop_signals_while_it_sweeps(self, run):
+        before = {n: signal.getsignal(n) for n in _GATE_SIGNALS}
         assert _main(run, "--sweep-only", FAMILY) == 0
         assert set(run["handlers_in_sweep"].values()) == {signal.SIG_IGN}
-        # ... and puts the handlers back.
-        assert signal.getsignal(signal.SIGTERM) is not signal.SIG_IGN
+        # ... and puts back what it found.
+        assert {n: signal.getsignal(n) for n in _GATE_SIGNALS} == before
 
 
 # ---------------------------------------------------------------------------
