@@ -137,22 +137,10 @@ def test_apply_engine_data_loss_gate_blocks_then_allows(live_db, sf_connection, 
     assert engine.apply_via_opentofu(_apply_args(plan_a, tmp_path), _LOG) == 0
     assert sf_exists(sf_connection, "TABLES", "EVENTS", in_clause=f'IN SCHEMA "{live_db}"."S1"')
 
-    # Apply B: same contract id (so it shares A's workdir + state) with the
-    # table dropped — the exposure keeps only database + schema.
-    contract_b = {
-        "id": cid,
-        "name": "drop the table",
-        "exposes": [
-            {
-                "exposeId": "t",
-                "binding": {
-                    "platform": "snowflake",
-                    "format": "snowflake_table",
-                    "location": {"database": live_db, "schema": "S1"},
-                },
-            }
-        ],
-    }
+    # Apply B: same contract id (so it shares A's workdir + state), but the exposure names
+    # another table, so the plan destroys EVENTS. A location of database and schema only no
+    # longer gets this far: validate and apply refuse a table binding with no table.
+    contract_b = table_contract(live_db, "S1", "EVENTS_NEXT", cid=cid)
     plan_b = _write_plan(tmp_path / "b.json", contract_b)
 
     # The table removal trips the data-loss gate.
@@ -167,6 +155,9 @@ def test_apply_engine_data_loss_gate_blocks_then_allows(live_db, sf_connection, 
     rc = engine.apply_via_opentofu(_apply_args(plan_b, tmp_path, allow_data_loss=True), _LOG)
     assert rc == 0
     assert not sf_exists(sf_connection, "TABLES", "EVENTS", in_clause=f'IN SCHEMA "{live_db}"."S1"')
+    assert sf_exists(
+        sf_connection, "TABLES", "EVENTS_NEXT", in_clause=f'IN SCHEMA "{live_db}"."S1"'
+    )
 
 
 @pytest.mark.integration
