@@ -46,7 +46,8 @@ The report directory is private to its owner (mode 0700).
 Ctrl-C, SIGTERM and a closed terminal (SIGHUP) stop the running tier with its whole process
 group (SIGINT first, so pytest runs its fixture teardown, then SIGTERM, then SIGKILL), wait for
 statements already sent to the account to commit, and then sweep. While the sweep and the report
-run these signals are ignored, so a second Ctrl-C cannot cut them short. A process still running
+run these signals are ignored, so a second Ctrl-C cannot cut them short (``--sweep-only`` too).
+A process still running
 in the group after pytest has ended by itself is stopped the same way, and fails the tier. A gate
 started with ``nohup`` keeps ignoring SIGHUP, so it runs on after the terminal closes. Whenever
 the exit code is 3 or 130 the last lines say how to run the sweep again.
@@ -62,6 +63,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import functools
 import getpass
 import importlib.util
@@ -326,18 +328,30 @@ def _mute(stream: Any) -> None:
         pass
 
 
-def _say(*args: Any, file: Any = None, flush: bool = False) -> None:
+#: Write errors that mean nobody is reading any more: a closed terminal or pipe.
+_READER_GONE = (errno.EPIPE, errno.EIO, errno.EBADF)
+
+
+def _say(*args: Any, file: Any = None) -> None:
     """``print`` that a dead terminal cannot turn into an exception.
 
     A closed terminal (SIGHUP) or a reader that has gone away makes the next write fail with
     EIO or EPIPE. The settle wait, the sweep and the report must still run then, so a failed
-    write is dropped and what follows goes nowhere.
+    write is dropped and what follows goes nowhere. Every line is flushed, so that a reader
+    that goes away is noticed here and not by the interpreter at exit, which would replace the
+    gate's exit code with 120. A line the stream's encoding cannot hold is said in ASCII, and a
+    failure that is not a gone reader (a full non-blocking pipe) costs that line only.
     """
     stream = file if file is not None else sys.stdout
     try:
-        print(*args, file=stream, flush=flush)
-    except (OSError, ValueError):
-        _mute(stream)
+        try:
+            print(*args, file=stream, flush=True)
+        except UnicodeEncodeError:
+            plain = [str(arg).encode("ascii", "backslashreplace").decode("ascii") for arg in args]
+            print(*plain, file=stream, flush=True)
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, ValueError) or exc.errno in _READER_GONE:
+            _mute(stream)
 
 
 def _display_path(path: Path) -> str:
@@ -1131,7 +1145,9 @@ def _sweep_only(args: argparse.Namespace) -> int:
         for problem in refused:
             _say(f"  - {scrub(problem, os.environ)}", file=sys.stderr)
         return 2
-    swept = sweep_family(os.environ, family)
+    # The recovery sweep is not cut short by a closed terminal or a second Ctrl-C either.
+    with _signals_ignored():
+        swept = sweep_family(os.environ, family)
     _say(_sweep_line(swept))
     if not swept.clean:
         _say(f"rerun the sweep: python scripts/snowflake_live_gate.py --sweep-only {family}")
@@ -1312,7 +1328,7 @@ def _print_result(ctx: _Run, result: TierResult) -> None:
 
 def _run_tiers(ctx: _Run, outcome: _Outcome) -> None:
     for tier in ctx.selected:
-        _say(f"  {tier.name}: running {len(tier.files)} file(s) ...", flush=True)
+        _say(f"  {tier.name}: running {len(tier.files)} file(s) ...")
         try:
             result = run_tier(
                 tier,
@@ -1333,10 +1349,7 @@ def _run_tiers(ctx: _Run, outcome: _Outcome) -> None:
 def _conclude(ctx: _Run, outcome: _Outcome) -> _Verdict:
     """Wait for the account to settle, sweep, decide the verdict and write the report."""
     if outcome.interrupted or outcome.cut_short:
-        _say(
-            f"waiting {SETTLE_SECONDS:g}s for statements already sent to finish",
-            flush=True,
-        )
+        _say(f"waiting {SETTLE_SECONDS:g}s for statements already sent to finish")
         _settle(SETTLE_SECONDS)
     sweep = sweep_family(os.environ, ctx.family)
     _say(_sweep_line(sweep))

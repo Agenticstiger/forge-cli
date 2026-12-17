@@ -22,6 +22,7 @@ import importlib.util
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -2100,15 +2101,15 @@ class _DeadTerminal:
 
 class TestOutputThatFails:
     def test_a_write_that_fails_is_dropped(self):
-        gate._say("anything", file=_DeadTerminal(), flush=True)
+        gate._say("anything", file=_DeadTerminal())
 
     def test_a_closed_pipe_is_dropped_and_what_follows_goes_nowhere(self):
         reader, writer = os.pipe()
         os.close(reader)
         stream = os.fdopen(writer, "w")
         try:
-            gate._say("first", file=stream, flush=True)  # EPIPE
-            gate._say("second", file=stream, flush=True)  # the stream now ends in /dev/null
+            gate._say("first", file=stream)  # EPIPE
+            gate._say("second", file=stream)  # the stream now ends in /dev/null
         finally:
             stream.close()
 
@@ -2317,3 +2318,95 @@ class TestStopHandlers:
         assert set(installed) == {signal.SIGTERM}
         assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
         assert signal.getsignal(signal.SIGTERM) is gate._terminate
+
+
+# ---------------------------------------------------------------------------
+# What a gate's own output does when its reader is slow, gone or narrow
+# ---------------------------------------------------------------------------
+
+_SAYS_AFTER_THE_READER_LEFT = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("gate", sys.argv[1])
+gate = importlib.util.module_from_spec(spec)
+sys.modules["gate"] = gate
+spec.loader.exec_module(gate)
+gate._say("first line")
+sys.stdout.flush()  # this line is not what the test is about
+sys.stdin.readline()  # the test closes the reading end of stdout, then says go
+gate._say("verdict line")
+gate._say("rerun the sweep line")
+sys.exit(3)
+"""
+
+
+class _Recorder:
+    """A stream that fails its first write the way a full non-blocking pipe does."""
+
+    def __init__(self) -> None:
+        self.written: List[str] = []
+        self.failures = 1
+        self.fileno_asked = False  # muting a stream asks for its descriptor
+
+    def write(self, text: str) -> int:
+        if self.failures:
+            self.failures -= 1
+            raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+        self.written.append(text)
+        return len(text)
+
+    def flush(self) -> None:
+        return None
+
+    def fileno(self) -> int:
+        self.fileno_asked = True
+        raise OSError(errno.EBADF, "not a real file")
+
+
+class TestOutputAfterTheReaderLeaves:
+    def test_the_exit_code_is_the_gates_when_the_reader_left_after_the_last_line(self, tmp_path):
+        script = tmp_path / "says.py"
+        script.write_text(_SAYS_AFTER_THE_READER_LEFT)
+        proc = subprocess.Popen(
+            [sys.executable, "-B", str(script), str(_SCRIPT)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        assert select.select([proc.stdout], [], [], 30)[0], "the helper never said its first line"
+        assert proc.stdout.readline() == "first line\n"
+        proc.stdout.close()  # the reader goes away
+        proc.stdin.write("go\n")
+        proc.stdin.close()
+        err = proc.stderr.read()
+        proc.wait(timeout=30)
+        # Lines buffered for a reader that left used to fail at exit and turn 3 into 120.
+        assert proc.returncode == 3 and "BrokenPipeError" not in err
+
+    def test_a_write_that_fails_for_a_slow_reader_costs_that_line_only(self):
+        stream = _Recorder()
+        gate._say("lost", file=stream)
+        gate._say("kept", file=stream)
+        assert "kept" in "".join(stream.written) and "lost" not in "".join(stream.written)
+        assert not stream.fileno_asked  # the stream was not muted: its reader is still there
+
+    def test_a_line_the_encoding_cannot_hold_is_said_in_ascii(self):
+        import io
+
+        raw = io.BytesIO()
+        stream = io.TextIOWrapper(raw, encoding="ascii")
+        gate._say("SKIPPED t: reason \u2192 x", file=stream)
+        gate._say("Snowflake live gate: failed", file=stream)
+        stream.flush()
+        assert raw.getvalue().decode("ascii").splitlines() == [
+            "SKIPPED t: reason \\u2192 x",
+            "Snowflake live gate: failed",
+        ]
+
+
+class TestTheRecoverySweepIsNotCutShort:
+    def test_sweep_only_ignores_the_stop_signals_while_it_sweeps(self, run):
+        assert _main(run, "--sweep-only", FAMILY) == 0
+        assert set(run["handlers_in_sweep"].values()) == {signal.SIG_IGN}
+        # ... and puts the handlers back.
+        assert signal.getsignal(signal.SIGTERM) is not signal.SIG_IGN
