@@ -61,6 +61,12 @@ _TIMES = frozenset({"TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS", "TIMESTAMP_NS"})
 #: could reach this is measured in Python alone.
 _SAFE = 2**126
 
+#: How many columns one pair of queries measures. A query's working memory grows faster than its
+#: columns (a distinct count and the value lists of each, on every thread): measured on 200,000
+#: records of DECIMAL columns, 10 at once peaked near 0.7 GB and 40 near 7.5 GB, so a wide table
+#: is measured a few columns at a time, at the cost of a few more scans of the held table.
+COLUMNS_PER_QUERY = 4
+
 
 @dataclass(frozen=True)
 class _Plan:
@@ -195,8 +201,14 @@ def summarise(
         plans = _probed(held, plans)
         if not plans:
             return {}
-        firsts = _first_pass(held, plans, levels, rule)
-        return _second_pass(held, plans, firsts, levels, fractional_bits, rule, frozenset(means))
+        found: Dict[str, ColumnSummary] = {}
+        for at in range(0, len(plans), COLUMNS_PER_QUERY):
+            group = plans[at : at + COLUMNS_PER_QUERY]
+            firsts = _first_pass(held, group, levels, rule)
+            found.update(
+                _second_pass(held, group, firsts, levels, fractional_bits, rule, frozenset(means))
+            )
+        return found
     except Exception:  # noqa: BLE001 - anything DuckDB cannot answer is measured in Python
         return {}
 

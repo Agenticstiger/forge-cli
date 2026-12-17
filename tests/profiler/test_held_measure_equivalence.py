@@ -301,3 +301,18 @@ def test_a_decimal_of_eighteen_digits_is_measured_in_duckdb(tmp_path):
         means=["b"],
     )
     assert set(found) == {"a", "b"} and found["b"].maximum is not None
+
+
+@pytest.mark.parametrize("per_query", [1, 100])
+def test_measuring_a_few_columns_at_a_time_writes_the_same_profile(
+    tmp_path, monkeypatch, capsys, per_query
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(_duck_measure, "COLUMNS_PER_QUERY", per_query)
+    _write(tmp_path, 4, 300)
+    held = _profile(tmp_path, "held.json", capsys)
+    with monkeypatch.context() as patched:
+        _in_python(patched)
+        python = _profile(tmp_path, "python.json", capsys)
+    assert held == python
+    assert (tmp_path / "held.json").read_bytes() == (tmp_path / "python.json").read_bytes()
