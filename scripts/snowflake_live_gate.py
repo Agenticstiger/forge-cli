@@ -617,6 +617,8 @@ def _signal_group(pgid: int, number: int) -> None:
     try:
         os.killpg(pgid, number)
     except (ProcessLookupError, PermissionError):
+        # A group that is already gone needs no signal, and one this user does not own is not
+        # one the gate started: either way there is nothing to stop.
         pass
 
 
@@ -630,6 +632,8 @@ def _wait_group_gone(proc: "subprocess.Popen[Any]", pgid: int, seconds: float) -
         except ProcessLookupError:
             return True
         except PermissionError:
+            # The group exists but a member cannot be signalled: it still counts as present,
+            # so the wait goes on until the deadline.
             pass
         if time.monotonic() >= deadline:
             return False
