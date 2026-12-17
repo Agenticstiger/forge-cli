@@ -429,7 +429,7 @@ class TestRefusals:
         del _expose(contract)["binding"]["location"]["database"]
         errors, _ = validate_snowflake_governance(contract)
         assert len(errors) == 1 and "no location.database" in errors[0]
-        with pytest.raises(UnsupportedBindingError, match="no location.database"):
+        with pytest.raises(UnsupportedBindingError, match=r"no (binding\.)?location\.database"):
             SnowflakeIacPlugin().emit(contract)
 
     def test_a_contract_that_declares_nothing_is_valid(self) -> None:
