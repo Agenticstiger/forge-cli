@@ -1163,7 +1163,7 @@ class _Versions:
         self.dialect = dialect
         self.expose = expose
         self.window = window
-        q = self.q = _quoter(dialect)
+        self.q = _quoter(dialect)
         start, end, key = nfc(window.start_column), nfc(window.end_column), nfc(window.key)
         for name in (start, end, key):
             if name not in expose.columns:
