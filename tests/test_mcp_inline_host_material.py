@@ -15,27 +15,30 @@ reads from this host's environment.
 Every test here drives the real MCP tool path with a fake ``HOME`` that holds
 fake credential files, and watches those files with an audit hook
 (:mod:`tests._infrastructure.file_read_sink`) or watches a loopback endpoint
-(:mod:`tests._infrastructure.http_auth_logger`). Positive controls show the
-sinks do see the SDK once the operator opts in; they need the catalog SDK and
-skip without it.
+(:mod:`tests._infrastructure.http_auth_logger`). The Snowflake key is also watched
+through a named pipe, because the connector from 5.x reads it in native code, below
+the audit hook. Positive controls show the sinks do see the SDK once the operator
+opts in; they need the catalog SDK and skip without it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import importlib.util
 import os
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import pytest
 
 from fluid_build.cli.mcp import _build_source_adapter, _call_tool
 from fluid_build.cli.mcp.dispatch import McpToolRefusal
-from tests._infrastructure.file_read_sink import child_env, read_child_log, watch_opens
+from tests._infrastructure.file_read_sink import PipeWatch, child_env, read_child_log, watch_opens
 from tests._infrastructure.http_auth_logger import HttpAuthLogger
 
 _ENV = "FLUID_ALLOW_METADATA_SERVICE"
@@ -84,6 +87,15 @@ class FakeHost:
     @property
     def files(self) -> Tuple[Path, ...]:
         return (self.adc, self.mounted_key, self.pem)
+
+    def watch(self):
+        """Every open of ``files`` by Python, and of the Snowflake key by any code.
+
+        The connector from 5.x reads ``private_key_file`` in native code, which the audit hook
+        cannot see; a named pipe in the key's place sees it. Without named pipes (Windows) the
+        key is watched by the hook alone.
+        """
+        return watch_opens(*self.files, native=[self.pem] if hasattr(os, "mkfifo") else [])
 
 
 def _make_host(root: Path) -> FakeHost:
@@ -266,11 +278,20 @@ def _refusal(exc: BaseException) -> str:
     return text
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
+def test_the_hosts_watch_sees_a_read_of_the_snowflake_key_made_below_the_interpreter(host):
+    """Every check in this file rests on ``FakeHost.watch``: a read by another program, which
+    the audit hook cannot see, must show in what it collects."""
+    with host.watch() as opened:
+        subprocess.run(["cat", str(host.pem)], capture_output=True, check=True, timeout=30)
+    assert opened == [os.path.realpath(host.pem)]
+
+
 class TestInlinePathIsRefused:
     @pytest.mark.parametrize("case", list(_PATH_CASES))
     def test_refused_and_the_file_is_never_opened(self, host, case):
         spec = _PATH_CASES[case]
-        with watch_opens(*host.files) as opened:
+        with host.watch() as opened:
             with pytest.raises(McpToolRefusal) as exc:
                 _call_tool(
                     "source_catalog",
@@ -284,7 +305,7 @@ class TestInlinePathIsRefused:
     @pytest.mark.parametrize("case", ["bigquery-adc-tilde", "snowflake-key-tilde"])
     def test_the_clients_own_request_does_not_stand_in_for_the_operator(self, host, case):
         spec = _PATH_CASES[case]
-        with watch_opens(*host.files) as opened:
+        with host.watch() as opened:
             with pytest.raises(McpToolRefusal):
                 _call_tool(
                     "source_catalog",
@@ -300,7 +321,7 @@ class TestInlinePathIsRefused:
         args.update(
             kind=kind, fqn="proj.sales.orders", output_path=str(host.home / "out.fluid.yaml")
         )
-        with watch_opens(*host.files) as opened:
+        with host.watch() as opened:
             with pytest.raises(McpToolRefusal):
                 _call_tool("source_catalog", args, read_only=False, allow_inline_credentials=True)
         assert opened == []
@@ -362,7 +383,7 @@ class TestOperatorOptInKeepsTodaysBehaviour:
         """Positive control for the sink: it does see the SDK's read."""
         _needs(*modules)
         spec = _PATH_CASES[case]
-        with watch_opens(*host.files) as opened:
+        with host.watch() as opened:
             with pytest.raises(Exception):
                 _call_tool(
                     "source_catalog",
@@ -377,7 +398,7 @@ class TestOperatorOptInKeepsTodaysBehaviour:
         """``google_id`` impersonates through this host's ADC, as classified."""
         _needs("databricks.sdk", "google.auth")
         block = _unity_google_id("sa@proj.iam.gserviceaccount.com", host_url=endpoint.url)
-        with watch_opens(*host.files) as opened:
+        with host.watch() as opened:
             with pytest.raises(Exception):
                 _call_tool(
                     "source_catalog",
@@ -432,7 +453,7 @@ class TestValueMaterialAndSavedSources:
     def test_a_saved_source_reaches_its_file(self, host):
         _needs("google.cloud.bigquery")
         self._save_bigquery_source(host)
-        with watch_opens(*host.files) as opened:
+        with host.watch() as opened:
             with pytest.raises(Exception):
                 _call_tool(
                     "source_catalog",
@@ -749,6 +770,28 @@ def _stdio_cases(host: FakeHost, url: str) -> Dict[str, Dict[str, Any]]:
 _STDIO_REFUSED = [*_PATH_CASES, "datahub-netrc", "unity-netrc", "datahub-from-env", "datahub-oauth"]
 
 
+_Seen = Dict[str, Tuple[Any, List[str], List[Any]]]
+
+
+@contextlib.contextmanager
+def _key_pipe(host: FakeHost) -> Iterator[Optional[PipeWatch]]:
+    """A named pipe on the Snowflake key for a run over stdio, or ``None`` without named pipes."""
+    if not hasattr(os, "mkfifo"):
+        yield None
+        return
+    with PipeWatch(host.pem) as pipe:
+        yield pipe
+
+
+def _with_native_read(pipe: Optional[PipeWatch], host: FakeHost, opened: List[str]) -> List[str]:
+    """``opened`` plus the Snowflake key, when the server read it below its audit hook."""
+    if pipe is not None:
+        pipe.settle(0.1)
+        if pipe.take():
+            opened.append(os.path.realpath(host.pem))
+    return opened
+
+
 def _stdio_run(server_flags: List[str], root: Path) -> StdioRun:
     """Make every :func:`_stdio_cases` call on one real ``fluid mcp serve``.
 
@@ -791,19 +834,23 @@ def _stdio_run(server_flags: List[str], root: Path) -> StdioRun:
                 cwd=str(host.home),
             )
 
-            async def _run() -> Dict[str, Tuple[Any, List[str], List[Any]]]:
-                seen: Dict[str, Tuple[Any, List[str], List[Any]]] = {}
+            async def _run(pipe: Optional[PipeWatch]) -> _Seen:
+                seen: _Seen = {}
                 async with stdio_client(params) as (read, write):
                     async with ClientSession(read, write) as client:
                         await client.initialize()
                         for case, arguments in _stdio_cases(host, endpoint.url).items():
                             log.write_text("", encoding="utf-8")
                             endpoint.clear()
+                            if pipe is not None:
+                                pipe.take()
                             result = await client.call_tool("source_catalog", arguments)
-                            seen[case] = (result, read_child_log(log), list(endpoint.requests))
+                            opened = _with_native_read(pipe, host, read_child_log(log))
+                            seen[case] = (result, opened, list(endpoint.requests))
                 return seen
 
-            return StdioRun(host=host, sources=sources, seen=asyncio.run(_run()))
+            with _key_pipe(host) as pipe:
+                return StdioRun(host=host, sources=sources, seen=asyncio.run(_run(pipe)))
     finally:
         endpoint.close()
 
