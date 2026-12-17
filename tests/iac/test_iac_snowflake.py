@@ -602,7 +602,9 @@ class TestSnowflakeDiscoverImports:
                 }
             ]
         )
-        by_addr = {b.to: b.id for b in _sf().discover_imports(c)}
+        # The tag imports are covered by tests/iac/test_snowflake_tags.py.
+        blocks = [b for b in _sf().discover_imports(c) if not b.to.startswith("snowflake_tag.")]
+        by_addr = {b.to: b.id for b in blocks}
         assert by_addr == {
             "snowflake_database.silver_demo_DB": "DB",
             "snowflake_schema.silver_demo_DB_SC": '"DB"."SC"',

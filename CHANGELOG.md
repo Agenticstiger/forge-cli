@@ -125,6 +125,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A build that replaces a Snowflake table drops its policies and grants.** `CREATE OR REPLACE
   TABLE` removes what `fluid apply` attached; the next `fluid apply` puts them back, and until
   then the table is readable as the build left it. Run `fluid apply` after such a build.
+- **A contract's labels, classification and lineage become Snowflake object tags.** `fluid apply`
+  now tags every table, view, task, stream and isolated warehouse it creates with the product's
+  name, layer, type, owner team, FLUID version, contract version and `FLUID_MANAGED_BY`, the
+  contract's labels, classification, jurisdiction, regulation and residency, and its `tags`
+  (`FLUID_TAGS`, sorted). An expose's own labels, classification, version and tags go on its table
+  or view only. The name, layer, type, owner team and version keys match the Unity Catalog tags
+  Databricks gets. The cost-attribution tags keep their addresses; every other tag has one
+  association per object, so a new value is one in-place change. To get the new tags on a product
+  that is already applied, run `fluid apply` once; `fluid verify` reports them as missing until
+  then, and fails on it only under `--strict`.
+- A Snowflake tag that already exists is adopted instead of failing the apply, once its schema is
+  in state, and a tag's allowed values, comment, masking policies and propagation are left as a
+  person set them. An adopted tag is dropped like any other when its label leaves the contract,
+  and that asks for `--allow-data-loss`: dropping a tag also unassigns the masking policies
+  attached to it and removes every assignment of it.
+- `fluid validate` and `fluid apply` refuse two labels that meet at one tag name, a label named like
+  a tag forge sets itself, a label that is not text, a label key that is not ASCII or runs over 63
+  characters, a tag value over 256 characters and more than 50 tags on one object
+  (`snowflake-tag-collision`, `snowflake-tag-value-invalid`, `snowflake-tag-key-invalid`,
+  `snowflake-tag-value-too-long`, `snowflake-tags-too-many`), naming what to change. A product with
+  no schema of its own gets no tags, and `fluid apply` now names the tags it could not apply.
+- `fluid verify` checks every tag apply sets on a table or view, not only the cost-attribution
+  ones, and an expose that declares only labels, a classification or the like now gets a tags row.
+- **A Snowflake contract that applied before can now be refused** (see Fixed). The refusal names
+  the expose, the key and the fix. Two exposes whose tables differ only by case, such as `Loans`
+  and `LOANS`, are refused: write the name the same way in both, or give each its own table.
+
+### Changed
+
+- A Snowflake product whose labels meet at one tag name, are named like a tag forge sets, are not
+  text, or whose tags would not fit on one object is now refused; until now its labels were not
+  applied at all.
+- The tags in the Snowflake plan file are the ones apply sets. The older planner-only names
+  (`DATA_CLASSIFICATION`, `AUTHN_METHOD`, `TAG_*`, `POLICY_*`, `SOVEREIGNTY_*` and the like) are
+  gone.
 - With a DuckDB 2.0 release installed (2.0.0 or 2.0.1 so far), a run that reads or writes
   local files through DuckDB logs `duckdb_path_check_folds_dotdot` once. Pin `duckdb<2` until a
   DuckDB release carries duckdb/duckdb#29765, or, to refuse forge's DuckDB connections to local
@@ -140,9 +175,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read from an environment variable, and no setting was added. A record names its product and
   build, not the contract folder: one copied between two folders of the same product and build
   ids reads as that folder's own.
-- **A Snowflake contract that applied before can now be refused** (see Fixed). The refusal names
-  the expose, the key and the fix. Two exposes whose tables differ only by case, such as `Loans`
-  and `LOANS`, are refused: write the name the same way in both, or give each its own table.
 
 ## [0.50.3] - 2026-12-16
 
