@@ -1109,7 +1109,7 @@ def _verify_plan_digests(
 ) -> None:
     """Enforce the stage-7 plan-binding gate.
 
-    Cryptographic "apply consumes exact plan" guarantee: before any DDL runs,
+    "Apply consumes exact plan" check: before any DDL runs,
     recompute ``planDigest`` over the plan body and compare against the
     value stored in ``plan.json``. When the plan carries a non-empty
     ``bundleDigest``, the bundle is also re-verified — a missing bundle
@@ -1121,15 +1121,18 @@ def _verify_plan_digests(
     emergencies (bundle unreachable during DR). The waiver is logged at
     WARNING level so audit trails show the operator made the call.
 
-    Plans without a ``planDigest`` field are treated as tamper signals —
-    legitimate plans always carry one. This catches both (a) plans produced
-    by an older fluid version and (b) plans that had the digest stripped.
+    Plans without a ``planDigest`` field are refused: legitimate plans always
+    carry one. This catches both (a) plans produced by an older fluid version
+    and (b) plans that had the digest stripped.
+
+    The digests are unkeyed SHA-256, so this is integrity against accident, not
+    authenticity: anyone who can write ``plan.json`` can recompute them.
     """
     if getattr(args, "no_verify_plan_binding", False):
         logger.warning(
             "--no-verify-plan-binding: plan-binding verification was SKIPPED. "
             "This is an emergency escape hatch; the apply may be running "
-            "against a tampered or stale plan. Make sure this is recorded "
+            "against a changed or stale plan. Make sure this is recorded "
             "in the change log."
         )
         return
