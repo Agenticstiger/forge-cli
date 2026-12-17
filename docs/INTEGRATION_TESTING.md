@@ -2,14 +2,14 @@
 
 This guide covers the integration-test surface for forge-cli — what runs where, how to run it locally, and how cost and security are managed.
 
-> **TL;DR** — Every PR (including from forks) gets free DuckDB end-to-end coverage automatically. Cloud-provider integration (Snowflake / BigQuery / AWS) runs only on maintainer-approved code: post-merge to `main`, on a maintainer-pushed `staging/PR-N` branch, on a nightly cron, or via manual `workflow_dispatch`.
+> **TL;DR**: Every PR (including from forks) gets free DuckDB end-to-end coverage automatically. Cloud-provider integration (BigQuery / AWS) runs only on maintainer-approved code: post-merge to `main`, on a maintainer-pushed `staging/PR-N` branch, on a nightly cron, or via manual `workflow_dispatch`.
 
 ## The two tiers
 
 | Tier | Provider | Where it runs | Triggered by community PRs? | Cost |
 |---|---|---|---|---|
 | **Tier 1 — Free** | DuckDB / local | `ci.yml::duckdb-integration` | ✅ Yes — every PR including forks | $0 |
-| **Tier 2 — Gated** | Snowflake | `integration.yml::snowflake-integration` | ❌ No | ~$0.50 / run |
+| **Local** | Snowflake | `make snowflake-live-gate` on a maintainer's machine (no workflow, no stored secret) | ❌ No | < $0.10 / run |
 | **Tier 2 — Gated** | BigQuery | `integration.yml::bigquery-integration` | ❌ No | ~$0.30 / run |
 | **Tier 2 — Gated** | AWS Glue | `integration.yml::aws-integration` | ❌ No | ~$0.10 / run |
 
@@ -66,22 +66,15 @@ Contributors can validate provider-touching changes against their own dev cloud 
 
 #### Snowflake
 
+Snowflake live tests need a test account and a key pair, and run only on a person's machine. They are not part of any workflow, and no repository secret holds the account. See "Snowflake live tests and the release gate" in `AGENTS.md` for the variables and the command:
+
 ```bash
 pip install -e ".[dev,snowflake]"
-
-export SNOWFLAKE_ACCOUNT="myorg-myaccount"
-export SNOWFLAKE_USER="forge_ci_test"
-export SNOWFLAKE_PASSWORD="..."
-export SNOWFLAKE_WAREHOUSE="FORGE_CI_WH"
-export SNOWFLAKE_ROLE="FORGE_CI_ROLE"
-export FORGE_CI_RUN_TAG="local-$(date +%s)"
-
-pytest -v -m "integration and snowflake" \
-  tests/providers/test_snowflake_live_happy_path.py \
-  tests/providers/test_snowflake_governance_live.py
+# SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_ROLE, SNOWFLAKE_WAREHOUSE and SNOWFLAKE_PRIVATE_KEY_PATH in the environment
+make snowflake-live-gate
 ```
 
-Use a dedicated Snowflake user/role with minimal privileges (`USAGE` on warehouse, `CREATE DATABASE`/`SCHEMA` only). Never your production credentials.
+Use a dedicated service user and role with minimal privileges, never an admin role and never production credentials. The role needs `CREATE DATABASE`, `CREATE ROLE` and `CREATE WAREHOUSE` (the live tests create and drop a scratch warehouse and roles) and `USAGE` on the warehouse it signs in with.
 
 #### BigQuery
 
@@ -133,7 +126,6 @@ Each test class uses `try/finally` to drop the resources it created, even if an 
 After a local test run, a manual sweep is still good hygiene:
 
 ```bash
-python scripts/cleanup_snowflake_test_artifacts.py  # uses the same env vars
 python scripts/cleanup_bigquery_test_artifacts.py
 python scripts/cleanup_aws_test_artifacts.py
 ```
