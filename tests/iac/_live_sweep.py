@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Iterable, List, Optional, Tuple
 
 from ._live_names import LiveNames
@@ -32,6 +33,9 @@ class SweepReport:
     dropped: List[str] = field(default_factory=list)
     kept: List[str] = field(default_factory=list)
     failed: List[Tuple[str, str]] = field(default_factory=list)
+    #: Whose clock the ages were read on: ``explicit`` (a time was given), ``service`` (the
+    #: cloud's own) or ``local`` (this machine's, because the cloud gave no usable time).
+    clock: str = ""
 
     def drop(self, name: str, action: Callable[[], Any]) -> None:
         """Run ``action``; record ``name`` as dropped, or the error's class if it failed."""
@@ -44,12 +48,23 @@ class SweepReport:
 
     def line(self) -> str:
         parts = [f"{self.cloud} live sweep: dropped {len(self.dropped)}"]
+        if self.clock == "local":
+            parts.append("ages read on this machine's clock (the service gave no usable time)")
         if self.kept:
             parts.append(f"kept {len(self.kept)} of other runs (not stale yet, or of unknown age)")
         if self.failed:
             failures = ", ".join(f"{name} ({error})" for name, error in self.failed)
             parts.append(f"could not drop {len(self.failed)}: {failures}")
         return "; ".join(parts)
+
+
+#: Seconds a sweep waits for the cloud's own time before it uses this machine's clock.
+_CLOCK_TIMEOUT = 30.0
+
+
+def _local_now() -> datetime:
+    """This machine's clock, the last resort when a service gives no time of its own."""
+    return datetime.now(timezone.utc)
 
 
 def _select(
@@ -132,6 +147,18 @@ def _parse_aws_time(value: Any) -> Optional[datetime]:
     return None
 
 
+def _aws_service_time(response: Any) -> Optional[datetime]:
+    """The ``Date`` header of a boto3 response as an aware UTC time, or ``None``."""
+    try:
+        header = response["ResponseMetadata"]["HTTPHeaders"]["date"]
+        moment = parsedate_to_datetime(header)
+    except (KeyError, TypeError, ValueError, IndexError):
+        return None
+    if moment is None:
+        return None
+    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment
+
+
 def _bootstrap_bucket(s3: Any, name: str) -> bool:
     """Whether the bucket belongs to the Stage 3 bootstrap, or might.
 
@@ -170,9 +197,16 @@ def sweep_aws(
     functions, Step Functions state machines, and Redshift Serverless workgroups then
     namespaces (AWS refuses to delete a namespace a workgroup still uses). A service
     that cannot be listed is recorded as a failure and the sweep goes on.
+
+    Ages are measured on the service's clock: ``now`` is the ``Date`` header of the first
+    S3 ``list_buckets`` response, so a machine whose clock runs fast cannot make another
+    run's fresh objects look stale. An explicit ``now`` wins; the local clock is used
+    only when the header is missing or unreadable.
     """
     report = SweepReport("AWS")
-    now = now or datetime.now(timezone.utc)
+    explicit_now = now
+    now = explicit_now or _local_now()
+    report.clock = "explicit" if explicit_now is not None else "local"
 
     def _listing(label: str, read: Callable[[], List[Tuple[str, Optional[datetime]]]]):
         try:
@@ -190,16 +224,18 @@ def sweep_aws(
 
     # S3 is global; a bucket's CreationDate is its age.
     s3 = _service("s3")
-    buckets = (
-        []
-        if s3 is None
-        else _listing(
-            "s3",
-            lambda: [
-                (b["Name"], b.get("CreationDate")) for b in s3.list_buckets().get("Buckets", [])
-            ],
-        )
-    )
+
+    def _buckets():
+        nonlocal now
+        answer = s3.list_buckets()
+        if explicit_now is None:
+            service_now = _aws_service_time(answer)
+            if service_now is not None:
+                now = service_now
+                report.clock = "service"
+        return [(b["Name"], b.get("CreationDate")) for b in answer.get("Buckets", [])]
+
+    buckets = [] if s3 is None else _listing("s3", _buckets)
     s3_resource = None
     for name in _select(names, buckets, now=now, after=after, report=report):
         if _bootstrap_bucket(s3, name):
@@ -304,6 +340,22 @@ def sweep_aws(
 # ---------------------------------------------------------------------------
 
 
+def _gcp_service_time(client: Callable[[str], Any]) -> Optional[datetime]:
+    """BigQuery's own ``CURRENT_TIMESTAMP()`` as an aware time, or ``None``."""
+    try:
+        rows = (
+            client("bigquery")
+            .query("SELECT CURRENT_TIMESTAMP() AS now")
+            .result(timeout=_CLOCK_TIMEOUT)
+        )
+        value = next(iter(rows))[0]
+    except Exception:  # noqa: BLE001 - any failure means "use the local clock"
+        return None
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return value
+    return None
+
+
 def sweep_gcp(
     client: Callable[[str], Any],
     project: str,
@@ -316,9 +368,19 @@ def sweep_gcp(
 
     BigQuery datasets (with their tables) and GCS buckets report a creation time.
     Pub/Sub topics and subscriptions do not, so only this run's own are dropped.
+
+    Ages are measured on the service's clock: ``now`` is BigQuery's
+    ``CURRENT_TIMESTAMP()``, so a machine whose clock runs fast cannot make another run's
+    fresh objects look stale. An explicit ``now`` wins; the local clock is used only when
+    the query is unavailable or its answer is not a timezone-aware time.
     """
     report = SweepReport("GCP")
-    now = now or datetime.now(timezone.utc)
+    if now is not None:
+        report.clock = "explicit"
+    else:
+        now = _gcp_service_time(client)
+        report.clock = "service" if now is not None else "local"
+        now = now or _local_now()
 
     try:
         bq = client("bigquery")
