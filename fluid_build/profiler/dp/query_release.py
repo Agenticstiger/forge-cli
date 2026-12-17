@@ -405,7 +405,10 @@ def query_content(
 def _subset(
     read: sources.SourceColumns, rows: Sequence[int], names: Iterable[str]
 ) -> sources.SourceColumns:
-    values = {name: [read.values[name][at] for at in rows] for name in names}
+    values: Dict[str, List[Any]] = {}
+    for name in names:
+        column = read.values[name]  # once, not once per row
+        values[name] = [column[at] for at in rows]
     return sources.SourceColumns(description=read.description, row_count=len(rows), values=values)
 
 

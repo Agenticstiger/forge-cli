@@ -506,10 +506,10 @@ def _read_error(exc: BaseException, subject: str) -> SourceError:
     )
 
 
-#: DuckDB's threads for a file's read and its measuring. Each thread keeps its own state for a
-#: distinct count or a quantile, so memory grows with the threads: a million records of sixteen
-#: columns peak near 0.7 GB on one thread, 0.8 GB on two and 1.1 GB on four, measuring about
-#: 1.6 times faster on two than on one.
+#: DuckDB's threads on a file's read connection: for the read, and for the measuring a held read
+#: is kept for. Each thread keeps its own state for a distinct count or a quantile, so memory grows
+#: with the threads: measuring a million records of sixteen columns peaks near 0.7 GB on one
+#: thread, 0.8 GB on two and 1.1 GB on four, about 1.6 times faster on two than on one.
 MEASURE_THREADS = 2
 
 #: The held types whose values come into Python as RFC 3339 instants, never as other text.
@@ -520,9 +520,10 @@ _HELD = "fluid_profile_read"
 
 #: A file's read of at least this many records stays held in DuckDB (:class:`HeldColumns`); a
 #: smaller one comes into Python whole, from the same held table, and its connection is closed.
-#: A held read keeps a DuckDB instance of its own, a few megabytes before any record, and saves
-#: the tuple a whole read builds for each record (some 56 bytes): from about a hundred thousand
-#: records holding costs less than it saves.
+#: A held read keeps a DuckDB instance of its own (a few megabytes before any record) and its
+#: table for as long as the read lives. While every column is still measured in Python, a held
+#: read's columns come into Python as well, so holding costs memory and saves none: the line keeps
+#: that cost off small reads, where the instance alone would outweigh the records.
 HOLD_FROM_ROWS = 100_000
 
 
@@ -556,9 +557,10 @@ class HeldColumns(Mapping[str, List[Any]]):
         self.types: Dict[str, str] = {name: types[name] for name in self._order}
         self._subject = subject
         self._converted: Dict[str, Callable[[Any], Any]] = dict(converted or {})
-        # The columns this view converts, converted. A column as held is kept by the owner, which
-        # every view of these records (converting() makes more) shares, so it comes into Python
-        # once whichever view asks; the owner closes the connection when the last view goes.
+        # The columns this view has given. A column as held is kept by the owner, which every view
+        # of these records (converting() makes more) shares, so it comes into Python once whichever
+        # view asks; a converted one is kept by this view alone. The owner closes the connection
+        # when the last view goes.
         self._lists: Dict[str, List[Any]] = {}
         self._owner = owner if owner is not None else _Owner(con)
 
@@ -575,7 +577,9 @@ class HeldColumns(Mapping[str, List[Any]]):
         alias = self._held_as[name]
         convert = self._converted.get(name)
         if convert is None:
-            return self._owner.column(alias, self._subject)
+            held = self._owner.column(alias, self._subject)
+            self._lists[name] = held
+            return held
         # Converted, the column is kept converted only: its values as held are kept when a view
         # asks for them as they are, not on the way to a conversion.
         found = self._owner.cached(alias)
