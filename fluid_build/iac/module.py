@@ -200,7 +200,12 @@ def write_dependency_lock(plugin: IacProviderPlugin, directory: Union[str, Path]
 
     Written over any lock ``tofu init`` left there: the plugin's version pin
     and its committed lock move together, so the committed file is the record.
+    It goes in the folder the caller has just written the module to, reached as
+    that write reached it, and a symbolic link at the lock's own name is
+    replaced, never written through (``util/own_files``).
     """
     text = dependency_lock(plugin)
     if text is not None:
-        (Path(directory) / LOCK_FILE_NAME).write_text(text, encoding="utf-8")
+        from fluid_build.util.own_files import write_text
+
+        write_text(LOCK_FILE_NAME, text, root=directory)

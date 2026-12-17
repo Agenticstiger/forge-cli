@@ -453,8 +453,14 @@ def _write_files(
     removed: the directory then holds the DAGs the contract makes, as ``schedule-sync``
     mirrors a product's directory.
     """
+    from fluid_build.util.own_files import make_folder, write_text
+
     output_dir = _resolve_output_dir(args, scheduler_name)
     if owner is not None and getattr(args, "overwrite", False) and output_dir.is_dir():
+        # Reached as the writes below reach it before anything in it is removed: a folder
+        # link on the way that leads outside the working folder is refused here. (make_folder
+        # reaches the folder a name goes in, so it is given a name in output_dir.)
+        make_folder(output_dir / "_")
         _retire_stale_dags(output_dir, files, owner)
 
     if not files:
@@ -469,11 +475,11 @@ def _write_files(
             )
             return 1
 
-    output_dir.mkdir(parents=True, exist_ok=True)
     for rel_path, content in sorted(files.items()):
-        file_path = output_dir / rel_path
-        file_path.parent.mkdir(parents=True, exist_ok=True)
-        file_path.write_text(content, encoding="utf-8")
+        # A scheduler reads its folder at any moment: each file is a new file renamed over
+        # its name, never written through a link there, and its folders are made as they
+        # are reached (util/own_files).
+        write_text(output_dir / rel_path, content, atomic=True)
 
     _print_summary(output_dir, files, scheduler_name)
     return 0

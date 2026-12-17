@@ -47,7 +47,7 @@ from ..policy.schema_engine import (
     SchemaBasedPolicyEngine,
 )
 from ..util.masked_values import mask_printed
-from ._common import CLIError, load_contract_with_overlay
+from ._common import CLIError, load_contract_with_overlay, write_report
 
 logger = logging.getLogger(__name__)
 
@@ -576,8 +576,7 @@ def output_json(result: PolicyEnforcementResult, output_file: Optional[str] = No
     json_str = json.dumps(output, indent=2)
 
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as f:
-            f.write(json_str)
+        write_report(output_file, json_str)
         success(f"Policy report saved to: {output_file}")
     else:
         cprint_json(json_str)
