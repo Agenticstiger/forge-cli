@@ -1168,6 +1168,14 @@ class _Versions:
         for name in (start, end, key):
             if name not in expose.columns:
                 raise _Refused(f"{name!r} is not a column of {expose.label}")
+        if key in (start, end):
+            raise _Refused(
+                f"the natural key {key!r} of {expose.label} is a bound of its validity window"
+            )
+        #: The columns the rule reads, in the order it first reads them: only these are
+        #: selected, so a column of the table the contract does not declare cannot stand in
+        #: for a helper column.
+        self.reads: List[str] = [start, end, key]
         kind = _kind(expose, start)
         if kind not in _WINDOW_KINDS or _kind(expose, end) != kind:
             raise _Refused(
@@ -1215,13 +1223,14 @@ class _Versions:
     def source(self, table_sql: TableSql) -> str:
         q, v = self.q, self.q("fluid_versions")
         start, end, key = (f"{v}.{q(c)}" for c in (self._start, self._end, self._key))
+        own = ", ".join(f"{v}.{q(c)}" for c in dict.fromkeys(self.reads))
         if self.open_refused is None:
             is_open = f"{end} IS NULL" if self.open_end is None else f"{end} = {self.open_end}"
             order = f"{start}, CASE WHEN {is_open} THEN 1 ELSE 0 END, {end}"
         else:  # only versions that share a start, which the versions rule refuses, reorder
             order = f"{start}, {end}"
         return (
-            f"(SELECT {v}.*, "
+            f"(SELECT {own}, "
             f"LEAD({start}) OVER (PARTITION BY {key} ORDER BY {order}) AS {q(self._next)}, "
             f"MIN({start}) OVER (PARTITION BY {key}) AS {q(self._first)}, "
             f"COUNT(*) OVER (PARTITION BY {key}, {start}) AS {q(self._ties)} "
@@ -1266,6 +1275,7 @@ class _Versions:
                 f"{name!r} of {self.expose.label} is {kind or 'untyped'}, not "
                 f"{' or '.join(sorted(kinds))}"
             )
+        self.reads.append(name)
         return self.column(name)
 
     def activation(self, column: str) -> str:

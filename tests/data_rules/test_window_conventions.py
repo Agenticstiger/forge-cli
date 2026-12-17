@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from fluid_build import fluid_sql as fs
-from fluid_build.data_rules._compile import EXECUTABLE, UNSUPPORTED, Rule, compile_rules
+from fluid_build.data_rules._compile import EXECUTABLE, UNSUPPORTED, Rule, _literal, compile_rules
 
 pytestmark = pytest.mark.unit
 
@@ -182,6 +182,15 @@ def test_a_column_named_like_a_helper_column_keeps_its_own_name():
     assert 'AS "fluid_next_start_"' in sql
 
 
+@pytest.mark.parametrize("member", ["valid_from", "valid_to"])
+def test_a_key_that_is_a_bound_of_the_window_is_unsupported(member: str) -> None:
+    contract = _contract()
+    contract["exposes"][0]["semantics"]["entities"][0]["expr"] = member
+    rules = _rules(contract)
+    assert rules and all(r.status == UNSUPPORTED for r in rules.values())
+    assert all("key" in (r.reason or "") for r in rules.values())
+
+
 @pytest.mark.parametrize("dialect", fs.DIALECTS)
 def test_every_dialect_writes_window_sql_sqlglot_parses(dialect: str) -> None:
     sqlglot = pytest.importorskip("sqlglot")
@@ -193,6 +202,127 @@ def test_every_dialect_writes_window_sql_sqlglot_parses(dialect: str) -> None:
         for rule in rules.values():
             for sql in (rule.counts(table), rule.measure(table)):
                 sqlglot.parse_one(sql, read=read)
+
+
+# -- contract text in the SQL ------------------------------------------------------------------
+
+#: Text that would end a literal or an identifier early, or comment out the rest of the query, if
+#: it reached the SQL unquoted on some dialect.
+HOSTILE = [
+    "x' OR '1'='1",
+    "x'; DROP TABLE edition; --",
+    "x\\' OR 1=1 --",
+    "x\\",
+    "x/* c */",
+    "x # c",
+    "x -- c",
+    'x"y`z]',
+    "x;",
+]
+
+
+def _shape(sql: str, dialect: str) -> Dict[str, int]:
+    """The node types of the one statement ``sql`` parses to, string literals of every kind
+    counted as one type, so a value that changed the query's structure changes its shape."""
+    sqlglot = pytest.importorskip("sqlglot")
+    from sqlglot import exp
+
+    statements = [s for s in sqlglot.parse(sql, read=dialect) if s is not None]
+    assert len(statements) == 1, sql
+    shape: Dict[str, int] = {}
+    for node in statements[0].walk():
+        if isinstance(node, exp.Literal):
+            name = "string" if node.is_string else "number"
+        elif isinstance(node, (exp.ByteString, exp.National, exp.RawString)):
+            name = "string"
+        else:
+            name = type(node).__name__
+        shape[name] = shape.get(name, 0) + 1
+    return shape
+
+
+def _sql(contract: Dict[str, Any], rule_id: str, dialect: str) -> str:
+    rule = _rules(contract, dialect=dialect)[rule_id]
+    assert rule.status == EXECUTABLE, rule.reason
+    return rule.counts(lambda e: fs.sql_name(dialect, e))
+
+
+@pytest.mark.parametrize("dialect", fs.DIALECTS)
+@pytest.mark.parametrize("value", HOSTILE)
+def test_a_marker_string_stays_one_literal(dialect: str, value: str) -> None:
+    def marker(text: str) -> str:
+        lifecycle = {"endMarker": {"column": "status", "value": text}}
+        return _sql(_contract(lifecycle=lifecycle), "lifecycle.endMarker", dialect)
+
+    assert _shape(marker(value), dialect) == _shape(marker("WITHDRAWN"), dialect)
+
+
+@pytest.mark.parametrize("dialect", fs.DIALECTS)
+@pytest.mark.parametrize("name", HOSTILE)
+def test_a_column_name_stays_one_identifier(dialect: str, name: str) -> None:
+    def rules(column: str) -> Dict[str, str]:
+        contract = _contract(
+            lifecycle={"activation": column, "currentFlag": {"column": column, "value": 1}}
+        )
+        schema = contract["exposes"][0]["contract"]["schema"]
+        # The column stands in as the window's start, an activation and a number flag at once.
+        schema[1]["name"] = column
+        schema.append({"name": column, "type": "date"})
+        contract["exposes"][0]["semantics"]["dimensions"][0]["name"] = column
+        return {r: _sql(contract, r, dialect) for r in ("validity.versions", "validity.chain")}
+
+    hostile, plain = rules(name), rules("opened")
+    for rule_id in hostile:
+        assert _shape(hostile[rule_id], dialect) == _shape(plain[rule_id], dialect), rule_id
+
+
+@pytest.mark.parametrize("name", ["x\nb", "x\x00b", "x\rb"])
+def test_a_column_name_with_a_control_character_is_unsupported(name: str) -> None:
+    contract = _contract(lifecycle={"endMarker": {"column": name, "value": "W"}})
+    contract["exposes"][0]["contract"]["schema"].append({"name": name, "type": "string"})
+    rule = _rules(contract)["lifecycle.endMarker"]
+    assert rule.status == UNSUPPORTED
+    assert "control characters" in (rule.reason or "")
+
+
+@pytest.mark.parametrize("dialect", fs.DIALECTS)
+@pytest.mark.parametrize(
+    "open_end",
+    ["9999-12-31' OR 1=1 --", "9999-12-31'; DROP TABLE edition; --", "9999-12-31\\", "2026-13-45"],
+)
+def test_an_open_end_that_is_not_a_date_reaches_no_sql(dialect: str, open_end: str) -> None:
+    rules = _rules(_contract(end={"openEnd": open_end}), dialect=dialect)
+    assert rules["validity.versions"].status == UNSUPPORTED
+    assert rules["validity.chain"].status == UNSUPPORTED
+    for rule in rules.values():
+        if rule.status == EXECUTABLE:
+            assert "9999-12-31" not in rule.counts(lambda e: fs.sql_name(dialect, e))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [float("nan"), float("inf"), float("-inf"), True, [1], {"x": 1}, None],
+)
+def test_a_number_marker_that_is_not_a_finite_number_reaches_no_sql(value: Any) -> None:
+    contract = _contract(lifecycle={"endMarker": {"column": "code", "value": value}})
+    contract["exposes"][0]["contract"]["schema"].append({"name": "code", "type": "int"})
+    # A value that is no marker at all declares no rule; any other is declared and not run.
+    rule = _rules(contract).get("lifecycle.endMarker")
+    assert rule is None or rule.status == UNSUPPORTED
+
+
+@pytest.mark.parametrize("dialect", fs.DIALECTS)
+@pytest.mark.parametrize("value", [10**40, -(10**40), -0.0, 1e308, 5e-324, 0.1])
+def test_a_number_marker_stays_one_literal(dialect: str, value: Any) -> None:
+    def marker(number: Any) -> str:
+        contract = _contract(lifecycle={"endMarker": {"column": "code", "value": number}})
+        contract["exposes"][0]["contract"]["schema"].append({"name": "code", "type": "double"})
+        return _sql(contract, "lifecycle.endMarker", dialect)
+
+    # A plain number written the same way: BigQuery writes a number with a point as BIGNUMERIC.
+    plain: Any = 9.5 if "." in _literal(value) else 9
+    plain = -plain if str(value).startswith("-") else plain
+    assert _shape(marker(value), dialect) == _shape(marker(plain), dialect)
 
 
 # -- DuckDB -----------------------------------------------------------------------------------
@@ -404,3 +534,37 @@ def test_the_rules_do_not_change_the_contract():
     before = copy.deepcopy(contract)
     compile_rules(contract)
     assert contract == before
+
+
+@pytest.mark.parametrize("value", HOSTILE)
+def test_duckdb_compares_a_hostile_marker_as_the_text_it_is(value: str) -> None:
+    db = _db([])
+    db.execute(
+        "INSERT INTO edition VALUES (1, DATE '2025-01-01', DATE '2025-02-01', NULL, ?, NULL),"
+        " (1, DATE '2025-02-01', NULL, NULL, 'ON_LOAN', NULL),"
+        " (2, DATE '2025-01-01', NULL, NULL, ?, NULL)",
+        [value, value],
+    )
+    rule = _rules(_contract(lifecycle={"endMarker": {"column": "status", "value": value}}))
+    sql = rule["lifecycle.endMarker"].counts(lambda e: fs.sql_name("duckdb", e))
+    # Title 1 holds the marker before its last version; title 2 holds it on its open last one.
+    assert db.execute(sql).fetchone() == (3, 1)
+    assert db.execute("SELECT count(*) FROM edition").fetchone() == (3,)
+
+
+def test_a_table_column_the_contract_does_not_declare_cannot_stand_in_for_a_helper() -> None:
+    db = _db([])
+    db.execute(
+        "ALTER TABLE edition ADD COLUMN fluid_next_start DATE;"
+        " ALTER TABLE edition ADD COLUMN FLUID_FIRST_START DATE;"
+        " ALTER TABLE edition ADD COLUMN fluid_starts BIGINT;"
+    )
+    db.execute(
+        "INSERT INTO edition (title_id, valid_from, valid_to, shelved_on, status, is_current)"
+        " VALUES "
+        + ",".join(_with(CLEAN, 1, _edition(1, "2025-02-01", "2025-06-01", "2025-01-01")))
+    )
+    table = lambda e: fs.sql_name("duckdb", e)  # noqa: E731
+    rules = _rules(_contract(lifecycle=FULL_LIFECYCLE))
+    assert db.execute(rules["validity.versions"].counts(table)).fetchone() == (5, 1)
+    assert db.execute(rules["lifecycle.activation"].counts(table)).fetchone() == (5, 0)

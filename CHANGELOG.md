@@ -57,7 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A window that declares neither `chain` nor `openEnd` keeps its meaning, `chain: nextStart` and
   a NULL open end, so a history with a gap between two versions now fails `validity.chain`;
   declare `chain: none` for one that allows gaps. A row whose natural key or start is NULL is
-  no version, and no window rule counts it. A timestamp window with an `openEnd` literal keeps
+  no version, and no window rule counts it; a natural key that is the window's start or end
+  makes every window rule unexecutable. A timestamp window with an `openEnd` literal keeps
   `validity.versions`, `validity.chain` and `lifecycle.endMarker` unexecutable, as its as-of
   joins are, so a Databricks job build refuses such a contract as it refuses any declared rule it
   cannot test. Masking measures these rules before and after distortion like every declared
