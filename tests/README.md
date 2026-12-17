@@ -100,10 +100,12 @@ What the gate says about a run:
   non-default options, which also shows a stray `ARGS` that `make` took from the environment.
   `report.json` records `selected_tiers`, `all_tiers`, `pytest_args`, `allow_skips` and
   `allow_dirty`.
-- A tier that runs past `--tier-timeout`, and Ctrl-C, SIGTERM or a closed terminal, stop the
-  tier's whole process group: SIGINT first, so pytest runs its fixture teardown, then SIGTERM,
-  then SIGKILL. The gate then waits for statements already sent to the account to finish and
-  sweeps. The sweep and the report ignore a second signal.
+- A tier that runs past `--tier-timeout`, a process left running in its group after pytest
+  ended (which also fails the tier), and Ctrl-C, SIGTERM or a closed terminal, stop the tier's
+  whole process group: SIGINT first, so pytest runs its fixture teardown, then SIGTERM, then
+  SIGKILL. The gate then waits for statements already sent to the account to finish and sweeps.
+  The sweep and the report ignore a second signal. A gate started with `nohup` keeps ignoring
+  SIGHUP and runs on after the terminal closes.
 - The sweep drops only what the session role owns. Its final listing covers every object of the
   run's family, also one that another role owns: that object is reported as not dropped, and
   the gate does not say "nothing left". Run `--sweep-only FLUID_GATE_<run>` as the role that

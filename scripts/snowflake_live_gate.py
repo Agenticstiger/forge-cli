@@ -46,8 +46,10 @@ The report directory is private to its owner (mode 0700).
 Ctrl-C, SIGTERM and a closed terminal (SIGHUP) stop the running tier with its whole process
 group (SIGINT first, so pytest runs its fixture teardown, then SIGTERM, then SIGKILL), wait for
 statements already sent to the account to commit, and then sweep. While the sweep and the report
-run these signals are ignored, so a second Ctrl-C cannot cut them short. Whenever the exit code
-is 3 or 130 the last lines say how to run the sweep again.
+run these signals are ignored, so a second Ctrl-C cannot cut them short. A process still running
+in the group after pytest has ended by itself is stopped the same way, and fails the tier. A gate
+started with ``nohup`` keeps ignoring SIGHUP, so it runs on after the terminal closes. Whenever
+the exit code is 3 or 130 the last lines say how to run the sweep again.
 
 Exit codes, in the order they win: 2 the gate could not start (settings, tools, sign-in, a
 dirty tree, an admin role); 3 the sweep left objects behind or could not run, also after an
@@ -1142,12 +1144,19 @@ def _terminate(_signum: int, _frame: Any) -> None:
 
 def _install_stop_handlers() -> Dict[int, Any]:
     """Make SIGTERM and SIGHUP (a closed terminal) end the run the way Ctrl-C does: the tier is
-    stopped, the sweep runs, the report is written. Returns the handlers to put back."""
-    return {
-        number: signal.signal(number, _terminate)
-        for number in _STOP_SIGNALS
-        if number != signal.SIGINT
-    }
+    stopped, the sweep runs, the report is written. Returns the handlers to put back.
+
+    A SIGHUP that was ignored when the gate started (``nohup``) stays ignored: that run is meant
+    to outlive its terminal.
+    """
+    installed: Dict[int, Any] = {}
+    for number in _STOP_SIGNALS:
+        if number == signal.SIGINT:
+            continue
+        if number == signal.SIGHUP and signal.getsignal(number) == signal.SIG_IGN:
+            continue
+        installed[number] = signal.signal(number, _terminate)
+    return installed
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

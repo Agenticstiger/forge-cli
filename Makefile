@@ -218,7 +218,7 @@ if [ -x "$(VENV)/bin/python" ]; then vp="$(VENV)/bin/python"; \
 elif [ -x "$(VENV)/Scripts/python.exe" ]; then vp="$(VENV)/Scripts/python.exe"; \
 else vp=$(PYTHON); fi; \
 echo "Using: $$vp"; \
-$$vp scripts/snowflake_live_gate.py $(ARGS);'
+exec $$vp scripts/snowflake_live_gate.py $(ARGS);'
 
 doctor: ## Run doctor with optional extended workspace diagnostics
 	@bash -lc '\

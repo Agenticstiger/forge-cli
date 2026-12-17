@@ -2075,6 +2075,13 @@ class TestTheMakeTarget:
         assert "scripts/snowflake_live_gate.py" in match.group(1)
         assert "$(ARGS)" in match.group(1)
 
+    def test_the_gate_replaces_the_shell_so_a_signal_sent_to_make_reaches_it(self):
+        makefile = (_ROOT / "Makefile").read_text(encoding="utf-8")
+        match = re.search(r"^snowflake-live-gate:[^\n]*\n((?:[^\n]+\n)+)", makefile, re.MULTILINE)
+        assert match and re.search(
+            r"exec \$\$vp scripts/snowflake_live_gate\.py", match.group(1)
+        ), "a shell that waits for the gate does not pass SIGTERM on to it"
+
 
 # ---------------------------------------------------------------------------
 # A terminal or a pipe that goes away must not end the run before the sweep
@@ -2281,3 +2288,32 @@ class TestWhatLeavesTheMachineOrTheRepository:
         out = capsys.readouterr().out
         assert str(run["dir"]) not in out
         assert f"report: <redacted>/{RUN}/report.json" in out
+
+
+# ---------------------------------------------------------------------------
+# A gate started with nohup outlives its terminal
+# ---------------------------------------------------------------------------
+
+
+class TestStopHandlers:
+    @pytest.fixture()
+    def handlers(self):
+        saved = {n: signal.getsignal(n) for n in _GATE_SIGNALS}
+        yield
+        for number, handler in saved.items():
+            signal.signal(number, handler)
+
+    def test_sigterm_and_sighup_end_the_run_like_ctrl_c(self, handlers):
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        installed = gate._install_stop_handlers()
+        assert set(installed) == {signal.SIGTERM, signal.SIGHUP}
+        for number in installed:
+            assert signal.getsignal(number) is gate._terminate
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+    def test_a_hangup_that_was_ignored_at_start_stays_ignored(self, handlers):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)  # what nohup leaves
+        installed = gate._install_stop_handlers()
+        assert set(installed) == {signal.SIGTERM}
+        assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+        assert signal.getsignal(signal.SIGTERM) is gate._terminate
