@@ -14,8 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against the allowed folders with `..` folded before the links in the path are followed, so a
   path through a link can name a file outside them (duckdb/duckdb#29765 changes this; no DuckDB
   release carries it yet). The operator setting `FLUID_DUCKDB_PATH_CHECK=strict` refuses such
-  a connection instead; `warn` is the default, any other value is refused, and a project `.env`
-  cannot set it. A connection that grants no local file, such as in-memory work, is not checked.
+  a connection instead; `warn` is the default, any other value refuses such a connection on
+  every DuckDB release, and a project `.env` cannot set it. A connection that grants no local
+  file, such as in-memory work, is not checked, and the setting is not read for it.
 
 ### Upgrade notes
 

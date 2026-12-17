@@ -1885,9 +1885,10 @@ def _check_path_release(version: Tuple[int, int, int], allow: "DuckDBAllowlist")
     operator sets ``FLUID_DUCKDB_PATH_CHECK=strict``.
 
     Only a connection that grants local folders or files is checked: one that grants none
-    has only its own new spill folder, which holds no link, so in-memory work runs as before.
-    A value of the setting other than ``warn`` or ``strict`` is refused on every release,
-    without echoing it (an operator may have pasted a secret into the wrong variable).
+    has only its own new spill folder, which holds no link, so in-memory work runs as before,
+    and the setting is not read for it. For a connection that grants local files, a value of
+    the setting other than ``warn`` or ``strict`` is refused on every release, without
+    echoing it (an operator may have pasted a secret into the wrong variable).
     """
     global _path_check_warned
     if not (allow.dirs or allow.paths):
