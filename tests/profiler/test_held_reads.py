@@ -206,12 +206,17 @@ def test_by_default_a_large_read_comes_into_python_whole_and_closes(tmp_path, mo
     opened = []
     connect = _duckdb_sandbox.secure_duckdb_connect
 
+    settings = []
+
     def spy(*args, **kwargs):
+        settings.append(kwargs.get("config"))
         opened.append(connect(*args, **kwargs))
         return opened[-1]
 
     monkeypatch.setattr(_duckdb_sandbox, "secure_duckdb_connect", spy)
+    monkeypatch.setattr(sources, "_fetch_held", None)  # the whole read never holds
     read = sources.read_columns(str(path), ["bed", "row"])
+    assert settings == [None]  # DuckDB's own settings, every core
     assert type(read.values) is dict and read.row_count == 100001
     assert read.values["bed"][-1] == 100000 and read.values["row"][:3] == [0, 1, 2]
     (con,) = opened

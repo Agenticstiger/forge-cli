@@ -506,7 +506,7 @@ def _read_error(exc: BaseException, subject: str) -> SourceError:
     )
 
 
-#: DuckDB's threads on a file's read connection: for the read, and for the measuring a held read
+#: DuckDB's threads on a held read's connection: for the read, and for the measuring a held read
 #: is kept for. Each thread keeps its own state for a distinct count or a quantile, so memory grows
 #: with the threads: measuring a million records of sixteen columns peaks near 0.7 GB on one
 #: thread, 0.8 GB on two and 1.1 GB on four, about 1.6 times faster on two than on one.
@@ -518,9 +518,10 @@ HELD_AS_INSTANTS = frozenset({"DATE", "TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS"
 #: The name of the table a read is held in, on the read's own connection.
 _HELD = "fluid_profile_read"
 
-#: From how many records a file's read stays held in DuckDB (:class:`HeldColumns`); ``None``, the
-#: default, holds no read. A read not held comes into Python whole, from the same held table, and
-#: its connection is closed. A held read keeps a DuckDB instance of its own (a few megabytes before
+#: From how many records a file's read stays held in DuckDB (:class:`HeldColumns`). ``None``, the
+#: default, holds no read: every column comes into Python in one read (:func:`_fetch`) and the
+#: connection is closed. A smaller read than a number set here comes into Python whole from the
+#: held table, and its connection is closed. A held read keeps a DuckDB instance of its own (a few megabytes before
 #: any record) and its table for as long as the read lives; while every column is measured in
 #: Python, its columns come into Python as well, so holding costs memory and saves none.
 HOLD_FROM_ROWS: Optional[int] = None
@@ -875,6 +876,16 @@ def _read_file_with_duckdb(path: Path, kind: str, columns: Sequence[str]) -> Sou
         if kind == "csv"
         else f"read_parquet({quote_ansi_string_literal(location)})"
     )
+    subject = f"{path} could not be read as {kind.upper()}"
+    if HOLD_FROM_ROWS is None:
+        # Holding is off: the read every column comes into Python whole from, and its connection
+        # closed, on DuckDB's own settings.
+        con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none().with_paths(location))
+        try:
+            rows, whole = _fetch(con, reader, columns, subject=subject)
+        finally:
+            con.close()
+        return SourceColumns(description=location, row_count=rows, values=whole)
     con = secure_duckdb_connect(
         ":memory:",
         allow=DuckDBAllowlist.none().with_paths(location),
@@ -882,13 +893,11 @@ def _read_file_with_duckdb(path: Path, kind: str, columns: Sequence[str]) -> Sou
     )
     values: Mapping[str, List[Any]]
     try:
-        rows, held = _fetch_held(
-            con, reader, columns, subject=f"{path} could not be read as {kind.upper()}"
-        )
-        if HOLD_FROM_ROWS is not None and rows >= HOLD_FROM_ROWS:
+        rows, held = _fetch_held(con, reader, columns, subject=subject)
+        if rows >= HOLD_FROM_ROWS:
             values = held
         else:
-            # Not held (HOLD_FROM_ROWS): every column into Python now.
+            # Under the line: every column into Python now, from the held table.
             values = {name: held[name] for name in held}
             held.close()
     except BaseException:
