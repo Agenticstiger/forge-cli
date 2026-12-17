@@ -174,17 +174,20 @@ transformations, access grants, and orchestration tasks.
         ),
     )
     p.add_argument("--env", help="environment overlay (dev, staging, prod)")
+    from fluid_build.forge.core.apply_modes import PLAN_CHOICES
+
     p.add_argument(
         "--mode",
+        choices=PLAN_CHOICES,
         default=None,
         help=(
             "Apply mode the plan is being generated FOR. Stamped into "
             "plan.json so a subsequent ``fluid apply plan.json --mode X`` "
             "can detect a mismatch and refuse rather than running an "
             "additive apply when the operator asked for replace. "
-            "Choices: amend (default) | amend-and-build | replace | "
-            "replace-and-build | dry-run | create-only. When unset, the "
-            "plan is generated mode-less and apply must use the same."
+            f"Choices: {' | '.join(PLAN_CHOICES)}. "
+            "When unset, the plan is generated mode-less and apply must "
+            "use the same."
         ),
     )
     p.add_argument(
