@@ -130,6 +130,14 @@ forge-cli's `release.yml` is already wired with:
 - The GHCR image and the GitHub Release only once PyPI has accepted the upload: when
   `publish-pypi` fails, neither is published
 
+A stable release starts with a release pull request that folds the changelog fragments.
+`python scripts/changelog_fragments.py fold X.Y.Z` moves what `## [Unreleased]` holds and every
+file in `changes/`, oldest first, into `## [X.Y.Z] - <today>` in `CHANGELOG.md`, and deletes the
+files (`--date` sets another date; `--draft` prints the section and changes nothing). Edit the
+wording in the same pull request, merge it, and tag its merge commit. A fragment that merges after
+it ships in the release without its notes, so the release notes job warns about any fragment it
+finds at the tagged commit.
+
 To cut a release:
 
 ```bash

@@ -206,6 +206,7 @@ new extra installed). `uv` is dev-time only — not a runtime dep.
 
 ### When Modifying Code
 
+- **Recording a change for the release notes**: add a changelog fragment under `changes/`, one file per pull request holding `### <Section>` headings and their bullets (`changes/README.md`), never a line under `## [Unreleased]` in `CHANGELOG.md`. The release pull request runs `python scripts/changelog_fragments.py fold <version>`, which moves `[Unreleased]` and every fragment into the release's section. The `Changelog` check fails a pull request that changes `fluid_build/` without a fragment unless it carries the `skip-changelog` label.
 - **Adding a CLI command**: Create `fluid_build/cli/<command>.py`, register in `fluid_build/cli/__init__.py`
 - **Adding a provider**: Create `fluid_build/providers/<name>/`, implement `BaseProvider` interface
 - **Adding a template**: Create `fluid_build/templates/<name>.j2` or add to `fluid_build/forge/templates/`

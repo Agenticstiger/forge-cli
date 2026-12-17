@@ -34,6 +34,7 @@ Closes #
 - [ ] I have added tests that prove my fix/feature works
 - [ ] All new and existing tests pass (`pytest`)
 - [ ] I have run `ruff check` and `black` with no errors
+- [ ] A change users see has a changelog fragment under `changes/` ([format](https://github.com/Agenticstiger/forge-cli/blob/main/changes/README.md)); otherwise the PR is labelled `skip-changelog`
 - [ ] New maintained Python files include license headers (`python scripts/add_license_headers.py`; `examples/**` exempt)
 
 ## Testing
