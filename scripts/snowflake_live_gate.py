@@ -78,6 +78,17 @@ FORBIDDEN_ROLES = frozenset({"ACCOUNTADMIN", "ORGADMIN", "SECURITYADMIN"})
 #: and the key file, because the policy and provider tiers sign in with a key file only.
 _REQUIRED = ("SNOWFLAKE_ROLE", "SNOWFLAKE_WAREHOUSE", "SNOWFLAKE_PRIVATE_KEY_PATH")
 
+#: How long a stopped tier's process group gets to finish on its own, so pytest can run its
+#: fixture teardown and ``tofu`` can finish or destroy: after SIGINT, then after SIGTERM, then
+#: after SIGKILL (seconds).
+STOP_GRACE_INT = 90.0
+STOP_GRACE_TERM = 30.0
+STOP_GRACE_KILL = 10.0
+
+#: Seconds to wait after a tier was stopped or the run interrupted, before the sweep lists:
+#: a statement already sent to the account can still commit after its client has gone.
+SETTLE_SECONDS = 30.0
+
 _THREAD_CAPS = (
     "OMP_NUM_THREADS",
     "MKL_NUM_THREADS",
@@ -493,30 +504,16 @@ class TierResult:
     failed: int = 0
     problems: List[str] = field(default_factory=list)
     log: str = ""
+    #: The tier ran past its time and its process group was stopped.
+    stopped: bool = False
 
     @property
     def ok(self) -> bool:
         return not self.problems and self.returncode == 0
 
 
-def run_tier(
-    tier: Tier,
-    env: Mapping[str, str],
-    out_dir: Path,
-    *,
-    allow_skips: bool,
-    pytest_args: Sequence[str] = (),
-    timeout: Optional[float] = None,
-) -> TierResult:
-    """Run one tier in its own pytest process; read its JUnit report.
-
-    ``timeout`` (seconds) bounds the process: past it the child is killed and the tier fails.
-    The child gets a fixed terminal width and no colour, so its output is the same everywhere.
-    """
-    out_dir.mkdir(parents=True, exist_ok=True)
-    report = out_dir / f"{tier.name}.xml"
-    log = out_dir / f"{tier.name}.log"
-    cmd = [
+def _pytest_command(tier: Tier, report: Path, pytest_args: Sequence[str]) -> List[str]:
+    return [
         sys.executable,
         "-m",
         "pytest",
@@ -531,39 +528,113 @@ def run_tier(
         f"--junitxml={report}",
         *pytest_args,
     ]
+
+
+def _signal_group(pgid: int, number: int) -> None:
+    try:
+        os.killpg(pgid, number)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _wait_group_gone(proc: "subprocess.Popen[Any]", pgid: int, seconds: float) -> bool:
+    """Whether no process of the group is left within ``seconds``; reaps the leader."""
+    deadline = time.monotonic() + seconds
+    while True:
+        proc.poll()  # a leader that has exited stays in the group until it is reaped
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
+def _stop_group(proc: "subprocess.Popen[Any]") -> None:
+    """Stop a tier and everything it started: SIGINT, then SIGTERM, then SIGKILL.
+
+    The tier runs in its own session, so its process group is its pid. Pytest gets the chance
+    to run its fixture teardown, and ``tofu`` and any provider process die with it.
+    """
+    pgid = proc.pid
+    for number, grace in ((signal.SIGINT, STOP_GRACE_INT), (signal.SIGTERM, STOP_GRACE_TERM)):
+        _signal_group(pgid, number)
+        if _wait_group_gone(proc, pgid, grace):
+            break
+    else:
+        _signal_group(pgid, signal.SIGKILL)
+        _wait_group_gone(proc, pgid, STOP_GRACE_KILL)
+    proc.wait()
+
+
+def run_tier(
+    tier: Tier,
+    env: Mapping[str, str],
+    out_dir: Path,
+    *,
+    allow_skips: bool,
+    pytest_args: Sequence[str] = (),
+    timeout: Optional[float] = None,
+) -> TierResult:
+    """Run one tier in its own pytest process; read its JUnit report.
+
+    ``timeout`` (seconds) bounds the process: past it the tier's whole process group is stopped
+    (see ``_stop_group``) and the tier fails. An interrupt stops the group the same way and is
+    raised again. The child gets a fixed terminal width and no colour, so its output is the
+    same everywhere.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report = out_dir / f"{tier.name}.xml"
+    log = out_dir / f"{tier.name}.log"
+    cmd = _pytest_command(tier, report, pytest_args)
     child_env = {**env, "COLUMNS": "120", "NO_COLOR": "1"}
     started = time.monotonic()
-    try:
-        with log.open("w", encoding="utf-8") as sink:
-            done = subprocess.run(
-                cmd,
-                cwd=ROOT,
-                env=child_env,
-                stdout=sink,
-                stderr=subprocess.STDOUT,
-                timeout=timeout,
-            )
-    except subprocess.TimeoutExpired:
-        seconds = time.monotonic() - started
-        result = TierResult(tier.name, tier.files, 1, round(seconds, 1), log=log.name)
-        result.problems.append(
-            f"timed out after {round(seconds / 60, 1)} minute(s) and was stopped"
+    with log.open("w", encoding="utf-8") as sink:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=ROOT,
+            env=child_env,
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
-        return result
+        try:
+            returncode = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _stop_group(proc)
+            seconds = time.monotonic() - started
+            result = TierResult(tier.name, tier.files, 1, round(seconds, 1), log=log.name)
+            result.stopped = True
+            result.problems.append(
+                f"timed out after {round(seconds / 60, 1)} minute(s) and was stopped"
+            )
+            return result
+        except BaseException:
+            _stop_group(proc)
+            raise
     seconds = time.monotonic() - started
-    result = TierResult(tier.name, tier.files, done.returncode, round(seconds, 1), log=log.name)
+    result = TierResult(tier.name, tier.files, returncode, round(seconds, 1), log=log.name)
     if not report.exists():
-        result.problems.append(f"pytest wrote no report (exit {done.returncode})")
+        result.problems.append(
+            f"pytest wrote no report (exit {returncode}); see {_display_path(log)}"
+        )
         return result
     cases = read_junit(report)
     result.passed = sum(c.status == "passed" for c in cases)
     result.skipped = sum(c.status == "skipped" for c in cases)
     result.failed = sum(c.status == "failed" for c in cases)
     result.problems = evaluate(tier, cases, allow_skips=allow_skips)
-    if done.returncode not in (0, 1) and not result.problems:
-        result.problems.append(f"pytest exited {done.returncode}")
+    if returncode not in (0, 1) and not result.problems:
+        result.problems.append(f"pytest exited {returncode}")
     result.problems = [scrub(problem, env) for problem in result.problems]
     return result
+
+
+def _settle(seconds: float) -> None:
+    time.sleep(seconds)
 
 
 def _stopped_tier(tier: Tier, exc: BaseException) -> TierResult:
@@ -913,6 +984,7 @@ def _run_gate(args: argparse.Namespace, selected: Sequence[Tier], pytest_args: L
     results: List[TierResult] = []
     sweep: Optional[SweepResult] = None
     interrupted = False
+    cut_short = False  # a tier was stopped: work may still be in flight on the account
     try:
         for tier in selected:
             print(f"  {tier.name}: running {len(tier.files)} file(s) ...", flush=True)
@@ -927,6 +999,8 @@ def _run_gate(args: argparse.Namespace, selected: Sequence[Tier], pytest_args: L
                 )
             except Exception as exc:  # noqa: BLE001 - one tier must not end the run
                 result = _stopped_tier(tier, exc)
+                cut_short = True
+            cut_short = cut_short or result.stopped
             results.append(result)
             mark = "ok" if result.ok else "FAILED"
             print(
@@ -940,6 +1014,9 @@ def _run_gate(args: argparse.Namespace, selected: Sequence[Tier], pytest_args: L
     except KeyboardInterrupt:
         interrupted = True
     finally:
+        if interrupted or cut_short:
+            print(f"waiting {SETTLE_SECONDS:g}s for statements already sent to finish", flush=True)
+            _settle(SETTLE_SECONDS)
         sweep = sweep_family(os.environ, family)
         print(_sweep_line(sweep))
         # A run cut short is never a pass: the tiers that did not run count against it.

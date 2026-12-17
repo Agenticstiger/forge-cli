@@ -19,9 +19,12 @@ from __future__ import annotations
 import getpass
 import importlib.util
 import json
+import os
 import re
 import signal
 import sys
+import threading
+import time
 import types
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -538,7 +541,13 @@ def _result(name: str, *, ok: bool = True) -> Any:
 @pytest.fixture()
 def run(monkeypatch, tmp_path):
     """``main`` with the tiers and the sweep replaced; returns what they were asked."""
-    seen: Dict[str, Any] = {"tiers": [], "sweeps": [], "pytest_args": [], "timeouts": []}
+    seen: Dict[str, Any] = {
+        "tiers": [],
+        "sweeps": [],
+        "pytest_args": [],
+        "timeouts": [],
+        "events": [],
+    }
     behaviour: Dict[str, Any] = {
         "tier": lambda tier: _result(tier.name),
         "sweep": gate.SweepResult(FAMILY),
@@ -564,7 +573,11 @@ def run(monkeypatch, tmp_path):
 
     def _sweep(environ, family, **_kw):
         seen["sweeps"].append(family)
+        seen["events"].append("sweep")
         return behaviour["sweep"]
+
+    monkeypatch.setattr(gate, "SETTLE_SECONDS", 7)
+    monkeypatch.setattr(gate, "_settle", lambda seconds: seen["events"].append(("settle", seconds)))
 
     monkeypatch.setattr(gate, "run_tier", _tier)
     monkeypatch.setattr(gate, "sweep_family", _sweep)
@@ -618,6 +631,28 @@ class TestTheGate:
         assert _main(run) == 130
         report = json.loads((run["dir"] / RUN / "report.json").read_text())
         assert report["verdict"] == "failed" and len(report["tiers"]) == 1
+
+    def test_after_an_interrupt_the_gate_waits_before_the_first_listing(self, run):
+        def _interrupt(tier):
+            raise KeyboardInterrupt
+
+        run["behaviour"]["tier"] = _interrupt
+        assert _main(run) == 130
+        assert run["events"] == [("settle", 7), "sweep"]
+
+    def test_after_a_tier_that_was_stopped_the_gate_waits_before_the_first_listing(self, run):
+        def _timed_out(tier):
+            result = _result(tier.name, ok=False)
+            result.stopped = True
+            return result
+
+        run["behaviour"]["tier"] = _timed_out
+        assert _main(run) == 1
+        assert run["events"] == [("settle", 7), "sweep"]
+
+    def test_a_normal_run_does_not_wait(self, run):
+        assert _main(run) == 0
+        assert run["events"] == ["sweep"]
 
     def test_a_terminate_signal_is_handled_like_an_interrupt_and_the_handler_is_restored(self, run):
         before = signal.getsignal(signal.SIGTERM)
@@ -781,23 +816,33 @@ _PASSING = (
 
 
 def _stub_pytest(monkeypatch, *, returncode=0, xml=_PASSING, raises=None, log=""):
-    """Replace ``subprocess.run``: write the JUnit file the command names, return a code."""
-    seen: Dict[str, Any] = {}
+    """Replace the pytest child: write the JUnit file the command names, return a code."""
+    seen: Dict[str, Any] = {"stopped": 0}
 
     def _run(cmd, **kwargs):
-        if cmd[0] != sys.executable:  # git, tofu: not under test here
-            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
-        seen["cmd"], seen["kwargs"] = list(cmd), kwargs
-        if kwargs.get("stdout") is not None and log:
-            kwargs["stdout"].write(log)
-        if raises is not None:
-            raise raises
-        report = next(a.split("=", 1)[1] for a in cmd if a.startswith("--junitxml="))
-        if xml is not None:
-            Path(report).write_text(xml)
-        return types.SimpleNamespace(returncode=returncode)
+        assert cmd[0] != sys.executable, "pytest must be started with Popen, in its own group"
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")  # git, tofu
+
+    class _Proc:
+        pid = 4242
+
+        def __init__(self, cmd, **kwargs):
+            seen["cmd"], seen["kwargs"] = list(cmd), kwargs
+            if kwargs.get("stdout") is not None and log:
+                kwargs["stdout"].write(log)
+            report = next(a.split("=", 1)[1] for a in cmd if a.startswith("--junitxml="))
+            if xml is not None:
+                Path(report).write_text(xml)
+
+        def wait(self, timeout=None):
+            seen["timeout"] = timeout
+            if raises is not None:
+                raise raises
+            return returncode
 
     monkeypatch.setattr(gate.subprocess, "run", _run)
+    monkeypatch.setattr(gate.subprocess, "Popen", _Proc)
+    monkeypatch.setattr(gate, "_stop_group", lambda proc: seen.update(stopped=seen["stopped"] + 1))
     return seen
 
 
@@ -829,7 +874,27 @@ class TestRunTier:
     def test_a_missing_report_is_a_problem(self, monkeypatch, tmp_path):
         _stub_pytest(monkeypatch, returncode=3, xml=None)
         result = gate.run_tier(_ONE, {}, tmp_path, allow_skips=False)
-        assert not result.ok and result.problems == ["pytest wrote no report (exit 3)"]
+        log = tmp_path / "policy.log"
+        assert not result.ok
+        assert result.problems == [f"pytest wrote no report (exit 3); see {log}"]
+
+    def test_a_missing_report_points_to_the_log_relative_to_the_repository(
+        self, monkeypatch, tmp_path
+    ):
+        _stub_pytest(monkeypatch, returncode=1, xml=None)
+        monkeypatch.setattr(gate, "ROOT", tmp_path)
+        out_dir = tmp_path / "build" / "gate" / "3F9A1C"
+        result = gate.run_tier(_ONE, {}, out_dir, allow_skips=False)
+        assert result.problems == [
+            "pytest wrote no report (exit 1); see build/gate/3F9A1C/policy.log"
+        ]
+
+    def test_the_child_starts_in_its_own_session_so_its_group_can_be_stopped(
+        self, monkeypatch, tmp_path
+    ):
+        seen = _stub_pytest(monkeypatch)
+        gate.run_tier(_ONE, {}, tmp_path, allow_skips=False)
+        assert seen["kwargs"]["start_new_session"] is True and seen["stopped"] == 0
 
     def test_an_exit_code_of_2_with_no_other_problem_is_a_problem(self, monkeypatch, tmp_path):
         _stub_pytest(monkeypatch, returncode=2)
@@ -839,8 +904,15 @@ class TestRunTier:
     def test_a_tier_that_runs_too_long_fails_with_a_timed_out_problem(self, monkeypatch, tmp_path):
         seen = _stub_pytest(monkeypatch, raises=subprocess_timeout())
         result = gate.run_tier(_ONE, {}, tmp_path, allow_skips=False, timeout=90)
-        assert seen["kwargs"]["timeout"] == 90
+        assert seen["timeout"] == 90 and seen["stopped"] == 1
         assert not result.ok and any("timed out" in p for p in result.problems)
+        assert result.returncode == 1 and result.stopped
+
+    def test_an_interrupt_stops_the_group_and_is_raised_again(self, monkeypatch, tmp_path):
+        seen = _stub_pytest(monkeypatch, raises=KeyboardInterrupt())
+        with pytest.raises(KeyboardInterrupt):
+            gate.run_tier(_ONE, {}, tmp_path, allow_skips=False)
+        assert seen["stopped"] == 1
 
     def test_a_problem_that_carries_a_skip_reason_is_scrubbed(self, monkeypatch, tmp_path):
         xml = (
@@ -851,6 +923,141 @@ class TestRunTier:
         env = {"SNOWFLAKE_ACCOUNT": ACCOUNT}
         result = gate.run_tier(_ONE, env, tmp_path, allow_skips=False)
         assert result.problems and ACCOUNT not in " ".join(result.problems)
+
+
+# A tier command that is not pytest: a leader that starts a grandchild, each of which records its
+# pid and the signals it receives. ``stubborn`` ignores SIGINT and SIGTERM.
+_GROUP_HELPER = """
+import os, signal, subprocess, sys, time
+
+record, mode = sys.argv[1], sys.argv[2]
+
+
+def note(text):
+    fd = os.open(record, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+    os.write(fd, (text + chr(10)).encode())
+    os.close(fd)
+
+
+def watch(role):
+    def handler(number, _frame):
+        note("signal " + role + " " + signal.Signals(number).name)
+        if mode != "stubborn":
+            os._exit(0)
+
+    signal.signal(signal.SIGINT, handler)
+    signal.signal(signal.SIGTERM, handler)
+    note("ready " + role + " " + str(os.getpid()))
+
+
+if len(sys.argv) > 3:
+    watch("grandchild")
+    while True:
+        time.sleep(0.05)
+subprocess.Popen([sys.executable, __file__, record, mode, "child"])
+watch("leader")
+while True:
+    time.sleep(0.05)
+"""
+
+
+def _group_tier(monkeypatch, tmp_path, mode="plain"):
+    """Make ``run_tier`` start the helper above; returns the file the processes write to."""
+    helper = tmp_path / "group_helper.py"
+    helper.write_text(_GROUP_HELPER)
+    record = tmp_path / "record.txt"
+    monkeypatch.setattr(
+        gate,
+        "_pytest_command",
+        lambda tier, report, args: [sys.executable, str(helper), str(record), mode],
+    )
+    monkeypatch.setattr(gate, "STOP_GRACE_INT", 2.0)
+    monkeypatch.setattr(gate, "STOP_GRACE_TERM", 2.0)
+    return record
+
+
+def _lines(record: Path) -> List[str]:
+    return record.read_text().splitlines() if record.exists() else []
+
+
+def _wait_until_ready(record: Path, count: int = 2, seconds: float = 10.0) -> None:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if len([line for line in _lines(record) if line.startswith("ready ")]) >= count:
+            return
+        time.sleep(0.02)
+    raise AssertionError("the helper processes did not start")
+
+
+def _pids(record: Path) -> List[int]:
+    return [int(line.split()[2]) for line in _lines(record) if line.startswith("ready ")]
+
+
+def _gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+class TestStoppingTheProcessGroup:
+    """Real processes: a stopped tier leaves no process behind for the sweep to race."""
+
+    def test_a_timeout_stops_the_leader_and_its_grandchild_with_sigint_first(
+        self, monkeypatch, tmp_path
+    ):
+        record = _group_tier(monkeypatch, tmp_path)
+        result = gate.run_tier(_ONE, {}, tmp_path, allow_skips=False, timeout=1.5)
+        assert result.stopped and not result.ok
+        assert any("timed out" in problem for problem in result.problems)
+        leader, grandchild = _pids(record)
+        assert _gone(leader) and _gone(grandchild)
+        signals = [line for line in _lines(record) if line.startswith("signal ")]
+        assert sorted(signals) == ["signal grandchild SIGINT", "signal leader SIGINT"]
+
+    def test_an_interrupt_stops_the_whole_group_and_is_raised_again(self, monkeypatch, tmp_path):
+        record = _group_tier(monkeypatch, tmp_path)
+
+        def _interrupt(_number, _frame):
+            raise KeyboardInterrupt
+
+        def _after_start():
+            _wait_until_ready(record)
+            os.kill(os.getpid(), signal.SIGUSR1)
+
+        previous = signal.signal(signal.SIGUSR1, _interrupt)
+        watcher = threading.Thread(target=_after_start)
+        watcher.start()
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                gate.run_tier(_ONE, {}, tmp_path, allow_skips=False, timeout=30)
+        finally:
+            watcher.join()
+            signal.signal(signal.SIGUSR1, previous)
+        leader, grandchild = _pids(record)
+        assert _gone(leader) and _gone(grandchild)
+        signals = [line for line in _lines(record) if line.startswith("signal ")]
+        assert sorted(signals) == ["signal grandchild SIGINT", "signal leader SIGINT"]
+
+    def test_a_group_that_ignores_sigint_and_sigterm_is_killed_after_both_graces(
+        self, monkeypatch, tmp_path
+    ):
+        record = _group_tier(monkeypatch, tmp_path, mode="stubborn")
+        monkeypatch.setattr(gate, "STOP_GRACE_INT", 0.4)
+        monkeypatch.setattr(gate, "STOP_GRACE_TERM", 0.4)
+        started = time.monotonic()
+        result = gate.run_tier(_ONE, {}, tmp_path, allow_skips=False, timeout=1.5)
+        assert result.stopped and time.monotonic() - started >= 1.5 + 0.8
+        leader, grandchild = _pids(record)
+        assert _gone(leader) and _gone(grandchild)
+        for role in ("leader", "grandchild"):
+            seen = [line for line in _lines(record) if line.startswith(f"signal {role} ")]
+            assert seen == [f"signal {role} SIGINT", f"signal {role} SIGTERM"]
+
+    def test_the_default_graces_are_long_enough_for_a_fixture_teardown(self):
+        assert gate.STOP_GRACE_INT == 90 and gate.STOP_GRACE_TERM == 30
+        assert gate.SETTLE_SECONDS == 30
 
 
 def subprocess_timeout() -> Exception:
