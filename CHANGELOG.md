@@ -148,12 +148,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no schema of its own gets no tags, and `fluid apply` now names the tags it could not apply.
 - `fluid verify` checks every tag apply sets on a table or view, not only the cost-attribution
   ones, and an expose that declares only labels, a classification or the like now gets a tags row.
-- **A Snowflake contract that applied before can now be refused** (see Fixed). The refusal names
-  the expose, the key and the fix. Two exposes whose tables differ only by case, such as `Loans`
-  and `LOANS`, are refused: write the name the same way in both, or give each its own table.
-
-### Changed
-
 - A Snowflake product whose labels meet at one tag name, are named like a tag forge sets, are not
   text, or whose tags would not fit on one object is now refused; until now its labels were not
   applied at all.
@@ -175,6 +169,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read from an environment variable, and no setting was added. A record names its product and
   build, not the contract folder: one copied between two folders of the same product and build
   ids reads as that folder's own.
+- **A Snowflake contract that applied before can now be refused** (see Fixed). The refusal names
+  the expose, the key and the fix. Two exposes whose tables differ only by case, such as `Loans`
+  and `LOANS`, are refused: write the name the same way in both, or give each its own table.
 
 ## [0.50.3] - 2026-12-16
 
