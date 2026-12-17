@@ -1815,6 +1815,8 @@ def _parse_policy_signature(
 _TAGGABLE_OBJECT_TYPES = (
     ("snowflake_warehouse", "WAREHOUSE"),
     ("snowflake_table", "TABLE"),
+    # Snowflake refuses ALTER TABLE ... SET TAG on an Iceberg table.
+    ("snowflake_iceberg_table", "ICEBERG TABLE"),
     ("snowflake_view", "VIEW"),
     ("snowflake_task", "TASK"),
     ("snowflake_stream_on_table", "STREAM"),
