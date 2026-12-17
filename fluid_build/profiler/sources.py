@@ -62,6 +62,7 @@ from fluid_build.profiler import holding
 __all__ = [
     "DATABASE_SCHEMES",
     "FILE_FORMATS",
+    "HELD_AS_INSTANTS",
     "HeldColumns",
     "SourceColumns",
     "SourceError",
