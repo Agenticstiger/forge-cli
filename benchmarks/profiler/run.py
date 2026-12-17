@@ -44,11 +44,11 @@ RELEASE_FIXTURES = REPO / "tests" / "profiler" / "fixtures" / "release"
 # The scales of each case, by preset. ``audit`` is the set the reference numbers were taken on;
 # ``smoke`` is small enough for a pull request's CI run.
 PRESETS: Dict[str, Dict[str, Sequence[int]]] = {
-    "smoke": {"wide": (20_000,), "release": (20_000,), "billing": (2_000,)},
+    "smoke": {"wide": (20_000,), "release": (20_000,), "related": (2_000,)},
     "audit": {
         "wide": (100_000, 1_000_000),
         "release": (100_000, 1_000_000),
-        "billing": (20_000, 100_000, 300_000),
+        "related": (20_000, 100_000, 300_000),
     },
 }
 
@@ -90,7 +90,7 @@ def prepare(work: Path, preset: str) -> List[Case]:
 
 
 def prepare_scales(work: Path, scales: Mapping[str, Sequence[int]]) -> List[Case]:
-    """:func:`prepare` for the scales of each shape (``wide``, ``release``, ``billing``)."""
+    """:func:`prepare` for the scales of each shape (``wide``, ``release``, ``related``: the billing tables)."""
     tables = work / "data"
     tables.mkdir(parents=True, exist_ok=True)
     out = work / "out"
@@ -98,7 +98,7 @@ def prepare_scales(work: Path, scales: Mapping[str, Sequence[int]]) -> List[Case
     return [
         *_wide_cases(tables, out, scales["wide"]),
         *_release_cases(tables, out, scales["release"]),
-        *_billing_cases(tables, out, scales["billing"]),
+        *_related_cases(tables, out, scales["related"]),
     ]
 
 
@@ -168,17 +168,17 @@ def _release_cases(tables: Path, out: Path, scales: Sequence[int]) -> List[Case]
     return cases
 
 
-def _billing_cases(tables: Path, out: Path, scales: Sequence[int]) -> List[Case]:
+def _related_cases(tables: Path, out: Path, scales: Sequence[int]) -> List[Case]:
     """The five billing tables, output-checked and as a release, two cases per scale."""
     cases: List[Case] = []
-    billing = tables / "billing"
-    if scales and not (billing / "billing.profile-request.yml").exists():  # written last
-        data.write_billing_contract(billing)
+    related = tables / "billing"
+    if scales and not (related / "billing.profile-request.yml").exists():  # written last
+        data.write_related_contract(related)
     for units in scales:
-        folder = billing / f"accounts-{units}"
+        folder = related / f"accounts-{units}"
         counts_file = folder / "counts.json"
         if not counts_file.exists():
-            counts = data.write_billing(folder, units)
+            counts = data.write_related(folder, units)
             partial = counts_file.with_name("counts.json.partial")
             partial.write_text(json.dumps(counts, sort_keys=True), encoding="utf-8")
             partial.replace(counts_file)  # last: the folder's tables are whole
@@ -188,9 +188,9 @@ def _billing_cases(tables: Path, out: Path, scales: Sequence[int]) -> List[Case]
         for table in data.BILLING_TABLES:
             sources += ["--source", f"{table}={folder / (table + '.parquet')}"]
         common = [
-            str(billing / "billing.fluid.yaml"),
+            str(related / "billing.fluid.yaml"),
             "--request",
-            str(billing / "billing.profile-request.yml"),
+            str(related / "billing.profile-request.yml"),
             *sources,
         ]
         cases.append(

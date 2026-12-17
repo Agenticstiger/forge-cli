@@ -171,7 +171,7 @@ def test_output_that_is_not_utf8_is_kept_replaced(tmp_path):
 
 
 def test_a_case_pattern_that_selects_nothing_stops_the_run(tmp_path, monkeypatch):
-    monkeypatch.setitem(run.PRESETS, "none", {"wide": (), "release": (), "billing": ()})
+    monkeypatch.setitem(run.PRESETS, "none", {"wide": (), "release": (), "related": ()})
     with pytest.raises(SystemExit):
         run.run(work=tmp_path, preset="none", repeat=1, only=["nothing"], say=lambda _l: None)
 
@@ -196,8 +196,9 @@ def test_reference_reads_as_reference_over_head():
 
 def test_reference_names_only_preset_cases():
     reference = json.loads((run.HERE / "reference.json").read_text())
-    names = {f"{kind}-{n}" for kind, scales in run.PRESETS["audit"].items() for n in scales}
-    names |= {f"billing-release-{n}" for n in run.PRESETS["audit"]["billing"]}
+    named = {"wide": "wide", "release": "release", "related": "billing"}
+    names = {f"{named[kind]}-{n}" for kind, scales in run.PRESETS["audit"].items() for n in scales}
+    names |= {f"billing-release-{n}" for n in run.PRESETS["audit"]["related"]}
     assert set(reference["cases"]) == names
 
 
@@ -226,7 +227,7 @@ def test_tables_are_the_same_on_every_run(tmp_path):
 def test_billing_tables_keep_their_relationships(tmp_path):
     import duckdb
 
-    counts = data.write_billing(tmp_path, 40)
+    counts = data.write_related(tmp_path, 40)
     assert counts["account"] == 40 and counts["product"] == 600
     con = duckdb.connect()
     try:
@@ -257,7 +258,7 @@ def test_billing_tables_keep_their_relationships(tmp_path):
 def test_timing_smoke_one_real_run(tmp_path, monkeypatch):
     """One fresh ``fluid profile`` process on a 2,000-row table: every number is read."""
     pytest.importorskip("flux_stats")
-    monkeypatch.setitem(run.PRESETS, "test", {"wide": (2_000,), "release": (), "billing": ()})
+    monkeypatch.setitem(run.PRESETS, "test", {"wide": (2_000,), "release": (), "related": ()})
     monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
     results = run.run(work=tmp_path, preset="test", repeat=1, say=lambda _line: None)
     (case,) = results["cases"]

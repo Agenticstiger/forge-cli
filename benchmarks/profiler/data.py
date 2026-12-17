@@ -103,7 +103,7 @@ def write_orders(path: Path, rows: int) -> None:
     partial.replace(path)
 
 
-def write_billing(folder: Path, units: int) -> Dict[str, int]:
+def write_related(folder: Path, units: int) -> Dict[str, int]:
     """The five billing tables for ``units`` accounts; returns each table's row count.
 
     An account has 0 to 6 invoices, an invoice 0 to 4 lines, an account 0 to 2 tickets plus one
@@ -151,7 +151,7 @@ def write_billing(folder: Path, units: int) -> Dict[str, int]:
     return counts
 
 
-def write_billing_contract(folder: Path) -> None:
+def write_related_contract(folder: Path) -> None:
     """``billing.fluid.yaml`` and its rich request, pinned to the contract's digest."""
     from fluid_build.profiler import _stats
     from tests.profiler.dp import _follow_data as follow
