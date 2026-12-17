@@ -9,7 +9,7 @@ validator, the dbt bridge, the ODCS exporter, the MCP query compiler, `fluid pro
 (FLUID SQL/1) and §5 (shared attributes) · `RFC-data-profile-port.md` (measured statistics stay out of the
 contract) · flux-engine ADR 0017 (histories and `asOf`) and ADR 0027 (snapshots, events and periods)
 
-**Built:** the §2.5 schema members and the §2.4 errors, by-entity and as-of paths in FLUID SQL/1 and the data rules, the dbt bridge's snapshot configs and the ODCS exporter (#1099, first released in v0.41.0); histories of versioned tables and children counted per entity in `fluid profile` (#1111, v0.41.0); as-of joins in the MCP `query` tool (#1117, v0.42.0). **Not built:** the validator's data checks of the §1 conventions (no overlap, one open version, the chain, activation, the end marker and the current-row flag). §4 lives in flux-engine.
+**Built:** the §2.5 schema members and the §2.4 errors, by-entity and as-of paths in FLUID SQL/1 and the data rules, the dbt bridge's snapshot configs and the ODCS exporter (#1099, first released in v0.41.0); histories of versioned tables and children counted per entity in `fluid profile` (#1111, v0.41.0); as-of joins in the MCP `query` tool (#1117, v0.42.0); the §1 conventions checked on a table's versions as data rules (`validity.versions`, `validity.chain`, `validity.openEnd`, `lifecycle.activation`, `lifecycle.endMarker`, `lifecycle.currentFlag`), which `fluid test`, the dbt and Databricks job tests, the ODCS export and masking carry like every declared rule (unreleased). **Not built:** `fluid profile`'s share of rows or entities that keep each convention (§3). §4 lives in flux-engine.
 
 ---
 

@@ -41,6 +41,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a connection instead; `warn` is the default, any other value refuses such a connection on
   every DuckDB release, and a project `.env` cannot set it. A connection that grants no local
   file, such as in-memory work, is not checked, and the setting is not read for it.
+- **A versioned table's conventions are checked on its data (0.7.7 preview).** An expose that
+  declares a validity window now gets rules over its versions, which `fluid test` judges and the
+  dbt `fluid_rule` tests, the Databricks job tests and the ODCS export carry like every other
+  rule about valid data:
+  - `validity.versions`, on every window: no two versions of an entity overlap, a closed version
+    is valid on some date, and only the last version is open;
+  - `validity.chain`, under `chain: nextStart` (the default) or `dayBefore`: a closed version
+    with a next version ends on the next start, or on the day before it;
+  - `validity.openEnd`, with an `openEnd` literal: no version ends NULL;
+  - `lifecycle.activation`, `lifecycle.endMarker` and `lifecycle.currentFlag`, one for each
+    member the natural entity's `lifecycle` declares: every version holds the entity's first
+    start; only the last version holds the end marker, and a last version is open; exactly the
+    last version holds the current-row flag.
+  A window that declares neither `chain` nor `openEnd` keeps its meaning, `chain: nextStart` and
+  a NULL open end, so a history with a gap between two versions now fails `validity.chain`;
+  declare `chain: none` for one that allows gaps. A row whose natural key or start is NULL is
+  no version, and no window rule counts it. A timestamp window with an `openEnd` literal keeps
+  `validity.versions`, `validity.chain` and `lifecycle.endMarker` unexecutable, as its as-of
+  joins are, so a Databricks job build refuses such a contract as it refuses any declared rule it
+  cannot test. Masking measures these rules before and after distortion like every declared
+  rule: a policy that moves a version's start, end or key so that a rule which held now fails is
+  refused.
 
 ### Changed
 

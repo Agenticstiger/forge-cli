@@ -7,8 +7,11 @@
 invariants (a ``check``, a ``derive`` with ``expr`` or ``aggregate``, a ``dependency``,
 counted once per direction with ``bothWays``), each column's identifier formats and
 placeholders, each relationship's ``sharedColumns`` and each member of a
-``sharedAttribute`` other than its owner, and each dq rule of ``type: condition`` (a ``check``
-with a share of satisfying rows, read as the equal band of violating percent). A rule is one of:
+``sharedAttribute`` other than its owner, each dq rule of ``type: condition`` (a ``check``
+with a share of satisfying rows, read as the equal band of violating percent), and the
+conventions of a validity window over the expose's versions (RFC-versioned-relationships §1:
+``validity.versions`` on every window, ``validity.chain`` and ``validity.openEnd`` as declared,
+and one ``lifecycle.*`` rule per member of the natural entity's ``lifecycle``). A rule is one of:
 
 - ``executable``: ``counts(table_sql)`` is one SQL query in the rule's dialect that
   returns two columns, ``covered`` and ``violating`` (§1.3, §1.5), and
@@ -49,7 +52,15 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 
 from fluid_build import fluid_sql as fs
 from fluid_build.fluid_sql import _nodes as n
-from fluid_build.fluid_sql._types import DATE, NUMBER, ORDERABLE, STRING, TIMESTAMP, TIMESTAMPTZ
+from fluid_build.fluid_sql._types import (
+    BOOL,
+    DATE,
+    NUMBER,
+    ORDERABLE,
+    STRING,
+    TIMESTAMP,
+    TIMESTAMPTZ,
+)
 from fluid_build.forge_datamodel.semantics_builder import nfc
 from fluid_build.providers._sql_safety import validate_ident
 from fluid_build.util.dq_rule_kind import is_condition
@@ -304,6 +315,7 @@ class _Compiler:
             self.conditions(expose)
             self.columns(expose)
             self.shared_columns(expose)
+            self.window_conventions(expose)
         self.shared_attributes()
         return self.rules
 
@@ -632,6 +644,16 @@ class _Compiler:
         return Rule(
             status=EXECUTABLE, dialect=dialect, counts=query.counts("TRUE", violated), **fallback
         )
+
+    # -- validity windows ------------------------------------------------------------------
+
+    def window_conventions(self, expose: Expose) -> None:
+        """The conventions of the expose's validity window, as rules over its versions
+        (:func:`_window_specs`)."""
+        if expose.window is None:
+            return
+        for fallback in _window_specs(expose, expose.window):
+            self.add(lambda f=fallback: _window_rule(self.dialect_of(expose), expose, f), fallback)
 
     # -- shared attributes -----------------------------------------------------------------
 
@@ -988,6 +1010,283 @@ def _as_of_join(
         )
 
     return join
+
+
+def _window_specs(expose: Expose, window: Any) -> List[Dict[str, Any]]:
+    """The conventions of the expose's validity window, as rules over its versions
+    (RFC-versioned-relationships §1): every window's versions are non-empty and never
+    overlap, a declared chain, an open-end literal, and the natural entity's lifecycle."""
+    semantics = as_dict(expose.raw.get("semantics"))
+    base = ("exposes", expose.index, "semantics")
+    end_path = base + (
+        "dimensions",
+        _position(semantics.get("dimensions"), window.end),
+        "typeParams",
+        "validityParams",
+    )
+    lifecycle_path = base + (
+        "entities",
+        _position(semantics.get("entities"), window.entity),
+        "lifecycle",
+    )
+    versions = f"versions of {window.entity}"
+    specs: List[Tuple[str, Tuple[Any, ...], Optional[str], str]] = [
+        (
+            "validity.versions",
+            end_path,
+            None,
+            f"no two {versions} overlap, every closed version is valid on some date, and "
+            "only the last version may be open",
+        )
+    ]
+    if window.chain in ("nextStart", "dayBefore"):
+        meets = "the next start" if window.chain == "nextStart" else "the day before it"
+        specs.append(
+            (
+                "validity.chain",
+                end_path + ("chain",),
+                None,
+                f"a closed version of {window.entity} that has a next version ends on {meets}",
+            )
+        )
+    if window.open_end is not None:
+        specs.append(
+            (
+                "validity.openEnd",
+                end_path + ("openEnd",),
+                None,
+                f"an open version of {window.entity} ends on {window.open_end}, never NULL",
+            )
+        )
+    if window.activation is not None:
+        specs.append(
+            (
+                "lifecycle.activation",
+                lifecycle_path + ("activation",),
+                nfc(window.activation),
+                f"every version of {window.entity} holds the start of its first version",
+            )
+        )
+    if window.end_marker is not None:
+        specs.append(
+            (
+                "lifecycle.endMarker",
+                lifecycle_path + ("endMarker",),
+                nfc(window.end_marker[0]),
+                f"only the last version of {window.entity} holds {window.end_marker[1]!r}, "
+                "and a last version is open",
+            )
+        )
+    if window.current_flag is not None:
+        specs.append(
+            (
+                "lifecycle.currentFlag",
+                lifecycle_path + ("currentFlag",),
+                nfc(window.current_flag[0]),
+                f"exactly the last version of {window.entity} holds " f"{window.current_flag[1]!r}",
+            )
+        )
+    return [
+        dict(
+            id=rule_id,
+            kind="lifecycle" if rule_id.startswith("lifecycle.") else "validityWindow",
+            expose=expose.expose_id,
+            path=path,
+            dimension=CONSISTENCY,
+            description=description,
+            column=column,
+        )
+        for rule_id, path, column, description in specs
+    ]
+
+
+def _window_rule(dialect: str, expose: Expose, fallback: Dict[str, Any]) -> Rule:
+    """One rule of :func:`_window_specs`, written for ``dialect``."""
+    window, rule_id = expose.window, fallback["id"]
+    assert window is not None
+    v = _Versions(dialect, expose, window)
+    if rule_id == "validity.versions":
+        covered, violated = "TRUE", v.overlaps()
+    elif rule_id == "validity.chain":
+        covered, violated = v.chain()
+    elif rule_id == "validity.openEnd":
+        covered, violated = "TRUE", f"{v.end} IS NULL"
+    elif rule_id == "lifecycle.activation":
+        column = v.activation(fallback["column"])
+        covered, violated = "TRUE", f"{column} IS DISTINCT FROM {v.first}"
+    elif rule_id == "lifecycle.endMarker":
+        assert window.end_marker is not None
+        holds = v.holds(*window.end_marker)
+        covered = "TRUE"
+        violated = f"(({holds} AND {v.next} IS NOT NULL) OR ({v.next} IS NULL AND {v.closed}))"
+    else:
+        assert window.current_flag is not None
+        holds = v.holds(*window.current_flag)
+        covered = "TRUE"
+        violated = f"(({v.next} IS NULL AND NOT {holds}) OR ({v.next} IS NOT NULL AND {holds}))"
+    return Rule(
+        status=EXECUTABLE,
+        dialect=dialect,
+        counts=_counts(dialect, expose.expose_id, [], covered, violated, v.source),
+        **fallback,
+    )
+
+
+def _position(members: Any, name: str) -> int:
+    """The position of the semantics member named ``name`` (a dimension or an entity)."""
+    for i, member in enumerate(as_list(members)):
+        if isinstance(member, Mapping) and member.get("name") == name:
+            return i
+    return 0
+
+
+#: The day after a DATE, per dialect, before the last date every engine holds.
+_DAY_AFTER = {
+    "duckdb": "({d} + 1)",
+    "postgres": "({d} + 1)",
+    "snowflake": "DATEADD(day, 1, {d})",
+    "bigquery": "DATE_ADD({d}, INTERVAL 1 DAY)",
+    "databricks": "date_add({d}, 1)",
+    "athena": "date_add('day', 1, {d})",
+}
+
+
+class _Versions:
+    """The versions of a versioned expose as ``t``, each with the start of the entity's next
+    version and of its first, and the number of versions that share its start, for the rules
+    of the window's conventions (RFC-versioned-relationships §1). A row is a version when its
+    natural key and its start are known. The versions of an entity are ordered by start, an
+    open version after a closed one that starts with it, then by end, as dbt_utils'
+    ``mutually_exclusive_ranges`` orders its ranges."""
+
+    def __init__(self, dialect: str, expose: Expose, window: Any) -> None:
+        self.dialect = dialect
+        self.expose = expose
+        self.window = window
+        q = self.q = _quoter(dialect)
+        start, end, key = nfc(window.start_column), nfc(window.end_column), nfc(window.key)
+        for name in (start, end, key):
+            if name not in expose.columns:
+                raise _Refused(f"{name!r} is not a column of {expose.label}")
+        kind = _kind(expose, start)
+        if kind not in _WINDOW_KINDS or _kind(expose, end) != kind:
+            raise _Refused(
+                f"the window of {expose.label} ({start}, {end}) is not two date or timestamp "
+                "columns of one type"
+            )
+        if window.chain == "dayBefore" and kind != DATE:
+            raise _Refused("chain: dayBefore takes date columns only")
+        self.kind = kind
+        self.open_end: Optional[str] = None
+        #: Why no rule that reads which version is open can be written, or ``None``.
+        self.open_refused: Optional[str] = None
+        if window.open_end is None:
+            pass
+        elif kind == DATE and _is_date_text(window.open_end):
+            self.open_end = f"DATE {fs.sql_literal(dialect, window.open_end, single_token=True)}"
+        else:
+            self.open_refused = (
+                f"the open end {window.open_end!r} of {expose.label} is not a date literal, "
+                "and FLUID SQL/1 writes no other literal of the window's type"
+            )
+        taken = {c.casefold() for c in expose.columns}
+        self._next = fs.fresh_name("fluid_next_start", taken)
+        self._first = fs.fresh_name("fluid_first_start", taken)
+        self._ties = fs.fresh_name("fluid_starts", taken)
+        self._start, self._end, self._key = start, end, key
+        self.start, self.end = self.column(start), self.column(end)
+        self.next, self.first = self.column(self._next), self.column(self._first)
+        self.ties = self.column(self._ties)
+
+    @property
+    def open(self) -> str:
+        """Whether the version is open: its end is NULL, or the ``openEnd`` literal."""
+        if self.open_refused is not None:
+            raise _Refused(self.open_refused)
+        return f"{self.end} IS NULL" if self.open_end is None else f"{self.end} = {self.open_end}"
+
+    @property
+    def closed(self) -> str:
+        return f"(NOT ({self.open}))"
+
+    def column(self, name: str) -> str:
+        return f"{self.q('t')}.{self.q(name)}"
+
+    def source(self, table_sql: TableSql) -> str:
+        q, v = self.q, self.q("fluid_versions")
+        start, end, key = (f"{v}.{q(c)}" for c in (self._start, self._end, self._key))
+        if self.open_refused is None:
+            is_open = f"{end} IS NULL" if self.open_end is None else f"{end} = {self.open_end}"
+            order = f"{start}, CASE WHEN {is_open} THEN 1 ELSE 0 END, {end}"
+        else:  # only versions that share a start, which the versions rule refuses, reorder
+            order = f"{start}, {end}"
+        return (
+            f"(SELECT {v}.*, "
+            f"LEAD({start}) OVER (PARTITION BY {key} ORDER BY {order}) AS {q(self._next)}, "
+            f"MIN({start}) OVER (PARTITION BY {key}) AS {q(self._first)}, "
+            f"COUNT(*) OVER (PARTITION BY {key}, {start}) AS {q(self._ties)} "
+            f"FROM {table_sql(self.expose.expose_id)} AS {v} "
+            f"WHERE {key} IS NOT NULL AND {start} IS NOT NULL) AS {q('t')}"
+        )
+
+    def overlaps(self) -> str:
+        """A version that two versions of its entity start with, that is open with a next
+        version, that ends after the next version starts (on or after it when an end is
+        inclusive), or that is closed and valid on no date."""
+        inclusive = self.window.closed
+        before = "<=" if inclusive else "<"
+        empty = ">" if inclusive else ">="
+        return (
+            f"({self.ties} > 1 "
+            f"OR ({self.next} IS NOT NULL AND ({self.open} OR {self.next} {before} {self.end})) "
+            f"OR ({self.closed} AND {self.start} {empty} {self.end}))"
+        )
+
+    def chain(self) -> Tuple[str, str]:
+        """The closed versions with a next version, and those that do not end where the chain
+        says: on the next start, or on the day before it."""
+        covered = f"({self.next} IS NOT NULL AND {self.closed})"
+        if self.window.chain == "nextStart":
+            return covered, f"(NOT COALESCE({self.end} = {self.next}, FALSE))"
+        after = _DAY_AFTER[self.dialect].format(d=self.end)
+        last = f"DATE {fs.sql_literal(self.dialect, '9999-12-31', single_token=True)}"
+        return (
+            covered,
+            f"(NOT COALESCE(CASE WHEN {self.end} < {last} THEN {after} END = {self.next}, FALSE))",
+        )
+
+    def own(self, column: str, kinds: frozenset) -> str:
+        """The version's ``column``, a column the expose declares, of one of ``kinds``."""
+        name = nfc(column)
+        if name not in self.expose.columns:
+            raise _Refused(f"{name!r} is not a column of {self.expose.label}")
+        kind = _kind(self.expose, name)
+        if kind not in kinds:
+            raise _Refused(
+                f"{name!r} of {self.expose.label} is {kind or 'untyped'}, not "
+                f"{' or '.join(sorted(kinds))}"
+            )
+        return self.column(name)
+
+    def activation(self, column: str) -> str:
+        """The version's activation column, of the window's type."""
+        return self.own(column, frozenset({self.kind}))
+
+    def holds(self, column: str, value: Any) -> str:
+        """Whether the version holds ``value`` in ``column``, never NULL. The value's type is
+        the column's: a boolean column takes ``true`` or ``false``, a number column a finite
+        number, a string column a string."""
+        if isinstance(value, bool):
+            own, literal = self.own(column, frozenset({BOOL})), "TRUE" if value else "FALSE"
+        elif isinstance(value, (int, float)):
+            own = self.own(column, frozenset({NUMBER}))
+            literal = fs.number_literal(self.dialect, _literal(value))
+        elif isinstance(value, str):
+            own = self.own(column, frozenset({STRING}))
+            literal = fs.sql_literal(self.dialect, nfc(value))
+        else:
+            raise _Refused(f"the value {value!r} is not a string, a number or a boolean")
+        return f"COALESCE({own} = {literal}, FALSE)"
 
 
 def _counts(
