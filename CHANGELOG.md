@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.3] - 2026-12-16
+
 ### Added
 
 - **`fluid validate` warns about an orchestration task the Airflow scheduler cannot render.** The
@@ -16,15 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   task (`ERR_CONTRACT_UNRENDERED_ORCHESTRATION_TASK`, pointing at the task's `type`), so `--strict`
   fails on it, as it does on any warning. The scheduler is the contract's `orchestration.engine`, or
   Airflow when none is named and a build is scheduled, as `generate schedule` picks it.
-- `fluid retention sweep --json` names the state folders (`runs`, `logs`, `lineage`, `dlq`) that are
-  links, and where each points, as `followed_links`.
+- `fluid retention sweep --state-root` names the state folders (`runs`, `logs`, `lineage`, `dlq`)
+  that are links, and where each points, as `followed_links` in its report.
 - `fluid retention sweep --state-root` with no contract named says, under `notes` in the report, when a
   `contract.fluid.yaml` sits in the working folder: a named state root does not read it, so a
   retention it declares does not apply. The exit code is unchanged.
 - `fluid viz-graph <contract> --provider-actions` renders the contract's `providerActions` as a
   dependency graph: `--format svg` or `png` (Graphviz), `dot`, or `html` (a page that lists the
-  actions), to `--out`, or to `runtime/graph/provider_actions.<format>` when `--out` is not
-  given. Without Graphviz the DOT text is written, as the contract graph does. The output is
+  actions), to `--out` (an ending of `.svg`, `.png`, `.dot` or `.html` becomes the format's), or to
+  `runtime/graph/provider_actions.<format>` when `--out` is not given. Without Graphviz the DOT text
+  is written, as the contract graph does. The output is
   checked as the contract graph's is (no `..`, no system folder, `--force` to overwrite a file).
   A contract with no `providerActions` exits 1.
 
@@ -42,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Linux, macOS and Windows), so `tofu init` installs exactly the tested release and
   checks it against the recorded checksums; the pin holds one minor (`~> 2.25.0`) and moves with
   the lock.
+- **The dependency and action pins are updated.** The `audit` extra pins SynthEval 1.7.4 (was
+  1.7.3), the code scanning action points to the commit of v4.39.6, the CI tool locks are
+  regenerated for uv 0.13.14 and ruff 0.17.7, and `examples/bitcoin-price-api-imperative-part-a`
+  raises its floors to idna 3.22, google-cloud-bigquery 3.47.2, google-cloud-storage 3.18.1,
+  google-cloud-logging 3.17.3 and tenacity 9.2.1.
 
 ### Fixed
 
@@ -99,7 +107,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fluid generate schedule --scheduler dagster` and `--scheduler prefect` put a contract's name, id,
   schedule and timezone text, task ids, actions, parameter values, dependency ids (under `dependsOn`
   or `dependencies`) and provider settings into the file as they were given, so a value with quotes,
-  a triple quote, a line break, braces or a trailing backslash could change the code of the file.
+  a triple quote, a line break, braces or a trailing backslash was not kept as text in the file.
   Text is now written as a string literal (`repr`) or an escaped docstring line, as the provider
   emitters and the Airflow renderer write it, and a generated f-string no longer holds the BigQuery
   dataset id. Ids become valid, distinct names: ids that clean up alike (`a-b`, `a.b`) get a numeric
@@ -152,10 +160,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   those files as Jinja, and Dataform runs a SQLX file's `config { ... }` block and its `${ ... }`
   expressions as JavaScript when a project compiles, so a stage name, a `dependsOn` id, an expose
   id, a column name, the dataset, a materialization, a catalog location or an output folder that
-  held a quote, a brace or a line break could end the call or string it was written into and add
-  code of its own, and a column name could end the SELECT it was written into. The dbt model writers
+  held a quote, a brace or a line break was not kept as text, and a column name could end the
+  SELECT it was written into. The dbt model writers
   now send every name through `dbt_name`, the guard the schema, source and test writers already use:
-  a name with a quote, a backslash, a brace or a control character is refused with a message that
+  a name with a single quote, a backslash, a brace or a control character is refused with a message
+  that
   names the field. A column that is not one plain identifier (`Order Date`, `order-id`) is written
   through the adapter's quoting (dbt) or in backticks (Dataform) instead of bare; a dbt column name
   holding a double quote, a backtick or a square bracket is refused. `dbt_project.yml`,
@@ -198,7 +207,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - The sign-ins forge makes to Snowflake turn off the connector's cloud platform probe: the
-  provider's connection (`fluid apply`, `fluid verify`, `fluid auth`, `fluid doctor --live`), the
+  provider's connection (`fluid apply`, `fluid verify`, `fluid auth`), the
   DDL import, the MCP output port, dbt on this machine and in a container, a dlt load and its row
   counts, a Singer tap or target, a PyAirbyte load, SnowSQL under `fluid auth`, `soda scan` under
   `fluid test` and an OpenTofu run. At each sign-in, snowflake-connector-python and the OpenTofu
@@ -214,13 +223,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   workload identity sign-in uses. The Snowflake sign-in no longer reads the bare
   `WORKLOAD_IDENTITY_PROVIDER`, which other tools use for a Google Cloud provider.
 - Each coding-agent call's folder is now an empty repository of its own (a `.git` holding only
-  `HEAD`, `objects` and `refs`), so it is the agent's project root: an agent that takes the first
-  folder above it holding `.git` for its project, as Codex does, reads no instruction file from a
-  folder above it, such as a shared temp folder, and git run there stops at it too. Codex is also
-  run with `-c project_root_markers=[]`, which makes its working folder the project root, and
-  Cursor with `--workspace <the call's folder>` when its CLI lists the flag. Claude Code already
-  reads no `CLAUDE.md` (`--setting-sources=`). A folder named by `FLUID_FORGE_AGENT_CWD` is left
-  as it is, and the agent keeps its own rule there.
+  `HEAD`, `objects` and `refs`), so it is the project root of the CLI that runs there: a CLI that
+  takes the first folder above it holding `.git` for its project reads no instruction file from a
+  folder above it, such as a shared temp folder, and git run there stops at it too. The `codex`
+  provider also runs with `-c project_root_markers=[]`, which makes its working folder the project
+  root, and the `cursor` provider with `--workspace <the call's folder>` when its CLI lists the
+  flag. The `claude-code` provider already reads no `CLAUDE.md` (`--setting-sources=`). A folder
+  named by `FLUID_FORGE_AGENT_CWD` is left as it is, and the CLI keeps its own rule there.
 - forge writes its own files where they are named, never where a symbolic link leads: the `fluid
   apply` reports (`--report`, `runtime/apply_report.html`) and its state file
   (`runtime/apply_state.json`), the local run's log (`runtime/out/local_apply_log.jsonl`), the
@@ -234,7 +243,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaced, unless it leads to a file in the same folder or below it, which is written through. A
   folder on the way, below the folder forge runs in, that is a link leading outside it is refused,
   and missing folders are made. A link at the local run's log is not appended to: the run goes on
-  with a warning (`local_apply_log_not_written`). A path given to `--out` or `--report` is
+  with a warning (`local_apply_log_not_written`). A folder link that keeps the default
+  `runtime/apply_state.json` from being written does not fail an apply that succeeded: it logs
+  `apply_state_not_written`. A path given to `--out` or `--report` is
   validated where it leads, and its folder is made and the file written where it is named, so
   such a folder link stops the command (`output_path_leads_outside`) before anything is made
   where it leads. `generate standard`, `export-opds` and `policy-compile` write a name in `/dev`
@@ -245,6 +256,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or one the operator names in `FLUID_QUALITY_REFERENCE_ALLOWLIST`. A reference to any other
   product is refused when the contract is planned (`databricks-lakeflow-reference-outside-scope`),
   before the workspace is read; it used to be resolved through the workspace.
+- **litellm 1.114.0 reads four endpoint names the dotenv guard did not list.** `LYCEUM_API_BASE`,
+  `SELTZ_API_BASE` and `ZOOM_AI_API_BASE` choose the host litellm sends the provider key to. They
+  are now in `credentials/litellm_endpoints.py`, so a project dotenv file cannot point them
+  elsewhere while `FLUID_LLM_API_KEY` or a stored key is in play, as for every other provider
+  endpoint. `OPENAI_ADMIN_API_BASE` is read only by the litellm proxy's daily spend check, which
+  sends its own `OPENAI_ADMIN_KEY`, so it is listed as a name that chooses no provider host.
 
 ### Upgrade notes
 
@@ -264,13 +281,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   content.
 - **A `dependencies` entry that names no task is an error.** It gets the "depends on non-existent
   task" error that a `dependsOn` entry always got.
+- **`fluid test` and `fluid contract-validation` read each table's schema live.** To reuse a
+  schema read in the last `--cache-ttl` seconds, as before, add `--cache`. `--no-cache` is the
+  default now and is still accepted.
 - The operating system's login name (`USER`, `LOGNAME`, `LOGIN` or `USERNAME`) is no longer
   taken for the Snowflake user, or for any other setting forge reads under a bare name. A setup
   that signed in with no `SNOWFLAKE_USER` set, because the login name matched the Snowflake user,
-
-- **`fluid test` reads each table's schema live.** To reuse a schema read in the last
-  `--cache-ttl` seconds, as before, add `--cache`. `--no-cache` is the default now and is still
-  accepted.
   now stops with "Snowflake user not specified": set `SNOWFLAKE_USER`.
 - A project `.env` no longer sets `SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER`: `fluid` warns and
   leaves it out. Set it in the shell or CI environment that runs `fluid`, under that name: the
@@ -289,6 +305,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On Windows, the reports and files that forge now writes where they are named end their lines
   with LF, as on other systems. They were written in text mode, which turned each line ending
   into CRLF.
+- **A merge-queue build no longer renders `custom-scaffold` templates.** On a GitHub build with
+  `GITHUB_EVENT_NAME=merge_group`, `fluid ship` leaves `custom-scaffold` out of `--emit`, and
+  `fluid generate artifacts --emit custom-scaffold` stops with `custom_scaffold_change_request`, as
+  on a pull-request build. Pass `--allow-scaffold-on-change-request` only when the queued changes
+  are trusted.
+- **A dbt model that builds a governed BigQuery table gets an enforced model contract, and its
+  table name is checked.** `fluid generate` writes `config: {contract: {enforced: true}}` for such
+  a model without `--model-contracts`, so `dbt build` fails when the model's output does not match
+  the contract's columns, a required column is held by a `not_null` constraint in place of a
+  `not_null` test, and a column type dbt on BigQuery does not map is refused. Generation is
+  also refused, naming the expose, for a governed table that no generated model is named after
+  (embedded SQL, a multi-stage build, the dimensional and Data Vault layouts) and for a table name
+  dbt cannot be given. Name the model that builds the table after it, and write the table name
+  plainly or as `{{ env.NAME }}`.
+- **`fluid generate transformation` refuses a name that dbt or Dataform would read as code.** A
+  stage name, `dependsOn` id, expose id, build id or column name with a single quote, a backslash,
+  a brace or a control character is refused, naming the field (Dataform also refuses a double
+  quote, a backtick and a dollar sign, and a dbt column name a double quote, a backtick or a
+  square bracket). Rename it in the contract. A column name that is not one plain identifier is
+  now written quoted, not bare.
+- **Jinja a contract writes into the generated dbt profile, `dbt_project.yml` or `catalogs.yml` is
+  written as text, and a credential placeholder in a profile field is refused.** `fluid apply`
+  writes `schema: "{{ env_var('USER') }}_dev"` as that text: write `{{ env.USER }}_dev`, which
+  forge fills in. A `{{ env.NAME }}` placeholder in a field the profile writes stops `fluid apply`
+  before dbt starts, on every platform, naming the field and the variable, when the variable's
+  name looks like a credential: a name ending in `_KEY`, `_PAT` or `_PASS`, the BigQuery service
+  account key variable, or a name the redactor matches in part (`AUTHOR_SCHEMA`, `TOKEN_SCHEMA`,
+  `SNOWFLAKE_PRIVATE_KEY_PATH` and `GOOGLE_APPLICATION_CREDENTIALS` all count). A profile value
+  that holds `DBT_ENV_SECRET` stops it too. Rename a variable that holds no secret, or leave the
+  field out and set it in the environment that runs the build.
+- **The local provider's `copy` step writes where its output path names it.** A relative output
+  path whose folder is a link leading outside the working folder (`data` pointing at another disk,
+  say) now stops the apply with an error that names the link, as forge's reports do. Give the
+  output an absolute path, or make the link lead inside the project.
 
 ## [0.50.2] - 2026-12-15
 
