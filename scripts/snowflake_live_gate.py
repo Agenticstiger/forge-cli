@@ -77,7 +77,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORT_ROOT = ROOT / "build" / "snowflake-live-gate"
@@ -1021,27 +1021,46 @@ def _print_tiers(tiers: Sequence[Tier]) -> None:
             print(f"    {path}: {reason}")
 
 
+def _sweep_only(args: argparse.Namespace) -> int:
+    """``--sweep-only``: drop the objects of an earlier run, as the role that made them."""
+    try:
+        family = family_for(args.sweep_only.upper().removeprefix(FAMILY_PREFIX))
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    refused = refuse_unsafe_session(os.environ)
+    if refused:
+        print("The sweep cannot start:", file=sys.stderr)
+        for problem in refused:
+            print(f"  - {scrub(problem, os.environ)}", file=sys.stderr)
+        return 2
+    swept = sweep_family(os.environ, family)
+    print(_sweep_line(swept))
+    if not swept.clean:
+        print(f"rerun the sweep: python scripts/snowflake_live_gate.py --sweep-only {family}")
+    return 0 if swept.clean else 3
+
+
+def _terminate(_signum: int, _frame: Any) -> None:
+    raise KeyboardInterrupt
+
+
+def _install_stop_handlers() -> Dict[int, Any]:
+    """Make SIGTERM and SIGHUP (a closed terminal) end the run the way Ctrl-C does: the tier is
+    stopped, the sweep runs, the report is written. Returns the handlers to put back."""
+    return {
+        number: signal.signal(number, _terminate)
+        for number in _STOP_SIGNALS
+        if number != signal.SIGINT
+    }
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     own, pytest_args = _split_argv(sys.argv[1:] if argv is None else argv)
     args = _parser().parse_args(own)
 
     if args.sweep_only:
-        try:
-            family = family_for(args.sweep_only.upper().removeprefix(FAMILY_PREFIX))
-        except ValueError as exc:
-            print(exc, file=sys.stderr)
-            return 2
-        refused = refuse_unsafe_session(os.environ)
-        if refused:
-            print("The sweep cannot start:", file=sys.stderr)
-            for problem in refused:
-                print(f"  - {scrub(problem, os.environ)}", file=sys.stderr)
-            return 2
-        swept = sweep_family(os.environ, family)
-        print(_sweep_line(swept))
-        if not swept.clean:
-            print(f"rerun the sweep: python scripts/snowflake_live_gate.py --sweep-only {family}")
-        return 0 if swept.clean else 3
+        return _sweep_only(args)
 
     files, problems = discover()
     if problems or not files:
@@ -1060,16 +1079,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
     selected = [known[name] for name in args.tier] if args.tier else tiers
 
-    def _terminate(_signum: int, _frame: Any) -> None:
-        raise KeyboardInterrupt
-
-    # SIGTERM and SIGHUP (a closed terminal) end the run the way Ctrl-C does: the tier is
-    # stopped, the sweep runs, the report is written.
-    previous = {
-        number: signal.signal(number, _terminate)
-        for number in _STOP_SIGNALS
-        if number != signal.SIGINT
-    }
+    previous = _install_stop_handlers()
     try:
         return _run_gate(args, tiers, selected, pytest_args)
     finally:
@@ -1115,12 +1125,49 @@ def _options_line(
     return "options: " + "; ".join(options) if options else ""
 
 
-def _run_gate(
+@dataclass
+class _Run:
+    """What one run of the gate carries from its start to its verdict."""
+
+    args: argparse.Namespace
+    tiers: Sequence[Tier]
+    selected: Sequence[Tier]
+    pytest_args: List[str]
+    facts: Mapping[str, Any]
+    run: str
+    env: Mapping[str, str]
+    out_dir: Path
+
+    @property
+    def family(self) -> str:
+        return family_for(self.run)
+
+
+@dataclass
+class _Outcome:
+    """What the tiers did, filled in as they run so that an interrupt cannot lose it."""
+
+    results: List[TierResult] = field(default_factory=list)
+    interrupted: bool = False
+    #: A tier was stopped: work may still be in flight on the account.
+    cut_short: bool = False
+
+
+@dataclass
+class _Verdict:
+    sweep: SweepResult
+    verdict: str
+    reasons: List[str]
+    tests_ok: bool
+
+
+def _begin(
     args: argparse.Namespace,
     tiers: Sequence[Tier],
     selected: Sequence[Tier],
     pytest_args: List[str],
-) -> int:
+) -> Union[int, _Run]:
+    """Check that the run may start and announce it; the exit code when it may not."""
     try:
         problems, facts = preflight(os.environ, allow_dirty=args.allow_dirty)
     except KeyboardInterrupt:
@@ -1135,7 +1182,6 @@ def _run_gate(
         return 2
 
     run = new_run()
-    family = family_for(run)
     # Resolved here: the tiers run with the repository as their working directory.
     out_dir = (args.report_dir.resolve() if args.report_dir else REPORT_ROOT) / run
     env = run_environment(os.environ, run)
@@ -1145,86 +1191,116 @@ def _run_gate(
     if options:
         print(scrub(options, os.environ))
     _private_dir(out_dir)
-    results: List[TierResult] = []
-    sweep: Optional[SweepResult] = None
-    interrupted = False
-    cut_short = False  # a tier was stopped: work may still be in flight on the account
-    try:
-        for tier in selected:
-            print(f"  {tier.name}: running {len(tier.files)} file(s) ...", flush=True)
-            try:
-                result = run_tier(
-                    tier,
-                    env,
-                    out_dir,
-                    allow_skips=args.allow_skips,
-                    pytest_args=pytest_args,
-                    timeout=args.tier_timeout * 60,
-                )
-            except Exception as exc:  # noqa: BLE001 - one tier must not end the run
-                result = _stopped_tier(tier, exc)
-                cut_short = True
-            cut_short = cut_short or result.stopped
-            results.append(result)
-            mark = "ok" if result.ok else "FAILED"
-            print(
-                f"  {tier.name}: {mark}: {result.passed} passed, {result.skipped} skipped, "
-                f"{result.failed} failed in {result.seconds:.0f}s"
+    return _Run(args, tiers, selected, pytest_args, facts, run, env, out_dir)
+
+
+def _print_result(ctx: _Run, result: TierResult) -> None:
+    mark = "ok" if result.ok else "FAILED"
+    print(
+        f"  {result.name}: {mark}: {result.passed} passed, {result.skipped} skipped, "
+        f"{result.failed} failed in {result.seconds:.0f}s"
+    )
+    for problem in result.problems:
+        print(f"    - {scrub(problem, ctx.env)}")
+    if not result.ok:
+        _print_failures(ctx.out_dir, result, ctx.env)
+
+
+def _run_tiers(ctx: _Run, outcome: _Outcome) -> None:
+    for tier in ctx.selected:
+        print(f"  {tier.name}: running {len(tier.files)} file(s) ...", flush=True)
+        try:
+            result = run_tier(
+                tier,
+                ctx.env,
+                ctx.out_dir,
+                allow_skips=ctx.args.allow_skips,
+                pytest_args=ctx.pytest_args,
+                timeout=ctx.args.tier_timeout * 60,
             )
-            for problem in result.problems:
-                print(f"    - {scrub(problem, env)}")
-            if not result.ok:
-                _print_failures(out_dir, result, env)
+        except Exception as exc:  # noqa: BLE001 - one tier must not end the run
+            result = _stopped_tier(tier, exc)
+            outcome.cut_short = True
+        outcome.cut_short = outcome.cut_short or result.stopped
+        outcome.results.append(result)
+        _print_result(ctx, result)
+
+
+def _conclude(ctx: _Run, outcome: _Outcome) -> _Verdict:
+    """Wait for the account to settle, sweep, decide the verdict and write the report."""
+    if outcome.interrupted or outcome.cut_short:
+        print(
+            f"waiting {SETTLE_SECONDS:g}s for statements already sent to finish",
+            flush=True,
+        )
+        _settle(SETTLE_SECONDS)
+    sweep = sweep_family(os.environ, ctx.family)
+    print(_sweep_line(sweep))
+    # A run cut short is never a pass: the tiers that did not run count against it.
+    tests_ok = (
+        bool(outcome.results)
+        and all(r.ok for r in outcome.results)
+        and len(outcome.results) == len(ctx.selected)
+    )
+    reasons = _partial_reasons(ctx.args, ctx.tiers, ctx.selected, ctx.pytest_args)
+    if not (tests_ok and sweep.clean):
+        verdict = "failed"
+    else:
+        verdict = "partial" if reasons else "passed"
+    report = write_report(
+        ctx.out_dir,
+        run=ctx.run,
+        facts=ctx.facts,
+        results=outcome.results,
+        sweep=sweep,
+        allow_skips=ctx.args.allow_skips,
+        allow_dirty=ctx.args.allow_dirty,
+        selected_tiers=[t.name for t in ctx.selected],
+        all_tiers=[t.name for t in ctx.tiers],
+        pytest_args=ctx.pytest_args,
+        verdict=verdict,
+    )
+    print(f"report: {_display_path(report)}")
+    return _Verdict(sweep, verdict, reasons, tests_ok)
+
+
+def _finish(ctx: _Run, outcome: _Outcome, done: _Verdict) -> int:
+    """Say how the run ended and return its exit code."""
+    if outcome.interrupted:
+        print(f"Snowflake live gate {ctx.run}: interrupted, {done.verdict}")
+    else:
+        detail = f" ({'; '.join(done.reasons)})" if done.verdict == "partial" else ""
+        print(f"Snowflake live gate {ctx.run}: {done.verdict}{detail}")
+    if outcome.interrupted or not done.sweep.clean:
+        print(f"rerun the sweep: python scripts/snowflake_live_gate.py --sweep-only {ctx.family}")
+    # Objects left behind come first: they need an action whatever else happened.
+    if not done.sweep.clean:
+        return 3
+    if outcome.interrupted:
+        return 130
+    return 0 if done.tests_ok else 1
+
+
+def _run_gate(
+    args: argparse.Namespace,
+    tiers: Sequence[Tier],
+    selected: Sequence[Tier],
+    pytest_args: List[str],
+) -> int:
+    begun = _begin(args, tiers, selected, pytest_args)
+    if isinstance(begun, int):
+        return begun
+    outcome = _Outcome()
+    try:
+        _run_tiers(begun, outcome)
     except KeyboardInterrupt:
-        interrupted = True
+        outcome.interrupted = True
     finally:
         # Nothing ends the sweep and the report early: a second Ctrl-C or a closed terminal
         # would leave objects behind that nobody listed.
         with _signals_ignored():
-            if interrupted or cut_short:
-                print(
-                    f"waiting {SETTLE_SECONDS:g}s for statements already sent to finish",
-                    flush=True,
-                )
-                _settle(SETTLE_SECONDS)
-            sweep = sweep_family(os.environ, family)
-            print(_sweep_line(sweep))
-            # A run cut short is never a pass: the tiers that did not run count against it.
-            tests_ok = (
-                bool(results) and all(r.ok for r in results) and len(results) == len(selected)
-            )
-            reasons = _partial_reasons(args, tiers, selected, pytest_args)
-            if not (tests_ok and sweep.clean):
-                verdict = "failed"
-            else:
-                verdict = "partial" if reasons else "passed"
-            report = write_report(
-                out_dir,
-                run=run,
-                facts=facts,
-                results=results,
-                sweep=sweep,
-                allow_skips=args.allow_skips,
-                allow_dirty=args.allow_dirty,
-                selected_tiers=[t.name for t in selected],
-                all_tiers=[t.name for t in tiers],
-                pytest_args=pytest_args,
-                verdict=verdict,
-            )
-            print(f"report: {_display_path(report)}")
-    if interrupted:
-        print(f"Snowflake live gate {run}: interrupted, {verdict}")
-    else:
-        detail = f" ({'; '.join(reasons)})" if verdict == "partial" else ""
-        print(f"Snowflake live gate {run}: {verdict}{detail}")
-    if interrupted or not sweep.clean:
-        print(f"rerun the sweep: python scripts/snowflake_live_gate.py --sweep-only {family}")
-    # Objects left behind come first: they need an action whatever else happened.
-    if not sweep.clean:
-        return 3
-    if interrupted:
-        return 130
-    return 0 if tests_ok else 1
+            done = _conclude(begun, outcome)
+    return _finish(begun, outcome, done)
 
 
 def _sweep_line(sweep: SweepResult) -> str:
