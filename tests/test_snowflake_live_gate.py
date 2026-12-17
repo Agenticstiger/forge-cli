@@ -22,6 +22,7 @@ import json
 import os
 import re
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -1330,7 +1331,7 @@ while True:
 """
 
 
-def _group_tier(monkeypatch, tmp_path, mode="plain"):
+def _group_tier(monkeypatch, tmp_path, mode="plain", ready_first=True):
     """Make ``run_tier`` start the helper above; returns the file the processes write to."""
     helper = tmp_path / "group_helper.py"
     helper.write_text(_GROUP_HELPER)
@@ -1342,6 +1343,19 @@ def _group_tier(monkeypatch, tmp_path, mode="plain"):
     )
     monkeypatch.setattr(gate, "STOP_GRACE_INT", 2.0)
     monkeypatch.setattr(gate, "STOP_GRACE_TERM", 2.0)
+
+    if ready_first:
+        # The tier's time starts once both helper processes have installed their handlers, so
+        # a slow start on a busy machine cannot turn a timeout into a stop before they are
+        # ready. (A test that interrupts the tier waits for them itself.)
+        real_popen = subprocess.Popen
+
+        def _popen_when_ready(*args, **kwargs):
+            proc = real_popen(*args, **kwargs)
+            _wait_until_ready(record)
+            return proc
+
+        monkeypatch.setattr(gate.subprocess, "Popen", _popen_when_ready)
     return record
 
 
@@ -1377,7 +1391,7 @@ class TestStoppingTheProcessGroup:
         self, monkeypatch, tmp_path
     ):
         record = _group_tier(monkeypatch, tmp_path)
-        result = gate.run_tier(_ONE, {}, tmp_path, allow_skips=False, timeout=1.5)
+        result = gate.run_tier(_ONE, {}, tmp_path, allow_skips=False, timeout=0.5)
         assert result.stopped and not result.ok
         assert any("timed out" in problem for problem in result.problems)
         leader, grandchild = _pids(record)
@@ -1386,7 +1400,7 @@ class TestStoppingTheProcessGroup:
         assert sorted(signals) == ["signal grandchild SIGINT", "signal leader SIGINT"]
 
     def test_an_interrupt_stops_the_whole_group_and_is_raised_again(self, monkeypatch, tmp_path):
-        record = _group_tier(monkeypatch, tmp_path)
+        record = _group_tier(monkeypatch, tmp_path, ready_first=False)
 
         def _interrupt(_number, _frame):
             raise KeyboardInterrupt
@@ -1416,8 +1430,8 @@ class TestStoppingTheProcessGroup:
         monkeypatch.setattr(gate, "STOP_GRACE_INT", 0.4)
         monkeypatch.setattr(gate, "STOP_GRACE_TERM", 0.4)
         started = time.monotonic()
-        result = gate.run_tier(_ONE, {}, tmp_path, allow_skips=False, timeout=1.5)
-        assert result.stopped and time.monotonic() - started >= 1.5 + 0.8
+        result = gate.run_tier(_ONE, {}, tmp_path, allow_skips=False, timeout=0.5)
+        assert result.stopped and time.monotonic() - started >= 0.5 + 0.8
         leader, grandchild = _pids(record)
         assert _gone(leader) and _gone(grandchild)
         for role in ("leader", "grandchild"):
