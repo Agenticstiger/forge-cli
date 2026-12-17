@@ -12,8 +12,8 @@ Two test classes:
 * :class:`TestSnowflakeDriverIntegration` — opt-in. Skips unless
   ``SNOWFLAKE_ACCOUNT`` (and the rest of the connector env) is set.
   The integration suite runs the full ``fluid mcp output-port serve``
-  surface against a real Snowflake table — the canonical
-  ``snowflake-biz-lab`` smoke table.
+  surface against a real Snowflake table, a seeded smoke table kept
+  outside this repository.
 """
 
 from __future__ import annotations
@@ -250,9 +250,9 @@ class TestSnowflakeDriverIntegration:
     """Drives the full ``fluid mcp output-port serve`` stack against a
     real Snowflake account.
 
-    Binds to ``TELCO_STAGE_LOAD.PARTY`` — a stable 200-row seeded
-    table from the snowflake-biz-lab fixtures. Read-only against
-    Snowflake; the seed step is owned by snowflake-biz-lab.
+    Binds to ``TELCO_STAGE_LOAD.PARTY``, a stable 200-row table that
+    is seeded outside this repository. Read-only against Snowflake; the
+    seed step is not part of this suite.
 
     The integration suite runs four assertions:
 
