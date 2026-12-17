@@ -251,23 +251,39 @@ def run_environment(base: Mapping[str, str], run: str) -> Dict[str, str]:
 _REDACTED = "<redacted>"
 
 
+#: Shorter values are not hidden: they would garble every line they match.
+_MIN_SCRUB_LENGTH = 4
+
+#: Credentials the gate never prints; their values are hidden anyway, in case one reaches a line.
+_CREDENTIAL_SETTINGS = (
+    "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE",
+    "PRIVATE_KEY_PASSPHRASE",
+    "SNOWFLAKE_PASSWORD",
+    "SNOWFLAKE_OAUTH_TOKEN",
+)
+
+
 def _sensitive_values(environ: Mapping[str, str]) -> List[str]:
-    """The values of the account, user, key path, login name and home directory."""
+    """The values of the account, user, key path, login name, home directory and credentials.
+
+    An account is hidden with its underscores and with its hyphens, since Snowflake spells one
+    as the other in a host name.
+    """
 
     def _get(name: str) -> str:
         return (environ.get(name) or "").strip()
 
     org, name = _get("SNOWFLAKE_ORGANIZATION_NAME"), _get("SNOWFLAKE_ACCOUNT_NAME")
-    values = [
+    account_like = [
         _get("SNOWFLAKE_ACCOUNT"),
         org,
         name,
         f"{org}-{name}" if org and name else "",
-        _get("SNOWFLAKE_USER"),
     ]
-    key_path = _get("SNOWFLAKE_PRIVATE_KEY_PATH")
-    if len(key_path) >= 4:
-        values.append(key_path)
+    values = [_get("SNOWFLAKE_USER"), _get("SNOWFLAKE_PRIVATE_KEY_PATH")]
+    values += [_get(setting) for setting in _CREDENTIAL_SETTINGS]
+    for value in account_like:
+        values += [value, value.replace("_", "-"), value.replace("-", "_")]
     try:
         values.append(getpass.getuser())
     except Exception:  # noqa: BLE001 - no login name on this machine
@@ -278,13 +294,14 @@ def _sensitive_values(environ: Mapping[str, str]) -> List[str]:
         home = ""
     if home not in ("", "/"):
         values.append(home)
-    return sorted({value for value in values if value}, key=len, reverse=True)
+    return sorted({v for v in values if len(v) >= _MIN_SCRUB_LENGTH}, key=len, reverse=True)
 
 
 def scrub(text: str, environ: Mapping[str, str]) -> str:
-    """``text`` with the account, user, key path, login name and home directory hidden."""
+    """``text`` with the account, user, key path, login name, home directory and credentials
+    hidden, whatever the case."""
     for value in _sensitive_values(environ):
-        text = text.replace(value, _REDACTED)
+        text = re.sub(re.escape(value), _REDACTED, text, flags=re.IGNORECASE)
     return text
 
 
@@ -484,8 +501,12 @@ def _exception_type(element: "ET.Element") -> str:
     return match.group(1) if match else element.tag
 
 
-def read_junit(report: Path) -> List[Case]:
-    """The test cases of a pytest JUnit report, by outcome."""
+def read_junit(report: Path, environ: Optional[Mapping[str, str]] = None) -> List[Case]:
+    """The test cases of a pytest JUnit report, by outcome.
+
+    A skip reason is scrubbed (with ``environ``) and only then cut to 200 characters, so a
+    value that the cut would split is hidden whole.
+    """
     coverage = _load_lane_coverage()
     cases: List[Case] = []
     for case in ET.parse(report).getroot().iter("testcase"):
@@ -497,9 +518,8 @@ def read_junit(report: Path) -> List[Case]:
         if failure is None:
             failure = case.find("error")
         if skipped is not None:
-            cases.append(
-                Case(source, name, "skipped", (skipped.get("message") or "")[:200], node=node)
-            )
+            reason = scrub(skipped.get("message") or "", environ or {})[:200]
+            cases.append(Case(source, name, "skipped", reason, node=node))
         elif failure is not None:
             cases.append(
                 Case(source, name, "failed", node=node, error_type=_exception_type(failure))
@@ -686,7 +706,7 @@ def run_tier(
             f"pytest wrote no report (exit {returncode}); see {_display_path(log)}"
         )
         return result
-    cases = read_junit(report)
+    cases = read_junit(report, env)
     result.passed = sum(c.status == "passed" for c in cases)
     result.skipped = sum(c.status == "skipped" for c in cases)
     result.failed = sum(c.status == "failed" for c in cases)
@@ -922,7 +942,7 @@ def _print_failures(out_dir: Path, result: TierResult, environ: Mapping[str, str
     are shown, each passed through ``scrub``; an exception message is never printed.
     """
     try:
-        cases = read_junit(out_dir / f"{result.name}.xml")
+        cases = read_junit(out_dir / f"{result.name}.xml", environ)
     except (OSError, ET.ParseError):
         return
     lines = []

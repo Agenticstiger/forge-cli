@@ -1374,6 +1374,50 @@ class TestScrub:
         assert gate.scrub("a/b and /k", short) == "a/b and /k"
         assert gate.scrub("x /ab.p8", {"SNOWFLAKE_PRIVATE_KEY_PATH": "/ab.p8"}) == "x <redacted>"
 
+    def test_a_lower_case_host_and_an_upper_case_user_are_hidden(self):
+        environ = {**_LEAKY, "SNOWFLAKE_ACCOUNT": ACCOUNT}
+        text = f"{ACCOUNT.lower()}.snowflakecomputing.com refused SENTINEL-USER"
+        out = gate.scrub(text, environ)
+        assert "sentinel" not in out.lower()
+        assert out == "<redacted>.snowflakecomputing.com refused <redacted>"
+
+    @pytest.mark.parametrize(
+        "configured, shown",
+        [
+            ("sentinel_org-sentinel_acct", "SENTINEL-ORG-SENTINEL-ACCT.snowflakecomputing.com"),
+            ("sentinel-org-sentinel-acct", "sentinel_org_sentinel_acct is locked"),
+            ("SENTINEL_ORG", "sentinel-org.eu-west-1"),
+            ("sentinel-org", "SENTINEL_ORG.eu-west-1"),
+        ],
+    )
+    def test_an_account_is_hidden_with_hyphens_for_underscores_and_the_reverse(
+        self, configured, shown
+    ):
+        out = gate.scrub(shown, {"SNOWFLAKE_ACCOUNT": configured})
+        assert "sentinel" not in out.lower() and "<redacted>" in out
+
+    def test_the_organization_and_account_name_are_hidden_in_either_spelling(self):
+        environ = {"SNOWFLAKE_ORGANIZATION_NAME": "SENT_ORG", "SNOWFLAKE_ACCOUNT_NAME": "SENT_ACCT"}
+        out = gate.scrub("sent-org-sent-acct and sent_org and SENT-ACCT", environ)
+        assert "sent" not in out.lower()
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE",
+            "PRIVATE_KEY_PASSPHRASE",
+            "SNOWFLAKE_PASSWORD",
+            "SNOWFLAKE_OAUTH_TOKEN",
+        ],
+    )
+    def test_a_credential_value_is_hidden_wherever_it_appears(self, name):
+        value = "sentinel-credential-value"  # pragma: allowlist secret
+        out = gate.scrub(f"AssertionError: bad {value} and {value.upper()}", {name: value})
+        assert "sentinel-credential" not in out.lower() and out.count("<redacted>") == 2
+
+    def test_a_value_shorter_than_four_characters_is_left_alone(self):
+        assert gate.scrub("a cat sat", {"SNOWFLAKE_USER": "cat"}) == "a cat sat"
+
     def test_text_with_nothing_to_hide_is_unchanged(self):
         assert gate.scrub("3 passed in 2s", {}) == "3 passed in 2s"
 
@@ -1389,6 +1433,70 @@ def _leaky_junit() -> str:
         f'<skipped message="cannot reach {detail}"/></testcase>'
         "</testsuite></testsuites>"
     )
+
+
+class TestScrubBeforeTruncating:
+    def _skip_report(self, tmp_path, message: str) -> Path:
+        return _junit(
+            tmp_path,
+            f'<testcase classname="tests.policy.test_p" name="t"><skipped message="{message}"/>'
+            "</testcase>",
+        )
+
+    def test_a_value_split_by_the_200_character_cut_leaves_no_fragment(self, tmp_path):
+        report = self._skip_report(tmp_path, "x" * 195 + ACCOUNT)
+        detail = gate.read_junit(report, {"SNOWFLAKE_ACCOUNT": ACCOUNT})[0].detail
+        assert "SENTI" not in detail and len(detail) == 200 and detail.startswith("x" * 195)
+
+    def test_a_split_value_is_hidden_in_what_a_tier_reports(self, monkeypatch, tmp_path):
+        xml = (
+            '<testsuites><testsuite><testcase classname="tests.policy.test_p" name="t">'
+            f'<skipped message="{"x" * 193 + "sentinel-user"}"/></testcase></testsuite></testsuites>'
+        )
+        _stub_pytest(monkeypatch, xml=xml)
+        env = {"SNOWFLAKE_USER": "sentinel-user"}
+        result = gate.run_tier(_ONE, env, tmp_path, allow_skips=False)
+        assert result.problems and "sentin" not in " ".join(result.problems)
+
+    def test_a_split_value_is_hidden_in_the_failures_that_are_printed(self, capsys, tmp_path):
+        report = self._skip_report(tmp_path, "x" * 190 + "SENTINEL-USER and more")
+        (tmp_path / "policy.xml").write_text(report.read_text())
+        result = gate.TierResult("policy", ("tests/policy/test_p.py",), 1, 1.0)
+        gate._print_failures(tmp_path, result, {"SNOWFLAKE_USER": "sentinel-user"})
+        out = capsys.readouterr().out
+        assert "sentin" not in out.lower() and "<redacted>" in out
+
+
+class TestWhatTheGateScrubs:
+    """The two places ``_run_gate`` prints problems: dropping either scrub call must fail."""
+
+    def test_the_problems_that_stop_the_gate_are_scrubbed(self, run, monkeypatch, capsys):
+        monkeypatch.setattr(
+            gate,
+            "preflight",
+            lambda environ, allow_dirty, connect=None: (
+                [f"sign-in failed for {ACCOUNT.lower()} as SENTINEL-USER with {SECRET}"],
+                {},
+            ),
+        )
+        assert _main(run) == 2
+        err = capsys.readouterr().err
+        for value in (ACCOUNT, "sentinel-user", SECRET):
+            assert value not in err.lower() and value not in err
+        assert "<redacted>" in err
+
+    def test_the_problems_of_a_tier_are_scrubbed(self, run, capsys):
+        def _leaky(tier):
+            result = _result(tier.name, ok=False)
+            result.problems = [f"{ACCOUNT.lower()} said no to SENTINEL-USER, passphrase {SECRET}"]
+            return result
+
+        run["behaviour"]["tier"] = _leaky
+        assert _main(run) == 1
+        out = capsys.readouterr().out
+        for value in (ACCOUNT, "sentinel-user", SECRET):
+            assert value not in out.lower() and value not in out
+        assert "<redacted>" in out
 
 
 class TestWhatIsPrinted:
