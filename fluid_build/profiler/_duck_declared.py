@@ -201,7 +201,7 @@ def _witnesses(held: Any, usable: Sequence[Tuple[int, Any, Any, _Column]]) -> Di
         source, (v,) = _duck_measure.projected([column.plan])
         binary = [each for each in levels if _is_binary_fraction(each[1])]
         if binary:
-            listed = "[" + ", ".join(str(float(level)) for _, level, _ in binary) + "]"
+            listed = _duck_measure.level_list([level for _, level, _ in binary])
             (found,) = held.query(f"SELECT quantile_disc({v}, {listed}) {source}")[0]
             for (position, _, bits), value in zip(binary, found, strict=True):
                 witnesses[position] = column.grid(int(value), bits)

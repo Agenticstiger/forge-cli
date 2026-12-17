@@ -120,12 +120,15 @@ def _plan(held: Any, name: str, domain: str) -> Optional[_Plan]:
         found = _DECIMAL.match(held_type)
         if found:
             precision, scale = int(found.group(1)), int(found.group(2))
-            kind = "BIGINT" if precision <= 18 else "HUGEINT"
-            # DECIMAL arithmetic is exact: x * 10^s is the whole number m, cast without rounding.
-            # Widened first, so the product of a value of up to 18 digits does not overflow.
-            return _Plan(
-                name, domain, f"({column}::DECIMAL(38,{scale}) * {10**scale})::{kind}", scale
-            )
+            if precision <= 18:
+                # DECIMAL arithmetic is exact: x * 10^s is the whole number m, cast without
+                # rounding; widened first, so the product of up to 18 digits does not overflow.
+                value = f"({column}::DECIMAL(38,{scale}) * {10**scale})::BIGINT"
+            else:
+                # Past 18 digits the product would leave DECIMAL(38): m is the value's own
+                # digits, which DuckDB writes with exactly its scale, the point taken out.
+                value = f"replace({column}::VARCHAR, '.', '')::HUGEINT"
+            return _Plan(name, domain, value, scale)
         return None
     if domain == "timestamp":
         if held_type == "DATE":
@@ -165,6 +168,12 @@ def projected(plans: Sequence[_Plan]) -> Tuple[str, List[str]]:
     return f"FROM (SELECT {listed} FROM fluid_profile_read)", names
 
 
+def level_list(levels: Sequence[Fraction]) -> str:
+    """*levels* as a DuckDB list of DOUBLE, each parsed from text: a decimal literal would be read
+    as a DECIMAL and could land one unit off when the list is widened to DOUBLE."""
+    return "[" + ", ".join(f"'{float(level)!r}'::DOUBLE" for level in levels) + "]"
+
+
 def _is_binary_fraction(level: Fraction) -> bool:
     denominator = level.denominator
     # quantile_disc takes the level as a float and multiplies it by the count: only a level of at
@@ -201,16 +210,19 @@ def summarise(
         plans = _probed(held, plans)
         if not plans:
             return {}
-        found: Dict[str, ColumnSummary] = {}
-        for at in range(0, len(plans), COLUMNS_PER_QUERY):
-            group = plans[at : at + COLUMNS_PER_QUERY]
+    except Exception:  # noqa: BLE001 - anything DuckDB cannot answer is measured in Python
+        return {}
+    found: Dict[str, ColumnSummary] = {}
+    for at in range(0, len(plans), COLUMNS_PER_QUERY):
+        group = plans[at : at + COLUMNS_PER_QUERY]
+        try:
             firsts = _first_pass(held, group, levels, rule)
             found.update(
                 _second_pass(held, group, firsts, levels, fractional_bits, rule, frozenset(means))
             )
-        return found
-    except Exception:  # noqa: BLE001 - anything DuckDB cannot answer is measured in Python
-        return {}
+        except Exception:  # noqa: BLE001 - this group's columns are measured in Python
+            continue
+    return found
 
 
 def _probed(held: Any, plans: List[_Plan]) -> List[_Plan]:
@@ -231,7 +243,7 @@ def _first_pass(
     held: Any, plans: Sequence[_Plan], levels: Sequence[Fraction], rule: disclosure.DisclosureRule
 ) -> List[Dict[str, Any]]:
     keep = disclosure.shape_keeps(rule)
-    quantile_levels = "[" + ", ".join(str(float(level)) for level in levels) + "]"
+    quantile_levels = level_list(levels)
     parts: List[str] = []
     widths: List[int] = []
     source, names = projected(plans)

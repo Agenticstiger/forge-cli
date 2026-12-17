@@ -316,3 +316,62 @@ def test_measuring_a_few_columns_at_a_time_writes_the_same_profile(
         python = _profile(tmp_path, "python.json", capsys)
     assert held == python
     assert (tmp_path / "held.json").read_bytes() == (tmp_path / "python.json").read_bytes()
+
+
+def test_a_decimal_past_eighteen_digits_is_measured_in_duckdb(tmp_path):
+    """DECIMAL(38,18) at 150.5 left DECIMAL(38) when scaled, which sent the table to Python; its
+    digits are now read as the whole number they are, exactly."""
+    from decimal import Decimal
+
+    from fluid_build.profiler import disclosure, runner
+
+    path = tmp_path / "long-decimal.parquet"
+    con = duckdb.connect()
+    try:
+        con.execute(
+            "COPY (SELECT range AS a, (CASE WHEN range = 0 THEN 150.5 WHEN range = 1 THEN -0.25 "
+            f"ELSE range * 0.125 END)::DECIMAL(38,18) AS b FROM range(60)) TO '{path}'"
+        )
+    finally:
+        con.close()
+    read = sources.read_columns(str(path), ["a", "b"])
+    found = _duck_measure.summarise(
+        read.values,
+        [("a", "number"), ("b", "number")],
+        levels=runner.DEFAULT_QUANTILE_LEVELS,
+        fractional_bits=16,
+        rule=disclosure.ACRO_DEFAULT,
+        means=["b"],
+    )
+    assert set(found) == {"a", "b"}
+    values = [Decimal(v) for v in read.values["b"]]
+    assert found["b"].minimum == min(values) and found["b"].maximum == max(values)
+    assert found["b"].total == sum(values)
+
+
+def test_every_level_reaches_quantile_disc_exactly(tmp_path):
+    """A level written as a decimal beside one written with an exponent could reach DuckDB 1.5 one
+    unit off and take the next rank; each level is now parsed from text as a DOUBLE."""
+    from fractions import Fraction
+
+    from fluid_build.profiler import disclosure
+
+    rows = 196_608
+    path = tmp_path / "ranks.parquet"
+    con = duckdb.connect()
+    try:
+        con.execute(f"COPY (SELECT range + 1 AS x FROM range({rows})) TO '{path}'")
+    finally:
+        con.close()
+    read = sources.read_columns(str(path), ["x"])
+    levels = [Fraction(1, 16384), Fraction(59467, 65536), Fraction(1, 2)]
+    (summary,) = _duck_measure.summarise(
+        read.values,
+        [("x", "number")],
+        levels=levels,
+        fractional_bits=16,
+        rule=disclosure.ACRO_DEFAULT,
+    ).values()
+    for level in levels:
+        exact = -((-level.numerator * rows) // level.denominator)  # ceil(level * n)-th of 1..n
+        assert summary.quantiles[level] == exact, level
