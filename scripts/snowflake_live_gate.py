@@ -867,13 +867,71 @@ def _listing(conn: Any, family: str, role: str, kind: _Kind) -> List[str]:
     return [name for name, owned in _family_listing(conn, family, role, kind) if owned]
 
 
+def _session_role(conn: Any) -> str:
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT CURRENT_ROLE()")
+        return str(cur.fetchall()[0][0])
+    finally:
+        cur.close()
+
+
+def _drop(conn: Any, kind: _Kind, name: str, result: SweepResult) -> None:
+    cur = conn.cursor()
+    try:
+        cur.execute(kind.drop.format(name=_quoted(name)))
+    # An interrupt that reaches a drop is a failed drop: the rest still goes.
+    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001
+        result.failed.append((name, type(exc).__name__))
+    else:
+        result.dropped.append(name)
+    finally:
+        cur.close()
+
+
+def _note(problems: List[str], text: str) -> None:
+    if text not in problems:
+        problems.append(text)
+
+
+def _drop_owned(
+    conn: Any, family: str, role: str, kind: _Kind, result: SweepResult, problems: List[str]
+) -> None:
+    """Drop what ``role`` owns of one kind. A kind that cannot be listed is noted, and the
+    kinds after it are still swept."""
+    try:
+        names = _listing(conn, family, role, kind)
+    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - the class only
+        _note(problems, f"could not list {kind.label}s ({type(exc).__name__})")
+        return
+    for name in names:
+        _drop(conn, kind, name, result)
+
+
+def _list_family(
+    conn: Any, family: str, role: str, kind: _Kind, result: SweepResult, problems: List[str]
+) -> None:
+    """Add what is left of one kind to ``result.left``, whoever owns it."""
+    try:
+        listed = _family_listing(conn, family, role, kind)
+    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - the class only
+        _note(problems, f"could not list {kind.label}s ({type(exc).__name__})")
+        return
+    for name, owned in listed:
+        result.left.append(name if owned else f"{kind.label.upper()} {name} {_NOT_OWNED}")
+
+
 def sweep_family(
     environ: Mapping[str, str],
     family: str,
     *,
     connect: Callable[[Mapping[str, str]], Any] = open_connection,
 ) -> SweepResult:
-    """Drop what carries ``family`` and the session role owns, then list the whole family again."""
+    """Drop what carries ``family`` and the session role owns, then list the whole family again.
+
+    A kind that cannot be listed does not stop the others: the sweep does what it can and says
+    what it could not, so a rerun is needed only for that kind.
+    """
     if not _FAMILY_RE.fullmatch(family):
         raise ValueError(f"refusing to sweep {family!r}: not a gate family")
     result = SweepResult(family)
@@ -882,34 +940,20 @@ def sweep_family(
     except Exception as exc:  # noqa: BLE001 - the class only
         result.error = f"could not sign in to sweep ({type(exc).__name__})"
         return result
+    problems: List[str] = []
     try:
-        cur = conn.cursor()
-        try:
-            cur.execute("SELECT CURRENT_ROLE()")
-            role = str(cur.fetchall()[0][0])
-        finally:
-            cur.close()
+        role = _session_role(conn)
         for kind in _KINDS:
-            for name in _listing(conn, family, role, kind):
-                cur = conn.cursor()
-                try:
-                    cur.execute(kind.drop.format(name=_quoted(name)))
-                # An interrupt that reaches a drop is a failed drop: the rest still goes.
-                except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001
-                    result.failed.append((name, type(exc).__name__))
-                else:
-                    result.dropped.append(name)
-                finally:
-                    cur.close()
+            _drop_owned(conn, family, role, kind, result, problems)
         # What is left counts the whole family, whoever owns it: an object this role may not
         # drop is still an object the run left behind.
         for kind in _KINDS:
-            for name, owned in _family_listing(conn, family, role, kind):
-                result.left.append(name if owned else f"{kind.label.upper()} {name} {_NOT_OWNED}")
-    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001
-        result.error = f"the sweep stopped ({type(exc).__name__})"
+            _list_family(conn, family, role, kind, result, problems)
+    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - the class only
+        problems.append(f"the sweep stopped ({type(exc).__name__})")
     finally:
         conn.close()
+    result.error = "; ".join(problems)
     return result
 
 

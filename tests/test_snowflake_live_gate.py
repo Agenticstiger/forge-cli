@@ -85,6 +85,8 @@ class _Cursor:
     def execute(self, sql: str) -> None:
         self.conn.statements.append(sql)
         self.description, self._rows = None, []
+        if any(part in sql for part in self.conn.fail_on):
+            raise RuntimeError(f"cannot read on account {ACCOUNT}")
         show, grants, drop = _SHOW.fullmatch(sql), _GRANTS.fullmatch(sql), _DROP.fullmatch(sql)
         if sql == "SELECT CURRENT_ROLE()":
             self.description, self._rows = [("CURRENT_ROLE()",)], [(self.conn.role,)]
@@ -132,6 +134,7 @@ class _Conn:
         self.statements: List[str] = []
         self.refuse: set = set()
         self.interrupt: set = set()
+        self.fail_on: set = set()  # statements that raise: any text found in the SQL
         self.in_session: set = set()  # roles that reach the session through grants
         self.closed = False
 
@@ -2165,3 +2168,36 @@ class TestWhatOutlivesPytest:
         run["behaviour"]["tier"] = lambda tier: left if tier.name == "iac" else _result(tier.name)
         assert _main(run) == 1
         assert ("settle", 7) in run["events"] and run["sweeps"] == [FAMILY]
+
+
+# ---------------------------------------------------------------------------
+# A sweep that cannot read one kind still sweeps the others
+# ---------------------------------------------------------------------------
+
+
+class TestASweepThatCannotReadOneKind:
+    def test_a_failed_read_of_the_external_volumes_leaves_the_roles_and_warehouses_swept(self):
+        conn = _Conn(_account())
+        conn.objects["EXTERNAL VOLUMES"] = [(f"{FAMILY}_VOL", ROLE)]
+        conn.fail_on.add("SHOW GRANTS ON EXTERNAL VOLUME")
+        result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        assert result.error == "could not list external volumes (RuntimeError)"
+        assert f"{FAMILY}_LIVE_0A0A0A_READER" in result.dropped
+        assert f"{FAMILY}_LIVE_HP_WH_01234567" in result.dropped
+        assert conn.names("ROLES") == ["FLUID_IACTEST"] and not result.clean and conn.closed
+        assert ACCOUNT not in repr(result)  # the service's message never reaches the result
+
+    def test_a_failed_read_of_the_roles_leaves_the_warehouses_swept(self):
+        conn = _Conn(_account())
+        conn.fail_on.add("SHOW ROLES")
+        result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        assert result.error == "could not list roles (RuntimeError)"
+        assert conn.names("WAREHOUSES") == ["FLUID_IACTEST_WH"]
+        assert f"{FAMILY}_LIVE_0A0A0A" in result.dropped and not result.clean
+
+    def test_the_role_cannot_be_read_at_all_stops_the_sweep_by_class(self):
+        conn = _Conn(_account())
+        conn.fail_on.add("SELECT CURRENT_ROLE()")
+        result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        assert result.error == "the sweep stopped (RuntimeError)" and conn.closed
+        assert conn.statements == ["SELECT CURRENT_ROLE()"]
