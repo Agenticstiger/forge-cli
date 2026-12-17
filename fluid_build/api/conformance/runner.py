@@ -8,11 +8,20 @@ methods inherited from this class assert capability declarations are
 honest, state round-trips correctly, replay is byte-identical, lineage
 events conform to the OpenLineage shape, and secrets never appear in
 captured logs.
+
+The tests that run the runner take a ``conformance_ctx`` fixture, which this
+class provides: a ``RunContext`` built from the contract that the module named
+by ``fixtures`` returns, with its input and output in a scratch folder. A
+subclass can override ``conformance_contract`` or the fixture itself.
 """
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, Optional
+import importlib
+from pathlib import Path
+from typing import Any, ClassVar, Dict, Optional
+
+import pytest
 
 from fluid_build.api.runner import Runner
 
@@ -30,6 +39,45 @@ class RunnerConformance:
 
     runner: ClassVar[Runner]
     fixtures: ClassVar[str] = "fluid_build.api.conformance.fixtures.minimal"
+
+    def conformance_contract(self, workdir: str) -> Dict[str, Any]:
+        """The contract the suite runs, with its files under ``workdir``.
+
+        Read from the module named by ``fixtures``, which must define
+        ``minimal_acquisition_contract(workdir)`` and may define
+        ``write_minimal_input(workdir)`` to put the files the contract reads in place.
+        """
+        module = importlib.import_module(self.fixtures)
+        builder = getattr(module, "minimal_acquisition_contract", None)
+        if builder is None:
+            raise AttributeError(
+                f"{self.fixtures} defines no minimal_acquisition_contract(workdir); "
+                "name a fixture module that does, or override conformance_contract()."
+            )
+        writer = getattr(module, "write_minimal_input", None)
+        if writer is not None:
+            writer(workdir)
+        return builder(workdir)
+
+    def build_conformance_ctx(self, workdir: Path) -> Any:
+        """A ``RunContext`` for the first build of :meth:`conformance_contract`."""
+        from fluid_build.build_runners._acquisition_common import build_acquisition_run_context
+        from fluid_build.build_runners._lineage import NullLineageEmitter
+
+        contract = self.conformance_contract(str(workdir))
+        ctx = build_acquisition_run_context(contract["builds"][0], contract, Path(workdir))
+        if ctx is None:
+            raise AssertionError(
+                f"{self.fixtures}: the first build has no properties.source, so no context"
+            )
+        # The suite stays offline: an OPENLINEAGE_URL in the author's environment must not
+        # send events from tests that are not about lineage. The lineage test sets its own.
+        object.__setattr__(ctx, "lineage", NullLineageEmitter())
+        return ctx
+
+    @pytest.fixture
+    def conformance_ctx(self, tmp_path: Path) -> Any:
+        return self.build_conformance_ctx(tmp_path)
 
     def test_has_required_class_vars(self) -> None:
         assert hasattr(self.runner, "name") and isinstance(self.runner.name, str)
@@ -85,8 +133,6 @@ class RunnerConformance:
         self.runner.run(conformance_ctx)
 
         if not buffered.events:
-            import pytest
-
             pytest.skip(f"{self.runner.name} emits no lineage events")
 
         for event in buffered.events:
