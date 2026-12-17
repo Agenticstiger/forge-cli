@@ -1,0 +1,32 @@
+fluidVersion: "0.7.7"
+kind: DataProduct
+id: bench.wide
+name: Benchmark wide orders
+metadata:
+  owner:
+    team: bench
+exposes:
+  - exposeId: wide
+    kind: table
+    binding:
+      platform: local
+      format: parquet
+      location: { path: ./wide.parquet }
+    contract:
+      schema:
+        - { name: order_id, type: BIGINT, required: true }
+        - { name: customer_id, type: BIGINT, required: true }
+        - { name: store_id, type: INT, required: true }
+        - { name: market, type: string, required: true }
+        - { name: channel, type: string, required: true }
+        - { name: status, type: string, required: true }
+        - { name: sku, type: string }
+        - { name: quantity, type: INT, required: true }
+        - { name: amount, type: "decimal(10,2)", required: true }
+        - { name: discount, type: "decimal(6,4)", required: true }
+        - { name: tax, type: "decimal(10,2)", required: true }
+        - { name: order_date, type: date, required: true }
+        - { name: created_at, type: timestamp, required: true }
+        - { name: shipped_at, type: timestamp }
+        - { name: is_member, type: boolean, required: true }
+        - { name: note, type: string }
