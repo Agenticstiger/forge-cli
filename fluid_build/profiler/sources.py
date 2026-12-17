@@ -49,11 +49,12 @@ from __future__ import annotations
 import json
 import unicodedata
 import uuid
+import weakref
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import unquote, urlparse
 
 from fluid_build.profiler import holding
@@ -61,6 +62,7 @@ from fluid_build.profiler import holding
 __all__ = [
     "DATABASE_SCHEMES",
     "FILE_FORMATS",
+    "HeldColumns",
     "SourceColumns",
     "SourceError",
     "describe_source",
@@ -504,6 +506,138 @@ def _read_error(exc: BaseException, subject: str) -> SourceError:
     )
 
 
+#: DuckDB's threads for a file's read and its measuring. Each thread keeps its own state for a
+#: distinct count or a quantile, so memory grows with the threads: a million records of sixteen
+#: columns peak near 0.7 GB on one thread, 0.8 GB on two and 1.1 GB on four, measuring about
+#: 1.6 times faster on two than on one.
+MEASURE_THREADS = 2
+
+#: The held types whose values come into Python as RFC 3339 instants, never as other text.
+HELD_AS_INSTANTS = frozenset({"DATE", "TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS", "TIMESTAMP_NS"})
+
+#: The name of the table a read is held in, on the read's own connection.
+_HELD = "fluid_profile_read"
+
+
+class HeldColumns(Mapping[str, List[Any]]):
+    """The columns of one read, held in a DuckDB table and brought into Python when asked.
+
+    The records of a file are read once, whole, into a table on the read's own in-memory
+    connection, which has no database scanner loaded (a database's records are brought into
+    Python whole, and its connection closed), so every later question is asked of the same
+    records. A column becomes a Python list
+    (each value as the wire carries it, :func:`_wire`) the first time it is asked for, and is
+    kept: a profile that measures a column in DuckDB never holds it in Python at all.
+
+    *types* are the DuckDB types of the held columns. :meth:`query` runs SQL against the
+    held table, named :data:`_HELD`, where each column is held under the name :meth:`sql`
+    gives (``c0``, ``c1``, ...): a source column named ``rowid`` would otherwise stand in for
+    the table's own row number, by which every column is read back in the read's order.
+    """
+
+    def __init__(
+        self,
+        con: Any,
+        columns: Sequence[str],
+        types: Mapping[str, str],
+        subject: str,
+        converted: Optional[Mapping[str, Callable[[Any], Any]]] = None,
+        owner: Optional["_Owner"] = None,
+    ) -> None:
+        self._con = con
+        self._order = list(columns)
+        self._held_as = {name: _held_name(at) for at, name in enumerate(self._order)}
+        self.types: Dict[str, str] = {name: types[name] for name in columns}
+        self._subject = subject
+        self._converted: Dict[str, Callable[[Any], Any]] = dict(converted or {})
+        self._lists: Dict[str, List[Any]] = {}
+        # Every view of these records (converting() makes more) holds the one owner, which closes
+        # the connection when the last of them goes.
+        self._owner = owner if owner is not None else _Owner(con)
+
+    def __getitem__(self, name: str) -> List[Any]:
+        held = self._lists.get(name)
+        if held is not None:
+            return held
+        if name not in self.types:
+            raise KeyError(name)
+        held = _held_list(self._con, self._held_as[name], self._subject)
+        convert = self._converted.get(name)
+        if convert is not None:
+            held = [convert(value) for value in held]
+        self._lists[name] = held
+        return held
+
+    def converting(self, converted: Mapping[str, Callable[[Any], Any]]) -> "HeldColumns":
+        """The same held records, with each value of a column in *converted* passed through its
+        function as the column is brought into Python. A column so converted is no longer the
+        held table's own values, so :meth:`converts` names it for the measuring in DuckDB."""
+        return HeldColumns(
+            self._con,
+            self._order,
+            self.types,
+            self._subject,
+            {**self._converted, **converted},
+            self._owner,
+        )
+
+    def converts(self, name: str) -> bool:
+        """Whether column *name*'s values are converted on their way into Python."""
+        return name in self._converted
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._order)
+
+    def __len__(self) -> int:
+        return len(self._order)
+
+    def in_python(self, name: str) -> bool:
+        """Whether column *name* has been brought into Python."""
+        return name in self._lists
+
+    def sql(self, name: str) -> str:
+        """Column *name* as SQL in the held table: the name it is held under."""
+        return self._held_as[name]
+
+    def query(self, sql: str, parameters: Sequence[Any] = ()) -> List[Tuple[Any, ...]]:
+        """The rows of *sql*, asked of the held table (:data:`_HELD`, columns by :meth:`sql`).
+
+        The SQL first passes the check every place that runs SQL from a contract makes
+        (:func:`~fluid_build.providers._duckdb_sandbox.confine_connection_sql`): it refuses any
+        SQL on a connection with a database scanner loaded. A failure is reported by its class
+        alone, as a read's is: its text can quote a record.
+        """
+        from fluid_build.providers._duckdb_sandbox import confine_connection_sql
+
+        confine_connection_sql(self._con, sql)
+        try:
+            return self._con.execute(sql, list(parameters)).fetchall()
+        except Exception as exc:  # noqa: BLE001 - as a read's failure: it can depend on a record
+            raise _read_error(exc, self._subject) from None
+
+    def close(self) -> None:
+        self._con.close()
+
+
+def _held_name(at: int) -> str:
+    """The name the column at position *at* of a read is held under: never a source's name."""
+    return f"c{at}"
+
+
+class _Owner:
+    """Holds a read's connection, and closes it when nothing holds this any more."""
+
+    def __init__(self, con: Any) -> None:
+        weakref.finalize(self, _close_quietly, con)
+
+
+def _close_quietly(con: Any) -> None:
+    try:
+        con.close()
+    except Exception:  # noqa: BLE001, S110 - closing at collection must not raise
+        pass
+
+
 def _fetch(
     con: Any,
     relation: str,
@@ -551,6 +685,110 @@ def _fetch(
     return rows, values
 
 
+def _fetch_held(
+    con: Any,
+    relation: str,
+    columns: Sequence[str],
+    *,
+    subject: str,
+) -> Tuple[int, "HeldColumns"]:
+    """Read *columns* of *relation* (already quoted SQL) whole, in one read, into a table.
+
+    The records are copied into a table of *con*, which the returned columns keep open:
+    they are read from the source once, and every later question (a column brought into
+    Python, a measure run in DuckDB) is asked of that one copy. *con* is a file read's own
+    connection, which has no database scanner loaded: a database's records come into Python
+    through :func:`_fetch` instead, on the connection that reads it.
+    """
+    try:
+        described = con.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()
+    except Exception as exc:  # noqa: BLE001 - every DuckDB failure is reported
+        raise _described_error(exc, subject, None) from None
+    types = {row[0]: str(row[1]).upper() for row in described}
+    missing = [name for name in columns if name not in types]
+    if missing:
+        raise SourceError("the source has no column " + ", ".join(repr(name) for name in missing))
+    held_as = [_held_name(at) for at in range(len(columns))]
+    try:
+        rows, held_types = _hold(con, relation, columns, types, held_as)
+    except SourceError:
+        _drop_held(con)
+        raise
+    except Exception as exc:  # noqa: BLE001 - every DuckDB failure is reported, none quoted
+        _drop_held(con)
+        raise _read_error(exc, subject) from None
+    return rows, HeldColumns(con, columns, held_types, subject)
+
+
+def _hold(
+    con: Any,
+    relation: str,
+    columns: Sequence[str],
+    types: Mapping[str, str],
+    held_as: Sequence[str],
+) -> Tuple[int, Dict[str, str]]:
+    """Copy *columns* of *relation* into the held table, each under its name in *held_as*.
+
+    Returns the number of records and each column's type as held. A column that may hold an
+    infinite value is refused here, naming the column as the source spells it.
+    """
+    pairs = list(zip(columns, held_as, strict=True))
+    selected = [f"{_selected(name, types[name])} AS {alias}" for name, alias in pairs]
+    con.execute(f"CREATE TEMP TABLE {_HELD} AS SELECT {', '.join(selected)} FROM {relation}")
+    from fluid_build.providers._duckdb_compat import one_row
+
+    rows = one_row(con.execute(f"SELECT count(*) FROM {_HELD}"))[0]
+    by_alias = {row[0]: str(row[1]).upper() for row in con.execute(f"DESCRIBE {_HELD}").fetchall()}
+    _refuse_infinite(
+        con, [(name, alias) for name, alias in pairs if types[name] in _MAY_BE_INFINITE]
+    )
+    return rows, {name: by_alias[alias] for name, alias in pairs}
+
+
+def _drop_held(con: Any) -> None:
+    """Drop the held table, if there is one, leaving the connection as it was before the read."""
+    try:
+        con.execute(f"DROP TABLE IF EXISTS {_HELD}")
+    except Exception:  # noqa: BLE001, S110 - the connection is closed by its owner anyway
+        pass
+
+
+def _held_list(con: Any, alias: str, subject: str) -> List[Any]:
+    """The column held as *alias*, each value as the wire carries it, in the read's order."""
+    try:
+        rows = con.execute(f"SELECT {alias} FROM {_HELD} ORDER BY rowid").fetchall()
+        return [_wire(item) for (item,) in rows]
+    except Exception as exc:  # noqa: BLE001 - as a read's failure: it can depend on a record
+        raise _read_error(exc, subject) from None
+
+
+def _refuse_infinite(con: Any, infinite: Sequence[Tuple[str, str]]) -> None:
+    """Refuse a date or timestamp column that holds +-infinity, naming the first one read.
+
+    The driver reads +-infinity as the largest or smallest date it has, a real date, so
+    infinity is asked of DuckDB: the first record that holds one, in the order the records
+    were read, names the first of its columns that does. *infinite* pairs each such column's
+    name with the name it is held under.
+    """
+    if not infinite:
+        return
+    flags = [f"isinf({alias})" for _, alias in infinite]
+    from fluid_build.providers._duckdb_compat import first_row
+
+    found = first_row(
+        con.execute(
+            f"SELECT {', '.join(flags)} FROM {_HELD} WHERE {' OR '.join(flags)} "
+            "ORDER BY rowid LIMIT 1"
+        )
+    )
+    if found is None:
+        return
+    name = next(name for (name, _), flag in zip(infinite, found, strict=True) if flag)
+    raise SourceError(
+        f"column {name!r} holds an infinite date or timestamp, which FLUX cannot read"
+    )
+
+
 def _read_file_with_duckdb(path: Path, kind: str, columns: Sequence[str]) -> SourceColumns:
     from fluid_build._optional import require
 
@@ -564,13 +802,18 @@ def _read_file_with_duckdb(path: Path, kind: str, columns: Sequence[str]) -> Sou
         if kind == "csv"
         else f"read_parquet({quote_ansi_string_literal(location)})"
     )
-    con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none().with_paths(location))
+    con = secure_duckdb_connect(
+        ":memory:",
+        allow=DuckDBAllowlist.none().with_paths(location),
+        config={"threads": MEASURE_THREADS},
+    )
     try:
-        rows, values = _fetch(
+        rows, values = _fetch_held(
             con, reader, columns, subject=f"{path} could not be read as {kind.upper()}"
         )
-    finally:
+    except BaseException:
         con.close()
+        raise
     return SourceColumns(description=location, row_count=rows, values=values)
 
 
