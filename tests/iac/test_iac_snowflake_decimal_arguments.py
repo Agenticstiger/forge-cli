@@ -114,4 +114,7 @@ def test_a_type_that_is_no_decimal_on_snowflake_still_drops_its_arguments():
     ids=["a-view", "another-platform"],
 )
 def test_a_binding_with_no_snowflake_table_has_no_column_types_to_gate(contract):
-    assert validate_snowflake_column_types(contract) == ([], [])
+    errors, warnings = validate_snowflake_column_types(contract)
+    assert errors == []
+    # A view no build writes is named as such; nothing about its column types.
+    assert all("nothing creates this view" in w for w in warnings), warnings

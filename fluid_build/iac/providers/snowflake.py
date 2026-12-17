@@ -148,15 +148,20 @@ def snowflake_tables(contract: Mapping[str, Any]) -> Iterator[Tuple[str, List[An
 
 
 def validate_snowflake_column_types(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
-    """``(errors, warnings)`` for the column types of the contract's Snowflake tables:
-    the refusal :func:`_emit_snowflake` raises. ``fluid validate`` runs this, so
-    ``generate iac`` finds nothing new."""
+    """``(errors, warnings)`` for what the emitter refuses for Snowflake bindings: the
+    column types of its tables and the shape of each binding (``snowflake_bindings``).
+    ``fluid validate`` runs this, so ``generate iac`` finds nothing new."""
+    from .snowflake_bindings import binding_shape_findings
+
     errors: List[str] = []
     for expose, schema in snowflake_tables(contract):
         refusal, _lossy = _sf_column_type_findings(expose, schema)
         if refusal is not None:
             errors.append(f"{refusal} {' '.join(refusal.remediation)}".strip())
-    return errors, []
+    refusals, warnings = binding_shape_findings(contract)
+    for refusal in refusals:
+        errors.append(f"{refusal} {' '.join(refusal.remediation)}".strip())
+    return errors, warnings
 
 
 @dataclass(frozen=True)
@@ -330,6 +335,9 @@ class SnowflakeIacPlugin:
     def emit(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
     ) -> Dict[str, Any]:
+        from .snowflake_bindings import refuse_binding_shape
+
+        refuse_binding_shape(contract)
         resources: Dict[str, Dict[str, Any]] = {}
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
         packaging = resolve_packaging(contract)
@@ -796,7 +804,13 @@ def _emit_snowflake(
 
     tbl_res = safe_ident(f"{cid}_{database}_{schema_name}_{table}")
 
-    table_comment = _build_horizon_table_comment(contract, pool=placement.pool) if contract else ""
+    table_comment = (
+        _build_horizon_table_comment(
+            contract, pool=placement.pool, description=properties.get("comment")
+        )
+        if contract
+        else ""
+    )
 
     if fmt == "snowflake_view":
         statement = _expose_view_statement(loc)
@@ -1119,7 +1133,32 @@ def _emit_warehouse(
     )
 
 
-def _build_horizon_table_comment(contract: Mapping[str, Any], *, pool: Optional[str] = None) -> str:
+#: The parts of an object ``description`` (FLUID 0.7.6+), in the order the comment shows them.
+_DESCRIPTION_PARTS = ("purpose", "usage", "limitations")
+
+
+def _description_text(description: Any) -> str:
+    """A description as the comment's text. A string stays as written; the object form
+    ``{purpose, usage, limitations}`` becomes one labelled line per part that is set, any
+    other key after them in sorted order, so the text is the same for every apply input."""
+    if not isinstance(description, Mapping):
+        return "" if description is None else str(description).strip()
+    keys = [k for k in _DESCRIPTION_PARTS if k in description]
+    keys += sorted((k for k in description if k not in _DESCRIPTION_PARTS), key=str)
+    lines = []
+    for key in keys:
+        value = description[key]
+        if value is not None and str(value).strip():
+            lines.append(f"{str(key).capitalize()}: {value}")
+    return "\n".join(lines)
+
+
+def _build_horizon_table_comment(
+    contract: Mapping[str, Any],
+    *,
+    pool: Optional[str] = None,
+    description: Any = None,
+) -> str:
     """Render the markdown table COMMENT that Snowsight + DESC TABLE expose
     to analysts. Mirrors the retired ``SnowflakeHorizonRegistrar._build_payload``
     so existing reader tooling keeps working — sections in the same order
@@ -1128,12 +1167,17 @@ def _build_horizon_table_comment(contract: Mapping[str, Any], *, pool: Optional[
     ``pool`` (the packaging pool id, absent for every LEGACY contract) is
     appended to the classification section as ``fluid_pool`` so an analyst
     reading the table in Snowsight can see which platform pool it lives in.
+
+    ``description`` is the binding's own ``properties.comment``: it describes this
+    table, so when it is set it takes the place of the product's description.
     """
     meta = contract.get("metadata") or {}
     sections: List[str] = []
-    desc = meta.get("description") or contract.get("description")
+    # The first of the three that has any text: an empty one does not hide the next.
+    texts = (description, meta.get("description"), contract.get("description"))
+    desc = next((t for t in map(_description_text, texts) if t), "")
     if desc:
-        sections.append(str(desc))
+        sections.append(desc)
     meta_lines: List[str] = []
     if meta.get("layer"):
         meta_lines.append(f"- fluid_layer: {meta['layer']}")

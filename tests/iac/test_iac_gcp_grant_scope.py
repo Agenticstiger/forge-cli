@@ -1071,7 +1071,8 @@ class TestScopeRefusals:
         }
         contract = _contract(_two_datasets() + [archive], [_grant(AUDITORS, LOANS)])
         errors, _ = validate_governance(contract)
-        assert errors == []
+        # The one error is the Snowflake refusal of a location with no names.
+        assert len(errors) == 1 and errors[0].startswith("exposes[archive] has no "), errors
 
 
 # ── Table names that fold to one resource ────────────────────────────────────

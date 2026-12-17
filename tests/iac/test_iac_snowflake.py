@@ -14,6 +14,7 @@ import re
 import pytest
 
 from fluid_build.iac import build_module, get_iac_plugin
+from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.module import LOCK_FILE_NAME, dependency_lock, write_dependency_lock
 from fluid_build.iac.providers.snowflake import (
     _parse_policy_signature,
@@ -973,13 +974,15 @@ class TestSnowflakeTableEdgeCases:
         )
         assert next(iter(_sf().emit(c)["snowflake_table"].values()))["column"] == []
 
-    def test_location_missing_schema_emits_nothing(self):
+    def test_location_missing_schema_is_refused(self):
         c = _contract([_table_exposure(database="DB", table="T")])
-        assert _sf().emit(c) == {}
+        with pytest.raises(UnsupportedBindingError, match="binding.location.schema"):
+            _sf().emit(c)
 
-    def test_location_missing_database_emits_nothing(self):
+    def test_location_missing_database_is_refused(self):
         c = _contract([_table_exposure(schema="SC", table="T")])
-        assert _sf().emit(c) == {}
+        with pytest.raises(UnsupportedBindingError, match="binding.location.database"):
+            _sf().emit(c)
 
 
 class TestSnowflakePolicySignature:
