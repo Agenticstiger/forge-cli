@@ -336,6 +336,8 @@ def _mute(stream: Any) -> None:
         finally:
             os.close(sink)
     except (OSError, ValueError, AttributeError):
+        # A stream with no descriptor (a closed file, a test double) has nothing to point at
+        # /dev/null: the lines it cannot take are dropped, which is all that is asked of it.
         pass
 
 
