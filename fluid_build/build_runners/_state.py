@@ -19,12 +19,15 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
+import re
+import stat
 import time
 import uuid
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
-from typing import Any, ContextManager, Dict, List, Optional
+from typing import Any, ContextManager, Dict, Iterator, List, Optional, Tuple
 
 from fluid_build.api.state import Cursor, RunLock, StateStore, Watermark
 from fluid_build.observability.secret_redactor import redact_value
@@ -32,6 +35,11 @@ from fluid_build.observability.secret_redactor import redact_value
 from ._acquisition_common import utc_now_iso
 
 DEFAULT_LEASE_SECONDS = 900  # 15 min
+
+_LOG = logging.getLogger("fluid.build_runners._state")
+
+#: A run record larger than this is not read: the records forge writes are a few kilobytes.
+MAX_RECORD_BYTES = 4 << 20
 
 
 def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
@@ -194,10 +202,18 @@ class FileStateStore(StateStore):
         # every runner's run-record write funnels through — before it lands
         # on disk. ``redact_value`` recurses through the dict/list/str shape
         # and is idempotent, so re-redacting an already-clean record is safe.
-        _atomic_write_json(
-            self._run_record_path(product_id, build_id, run_id),
-            redact_value(run_record),
-        )
+        #
+        # The record is also bound to this product and build and signed with this machine's
+        # key (``fluid_build.util.record_trust``), so ``fluid verify`` reads it back only from
+        # the folder it was written for. ``sign`` replaces any field a writer already added.
+        from fluid_build.util import record_trust
+
+        record = record_trust.bind(redact_value(run_record), product_id, build_id)
+        try:
+            record = record_trust.sign(record)
+        except record_trust.RecordTrustError as exc:
+            _LOG.warning("%s; this run record is written without this machine's check", exc)
+        _atomic_write_json(self._run_record_path(product_id, build_id, run_id), record)
 
     def read_run_record(
         self, product_id: str, build_id: str, run_id: str
@@ -306,3 +322,144 @@ class FileStateStore(StateStore):
                     path.unlink(missing_ok=True)
             except Exception:
                 pass
+
+
+# ── reading run records back ─────────────────────────────────────────────
+
+
+@dataclass
+class TrustedRuns:
+    """The run records of one build that may be used as evidence, newest first.
+
+    ``skipped`` is ``(file name, carries a check)`` of each record that was found and not
+    used: one that does not parse, is too large, carries no check of this machine's, was
+    written for another product or build, or was edited. Only names, never a value.
+    """
+
+    records: List[Dict[str, Any]] = field(default_factory=list)
+    skipped: List[Tuple[str, bool]] = field(default_factory=list)
+
+    @property
+    def latest(self) -> Optional[Dict[str, Any]]:
+        return self.records[0] if self.records else None
+
+
+_SHOWN_NAME = re.compile(r"[A-Za-z0-9._-]{1,128}")
+
+
+def shown_record_name(name: str) -> str:
+    """`` (<name>)`` for a message naming a record file, or ``""`` for a name that is not a
+    plain file name: a name found on disk is shown only when it cannot carry anything else."""
+    return f" ({name})" if _SHOWN_NAME.fullmatch(name) else ""
+
+
+def run_records_dir(workdir: Path, product_id: str, build_id: str) -> Path:
+    """Where the records of one build are, beside the contract."""
+    return Path(workdir) / ".fluid" / "runs" / product_id / build_id / "runs"
+
+
+def read_record_file(path: Path) -> Optional[Dict[str, Any]]:
+    """The JSON object in the regular file at ``path``, read through one descriptor and at most
+    :data:`MAX_RECORD_BYTES`; ``None`` for anything else (a link, a pipe, a device, a folder, a
+    larger file, text that does not parse). A pipe is opened without waiting for a writer."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_RECORD_BYTES:
+                return None
+            raw = handle.read(MAX_RECORD_BYTES + 1)
+    except OSError:
+        return None
+    if len(raw) > MAX_RECORD_BYTES:
+        return None
+    try:
+        record = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def read_usable_record(
+    path: Path, product_id: str, build_id: str
+) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """``(record, carries_check)``: the record at ``path`` when it is a JSON object of a size
+    forge writes, kept under its own run id, bound to this product and build and signed by this
+    machine, else ``None``. A record under another name (an older one put back under a newer
+    name, which would sort as the latest run) is not used."""
+    from fluid_build.util import record_trust
+
+    record = read_record_file(path)
+    if record is None:
+        return None, False
+    if record.get("run_id") == path.stem and record_trust.is_trusted_for(
+        record, product_id, build_id
+    ):
+        return record, True
+    return None, record_trust.FIELD in record
+
+
+def iter_usable_records(
+    workdir: Path, product_id: str, build_id: str, skipped: List[Tuple[str, bool]]
+) -> Iterator[Dict[str, Any]]:
+    """The build's usable run records, newest to oldest (run ids sort by time), with no limit
+    on how many are looked at, so records this machine did not sign cannot push a signed one
+    out. Each one passed over is added to ``skipped``."""
+    runs_dir = run_records_dir(workdir, product_id, build_id)
+    try:
+        names = sorted(
+            (p for p in runs_dir.glob("*.json") if p.is_file()), key=lambda p: p.name, reverse=True
+        )
+    except (OSError, ValueError):
+        return
+    for path in names:
+        record, checked = read_usable_record(path, product_id, build_id)
+        if record is None:
+            skipped.append((path.name, checked))
+            continue
+        yield record
+
+
+def latest_trusted_run_record(workdir: Path, product_id: str, build_id: str) -> TrustedRuns:
+    """The build's latest run record, when this machine signed it for this product and build.
+
+    ``TrustedRuns.records`` holds that one record, or nothing when the newest record is not
+    usable: a newer record this machine did not sign may be a later run's (another machine's,
+    or one whose key could not be kept), so an older signed record does not stand in for the
+    latest run. ``skipped`` names the records passed over, so the caller can say why a check
+    could not be made.
+    """
+    out = TrustedRuns()
+    for record in iter_usable_records(workdir, product_id, build_id, out.skipped):
+        if not out.skipped:
+            out.records.append(record)
+        break
+    return out
+
+
+def run_record_entries(
+    workdir: Path, product_id: str, build_id: str, limit: int
+) -> Tuple[List[Optional[Dict[str, Any]]], List[Tuple[str, bool]]]:
+    """The build's newest ``limit`` run record files, newest first: each the record when it is
+    usable (as :func:`read_usable_record`), else ``None`` in its place, so a caller that reads
+    runs in order can tell that a run it may not trust came between the ones it can. The second
+    item is ``(file name, carries a check)`` of each ``None``."""
+    runs_dir = run_records_dir(workdir, product_id, build_id)
+    try:
+        names = sorted(
+            (p for p in runs_dir.glob("*.json") if p.is_file()), key=lambda p: p.name, reverse=True
+        )[:limit]
+    except (OSError, ValueError):
+        return [], []
+    entries: List[Optional[Dict[str, Any]]] = []
+    skipped: List[Tuple[str, bool]] = []
+    for path in names:
+        record, checked = read_usable_record(path, product_id, build_id)
+        entries.append(record)
+        if record is None:
+            skipped.append((path.name, checked))
+    return entries, skipped

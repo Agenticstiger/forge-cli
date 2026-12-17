@@ -575,11 +575,17 @@ class TestFileStateStore:
         assert got is not None and got.kind == "high_water_mark"
 
     def test_run_record_round_trip(self, tmp_path: Path):
+        """The record reads back as written, bound to its product and build and signed with
+        this machine's key (``fluid_build.util.record_trust``)."""
+        from fluid_build.util import record_trust
+
         store = FileStateStore(tmp_path)
         rec = {"run_id": "r1", "state": "succeeded", "records": 100}
         store.write_run_record("p1", "b1", rec)
         got = store.read_run_record("p1", "b1", "r1")
-        assert got == rec
+        assert {k: v for k, v in got.items() if k not in ("bound", "trust")} == rec
+        assert record_trust.is_trusted_for(got, "p1", "b1")
+        assert not record_trust.is_trusted_for(got, "p2", "b1")
 
     def test_run_record_redacts_secrets_in_facets(self, tmp_path: Path):
         """Regression: run-record facets can carry a Kafka Connect task-failure

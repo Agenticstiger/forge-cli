@@ -63,6 +63,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `amend-and-build`, `replace`, `replace-and-build`) and exits 2 on any other value, as `fluid apply
   --mode` does. It took any text and stamped it into `plan.json`, a mode no `apply` could match.
 
+### Security
+
+- `fluid verify` reads a run record from the contract folder only if this machine signed it for
+  the product and build whose folder holds it. The state store now adds a `bound` field naming
+  the product and build to each record it keeps and signs the whole record with this machine's
+  key, so a record copied into another product's or build's folder, or put there unsigned, is
+  not used, and neither is a record kept under a name other than its own run id. The
+  acquisition and dbt gates, lineage reconcile, the Iceberg publish check and the Athena and
+  BigQuery row counts read the latest run: while a record this machine cannot use is newer than
+  the newest one it signed, the check reads "not checkable" and never passes, naming the file,
+  as it does when none can be used. The masking check, whose record vouches for a file's exact
+  bytes, looks at every record newest to oldest (it no longer stops at the 200 newest), and its
+  note is now kept per verify run. A cursor file counts as evidence of a read only beside a run
+  record this machine signed for the build. A record file that is a link, a pipe or a device
+  is not read.
+
 ### Upgrade notes
 
 - **Snowflake: three declarations that nothing applied are refused now.** `fluid validate`,
@@ -90,6 +106,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   DuckDB release carries duckdb/duckdb#29765, or, to refuse forge's DuckDB connections to local
   files on those releases instead, set `FLUID_DUCKDB_PATH_CHECK=strict` in the operator's
   environment. A dbt build opens DuckDB through dbt-duckdb, not through these connections.
+- **Run records without this machine's signature read as "not checkable" until the next
+  `fluid apply`.** `fluid verify` no longer uses a run record that is unsigned, was signed by
+  another machine's key, was written before this release (it carries no `bound` field), or sits
+  in another product's or build's folder. Apply again on the machine that verifies and the
+  records it writes are used. To verify on another machine, such as a CI runner, place the same
+  key file at `<FLUID_USER_HOME>/trust/record.key` (mode 0600, in a folder of mode 0700) on
+  both, written from a CI secret before both `fluid apply` and `fluid verify`. The key is never
+  read from an environment variable, and no setting was added. A record names its product and
+  build, not the contract folder: one copied between two folders of the same product and build
+  ids reads as that folder's own.
 
 ## [0.50.3] - 2026-12-16
 

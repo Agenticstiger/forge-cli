@@ -228,6 +228,8 @@ class TestConsumeEvidence:
             BUILD_ID,
             Cursor(stream="customers", value="2026-07-18", updated_at="2026-07-18T00:00:00Z"),
         )
+        # A cursor counts beside a run record this machine signed for the build.
+        _seed_run_record(tmp_path, [])
         report = _reconcile(tmp_path, contract)
         assert _drifts(report, REASON_DECLARED_NEVER_READ) == []
         assert "customers" in report.observed_streams

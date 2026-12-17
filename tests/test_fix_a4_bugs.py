@@ -52,9 +52,9 @@ class TestAcquisitionStateCheck:
     def _write_run_record(
         self, workdir: Path, product_id: str, build_id: str, record: Dict[str, Any]
     ) -> None:
-        runs_dir = workdir / ".fluid" / "runs" / product_id / build_id / "runs"
-        runs_dir.mkdir(parents=True, exist_ok=True)
-        (runs_dir / "run_001.json").write_text(json.dumps(record))
+        from tests._signed_run_records import write_signed
+
+        write_signed(workdir, product_id, build_id, {"run_id": "run_001", **record})
 
     @pytest.mark.parametrize(
         "state,should_pass",
@@ -108,10 +108,13 @@ class TestVerifyAcquisitionContractDir:
         # Place the run record under the contract's parent (not cwd).
         contract_dir = tmp_path / "contracts" / "myproduct"
         contract_dir.mkdir(parents=True)
-        runs_dir = contract_dir / ".fluid" / "runs" / product_id / build_id / "runs"
-        runs_dir.mkdir(parents=True)
-        (runs_dir / "run_001.json").write_text(
-            json.dumps({"state": "succeeded", "records_total": 10, "dlq_records": 0})
+        from tests._signed_run_records import write_signed
+
+        write_signed(
+            contract_dir,
+            product_id,
+            build_id,
+            {"run_id": "run_001", "state": "succeeded", "records_total": 10, "dlq_records": 0},
         )
 
         contract = {
