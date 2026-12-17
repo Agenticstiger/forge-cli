@@ -518,6 +518,13 @@ HELD_AS_INSTANTS = frozenset({"DATE", "TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS"
 #: The name of the table a read is held in, on the read's own connection.
 _HELD = "fluid_profile_read"
 
+#: A file's read of at least this many records stays held in DuckDB (:class:`HeldColumns`); a
+#: smaller one comes into Python whole, from the same held table, and its connection is closed.
+#: A held read keeps a DuckDB instance of its own, a few megabytes before any record, and saves
+#: the tuple a whole read builds for each record (some 56 bytes): from about a hundred thousand
+#: records holding costs less than it saves.
+HOLD_FROM_ROWS = 100_000
+
 
 class HeldColumns(Mapping[str, List[Any]]):
     """The columns of one read, held in a DuckDB table and brought into Python when asked.
@@ -525,9 +532,9 @@ class HeldColumns(Mapping[str, List[Any]]):
     The records of a file are read once, whole, into a table on the read's own in-memory
     connection, which has no database scanner loaded (a database's records are brought into
     Python whole, and its connection closed), so every later question is asked of the same
-    records. A column becomes a Python list
-    (each value as the wire carries it, :func:`_wire`) the first time it is asked for, and is
-    kept: a profile that measures a column in DuckDB never holds it in Python at all.
+    records. A column becomes a Python list (each value as the wire carries it, :func:`_wire`)
+    the first time it is asked for, and is kept: a profile that measures a column in DuckDB
+    never holds it in Python at all. Asking whether a column is here brings nothing into Python.
 
     *types* are the DuckDB types of the held columns. :meth:`query` runs SQL against the
     held table, named :data:`_HELD`, where each column is held under the name :meth:`sql`
@@ -544,16 +551,20 @@ class HeldColumns(Mapping[str, List[Any]]):
         converted: Optional[Mapping[str, Callable[[Any], Any]]] = None,
         owner: Optional["_Owner"] = None,
     ) -> None:
-        self._con = con
-        self._order = list(columns)
+        self._order = list(dict.fromkeys(columns))
         self._held_as = {name: _held_name(at) for at, name in enumerate(self._order)}
-        self.types: Dict[str, str] = {name: types[name] for name in columns}
+        self.types: Dict[str, str] = {name: types[name] for name in self._order}
         self._subject = subject
         self._converted: Dict[str, Callable[[Any], Any]] = dict(converted or {})
+        # The columns this view converts, converted. A column as held is kept by the owner, which
+        # every view of these records (converting() makes more) shares, so it comes into Python
+        # once whichever view asks; the owner closes the connection when the last view goes.
         self._lists: Dict[str, List[Any]] = {}
-        # Every view of these records (converting() makes more) holds the one owner, which closes
-        # the connection when the last of them goes.
         self._owner = owner if owner is not None else _Owner(con)
+
+    @property
+    def _con(self) -> Any:
+        return self._owner.con
 
     def __getitem__(self, name: str) -> List[Any]:
         held = self._lists.get(name)
@@ -561,24 +572,33 @@ class HeldColumns(Mapping[str, List[Any]]):
             return held
         if name not in self.types:
             raise KeyError(name)
-        held = _held_list(self._con, self._held_as[name], self._subject)
+        alias = self._held_as[name]
         convert = self._converted.get(name)
-        if convert is not None:
-            held = [convert(value) for value in held]
+        if convert is None:
+            return self._owner.column(alias, self._subject)
+        # Converted, the column is kept converted only: its values as held are kept when a view
+        # asks for them as they are, not on the way to a conversion.
+        found = self._owner.cached(alias)
+        if found is None:
+            found = self._owner.fetch(alias, self._subject)
+        held = [convert(value) for value in found]
         self._lists[name] = held
         return held
 
+    def __contains__(self, name: object) -> bool:
+        return name in self.types
+
     def converting(self, converted: Mapping[str, Callable[[Any], Any]]) -> "HeldColumns":
         """The same held records, with each value of a column in *converted* passed through its
-        function as the column is brought into Python. A column so converted is no longer the
-        held table's own values, so :meth:`converts` names it for the measuring in DuckDB."""
+        function as the column is brought into Python, after any function this view already
+        passes it through. A column so converted is no longer the held table's own values, so
+        :meth:`converts` names it for the measuring in DuckDB."""
+        functions = dict(self._converted)
+        for name, function in converted.items():
+            earlier = functions.get(name)
+            functions[name] = function if earlier is None else _then(earlier, function)
         return HeldColumns(
-            self._con,
-            self._order,
-            self.types,
-            self._subject,
-            {**self._converted, **converted},
-            self._owner,
+            self._owner.con, self._order, self.types, self._subject, functions, self._owner
         )
 
     def converts(self, name: str) -> bool:
@@ -592,8 +612,14 @@ class HeldColumns(Mapping[str, List[Any]]):
         return len(self._order)
 
     def in_python(self, name: str) -> bool:
-        """Whether column *name* has been brought into Python."""
-        return name in self._lists
+        """Whether column *name*, as this view gives it, has been brought into Python."""
+        if name in self._lists:
+            return True
+        return (
+            name in self.types
+            and name not in self._converted
+            and self._owner.cached(self._held_as[name]) is not None
+        )
 
     def sql(self, name: str) -> str:
         """Column *name* as SQL in the held table: the name it is held under."""
@@ -609,15 +635,17 @@ class HeldColumns(Mapping[str, List[Any]]):
         """
         from fluid_build.providers._duckdb_sandbox import confine_connection_sql
 
-        confine_connection_sql(self._con, sql)
+        self._owner.check_open()
+        confine_connection_sql(self._owner.con, sql)
         try:
-            rows: List[Tuple[Any, ...]] = self._con.execute(sql, list(parameters)).fetchall()
+            rows: List[Tuple[Any, ...]] = self._owner.con.execute(sql, list(parameters)).fetchall()
         except Exception as exc:  # noqa: BLE001 - as a read's failure: it can depend on a record
             raise _read_error(exc, self._subject) from None
         return rows
 
     def close(self) -> None:
-        self._con.close()
+        """Close the connection now. A column already in Python stays; no other can be asked."""
+        self._owner.close()
 
 
 def _held_name(at: int) -> str:
@@ -625,11 +653,50 @@ def _held_name(at: int) -> str:
     return f"c{at}"
 
 
+def _then(first: Callable[[Any], Any], second: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    """*first*, then *second*: one conversion passed through after another."""
+
+    def both(value: Any) -> Any:
+        return second(first(value))
+
+    return both
+
+
 class _Owner:
-    """Holds a read's connection, and closes it when nothing holds this any more."""
+    """A read's connection, and its columns brought into Python as they are held.
+
+    Every view of the read shares this. The connection closes when nothing holds this any more,
+    or when :meth:`close` is called.
+    """
 
     def __init__(self, con: Any) -> None:
-        weakref.finalize(self, _close_quietly, con)
+        self.con = con
+        self._columns: Dict[str, List[Any]] = {}
+        self._closer = weakref.finalize(self, _close_quietly, con)
+
+    def cached(self, alias: str) -> Optional[List[Any]]:
+        """The column held as *alias*, if it is in Python already."""
+        return self._columns.get(alias)
+
+    def column(self, alias: str, subject: str) -> List[Any]:
+        """The column held as *alias* in Python, brought there once and kept."""
+        held = self._columns.get(alias)
+        if held is None:
+            held = self.fetch(alias, subject)
+            self._columns[alias] = held
+        return held
+
+    def fetch(self, alias: str, subject: str) -> List[Any]:
+        """The column held as *alias*, read from the connection, not kept here."""
+        self.check_open()
+        return _held_list(self.con, alias, subject)
+
+    def check_open(self) -> None:
+        if not self._closer.alive:
+            raise RuntimeError("the read was closed: only its columns already in Python remain")
+
+    def close(self) -> None:
+        self._closer()
 
 
 def _close_quietly(con: Any) -> None:
@@ -699,8 +766,10 @@ def _fetch_held(
     they are read from the source once, and every later question (a column brought into
     Python, a measure run in DuckDB) is asked of that one copy. *con* is a file read's own
     connection, which has no database scanner loaded: a database's records come into Python
-    through :func:`_fetch` instead, on the connection that reads it.
+    through :func:`_fetch` instead, on the connection that reads it. A column asked for twice
+    is held once.
     """
+    columns = list(dict.fromkeys(columns))
     try:
         described = con.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()
     except Exception as exc:  # noqa: BLE001 - every DuckDB failure is reported
@@ -808,10 +877,17 @@ def _read_file_with_duckdb(path: Path, kind: str, columns: Sequence[str]) -> Sou
         allow=DuckDBAllowlist.none().with_paths(location),
         config={"threads": MEASURE_THREADS},
     )
+    values: Mapping[str, List[Any]]
     try:
-        rows, values = _fetch_held(
+        rows, held = _fetch_held(
             con, reader, columns, subject=f"{path} could not be read as {kind.upper()}"
         )
+        if rows >= HOLD_FROM_ROWS:
+            values = held
+        else:
+            # Too small to pay for its instance (HOLD_FROM_ROWS): every column into Python now.
+            values = {name: held[name] for name in held}
+            held.close()
     except BaseException:
         con.close()
         raise

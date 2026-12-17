@@ -4,7 +4,9 @@
 """A file's records are held in DuckDB and brought into Python one column at a time, when asked.
 
 The values a held column gives are the ones the whole read used to give, in the read's order,
-and a read that cannot be read is refused as before.
+and a read that cannot be read is refused as before. A read smaller than
+``sources.HOLD_FROM_ROWS`` comes into Python whole; these tests hold every read unless they say
+otherwise.
 """
 
 from __future__ import annotations
@@ -20,6 +22,11 @@ import pytest
 duckdb = pytest.importorskip("duckdb")
 
 from fluid_build.profiler import disclosure, sources  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def every_read_held(monkeypatch):
+    monkeypatch.setattr(sources, "HOLD_FROM_ROWS", 0)
 
 
 @pytest.fixture
@@ -68,6 +75,71 @@ def test_a_conversion_applies_as_a_column_comes_into_python(parquet):
     assert shouted["name"] == ["FERN", "MOSS", "IVY"]
     assert shouted.converts("name") and not shouted.converts("plant_id")
     assert read.values["name"] == ["fern", "moss", "ivy"]  # the view it came from is unchanged
+
+
+def test_views_of_a_read_share_each_column_as_held(parquet):
+    read = sources.read_columns(str(parquet), ["plant_id", "name"])
+    shouted = read.values.converting({"name": str.upper})
+    assert shouted["plant_id"] is read.values["plant_id"]
+    assert read.values.in_python("plant_id") and shouted.in_python("plant_id")
+
+
+def test_a_converted_column_is_kept_converted_only(parquet):
+    read = sources.read_columns(str(parquet), ["name"])
+    shouted = read.values.converting({"name": str.upper})
+    assert shouted["name"] == ["FERN", "MOSS", "IVY"]
+    assert shouted.in_python("name") and not read.values.in_python("name")
+
+
+def test_conversions_of_one_column_apply_one_after_another(parquet):
+    read = sources.read_columns(str(parquet), ["name"])
+    twice = read.values.converting({"name": str.upper}).converting({"name": lambda v: v + "!"})
+    assert twice["name"] == ["FERN!", "MOSS!", "IVY!"]
+
+
+def test_asking_whether_a_column_is_held_brings_nothing_into_python(parquet):
+    read = sources.read_columns(str(parquet), ["plant_id", "name"])
+    assert "name" in read.values and "planted" not in read.values and 3 not in read.values
+    assert not read.values.in_python("name")
+
+
+def test_a_column_asked_for_twice_is_held_once(parquet):
+    read = sources.read_columns(str(parquet), ["name", "plant_id", "name"])
+    assert list(read.values) == ["name", "plant_id"] and len(read.values) == 2
+    assert read.values["plant_id"] == [3, 1, 2]
+
+
+def test_a_closed_read_keeps_what_is_in_python_and_says_what_is_not(parquet):
+    read = sources.read_columns(str(parquet), ["plant_id", "name"])
+    ids = read.values["plant_id"]
+    read.values.close()
+    assert read.values["plant_id"] is ids
+    for ask in (lambda: read.values["name"], lambda: read.values.query("SELECT 1")):
+        with pytest.raises(RuntimeError, match="the read was closed"):
+            ask()
+
+
+def test_a_read_too_small_to_hold_comes_into_python_whole_and_closes(parquet, monkeypatch):
+    from fluid_build.providers import _duckdb_sandbox
+
+    held = sources.read_columns(str(parquet), ["plant_id", "name", "planted", "height"])
+    opened = []
+    connect = _duckdb_sandbox.secure_duckdb_connect
+
+    def spy(*args, **kwargs):
+        opened.append(connect(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(_duckdb_sandbox, "secure_duckdb_connect", spy)
+    monkeypatch.setattr(sources, "HOLD_FROM_ROWS", 4)  # three records, one short
+    read = sources.read_columns(str(parquet), ["plant_id", "name", "planted", "height"])
+    assert type(read.values) is dict and read.row_count == 3
+    assert read.values == {name: held.values[name] for name in held.values}
+    (con,) = opened
+    with pytest.raises(duckdb.ConnectionException):
+        con.execute("SELECT 1")
+    monkeypatch.setattr(sources, "HOLD_FROM_ROWS", 3)  # at the count, the read stays held
+    assert isinstance(sources.read_columns(str(parquet), ["plant_id"]).values, sources.HeldColumns)
 
 
 def test_a_view_keeps_the_records_after_the_read_is_gone(parquet):
