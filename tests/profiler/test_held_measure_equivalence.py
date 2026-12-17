@@ -174,6 +174,8 @@ def test_duckdb_and_python_write_the_same_profile(tmp_path, monkeypatch, capsys,
     assert held == python
     if (tmp_path / "python.json").exists():
         assert (tmp_path / "held.json").read_bytes() == (tmp_path / "python.json").read_bytes()
+    if rows == 300:  # the same cells withheld both ways, and some are
+        assert b'"status":"C"' in (tmp_path / "held.json").read_bytes().replace(b" ", b"")
 
 
 @pytest.mark.slow
@@ -207,3 +209,57 @@ def test_the_held_path_measures_the_columns_it_can(tmp_path, monkeypatch, capsys
     _profile(tmp_path, "held.json", capsys)
     assert {"id", "small", "price", "rate", "day", "moment", "flag", "label"} <= set(measured)
     assert "accented" not in measured
+
+
+def test_duckdb_and_python_give_the_sum_checks_the_same_shape(tmp_path):
+    """The sum checks read, from DuckDB, what they read from the values in Python: the counts, the
+    contributors, the distinct values, and the total and largest sizes on one common scale (equal
+    up to one positive multiplier, which the checks do not see). A sum one record dominates is
+    withheld either way; a sum no record dominates is published either way."""
+    from fractions import Fraction
+
+    from fluid_build.profiler import disclosure, runner
+
+    path = tmp_path / "sums.parquet"
+    con = duckdb.connect()
+    try:
+        con.execute(
+            "COPY (SELECT range AS id, 1 + range % 40 AS spread, "
+            "CASE WHEN range = 0 THEN 1000000 ELSE 1 END AS dominated, "
+            "((range % 997) * 0.25 - 50)::DECIMAL(10,2) AS price, "
+            f"CASE WHEN range % 9 = 0 THEN NULL ELSE range % 5 END AS sparse FROM range(600)) TO '{path}'"
+        )
+    finally:
+        con.close()
+    names = ["spread", "dominated", "price", "sparse"]
+    read = sources.read_columns(str(path), ["id", *names])
+    assert isinstance(read.values, sources.HeldColumns)
+    rule = disclosure.ACRO_DEFAULT
+    summaries = _duck_measure.summarise(
+        read.values,
+        [(name, "number") for name in names],
+        levels=runner.DEFAULT_QUANTILE_LEVELS,
+        fractional_bits=16,
+        rule=rule,
+    )
+    assert set(summaries) == set(names)
+    verdicts = {}
+    for name in names:
+        values = [Fraction(v) for v in read.values[name] if v is not None]
+        summary = summaries[name]
+        _, scaled = disclosure._on_common_scale(values)
+        python = disclosure.sum_shape(scaled, rule)
+        duck = summary.shape
+        assert duck is not None
+        assert (summary.count, summary.distinct) == (len(values), len(set(values)))
+        assert (duck.contributors, duck.distinct) == (python.contributors, python.distinct)
+        assert len(duck.largest) == len(python.largest)
+        assert all(
+            d * python.total == p * duck.total
+            for d, p in zip(duck.largest, python.largest, strict=True)
+        )
+        by_duck = disclosure.check_sum_shape(duck, rule)
+        by_python = disclosure.check_sum(values, rule)
+        assert (by_duck.status, by_duck.reason) == (by_python.status, by_python.reason), name
+        verdicts[name] = by_duck.published
+    assert verdicts["dominated"] is False and verdicts["spread"] is True
