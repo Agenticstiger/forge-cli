@@ -1,8 +1,10 @@
 # RFC: Rules about valid data: invariants, identifier formats, placeholders and shared attributes
 
-**Status:** Proposed (2026-11-16) · **Target schema:** 0.7.7 (preview, per `schema_manager.PREVIEW_VERSIONS`) · **Scope:** `$defs.exposeContract` (`invariants`), `$defs.column` (`identifierFormat`, `placeholders`, `sharedAttribute`), `$defs.semanticRelationship` (`sharedColumns`), one expression language (FLUID SQL/1), and five consumers: the validator, the dbt bridge, the ODCS exporter, the MCP query compiler and FLUX
+**Status:** Accepted (2026-12-17) · **Schema:** 0.7.7 (preview, per `schema_manager.PREVIEW_VERSIONS`) · **Scope:** `$defs.exposeContract` (`invariants`), `$defs.column` (`identifierFormat`, `placeholders`, `sharedAttribute`), `$defs.semanticRelationship` (`sharedColumns`), one expression language (FLUID SQL/1), and five consumers: the validator, the dbt bridge, the ODCS exporter, the MCP query compiler and FLUX
 
 **Related:** `RFC-semantics-tier1.md` (#445; its §4 relationships and §5 validity windows landed in #894) · `RFC-data-profile-port.md` (#845; measured statistics stay out of the contract) · flux-engine ADR 0008 and `docs/spec/EXPR-SPEC-2.md` (Agenticstiger/flux-engine#38, restructured in #39), which implement §2; every EXPR-SPEC-2 section number cited here is #38's, which #39's follow-up renumbers
+
+**Built:** implementation plan steps 1 to 3. The schema fields, the validator and the FLUID SQL/1 checker with `fluid-sql-vectors.json` (#911, first released in v0.31.0); the ODCS exporter, whose import restores the declarations from `fluidExtras` and drops the generated rules (#970); the dbt bridge's `fluid_rule` tests (#991) and the report of which rules each engine runs (#997), all first released in v0.33.0. Step 4 lives in flux-engine and step 5 in forge_docs. Of the items under "Out of scope", only point-in-time joins were built later, through `RFC-versioned-relationships.md`.
 
 ---
 

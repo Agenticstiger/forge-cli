@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Draft / proposed — **spike-validated** (observed green run, §14) |
+| **Status** | Accepted, partly built (2026-12-17). Built, all first released in v0.9.0: the §9 plan (#262, #264, #266, #267, #268, #270, #280), the Debezium Server sink (#284) and Confluent Tableflow (#285); schema 0.7.5, stable. **Not built:** what §3 and §4 defer. CDC and upsert as Iceberg equality deletes stay out, and the validator refuses `streamingSink.upsertMode`. The plan-time small-files advisory is not built. Compaction is no longer advisory only: contract-declared Iceberg maintenance runs it with `fluid apply --mode maintain` (#1057, v0.38.0; #1068, v0.39.0). |
 | **Scope** | `fluid` CLI (`fluid_build/`) — streaming build-runners + AWS provider |
 | **Created** | 2026-06-21 |
 | **Owner** | _assign via GitHub_ |
