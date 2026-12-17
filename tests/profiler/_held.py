@@ -28,8 +28,11 @@ def _type_of(values: Sequence[Any]) -> Optional[str]:
 
 
 def as_held(read: sources.SourceColumns) -> sources.SourceColumns:
-    """*read* held in DuckDB, or *read* itself when a column holds values of mixed kinds."""
-    import duckdb
+    """*read* held in DuckDB, or *read* itself when a column holds values of mixed kinds.
+
+    Held on a connection opened as a file's read opens its own: the sandbox, no file or network.
+    """
+    from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
 
     if isinstance(read.values, sources.HeldColumns) or read.owners is not None:
         return read
@@ -40,7 +43,7 @@ def as_held(read: sources.SourceColumns) -> sources.SourceColumns:
         if found is None:
             return read
         types[name] = found
-    con = duckdb.connect(config={"threads": 1})
+    con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none(), config={"threads": 1})
     if names:
         columns = ", ".join(f"unnest(?::{types[name]}[]) AS c{at}" for at, name in enumerate(names))
         lists: List[List[Any]] = [list(read.values[name]) for name in names]

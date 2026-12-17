@@ -39,14 +39,26 @@ def _sample(worlds: List[Any]) -> List[Any]:
 
 
 def _both_ways(monkeypatch, worlds: List[Any], profile: Callable[[Any], Any]) -> int:
-    """Profile every world from lists and held; return how many documents were compared."""
+    """Profile every world from lists and held; return how many documents were compared.
+
+    Every world must have had a read held, or the comparison would prove nothing about holding.
+    """
     read = sources.read_columns  # the oracle's own reader, already in place
     compared = 0
     for world in worlds:
         listed = profile(world)
+        held_reads: List[sources.SourceColumns] = []
+
+        def holding(*args: Any, **kwargs: Any) -> sources.SourceColumns:
+            found = _held.as_held(read(*args, **kwargs))
+            if isinstance(found.values, sources.HeldColumns):
+                held_reads.append(found)
+            return found
+
         with monkeypatch.context() as patched:
-            patched.setattr(sources, "read_columns", lambda *a, **k: _held.as_held(read(*a, **k)))
+            patched.setattr(sources, "read_columns", holding)
             held = profile(world)
+        assert held_reads, world
         assert held == listed, world
         compared += 1
     return compared
