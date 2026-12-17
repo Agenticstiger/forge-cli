@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `fluid workspace changes approve` could not approve anything: it takes a request that is in
+  review, and nothing moved a request there. `fluid workspace changes review <id> [--reviewer
+  NAME]` now does, and a failed `approve` or `review` says which state the change is in and what
+  to run. Both steps take the id `changes list` shows, or any prefix of at least 4 characters that
+  names one request (a prefix two requests share is refused), where only the full id worked before.
+- `fluid plan --mode` takes the modes a plan can be applied in (`dry-run`, `create-only`, `amend`,
+  `amend-and-build`, `replace`, `replace-and-build`) and exits 2 on any other value, as `fluid apply
+  --mode` does. It took any text and stamped it into `plan.json`, a mode no `apply` could match.
+
 ## [0.50.3] - 2026-12-16
 
 ### Added
