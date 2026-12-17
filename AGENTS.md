@@ -12,7 +12,7 @@ One contract. Any provider. Full governance. Zero boilerplate.
 
 ### The 11-Stage Pipeline
 
-Every contract is delivered through an 11-stage pipeline. Each stage is a hard gate — non-zero exit halts the sequence. Stages 1–9 are structural (schema mutation + description + plan binding); stages 10–11 are publication + distribution.
+Every contract is delivered through an 11-stage pipeline. Each stage is a hard gate: a non-zero exit halts the sequence. Stages 1 to 9 are structural (schema mutation + description + plan binding); stages 10 and 11 are publication + distribution.
 
 ```
 ┌──────────────── STRUCTURAL ─────────────────┐  ┌─ PUBLICATION ──┐
@@ -69,7 +69,7 @@ A Databricks expose that asks for data quality monitoring (an SLO, a freshness o
 
 Stage 6 `fluid plan` emits two cryptographic fields in `plan.json`:
 - `bundleDigest` — SHA-256 merkle root of the input bundle's MANIFEST. When input is a `.tgz` this pins the exact bundle.
-- `planDigest` — SHA-256 over the plan body (digest fields masked). Catches an accidental edit or a stale plan between stages 6 and 7. It is unkeyed, so it is integrity against accident, not authenticity: it does not show who made the plan, and a deliberate change can recompute it.
+- `planDigest`: SHA-256 over the plan body (digest fields masked). Catches an accidental edit or a stale plan between stages 6 and 7. It is unkeyed, so it is integrity against accident, not authenticity: it does not show who made the plan, and a deliberate change can recompute it.
 - `dbtProjects`: the files dbt reads in each dbt build's project (`{build id: {"digest", "files"}}`), under `planDigest`. From a bundle it is the bundle's copy; from a contract file `fluid plan` reads the checkout (`collect_plan_projects`) and does not fail over a project it cannot bind (it records `{"unbound": why}` and warns), except for a dbt build that runs as a Databricks job from a local `repository`: the plan reads that project as the upload does, so a missing project, a symbolic link, an unreadable file or a project over the upload's limits fails the plan (exit 1, `unsupported_binding`), as apply would there. `fluid apply plan.json` checks the checkout against it before anything runs, and the dbt runner and the Databricks upload re-check.
 
 Stage 7 `fluid apply` re-verifies both before any DDL **or build**, on both engine paths, then checks the plan was generated for the requested `--mode` (so `fluid plan --mode X` must match `fluid apply --mode X`). Mismatch → hard-fail with stable events:
