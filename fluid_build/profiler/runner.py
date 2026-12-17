@@ -722,9 +722,10 @@ def _column(
     """One column of the table: its domain, then its checked metrics and statistics.
 
     With *summary*, what DuckDB measured of the column where its records are held
-    (:mod:`fluid_build.profiler._duck_measure`), the metrics and ``mean/1`` are formed from it,
-    and *raw* is not read, unless an end must be rounded to a calendar unit, which reads every
-    value: the column is then formed from *raw* as without one. Either way the entry is the same.
+    (:mod:`fluid_build.profiler._duck_measure`), the metrics and ``mean/1`` are formed from it
+    and *raw* is not read (an end rounded to a calendar unit counts its records in DuckDB too),
+    unless DuckDB lacks the shapes ``mean/1`` needs: the column is then formed from *raw* as
+    without one. Either way the entry is the same.
 
     With *owners*, the table's records' contributors, a sum and the ungrouped ``mean/1`` are
     checked by contributor (:mod:`fluid_build.profiler.holding`).
@@ -1021,7 +1022,8 @@ def _summarised_column(
     rounded: Optional[List[Tuple[str, str, str]]],
     drop: FrozenSet[str],
 ) -> Optional[Dict[str, Any]]:
-    """:func:`_column` from what DuckDB measured, or ``None`` when an end must be rounded.
+    """:func:`_column` from what DuckDB measured, or ``None`` when ``mean/1`` lacks its grid
+    shapes (the column is then formed in Python).
 
     It forms each metric and ``mean/1`` in the order and under the checks
     :func:`_column_metrics` and :func:`_column_statistics` do, on the same values; the tally is

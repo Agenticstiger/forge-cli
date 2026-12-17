@@ -192,8 +192,12 @@ def read_columns(
     table: Optional[str] = None,
     cwd: Optional[Path] = None,
     scales: Optional[Mapping[str, int]] = None,
+    hold: bool = True,
 ) -> SourceColumns:
     """Read every record of the table *source* names, keeping *columns*.
+
+    With *hold* false a file is never held in DuckDB (:data:`HOLD_FROM_ROWS`): for a caller
+    that brings every column into Python, so measuring in DuckDB would gain it nothing.
 
     *table* names the table of a database source (``name`` or ``schema.name``)
     and is refused for a file, which is one table. A relative path is read
@@ -228,7 +232,7 @@ def read_columns(
         raise SourceError(f"{path} is not a file")
     if kind == "ndjson":
         return _read_ndjson(path, columns, scales or {})
-    return _read_file_with_duckdb(path, kind, columns)
+    return _read_file_with_duckdb(path, kind, columns, hold=hold)
 
 
 def _local_path(source: str, cwd: Path) -> Path:
@@ -865,7 +869,9 @@ def _refuse_infinite(con: Any, infinite: Sequence[Tuple[str, str]]) -> None:
     )
 
 
-def _read_file_with_duckdb(path: Path, kind: str, columns: Sequence[str]) -> SourceColumns:
+def _read_file_with_duckdb(
+    path: Path, kind: str, columns: Sequence[str], *, hold: bool = True
+) -> SourceColumns:
     from fluid_build._optional import require
 
     require("duckdb", "profile", "fluid profile")
@@ -881,7 +887,12 @@ def _read_file_with_duckdb(path: Path, kind: str, columns: Sequence[str]) -> Sou
     subject = f"{path} could not be read as {kind.upper()}"
     con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none().with_paths(location))
     try:
-        if HOLD_FROM_ROWS is None or kind != "parquet" or _count(con, reader) < HOLD_FROM_ROWS:
+        if (
+            not hold
+            or HOLD_FROM_ROWS is None
+            or kind != "parquet"
+            or _count(con, reader) < HOLD_FROM_ROWS
+        ):
             # Not held: the read every column comes into Python whole from, and the connection
             # closed, on DuckDB's own settings.
             rows, whole = _fetch(con, reader, columns, subject=subject)

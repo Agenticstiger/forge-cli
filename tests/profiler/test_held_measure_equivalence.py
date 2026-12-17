@@ -375,3 +375,60 @@ def test_every_level_reaches_quantile_disc_exactly(tmp_path):
     for level in levels:
         exact = -((-level.numerator * rows) // level.denominator)  # ceil(level * n)-th of 1..n
         assert summary.quantiles[level] == exact, level
+
+
+def test_the_mean_of_a_count_and_a_total_is_the_mean_of_the_values():
+    """``mean/1`` from DuckDB hands the registry only the count and the total of the grid points;
+    the group it measures must be the one the values themselves give."""
+    from fluid_build.profiler import runner
+    from fluid_build.profiler._stats import load_backend
+
+    (mean,) = [each for each in load_backend().statistics() if each.identifier == "mean/1"]
+    values = [3, -4, 11, 0, 7]
+    assert mean.measure("", runner._Summed(len(values), sum(values))) == mean.measure("", values)
+
+
+def test_a_read_that_will_not_be_held_is_read_whole(tmp_path, monkeypatch):
+    from fluid_build.providers import _duckdb_sandbox
+
+    path = tmp_path / "beds.parquet"
+    con = duckdb.connect()
+    try:
+        con.execute(f"COPY (SELECT range AS bed FROM range(100000)) TO '{path}'")
+    finally:
+        con.close()
+    opened = []
+    connect = _duckdb_sandbox.secure_duckdb_connect
+    monkeypatch.setattr(
+        _duckdb_sandbox,
+        "secure_duckdb_connect",
+        lambda *a, **k: opened.append(k.get("config")) or connect(*a, **k),
+    )
+    read = sources.read_columns(str(path), ["bed"], hold=False)
+    assert type(read.values) is dict and read.row_count == 100000 and opened == [None]
+
+
+def test_a_timestamp_of_nanoseconds_is_measured_in_duckdb(tmp_path):
+    """DuckDB 2.0 takes no epoch_ms of a TIMESTAMP_NS; read as a TIMESTAMP once the probe finds
+    no digit below the millisecond, the column is measured in DuckDB on every version."""
+    from fluid_build.profiler import disclosure, runner
+
+    path = tmp_path / "moments.parquet"
+    con = duckdb.connect()
+    try:
+        con.execute(
+            "COPY (SELECT (TIMESTAMP '2024-01-01' + INTERVAL (range) MILLISECOND)::TIMESTAMP_NS "
+            f"AS at FROM range(50)) TO '{path}'"
+        )
+    finally:
+        con.close()
+    read = sources.read_columns(str(path), ["at"])
+    assert read.values.types["at"] == "TIMESTAMP_NS"
+    found = _duck_measure.summarise(
+        read.values,
+        [("at", "timestamp")],
+        levels=runner.DEFAULT_QUANTILE_LEVELS,
+        fractional_bits=16,
+        rule=disclosure.ACRO_DEFAULT,
+    )
+    assert set(found) == {"at"} and found["at"].count == 50

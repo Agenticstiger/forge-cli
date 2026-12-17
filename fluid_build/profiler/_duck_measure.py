@@ -128,6 +128,14 @@ def _plan(held: Any, name: str, domain: str) -> Optional[_Plan]:
                 # Past 18 digits the product would leave DECIMAL(38): m is the value's own
                 # digits, which DuckDB writes with exactly its scale, the point taken out.
                 value = f"replace({column}::VARCHAR, '.', '')::HUGEINT"
+                # Should the text ever carry other than s digits after its point, the column
+                # is measured in Python: the whole number would not be the value times 10^s.
+                written = (
+                    f"length(split_part({column}::VARCHAR, '.', 2)) <> {scale}"
+                    if scale
+                    else f"strpos({column}::VARCHAR, '.') > 0"
+                )
+                return _Plan(name, domain, value, scale, probe=written)
             return _Plan(name, domain, value, scale)
         return None
     if domain == "timestamp":
@@ -147,7 +155,9 @@ def _plan(held: Any, name: str, domain: str) -> Optional[_Plan]:
             return _Plan(
                 name,
                 domain,
-                f"epoch_ms({column})",
+                # as TIMESTAMP, lossless once the probe has passed: DuckDB 2.0 does not take
+                # epoch_ms of a TIMESTAMP_NS
+                f"epoch_ms({column}::TIMESTAMP)",
                 probe=f"({below}) OR NOT (year({column}) BETWEEN 1 AND 9999)",
             )
         return None
