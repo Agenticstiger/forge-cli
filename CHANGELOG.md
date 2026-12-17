@@ -115,6 +115,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   note is now kept per verify run. A cursor file counts as evidence of a read only beside a run
   record this machine signed for the build. A record file that is a link, a pipe or a device
   is not read.
+- The check that SQL from a contract passes before it runs now refuses any SQL on a connection
+  that reads a source database (one with DuckDB's sqlite, postgres or mysql scanner loaded), on
+  every DuckDB version. Through DuckDB 1.5 a loaded scanner reaches files and hosts outside the
+  folders a run grants (`sqlite_scan` and `ATTACH ... (TYPE sqlite)` read any SQLite file the
+  process can read, `postgres_scan` connects to any host). No command runs contract SQL on such
+  a connection today: the engine runs only its own queries there.
 
 ### Upgrade notes
 
