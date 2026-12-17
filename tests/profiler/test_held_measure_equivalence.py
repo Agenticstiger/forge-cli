@@ -1,0 +1,209 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""Measuring in DuckDB, where a read is held, writes the same profile as measuring in Python.
+
+Each case writes one Parquet table of columns of every kind the held path measures (whole
+numbers, decimals at several scales, dates, timestamps, booleans, text) and of kinds it leaves to
+Python (text that is not ASCII, a timestamp below the millisecond, a float), with nulls, repeated
+values, a column of zeros, a constant column, negative values and extremes few records hold. The
+profile is written twice from the same records: once as the command runs, and once with the
+DuckDB measures turned off, so every column is measured in Python as before. The two documents
+must be the same bytes, and so must the command's output. Every read here is held
+(``sources.HOLD_FROM_ROWS`` at 0), whatever the default.
+"""
+
+from __future__ import annotations
+
+import random
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+import yaml
+
+pytest.importorskip("flux_stats")
+duckdb = pytest.importorskip("duckdb")
+
+from fluid_build.cli import main  # noqa: E402
+from fluid_build.profiler import _duck_declared, _duck_measure, sources  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def every_read_held(monkeypatch):
+    monkeypatch.setattr(sources, "HOLD_FROM_ROWS", 0)
+
+
+COLUMNS = [
+    ("id", "BIGINT", "BIGINT", {"required": True}),
+    ("small", "INT", "INTEGER", {}),
+    ("signed", "INT", "INTEGER", {}),
+    ("zeros", "INT", "INTEGER", {}),
+    ("constant", "INT", "INTEGER", {}),
+    ("price", "decimal(10,2)", "DECIMAL(10,2)", {}),
+    ("rate", "decimal(9,6)", "DECIMAL(9,6)", {}),
+    ("bounded", "decimal(6,2)", "DECIMAL(6,2)", {"range": ">= 0 and <= 500"}),
+    ("day", "date", "DATE", {}),
+    ("moment", "timestamp", "TIMESTAMP", {}),
+    ("fine", "timestamp", "TIMESTAMP", {}),
+    ("flag", "boolean", "BOOLEAN", {}),
+    ("label", "string", "VARCHAR", {}),
+    ("accented", "string", "VARCHAR", {}),
+    ("level", "enum('lo','mid','hi')", "VARCHAR", {}),
+]
+
+
+def _value(name: str, rng: random.Random, row: int, rows: int) -> Any:
+    if name == "id":
+        return row
+    if rng.random() < 0.12 and name != "constant":
+        return None
+    if name == "small":
+        return rng.choice([1, 2, 2, 3, 40])
+    if name == "signed":
+        return rng.randint(-50, 50) * (1000 if row == 0 else 1)
+    if name == "zeros":
+        return 0
+    if name == "constant":
+        return 7
+    if name == "bounded" and rows > 3 and row == 1 and rng.random() < 0.2:
+        return Decimal("600.00")  # outside its declared range: refused, naming the record
+    if name == "price":
+        return Decimal(rng.randint(-2000, 90000)) / 100
+    if name == "rate":
+        return Decimal(rng.randint(0, 999999)) / 1000000
+    if name == "bounded":
+        return Decimal(rng.randint(0, 50000)) / 100
+    if name == "day":
+        return date(2020, 1, 1) + timedelta(days=rng.randint(0, 900))
+    if name == "moment":
+        base = datetime(2023, 3, 1, tzinfo=timezone.utc)
+        return base + timedelta(milliseconds=rng.randint(0, 400 * 86_400_000))
+    if name == "fine":
+        if rows > 3 and row == rows // 2 and rng.random() < 0.2:
+            return datetime(2023, 3, 1, 0, 0, 0, 1)  # below the millisecond: the reader refuses it
+        return datetime(2023, 3, 1) + timedelta(seconds=rng.randint(0, 10**6))
+    if name == "flag":
+        return rng.random() < 0.3
+    if name == "label":
+        return rng.choice(["a", "b", "c", "dd", "e"])
+    if name == "accented":
+        return rng.choice(["cafe", "café", "café", "tea"])
+    if name == "level":
+        return rng.choice(["lo", "mid", "hi"])
+    raise AssertionError(name)
+
+
+def _write(folder: Path, seed: int, rows: int) -> None:
+    rng = random.Random(seed)
+    records: Dict[str, List[Any]] = {name: [] for name, *_ in COLUMNS}
+    for row in range(rows):
+        for name, *_ in COLUMNS:
+            records[name].append(_value(name, rng, row, rows))
+    con = duckdb.connect()
+    try:
+        selects = ", ".join(f'unnest(?)::{kind} AS "{name}"' for name, _, kind, _ in COLUMNS)
+        con.execute(
+            f"COPY (SELECT {selects}) TO '{folder / 'records.parquet'}' (FORMAT parquet)",
+            [records[name] for name, *_ in COLUMNS],
+        )
+    finally:
+        con.close()
+    schema = []
+    for name, declared, _, extra in COLUMNS:
+        entry: Dict[str, Any] = {"name": name, "type": declared}
+        if extra.get("required"):
+            entry["required"] = True
+        if "range" in extra:
+            entry["validationRules"] = [{"type": "range", "constraint": extra["range"]}]
+        schema.append(entry)
+    contract = {
+        "fluidVersion": "0.7.7",
+        "kind": "DataProduct",
+        "id": "garden.records",
+        "name": "Garden records",
+        "metadata": {"owner": {"team": "garden"}},
+        "exposes": [
+            {
+                "exposeId": "records",
+                "kind": "table",
+                "binding": {
+                    "platform": "local",
+                    "format": "parquet",
+                    "location": {"path": "./records.parquet"},
+                },
+                "contract": {"schema": schema},
+            }
+        ],
+    }
+    (folder / "garden.fluid.yaml").write_text(yaml.safe_dump(contract, sort_keys=False))
+
+
+def _profile(folder: Path, out: str, capsys) -> str:
+    rc = main(
+        [
+            "profile",
+            "--allow-non-dp-release",
+            str(folder / "garden.fluid.yaml"),
+            "--source",
+            f"records={folder / 'records.parquet'}",
+            "--out",
+            str(folder / out),
+        ]
+    )
+    said = capsys.readouterr()
+    return f"rc={rc}\n{said.out}\n{said.err}".replace(out, "OUT")
+
+
+def _in_python(monkeypatch) -> None:
+    monkeypatch.setattr(_duck_measure, "summarise", lambda *a, **k: {})
+    monkeypatch.setattr(_duck_measure, "unit_counts", lambda *a, **k: None)
+    monkeypatch.setattr(_duck_declared, "measure_declared", lambda *a, **k: {})
+
+
+@pytest.mark.parametrize("seed, rows", [(1, 40), (2, 120), (3, 9), (4, 300), (5, 1)])
+def test_duckdb_and_python_write_the_same_profile(tmp_path, monkeypatch, capsys, seed, rows):
+    monkeypatch.chdir(tmp_path)
+    _write(tmp_path, seed, rows)
+    held = _profile(tmp_path, "held.json", capsys)
+    with monkeypatch.context() as patched:
+        _in_python(patched)
+        python = _profile(tmp_path, "python.json", capsys)
+    assert held == python
+    if (tmp_path / "python.json").exists():
+        assert (tmp_path / "held.json").read_bytes() == (tmp_path / "python.json").read_bytes()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("seed", range(10, 40))
+def test_duckdb_and_python_agree_on_many_tables(tmp_path, monkeypatch, capsys, seed):
+    monkeypatch.chdir(tmp_path)
+    rows = random.Random(seed).choice([2, 5, 11, 30, 90, 400])
+    _write(tmp_path, seed, rows)
+    held = _profile(tmp_path, "held.json", capsys)
+    with monkeypatch.context() as patched:
+        _in_python(patched)
+        python = _profile(tmp_path, "python.json", capsys)
+    assert held == python
+    if (tmp_path / "python.json").exists():
+        assert (tmp_path / "held.json").read_bytes() == (tmp_path / "python.json").read_bytes()
+
+
+def test_the_held_path_measures_the_columns_it_can(tmp_path, monkeypatch, capsys):
+    """The case above is not vacuous: DuckDB measures the columns it reads as the registry does."""
+    monkeypatch.chdir(tmp_path)
+    _write(tmp_path, 4, 300)
+    measured: Dict[str, Any] = {}
+    summarise = _duck_measure.summarise
+
+    def spy(*args, **kwargs):
+        found = summarise(*args, **kwargs)
+        measured.update(found)
+        return found
+
+    monkeypatch.setattr(_duck_measure, "summarise", spy)
+    _profile(tmp_path, "held.json", capsys)
+    assert {"id", "small", "price", "rate", "day", "moment", "flag", "label"} <= set(measured)
+    assert "accented" not in measured

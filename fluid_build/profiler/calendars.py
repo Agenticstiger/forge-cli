@@ -50,7 +50,7 @@ from typing import (
     Tuple,
 )
 
-from fluid_build.profiler import dates, defaults, disclosure, per_entity, sources
+from fluid_build.profiler import _duck_measure, dates, defaults, disclosure, per_entity, sources
 from fluid_build.profiler._stats import (
     DeclaredBlock,
     DeclaredStatistic,
@@ -117,9 +117,17 @@ def calendar_counts(
     *values* are epoch milliseconds, none null. One integer pass counts the hours (or the days of
     a date); the rest is folded from those, and the month is read once for each distinct day.
     """
+    unit = _MS_PER_HOUR if timestamp else _MS_PER_DAY
+    return calendar_counts_of(Counter(each // unit for each in values), timestamp)
+
+
+def calendar_counts_of(
+    slots: Mapping[int, int], timestamp: bool
+) -> Tuple[List[int], List[int], Optional[List[int]]]:
+    """:func:`calendar_counts` from the records in each epoch hour (a timestamp) or day (a date)."""
     week: Optional[List[int]] = None
     if timestamp:
-        hours = Counter(each // _MS_PER_HOUR for each in values)
+        hours = slots
         week = [0] * 168
         days: Counter[int] = Counter()
         for hour, count in hours.items():
@@ -127,7 +135,7 @@ def calendar_counts(
             days[hour // 24] += count
         weekdays = [sum(week[start : start + 24]) for start in range(0, 168, 24)]
     else:
-        days = Counter(each // _MS_PER_DAY for each in values)
+        days = Counter(slots)
         weekdays = [0] * 7
         for day, count in days.items():
             weekdays[(day + 3) % 7] += count
@@ -595,27 +603,43 @@ def table_calendar(table: _Table) -> Tuple[List[Dict[str, Any]], List[Tuple[str,
     dated = {each.name: each.date for each in table.plan.columns}
     for column in _calendar_columns(table, notes):
         what = f"calendar of {table.expose_id}.{column}"
-        try:
-            values = [
-                each
-                for each in dates.read_milliseconds(table.read, column, table.backend)
-                if each is not None
-            ]
-        except ReadRefused:
-            notes.append((what, "a value of the column is refused by the reader"))
-            continue
-        if not values:
-            notes.append((what, _NO_VALUE))
-            continue
-        months, weekdays, week = calendar_counts(values, not dated[column])
+        timestamp = not dated[column]
+        slots = (
+            _duck_measure.unit_counts(
+                table.read.values, column, _MS_PER_HOUR if timestamp else _MS_PER_DAY
+            )
+            if isinstance(table.read.values, sources.HeldColumns)
+            else None
+        )
+        if slots is not None:
+            count = sum(slots.values())
+            if not count:
+                notes.append((what, _NO_VALUE))
+                continue
+            months, weekdays, week = calendar_counts_of(slots, timestamp)
+        else:
+            try:
+                values = [
+                    each
+                    for each in dates.read_milliseconds(table.read, column, table.backend)
+                    if each is not None
+                ]
+            except ReadRefused:
+                notes.append((what, "a value of the column is refused by the reader"))
+                continue
+            if not values:
+                notes.append((what, _NO_VALUE))
+                continue
+            count = len(values)
+            months, weekdays, week = calendar_counts(values, timestamp)
         # Day-start edges are hour starts too, and an hour sums to its day: the day decides both.
         month_edges = edge_fit(table.doc, column, _month_start, "month")
         week_edges = edge_fit(table.doc, column, _day_start, "day")
         entry = {
             "column": column,
-            "month": _month_entry(table, column, months, len(values), month_edges),
+            "month": _month_entry(table, column, months, count, month_edges),
         }
-        entry.update(_week_entries(table, column, weekdays, week, len(values), week_edges))
+        entry.update(_week_entries(table, column, weekdays, week, count, week_edges))
         entries.append(entry)
     return entries, notes
 

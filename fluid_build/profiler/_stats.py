@@ -62,6 +62,7 @@ __all__ = [
     "BlockRefused",
     "BundleTextRefused",
     "DeclaredBlock",
+    "DeclaredReading",
     "DeclaredStatistic",
     "DocumentRefused",
     "EdgeDecision",
@@ -569,6 +570,31 @@ class MeasuredStatistic:
     groups: Tuple[MeasuredGroup, ...]
     left_out: Optional[MeasuredGroup] = None
     left_out_unread: bool = False
+
+
+@dataclass(frozen=True)
+class DeclaredReading:
+    """What one ungrouped declared statistic reads of its one column, and how.
+
+    For measuring the statistic where the records are held (DuckDB): ``kind`` is its kind
+    (``marginalHistogram``, ``quantile`` or ``levelHistogram``), ``domain`` how the block
+    reads the column (``number``, ``timestamp`` or ``category``), ``refuse_null`` whether the
+    block refuses a null in it, ``lo`` and ``hi`` the declared range every value must lie in
+    (a number's, or a timestamp's in milliseconds), ``fractional_bits`` the block's grid,
+    ``edges`` the declared bins on that grid, ``level`` a quantile's level, ``binned`` whether
+    a quantile is ``quantile/2`` and ``levels`` a level histogram's cells, in cell order.
+    """
+
+    kind: str
+    domain: str
+    refuse_null: bool
+    fractional_bits: int
+    lo: Optional[Fraction] = None
+    hi: Optional[Fraction] = None
+    edges: Tuple[int, ...] = ()
+    level: Optional[Fraction] = None
+    binned: bool = False
+    levels: Tuple[str, ...] = ()
 
 
 #: Why a count is withheld for its rounding, in the registry's own word
@@ -1432,6 +1458,83 @@ class _FluxStatsBackend:
             )
             owners = tuple(rows[at][ROW_KEY] for at in read_at)
         return replace(group, values=tuple(values), encoded=tuple(encoded), owners=owners)
+
+    def declared_reading(
+        self, block: DeclaredBlock, statistic: DeclaredStatistic
+    ) -> Optional[DeclaredReading]:
+        """How *statistic* reads its column, when it is one a held read can be measured for.
+
+        ``None`` for a grouped statistic, one the profiler groups or reads with records outside
+        its levels, one that reads two columns, and every kind but a marginal histogram, a
+        quantile and a level histogram: those are measured from rows (:meth:`measure`).
+        """
+        if (
+            statistic.group_by is not None
+            or statistic.grouping is not None
+            or statistic.outside is not None
+            or statistic.kind not in ("marginalHistogram", "quantile", "levelHistogram")
+            or len(statistic.columns) != 1
+        ):
+            return None
+        grammar = self._fidelity()
+        parsed = block._block
+        declaration = statistic._declaration
+        if declaration is None or declaration.grouped:  # grouped by bins, say
+            return None
+        column = parsed.columns[statistic.column]
+        refuse_null = column.null_policy is grammar.reading.NullPolicy.FAIL
+        bits = parsed.grid.fractional_bits
+        if statistic.kind == "levelHistogram":
+            return DeclaredReading(
+                kind=statistic.kind,
+                domain="category",
+                refuse_null=refuse_null,
+                fractional_bits=bits,
+                levels=tuple(grammar.reading.level_cells(column)),
+            )
+        domain = column.domain.value
+        if domain not in ("number", "timestamp"):
+            return None
+        interval = column.interval
+        edges = tuple(parsed.grid.quantise(edge, subject="bin edge") for edge in declaration.bins)
+        binned = statistic.kind == "quantile" and bool(declaration.bins)
+        if statistic.kind == "marginalHistogram" or binned:
+            if len(edges) < 2:
+                return None
+        return DeclaredReading(
+            kind=statistic.kind,
+            domain=domain,
+            refuse_null=refuse_null,
+            fractional_bits=bits,
+            lo=Fraction(interval.lo),
+            hi=Fraction(interval.hi),
+            edges=edges,
+            level=None if declaration.level is None else Fraction(declaration.level),
+            binned=binned,
+        )
+
+    def measured_from_counts(
+        self, block: DeclaredBlock, statistic: DeclaredStatistic, fields: Mapping[str, Any]
+    ) -> MeasuredStatistic:
+        """The ungrouped *statistic* whose one group holds *fields*, as :meth:`measure` forms it.
+
+        *fields* are the registry's group quantities (``k``, ``bin_counts``, ``level_counts``, a
+        quantile's witness and ranks, a ``quantile/2``'s bin and its two counts), counted where
+        the records are held; the group is spelled and read here as :meth:`_measured` does.
+        """
+        from flux_stats.registry import GroupStatistic
+
+        grammar = self._fidelity()
+        definition = grammar.fidelity.definition_for_property(statistic._declaration)
+        state = GroupStatistic(group="", **fields)
+        spelled: Dict[str, Any] = state.to_document(definition)
+        group = MeasuredGroup(key="", document=spelled, k=state.k, statistic=state)
+        if statistic.kind in ("marginalHistogram", "levelHistogram"):
+            group = replace(group, cells=tuple(state.cell_counts(statistic.kind)))
+        elif statistic.kind == "quantile" and not definition.binned:
+            ranks = (state.quantile_witness, state.quantile_below, state.quantile_at_or_below)
+            group = replace(group, quantile=ranks)
+        return MeasuredStatistic((group,))
 
     def count_cells(
         self, cells: Sequence[int], edges: Sequence[int], fractional_bits: int, group: str = ""

@@ -521,7 +521,13 @@ def date_span(
     :func:`timestamp_bins` spells one. With no such span the edges are ``None`` and the
     reason says why, in words that hold no count of the records.
     """
-    days = Counter(value // _MS_PER_DAY for value in milliseconds)
+    return date_span_of_days(Counter(value // _MS_PER_DAY for value in milliseconds), minimum_cell)
+
+
+def date_span_of_days(
+    days: Mapping[int, int], minimum_cell: int
+) -> Tuple[Optional[Tuple[str, ...]], Optional[str]]:
+    """:func:`date_span` from the records on each epoch day (``value // 86_400_000``)."""
     held = f"its first or last month and year hold fewer than {minimum_cell} records"
     if not days:
         return None, "no record holds a value"

@@ -199,6 +199,7 @@ __all__ = [
     "check_group_count",
     "SumShape",
     "check_magnitude",
+    "check_mean_shapes",
     "check_sum_shape",
     "shape_keeps",
     "sum_shape",
@@ -210,6 +211,7 @@ __all__ = [
     "check_support",
     "pinned_children_cells",
     "round_extreme",
+    "round_extreme_at",
     "round_count",
     "sample_size",
     "suppress_complements",
@@ -479,13 +481,8 @@ def check_magnitude(
     contribution is in the reasons: ``records``, or ``contributors`` when each
     contribution is a contributor's total.
     """
-    return _check_magnitude_shape(_scaled_shape(contributions, rule), rule, unit)
-
-
-def _scaled_shape(contributions: Iterable[Exact], rule: DisclosureRule) -> SumShape:
-    """The :class:`SumShape` of *contributions* placed on one common integer scale."""
     _, scaled = _on_common_scale(list(contributions))
-    return sum_shape(scaled, rule)
+    return _check_magnitude_shape(sum_shape(scaled, rule), rule, unit)
 
 
 def _check_magnitude_shape(shape: SumShape, rule: DisclosureRule, unit: str) -> Verdict:
@@ -538,7 +535,8 @@ def check_sum(
 
     It reads the contributions' :class:`SumShape` only (:func:`check_sum_shape`).
     """
-    return check_sum_shape(_scaled_shape(contributions, rule), rule, unit)
+    _, values = _on_common_scale(contributions)
+    return check_sum_shape(sum_shape(values, rule), rule, unit)
 
 
 def check_sum_shape(shape: SumShape, rule: DisclosureRule, unit: str = "records") -> Verdict:
@@ -664,6 +662,33 @@ def check_mean(
     return verdict
 
 
+def check_mean_shapes(
+    count: int,
+    values: SumShape,
+    encoded: SumShape,
+    residues: SumShape,
+    rule: DisclosureRule,
+) -> Verdict:
+    """:func:`check_mean` without a key, on the :class:`SumShape` of each sum it checks.
+
+    *values* is the shape of the column's non-null values, *encoded* of their grid points,
+    and *residues* of what each value loses below its grid point, each on a scale of its own
+    choosing (every check reads only what one positive multiplier leaves unchanged). With no
+    residue that is not zero, the residues are not checked, as in :func:`check_mean`.
+    """
+    verdict = check_count(count, rule)
+    if verdict.published:
+        verdict = check_rounding(count, rule)
+    if not verdict.published:
+        return verdict
+    verdict = check_sum_shape(values, rule)
+    if verdict.published:
+        verdict = check_sum_shape(encoded, rule)
+    if verdict.published and residues.contributors:
+        verdict = check_sum_shape(residues, rule)
+    return verdict
+
+
 def check_order_statistic(holders: int, rule: DisclosureRule) -> Verdict:
     """Check a minimum, a maximum or a quantile value that *holders* records hold."""
     _require_count(holders)
@@ -702,6 +727,25 @@ def round_extreme(
     if not holders:
         return None
     pivot = min(holders) if end == "min" else max(holders)
+
+    def held(low: int, high: int) -> int:
+        return sum(count for value, count in holders.items() if low <= value < high)
+
+    return round_extreme_at(end, pivot, held, rule, date=date, floor=floor, ceiling=ceiling)
+
+
+def round_extreme_at(
+    end: str,
+    pivot: int,
+    held: Callable[[int, int], int],
+    rule: DisclosureRule,
+    *,
+    date: bool,
+    floor: Optional[int] = None,
+    ceiling: Optional[int] = None,
+) -> Optional[Tuple[int, str]]:
+    """:func:`round_extreme` for the end *pivot*, with ``held(low, high)`` the records in
+    ``[low, high)`` milliseconds: it asks at most three buckets, and nothing else."""
     if (floor is not None and pivot < floor) or (ceiling is not None and pivot > ceiling):
         # a record lies outside the declared range: clipping would put the end on the wrong
         # side of it, so the end stays withheld
@@ -713,9 +757,7 @@ def round_extreme(
         return None
     for unit, first, after in buckets:
         low, high = first * _MS_PER_DAY, after * _MS_PER_DAY
-        if sum(count for value, count in holders.items() if low <= value < high) >= (
-            rule.minimum_cell
-        ):
+        if held(low, high) >= rule.minimum_cell:
             if end == "min":
                 shown = low if floor is None else max(low, floor)
             else:
