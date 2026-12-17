@@ -80,6 +80,10 @@ class ApplyMode(str, Enum):
 # directly; keeps the test surface narrow.
 CANONICAL_CHOICES = [m.value for m in ApplyMode]
 
+# ``fluid plan --mode`` names the mode a plan is made FOR. ``reconcile`` and
+# ``maintain`` take no plan, so a plan for either could never be applied.
+PLAN_CHOICES = [m.value for m in ApplyMode if m not in (ApplyMode.RECONCILE, ApplyMode.MAINTAIN)]
+
 
 DESTRUCTIVE_MODES = {ApplyMode.REPLACE, ApplyMode.REPLACE_AND_BUILD}
 BUILD_MODES = {ApplyMode.AMEND_AND_BUILD, ApplyMode.REPLACE_AND_BUILD}
@@ -251,6 +255,7 @@ __all__ = [
     "ApplyMode",
     "BUILD_MODES",
     "CANONICAL_CHOICES",
+    "PLAN_CHOICES",
     "DESTRUCTIVE_MODES",
     "DataLossGateResult",
     "check_data_loss_gate",

@@ -26,6 +26,7 @@ from fluid_build.cli.console import cprint
 
 try:
     from rich.console import Console
+    from rich.markup import escape
     from rich.panel import Panel
     from rich.progress import Progress, SpinnerColumn, TextColumn
     from rich.table import Table
@@ -64,6 +65,10 @@ class ContractStatus(Enum):
     APPROVED = "approved"
     DEPLOYED = "deployed"
     ARCHIVED = "archived"
+
+
+#: The fewest characters of a change request id that stand for it (``changes list`` shows 8).
+MIN_ID_PREFIX = 4
 
 
 class ChangeRequestStatus(Enum):
@@ -607,9 +612,82 @@ workspace.db
 
         return requests
 
+    def resolve_change_request_id(self, request_id: str) -> Optional[str]:
+        """The full id a change request is known by, or ``None``.
+
+        ``changes list`` and ``changes create`` show the first 8 characters of an id, so
+        a prefix of at least :data:`MIN_ID_PREFIX` characters that names exactly one
+        request stands for it. A shorter prefix, an unknown one and one that two requests
+        share all resolve to ``None``.
+        """
+        if not request_id:
+            return None
+        with sqlite3.connect(self.db_path) as conn:
+            ids = [row[0] for row in conn.execute("SELECT id FROM change_requests")]
+        if request_id in ids:
+            return request_id
+        if len(request_id) < MIN_ID_PREFIX:
+            return None
+        matches = [known for known in ids if known.startswith(request_id)]
+        return matches[0] if len(matches) == 1 else None
+
+    def change_request_status(self, request_id: str) -> Optional[ChangeRequestStatus]:
+        """The status of one change request (a full id), or ``None`` when it cannot be read."""
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                row = conn.execute(
+                    "SELECT status FROM change_requests WHERE id = ?", (request_id,)
+                ).fetchone()
+            return ChangeRequestStatus(row[0]) if row else None
+        except Exception:
+            return None
+
+    def request_review(
+        self, request_id: str, requester: str, reviewers: Optional[List[str]] = None
+    ) -> bool:
+        """Move an open change request into review, the state ``approve`` needs.
+
+        Returns ``False`` for an unknown or ambiguous id and for a request that is not open.
+        """
+        try:
+            full_id = self.resolve_change_request_id(request_id)
+            if full_id is None:
+                return False
+            with sqlite3.connect(self.db_path) as conn:
+                row = conn.execute(
+                    "SELECT status, reviewers FROM change_requests WHERE id = ?", (full_id,)
+                ).fetchone()
+                if not row or ChangeRequestStatus(row[0]) != ChangeRequestStatus.OPEN:
+                    return False
+                named = json.loads(row[1]) if row[1] else []
+                for reviewer in reviewers or []:
+                    if reviewer not in named:
+                        named.append(reviewer)
+                conn.execute(
+                    "UPDATE change_requests SET status = ?, updated_at = ?, reviewers = ? "
+                    "WHERE id = ?",
+                    (
+                        ChangeRequestStatus.IN_REVIEW.value,
+                        datetime.now().isoformat(),
+                        json.dumps(named),
+                        full_id,
+                    ),
+                )
+            self._log_activity(
+                requester,
+                "change_request_review_requested",
+                "change_request",
+                full_id,
+                {"reviewers": named},
+            )
+            return True
+        except Exception:
+            return False
+
     def approve_change_request(self, request_id: str, approver: str) -> bool:
         """Approve a change request"""
         try:
+            request_id = self.resolve_change_request_id(request_id) or request_id
             with sqlite3.connect(self.db_path) as conn:
                 # Get current request
                 cursor = conn.execute(
@@ -776,6 +854,17 @@ def register(subparsers: argparse._SubParsersAction):
     list_changes_parser.add_argument(
         "--status", choices=[s.value for s in ChangeRequestStatus], help="Filter by status"
     )
+
+    review_change_parser = changes_subparsers.add_parser(
+        "review", help="Move an open change request into review (what approve needs)"
+    )
+    review_change_parser.add_argument(
+        "request_id", help="Change request ID (or its first 8 characters)"
+    )
+    review_change_parser.add_argument(
+        "--reviewer", action="append", default=[], help="Reviewer name (repeatable)"
+    )
+    review_change_parser.add_argument("--requester", help="Who asks for the review")
 
     approve_change_parser = changes_subparsers.add_parser("approve", help="Approve change request")
     approve_change_parser.add_argument("request_id", help="Change request ID")
@@ -1004,6 +1093,51 @@ def handle_version_management(
     return 0
 
 
+def _why_not(
+    workspace_manager: WorkspaceManager, request_id: str, needed: ChangeRequestStatus
+) -> str:
+    """Say why a change request cannot take the step that needs it to be ``needed``."""
+    full_id = workspace_manager.resolve_change_request_id(request_id)
+    if full_id is None:
+        return (
+            f"no single change request has that id (at least {MIN_ID_PREFIX} characters of one; "
+            "see `fluid workspace changes list`)"
+        )
+    current = workspace_manager.change_request_status(full_id)
+    if current is None:
+        return "its row could not be read from the workspace database"
+    if current == needed:
+        return "the change could not be saved to the workspace database"
+    if needed == ChangeRequestStatus.IN_REVIEW and current == ChangeRequestStatus.OPEN:
+        return f"it is open, not in review; run `fluid workspace changes review {request_id}` first"
+    return f"it is {current.value}, and this step needs it to be {needed.value}"
+
+
+def _review_change(args, workspace_manager: WorkspaceManager, console: "Console") -> int:
+    """``changes review``: move an open request into review."""
+    requester = args.requester or "unknown"
+    shown = escape(args.request_id)
+    if workspace_manager.request_review(args.request_id, requester, args.reviewer):
+        console.print(f"[green]✅ Change request {shown} is in review[/green]")
+        console.print(f"[dim]Next: fluid workspace changes approve {shown}[/dim]")
+        return 0
+    why = escape(_why_not(workspace_manager, args.request_id, ChangeRequestStatus.OPEN))
+    console.print(f"[red]❌ Could not move {shown} into review: {why}[/red]")
+    return 1
+
+
+def _approve_change(args, workspace_manager: WorkspaceManager, console: "Console") -> int:
+    """``changes approve``: approve a request that is in review."""
+    approver = args.approver or "admin"
+    shown = escape(args.request_id)
+    if workspace_manager.approve_change_request(args.request_id, approver):
+        console.print(f"[green]✅ Approved change request {shown}[/green]")
+        return 0
+    why = escape(_why_not(workspace_manager, args.request_id, ChangeRequestStatus.IN_REVIEW))
+    console.print(f"[red]❌ Failed to approve change request {shown}: {why}[/red]")
+    return 1
+
+
 def handle_change_management(
     args, workspace_manager: WorkspaceManager, logger: logging.Logger
 ) -> int:
@@ -1059,17 +1193,11 @@ def handle_change_management(
 
         console.print(table)
 
+    elif args.changes_action == "review":
+        return _review_change(args, workspace_manager, console)
+
     elif args.changes_action == "approve":
-        approver = args.approver or "admin"
-        request_id = args.request_id
-
-        success = workspace_manager.approve_change_request(request_id, approver)
-
-        if success:
-            console.print(f"[green]✅ Approved change request {request_id}[/green]")
-        else:
-            console.print("[red]❌ Failed to approve change request[/red]")
-            return 1
+        return _approve_change(args, workspace_manager, console)
 
     return 0
 
