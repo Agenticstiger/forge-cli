@@ -1602,6 +1602,78 @@ def test_after_the_lock_no_database_can_be_attached_through_a_loaded_scanner(ext
         con.execute(f"ATTACH 'host=127.0.0.1 port=9 connect_timeout=1' AS x (TYPE {extension})")
 
 
+@pytest.mark.parametrize("extension", ["sqlite", "postgres", "mysql"])
+def test_the_sql_check_refuses_every_statement_on_a_connection_that_loads_a_scanner(
+    tmp_path, extension
+):
+    """The rule above, kept by the check every place that runs contract SQL calls first: on a
+    connection that loads a database scanner, it refuses any SQL, on every DuckDB version, so
+    SQL from a contract cannot reach a file or a host through the scanner (``sqlite_scan`` and
+    ``postgres_scan`` through 1.5), and an ATTACH is refused before DuckDB sees it."""
+    from fluid_build.providers._duckdb_sandbox import confine_connection_sql
+
+    db = tmp_path / "elsewhere.sqlite"
+    con = _with_extension(extension)
+    for sql in (
+        "SELECT 1",
+        f"SELECT v FROM sqlite_scan('{db}', 't')",
+        f"ATTACH '{db}' AS z (TYPE sqlite)",
+        "SELECT * FROM postgres_scan('host=127.0.0.1 port=9 connect_timeout=1', 'public', 't')",
+    ):
+        with pytest.raises(DuckDBSandboxError, match="reads a source database"):
+            confine_connection_sql(con, sql)
+
+
+def test_a_scanner_loaded_before_the_lock_counts_as_one_named(tmp_path):
+    """A call site that loads the scanner in ``before_lock`` (as the duckdb runner does for a
+    sqlite source) gets the same connection as one that names it in ``extensions``."""
+    from fluid_build.providers._duckdb_sandbox import confine_connection_sql
+
+    db = tmp_path / "elsewhere.sqlite"
+    _seed_sqlite(db)
+    con = secure_duckdb_connect(
+        allow=DuckDBAllowlist.none(), before_lock=lambda c: c.execute("LOAD sqlite")
+    )
+    with pytest.raises(DuckDBSandboxError, match="reads a source database"):
+        confine_connection_sql(con, f"SELECT v FROM sqlite_scan('{db}', 't')")
+
+
+def test_a_cursor_of_a_connection_that_loads_a_scanner_is_refused_as_well(tmp_path):
+    """A cursor shares its connection's database instance, scanner and all, and is another
+    object with no record of its own: the check reads the scanner from the instance's catalog.
+    So does a connection this module did not open."""
+    from fluid_build.providers._duckdb_sandbox import confine_connection_sql
+
+    db = tmp_path / "elsewhere.sqlite"
+    con = _with_extension("sqlite")
+    with pytest.raises(DuckDBSandboxError, match="reads a source database"):
+        confine_connection_sql(con.cursor(), f"SELECT v FROM sqlite_scan('{db}', 't')")
+    plain = duckdb.connect()
+    try:
+        plain.execute("LOAD sqlite")
+        with pytest.raises(DuckDBSandboxError, match="reads a source database"):
+            confine_connection_sql(plain, "SELECT 1")
+    finally:
+        plain.close()
+
+
+def test_a_cursor_of_a_connection_with_no_scanner_is_let_through():
+    from fluid_build.providers._duckdb_sandbox import confine_connection_sql
+
+    con = secure_duckdb_connect(allow=DuckDBAllowlist.none())
+    cursor = con.cursor()
+    confine_connection_sql(cursor, "SELECT 1")
+    assert cursor.execute("SELECT 41 + 1").fetchone() == (42,)
+
+
+def test_the_sql_check_still_lets_a_query_through_on_a_connection_with_no_scanner():
+    from fluid_build.providers._duckdb_sandbox import confine_connection_sql
+
+    con = secure_duckdb_connect(allow=DuckDBAllowlist.none())
+    confine_connection_sql(con, "SELECT 1")
+    assert con.execute("SELECT 41 + 1").fetchone() == (42,)
+
+
 # ── the helper's own guarantees ──────────────────────────────────────────
 
 
