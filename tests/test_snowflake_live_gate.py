@@ -579,6 +579,8 @@ def run(monkeypatch, tmp_path):
         "sweeps": [],
         "pytest_args": [],
         "timeouts": [],
+        "out_dirs": [],
+        "allow_skips": [],
         "events": [],
     }
     behaviour: Dict[str, Any] = {
@@ -586,19 +588,18 @@ def run(monkeypatch, tmp_path):
         "sweep": gate.SweepResult(FAMILY),
     }
 
-    monkeypatch.setattr(
-        gate,
-        "preflight",
-        lambda environ, allow_dirty, connect=None: (
-            [],
-            {"commit": "abc123", "dirty": False, "role": ROLE},
-        ),
-    )
+    def _preflight(environ, allow_dirty, connect=None):
+        seen["allow_dirty"] = allow_dirty
+        return [], {"commit": "abc123", "dirty": False, "role": ROLE}
+
+    monkeypatch.setattr(gate, "preflight", _preflight)
     monkeypatch.setattr(gate, "new_run", lambda: RUN)
     monkeypatch.setattr(gate, "discover", lambda *a, **k: (list(_FOUND), []))
 
     def _tier(tier, env, out_dir, *, allow_skips, pytest_args=(), timeout=None):
         seen["tiers"].append(tier.name)
+        seen["out_dirs"].append(out_dir)
+        seen["allow_skips"].append(allow_skips)
         seen["timeouts"].append(timeout)
         seen["pytest_args"].append(list(pytest_args))
         seen["env"] = env
@@ -635,6 +636,95 @@ class TestTheGate:
         report = json.loads((run["dir"] / RUN / "report.json").read_text())
         assert report["verdict"] == "passed" and report["family"] == FAMILY
         assert report["commit"] == "abc123" and len(report["tiers"]) == len(_TIERS)
+
+    def test_a_full_default_run_records_what_was_selected_and_is_passed(self, run, capsys):
+        assert _main(run) == 0
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["verdict"] == "passed"
+        assert report["selected_tiers"] == _TIERS and report["all_tiers"] == _TIERS
+        assert report["pytest_args"] == []
+        assert report["allow_skips"] is False and report["allow_dirty"] is False
+        out = capsys.readouterr().out
+        assert f"Snowflake live gate {RUN}: passed" in out and "options:" not in out
+
+    def test_the_same_tiers_in_another_order_are_still_a_full_run(self, run):
+        assert _main(run, "--tier", "iac", "--tier", "cli", "--tier", "policy") == 0
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["verdict"] == "passed" and report["selected_tiers"] == [
+            "iac",
+            "cli",
+            "policy",
+        ]
+
+    @pytest.mark.parametrize(
+        "args, reasons",
+        [
+            (["--tier", "policy", "--tier", "cli"], "tiers policy, cli"),
+            (["--", "-k", "region"], "extra pytest arguments"),
+            (["--allow-skips"], "skips allowed"),
+            (
+                ["--tier", "iac", "--allow-skips", "--", "-x"],
+                "tiers iac; extra pytest arguments; skips allowed",
+            ),
+        ],
+    )
+    def test_a_narrowed_run_is_partial_and_still_exits_0(self, run, capsys, args, reasons):
+        assert _main(run, *args) == 0
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["verdict"] == "partial"
+        assert f"Snowflake live gate {RUN}: partial ({reasons})" in capsys.readouterr().out
+
+    def test_a_narrowed_run_records_the_selection_the_arguments_and_the_options(self, run):
+        _main(run, "--tier", "cli", "--allow-skips", "--allow-dirty", "--", "-k", "region")
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["selected_tiers"] == ["cli"] and report["all_tiers"] == _TIERS
+        assert report["pytest_args"] == ["-k", "region"]
+        assert report["allow_skips"] is True and report["allow_dirty"] is True
+
+    def test_a_narrowed_run_that_fails_is_failed_not_partial(self, run):
+        run["behaviour"]["tier"] = lambda tier: _result(tier.name, ok=False)
+        assert _main(run, "--tier", "cli") == 1
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["verdict"] == "failed"
+
+    def test_the_options_in_play_are_printed_once_before_the_first_tier(self, run, capsys):
+        _main(run, "--tier", "cli", "--allow-skips", "--allow-dirty", "--", "-k", "region")
+        lines = [line for line in capsys.readouterr().out.splitlines() if "options:" in line]
+        assert lines == [
+            "options: tiers cli; pytest arguments -k region; skips allowed; dirty tree allowed"
+        ]
+
+    def test_a_pytest_argument_that_holds_a_sensitive_value_is_scrubbed_in_the_options_line(
+        self, run, capsys
+    ):
+        _main(run, "--", f"--basetemp=/tmp/{ACCOUNT}")
+        out = capsys.readouterr().out
+        assert "options: pytest arguments" in out and ACCOUNT not in out
+
+    def test_allow_skips_and_allow_dirty_reach_the_tiers_and_the_preflight(self, run):
+        _main(run)
+        assert run["allow_skips"] == [False] * len(_TIERS) and run["allow_dirty"] is False
+        run["allow_skips"].clear()
+        _main(run, "--allow-skips", "--allow-dirty")
+        assert run["allow_skips"] == [True] * len(_TIERS) and run["allow_dirty"] is True
+
+    def test_a_relative_report_dir_is_resolved_before_the_tiers_run(
+        self, run, monkeypatch, tmp_path
+    ):
+        monkeypatch.chdir(tmp_path)
+        assert gate.main(["--report-dir", "relative-out"]) == 0
+        expected = (tmp_path / "relative-out" / RUN).resolve()
+        assert [d.resolve() for d in run["out_dirs"]] == [expected] * len(_TIERS)
+        assert all(d.is_absolute() for d in run["out_dirs"])
+        assert (expected / "report.json").is_file()
+
+    def test_the_run_directory_is_private(self, run):
+        old = os.umask(0)
+        try:
+            assert _main(run) == 0
+        finally:
+            os.umask(old)
+        assert (run["dir"] / RUN).stat().st_mode & 0o777 == 0o700
 
     def test_a_failed_tier_fails_the_gate_and_the_sweep_still_runs(self, run):
         run["behaviour"]["tier"] = lambda tier: _result(tier.name, ok=tier.name != "cli")
@@ -950,6 +1040,15 @@ class TestRunTier:
         seen = _stub_pytest(monkeypatch)
         gate.run_tier(_ONE, {}, tmp_path, allow_skips=False)
         assert seen["kwargs"]["start_new_session"] is True and seen["stopped"] == 0
+
+    def test_the_tiers_own_directory_is_private_when_it_is_created(self, monkeypatch, tmp_path):
+        _stub_pytest(monkeypatch)
+        old = os.umask(0)
+        try:
+            gate.run_tier(_ONE, {}, tmp_path / "a" / "b", allow_skips=False)
+        finally:
+            os.umask(old)
+        assert (tmp_path / "a" / "b").stat().st_mode & 0o777 == 0o700
 
     def test_an_exit_code_of_2_with_no_other_problem_is_a_problem(self, monkeypatch, tmp_path):
         _stub_pytest(monkeypatch, returncode=2)

@@ -37,6 +37,12 @@ path, login name and home directory. The per-tier ``.log`` and ``.xml`` files un
 ``build/snowflake-live-gate/<run>/`` are unscrubbed pytest output: they stay on the machine
 and are not meant to be shared.
 
+A run that is not the whole gate is called ``partial``, not ``passed`` (and still exits 0 when
+everything it ran passed): ``--tier`` that leaves a tier out, arguments after ``--``, and
+``--allow-skips``. The report records ``selected_tiers``, ``all_tiers``, ``pytest_args``,
+``allow_skips`` and ``allow_dirty``, and a line starting ``options:`` names them at the start.
+The report directory is private to its owner (mode 0700).
+
 Exit codes: 0 every tier passed and the sweep left nothing; 1 a test failed, skipped or a
 file contributed nothing, or a tier stopped with an exception or ran past ``--tier-timeout``;
 2 the gate could not start (settings, tools, sign-in, a dirty tree); 3 the sweep left objects
@@ -279,6 +285,13 @@ def _display_path(path: Path) -> str:
         return path.relative_to(ROOT).as_posix()
     except ValueError:
         return str(path)
+
+
+def _private_dir(path: Path) -> Path:
+    """Create ``path`` readable by its owner only: it holds unscrubbed pytest output."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+    return path
 
 
 # ---------------------------------------------------------------------------
@@ -602,7 +615,7 @@ def run_tier(
     raised again. The child gets a fixed terminal width and no colour, so its output is the
     same everywhere.
     """
-    out_dir.mkdir(parents=True, exist_ok=True)
+    _private_dir(out_dir)
     report = out_dir / f"{tier.name}.xml"
     log = out_dir / f"{tier.name}.log"
     cmd = _pytest_command(tier, report, pytest_args)
@@ -837,9 +850,13 @@ def write_report(
     results: Sequence[TierResult],
     sweep: Optional[SweepResult],
     allow_skips: bool,
+    allow_dirty: bool,
+    selected_tiers: Sequence[str],
+    all_tiers: Sequence[str],
+    pytest_args: Sequence[str],
     verdict: str,
 ) -> Path:
-    out_dir.mkdir(parents=True, exist_ok=True)
+    _private_dir(out_dir)
     document = {
         "run": run,
         "family": family_for(run),
@@ -848,7 +865,11 @@ def write_report(
         "dirty": facts.get("dirty"),
         "role": facts.get("role"),
         "versions": _versions(),
+        "selected_tiers": list(selected_tiers),
+        "all_tiers": list(all_tiers),
+        "pytest_args": list(pytest_args),
         "allow_skips": allow_skips,
+        "allow_dirty": allow_dirty,
         "tiers": [asdict(r) for r in results],
         "sweep": asdict(sweep) if sweep else None,
         "verdict": verdict,
@@ -878,6 +899,9 @@ def _print_failures(out_dir: Path, result: TierResult, environ: Mapping[str, str
         print(f"      {scrub(line, environ)[:300]}")
 
 
+_DEFAULT_TIER_TIMEOUT = 60.0
+
+
 def _split_argv(argv: Sequence[str]) -> Tuple[List[str], List[str]]:
     if "--" in argv:
         index = list(argv).index("--")
@@ -888,7 +912,9 @@ def _split_argv(argv: Sequence[str]) -> Tuple[List[str], List[str]]:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__.split("\n\n")[0],
-        epilog="Arguments after -- go to pytest for every tier.",
+        epilog=(
+            "Arguments after -- go to pytest for every tier; the run is then reported as partial."
+        ),
     )
     parser.add_argument("--list", action="store_true", help="print the tiers and exit")
     parser.add_argument(
@@ -896,7 +922,7 @@ def _parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="NAME",
-        help="run only this tier (repeatable)",
+        help="run only this tier (repeatable); the run is then reported as partial",
     )
     parser.add_argument(
         "--sweep-only",
@@ -905,13 +931,15 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--allow-dirty", action="store_true", help="run with uncommitted changes")
     parser.add_argument(
-        "--allow-skips", action="store_true", help="a skipped test does not fail the gate"
+        "--allow-skips",
+        action="store_true",
+        help="a skipped test does not fail the gate; the run is then reported as partial",
     )
     parser.add_argument("--report-dir", type=Path, help="where the report goes (default: build/)")
     parser.add_argument(
         "--tier-timeout",
         type=float,
-        default=60.0,
+        default=_DEFAULT_TIER_TIMEOUT,
         metavar="MINUTES",
         help="stop a tier that runs longer than this and fail it (default: 60)",
     )
@@ -972,12 +1000,55 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     previous = signal.signal(signal.SIGTERM, _terminate)
     try:
-        return _run_gate(args, selected, pytest_args)
+        return _run_gate(args, tiers, selected, pytest_args)
     finally:
         signal.signal(signal.SIGTERM, previous)
 
 
-def _run_gate(args: argparse.Namespace, selected: Sequence[Tier], pytest_args: List[str]) -> int:
+def _partial_reasons(
+    args: argparse.Namespace,
+    tiers: Sequence[Tier],
+    selected: Sequence[Tier],
+    pytest_args: Sequence[str],
+) -> List[str]:
+    """Why this run proves less than the whole gate (empty for a full default run)."""
+    reasons = []
+    if {t.name for t in selected} != {t.name for t in tiers}:
+        reasons.append("tiers " + ", ".join(t.name for t in selected))
+    if pytest_args:
+        reasons.append("extra pytest arguments")
+    if args.allow_skips:
+        reasons.append("skips allowed")
+    return reasons
+
+
+def _options_line(
+    args: argparse.Namespace,
+    tiers: Sequence[Tier],
+    selected: Sequence[Tier],
+    pytest_args: Sequence[str],
+) -> str:
+    """The non-default options of this run, or an empty string."""
+    options = []
+    if {t.name for t in selected} != {t.name for t in tiers}:
+        options.append("tiers " + ", ".join(t.name for t in selected))
+    if pytest_args:
+        options.append("pytest arguments " + " ".join(pytest_args))
+    if args.allow_skips:
+        options.append("skips allowed")
+    if args.allow_dirty:
+        options.append("dirty tree allowed")
+    if args.tier_timeout != _DEFAULT_TIER_TIMEOUT:
+        options.append(f"tier timeout {args.tier_timeout:g} minute(s)")
+    return "options: " + "; ".join(options) if options else ""
+
+
+def _run_gate(
+    args: argparse.Namespace,
+    tiers: Sequence[Tier],
+    selected: Sequence[Tier],
+    pytest_args: List[str],
+) -> int:
     try:
         problems, facts = preflight(os.environ, allow_dirty=args.allow_dirty)
     except KeyboardInterrupt:
@@ -993,10 +1064,15 @@ def _run_gate(args: argparse.Namespace, selected: Sequence[Tier], pytest_args: L
 
     run = new_run()
     family = family_for(run)
-    out_dir = (args.report_dir or REPORT_ROOT) / run
+    # Resolved here: the tiers run with the repository as their working directory.
+    out_dir = (args.report_dir.resolve() if args.report_dir else REPORT_ROOT) / run
     env = run_environment(os.environ, run)
     print(f"Snowflake live gate {run}: {len(selected)} tier(s) as role {facts['role']}")
     print(f"commit {facts['commit']}{' (dirty)' if facts['dirty'] else ''}")
+    options = _options_line(args, tiers, selected, pytest_args)
+    if options:
+        print(scrub(options, os.environ))
+    _private_dir(out_dir)
     results: List[TierResult] = []
     sweep: Optional[SweepResult] = None
     interrupted = False
@@ -1037,7 +1113,11 @@ def _run_gate(args: argparse.Namespace, selected: Sequence[Tier], pytest_args: L
         print(_sweep_line(sweep))
         # A run cut short is never a pass: the tiers that did not run count against it.
         tests_ok = bool(results) and all(r.ok for r in results) and len(results) == len(selected)
-        verdict = "passed" if tests_ok and sweep.clean else "failed"
+        reasons = _partial_reasons(args, tiers, selected, pytest_args)
+        if not (tests_ok and sweep.clean):
+            verdict = "failed"
+        else:
+            verdict = "partial" if reasons else "passed"
         report = write_report(
             out_dir,
             run=run,
@@ -1045,13 +1125,18 @@ def _run_gate(args: argparse.Namespace, selected: Sequence[Tier], pytest_args: L
             results=results,
             sweep=sweep,
             allow_skips=args.allow_skips,
+            allow_dirty=args.allow_dirty,
+            selected_tiers=[t.name for t in selected],
+            all_tiers=[t.name for t in tiers],
+            pytest_args=pytest_args,
             verdict=verdict,
         )
         print(f"report: {_display_path(report)}")
     if interrupted:
         print(f"Snowflake live gate {run}: interrupted, {verdict}")
         return 130
-    print(f"Snowflake live gate {run}: {verdict}")
+    detail = f" ({'; '.join(reasons)})" if verdict == "partial" else ""
+    print(f"Snowflake live gate {run}: {verdict}{detail}")
     if not sweep.clean:
         return 3
     return 0 if tests_ok else 1
