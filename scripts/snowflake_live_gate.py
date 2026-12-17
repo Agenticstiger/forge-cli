@@ -122,9 +122,9 @@ MARK_EXPRESSION = "integration and snowflake and not emulated and not emulated_h
 #: Folders whose tests run first: the quick ones, so a broken setup fails early.
 _TIER_ORDER = ("policy", "providers", "cli", "fluid_sql", "iac")
 
-#: Test files that read the live switch but are not run, each with the reason. The guard in
-#: ``tests/test_snowflake_live_gate.py`` fails for a file that reads it and is in neither the
-#: gate's findings nor this table.
+#: Test files the gate does not run, each with the reason. The guard in
+#: ``tests/test_snowflake_live_gate.py`` fails for a file that reads the live switch and is in
+#: neither the gate's findings nor this table.
 EXCLUDED: Dict[str, str] = {
     "tests/output_ports/test_drivers_snowflake.py": (
         "its integration class reads a table the test account does not hold"

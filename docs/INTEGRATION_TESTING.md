@@ -74,7 +74,9 @@ pip install -e ".[dev,snowflake]"
 make snowflake-live-gate
 ```
 
-Use a dedicated service user and role with minimal privileges, never an admin role and never production credentials. The role needs `CREATE DATABASE`, `CREATE ROLE` and `CREATE WAREHOUSE` (the live tests create and drop a scratch warehouse and roles) and `USAGE` on the warehouse it signs in with.
+Use a dedicated service user and role with minimal privileges, never an admin role and never production credentials. The role needs `CREATE DATABASE`, `CREATE ROLE`, `CREATE WAREHOUSE` and `CREATE EXTERNAL VOLUME ON ACCOUNT` (the live tests create and drop a scratch warehouse, roles and an Iceberg external volume, and the sweep handles all of them) and `USAGE` on the warehouse it signs in with. The account must be Enterprise Edition or higher: the masking-policy and row-access-policy live tests skip on Standard, and a skip fails the gate. OpenTofu (`tofu`) must be on PATH, and the gate refuses to start without it.
+
+The verdict is `passed` for the whole gate only. A run narrowed with `--tier`, with arguments after `--`, or with `--allow-skips` ends in `partial` (exit code 0 when everything that ran passed) and names why; a line starting `options:` at the start of the run lists the non-default options, and `report.json` records them. A tier that runs too long, Ctrl-C, SIGTERM and a closed terminal stop the tier's whole process group (SIGINT, then SIGTERM, then SIGKILL), the gate waits for statements already sent to finish, and the sweep and the report then ignore a second signal. Exit codes, in the order they win: 2 could not start (an admin role is refused, also one that reaches the session through a grant or a default secondary role), 3 the sweep left objects or could not run (also after an interrupt), 130 interrupted with a clean sweep, 1 a test failed or skipped, 0 passed or partial. The report directory under `build/snowflake-live-gate/` is created with mode 0700, because the per-tier `.log` and `.xml` files are not scrubbed.
 
 #### BigQuery
 
@@ -113,7 +115,7 @@ The IAM principal needs `glue:CreateTable`, `glue:GetTable`, `glue:DeleteTable`,
 
 Per local run (rough order-of-magnitude):
 
-- Snowflake: < $0.10 (XS warehouse, ~5 minutes)
+- Snowflake: about five minutes on the test account
 - BigQuery: < $0.05 (one CREATE TABLE, no data)
 - AWS Glue: < $0.01 (catalog ops only, no compute)
 
@@ -128,7 +130,10 @@ After a local test run, a manual sweep is still good hygiene:
 ```bash
 python scripts/cleanup_bigquery_test_artifacts.py
 python scripts/cleanup_aws_test_artifacts.py
+python scripts/snowflake_live_gate.py --sweep-only FLUID_GATE_<run>   # Snowflake: the run id is in the gate's output and report
 ```
+
+`--sweep-only` drops what the session role owns, so run it as the role that made the objects. It reports any object of the family that another role owns, and it refuses an admin role.
 
 ## Heavy emulated lane: Lakekeeper + Kafka Connect
 

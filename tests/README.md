@@ -68,7 +68,7 @@ repository:
 ```bash
 export SNOWFLAKE_ACCOUNT=<org>-<account>   # or SNOWFLAKE_ORGANIZATION_NAME and SNOWFLAKE_ACCOUNT_NAME
 export SNOWFLAKE_USER=<service user>
-export SNOWFLAKE_ROLE=<a role with CREATE DATABASE, CREATE ROLE and CREATE WAREHOUSE; never an admin role>
+export SNOWFLAKE_ROLE=<a role with CREATE DATABASE, CREATE ROLE, CREATE WAREHOUSE and CREATE EXTERNAL VOLUME ON ACCOUNT; never an admin role>
 export SNOWFLAKE_WAREHOUSE=<warehouse>
 export SNOWFLAKE_PRIVATE_KEY_PATH=<key.p8>  # with SNOWFLAKE_PRIVATE_KEY_PASSPHRASE when encrypted
 
@@ -84,7 +84,39 @@ skipped test, drops what the run made (every object name starts with
 `FLUID_IAC_LIVE_SNOWFLAKE`, it sets `FLUID_POLICY_LIVE_DB_PREFIX` and
 `FLUID_SNOWFLAKE_TEST_PREFIX` so each harness names its objects from the run. The role
 also needs `USAGE` on the warehouse it signs in with, because the live tests create and
-drop a scratch warehouse and roles. One file runs alone with `FLUID_IAC_LIVE_SNOWFLAKE=1 .venv/bin/pytest <file>`.
+drop a scratch warehouse and roles, and the iac tier creates and drops an Iceberg external
+volume (hence `CREATE EXTERNAL VOLUME ON ACCOUNT`; the sweep handles volumes too). The account
+must be Enterprise Edition or higher: the masking-policy and row-access-policy live tests skip
+on Standard, and a skip fails the gate. OpenTofu (`tofu`) must be on PATH, and the gate
+refuses to start without it. One file runs alone with
+`FLUID_IAC_LIVE_SNOWFLAKE=1 .venv/bin/pytest <file>`.
+
+What the gate says about a run:
+
+- `passed` is for the whole gate only. A run narrowed with `--tier`, with arguments after
+  `--`, or with `--allow-skips` ends in `partial` and names why, for example
+  `partial (tiers policy, cli; extra pytest arguments; skips allowed)`. The exit code is still 0
+  when everything that ran passed. A line starting `options:` at the start of the run lists the
+  non-default options, which also shows a stray `ARGS` that `make` took from the environment.
+  `report.json` records `selected_tiers`, `all_tiers`, `pytest_args`, `allow_skips` and
+  `allow_dirty`.
+- A tier that runs past `--tier-timeout`, and Ctrl-C, SIGTERM or a closed terminal, stop the
+  tier's whole process group: SIGINT first, so pytest runs its fixture teardown, then SIGTERM,
+  then SIGKILL. The gate then waits for statements already sent to the account to finish and
+  sweeps. The sweep and the report ignore a second signal.
+- The sweep drops only what the session role owns. Its final listing covers every object of the
+  run's family, also one that another role owns: that object is reported as not dropped, and
+  the gate does not say "nothing left". Run `--sweep-only FLUID_GATE_<run>` as the role that
+  made the objects.
+- The gate and `--sweep-only` refuse an admin role, also one that reaches the session through a
+  grant or a default secondary role (use a test user that holds none of them, or turn off the
+  user's default secondary roles).
+- Exit codes, in the order they win: 2 the gate could not start, 3 the sweep left objects or
+  could not run (also after an interrupt), 130 interrupted with a clean sweep, 1 a test failed
+  or skipped, 0 passed or partial. For 3 and 130 the last lines give the command that runs the
+  sweep again.
+- `build/snowflake-live-gate/<run>/` is created with mode 0700: its `.log` and `.xml` files are
+  pytest output that is not scrubbed.
 
 ## New Test Coverage (Recent Additions)
 

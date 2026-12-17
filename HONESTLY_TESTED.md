@@ -25,7 +25,7 @@ count taken off `main` will not match the tag.
 |---|---|---|
 | **Stage 1 — unit** | Pure-function emit + `tofu validate` against generated `.tf.json`. No creds, no docker, no cloud. | Every developer laptop + every PR. |
 | **Stage 2 — emulator** | Docker emulators of the cloud APIs (LocalStack for AWS, goccy/bigquery-emulator + fsouza/fake-gcs-server + gcloud pubsub for GCP). `tofu apply` round-trips where the emulator supports the provider; SDK-verified resource shape where it doesn't. | Local with docker; CI integration job. |
-| **Stage 3 — real cloud** | Real AWS / GCP / Snowflake accounts. Triple-gated (binary on PATH + opt-in env + bootstrap IAM). Per-test resource isolation: every name carries a per-process run token, and each session sweep drops its own run's objects plus other runs' leftovers older than 12 hours (`tests/iac/_live_names.py`), so concurrent runs never drop each other's. | Local with auth; CI nightly with OIDC/WIF. |
+| **Stage 3 — real cloud** | Real AWS / GCP / Snowflake accounts. Triple-gated (binary on PATH + opt-in env + bootstrap IAM). Per-test resource isolation: every name carries a per-process run token, and each session sweep drops its own run's objects plus other runs' leftovers older than 12 hours (`tests/iac/_live_names.py`), so concurrent runs never drop each other's. | Local with auth for Snowflake, through the release gate (`make snowflake-live-gate`); AWS and GCP run in CI with OIDC/WIF. |
 
 Every test stage rolls up to a single pytest invocation —
 `pytest -m unit` / `-m integration` / `-m aws and integration` etc.
