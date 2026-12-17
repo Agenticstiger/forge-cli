@@ -142,6 +142,53 @@ def test_a_read_too_small_to_hold_comes_into_python_whole_and_closes(parquet, mo
     assert isinstance(sources.read_columns(str(parquet), ["plant_id"]).values, sources.HeldColumns)
 
 
+@pytest.mark.parametrize("kind", ["parquet", "csv"])
+def test_a_profile_of_a_held_file_is_the_profile_of_the_file_read_whole(
+    tmp_path, monkeypatch, kind
+):
+    """The whole profile, from a file of whole numbers, exact decimals, text with nulls, a date
+    (text in a CSV, so converted on its way into Python), timestamps and a boolean."""
+    pytest.importorskip("flux_stats")
+    import yaml
+
+    from benchmarks.profiler import data
+    from benchmarks.profiler.run import HERE
+    from fluid_build.profiler._stats import load_backend
+    from fluid_build.profiler.runner import ExposeSource, profile_exposes
+
+    path = tmp_path / "wide.parquet"
+    data.write_wide(path, 3000)
+    if kind == "csv":
+        con = duckdb.connect()
+        try:
+            con.execute(
+                f"COPY (FROM '{path}') TO '{tmp_path / 'wide.csv'}' "
+                "(FORMAT csv, timestampformat '%Y-%m-%dT%H:%M:%SZ')"
+            )
+        finally:
+            con.close()
+        path = tmp_path / "wide.csv"
+    contract = yaml.safe_load((HERE / "wide.fluid.yaml").read_text(encoding="utf-8"))
+    read = sources.read_columns
+    kinds = []
+
+    def noting(*args, **kwargs):
+        found = read(*args, **kwargs)
+        kinds.append(type(found.values))
+        return found
+
+    monkeypatch.setattr(sources, "read_columns", noting)
+    documents = []
+    for hold in (0, 10**9):
+        monkeypatch.setattr(sources, "HOLD_FROM_ROWS", hold)
+        result = profile_exposes(
+            contract, [ExposeSource("wide", str(path))], backend=load_backend()
+        )
+        documents.append(result.canonical)
+    assert kinds == [sources.HeldColumns, dict]
+    assert documents[0] == documents[1] and b'"order_date"' in documents[0]
+
+
 def test_a_view_keeps_the_records_after_the_read_is_gone(parquet):
     view = sources.read_columns(str(parquet), ["plant_id"]).values.converting({})
     gc.collect()
