@@ -182,6 +182,13 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     governance_errors, governance_warnings = validate_snowflake_governance(contract)
     errors.extend(governance_errors)
     warnings.extend(governance_warnings)
+    # Labels that meet one tag name, a value or a count a Snowflake tag cannot hold: refused
+    # by the emitter too.
+    from .providers.snowflake_tags import validate_snowflake_tags
+
+    tag_errors, tag_warnings = validate_snowflake_tags(contract)
+    errors.extend(tag_errors)
+    warnings.extend(tag_warnings)
     grants = normalize_access_grants(contract)
     unenforced: List[str] = []
     # AWS Iceberg tables in another catalog: Lake Formation cannot reach them,

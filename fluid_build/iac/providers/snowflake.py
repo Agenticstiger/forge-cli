@@ -39,7 +39,6 @@ from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 import yaml
 
-from ...attribution.keys import tags_for
 from ...observability.secret_redactor import collect_secret_values, redact_secret_text
 from ...providers._iceberg_catalog import (
     FAMILY_GLUE,
@@ -57,7 +56,7 @@ from ..naming import safe_ident, tofu_ref
 from ..packaging import ContainerDecision, PackagingResolution, resolve_packaging
 from ..provider_match import is_cloud
 from ..versions import required_providers
-from . import snowflake_governance
+from . import snowflake_governance, snowflake_tags
 
 _logger = logging.getLogger(__name__)
 
@@ -480,6 +479,9 @@ class SnowflakeIacPlugin:
         packaging = resolve_packaging(contract)
         blocks: List[ImportBlock] = []
         seen: set[str] = set()
+        schema_keys: List[str] = []  # the schemas this module creates: one holds the tags
+        tagged: List[Mapping[str, Any]] = []  # exposes whose table or view the emitter writes
+        planned = list(actions)
 
         def _add(address: str, resource_id: str) -> None:
             if address not in seen:
@@ -503,6 +505,7 @@ class SnowflakeIacPlugin:
                     f"snowflake_schema.{_schema_key(cid, database, schema)}",
                     f'"{database}"."{schema}"',
                 )
+                schema_keys.append(_schema_key(cid, database, schema))
             table = loc.get("table") or loc.get("view")
             if table:
                 tkey = safe_ident(f"{cid}_{database}_{schema}_{table}")
@@ -514,9 +517,20 @@ class SnowflakeIacPlugin:
                     # with "Configuration for import target does not exist".
                     if _expose_view_statement(loc) is not None:
                         _add(f"snowflake_view.{tkey}", f'"{database}"."{schema}"."{table}"')
+                        tagged.append(exposure)
                 else:
                     _add(f"snowflake_table.{tkey}", f'"{database}"."{schema}"."{table}"')
+                    tagged.append(exposure)
+        # A tag that already exists is adopted once its schema is in state.
+        blocks.extend(
+            snowflake_tags.import_blocks(contract, cid, schema_keys, tagged, bool(planned))
+        )
         return blocks
+
+    def plan_notices(self, contract: Mapping[str, Any]) -> List[str]:
+        """What a product with no schema of its own is told: its labels and classification
+        are not applied as Snowflake tags there."""
+        return snowflake_tags.notices(contract)
 
     def provider_block(self) -> Dict[str, Any]:
         """Enable the v2 provider's preview resources the emitter relies on.
@@ -1529,8 +1543,8 @@ _TAGGABLE_OBJECT_TYPES = (
 )
 
 
-def _tag_home(resources: Dict[str, Any]) -> Optional[Tuple[Any, Any, List[str]]]:
-    """``(database, schema, depends_on)`` the attribution tags are created in.
+def _tag_home(resources: Dict[str, Any]) -> Optional[Tuple[Any, Any, List[str], str]]:
+    """``(database, schema, depends_on, schema key)`` the object tags are created in.
 
     The first schema this module creates itself. Tags have fixed names, so a schema that
     another product also uses (a pooled or referenced one) is never their home: two products
@@ -1539,45 +1553,14 @@ def _tag_home(resources: Dict[str, Any]) -> Optional[Tuple[Any, Any, List[str]]]
     """
     for key, body in sorted(resources.get("snowflake_schema", {}).items()):
         if body.get("database") and body.get("name"):
-            return body["database"], tofu_ref(f"snowflake_schema.{key}.name"), []
+            return body["database"], tofu_ref(f"snowflake_schema.{key}.name"), [], key
     return None
 
 
 def _emit_attribution(resources: Dict[str, Any], contract: Mapping[str, Any], cid: str) -> None:
-    """The cost-attribution tags (``attribution.keys``) and their application.
-
-    One ``snowflake_tag`` per key, and, per tag and object type, one
-    ``snowflake_tag_association`` naming every emitted object of that type. A product that
-    emits no taggable object, or no schema to hold the tags, emits none.
-    """
-    home = _tag_home(resources)
-    if home is None:
-        return
-    groups = [
-        (object_type, sorted(resources[rtype]), rtype)
-        for rtype, object_type in _TAGGABLE_OBJECT_TYPES
-        if resources.get(rtype)
-    ]
-    if not groups:
-        return
-    database, schema, deps = home
-    for tag_name, tag_value in sorted(tags_for("snowflake", contract).items()):
-        tag_key = safe_ident(f"{cid}_tag_{tag_name.lower()}")
-        tag_body: Dict[str, Any] = {"name": tag_name, "database": database, "schema": schema}
-        if deps:
-            tag_body["depends_on"] = list(deps)
-        resources.setdefault("snowflake_tag", {})[tag_key] = tag_body
-        for object_type, names, rtype in groups:
-            resources.setdefault("snowflake_tag_association", {})[
-                safe_ident(f"{cid}_tagged_{tag_name.lower()}_{object_type.lower()}")
-            ] = {
-                "object_identifiers": [
-                    tofu_ref(f"{rtype}.{name}.fully_qualified_name") for name in names
-                ],
-                "object_type": object_type,
-                "tag_id": tofu_ref(f"snowflake_tag.{tag_key}.fully_qualified_name"),
-                "tag_value": tag_value,
-            }
+    """The object tags (``snowflake_tags``): the cost-attribution keys, and the contract's
+    labels, classification and lineage, on every taggable object emitted above."""
+    snowflake_tags.emit_tags(resources, contract, cid, _tag_home(resources), _TAGGABLE_OBJECT_TYPES)
 
 
 def _emit_policies(
