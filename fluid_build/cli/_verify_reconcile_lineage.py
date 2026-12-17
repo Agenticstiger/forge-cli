@@ -242,6 +242,19 @@ def _is_dbt_like_build(build: Mapping[str, Any]) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _unusable_notes(contract_dir: Path, product_id: str, build_ids: List[str]) -> List[str]:
+    """``build <id>: not checkable: ...`` for each build of ``build_ids`` with a run record that
+    was found and not used, in that order."""
+    from fluid_build.cli._acquisition_stage_ext import unusable_record_detail
+
+    notes = []
+    for build_id in build_ids:
+        detail = unusable_record_detail(contract_dir, product_id, build_id)
+        if detail:
+            notes.append(f"build {build_id}: {detail}")
+    return notes
+
+
 def _observed_streams_for_build(
     contract_dir: Path, product_id: str, build_id: str
 ) -> Tuple[Set[str], bool]:
@@ -251,8 +264,10 @@ def _observed_streams_for_build(
     extensions already use (``_acquisition_stage_ext.latest_run_record``,
     same ``.fluid/runs/<product>/<build>/runs/`` layout the
     ``FileStateStore`` writes), plus the cursor state file names under
-    ``.../cursors/`` — a cursor persists per source stream, so it is
-    read evidence even after run records rotate.
+    ``.../cursors/`` when that record is one this machine signed for the
+    build: a cursor persists per source stream, so it adds streams an
+    earlier run read, but a cursor file is not signed, and alone it is
+    no evidence of a read.
     """
     # Lazy import keeps this module's import surface light (mirrors the
     # sibling reconcile's lazy dbt-runner import).
@@ -282,8 +297,10 @@ def _observed_streams_for_build(
                 if name:
                     streams.add(name)
 
+    # A cursor file is not signed: it counts only beside a run record this machine signed
+    # for the build, so a cursor file put there alone is no evidence of a read.
     cursors_dir = contract_dir / ".fluid" / "runs" / product_id / build_id / "cursors"
-    if cursors_dir.is_dir():
+    if record is not None and cursors_dir.is_dir():
         for path in sorted(cursors_dir.glob("*.json")):
             if path.stem:
                 streams.add(path.stem)
@@ -347,6 +364,7 @@ def _reconcile_consumes_vs_observed(
     stream_build: Dict[str, str] = {}  # lower -> build id (first seen)
     records_found = 0
     dbt_excluded = 0
+    unread: List[str] = []  # builds with no usable run record
     for build in builds:
         build_id = str(build.get("id") or "unknown")
         try:
@@ -356,6 +374,8 @@ def _reconcile_consumes_vs_observed(
             continue
         if record_found:
             records_found += 1
+        else:
+            unread.append(build_id)
         dbt_like = _is_dbt_like_build(build)
         for name in streams:
             lowered = name.lower()
@@ -369,11 +389,14 @@ def _reconcile_consumes_vs_observed(
     report.checked_run_records = records_found
     report.observed_streams = sorted(observed_all.values())
 
+    unusable_notes = _unusable_notes(contract_dir, product_id, unread)
+    report.notes.extend(unusable_notes)
     if records_found == 0 and not observed_all:
-        report.notes.append(
-            "no run-record evidence found (.fluid/runs/ empty for this product) — "
-            "consume-evidence checks skipped; the product may not have run yet"
-        )
+        if not unusable_notes:
+            report.notes.append(
+                "no run-record evidence found (.fluid/runs/ empty for this product); "
+                "consume-evidence checks skipped; the product may not have run yet"
+            )
         return
 
     if dbt_excluded:
