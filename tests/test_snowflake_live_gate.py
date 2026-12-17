@@ -16,6 +16,7 @@ states is pinned here with a fake connection: no account, no tofu, no network. T
 
 from __future__ import annotations
 
+import errno
 import getpass
 import importlib.util
 import json
@@ -2068,3 +2069,46 @@ class TestTheMakeTarget:
         assert match, "no snowflake-live-gate target in the Makefile"
         assert "scripts/snowflake_live_gate.py" in match.group(1)
         assert "$(ARGS)" in match.group(1)
+
+
+# ---------------------------------------------------------------------------
+# A terminal or a pipe that goes away must not end the run before the sweep
+# ---------------------------------------------------------------------------
+
+
+class _DeadTerminal:
+    """What a closed terminal looks like: every write fails with EIO."""
+
+    def write(self, _text: str) -> int:
+        raise OSError(errno.EIO, "Input/output error")
+
+    def flush(self) -> None:
+        raise OSError(errno.EIO, "Input/output error")
+
+
+class TestOutputThatFails:
+    def test_a_write_that_fails_is_dropped(self):
+        gate._say("anything", file=_DeadTerminal(), flush=True)
+
+    def test_a_closed_pipe_is_dropped_and_what_follows_goes_nowhere(self):
+        reader, writer = os.pipe()
+        os.close(reader)
+        stream = os.fdopen(writer, "w")
+        try:
+            gate._say("first", file=stream, flush=True)  # EPIPE
+            gate._say("second", file=stream, flush=True)  # the stream now ends in /dev/null
+        finally:
+            stream.close()
+
+    def test_a_terminal_closed_during_a_tier_does_not_stop_the_sweep_or_the_report(
+        self, run, monkeypatch
+    ):
+        def hang_up(tier):
+            monkeypatch.setattr(sys, "stdout", _DeadTerminal())
+            raise KeyboardInterrupt  # SIGHUP reaches the run as an interrupt
+
+        run["behaviour"]["tier"] = hang_up
+        assert _main(run) == 130
+        assert run["sweeps"] == [FAMILY]
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["sweep"]["left"] == [] and report["verdict"] == "failed"

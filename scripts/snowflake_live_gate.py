@@ -305,6 +305,33 @@ def scrub(text: str, environ: Mapping[str, str]) -> str:
     return text
 
 
+def _mute(stream: Any) -> None:
+    """Point a dead stream at ``/dev/null``, so that the interpreter's own flush at exit stays
+    quiet and the exit code is the gate's (the note on SIGPIPE in the ``signal`` docs)."""
+    try:
+        sink = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(sink, stream.fileno())
+        finally:
+            os.close(sink)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def _say(*args: Any, file: Any = None, flush: bool = False) -> None:
+    """``print`` that a dead terminal cannot turn into an exception.
+
+    A closed terminal (SIGHUP) or a reader that has gone away makes the next write fail with
+    EIO or EPIPE. The settle wait, the sweep and the report must still run then, so a failed
+    write is dropped and what follows goes nowhere.
+    """
+    stream = file if file is not None else sys.stdout
+    try:
+        print(*args, file=stream, flush=flush)
+    except (OSError, ValueError):
+        _mute(stream)
+
+
 def _display_path(path: Path) -> str:
     """``path`` relative to the repository when it is inside it."""
     try:
@@ -959,7 +986,7 @@ def _print_failures(out_dir: Path, result: TierResult, environ: Mapping[str, str
         elif case.status == "skipped":
             lines.append(f"SKIPPED {case.node}: {case.detail or 'no reason given'}")
     for line in lines[:30]:
-        print(f"      {scrub(line, environ)[:300]}")
+        _say(f"      {scrub(line, environ)[:300]}")
 
 
 _DEFAULT_TIER_TIMEOUT = 60.0
@@ -1010,15 +1037,15 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _print_tiers(tiers: Sequence[Tier]) -> None:
-    print(f'found by -m "{MARK_EXPRESSION}":')
+    _say(f'found by -m "{MARK_EXPRESSION}":')
     for tier in tiers:
-        print(f"{tier.name}:")
+        _say(f"{tier.name}:")
         for path in tier.files:
-            print(f"    {path}")
+            _say(f"    {path}")
     if EXCLUDED:
-        print("not run:")
+        _say("not run:")
         for path, reason in EXCLUDED.items():
-            print(f"    {path}: {reason}")
+            _say(f"    {path}: {reason}")
 
 
 def _sweep_only(args: argparse.Namespace) -> int:
@@ -1026,18 +1053,18 @@ def _sweep_only(args: argparse.Namespace) -> int:
     try:
         family = family_for(args.sweep_only.upper().removeprefix(FAMILY_PREFIX))
     except ValueError as exc:
-        print(exc, file=sys.stderr)
+        _say(exc, file=sys.stderr)
         return 2
     refused = refuse_unsafe_session(os.environ)
     if refused:
-        print("The sweep cannot start:", file=sys.stderr)
+        _say("The sweep cannot start:", file=sys.stderr)
         for problem in refused:
-            print(f"  - {scrub(problem, os.environ)}", file=sys.stderr)
+            _say(f"  - {scrub(problem, os.environ)}", file=sys.stderr)
         return 2
     swept = sweep_family(os.environ, family)
-    print(_sweep_line(swept))
+    _say(_sweep_line(swept))
     if not swept.clean:
-        print(f"rerun the sweep: python scripts/snowflake_live_gate.py --sweep-only {family}")
+        _say(f"rerun the sweep: python scripts/snowflake_live_gate.py --sweep-only {family}")
     return 0 if swept.clean else 3
 
 
@@ -1064,9 +1091,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     files, problems = discover()
     if problems or not files:
-        print("The gate found no live test to run:", file=sys.stderr)
+        _say("The gate found no live test to run:", file=sys.stderr)
         for problem in problems or ["no test carries the integration and snowflake marks"]:
-            print(f"  - {problem}", file=sys.stderr)
+            _say(f"  - {problem}", file=sys.stderr)
         return 2
     tiers = group_tiers(files)
     if args.list:
@@ -1075,7 +1102,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     known = {tier.name: tier for tier in tiers}
     unknown = [name for name in args.tier if name not in known]
     if unknown:
-        print(f"unknown tier: {', '.join(unknown)} (see --list)", file=sys.stderr)
+        _say(f"unknown tier: {', '.join(unknown)} (see --list)", file=sys.stderr)
         return 2
     selected = [known[name] for name in args.tier] if args.tier else tiers
 
@@ -1171,44 +1198,44 @@ def _begin(
     try:
         problems, facts = preflight(os.environ, allow_dirty=args.allow_dirty)
     except KeyboardInterrupt:
-        print("interrupted before any tier ran", file=sys.stderr)
+        _say("interrupted before any tier ran", file=sys.stderr)
         return 130
     except Exception as exc:  # noqa: BLE001 - the class only: a message can name the account
         problems, facts = [f"the checks before the run failed ({type(exc).__name__})"], {}
     if problems:
-        print("The gate cannot start:", file=sys.stderr)
+        _say("The gate cannot start:", file=sys.stderr)
         for problem in problems:
-            print(f"  - {scrub(problem, os.environ)}", file=sys.stderr)
+            _say(f"  - {scrub(problem, os.environ)}", file=sys.stderr)
         return 2
 
     run = new_run()
     # Resolved here: the tiers run with the repository as their working directory.
     out_dir = (args.report_dir.resolve() if args.report_dir else REPORT_ROOT) / run
     env = run_environment(os.environ, run)
-    print(f"Snowflake live gate {run}: {len(selected)} tier(s) as role {facts['role']}")
-    print(f"commit {facts['commit']}{' (dirty)' if facts['dirty'] else ''}")
+    _say(f"Snowflake live gate {run}: {len(selected)} tier(s) as role {facts['role']}")
+    _say(f"commit {facts['commit']}{' (dirty)' if facts['dirty'] else ''}")
     options = _options_line(args, tiers, selected, pytest_args)
     if options:
-        print(scrub(options, os.environ))
+        _say(scrub(options, os.environ))
     _private_dir(out_dir)
     return _Run(args, tiers, selected, pytest_args, facts, run, env, out_dir)
 
 
 def _print_result(ctx: _Run, result: TierResult) -> None:
     mark = "ok" if result.ok else "FAILED"
-    print(
+    _say(
         f"  {result.name}: {mark}: {result.passed} passed, {result.skipped} skipped, "
         f"{result.failed} failed in {result.seconds:.0f}s"
     )
     for problem in result.problems:
-        print(f"    - {scrub(problem, ctx.env)}")
+        _say(f"    - {scrub(problem, ctx.env)}")
     if not result.ok:
         _print_failures(ctx.out_dir, result, ctx.env)
 
 
 def _run_tiers(ctx: _Run, outcome: _Outcome) -> None:
     for tier in ctx.selected:
-        print(f"  {tier.name}: running {len(tier.files)} file(s) ...", flush=True)
+        _say(f"  {tier.name}: running {len(tier.files)} file(s) ...", flush=True)
         try:
             result = run_tier(
                 tier,
@@ -1229,13 +1256,13 @@ def _run_tiers(ctx: _Run, outcome: _Outcome) -> None:
 def _conclude(ctx: _Run, outcome: _Outcome) -> _Verdict:
     """Wait for the account to settle, sweep, decide the verdict and write the report."""
     if outcome.interrupted or outcome.cut_short:
-        print(
+        _say(
             f"waiting {SETTLE_SECONDS:g}s for statements already sent to finish",
             flush=True,
         )
         _settle(SETTLE_SECONDS)
     sweep = sweep_family(os.environ, ctx.family)
-    print(_sweep_line(sweep))
+    _say(_sweep_line(sweep))
     # A run cut short is never a pass: the tiers that did not run count against it.
     tests_ok = (
         bool(outcome.results)
@@ -1260,19 +1287,19 @@ def _conclude(ctx: _Run, outcome: _Outcome) -> _Verdict:
         pytest_args=ctx.pytest_args,
         verdict=verdict,
     )
-    print(f"report: {_display_path(report)}")
+    _say(f"report: {_display_path(report)}")
     return _Verdict(sweep, verdict, reasons, tests_ok)
 
 
 def _finish(ctx: _Run, outcome: _Outcome, done: _Verdict) -> int:
     """Say how the run ended and return its exit code."""
     if outcome.interrupted:
-        print(f"Snowflake live gate {ctx.run}: interrupted, {done.verdict}")
+        _say(f"Snowflake live gate {ctx.run}: interrupted, {done.verdict}")
     else:
         detail = f" ({'; '.join(done.reasons)})" if done.verdict == "partial" else ""
-        print(f"Snowflake live gate {ctx.run}: {done.verdict}{detail}")
+        _say(f"Snowflake live gate {ctx.run}: {done.verdict}{detail}")
     if outcome.interrupted or not done.sweep.clean:
-        print(f"rerun the sweep: python scripts/snowflake_live_gate.py --sweep-only {ctx.family}")
+        _say(f"rerun the sweep: python scripts/snowflake_live_gate.py --sweep-only {ctx.family}")
     # Objects left behind come first: they need an action whatever else happened.
     if not done.sweep.clean:
         return 3
