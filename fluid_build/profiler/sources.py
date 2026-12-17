@@ -519,13 +519,13 @@ HELD_AS_INSTANTS = frozenset({"DATE", "TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS"
 #: The name of the table a read is held in, on the read's own connection.
 _HELD = "fluid_profile_read"
 
-#: From how many records a file's read stays held in DuckDB (:class:`HeldColumns`). ``None``, the
-#: default, holds no read: every column comes into Python in one read (:func:`_fetch`) and the
-#: connection is closed. A smaller read than a number set here comes into Python whole from the
-#: held table, and its connection is closed. A held read keeps a DuckDB instance of its own (a few megabytes before
-#: any record) and its table for as long as the read lives; while every column is measured in
-#: Python, its columns come into Python as well, so holding costs memory and saves none.
-HOLD_FROM_ROWS: Optional[int] = None
+#: From how many records a file's read is held in DuckDB (:class:`HeldColumns`) and its columns
+#: measured there; ``None`` holds no read. A smaller read runs as it always has: every column comes
+#: into Python in one read (:func:`_fetch`) on DuckDB's own settings, and the connection is closed.
+#: A held read keeps a DuckDB instance of its own and the measuring's working memory, a few tens of
+#: megabytes that a small read's columns in Python do not reach; from about a hundred thousand
+#: records measuring in DuckDB is faster and holds less than the columns in Python would.
+HOLD_FROM_ROWS: Optional[int] = 100_000
 
 
 class HeldColumns(Mapping[str, List[Any]]):
@@ -878,33 +878,37 @@ def _read_file_with_duckdb(path: Path, kind: str, columns: Sequence[str]) -> Sou
         else f"read_parquet({quote_ansi_string_literal(location)})"
     )
     subject = f"{path} could not be read as {kind.upper()}"
-    if HOLD_FROM_ROWS is None:
-        # Holding is off: the read every column comes into Python whole from, and its connection
-        # closed, on DuckDB's own settings.
-        con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none().with_paths(location))
-        try:
+    con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none().with_paths(location))
+    try:
+        if HOLD_FROM_ROWS is None or _count(con, reader) < HOLD_FROM_ROWS:
+            # Not held: the read every column comes into Python whole from, and the connection
+            # closed, on DuckDB's own settings.
             rows, whole = _fetch(con, reader, columns, subject=subject)
-        finally:
-            con.close()
-        return SourceColumns(description=location, row_count=rows, values=whole)
-    con = secure_duckdb_connect(
+            return SourceColumns(description=location, row_count=rows, values=whole)
+    finally:
+        con.close()
+    held_con = secure_duckdb_connect(
         ":memory:",
         allow=DuckDBAllowlist.none().with_paths(location),
         config={"threads": MEASURE_THREADS},
     )
-    values: Mapping[str, List[Any]]
     try:
-        rows, held = _fetch_held(con, reader, columns, subject=subject)
-        if rows >= HOLD_FROM_ROWS:
-            values = held
-        else:
-            # Under the line: every column into Python now, from the held table.
-            values = {name: held[name] for name in held}
-            held.close()
+        rows, held = _fetch_held(held_con, reader, columns, subject=subject)
     except BaseException:
-        con.close()
+        held_con.close()
         raise
-    return SourceColumns(description=location, row_count=rows, values=values)
+    return SourceColumns(description=location, row_count=rows, values=held)
+
+
+def _count(con: Any, reader: str) -> int:
+    """The records *reader* reads (from a Parquet file's metadata), or ``-1`` if it cannot count
+    them: the whole read then runs and reports why, as before."""
+    from fluid_build.providers._duckdb_compat import one_row
+
+    try:
+        return int(one_row(con.execute(f"SELECT count(*) FROM {reader}"))[0])
+    except Exception:  # noqa: BLE001 - the read that follows reports it, by its own rules
+        return -1
 
 
 def _table_reference(alias: str, table: str) -> str:
