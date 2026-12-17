@@ -171,7 +171,7 @@ def _logical(grant: "AccessGrant", written_roles: Set[str]) -> str:
 
 def _unevaluable_scope_warning(who: str, grant: Any) -> str:
     """Why a grant whose scope cannot be read stops every Lakekeeper grant compiling."""
-    if grant.scope.unevaluable == ("[]",):
+    if getattr(grant, "empty_list", False):
         return (
             f"Lakekeeper: the grant to {who} has an empty resources list, which names no table, "
             "so no Lakekeeper grant was compiled, and policy-apply leaves every Lakekeeper "

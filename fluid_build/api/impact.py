@@ -228,13 +228,15 @@ def _consumer_interface(
 # ── governance and target ─────────────────────────────────────────────────────
 
 
-def _grant_key(grant: Any) -> Tuple[str, str, Tuple[str, ...], Tuple[str, ...]]:
-    """A grant's identity; the order its permissions and resources are written in is not."""
+def _grant_key(grant: Any) -> Tuple[str, str, Tuple[str, ...], Tuple[str, ...], bool]:
+    """A grant's identity; the order its permissions and resources are written in is not.
+    ``resources: []`` and a resource written ``"[]"`` are two grants."""
     return (
         grant.principal,
         grant.principal_type,
         tuple(sorted(set(grant.permissions))),
         tuple(sorted(set(grant.resources))),
+        bool(getattr(grant, "empty_list", False)),
     )
 
 
@@ -260,7 +262,8 @@ def _grant_dict(grant: Any, expose_count: int) -> Dict[str, Any]:
         "principal": grant.principal,
         "principal_type": grant.principal_type,
         "permissions": list(grant.permissions),
-        "resources": list(grant.resources),
+        # ``resources: []`` is held as the text "[]" (``grant_resources``); show it as written.
+        "resources": [] if getattr(grant, "empty_list", False) else list(grant.resources),
         "writes": bool(_WRITE_PERMISSIONS & set(grant.permissions)),
         "broad": bool(reasons),
         "broad_because": reasons,
