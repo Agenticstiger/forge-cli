@@ -12,7 +12,7 @@ One contract. Any provider. Full governance. Zero boilerplate.
 
 ### The 11-Stage Pipeline
 
-Every contract is delivered through an 11-stage pipeline. Each stage is a hard gate — non-zero exit halts the sequence. Stages 1–9 are structural (schema mutation + description + cryptographic binding); stages 10–11 are publication + distribution.
+Every contract is delivered through an 11-stage pipeline. Each stage is a hard gate: a non-zero exit halts the sequence. Stages 1 to 9 are structural (schema mutation + description + plan binding); stages 10 and 11 are publication + distribution.
 
 ```
 ┌──────────────── STRUCTURAL ─────────────────┐  ┌─ PUBLICATION ──┐
@@ -31,7 +31,7 @@ Every contract is delivered through an 11-stage pipeline. Each stage is a hard g
 | 3 | `fluid generate artifacts <bundle.tgz>` | Fanout: ODCS + Bitol ODPS v1.0.0 + Open Data Product Specification v4.1 + schedule DAGs + policy bindings. Writes a unified MANIFEST. (`--emit opds` accepted as a deprecated letter-swap alias of `--emit odps`.) |
 | 4 | `fluid validate-artifacts dist/artifacts/` | Re-verifies SHA-256 + per-format schema validators. OPA `conftest` integration for policy tests. |
 | 5 | `fluid diff --exit-on-drift --env <env>` | Compares live warehouse schema against contract and, for a cloud contract whose apply state is reachable (same workdir/`FLUID_STATE_BACKEND` as apply), refreshes that OpenTofu state: a resource changed outside the apply is drift, what the next apply will change is pending. Hard gate — no plan against an unknown baseline. |
-| 6 | `fluid plan --out runtime/plan.json --html` | Emits `bundleDigest` + `planDigest` cryptographic binding fields. `fluid apply` verifies both before any DDL. |
+| 6 | `fluid plan --out runtime/plan.json --html` | Emits `bundleDigest` + `planDigest` binding fields: integrity against accident, not authenticity (unkeyed SHA-256 that anyone who can write `plan.json` can recompute). `fluid apply` verifies both before any DDL. |
 | 7 | `fluid apply --mode <mode> --env <env>` | Six apply modes: `dry-run`, `create-only`, `amend` (default), `amend-and-build`, `replace`, `replace-and-build`. Destructive modes (`replace*`) require `--allow-data-loss` outside dev. A seventh, `reconcile`, deploys nothing (below). |
 | 8 | `fluid policy-apply dist/artifacts/policy/bindings.json --mode enforce` | Enforces IAM/GRANT bindings. Runs AFTER apply (GRANTs need target objects) + BEFORE verify. A `provider: lakekeeper` binding (an Iceberg table with `location.catalog: lakekeeper`) goes to Lakekeeper's management API (`policy/lakekeeper_apply.py`): it reads the table's direct grants, sends only the difference and owns `describe`/`select`/`modify` there, never ownership. The operator-only `FLUID_LAKEKEEPER_*` references sign it in, and `FLUID_LAKEKEEPER_NAMESPACE_ALLOWLIST` (`<warehouse>/<namespace prefix>`, unset allows none) bounds which tables it may change. `--mode check` reads only. |
 | 9 | `fluid verify --strict --env <env>` | Post-apply reconciliation. Catches silent DDL coercions (`TIMESTAMP_NTZ→LTZ`, length truncations, constraint drops). |
@@ -69,7 +69,7 @@ A Databricks expose that asks for data quality monitoring (an SLO, a freshness o
 
 Stage 6 `fluid plan` emits two cryptographic fields in `plan.json`:
 - `bundleDigest` — SHA-256 merkle root of the input bundle's MANIFEST. When input is a `.tgz` this pins the exact bundle.
-- `planDigest` — SHA-256 over the plan body (digest fields masked). Catches tampering between stages 6 and 7.
+- `planDigest`: SHA-256 over the plan body (digest fields masked). Catches an accidental edit or a stale plan between stages 6 and 7. It is unkeyed, so it is integrity against accident, not authenticity: it does not show who made the plan, and a deliberate change can recompute it.
 - `dbtProjects`: the files dbt reads in each dbt build's project (`{build id: {"digest", "files"}}`), under `planDigest`. From a bundle it is the bundle's copy; from a contract file `fluid plan` reads the checkout (`collect_plan_projects`) and does not fail over a project it cannot bind (it records `{"unbound": why}` and warns), except for a dbt build that runs as a Databricks job from a local `repository`: the plan reads that project as the upload does, so a missing project, a symbolic link, an unreadable file or a project over the upload's limits fails the plan (exit 1, `unsupported_binding`), as apply would there. `fluid apply plan.json` checks the checkout against it before anything runs, and the dbt runner and the Databricks upload re-check.
 
 Stage 7 `fluid apply` re-verifies both before any DDL **or build**, on both engine paths, then checks the plan was generated for the requested `--mode` (so `fluid plan --mode X` must match `fluid apply --mode X`). Mismatch → hard-fail with stable events:

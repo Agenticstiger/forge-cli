@@ -107,6 +107,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `binding.properties.comment` on a Snowflake table is now the table's description in its comment,
   in place of the product's description. An object description (`purpose`, `usage`,
   `limitations`) is written as labelled lines, not as the text form of a mapping.
+- The plan digests no longer read as a signature. `fluid plan --out` help, the
+  skip warning of `--no-verify-plan-binding` and the stage table say what they are: unkeyed SHA-256,
+  integrity against an accidental edit or a stale plan, not authenticity. Anyone who can write
+  `plan.json` can recompute them, so they do not show who made a plan. The wording said
+  "tamper" and "cryptographic binding". Behaviour and the event names are unchanged.
 
 ### Security
 

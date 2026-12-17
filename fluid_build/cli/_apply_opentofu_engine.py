@@ -3091,7 +3091,7 @@ def _verify_plan_binding_for_opentofu(args, logger: logging.Logger) -> Optional[
         logger.warning(
             "--no-verify-plan-binding: plan-binding verification was SKIPPED. "
             "This is an emergency escape hatch; the apply may be running "
-            "against a tampered or stale plan. Make sure this is recorded "
+            "against a changed or stale plan. Make sure this is recorded "
             "in the change log."
         )
     try:
