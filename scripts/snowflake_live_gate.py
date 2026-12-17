@@ -416,6 +416,11 @@ def preflight(
             "the working tree has uncommitted changes, so the report would not name what ran; "
             "commit them or pass --allow-dirty"
         )
+    elif facts["dirty"] is None and not allow_dirty:
+        problems.append(
+            "git cannot say whether the working tree is clean (is this a git checkout?), so the "
+            "report would not name what ran; fix git or pass --allow-dirty"
+        )
     if problems:
         return problems, facts
     try:
@@ -548,13 +553,14 @@ def read_junit(report: Path, environ: Optional[Mapping[str, str]] = None) -> Lis
         failure = case.find("failure")
         if failure is None:
             failure = case.find("error")
-        if skipped is not None:
-            reason = scrub(skipped.get("message") or "", environ or {})[:200]
-            cases.append(Case(source, name, "skipped", reason, node=node))
-        elif failure is not None:
+        # A test that skipped and then failed in its teardown has both: the failure wins.
+        if failure is not None:
             cases.append(
                 Case(source, name, "failed", node=node, error_type=_exception_type(failure))
             )
+        elif skipped is not None:
+            reason = scrub(skipped.get("message") or "", environ or {})[:200]
+            cases.append(Case(source, name, "skipped", reason, node=node))
         else:
             cases.append(Case(source, name, "passed", node=node))
     return cases
@@ -1145,7 +1151,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     own, pytest_args = _split_argv(sys.argv[1:] if argv is None else argv)
     args = _parser().parse_args(own)
 
-    if args.sweep_only:
+    if args.sweep_only is not None:
         return _sweep_only(args)
 
     files, problems = discover()

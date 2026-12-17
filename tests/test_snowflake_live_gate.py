@@ -2201,3 +2201,47 @@ class TestASweepThatCannotReadOneKind:
         result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
         assert result.error == "the sweep stopped (RuntimeError)" and conn.closed
         assert conn.statements == ["SELECT CURRENT_ROLE()"]
+
+
+# ---------------------------------------------------------------------------
+# Inputs the gate must not misread
+# ---------------------------------------------------------------------------
+
+
+class TestInputsTheGateMustNotMisread:
+    @pytest.mark.parametrize("given", ["", " "])
+    def test_an_empty_sweep_only_is_refused_and_never_starts_a_full_run(
+        self, run, monkeypatch, capsys, given
+    ):
+        def _no_full_run(*_args, **_kwargs):
+            raise AssertionError("an empty --sweep-only started a full run")
+
+        monkeypatch.setattr(gate, "discover", _no_full_run)
+        assert _main(run, "--sweep-only", given) == 2
+        assert "is not a run id" in capsys.readouterr().err
+        assert run["tiers"] == [] and run["sweeps"] == []
+
+    def test_git_that_cannot_answer_is_not_a_clean_tree(self, tools, monkeypatch):
+        monkeypatch.setattr(gate, "git_state", lambda: {"commit": None, "dirty": None})
+        refused, _ = gate.preflight(_SETTINGS, allow_dirty=False, connect=_connect(_Conn({})))
+        assert any("git cannot say" in p and "--allow-dirty" in p for p in refused)
+        allowed, facts = gate.preflight(_SETTINGS, allow_dirty=True, connect=_connect(_Conn({})))
+        assert allowed == [] and facts["dirty"] is None
+
+    def test_a_skip_that_also_failed_in_its_teardown_is_a_failure_with_its_class(self, tmp_path):
+        report = _junit(
+            tmp_path,
+            _case("tests.iac.test_a", "t1")
+            + _case(
+                "tests.iac.test_a",
+                "t2",
+                '<skipped message="opt-in"/>'
+                "<error message='failed on teardown with \"RuntimeError: boom\"'>trace</error>",
+            ),
+        )
+        cases = gate.read_junit(report)
+        assert [c.status for c in cases] == ["passed", "failed"]
+        assert cases[1].error_type == "RuntimeError"
+        tier = gate.Tier("iac", ("tests/iac/test_a.py",))
+        # Even with skips allowed the tier says why it fails.
+        assert gate.evaluate(tier, cases, allow_skips=True) == ["1 test(s) failed"]
