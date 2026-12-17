@@ -103,14 +103,14 @@ def write_orders(path: Path, rows: int) -> None:
     partial.replace(path)
 
 
-def write_billing(folder: Path, accounts: int) -> Dict[str, int]:
-    """The five billing tables for ``accounts`` accounts; returns each table's row count.
+def write_billing(folder: Path, units: int) -> Dict[str, int]:
+    """The five billing tables for ``units`` accounts; returns each table's row count.
 
     An account has 0 to 6 invoices, an invoice 0 to 4 lines, an account 0 to 2 tickets plus one
     ticket that names no account; 600 products. Same columns, levels and ranges as the test
     contract.
     """
-    accounts = int(accounts)
+    units = int(units)
     folder.mkdir(parents=True, exist_ok=True)
     with closing(_connect()) as con:
         con.execute(f"""
@@ -118,12 +118,12 @@ def write_billing(folder: Path, accounts: int) -> Dict[str, int]:
           SELECT i::INTEGER AS id,
                  (['business','personal'])[1 + (hash(i, 1) % 2)::BIGINT] AS segment,
                  (hash(i, 2) % 101)::INTEGER AS age
-          FROM range(1, {accounts} + 1) t(i);
+          FROM range(1, {units} + 1) t(i);
         CREATE TABLE ticket AS
           SELECT (row_number() OVER (ORDER BY a.id, k))::INTEGER AS ticket_id, a.id AS account_id,
                  (['lo','hi'])[1 + (hash(a.id, k, 3) % 2)::BIGINT] AS severity
           FROM account a, range((hash(a.id, 4) % 3)::BIGINT) r(k)
-          UNION ALL SELECT 2000000000, {accounts} + 500, 'lo';
+          UNION ALL SELECT 2000000000, {units} + 500, 'lo';
         CREATE TABLE invoice AS
           SELECT (row_number() OVER (ORDER BY a.id, k))::INTEGER AS invoice_id,
                  a.id AS account_id,

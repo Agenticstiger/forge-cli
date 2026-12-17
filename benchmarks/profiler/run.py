@@ -174,11 +174,11 @@ def _billing_cases(tables: Path, out: Path, scales: Sequence[int]) -> List[Case]
     billing = tables / "billing"
     if scales and not (billing / "billing.profile-request.yml").exists():  # written last
         data.write_billing_contract(billing)
-    for accounts in scales:
-        folder = billing / f"accounts-{accounts}"
+    for units in scales:
+        folder = billing / f"accounts-{units}"
         counts_file = folder / "counts.json"
         if not counts_file.exists():
-            counts = data.write_billing(folder, accounts)
+            counts = data.write_billing(folder, units)
             partial = counts_file.with_name("counts.json.partial")
             partial.write_text(json.dumps(counts, sort_keys=True), encoding="utf-8")
             partial.replace(counts_file)  # last: the folder's tables are whole
@@ -195,7 +195,7 @@ def _billing_cases(tables: Path, out: Path, scales: Sequence[int]) -> List[Case]
         ]
         cases.append(
             Case(
-                name=f"billing-{accounts}",
+                name=f"billing-{units}",
                 kind="output-checked, 5 related tables, rich request",
                 rows=rows,
                 argv=[
@@ -203,16 +203,16 @@ def _billing_cases(tables: Path, out: Path, scales: Sequence[int]) -> List[Case]
                     "--allow-non-dp-release",
                     "--timings",
                     "--out",
-                    str(out / f"billing-{accounts}.profile.json"),
+                    str(out / f"billing-{units}.profile.json"),
                 ],
                 timed=True,
                 meta={"tables": counts},
             )
         )
-        record = out / f"billing-release-{accounts}.record.json"
+        record = out / f"billing-release-{units}.record.json"
         cases.append(
             Case(
-                name=f"billing-release-{accounts}",
+                name=f"billing-release-{units}",
                 kind="private release, 5 related tables following invoices (3) and lines (2)",
                 rows=rows,
                 argv=[
@@ -228,7 +228,7 @@ def _billing_cases(tables: Path, out: Path, scales: Sequence[int]) -> List[Case]
                     "--release-record",
                     str(record),
                     "--out",
-                    str(out / f"billing-release-{accounts}.profile.json"),
+                    str(out / f"billing-release-{units}.profile.json"),
                 ],
                 timed=False,
                 record=record,
