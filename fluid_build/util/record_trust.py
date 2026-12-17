@@ -46,6 +46,7 @@ from typing import Any, Iterator, Mapping, Optional
 LOG = logging.getLogger(__name__)
 
 FIELD = "trust"
+BOUND = "bound"
 ALGORITHM = "hmac-sha256"
 _FOLDER = "trust"
 _KEY_FILE = "record.key"
@@ -176,6 +177,32 @@ def sign(record: Mapping[str, Any]) -> dict[str, Any]:
             )
         return body
     return {**body, FIELD: {"alg": ALGORITHM, "mac": _mac(key, body)}}
+
+
+def bind(record: Mapping[str, Any], product_id: str, build_id: str) -> dict[str, Any]:
+    """The record with a ``bound`` field naming the product and build it was written for.
+
+    Meant to be called before :func:`sign`, so the check covers it: a record copied into the
+    folder of another product or build then names the wrong one.
+    """
+    return {**record, BOUND: {"product_id": product_id, "build_id": build_id}}
+
+
+def is_bound_to(record: Any, product_id: str, build_id: str) -> bool:
+    """True only if the record's ``bound`` field names exactly this product and build."""
+    if not isinstance(record, Mapping):
+        return False
+    bound = record.get(BOUND)
+    return (
+        isinstance(bound, Mapping)
+        and bound.get("product_id") == product_id
+        and bound.get("build_id") == build_id
+    )
+
+
+def is_trusted_for(record: Any, product_id: str, build_id: str) -> bool:
+    """:func:`is_trusted`, and the record is bound to this product and build."""
+    return is_bound_to(record, product_id, build_id) and is_trusted(record)
 
 
 def is_trusted(record: Any) -> bool:

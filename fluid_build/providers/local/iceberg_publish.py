@@ -21,7 +21,6 @@ import functools
 import hashlib
 import importlib.util
 import ipaddress
-import json
 import logging
 import os
 import re
@@ -368,7 +367,8 @@ def _table_names(expose: Mapping[str, Any]) -> Tuple[str, str]:
 def publish_state(expose: Mapping[str, Any], root: Path, source: str) -> Optional[Tuple[str, str]]:
     """``None`` when the newest publish recorded under ``root`` for the table of
     ``expose`` succeeded and sent exactly the file ``source``, else ``(state, message)``
-    with ``state`` ``no_record``, ``failed`` or ``changed``: the landed file alone says
+    with ``state`` ``no_record``, ``untrusted`` (a record names the table and this machine did not
+    sign it for its build), ``failed`` or ``changed``: the landed file alone says
     nothing about the table.
     """
     names = _rendered(expose, unset="defer")
@@ -379,18 +379,15 @@ def publish_state(expose: Mapping[str, Any], root: Path, source: str) -> Optiona
         "warehouse": names["warehouse"],
         "catalog_uri": names["uri"],
     }
-    newest: Optional[Dict[str, Any]] = None
-    # run ids sort by time, whatever build wrote them
-    for path in sorted(Path(root).glob(".fluid/runs/*/*/runs/*.json"), key=lambda p: p.name):
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if (
-            isinstance(record, dict)
-            and (record.get("facets") or {}).get("iceberg_publish_expose") == mark
-        ):
-            newest = record
+    newest, unused = _newest_publish(root, mark)
+    if unused is not None:  # newer than any publish this machine signed, or the only one
+        from fluid_build.build_runners._state import shown_record_name
+
+        return (
+            "untrusted",
+            f"a publish record of {table}{shown_record_name(unused)} was found that this machine "
+            "did not sign for its build, so it is not used; the table is not checkable from it",
+        )
     if newest is None:
         return "no_record", f"no publish of {table} is recorded beside this contract"
     if newest.get("state") != "succeeded":
@@ -399,6 +396,39 @@ def publish_state(expose: Mapping[str, Any], root: Path, source: str) -> Optiona
     if sent != _sha256(source):
         return "changed", f"the file was written again after the last publish of {table}"
     return None
+
+
+def _newest_publish(
+    root: Path, mark: Mapping[str, Any]
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """The newest usable publish record of the table in ``mark`` under ``root``, and the file
+    name of a record of that table found newer than it (or with none) and not used.
+
+    Newest first, run ids sort by time whatever build wrote them. Only a record this machine
+    signed for the product and build whose folder holds it counts; one that names the table
+    and does not is remembered by its file name, to say why no publish is used.
+    """
+    from fluid_build.build_runners._state import read_usable_record
+
+    unused: Optional[str] = None
+    found = sorted(Path(root).glob(".fluid/runs/*/*/runs/*.json"), key=lambda p: p.name)
+    for path in reversed(found):
+        record, _checked = read_usable_record(path, path.parts[-4], path.parts[-3])
+        if record is None:
+            if unused is None and _names_table(path, mark):
+                unused = path.name
+            continue
+        if (record.get("facets") or {}).get("iceberg_publish_expose") == mark:
+            return record, unused
+    return None, unused
+
+
+def _names_table(path: Path, mark: Mapping[str, Any]) -> bool:
+    """Whether the record at ``path`` (whatever its signature) is a publish of the table in ``mark``."""
+    from fluid_build.build_runners._state import read_record_file
+
+    record = read_record_file(path)
+    return record is not None and (record.get("facets") or {}).get("iceberg_publish_expose") == mark
 
 
 def _sha256(path: str) -> Optional[str]:
