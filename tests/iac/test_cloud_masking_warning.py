@@ -1,15 +1,15 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""``policy.privacy.masking`` on an AWS, GCP or Snowflake expose: a note, never a refusal.
+"""``policy.privacy.masking`` on an AWS or GCP expose: a note, never a refusal.
 
 Only forge-cli's DuckDB acquisition runner masks, at landing, before the rows leave the machine
-(``build_runners/_masking.py``). A dbt model or embedded SQL that writes an AWS, GCP or
-Snowflake expose applies nothing, and Snowflake has no acquisition loader at all. The contract
-still validates, plans and emits (nothing breaks), so ``fluid validate`` says so and names the
-columns in its notes, and ``fluid plan`` prints the same text. A note, because ``fluid ship``
-runs ``fluid validate --strict``, which does not fail on a note and does on a warning.
-Databricks refuses the same declaration; that gate is pinned below as unchanged.
+(``build_runners/_masking.py``). A dbt model or embedded SQL that writes an AWS or GCP expose
+applies nothing. The contract still validates, plans and emits (nothing breaks), so
+``fluid validate`` says so and names the columns in its notes, and ``fluid plan`` prints the
+same text. A note, because ``fluid ship`` runs ``fluid validate --strict``, which does not fail
+on a note and does on a warning. Databricks and Snowflake refuse the same declaration; those
+gates are pinned below as unchanged and new.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from fluid_build.iac.providers import databricks as dbx
 
 pytestmark = pytest.mark.unit
 
-PLATFORMS = ["aws", "gcp", "snowflake"]
+PLATFORMS = ["aws", "gcp"]
 
 _LOCATIONS: Dict[str, Dict[str, Any]] = {
     "aws": {
@@ -157,11 +157,6 @@ _NOTES = {
         "The build that writes this expose must treat these columns; fluid verify checks the "
         "landed values. An acquisition build on DuckDB applies it at landing."
     ),
-    ("snowflake", True): (
-        "exposes[members]: snowflake does not apply the declared policy.privacy.masking "
-        "(phone). The build that writes this expose must treat these columns; fluid verify "
-        "checks the landed values."
-    ),
     ("aws", False): (
         "exposes[members]: aws does not apply the declared policy.privacy.masking (phone). "
         "No build in this contract writes this expose: whatever lands its rows must treat "
@@ -174,21 +169,12 @@ _NOTES = {
         "these columns; fluid verify checks the landed values. An acquisition build on DuckDB "
         "applies it at landing."
     ),
-    ("snowflake", False): (
-        "exposes[members]: snowflake does not apply the declared policy.privacy.masking "
-        "(phone). No build in this contract writes this expose: whatever lands its rows must "
-        "treat these columns; fluid verify checks the landed values."
-    ),
 }
 
 _FIXES = {
     ("aws", True): (
         "Treat these columns in the build that writes this expose, or land it with an "
         "acquisition build on DuckDB where the platform has one; fluid verify checks the "
-        "landed values."
-    ),
-    ("snowflake", True): (
-        "Treat these columns in the build that writes this expose; fluid verify checks the "
         "landed values."
     ),
 }
@@ -210,7 +196,7 @@ def _warns(platform: str, text: str, *, writer: bool = True) -> bool:
 def test_the_text_names_the_columns_and_gives_the_hint_only_where_one_exists(platform):
     found = masking_notes(_contract(platform, "dbt"))
     assert found == [_expected(platform)]
-    assert ("DuckDB" in found[0]) == (platform != "snowflake")
+    assert "DuckDB" in found[0]
     assert "+4416" not in found[0]
 
 
@@ -277,13 +263,15 @@ def test_a_duckdb_acquisition_writer_is_not_noted_on_aws_and_gcp(tmp_path, capsy
     assert "policy.privacy.masking" not in output
 
 
-def test_a_duckdb_acquisition_writer_is_still_noted_on_snowflake(tmp_path, capsys):
-    """No acquisition loader writes a Snowflake table: nothing lands masked rows there."""
-    path = _write(tmp_path, _contract("snowflake", "acq"))
-    code = main(["validate", path])
-    assert code == 0
-    output = _flat(capsys)
-    assert _warns("snowflake", output)
+def test_snowflake_is_refused_where_aws_and_gcp_are_noted(tmp_path, capsys):
+    """No build writes masked rows to a Snowflake table, so the declaration is an error."""
+    for builds in (("dbt",), ("acq",), ()):
+        contract = _contract("snowflake", *builds)
+        assert masking_notes(contract) == []
+        code = main(["validate", _write(tmp_path, contract)])
+        output = _flat(capsys)
+        assert code != 0
+        assert "policy.privacy.masking" in output and "columnRestrictions" in output
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -316,15 +304,6 @@ def test_a_build_that_outputs_another_expose_is_not_a_writer(tmp_path, capsys, p
     assert code == 0
     output = _flat(capsys)
     assert "policy.privacy.masking" not in output
-
-
-def test_on_snowflake_a_build_that_outputs_another_expose_is_not_a_writer_either():
-    builds = [_build("snowflake", "dbt", outputs=["something_else"], bid="models")]
-    assert masking_notes(_contract("snowflake", builds=builds)) == [
-        _expected("snowflake", writer=False)
-    ]
-    builds.append(_build("snowflake", "sql", outputs=["members"], bid="load"))
-    assert masking_notes(_contract("snowflake", builds=builds)) == [_expected("snowflake")]
 
 
 def test_one_note_per_expose_and_each_names_its_own_columns():
