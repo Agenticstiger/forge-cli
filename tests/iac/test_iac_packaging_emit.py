@@ -140,7 +140,7 @@ def _snowflake_contract(packaging: Dict[str, Any] | None = None) -> Dict[str, An
                 "exposeId": "orders",
                 "binding": {
                     "platform": "snowflake",
-                    "format": "table",
+                    "format": "snowflake_table",
                     "location": {
                         "database": "SALES_POOL",
                         "schema": "ORDERS_CDP",
