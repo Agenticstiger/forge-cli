@@ -370,7 +370,7 @@ REGISTRY: Dict[Site, Tuple[str, str]] = {
         NOT_A_CONTRACT,
         "state, run records, replay markers, dbt and dlt project files",
         *_site("build_runners/_replay.py", "list_dirty_products"),
-        *_site("build_runners/_state.py", "_read_json"),
+        *_site("build_runners/_state.py", "_read_json", "read_record_file"),
         # The .owner marker of a dead-letter folder: a few bytes of JSON its writer made.
         *_site("build_runners/_retention.py", "read_owner_marker"),
         # A local Spark run's own record and status (run.json, status.json) under .fluid.
