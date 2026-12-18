@@ -1094,6 +1094,10 @@ _SAFE_CONNECTION_KEYS: frozenset = frozenset(
 # in depth — catches operators who put a token into ``host`` by accident).
 _SECRET_VALUE_RE = re.compile(r"(?i)(password|secret|token|key|credential|bearer)")
 
+# The ``user:password@`` of a URL, which a connection's ``url`` or ``endpoint`` may carry
+# and which none of the words above names.
+_URL_USERINFO_RE = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.\-]*://)[^/\s?#@]*@")
+
 
 # FLUID source ``kind`` (lowercase, snake_case per FLUID schema) →
 # DMM SourceSystem / InputPort ``type`` (TitleCase per DMM enum).
@@ -1166,13 +1170,18 @@ def redact_source_connection(connection: Mapping[str, Any]) -> Dict[str, Any]:
     FLUID's ``{{ env.X }}`` placeholders are passed through verbatim;
     we never resolve them client-side. The catalog records "host comes
     from env var X" as the connection metadata, not the resolved value.
+
+    A URL is sent without its user and password: ``postgresql://reader:pw@db/branch`` is
+    ``postgresql://db/branch``. A placeholder resolved to such a URL is held to the same rule.
     """
     safe: Dict[str, Any] = {}
     for key, value in connection.items():
         if key not in _SAFE_CONNECTION_KEYS:
             continue
-        if isinstance(value, str) and _SECRET_VALUE_RE.search(value):
-            continue
+        if isinstance(value, str):
+            if _SECRET_VALUE_RE.search(value):
+                continue
+            value = _URL_USERINFO_RE.sub(r"\g<scheme>", value)
         safe[key] = value
     return safe
 
