@@ -225,8 +225,12 @@ def build_output_exposes(
                 by_stage_name.setdefault(expose_id, expose)  # type: ignore[arg-type]
         return [by_stage_name[n] for n in dict.fromkeys(stage_outputs) if n in by_stage_name]
     # An expose that declares an outside producer is not one this build writes: it is left out
-    # of the guess, so a build that names no outputs still writes the exposes beside it.
-    exposes = [e for e in exposes if not declares_external_producer(e)]
+    # of the guess, so a build that names no outputs still writes the exposes beside it. A
+    # ``kind: data_profile`` expose is never one either: it holds statistics a profile run
+    # writes, never a build's rows (``fluid_build.data_profile``).
+    exposes = [
+        e for e in exposes if not declares_external_producer(e) and e.get("kind") != "data_profile"
+    ]
     if len(exposes) > 1:
         raise BuildOutputsError(
             code="build_outputs_undeclared",

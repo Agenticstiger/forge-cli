@@ -632,7 +632,9 @@ def landed_expose(ctx: Any) -> Dict[str, Any]:
         resolved = build_output_exposes(ctx.contract, build)
         if resolved:
             return resolved[0]
-    return exposes[0] if exposes else {}
+    # A data profile holds statistics, never a build's rows, so it is never the fallback.
+    landable = [e for e in exposes if e.get("kind") != "data_profile"]
+    return landable[0] if landable else {}
 
 
 def enforce_schema_policy_or_raise(ctx: Any, runner: Any) -> None:

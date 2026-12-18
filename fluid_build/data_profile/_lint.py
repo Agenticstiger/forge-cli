@@ -895,10 +895,22 @@ def provider_refusals(contract: Any) -> List[Finding]:
     for b, build in enumerate(_list(contract.get("builds"))):
         if not isinstance(build, Mapping):
             continue
+        stages = _mapping(build.get("properties")).get("stages")
+        if profiles and not _list(build.get("outputs")) and not _list(stages):
+            # Which expose a build without outputs writes is a guess, and a guess must
+            # never be the profile, so beside one every build says what it writes.
+            found.append(
+                Finding(
+                    "error",
+                    ("builds", b, "outputs"),
+                    "is not declared, and the contract has a data_profile, which no build "
+                    "may write: a build without outputs would land wherever it is guessed",
+                    "list the exposeIds this build writes in outputs",
+                )
+            )
         named = [
             (("builds", b, "outputs", o), out) for o, out in enumerate(_list(build.get("outputs")))
         ]
-        stages = _mapping(build.get("properties")).get("stages")
         for s, stage in enumerate(_list(stages)):
             for o, out in enumerate(_list(_mapping(stage).get("outputs"))):
                 named.append((("builds", b, "properties", "stages", s, "outputs", o), out))

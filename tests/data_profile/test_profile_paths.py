@@ -433,3 +433,45 @@ def test_a_column_the_source_masks_is_not_profiled():
     }
     errors = [f.pointer for f in lint_contract(doc) if f.severity == "error"]
     assert errors == ["/exposes/1/profile/columns/2/name"]
+
+
+def _external_source(doc: Dict[str, Any]) -> Dict[str, Any]:
+    source = doc["exposes"][0]
+    source.update(kind="topic", producer={"kind": "external"})
+    source["binding"] = {
+        "platform": "kafka",
+        "format": "kafka_topic",
+        "location": {"topic": "loans"},
+    }
+    return doc
+
+
+def test_a_build_without_outputs_is_refused_beside_a_profile(tmp_path, capsys, monkeypatch):
+    from fluid_build.cli import main
+    from fluid_build.data_profile import lint_contract
+
+    doc = _external_source(_with_build())
+    del doc["builds"][0]["outputs"]
+    assert "/builds/0/outputs" in [f.pointer for f in lint_contract(doc) if f.severity == "error"]
+    monkeypatch.chdir(tmp_path)
+    path = _write(tmp_path, doc)
+    rc = main(["apply", str(path), "--mode", "amend-and-build", "--yes"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert rc == 1 and "ERR_DATA_PROFILE_BINDING_REFUSED" in text, text
+    assert not (tmp_path / "data" / "profiles").exists()
+
+
+def test_no_guess_lands_a_build_in_a_profile():
+    from types import SimpleNamespace
+
+    from fluid_build.build_runners._acquisition_common import landed_expose
+    from fluid_build.util.contract import build_output_exposes
+
+    doc = _external_source(_with_build())
+    del doc["builds"][0]["outputs"]
+    assert build_output_exposes(doc, doc["builds"][0]) == []
+    ctx = SimpleNamespace(contract=doc, build_id="load_loans")
+    assert landed_expose(ctx).get("kind") != "data_profile"
+    doc["exposes"].reverse()
+    ctx = SimpleNamespace(contract=doc, build_id="not_listed")
+    assert landed_expose(ctx).get("kind") != "data_profile"
