@@ -28,7 +28,7 @@ import yaml
 
 import fluid_build
 from fluid_build.cli.core import FluidCLIError
-from tests.cli.test_forge_writes_in_place import _KEPT, _kept, _link, garden  # noqa: F401 - fixture
+from tests.cli.test_forge_writes_in_place import _kept, _link, garden  # noqa: F401 - fixture
 
 pytestmark = [
     pytest.mark.unit,
