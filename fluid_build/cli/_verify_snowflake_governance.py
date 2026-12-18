@@ -459,8 +459,57 @@ def _apply_creates(expose: Mapping[str, Any]) -> bool:
     return isinstance(location, Mapping) and _expose_view_statement(location) is not None
 
 
+def _column_tag_findings(
+    query: Query, database: str, qualified: str, expected: Mapping[str, Mapping[str, str]]
+) -> List[Dict[str, str]]:
+    """What the table's columns lack of ``expected`` (``{column: {TAG: value}}``), read from
+    ``TAG_REFERENCES_ALL_COLUMNS``. The column name is compared as written, the tag name
+    upper-cased. A column also reads the tags its table, schema and database set (inherited,
+    ``LEVEL`` other than ``COLUMN``): apply sets each tag on the column itself, so only those
+    count."""
+    from fluid_build.iac.providers.snowflake_tags import shown_name
+    from fluid_build.providers._sql_safety import validate_ident
+
+    rows = _read(
+        query,
+        "the columns' tags",
+        "SELECT COLUMN_NAME, TAG_NAME, TAG_VALUE, LEVEL FROM TABLE("
+        f'"{validate_ident(database)}".INFORMATION_SCHEMA.TAG_REFERENCES_ALL_COLUMNS(%s, %s))',
+        [qualified, "table"],
+    )
+    live: Dict[str, Dict[str, str]] = {}
+    for column, name, value, level in (tuple(r)[:4] for r in rows):
+        if str(level or "").upper() != "COLUMN":
+            continue
+        live.setdefault(str(column or ""), {})[str(name or "").upper()] = (
+            "" if value is None else str(value)
+        )
+    findings = []
+    for column, tags in expected.items():
+        shown = shown_name(column)
+        for name, value in sorted(tags.items()):
+            got = live.get(column, {}).get(name.upper())
+            if got is None:
+                findings.append(
+                    {
+                        "message": f"column {shown}: tag {name} is not on the column (expected {value!r})"
+                    }
+                )
+            elif got != value:
+                findings.append(
+                    {
+                        "message": f"column {shown}: tag {name} is {got!r}, the contract gives {value!r}"
+                    }
+                )
+    return findings
+
+
 def _tags_dimension(
-    query: Query, database: str, qualified: str, expected: Mapping[str, str]
+    query: Query,
+    database: str,
+    qualified: str,
+    expected: Mapping[str, str],
+    columns: Optional[Mapping[str, Mapping[str, str]]] = None,
 ) -> Dict[str, Any]:
     from fluid_build.providers._sql_safety import validate_ident
 
@@ -484,14 +533,33 @@ def _tags_dimension(
             findings.append({"message": f"tag {name} is not on the table (expected {value!r})"})
         elif got != value:
             findings.append({"message": f"tag {name} is {got!r}, the contract gives {value!r}"})
+    unread = ""
+    if columns:
+        try:
+            findings.extend(_column_tag_findings(query, database, qualified, columns))
+        except GovernanceReadError as exc:
+            if not findings:
+                raise  # nothing else to report: the row is skipped as not checked
+            unread = f"the columns' tags were not read ({exc})"
     if findings:
+        message = f"{len(findings)} tag(s) are missing or differ"
+        if unread:
+            message += "; the columns' tags were not read"
+            findings.append({"message": unread})
         return {
             "status": "fail",
-            "message": f"{len(findings)} tag(s) are missing or differ",
+            "message": message,
             "findings": findings,
             "fix": "Run fluid apply after the last build (its default mode runs none), or have "
             "the build replace the table with COPY TAGS: a CREATE OR REPLACE (a dbt table) "
             "drops the tags apply set",
+        }
+    if columns:
+        count = sum(len(tags) for tags in columns.values())
+        return {
+            "status": "pass",
+            "message": f"the table carries every tag ({len(expected)}) and its columns carry "
+            f"every column tag ({count})",
         }
     return {
         "status": "pass",
@@ -507,11 +575,12 @@ def _attribution_tags(
     qualified: str,
 ) -> Optional[Dict[str, Any]]:
     """The ``tags`` row of an expose that declares governance: every tag apply sets on the
-    expose's table or view (``iac/providers/snowflake_tags.py``). ``None`` when apply sets no
-    tag (the product owns no schema), skipped on a relation apply does not create: a view
-    without a body, or an Iceberg table in a Glue or REST catalog (its build creates both)."""
+    expose's table or view, and on the columns of a table (``iac/providers/snowflake_tags.py``).
+    ``None`` when apply sets no tag (the product owns no schema), skipped on a relation apply
+    does not create: a view without a body, or an Iceberg table in a Glue or REST catalog (its
+    build creates both)."""
     from fluid_build.iac.providers.snowflake_platform import is_snowflake_iceberg
-    from fluid_build.iac.providers.snowflake_tags import expose_tags
+    from fluid_build.iac.providers.snowflake_tags import expose_column_tags, expose_tags
 
     expected = expose_tags(contract, expose)
     if not expected or not _product_owns_a_schema(contract):
@@ -526,7 +595,9 @@ def _attribution_tags(
             "status": "skip",
             "message": f"fluid apply does not create {what}, so it sets no tag on it",
         }
-    return _tags_dimension(query, database, qualified, expected)
+    # A view, and a table apply does not write, have no column tags to expect.
+    columns = expose_column_tags(contract, expose)
+    return _tags_dimension(query, database, qualified, expected, columns)
 
 
 # -- the dimensions -----------------------------------------------------------------------
