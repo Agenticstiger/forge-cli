@@ -12,9 +12,9 @@
   must support equality deletes (Spark, Trino, Flink and DuckDB do; PyIceberg does not yet), and
   compaction folds them into the data files. The local provider's Iceberg publish, which writes
   through PyIceberg, refuses a table that holds them before it writes anything. `fluid validate`,
-  and `plan`, `apply`, `genie` and `generate flink` before they read the contract, refuse `apply`
-  when a table it writes has no key column, and on Kafka Connect, a bring-your-own Debezium build
-  or any other engine, which would append every change.
+  `plan`, `apply`, `genie` and `generate flink` refuse `sink.changes: apply` when a table it
+  writes has no key column, and on Kafka Connect, a bring-your-own Debezium build or any other
+  engine, each of which would append every change.
 
 ### Upgrade notes
 
