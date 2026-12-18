@@ -42,6 +42,7 @@ them.
 
 from __future__ import annotations
 
+import bisect
 import re
 from dataclasses import dataclass, replace
 from typing import Any, FrozenSet, Iterator, List, Mapping, Optional, Tuple
@@ -357,27 +358,38 @@ def _placeholder(value: str, parts: Path) -> Optional[str]:
         return None
     # In a `code span` a <...> is a command's metavariable (`fluid <verb> --env x`), not a gap.
     text = _CODE_SPAN.sub(" ", value)
-    for match in _ANGLE.finditer(text):
-        if match.group(1).strip().lower() in _HTML_TAGS or _in_key_template(text, match):
-            continue
-        return match.group(0)
+    slots = [m for m in _ANGLE.finditer(text) if m.group(1).strip().lower() not in _HTML_TAGS]
+    if not slots:
+        return None
+    templates = _key_template_spans(text)
+    starts = [start for start, _ in templates]
+    for match in slots:
+        at = bisect.bisect_right(starts, match.start()) - 1
+        if at < 0 or match.start() >= templates[at][1]:
+            return match.group(0)
     return None
 
 
-def _in_key_template(text: str, match: "re.Match[str]") -> bool:
-    """Whether the ``<...>`` at *match* is a slot of a key template such as ``EDG-<site_id>-<yyyymmdd>``.
+#: Any ``<...>`` that can stand in a key (``<GP|OC>``, ``<a or b>``), not only what ``_ANGLE`` reports.
+_ANY_SLOT = re.compile(r"<[^<>\n]{1,60}>")
+#: A word that is a key template once its slots are taken out: letters, digits and the joiners
+#: ``-``, ``_`` and ``.``, with at least one letter or digit left (``EDG--``, ``S3_C``). A word that
+#: keeps ``:``, ``/``, ``@``, ``=`` or other punctuation is an address or a path (``s3://<bucket>``).
+_TEMPLATE_WORD = re.compile(r"(?=[A-Za-z0-9_.-]*[A-Za-z0-9])[A-Za-z0-9_.-]+")
 
-    A template joins its slots to literal text with no space between them: the word around
-    the match, with every ``<...>`` taken out, still holds a letter or a digit (``EDG--``).
-    A stand-in has none: ``<your-team>``, ``<domain>.<name>`` and ``<team>,`` leave only
-    punctuation.
+
+def _key_template_spans(text: str) -> "list[tuple[int, int]]":
+    """The spans of the whitespace-separated words of *text* that are key templates.
+
+    One pass over the string, so the cost is linear however many slots it holds. A slot may hold
+    spaces (``<route_id or edge_id>``), so the slots are masked before the text is split.
     """
-    start, end = match.start(), match.end()
-    while start > 0 and not text[start - 1].isspace():
-        start -= 1
-    while end < len(text) and not text[end].isspace():
-        end += 1
-    return any(ch.isalnum() for ch in _ANGLE.sub("", text[start:end]))
+    masked = _ANY_SLOT.sub(lambda m: "\0" * len(m.group(0)), text)
+    spans = []
+    for word in re.finditer(r"\S+", masked):
+        if "\0" in word.group(0) and _TEMPLATE_WORD.fullmatch(word.group(0).replace("\0", "")):
+            spans.append(word.span())
+    return spans
 
 
 def _placeholder_values(contract: Mapping[str, Any]) -> Iterator[LintFinding]:
