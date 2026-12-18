@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import FrameType
-from typing import Any, Optional, Set, Union
+from typing import Any, List, Optional, Set, Union
 
 from fluid_build._path_policy import FORBIDDEN_PATHS
 
@@ -323,15 +323,19 @@ class SecurePathValidator:
 _BUNDLE_EXTENSIONS = (".tgz", ".tar.gz")
 
 
-def output_path_leads_outside(refused: OSError, path: Union[str, Path]) -> FluidCLIError:
+def output_path_leads_outside(
+    refused: OSError, path: Union[str, Path], *, suggestions: Optional[List[str]] = None
+) -> FluidCLIError:
     """The error for an output ``path`` that ``util/own_files`` refused to reach: a folder link
-    on the way leads outside the working folder (``refused`` says which)."""
+    on the way leads outside the working folder (``refused`` says which). ``suggestions``
+    replaces the fixes for a path the operator does not name directly."""
     return FluidCLIError(
         1,
         "output_path_leads_outside",
         str(refused),
         context={"path": str(path)},
-        suggestions=[
+        suggestions=suggestions
+        or [
             "Remove the link, or point it at a folder inside the working folder",
             "Name the folder the link leads to directly, as an absolute path",
         ],
