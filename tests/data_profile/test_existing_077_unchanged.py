@@ -103,7 +103,7 @@ def before(monkeypatch: pytest.MonkeyPatch):
     def switch() -> None:
         monkeypatch.setattr(FluidSchemaManager, "_load_bundled_schemas", load)
         monkeypatch.setattr(data_profile, "lint_contract", lambda contract: [])
-        monkeypatch.setattr(data_profile, "binding_refusals", lambda contract: [])
+        monkeypatch.setattr(data_profile, "provider_refusals", lambda contract: [])
 
     return switch
 

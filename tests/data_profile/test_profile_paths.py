@@ -333,3 +333,103 @@ def test_policy_check_asks_no_dq_rule_of_a_profile():
     result = SchemaBasedPolicyEngine(_base()).enforce_all()
     profile = [v for v in result.violations if v.expose_id == "loans_profile"]
     assert not any("freshness" in v.message for v in profile)
+
+
+# -- the judge's round: what still made a table or landed rows --------------------------------
+
+
+@pytest.mark.parametrize(
+    "binding, pointer",
+    [
+        (
+            {
+                "platform": "aws",
+                "format": "json",
+                "location": {"bucket": "b", "path": "p/", "database": "lib", "table": "t"},
+            },
+            "/exposes/1/binding/location/database",
+        ),
+        (
+            {
+                "platform": "gcp",
+                "format": "json",
+                "location": {"project": "p", "dataset": "circ", "table": "t"},
+            },
+            "/exposes/1/binding/location/dataset",
+        ),
+        (
+            {"platform": "local", "format": "json", "location": {"path": "p/", "table": "t"}},
+            "/exposes/1/binding/location/table",
+        ),
+        (
+            {
+                "platform": "aws",
+                "format": "json",
+                "location": {"bucket": "b", "path": "p/"},
+                "governance": {"lakeFormation": {"grants": []}},
+            },
+            "/exposes/1/binding/governance",
+        ),
+        (
+            {"platform": "aws", "format": "json", "location": "s3://b/p/"},
+            "/exposes/1/binding/location",
+        ),
+    ],
+)
+def test_a_profile_binding_is_a_file_location_and_nothing_else(tmp_path, capsys, binding, pointer):
+    from fluid_build.cli import main
+    from fluid_build.data_profile import lint_contract
+
+    doc = _base()
+    doc["exposes"][1]["binding"] = binding
+    assert pointer in [f.pointer for f in lint_contract(doc) if f.severity == "error"]
+    path = _write(tmp_path, doc)
+    rc = main(["generate", "iac", str(path), "--out", str(tmp_path / "iac")])
+    assert rc == 1
+    assert "ERR_DATA_PROFILE_BINDING_REFUSED" in " ".join(capsys.readouterr().out.split())
+    assert not (tmp_path / "iac" / "main.tf.json").exists()
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_no_build_writes_a_profile(tmp_path, capsys, monkeypatch, staged):
+    from fluid_build.cli import main
+    from fluid_build.data_profile import lint_contract
+
+    doc = _with_build()
+    if staged:
+        doc["builds"][0].update(
+            pattern="multi-stage",
+            outputs=[],
+            properties={
+                "stages": [
+                    {
+                        "name": "land",
+                        "pattern": "embedded-logic",
+                        "properties": {"sql": "SELECT 1 AS x"},
+                        "outputs": ["loans_profile"],
+                    }
+                ]
+            },
+        )
+        pointer = "/builds/0/properties/stages/0/outputs/0"
+    else:
+        doc["builds"][0]["outputs"] = ["loans", "loans_profile"]
+        pointer = "/builds/0/outputs/1"
+    assert pointer in [f.pointer for f in lint_contract(doc) if f.severity == "error"]
+    monkeypatch.chdir(tmp_path)
+    path = _write(tmp_path, doc)
+    rc = main(["apply", str(path), "--mode", "amend-and-build", "--yes"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert rc == 1 and "ERR_DATA_PROFILE_BINDING_REFUSED" in text, text
+    assert not (tmp_path / "data" / "profiles").exists()
+
+
+def test_a_column_the_source_masks_is_not_profiled():
+    from fluid_build.data_profile import lint_contract
+
+    doc = _base()
+    doc["exposes"][0]["policy"] = {
+        "privacy": {"masking": [{"column": "branch", "strategy": "hash"}]}
+    }
+    errors = [f.pointer for f in lint_contract(doc) if f.severity == "error"]
+    assert errors == ["/exposes/1/profile/columns/2/name"]

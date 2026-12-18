@@ -107,8 +107,17 @@ _IDENTIFYING = frozenset({"pii", "phi", "tokenized", "pseudonymized", "encrypted
 
 #: Where a profile's states may be stored: JSON documents in a file location the platform
 #: provisions as one (a bucket on aws and gcp, a directory on local), never a table.
-PROFILE_PLATFORMS = ("local", "aws", "gcp")
 PROFILE_FORMATS = ("json",)
+#: The location keys each platform stores a profile's states under: a bucket and a path
+#: (local: a path). Any other key names a database, a dataset, a table or a catalog.
+PROFILE_LOCATION_KEYS: Dict[str, Tuple[str, ...]] = {
+    "local": ("path",),
+    "aws": ("bucket", "path", "region"),
+    "gcp": ("bucket", "path", "project", "region"),
+}
+PROFILE_PLATFORMS = tuple(PROFILE_LOCATION_KEYS)
+#: The binding keys a profile may carry; the rest configure tables, catalogs or grants.
+PROFILE_BINDING_KEYS = frozenset({"platform", "format", "location", "principals", "tags", "labels"})
 
 
 @dataclass(frozen=True)
@@ -742,7 +751,24 @@ class _Expose:
         for a reader, so two spellings of one identity are one."""
         from fluid_build.providers._access_grants import ReaderRuleError
 
-        authz = _mapping(_mapping(self.source.get("policy")).get("authz"))
+        source_policy = _mapping(self.source.get("policy"))
+        masked = {
+            rule.get("column")
+            for rule in _list(_mapping(source_policy.get("privacy")).get("masking"))
+            if isinstance(rule, Mapping) and isinstance(rule.get("column"), str)
+        }
+        reported: Set[str] = set()
+        for where, name in self._read():
+            if name in masked and name not in reported:
+                reported.add(name)
+                self.error(
+                    where,
+                    f"{name!r} is masked on the source before it lands, so its stored values "
+                    "are stand-ins (digests, tokens, distorted values) the profile would "
+                    "publish as labels, buckets or sums",
+                    "leave the column out of the profile, or profile it as the entity",
+                )
+        authz = _mapping(source_policy.get("authz"))
         raw = authz.get("columnRestrictions")
         if not isinstance(raw, list) or not raw:
             return
@@ -844,43 +870,110 @@ def _who(raw: Any, mapping: Mapping[str, Tuple[str, ...]]) -> _Who:
     return _Who(frozenset(ids), frozenset(domains))
 
 
-def binding_refusals(contract: Any) -> List[Finding]:
-    """One error for each ``kind: data_profile`` expose whose binding is not a JSON file
-    location on a platform in :data:`PROFILE_PLATFORMS`.
+def provider_refusals(contract: Any) -> List[Finding]:
+    """One error for each way a provider, an emitter or a build runner would treat a
+    ``kind: data_profile`` expose as a table or land rows in it.
 
-    Every planner and emitter reads a binding by its platform and format, not by the
-    expose's kind, so a profile bound to a table format would be planned as an empty
-    table. This is the one check that keeps it from them: ``fluid validate`` reports it,
-    and the gate every plan, apply and module build passes refuses it.
+    They read a binding by its platform, format and location keys, never by the
+    expose's kind, and a build by its ``outputs``. So a profile's binding is a JSON file
+    location and nothing else (:data:`PROFILE_BINDING_KEYS`, :data:`PROFILE_LOCATION_KEYS`:
+    a key that names a database, a dataset or a table makes an emitter create one, and
+    ``governance`` grants readers the restriction check never sees), and no build writes
+    it. ``fluid validate`` reports these, and the gate every plan, apply and module build
+    passes refuses them, before any provider sees the contract.
     """
     if not isinstance(contract, Mapping):
         return []
     found: List[Finding] = []
+    profiles: Dict[str, int] = {}
     for index, expose in enumerate(_list(contract.get("exposes"))):
         if not isinstance(expose, Mapping) or expose.get("kind") != KIND:
             continue
-        binding = _mapping(expose.get("binding"))
-        platform, fmt = binding.get("platform"), binding.get("format")
-        if platform not in PROFILE_PLATFORMS:
-            found.append(
-                Finding(
-                    "error",
-                    ("exposes", index, "binding", "platform"),
-                    f"a data_profile stores JSON profile states in a file location, and "
-                    f"platform {platform!r} would provision something else for it",
-                    f"bind it to {', '.join(PROFILE_PLATFORMS)} with format: json",
+        if isinstance(expose.get("exposeId"), str):
+            profiles.setdefault(expose["exposeId"], index)
+        found.extend(_binding_refusals(index, _mapping(expose.get("binding"))))
+    for b, build in enumerate(_list(contract.get("builds"))):
+        if not isinstance(build, Mapping):
+            continue
+        named = [
+            (("builds", b, "outputs", o), out) for o, out in enumerate(_list(build.get("outputs")))
+        ]
+        stages = _mapping(build.get("properties")).get("stages")
+        for s, stage in enumerate(_list(stages)):
+            for o, out in enumerate(_list(_mapping(stage).get("outputs"))):
+                named.append((("builds", b, "properties", "stages", s, "outputs", o), out))
+        for where, out in named:
+            if isinstance(out, str) and out in profiles:
+                found.append(
+                    Finding(
+                        "error",
+                        where,
+                        f"names the data_profile {out!r}, so the build would land its rows in "
+                        "the profile's location, which publishes statistics and never a row",
+                        "write the source expose the profile reads, and leave the profile "
+                        "out of every build's outputs",
+                    )
                 )
+    return found
+
+
+def _binding_refusals(index: int, binding: Mapping[str, Any]) -> List[Finding]:
+    where = ("exposes", index, "binding")
+    platform, fmt = binding.get("platform"), binding.get("format")
+    if not isinstance(platform, str) or platform not in PROFILE_LOCATION_KEYS:
+        return [
+            Finding(
+                "error",
+                where + ("platform",),
+                f"a data_profile stores JSON profile states in a file location, and "
+                f"platform {platform!r} would provision something else for it",
+                f"bind it to {', '.join(PROFILE_PLATFORMS)} with format: json",
             )
-        elif fmt not in PROFILE_FORMATS:
-            found.append(
-                Finding(
-                    "error",
-                    ("exposes", index, "binding", "format"),
-                    f"a data_profile stores JSON profile states, never rows, and format "
-                    f"{fmt!r} would be planned as a table or a dataset of rows",
-                    "use format: json",
-                )
+        ]
+    found: List[Finding] = []
+    if fmt not in PROFILE_FORMATS:
+        found.append(
+            Finding(
+                "error",
+                where + ("format",),
+                f"a data_profile stores JSON profile states, never rows, and format {fmt!r} "
+                "would be planned as a table or a dataset of rows",
+                "use format: json",
             )
+        )
+    for key in sorted((k for k in binding if k not in PROFILE_BINDING_KEYS), key=str):
+        found.append(
+            Finding(
+                "error",
+                where + (key,),
+                "a data_profile binding is a file location for its states, and this key "
+                "configures a table, a catalog or grants outside the profile's readers",
+                f"remove {key}; name who reads the profile in policy.authz.readers or "
+                "accessPolicy",
+            )
+        )
+    location = binding.get("location")
+    if location is not None and not isinstance(location, Mapping):
+        found.append(
+            Finding(
+                "error",
+                where + ("location",),
+                "is not a mapping of location keys",
+                f"write it with {', '.join(PROFILE_LOCATION_KEYS[platform])}",
+            )
+        )
+        return found
+    keys = PROFILE_LOCATION_KEYS[platform]
+    for key in sorted((k for k in _mapping(location) if k not in keys), key=str):
+        found.append(
+            Finding(
+                "error",
+                where + ("location", key),
+                f"names a place an emitter makes a table or a catalog entry for, and a "
+                f"data_profile on {platform} is a file location only",
+                f"remove {key}; use {', '.join(PROFILE_LOCATION_KEYS[platform])}",
+            )
+        )
     return found
 
 
@@ -900,7 +993,7 @@ def lint(contract: Mapping[str, Any]) -> List[Finding]:
     """Every finding for the contract's data_profile exposes, in the order of the exposes."""
     raw = contract.get("exposes")
     exposes = raw if isinstance(raw, list) else []
-    findings: List[Finding] = binding_refusals(contract)
+    findings: List[Finding] = provider_refusals(contract)
     sources: Dict[str, List[int]] = {}
     for index, expose in enumerate(exposes):
         if not isinstance(expose, Mapping):

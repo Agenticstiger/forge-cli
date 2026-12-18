@@ -16,7 +16,16 @@ from __future__ import annotations
 
 from typing import Any, List, Mapping
 
-from ._lint import KIND, PROFILE_FORMATS, PROFILE_PLATFORMS, Finding, binding_refusals, lint
+from ._lint import (
+    KIND,
+    PROFILE_BINDING_KEYS,
+    PROFILE_FORMATS,
+    PROFILE_LOCATION_KEYS,
+    PROFILE_PLATFORMS,
+    Finding,
+    lint,
+    provider_refusals,
+)
 
 #: The first schema that carries the kind (a preview: ``PREVIEW_VERSIONS``).
 FIRST_VERSION = (0, 7, 7)
@@ -60,10 +69,12 @@ def without_profiles(contract: Any) -> Any:
 __all__ = [
     "FIRST_VERSION",
     "KIND",
+    "PROFILE_BINDING_KEYS",
+    "PROFILE_LOCATION_KEYS",
     "PROFILE_FORMATS",
     "PROFILE_PLATFORMS",
     "Finding",
-    "binding_refusals",
+    "provider_refusals",
     "is_profile",
     "lint_contract",
     "without_profiles",

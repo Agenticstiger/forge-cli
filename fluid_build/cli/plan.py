@@ -1213,14 +1213,15 @@ def _gate_contract_for_plan_or_apply(
 
 def refuse_profile_bindings(contract: Any) -> None:
     """Exit 1 (``data_profile_binding_refused``) when a ``kind: data_profile`` expose is bound
-    where a planner or emitter would make it a table (``data_profile.binding_refusals``).
+    where a planner or emitter would make it a table, or a build writes it
+    (``data_profile.provider_refusals``).
 
     Called by :func:`_gate_contract_for_plan_or_apply` and by ``fluid generate iac``: every
     path that hands a contract to the providers. A contract with no profile passes untouched.
     """
     from fluid_build import data_profile
 
-    refusals = data_profile.binding_refusals(contract)
+    refusals = data_profile.provider_refusals(contract)
     if refusals:
         raise CLIError(
             1,
