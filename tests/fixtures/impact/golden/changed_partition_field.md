@@ -1,8 +1,10 @@
 # Contract changelog
 
-_No changes detected._
+##  Info (1)
 
-**Summary:** 0 breaking · 0 non-breaking · 0 info
+- **expose_field_not_compared** `exposes[0].binding` — `binding of expose 'orders' changed; not compared (where the expose lands; --impact lists its platform, format, location and partitioning), so review it in the contract`
+
+**Summary:** 0 breaking · 0 non-breaking · 1 info
 
 ## Impact
 
@@ -19,6 +21,7 @@ _No changes detected._
 **Status:** changed
 
 - Partitioning of `orders`: `location.partitionBy` `["order_date"]` to `["order_id"]`; provider impact unknown: `no plan given: pass --plan with the output of fluid plan --tofu`
+- info: `exposes[0].binding`: `binding of expose 'orders' changed; not compared (where the expose lands; --impact lists its platform, format, location and partitioning), so review it in the contract`
 
 ### Resource impact
 

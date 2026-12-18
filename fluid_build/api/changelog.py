@@ -24,6 +24,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Sequence
 
+from .changelog_expose_rules import diff_expose_fields
 from .changelog_rules import (
     diff_agent_policy,
     diff_columns,
@@ -139,6 +140,9 @@ def compare_contracts(
         assert base_expose is not None and new_expose is not None
         report.extend(diff_columns(base_expose, new_expose, expose_id, idx))
         report.extend(diff_quality_severity(base_expose, new_expose, expose_id, idx))
+        # Its version, service levels and quality rules added or removed, and a
+        # change to any field nothing compares (``EXPOSE_FIELDS``).
+        report.extend(diff_expose_fields(base_expose, new_expose, expose_id, idx))
 
     return report
 
