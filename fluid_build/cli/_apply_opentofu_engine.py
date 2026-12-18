@@ -2250,9 +2250,9 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
 #: What to do about a workdir a link leads outside the project, shown with the refusal.
 _WORKDIR_LINK_FIXES = [
     "Move the folder the link leads to into the project and remove the link: the OpenTofu "
-    "workdir is kept in the project's .fluid/iac",
+    + "workdir is kept in the project's .fluid/iac",
     "Or keep the workdir in another folder with --workspace-dir (fluid apply, diff and verify): "
-    "its .fluid/iac then holds it",
+    + "its .fluid/iac then holds it",
 ]
 
 
