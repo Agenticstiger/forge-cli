@@ -166,21 +166,31 @@ class CatalogPublicationPayload:
         cls,
         contract: Mapping[str, Any],
         classifications: Optional[Mapping[str, List[str]]] = None,
+        *,
+        odcs_version: Optional[str] = None,
+        odps_version: Optional[str] = None,
     ) -> "CatalogPublicationPayload":
         """Build the canonical payload from a raw FLUID contract dict.
 
-        Renders the FLUID YAML, the ODPS v1.0.0 spec, and one ODCS
-        v3.1 contract per expose — all best-effort: if a renderer
-        explodes (typically because the contract is malformed enough
-        that conversion fails), we log a warning and leave that spec
-        as ``None`` rather than aborting.
+        Renders the FLUID YAML, the Bitol ODPS spec, and one ODCS contract
+        per expose — all best-effort: if a renderer explodes (typically
+        because the contract is malformed enough that conversion fails), we
+        log a warning and leave that spec as ``None`` rather than aborting.
+
+        The standards are written in the exporters' default versions unless
+        ``odcs_version`` / ``odps_version`` name others: a registrar whose
+        catalog reads only some versions asks for one of those, so a change
+        of default cannot change what it sends.
         """
         classifications = classifications or {}
         product = _build_product(contract)
-        assets = tuple(_build_asset(contract, expose) for expose in contract.get("exposes") or [])
+        assets = tuple(
+            _build_asset(contract, expose, odcs_version=odcs_version)
+            for expose in contract.get("exposes") or []
+        )
         specs = SpecBundle(
             fluid_yaml=_render_fluid_yaml(contract),
-            odps_yaml=_render_odps_yaml(contract),
+            odps_yaml=_render_odps_yaml(contract, api_version=odps_version),
         )
         # Normalise classifications to immutable tuples so the payload
         # stays hashable / shareable across threads.
@@ -221,7 +231,12 @@ def _build_product(contract: Mapping[str, Any]) -> ProductPayload:
     )
 
 
-def _build_asset(contract: Mapping[str, Any], expose: Mapping[str, Any]) -> AssetPayload:
+def _build_asset(
+    contract: Mapping[str, Any],
+    expose: Mapping[str, Any],
+    *,
+    odcs_version: Optional[str] = None,
+) -> AssetPayload:
     if not isinstance(expose, Mapping):
         # Defensive — schema validation should catch this earlier, but
         # the canonical layer must never raise on bad input. Return a
@@ -250,7 +265,7 @@ def _build_asset(contract: Mapping[str, Any], expose: Mapping[str, Any]) -> Asse
         platform=platform,
         location=location,
         schema=schema,
-        odcs_yaml=_render_odcs_yaml(contract, expose_id),
+        odcs_yaml=_render_odcs_yaml(contract, expose_id, version=odcs_version),
         upstreams=upstreams,
     )
 
@@ -276,13 +291,22 @@ def _render_fluid_yaml(contract: Mapping[str, Any]) -> Optional[str]:
         return None
 
 
-def _render_odps_yaml(contract: Mapping[str, Any]) -> Optional[str]:
+def _render_odps_yaml(
+    contract: Mapping[str, Any], *, api_version: Optional[str] = None
+) -> Optional[str]:
     try:
         import yaml as _yaml
 
         from fluid_build.providers.odps_standard import OdpsStandardProvider
 
-        odps_dict = OdpsStandardProvider().render(dict(contract))
+        provider = OdpsStandardProvider()
+        if api_version and api_version != provider.api_version:
+            from fluid_build.providers.odps_standard.validation import load_schema
+
+            # The provider's documented per-instance override of its version.
+            provider.api_version = api_version
+            provider.schema = load_schema(api_version)
+        odps_dict = provider.render(dict(contract))
         return _yaml.safe_dump(odps_dict, sort_keys=False)
     except Exception as exc:  # noqa: BLE001
         LOG.warning(
@@ -292,7 +316,9 @@ def _render_odps_yaml(contract: Mapping[str, Any]) -> Optional[str]:
         return None
 
 
-def _render_odcs_yaml(contract: Mapping[str, Any], expose_id: str) -> Optional[str]:
+def _render_odcs_yaml(
+    contract: Mapping[str, Any], expose_id: str, *, version: Optional[str] = None
+) -> Optional[str]:
     if not expose_id:
         return None
 
@@ -318,7 +344,7 @@ def _render_odcs_yaml(contract: Mapping[str, Any], expose_id: str) -> Optional[s
 
         from fluid_build.providers.odcs import OdcsProvider
 
-        odcs_dict = OdcsProvider().render(dict(contract), expose_id=expose_id)
+        odcs_dict = OdcsProvider(version=version).render(dict(contract), expose_id=expose_id)
         return _yaml.safe_dump(odcs_dict, sort_keys=False)
     except Exception as exc:  # noqa: BLE001
         LOG.warning(

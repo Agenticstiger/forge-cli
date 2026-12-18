@@ -33,10 +33,12 @@ auto-registration is observability, not correctness.
 
 from __future__ import annotations
 
+import copy
+import json
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, ClassVar, Dict, List, Optional
 from urllib.parse import quote
 
 from fluid_build.api.catalog import CatalogRegistrar, RegistrationResult
@@ -44,6 +46,8 @@ from fluid_build.api.catalog_publication import (
     AssetPayload,
     CatalogPublicationPayload,
 )
+
+from ._standard_versions import at_versions
 
 LOG = logging.getLogger("fluid.acquire.catalog.datamesh_manager")
 
@@ -54,6 +58,13 @@ _MAX_PRODUCT_PAGES = 1000
 
 @dataclass
 class DataMeshManagerRegistrar(CatalogRegistrar):
+    # The standard versions sent to Entropy, whatever the exporters' defaults: the
+    # ODCS version its API documents for ``/api/datacontracts`` and the ODPS version
+    # its archetype custom property is read from. Both accepted by Entropy Data CE
+    # 2.1.15 and 2.2.1 (verified against a live instance).
+    ODCS_VERSION: ClassVar[str] = "v3.1.0"
+    ODPS_VERSION: ClassVar[str] = "v1.0.0"
+
     target: str = "datamesh_manager"
     api_url: Optional[str] = None
     api_token: Optional[str] = field(default=None, repr=False)
@@ -119,7 +130,10 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
         ):
             return payload
         return CatalogPublicationPayload.from_contract(
-            normalized, {col: list(labels) for col, labels in payload.classifications.items()}
+            normalized,
+            {col: list(labels) for col, labels in payload.classifications.items()},
+            odcs_version=self.ODCS_VERSION,
+            odps_version=self.ODPS_VERSION,
         )
 
     def _endpoint_refusal(self) -> Optional[str]:
@@ -198,7 +212,9 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
             )
         # Only now, with the key cleared to go to this endpoint: it may read the
         # product list to spell upstream ids.
-        payload = self._with_dmm_product_ids(payload)
+        payload = self._with_dmm_product_ids(
+            at_versions(payload, odcs=self.ODCS_VERSION, odps=self.ODPS_VERSION)
+        )
         product_id = payload.product.product_id
         contract_urns: List[str] = []
         access_urns: List[str] = []
@@ -325,7 +341,12 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
         if refusal:
             return RegistrationResult(target=self.target, urn=urn, succeeded=False, error=refusal)
         payload = self._with_dmm_product_ids(
-            CatalogPublicationPayload.from_contract(contract, classifications)
+            CatalogPublicationPayload.from_contract(
+                contract,
+                classifications,
+                odcs_version=self.ODCS_VERSION,
+                odps_version=self.ODPS_VERSION,
+            )
         )
         scoped = tuple(a for a in payload.assets if a.asset_id == expose_id)
         if not scoped:
@@ -580,19 +601,38 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
 
     @staticmethod
     def _render_dmm_data_contract_body(asset: AssetPayload) -> Optional[Dict[str, Any]]:
-        """Parse the asset's pre-rendered ODCS YAML back to a dict.
-        DMM's ``/api/datacontracts/{id}`` endpoint accepts ODCS v3.1
-        natively — no further translation needed."""
+        """Parse the asset's pre-rendered ODCS YAML back to a dict, as Entropy reads it.
+
+        ``/api/datacontracts/{id}`` takes ODCS natively; the one change is
+        :meth:`_adapt_contract_body`."""
         if not asset.odcs_yaml:
             return None
         try:
             import yaml as _yaml
 
             parsed = _yaml.safe_load(asset.odcs_yaml)
-            return parsed if isinstance(parsed, dict) else None
+            if not isinstance(parsed, dict):
+                return None
+            return DataMeshManagerRegistrar._adapt_contract_body(parsed)
         except Exception:  # noqa: BLE001
             LOG.debug("ODCS YAML parse failed for asset %s", asset.asset_id, exc_info=True)
             return None
+
+    @staticmethod
+    def _adapt_contract_body(document: Dict[str, Any]) -> Dict[str, Any]:
+        """A copy of the ODCS ``document`` in the form Entropy accepts.
+
+        ODCS 3.1 and 3.2 let a custom quality check's ``implementation`` be a string or
+        an object, and the export carries the freshness rule's as an object. Entropy
+        models it as a string and answers HTTP 500 to an object. The adaptation is
+        here, at the one catalog that needs it, so the export stays spec-valid for every
+        other reader: a dict (or list) ``implementation`` goes out as JSON with sorted
+        keys, so the same rule is the same bytes on every publish and a re-publish does
+        not diff. Anything that is already a string is left as it is.
+        """
+        adapted = copy.deepcopy(document)
+        _stringify_quality_implementations(adapted)
+        return adapted
 
     @staticmethod
     def _overlay_dmm_output_port_fields(
@@ -1220,6 +1260,29 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
                         approve_r.status_code,
                         (approve_r.text or "")[:200],
                     )
+
+
+def _stringify_implementation(check: Any) -> None:
+    """In place: a quality check's dict or list ``implementation`` becomes JSON text."""
+    if isinstance(check, dict) and isinstance(check.get("implementation"), (dict, list)):
+        check["implementation"] = json.dumps(
+            check["implementation"], sort_keys=True, ensure_ascii=False, default=str
+        )
+
+
+def _stringify_quality_implementations(node: Any) -> None:
+    """In place: every ``quality[].implementation`` that is a dict or a list becomes JSON text."""
+    if isinstance(node, list):
+        for item in node:
+            _stringify_quality_implementations(item)
+        return
+    if not isinstance(node, dict):
+        return
+    for key, value in node.items():
+        if key == "quality" and isinstance(value, list):
+            for check in value:
+                _stringify_implementation(check)
+        _stringify_quality_implementations(value)
 
 
 def _slug_access_id(consumer: str, provider: str, output_port: str) -> str:
