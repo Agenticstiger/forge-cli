@@ -27,6 +27,11 @@ class TestDuckdbRunnerConformance(RunnerConformance):
     runner = DuckdbRunner()
 
 
+def _suite(**attributes):
+    """A subclass of the mixin for the DuckDB runner, with the given class attributes."""
+    return type("Suite", (RunnerConformance,), {"runner": DuckdbRunner(), **attributes})
+
+
 class TestTheContextTheMixinBuilds:
     def test_context_has_input_in_a_scratch_folder(self, tmp_path) -> None:
         ctx = TestDuckdbRunnerConformance().build_conformance_ctx(tmp_path)
@@ -34,15 +39,29 @@ class TestTheContextTheMixinBuilds:
         assert list((tmp_path / "in").glob("*.csv"))
         assert ctx.build_id == "ingest"
 
-    def test_a_fixture_module_without_a_contract_builder_names_what_is_missing(
-        self, tmp_path
+    @pytest.mark.parametrize(
+        ("attributes", "error", "text"),
+        [
+            (
+                {"fixtures": "fluid_build.api.conformance.fixtures"},
+                AttributeError,
+                "minimal_acquisition_contract",
+            ),
+            ({"conformance_contract": lambda self, workdir: {}}, AssertionError, "no builds"),
+            (
+                {"conformance_contract": lambda self, workdir: {"builds": []}},
+                AssertionError,
+                "no builds",
+            ),
+        ],
+        ids=["no-builder", "no-builds-key", "empty-builds"],
+    )
+    def test_a_contract_that_cannot_be_built_names_what_is_missing(
+        self, tmp_path, attributes, error, text
     ) -> None:
-        class Broken(RunnerConformance):
-            runner = DuckdbRunner()
-            fixtures = "fluid_build.api.conformance.fixtures"
-
-        with pytest.raises(AttributeError, match="minimal_acquisition_contract"):
-            Broken().conformance_contract(str(tmp_path))
+        suite = _suite(**attributes)()
+        outcome = pytest.raises(error, suite.build_conformance_ctx, tmp_path)
+        assert text in str(outcome.value)
 
     def test_the_suite_still_fails_a_runner_that_breaks_the_contract(self, tmp_path) -> None:
         class Drifting:
@@ -67,5 +86,5 @@ def test_the_context_does_not_send_lineage_even_with_a_collector_configured(
     from fluid_build.build_runners._lineage import NullLineageEmitter
 
     monkeypatch.setenv("OPENLINEAGE_URL", "http://127.0.0.1:9")
-    ctx = TestDuckdbRunnerConformance().build_conformance_ctx(tmp_path)
-    assert isinstance(ctx.lineage, NullLineageEmitter)
+    emitter = _suite()().build_conformance_ctx(tmp_path).lineage
+    assert type(emitter) is NullLineageEmitter

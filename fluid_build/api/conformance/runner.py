@@ -17,13 +17,14 @@ subclass can override ``conformance_contract`` or the fixture itself.
 
 from __future__ import annotations
 
-import importlib
 from pathlib import Path
 from typing import Any, ClassVar, Dict, Optional
 
 import pytest
 
 from fluid_build.api.runner import Runner
+
+from ._context import build_context, contract_from_fixtures
 
 #: Facet keys OpenLineage reserves for its own bookkeeping on custom facets.
 _FACET_META_KEYS = ("_producer", "_schemaURL")
@@ -47,33 +48,12 @@ class RunnerConformance:
         ``minimal_acquisition_contract(workdir)`` and may define
         ``write_minimal_input(workdir)`` to put the files the contract reads in place.
         """
-        module = importlib.import_module(self.fixtures)
-        builder = getattr(module, "minimal_acquisition_contract", None)
-        if builder is None:
-            raise AttributeError(
-                f"{self.fixtures} defines no minimal_acquisition_contract(workdir); "
-                "name a fixture module that does, or override conformance_contract()."
-            )
-        writer = getattr(module, "write_minimal_input", None)
-        if writer is not None:
-            writer(workdir)
-        return builder(workdir)
+        return contract_from_fixtures(self.fixtures, workdir)
 
     def build_conformance_ctx(self, workdir: Path) -> Any:
         """A ``RunContext`` for the first build of :meth:`conformance_contract`."""
-        from fluid_build.build_runners._acquisition_common import build_acquisition_run_context
-        from fluid_build.build_runners._lineage import NullLineageEmitter
-
         contract = self.conformance_contract(str(workdir))
-        ctx = build_acquisition_run_context(contract["builds"][0], contract, Path(workdir))
-        if ctx is None:
-            raise AssertionError(
-                f"{self.fixtures}: the first build has no properties.source, so no context"
-            )
-        # The suite stays offline: an OPENLINEAGE_URL in the author's environment must not
-        # send events from tests that are not about lineage. The lineage test sets its own.
-        object.__setattr__(ctx, "lineage", NullLineageEmitter())
-        return ctx
+        return build_context(contract, workdir, source=self.fixtures)
 
     @pytest.fixture
     def conformance_ctx(self, tmp_path: Path) -> Any:
