@@ -344,6 +344,10 @@ _CODE_KEYS = frozenset(
     {"sql", "query", "expr", "expression", "filter", "condition", "where", "predicate"}
     | {"code", "script", "command", "commands", "pattern", "regex", "selector", "template"}
 )
+#: Keys whose value is prose about a value: a description, a definition, a task's doc. There a
+#: key template (``EDG-<site_id>-<yyyymmdd>``) says how a value is built; in any other value a
+#: ``<...>`` joined to text is a gap in the value itself (``<your-bucket>-prod``).
+_PROSE_KEYS = frozenset({"description", "businessDefinition", "doc", "docMd"})
 
 
 def _placeholder(value: str, parts: Path) -> Optional[str]:
@@ -361,6 +365,8 @@ def _placeholder(value: str, parts: Path) -> Optional[str]:
     slots = [m for m in _ANGLE.finditer(text) if m.group(1).strip().lower() not in _HTML_TAGS]
     if not slots:
         return None
+    if not any(part in _PROSE_KEYS for part in parts if isinstance(part, str)):
+        return slots[0].group(0)
     templates = _key_template_spans(text)
     starts = [start for start, _ in templates]
     for match in slots:
@@ -376,18 +382,24 @@ _ANY_SLOT = re.compile(r"<[^<>\n]{1,60}>")
 #: ``-``, ``_`` and ``.``, with at least one letter or digit left (``EDG--``, ``S3_C``). A word that
 #: keeps ``:``, ``/``, ``@``, ``=`` or other punctuation is an address or a path (``s3://<bucket>``).
 _TEMPLATE_WORD = re.compile(r"(?=[A-Za-z0-9_.-]*[A-Za-z0-9])[A-Za-z0-9_.-]+")
+#: Quotes, brackets and the marks that end a clause or a sentence: they sit around a word in
+#: prose without being part of it.
+_PROSE_EDGES = "\"'()[]{}*.,;:!?\u2018\u2019\u201c\u201d\u00ab\u00bb\u2026"
 
 
 def _key_template_spans(text: str) -> "list[tuple[int, int]]":
     """The spans of the whitespace-separated words of *text* that are key templates.
 
     One pass over the string, so the cost is linear however many slots it holds. A slot may hold
-    spaces (``<route_id or edge_id>``), so the slots are masked before the text is split.
+    spaces (``<route_id or edge_id>``), so the slots are masked before the text is split, and the
+    quotes, brackets and stops around a word are not part of it (``(EDG-<site_id>).``).
     """
-    masked = _ANY_SLOT.sub(lambda m: "\0" * len(m.group(0)), text)
+    # The mask is NUL, so a NUL already in the text reads as a space and never as a slot.
+    masked = _ANY_SLOT.sub(lambda m: "\0" * len(m.group(0)), text.replace("\0", " "))
     spans = []
     for word in re.finditer(r"\S+", masked):
-        if "\0" in word.group(0) and _TEMPLATE_WORD.fullmatch(word.group(0).replace("\0", "")):
+        core = word.group(0).strip(_PROSE_EDGES)
+        if "\0" in core and _TEMPLATE_WORD.fullmatch(core.replace("\0", "")):
             spans.append(word.span())
     return spans
 
