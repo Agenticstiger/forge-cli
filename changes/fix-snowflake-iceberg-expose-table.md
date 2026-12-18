@@ -39,6 +39,7 @@
 - A Snowflake Iceberg expose in Snowflake's own catalog cannot declare a column `timestamp_tz`,
   `json`, `variant`, `object`, `struct`, `map`, `array`, `geography` or `geometry`: an Iceberg
   table has no such column, and `fluid validate` refuses it and names the type to declare instead:
-  `timestamp_ltz` keeps the instant and drops the offset, and a plain table
-  (`format: snowflake_table`) keeps every type. A declared string or binary length, or a time
+  `timestamp_ltz` for `timestamp_tz` (it keeps the instant and drops the offset), `string` for `json`,
+  `variant`, `object`, `struct`, `map` and `array`, `string` or `binary` for `geography` and `geometry`. A
+  plain table (`format: snowflake_table`) keeps every type. A declared string or binary length, or a time
   scale above 6, is written as the Iceberg table holds it, with a warning.
