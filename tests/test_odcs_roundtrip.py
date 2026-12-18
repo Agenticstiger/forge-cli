@@ -56,7 +56,7 @@ def test_roundtrip_zero_diff(fixture: str) -> None:
 #
 # The canary above proves *externally-authored* ODCS survives the round-trip.
 # These prove the other direction — ODCS that FLUID itself just emitted must
-# also be a structural fixed point. This is the gap the biz-lab sweep found:
+# also be a structural fixed point. This is the gap an earlier sweep found:
 # the importer synthesized a top-level ``name`` and dropped explicit
 # ``required: false`` fields, so re-export never reproduced the emitter output.
 # ---------------------------------------------------------------------------
@@ -110,7 +110,7 @@ def test_multi_expose_fluid_emitted_roundtrips_zero_diff() -> None:
 @pytest.mark.parametrize("rel_path", _EXAMPLE_CONTRACTS)
 def test_example_contracts_fluid_emitted_roundtrip(rel_path: str) -> None:
     """Every shipped example contract round-trips losslessly when FLUID emits
-    the ODCS — the biz-lab gap reproduced on public examples."""
+    the ODCS: that gap, seen again on public examples."""
     path = REPO_ROOT / rel_path
     if not path.exists():
         pytest.skip(f"example contract not present: {rel_path}")

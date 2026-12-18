@@ -5,7 +5,7 @@
 
 The ``fluid generate ci`` command supports GitHub, GitLab, and Jenkins.
 This module keeps the deeper Jenkins simulation coverage while also asserting
-the static cross-system generation path used by BizLab acceptance tests.
+the static cross-system generation path used by acceptance tests.
 """
 
 from __future__ import annotations

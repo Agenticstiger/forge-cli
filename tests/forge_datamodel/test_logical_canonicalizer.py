@@ -19,7 +19,7 @@ from fluid_build.forge_datamodel.logical_canonicalizer import canonicalize_logic
 def test_logical_pre_validator_repairs_missing_dv2_satellite_parent_hub() -> None:
     logical = LogicalDraft.model_validate(
         {
-            "name": "biz_lab",
+            "name": "library",
             "technique": "data_vault_2",
             "dv2": {
                 "hubs": [
@@ -37,7 +37,7 @@ def test_logical_pre_validator_repairs_missing_dv2_satellite_parent_hub() -> Non
                     }
                 ],
             },
-            "osi": {"name": "biz_lab"},
+            "osi": {"name": "library"},
         }
     )
 
@@ -98,7 +98,7 @@ def test_canonicalizer_dedupes_and_normalizes_osi_time_grain() -> None:
 
 def test_canonicalizer_repairs_empty_dv2_business_keys() -> None:
     logical = LogicalDraft(
-        name="biz_lab",
+        name="library",
         technique="data_vault_2",
         dv2=DV2Model(
             hubs=[
@@ -117,7 +117,7 @@ def test_canonicalizer_repairs_empty_dv2_business_keys() -> None:
                 )
             ],
         ),
-        osi=OSISemanticModel(name="biz_lab"),
+        osi=OSISemanticModel(name="library"),
     )
 
     canonical = canonicalize_logical_draft(logical)
