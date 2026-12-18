@@ -85,7 +85,10 @@ skipped test, drops what the run made (every object name starts with
 `FLUID_SNOWFLAKE_TEST_PREFIX` so each harness names its objects from the run. The role
 also needs `USAGE` on the warehouse it signs in with, because the live tests create and
 drop a scratch warehouse and roles, and the iac tier creates and drops an Iceberg external
-volume (hence `CREATE EXTERNAL VOLUME ON ACCOUNT`; the sweep handles volumes too). The account
+volume (hence `CREATE EXTERNAL VOLUME ON ACCOUNT`; the sweep handles volumes too), and the
+output_ports tier creates a scratch database with a seeded table and signs in the way the
+output-port server does: with the key file and, when the key has one, the passphrase from
+`SNOWFLAKE_PRIVATE_KEY_PASSPHRASE`. The account
 must be Enterprise Edition or higher: the masking-policy and row-access-policy live tests skip
 on Standard, and a skip fails the gate. OpenTofu (`tofu`) must be on PATH, and the gate
 refuses to start without it. One file runs alone with

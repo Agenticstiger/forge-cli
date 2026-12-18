@@ -1,19 +1,19 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""Snowflake driver tests — mocked unit tests + opt-in real-engine
-integration.
+"""Snowflake driver tests: mocked unit tests and a live integration class.
 
 Two test classes:
 
-* :class:`TestSnowflakeDriverMocked` — fully mocked. Exercises every
+* :class:`TestSnowflakeDriverMocked` is fully mocked. It exercises every
   driver code path (descriptor, execute, health_check, parameter
-  rewrite) without needing Snowflake credentials. Always runs in CI.
-* :class:`TestSnowflakeDriverIntegration` — opt-in. Skips unless
-  ``SNOWFLAKE_ACCOUNT`` (and the rest of the connector env) is set.
-  The integration suite runs the full ``fluid mcp output-port serve``
-  surface against a real Snowflake table, a seeded smoke table kept
-  outside this repository.
+  rewrite) without Snowflake credentials. It always runs in CI.
+* :class:`TestSnowflakeDriverIntegration` is live and opt-in. It skips unless
+  ``FLUID_IAC_LIVE_SNOWFLAKE=1`` and the connector environment are set. It
+  creates a scratch database, seeds a small table in it, runs the full
+  ``fluid mcp output-port serve`` surface against that table and drops the
+  database. The release gate (``scripts/snowflake_live_gate.py``) selects it
+  by its two marks.
 """
 
 from __future__ import annotations
@@ -24,40 +24,18 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Mapping
-from unittest.mock import MagicMock, patch
+from typing import Any, Dict, List, Optional
+from unittest.mock import MagicMock
 
 import pytest
 
 from fluid_build.output_ports.mcp.drivers.base import UnsupportedBindingError
 from fluid_build.output_ports.mcp.drivers.snowflake import SnowflakeDriver
+from tests._infrastructure import live_snowflake
 
 # ---------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------
-
-SNOWFLAKE_ENV_KEYS = (
-    "SNOWFLAKE_ACCOUNT",
-    "SNOWFLAKE_USER",
-    "SNOWFLAKE_PASSWORD",
-    "SNOWFLAKE_PRIVATE_KEY_PATH",
-)
-
-INTEGRATION_REASON = (
-    "SNOWFLAKE_ACCOUNT (and creds) not set — skipping live Snowflake "
-    "integration test. Set SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER and one of "
-    "SNOWFLAKE_PASSWORD / SNOWFLAKE_PRIVATE_KEY_PATH to enable."
-)
-
-
-def _has_snowflake_creds() -> bool:
-    if not os.environ.get("SNOWFLAKE_ACCOUNT"):
-        return False
-    if not os.environ.get("SNOWFLAKE_USER"):
-        return False
-    if not (os.environ.get("SNOWFLAKE_PASSWORD") or os.environ.get("SNOWFLAKE_PRIVATE_KEY_PATH")):
-        return False
-    return True
 
 
 def _make_expose(
@@ -241,34 +219,99 @@ class TestSnowflakeDriverMocked:
 
 
 # ---------------------------------------------------------------------
-# Real-engine integration — opt-in, skips without creds
+# Real-engine integration: live, opt-in, skips without an account
 # ---------------------------------------------------------------------
 
+_SCHEMA = "LIBRARY"
+_TABLE = "MEMBER"
+_ROWS = 200
+_MEMBER_TYPES = ("adult", "child", "senior", "staff")
 
-@pytest.mark.skipif(not _has_snowflake_creds(), reason=INTEGRATION_REASON)
+
+@pytest.fixture(scope="module")
+def seeded_database() -> Any:
+    """The scratch database that holds the seeded table, dropped at the end."""
+    with live_snowflake.scratch_database() as (conn, database):
+        conn.execute(f"CREATE SCHEMA {database}.{_SCHEMA}")
+        conn.execute(
+            f"CREATE TABLE {database}.{_SCHEMA}.{_TABLE} ("
+            "MEMBER_ID VARCHAR NOT NULL, MEMBER_TYPE VARCHAR, STATUS VARCHAR, "
+            "CREATED_AT TIMESTAMP_NTZ, UPDATED_AT TIMESTAMP_NTZ)"
+        )
+        types = ", ".join(f"{n}, '{kind}'" for n, kind in enumerate(_MEMBER_TYPES[:-1]))
+        conn.execute(
+            f"INSERT INTO {database}.{_SCHEMA}.{_TABLE} "
+            "SELECT 'M' || LPAD(n::VARCHAR, 4, '0'), "
+            f"DECODE(MOD(n, {len(_MEMBER_TYPES)}), {types}, '{_MEMBER_TYPES[-1]}'), "
+            "IFF(MOD(n, 5) = 0, 'lapsed', 'active'), "
+            "DATEADD(day, -n, CURRENT_TIMESTAMP()::TIMESTAMP_NTZ), "
+            "CURRENT_TIMESTAMP()::TIMESTAMP_NTZ "
+            "FROM (SELECT ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1 AS n "
+            f"FROM TABLE(GENERATOR(ROWCOUNT => {_ROWS})))"
+        )
+        yield database
+
+
+def _driver_skip_reason() -> Optional[str]:
+    """Why the live class cannot run here, or ``None`` when it can.
+
+    The live switch and a credential are not enough: the output-port server signs in with a
+    password or a key file only, so another credential would build the scratch database and
+    then fail in the server instead of skipping.
+    """
+    reason = live_snowflake.skip_reason()
+    if reason is None and not (
+        os.environ.get("SNOWFLAKE_PASSWORD") or os.environ.get("SNOWFLAKE_PRIVATE_KEY_PATH")
+    ):
+        reason = "the output port signs in with SNOWFLAKE_PASSWORD or SNOWFLAKE_PRIVATE_KEY_PATH"
+    return reason
+
+
+@pytest.mark.parametrize(
+    "credential",
+    ["SNOWFLAKE_OAUTH_TOKEN", "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER"],
+)
+def test_the_live_class_skips_without_a_credential_the_output_port_takes(credential, monkeypatch):
+    monkeypatch.setenv("FLUID_IAC_LIVE_SNOWFLAKE", "1")
+    monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "acct")
+    monkeypatch.setenv("SNOWFLAKE_USER", "member_desk")
+    monkeypatch.delenv("SNOWFLAKE_PASSWORD", raising=False)
+    monkeypatch.delenv("SNOWFLAKE_PRIVATE_KEY_PATH", raising=False)
+    monkeypatch.setenv(credential, "x")
+    monkeypatch.setattr(live_snowflake, "skip_reason", lambda: None)
+    assert "SNOWFLAKE_PRIVATE_KEY_PATH" in (_driver_skip_reason() or "")
+    monkeypatch.setenv("SNOWFLAKE_PRIVATE_KEY_PATH", "/keys/library.p8")
+    assert _driver_skip_reason() is None
+
+
+@pytest.mark.integration
+@pytest.mark.snowflake
+@pytest.mark.skipif(
+    _driver_skip_reason() is not None,
+    reason=_driver_skip_reason() or "live Snowflake tests are enabled",
+)
 class TestSnowflakeDriverIntegration:
-    """Drives the full ``fluid mcp output-port serve`` stack against a
-    real Snowflake account.
+    """Drives the full ``fluid mcp output-port serve`` stack against a real
+    Snowflake account.
 
-    Binds to ``TELCO_STAGE_LOAD.PARTY``, a stable 200-row table that
-    is seeded outside this repository. Read-only against Snowflake; the
-    seed step is not part of this suite.
+    The class creates its own scratch database (named from the live test
+    prefix, dropped when the class ends) with one schema and a 200-row
+    ``MEMBER`` table of a library's members, and binds the server to it. It
+    reads nothing it did not make.
 
-    The integration suite runs four assertions:
+    The suite runs four assertions:
 
     1. ``describe`` returns the Snowflake-bound engine metadata.
-    2. ``sample`` returns at least one row with the expected columns.
-    3. ``query`` runs a ``count`` measure and returns a non-zero
-       row count.
-    4. ``query`` with a categorical dimension groups correctly.
+    2. ``sample`` returns rows with the expected columns.
+    3. ``query`` runs a ``count`` measure and returns every seeded row.
+    4. ``query`` with a categorical dimension groups into the four member types.
     """
 
-    EXPOSE_ID = "telco_party"
-    TABLE_NAME = "PARTY"
-    SCHEMA_OVERRIDE = "TELCO_STAGE_LOAD"
+    EXPOSE_ID = "library_members"
+    TABLE_NAME = _TABLE
 
-    def test_describe_returns_snowflake_metadata(self, tmp_path: Path):
-        contract = self._render_contract(tmp_path)
+    def test_describe_returns_snowflake_metadata(self, tmp_path: Path, seeded_database: str):
+        contract = self._render_contract(tmp_path, seeded_database)
         responses = self._run_server(
             contract,
             [
@@ -290,8 +333,8 @@ class TestSnowflakeDriverIntegration:
         assert describe["exposeId"] == self.EXPOSE_ID
         assert describe["binding"]["tableReference"].endswith(f".{self.TABLE_NAME}")
 
-    def test_sample_returns_real_rows(self, tmp_path: Path):
-        contract = self._render_contract(tmp_path)
+    def test_sample_returns_real_rows(self, tmp_path: Path, seeded_database: str):
+        contract = self._render_contract(tmp_path, seeded_database)
         responses = self._run_server(
             contract,
             [
@@ -306,12 +349,12 @@ class TestSnowflakeDriverIntegration:
         )
         assert "result" in responses[2], responses[2].get("error")
         payload = json.loads(responses[2]["result"]["content"][0]["text"])
-        assert payload["rowCount"] >= 1, payload
+        assert payload["rowCount"] == 3, payload
         # Snowflake column names come back uppercase by default.
-        assert any(col.upper() == "PARTY_ID" for col in payload["columns"])
+        assert {col.upper() for col in payload["columns"]} >= {"MEMBER_ID", "MEMBER_TYPE", "STATUS"}
 
-    def test_query_with_count_measure(self, tmp_path: Path):
-        contract = self._render_contract(tmp_path)
+    def test_query_with_count_measure(self, tmp_path: Path, seeded_database: str):
+        contract = self._render_contract(tmp_path, seeded_database)
         responses = self._run_server(
             contract,
             [
@@ -334,15 +377,14 @@ class TestSnowflakeDriverIntegration:
         assert "result" in responses[2], responses[2].get("error")
         payload = json.loads(responses[2]["result"]["content"][0]["text"])
         assert payload["rowCount"] == 1
-        # A count over a 200-row table must return a positive integer
-        # under the row_count alias (engine echoes the alias).
+        # The count over the seeded table is exactly its row count (the engine echoes the
+        # row_count alias).
         row = payload["rows"][0]
         count_value = next(iter(row.values()))
-        assert isinstance(count_value, (int, float))
-        assert count_value > 0
+        assert count_value == _ROWS
 
-    def test_query_grouped_by_categorical_dimension(self, tmp_path: Path):
-        contract = self._render_contract(tmp_path)
+    def test_query_grouped_by_categorical_dimension(self, tmp_path: Path, seeded_database: str):
+        contract = self._render_contract(tmp_path, seeded_database)
         responses = self._run_server(
             contract,
             [
@@ -355,7 +397,7 @@ class TestSnowflakeDriverIntegration:
                         "name": "query",
                         "arguments": {
                             "measure": "row_count",
-                            "dimensions": ["party_type"],
+                            "dimensions": ["member_type"],
                             "limit": 50,
                         },
                     },
@@ -364,7 +406,11 @@ class TestSnowflakeDriverIntegration:
         )
         assert "result" in responses[2], responses[2].get("error")
         payload = json.loads(responses[2]["result"]["content"][0]["text"])
-        assert payload["rowCount"] >= 1
+        # Four member types, each holding a quarter of the seeded rows.
+        assert payload["rowCount"] == len(_MEMBER_TYPES)
+        assert sorted(
+            next(v for v in r.values() if isinstance(v, (int, float))) for r in payload["rows"]
+        ) == [_ROWS // len(_MEMBER_TYPES)] * len(_MEMBER_TYPES)
         # Query results nest the rendered SQL under compiled.sql
         # (see _handlers._serialize_query_result), not a flat compiledSql.
         compiled = payload["compiled"]["sql"]
@@ -397,22 +443,20 @@ class TestSnowflakeDriverIntegration:
             },
         }
 
-    def _render_contract(self, tmp_path: Path) -> Path:
-        database = os.environ["SNOWFLAKE_DATABASE"]
-        schema = self.SCHEMA_OVERRIDE
+    def _render_contract(self, tmp_path: Path, database: str) -> Path:
         path = tmp_path / "contract.fluid.yaml"
         path.write_text(
             f"""fluidVersion: "0.7.3"
 kind: DataProduct
-id: bronze.telco.snowflake_integration_v1
+id: bronze.library.snowflake_integration_v1
 name: Snowflake integration
 metadata:
   layer: Bronze
   owner:
-    team: telco-data-platform
-    email: data-platform@example.com
+    team: library-data-platform
+    email: library@example.com
   businessContext:
-    domain: Telco
+    domain: Library
 exposes:
   - exposeId: {self.EXPOSE_ID}
     kind: table
@@ -421,14 +465,14 @@ exposes:
       format: snowflake_table
       location:
         database: {database}
-        schema: {schema}
+        schema: {_SCHEMA}
         table: {self.TABLE_NAME}
     contract:
       schema:
-        - name: party_id
+        - name: member_id
           type: STRING
           required: true
-        - name: party_type
+        - name: member_type
           type: STRING
         - name: status
           type: STRING
@@ -437,13 +481,13 @@ exposes:
         - name: updated_at
           type: TIMESTAMP
     semantics:
-      name: party
+      name: member
       measures:
         - name: row_count
           agg: count
-          expr: party_id
+          expr: member_id
       dimensions:
-        - name: party_type
+        - name: member_type
           type: categorical
         - name: status
           type: categorical
@@ -456,6 +500,10 @@ exposes:
         self, contract: Path, messages: List[Dict[str, Any]]
     ) -> Dict[int, Dict[str, Any]]:
         env = os.environ.copy()
+        if env.get("SNOWFLAKE_PRIVATE_KEY_PATH"):
+            # A password would win over the key: the server must sign in with the key (and the
+            # passphrase that protects it), which is what the release gate runs it with.
+            env.pop("SNOWFLAKE_PASSWORD", None)
         env["FLUID_QUIET"] = "1"
         env["FLUID_NONINTERACTIVE"] = "1"
         env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])
