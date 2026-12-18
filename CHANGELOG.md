@@ -5,6 +5,9 @@ All notable changes to FLUID Forge CLI will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+Changes merged since the last release are files in [`changes/`](changes/), one per pull
+request, until the release pull request folds them into this file.
+
 ## [Unreleased]
 
 ### Added
@@ -105,6 +108,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removing a Snowflake grant, masking policy, row access policy or a mask's attachment from a
   contract no longer needs `--allow-data-loss`: none of them holds rows. This covers the policies
   of `security.policies` too.
+- `fluid profile` reads and measures a Parquet source of 100,000 records or more in DuckDB
+  instead of Python, so profiling it takes much less time and memory. The profile it writes is
+  the same.
 
 ### Fixed
 

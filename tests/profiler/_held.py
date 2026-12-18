@@ -43,7 +43,9 @@ def as_held(read: sources.SourceColumns) -> sources.SourceColumns:
         if found is None:
             return read
         types[name] = found
-    con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none(), config={"threads": 1})
+    con = secure_duckdb_connect(
+        ":memory:", allow=DuckDBAllowlist.none(), config={"threads": sources.MEASURE_THREADS}
+    )
     if names:
         columns = ", ".join(f"unnest(?::{types[name]}[]) AS c{at}" for at, name in enumerate(names))
         lists: List[List[Any]] = [list(read.values[name]) for name in names]

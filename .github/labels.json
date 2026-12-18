@@ -108,5 +108,10 @@
     "name": "ci:integration-emulated",
     "color": "f9d0c4",
     "description": "Maintainer vouch — run the admin-gated heavy-emulated lane (bigquery-emulator + LocalStack)"
+  },
+  {
+    "name": "skip-changelog",
+    "color": "ededed",
+    "description": "Needs no changelog fragment: nothing a user sees changes"
   }
 ]
