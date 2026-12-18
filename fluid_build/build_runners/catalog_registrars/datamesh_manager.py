@@ -43,6 +43,7 @@ from fluid_build.api.catalog import CatalogRegistrar, RegistrationResult
 from fluid_build.api.catalog_publication import (
     AssetPayload,
     CatalogPublicationPayload,
+    StandardVersions,
 )
 from fluid_build.providers.datamesh_manager._contract_body import entropy_contract_body
 
@@ -99,6 +100,10 @@ class DataMeshManagerRegistrar(PlannedPublish, CatalogRegistrar):
             env_value = os.environ.get("DMM_AUTO_APPROVE_ACCESS", "").strip().lower()
             self.auto_approve_access = env_value in {"1", "true", "yes", "on"}
 
+    @classmethod
+    def _versions(cls) -> StandardVersions:
+        return StandardVersions(odcs=cls.ODCS_VERSION, odps=cls.ODPS_VERSION)
+
     def _with_dmm_product_ids(
         self, payload: CatalogPublicationPayload
     ) -> CatalogPublicationPayload:
@@ -134,8 +139,7 @@ class DataMeshManagerRegistrar(PlannedPublish, CatalogRegistrar):
         return CatalogPublicationPayload.from_contract(
             normalized,
             {col: list(labels) for col, labels in payload.classifications.items()},
-            odcs_version=self.ODCS_VERSION,
-            odps_version=self.ODPS_VERSION,
+            versions=self._versions(),
         )
 
     def _endpoint_refusal(self) -> Optional[str]:
@@ -214,9 +218,7 @@ class DataMeshManagerRegistrar(PlannedPublish, CatalogRegistrar):
             )
         # Only now, with the key cleared to go to this endpoint: it may read the
         # product list to spell upstream ids.
-        payload = self._with_dmm_product_ids(
-            at_versions(payload, odcs=self.ODCS_VERSION, odps=self.ODPS_VERSION)
-        )
+        payload = self._with_dmm_product_ids(at_versions(payload, self._versions()))
         product_id = payload.product.product_id
         contract_urns: List[str] = []
         access_urns: List[str] = []
@@ -346,8 +348,7 @@ class DataMeshManagerRegistrar(PlannedPublish, CatalogRegistrar):
             CatalogPublicationPayload.from_contract(
                 contract,
                 classifications,
-                odcs_version=self.ODCS_VERSION,
-                odps_version=self.ODPS_VERSION,
+                versions=self._versions(),
             )
         )
         scoped = tuple(a for a in payload.assets if a.asset_id == expose_id)

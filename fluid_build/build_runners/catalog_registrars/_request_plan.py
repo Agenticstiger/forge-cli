@@ -250,6 +250,37 @@ def describe_plan(
     }
 
 
+def preview_publish(registrar: Any, name: str, contract: Mapping[str, Any]) -> Dict[str, Any]:
+    """The dry-run report of publishing ``contract`` with ``registrar``: its plan, as
+    :func:`describe_plan` shapes it. A registrar that cannot plan (one outside this package)
+    is described as such, with no requests. Raises :class:`PlanRefused` when the publish
+    would refuse before sending anything."""
+    from fluid_build.api.catalog_publication import CatalogPublicationPayload
+    from fluid_build.observability.secret_redactor import redact_secret_text
+    from fluid_build.providers.catalogs.fluid_cc.provider import derived_lineage_edges
+
+    # One edge per consume, as the Command Center dry run derives them.
+    edges, declared_in = derived_lineage_edges(dict(contract))
+    lineage = {"declared_in": declared_in, "edges": edges}
+    # Only a registrar that plans through this module's recorder: a ``plan`` of any other
+    # kind is not known to send nothing.
+    if not isinstance(registrar, PlannedPublish):
+        return {
+            "requests": [],
+            "lineage": lineage,
+            "summary": f"dry run: {name} cannot list the requests it sends",
+        }
+    return describe_plan(
+        target=name,
+        # The same masking every printed report gets (a password in the URL's userinfo, a
+        # token in its query).
+        endpoint=redact_secret_text(str(registrar._plan_base_url()), short_values=False),
+        requests=registrar.plan(CatalogPublicationPayload.from_contract(contract, {})),
+        notes=list(registrar.plan_notes()),
+        lineage=lineage,
+    )
+
+
 class PlannedPublish:
     """What a registrar dataclass gets for a dry run that is its publish.
 
@@ -308,4 +339,5 @@ __all__ = [
     "from_step",
     "http_client",
     "mask_headers",
+    "preview_publish",
 ]

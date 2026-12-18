@@ -531,3 +531,21 @@ def test_the_lineage_of_a_dry_run_has_one_edge_per_consume(
         ],
     }
     assert "1 upstream lineage edge(s)" in details["summary"]
+
+
+def test_a_registrar_with_its_own_plan_method_is_not_called_by_a_dry_run() -> None:
+    """Only a registrar that plans through the recorder is known to send nothing."""
+    from fluid_build.build_runners.catalog_registrars._request_plan import preview_publish
+
+    calls: List[str] = []
+
+    class SendsOnPlan:
+        def plan(self, payload: Any) -> List[Any]:
+            calls.append("plan")
+            return []
+
+    report = preview_publish(SendsOnPlan(), "elsewhere", _contract())
+
+    assert calls == []
+    assert report["requests"] == []
+    assert "cannot list the requests it sends" in report["summary"]

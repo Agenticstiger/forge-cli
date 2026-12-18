@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 LOG = logging.getLogger(__name__)
 
@@ -45,6 +45,14 @@ LOG = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Leaf payloads
 # ---------------------------------------------------------------------------
+
+
+class StandardVersions(NamedTuple):
+    """The standard versions a payload's documents are written in; ``None`` is the
+    exporter's default for that standard."""
+
+    odcs: Optional[str] = None
+    odps: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -167,30 +175,30 @@ class CatalogPublicationPayload:
         contract: Mapping[str, Any],
         classifications: Optional[Mapping[str, List[str]]] = None,
         *,
-        odcs_version: Optional[str] = None,
-        odps_version: Optional[str] = None,
+        versions: Optional[StandardVersions] = None,
     ) -> "CatalogPublicationPayload":
         """Build the canonical payload from a raw FLUID contract dict.
 
         Renders the FLUID YAML, the Bitol ODPS spec, and one ODCS contract
-        per expose — all best-effort: if a renderer explodes (typically
+        per expose, all best-effort: if a renderer explodes (typically
         because the contract is malformed enough that conversion fails), we
         log a warning and leave that spec as ``None`` rather than aborting.
 
         The standards are written in the exporters' default versions unless
-        ``odcs_version`` / ``odps_version`` name others: a registrar whose
-        catalog reads only some versions asks for one of those, so a change
-        of default cannot change what it sends.
+        ``versions`` names others: a registrar whose catalog reads only some
+        versions asks for one of those, so a change of default cannot change
+        what it sends.
         """
         classifications = classifications or {}
+        versions = versions or StandardVersions()
         product = _build_product(contract)
         assets = tuple(
-            _build_asset(contract, expose, odcs_version=odcs_version)
+            _build_asset(contract, expose, odcs_version=versions.odcs)
             for expose in contract.get("exposes") or []
         )
         specs = SpecBundle(
             fluid_yaml=_render_fluid_yaml(contract),
-            odps_yaml=_render_odps_yaml(contract, api_version=odps_version),
+            odps_yaml=_render_odps_yaml(contract, api_version=versions.odps),
         )
         # Normalise classifications to immutable tuples so the payload
         # stays hashable / shareable across threads.
@@ -372,6 +380,7 @@ def payload_from_single_asset(
 
 
 __all__ = [
+    "StandardVersions",
     "OwnerPayload",
     "ColumnPayload",
     "LineageEdge",

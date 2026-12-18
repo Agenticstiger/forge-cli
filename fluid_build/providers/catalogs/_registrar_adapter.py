@@ -169,48 +169,13 @@ class RegistrarBackedCatalogProvider(BaseCatalogProvider):
         )
 
     def preview(self, asset: CatalogAsset) -> Dict[str, Any]:
-        """What :meth:`publish` would send for ``asset``, with no network call.
+        """What :meth:`publish` would send for ``asset``, with no network call (``fluid
+        publish --dry-run``): the registrar's own plan, described in the Command Center
+        dry run's shape. See :func:`~fluid_build.build_runners.catalog_registrars._request_plan.preview_publish`.
+        Raises ``PlanRefused`` when the publish would refuse before sending anything."""
+        from fluid_build.build_runners.catalog_registrars._request_plan import preview_publish
 
-        For ``fluid publish --dry-run``, in the Command Center dry run's shape
-        (``endpoint``, ``headers``, ``lineage``, ``summary``) plus ``requests``: every
-        request the publish sends, in order, built by the publish code itself
-        (``PlannedPublish.plan``), headers and secrets masked. Reads are answered as an
-        empty catalog would answer them; ``assumes`` says what that leaves out.
-
-        Raises :class:`~fluid_build.build_runners.catalog_registrars._request_plan.PlanRefused`
-        when the publish would refuse before sending anything. A registrar that cannot
-        plan (one outside this package) is described as such, with no requests.
-        """
-        from fluid_build.api.catalog_publication import CatalogPublicationPayload
-        from fluid_build.observability.secret_redactor import redact_secret_text
-
-        contract = self._contract_from_asset(asset)
-        payload = CatalogPublicationPayload.from_contract(contract, {})
-        from fluid_build.providers.catalogs.fluid_cc.provider import derived_lineage_edges
-
-        # One edge per consume, as the Command Center dry run derives them.
-        edges, declared_in = derived_lineage_edges(contract)
-        lineage = {"declared_in": declared_in, "edges": edges}
-        planner = getattr(self._registrar, "plan", None)
-        if not callable(planner):
-            return {
-                "requests": [],
-                "lineage": lineage,
-                "summary": f"dry run: {self.name} cannot list the requests it sends",
-            }
-        from fluid_build.build_runners.catalog_registrars._request_plan import describe_plan
-
-        return describe_plan(
-            target=self.name,
-            # The same masking every printed report gets (a password in the URL's
-            # userinfo, a token in its query).
-            endpoint=redact_secret_text(
-                str(getattr(self._registrar, "_plan_base_url", str)()), short_values=False
-            ),
-            requests=planner(payload),
-            notes=list(getattr(self._registrar, "plan_notes", lambda: [])()),
-            lineage=lineage,
-        )
+        return preview_publish(self._registrar, self.name, self._contract_from_asset(asset))
 
     async def update(self, asset: CatalogAsset) -> PublishResult:
         return await self.publish(asset)

@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from fluid_build.api.catalog_publication import StandardVersions
+
 
 def _declared_version(document_yaml: Optional[str]) -> Optional[str]:
     if not document_yaml:
@@ -30,10 +32,10 @@ def _declared_version(document_yaml: Optional[str]) -> Optional[str]:
     return str(version) if version else None
 
 
-def at_versions(payload: Any, *, odcs: Optional[str], odps: Optional[str]) -> Any:
-    """``payload`` with its ODCS documents in version ``odcs`` and its ODPS one in
-    ``odps``; ``None`` keeps whatever the payload has. Rendered again only when a
-    document declares another version."""
+def at_versions(payload: Any, versions: StandardVersions) -> Any:
+    """``payload`` with its ODCS documents and its ODPS one in ``versions``; ``None`` keeps
+    whatever the payload has. Rendered again only when a document declares another version."""
+    odcs, odps = versions
     stale = (
         bool(odps)
         and payload.specs.odps_yaml
@@ -53,8 +55,7 @@ def at_versions(payload: Any, *, odcs: Optional[str], odps: Optional[str]) -> An
     return CatalogPublicationPayload.from_contract(
         payload.contract,
         {column: list(labels) for column, labels in payload.classifications.items()},
-        odcs_version=odcs,
-        odps_version=odps,
+        versions=versions,
     )
 
 
