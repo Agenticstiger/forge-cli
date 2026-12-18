@@ -71,6 +71,7 @@ CARRIERS: Dict[str, Dict[str, str]] = {
     "snowflake": {
         "snowflake_warehouse": FIELD_ASSOCIATION,
         "snowflake_table": FIELD_ASSOCIATION,
+        "snowflake_iceberg_table": FIELD_ASSOCIATION,
         "snowflake_view": FIELD_ASSOCIATION,
         "snowflake_task": FIELD_ASSOCIATION,
         "snowflake_stream_on_table": FIELD_ASSOCIATION,

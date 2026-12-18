@@ -388,6 +388,118 @@ def _view_warning(
     )
 
 
+def external_catalog_access_refusal(
+    label: str, contract: Mapping[str, Any], exposure: Mapping[str, Any]
+) -> Optional[UnsupportedBindingError]:
+    """A refusal for an Iceberg expose in a Glue or REST catalog that an ``accessPolicy``
+    grant covers: the module creates no table for it, so the grant would be skipped."""
+    from fluid_build.providers._iceberg_catalog import binding_catalog_kind, catalog_kind_info
+
+    from ..access import grants_covering, normalize_access_grants
+    from .snowflake_platform import is_snowflake_cataloged, is_snowflake_iceberg
+
+    binding = exposure.get("binding")
+    if not isinstance(binding, Mapping):
+        return None
+    if not is_snowflake_iceberg(binding) or is_snowflake_cataloged(binding):
+        return None
+    if not grants_covering(normalize_access_grants(contract), exposure):
+        return None
+    info = catalog_kind_info(binding_catalog_kind(binding))
+    why = (
+        "the build creates it through the catalog-linked database"
+        if info.snowflake_catalog_type is not None
+        else "Snowflake has no catalog integration for it"
+    )
+    return UnsupportedBindingError(
+        "snowflake-iceberg-external-catalog-access",
+        f"{label} is an Iceberg table in a {info.name} catalog: the module creates no table for "
+        f"it ({why}), so its accessPolicy grants cannot be applied.",
+        ("Grant on the table after the build, or remove the grants.",),
+    )
+
+
+def shared_model_refusal(
+    contract: Mapping[str, Any], build: Mapping[str, Any]
+) -> Optional[UnsupportedBindingError]:
+    """A refusal for an embedded-logic dbt build that writes several Snowflake tables with its
+    one model when one of them is Iceberg, else ``None``.
+
+    The one model names one catalog at most, so dbt would build the Iceberg table as a plain
+    table. ``fluid validate``, the module's emit and dbt model generation all call this.
+    """
+    from .snowflake_platform import build_writes
+
+    if not isinstance(build, Mapping):
+        return None
+    if build.get("engine") != "dbt" or build.get("pattern") != "embedded-logic":
+        return None
+    written: List[str] = []
+    iceberg: List[str] = []
+    for _label, exposure in _snowflake_exposes(contract):
+        expose_id = _expose_id(exposure)
+        raw = exposure["binding"].get("format")
+        fmt = raw.lower() if isinstance(raw, str) and raw.lower() in _ICEBERG_FORMATS else raw
+        if expose_id is None or fmt not in ("snowflake_table", *_ICEBERG_FORMATS):
+            continue
+        if not build_writes(contract, build, expose_id):
+            continue
+        written.append(str(expose_id))
+        if fmt in _ICEBERG_FORMATS:
+            iceberg.append(str(expose_id))
+    if len(written) < 2 or not iceberg:
+        return None
+    return UnsupportedBindingError(
+        "snowflake-iceberg-shared-model",
+        f"builds[{build.get('id')}] is an embedded-logic dbt build that writes {len(written)} "
+        f"exposes ({', '.join(written)}) with its one model, so dbt would build the Iceberg "
+        f"table of exposes[{iceberg[0]}] as a plain table.",
+        ("Give the Iceberg expose a build of its own, or name only it in the build's outputs.",),
+    )
+
+
+def _base_location_finding(
+    label: str, contract: Mapping[str, Any], binding: Mapping[str, Any]
+) -> Optional[UnsupportedBindingError]:
+    """A refusal for an Iceberg table on an external volume whose schema or table name would
+    leave its folder: the base location is ``_dbt/<schema>/<table>`` on the volume, which may
+    hold other products' tables."""
+    from .snowflake_platform import iceberg_storage, is_snowflake_cataloged
+
+    if not is_snowflake_cataloged(binding):
+        return None
+    try:
+        storage = iceberg_storage(contract, binding)
+    except ValueError:
+        return None  # the storage refusal names it
+    location = binding.get("location")
+    if storage is None or storage.managed or not isinstance(location, Mapping):
+        return None  # a location that is not a mapping draws the location refusal
+    names = [str(location.get(key) or "") for key in ("schema", "table")]
+    if not any("/" in name or ".." in name for name in names):
+        return None
+    return _refusal(
+        f"{label}.binding.location names the folder of an Iceberg table's files on its volume "
+        f"(_dbt/{names[0]}/{names[1]}), so its schema and table hold no '/' and no '..'.",
+        "Name the schema and the table without '/' or '..'.",
+    )
+
+
+def _iceberg_findings(
+    label: str, contract: Mapping[str, Any], exposure: Mapping[str, Any]
+) -> List[UnsupportedBindingError]:
+    """The refusals only an Iceberg expose can draw: icebergConfig keys nothing reads, a grant on
+    a table the module does not create, and names that would leave the table's folder."""
+    found = list(_iceberg_config_findings(label, contract, exposure))
+    for refusal in (
+        external_catalog_access_refusal(label, contract, exposure),
+        _base_location_finding(label, contract, exposure["binding"]),
+    ):
+        if refusal is not None:
+            found.append(refusal)
+    return found
+
+
 def binding_shape_findings(
     contract: Mapping[str, Any],
 ) -> Tuple[List[UnsupportedBindingError], List[str]]:
@@ -404,7 +516,7 @@ def binding_shape_findings(
         refusals.extend(_location_findings(label, binding, fmt))
         refusals.extend(_property_findings(label, binding, fmt))
         if fmt in _ICEBERG_FORMATS:
-            refusals.extend(_iceberg_config_findings(label, contract, exposure))
+            refusals.extend(_iceberg_findings(label, contract, exposure))
         shared = _shared_name_finding(seen, label, exposure)
         if shared is not None:
             refusals.append(shared)
@@ -412,6 +524,11 @@ def binding_shape_findings(
             warning = _view_warning(label, contract, exposure)
             if warning:
                 warnings.append(warning)
+    refusals.extend(
+        refusal
+        for refusal in (shared_model_refusal(contract, b) for b in contract.get("builds") or [])
+        if refusal is not None
+    )
     return refusals, warnings
 
 

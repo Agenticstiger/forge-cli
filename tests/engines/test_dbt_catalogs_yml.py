@@ -44,6 +44,10 @@ def _contract(
     location: Dict[str, Any] = {"database": database, "table": "ORDERS", **extra_location}
     if catalog:
         location["catalog"] = catalog
+    if platform == "snowflake":
+        # A Snowflake-cataloged table needs storage for its volume to exist (iceberg_storage).
+        location.setdefault("warehouse", "s3://orders-archive/gold/")
+        location.setdefault("iam_role_arn", "arn:aws:iam::123456789012:role/orders")
     return {
         "fluidVersion": "0.7.6",
         "kind": "DataProduct",
@@ -207,7 +211,15 @@ class TestSnowflakeCatalogKinds:
     def test_unreachable_expose_is_omitted_beside_a_reachable_one(self):
         contract = _contract(catalog="hive")
         managed = {**contract["exposes"][0], "exposeId": "managed"}
-        managed["binding"] = {**managed["binding"], "location": {"database": "A", "table": "B"}}
+        managed["binding"] = {
+            **managed["binding"],
+            "location": {
+                "database": "A",
+                "table": "B",
+                "warehouse": "s3://orders-archive/gold/",
+                "iam_role_arn": "arn:aws:iam::123456789012:role/orders",
+            },
+        }
         contract["exposes"].append(managed)
         doc = _parse(generate_catalogs_yml(contract, _build()))
         assert [c["name"] for c in doc["catalogs"]] == ["managed_catalog"]

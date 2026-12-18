@@ -22,6 +22,7 @@ works for resources whose database / schema is supplied out of band).
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 
 import pytest
@@ -542,7 +543,12 @@ def test_live_iceberg_external_volume(tofu_project, live_db, sf_connection):
     binding["location"]["warehouse"] = "s3://fluid-iactest-iceberg-lab/products/livetest/"
     binding["location"]["iam_role_arn"] = "arn:aws:iam::123456789012:role/fluid-iactest-placeholder"
 
-    tofu_project.apply_ok(contract)
+    # The expose is an Iceberg table, which Snowflake creates only on a bucket it can reach:
+    # apply the volume alone, the prerequisite this test proves.
+    module = json.loads(tofu_project.emit(contract))
+    tofu_project.apply_resources_ok(
+        {"snowflake_external_volume": module["resource"]["snowflake_external_volume"]}
+    )
 
     expected = iceberg_external_volume_name(contract, binding)
     assert sf_exists(sf_connection, "EXTERNAL VOLUMES", expected)

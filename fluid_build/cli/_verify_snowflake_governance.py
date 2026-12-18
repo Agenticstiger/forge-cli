@@ -403,7 +403,17 @@ def _apply_creates(expose: Mapping[str, Any]) -> bool:
     view whose binding carries its body. A view without one is its build's (a dbt model), which
     the emitter leaves alone (``iac/providers/snowflake.py``)."""
     binding = expose.get("binding") or {}
-    if not isinstance(binding, Mapping) or binding.get("format") != "snowflake_view":
+    if not isinstance(binding, Mapping):
+        return True
+    from fluid_build.iac.providers.snowflake_platform import (
+        is_snowflake_cataloged,
+        is_snowflake_iceberg,
+    )
+
+    if is_snowflake_iceberg(binding):
+        # A Glue or REST Iceberg table is the build's, created through the catalog-linked database.
+        return is_snowflake_cataloged(binding)
+    if binding.get("format") != "snowflake_view":
         return True
     from fluid_build.iac.providers.snowflake import _expose_view_statement
 
@@ -460,17 +470,23 @@ def _attribution_tags(
 ) -> Optional[Dict[str, Any]]:
     """The ``tags`` row of an expose that declares governance: every tag apply sets on the
     expose's table or view (``iac/providers/snowflake_tags.py``). ``None`` when apply sets no
-    tag (the product owns no schema), skipped on a view apply does not create."""
+    tag (the product owns no schema), skipped on a relation apply does not create: a view
+    without a body, or an Iceberg table in a Glue or REST catalog (its build creates both)."""
+    from fluid_build.iac.providers.snowflake_platform import is_snowflake_iceberg
     from fluid_build.iac.providers.snowflake_tags import expose_tags
 
     expected = expose_tags(contract, expose)
     if not expected or not _product_owns_a_schema(contract):
         return None
     if not _apply_creates(expose):
+        what = (
+            "this Iceberg table (its build creates it through the catalog-linked database)"
+            if is_snowflake_iceberg(expose.get("binding") or {})
+            else "this view (its build does)"
+        )
         return {
             "status": "skip",
-            "message": "fluid apply does not create this view (its build does), so it sets no "
-            "tag on it",
+            "message": f"fluid apply does not create {what}, so it sets no tag on it",
         }
     return _tags_dimension(query, database, qualified, expected)
 

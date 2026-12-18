@@ -50,6 +50,7 @@ from ..importer import ImportBlock
 from ..naming import safe_ident, tofu_ref, unique_ident
 from ..packaging import ContainerDecision, PackagingError, resolve_packaging
 from ..provider_match import is_cloud
+from .snowflake_platform import is_snowflake_cataloged, is_snowflake_iceberg
 
 _LOG = logging.getLogger(__name__)
 
@@ -625,7 +626,15 @@ def _expose_object(exposure: Mapping[str, Any], cid: str) -> Optional[Tuple[str,
     table = location.get("table") or location.get("view")
     if not (database and schema and table):
         return None
-    rtype = "snowflake_view" if binding.get("format") == "snowflake_view" else "snowflake_table"
+    if binding.get("format") == "snowflake_view":
+        rtype = "snowflake_view"
+    elif is_snowflake_iceberg(binding):
+        # A Glue or REST table is the build's: the emitter writes no relation for it.
+        if not is_snowflake_cataloged(binding):
+            return None
+        rtype = "snowflake_iceberg_table"
+    else:
+        rtype = "snowflake_table"
     return rtype, safe_ident(f"{cid}_{database}_{schema}_{table}")
 
 

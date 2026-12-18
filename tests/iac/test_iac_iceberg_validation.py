@@ -24,6 +24,7 @@ from typing import Any, Dict
 import pytest
 
 from fluid_build.iac import get_iac_plugin
+from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.iceberg_validation import validate_iceberg_bindings
 
 pytestmark = [pytest.mark.unit, pytest.mark.provider]
@@ -52,7 +53,13 @@ def _contract(platform: str, **location) -> Dict[str, Any]:
 
 def _emits_prereq(contract: Dict[str, Any], platform: str) -> bool:
     """Did the emitter actually produce an Iceberg prerequisite resource?"""
-    res = get_iac_plugin(platform).emit(contract)
+    try:
+        res = get_iac_plugin(platform).emit(contract)
+    except UnsupportedBindingError as exc:
+        # The table refuses storage the gate reports as an error: nothing is emitted.
+        if exc.kind != "snowflake-iceberg-storage":
+            raise
+        return False
     keys = ("snowflake_external_volume", "snowflake_catalog_integration_aws_glue")
     if platform == "snowflake":
         return any(k in res for k in keys)
@@ -96,7 +103,9 @@ class TestSnowflakeGate:
                 iam_role_arn="arn:aws:iam::123456789012:role/r",
             )
         )
-        assert not errors and not warnings
+        assert not errors
+        # Only the note that the build creates the table, through the linked database.
+        assert len(warnings) == 1 and "creates no table" in warnings[0]
 
     @pytest.mark.parametrize(
         "catalog",
@@ -127,7 +136,8 @@ class TestSnowflakeGate:
         contract = _contract("snowflake", catalog="lakekeeper", warehouse="demo")
         errors, warnings = validate_iceberg_bindings(contract)
         assert errors == []
-        assert len(warnings) == 1 and "'lakekeeper'" in warnings[0]
+        assert len(warnings) == 2 and "'lakekeeper'" in warnings[0]
+        assert "creates no table" in warnings[1]
         assert not _emits_prereq(contract, "snowflake")
 
     @pytest.mark.parametrize("catalog", ["hive", "jdbc", "hadoop", "dynamodb"])
@@ -343,6 +353,9 @@ class TestGateMatchesEmitterBothWays:
     def test_snowflake_exactly_one_outcome(self, location):
         contract = _contract("snowflake", **location)
         errors, warnings = validate_iceberg_bindings(contract)
+        # The warning that no table is created for an external catalog is a second fact
+        # about the same expose, not an outcome of its prerequisites.
+        warnings = [w for w in warnings if "creates no table" not in w]
         emitted = _emits_prereq(contract, "snowflake")
         outcomes = {"error": bool(errors), "warning": bool(warnings), "emitted": emitted}
         assert sum(outcomes.values()) == 1, f"gate and emitter disagree for {location}: {outcomes}"

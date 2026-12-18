@@ -50,6 +50,7 @@ _TF_TYPE_TO_KIND = {
     "snowflake_database": "database",
     "snowflake_schema": "schema",
     "snowflake_table": "table",
+    "snowflake_iceberg_table": "table",
     "snowflake_view": "view",
 }
 
