@@ -1305,9 +1305,25 @@ def _run_contract_rules(
                 gov_warnings,
                 anchor="exposes",
             )
-        except Exception as exc:  # pragma: no cover — defensive
-            if args.verbose:
-                info(logger, f"Governance binding check skipped: {exc}")
+        except Exception as exc:  # noqa: BLE001 - reported below, never skipped
+            # A check that could not run checked nothing: the contract is not reported valid.
+            # Only the exception's class is shown; its message could quote the contract.
+            _add_findings(
+                validation_result,
+                contract,
+                "contract_check_failed",
+                [
+                    "The governance check stopped with "
+                    f"{type(exc).__name__}, so the grants, masks, row filters and other "
+                    "governance this contract declares were not checked, and the contract is "
+                    "not reported valid."
+                ],
+                anchor="exposes",
+                fix=(
+                    "Fix the contract's schema errors first; if this remains, report it as a "
+                    "forge-cli bug, with the contract if you can share it."
+                ),
+            )
 
         # --- Masking no build applies: a note, never a warning ---------------
         # AWS, GCP and Snowflake accept `policy.privacy.masking`; only a DuckDB acquisition
