@@ -472,6 +472,19 @@ class SnowflakeIacPlugin:
         split — the overlay stays empty and the provider surfaces its own
         error.
 
+        **The split must be lossless.** The provider joins the organisation
+        and the account name back with ``-``, so ``org`` + ``name`` must
+        rebuild the account as typed, minus any host part. A legacy locator
+        with its region and cloud (``xy12345.eu-central-2.aws``) therefore
+        becomes organisation ``xy12345.eu`` and name ``central-2.aws``, which
+        the provider joins back into the same account. An earlier version cut
+        the name at its first ``.`` to drop a ``.snowflakecomputing.com``
+        host; that also dropped the cloud suffix, and against a live account
+        the provider then reached the wrong host (a certificate mismatch).
+        Keeping the suffix connects. Only the ``.snowflakecomputing.`` host is cut,
+        so a private-link host form keeps its ``.privatelink`` label like the bare
+        form does.
+
         **The legacy variable must also be cleared, not merely supplemented.**
         Adding the v2 vars while leaving ``SNOWFLAKE_ACCOUNT`` set is not a
         superset — it is its own failure mode. From provider 2.x the bare
@@ -498,8 +511,11 @@ class SnowflakeIacPlugin:
         as unset to the provider, verified as the third row above.
         """
         account = str(env.get("SNOWFLAKE_ACCOUNT") or "").strip()
-        org, sep, account_name = account.partition("-")
-        account_name = account_name.split(".")[0]  # drop any *.snowflakecomputing.com host suffix
+        # Cut a host form (``<account>.snowflakecomputing.com``) at the host, keeping
+        # whatever precedes it, cloud suffix and private-link label included.
+        host = re.search(r"\.snowflakecomputing\.", account, re.IGNORECASE)
+        rest = account[: host.start()] if host else account
+        org, sep, account_name = rest.partition("-")
         overlay: Dict[str, str] = {}
         if sep and org and account_name:
             if not env.get("SNOWFLAKE_ORGANIZATION_NAME"):

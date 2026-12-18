@@ -491,6 +491,12 @@ def resolve_snowflake_settings(
         if _is_present(env_value):
             continue
 
+        if key == "token_file_path":
+            # The file a sign-in token is read from is the operator's choice, from
+            # the process environment only: the adapter would also read it from a
+            # project dotenv file, under spellings the dotenv rules do not protect.
+            continue
+
         adapter_value, adapter_source = _resolve_with_adapter(
             key,
             None,
