@@ -453,14 +453,14 @@ class TestSweep:
         conn.in_session = {"SECURITYADMIN"}
         result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
         assert not [s for s in conn.statements if s.startswith("DROP ")]
-        assert not result.clean and "SECURITYADMIN" in result.error
+        assert not result.clean and "SECURITYADMIN" in result.error and conn.closed
 
     def test_a_role_check_that_cannot_run_is_not_a_clean_sweep(self):
         conn = _Conn(_account())
         conn.fail_on.add("IS_ROLE_IN_SESSION")
         result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
         assert not [s for s in conn.statements if s.startswith("DROP ")]
-        assert not result.clean and "the sweep stopped" in result.error
+        assert not result.clean and "the sweep stopped" in result.error and conn.closed
 
 
 # ---------------------------------------------------------------------------

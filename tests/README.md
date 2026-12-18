@@ -112,7 +112,7 @@ What the gate says about a run:
   run's family, also one that another role owns: that object is reported as not dropped, and
   the gate does not say "nothing left". Run `--sweep-only FLUID_GATE_<run>` as the role that
   made the objects.
-- The gate and `--sweep-only` refuse an admin role, also one that reaches the session through a
+- The gate and every sweep, including the one that ends a run and `--sweep-only`, refuse an admin role, also one that reaches the session through a
   grant or a default secondary role (use a test user that holds none of them, or turn off the
   user's default secondary roles).
 - Exit codes, in the order they win: 2 the gate could not start, 3 the sweep left objects or

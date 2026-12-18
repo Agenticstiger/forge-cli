@@ -41,8 +41,9 @@ and are not meant to be shared.
 A run that is not the whole gate is called ``partial``, not ``passed`` (and still exits 0 when
 everything it ran passed): ``--tier`` that leaves a tier out, arguments after ``--``, and
 ``--allow-skips``, and ``--allow-dirty`` on a tree with uncommitted changes (or one whose git
-state could not be read), since the report names a commit the tree does not match. The report records ``selected_tiers``, ``all_tiers``, ``pytest_args``,
-``allow_skips`` and ``allow_dirty``, and a line starting ``options:`` names them at the start.
+state could not be read), since the report names a commit the tree does not match. The report
+records ``selected_tiers``, ``all_tiers``, ``pytest_args``, ``allow_skips`` and ``allow_dirty``,
+and a line starting ``options:`` names them at the start.
 The report directory is private to its owner (mode 0700).
 
 Ctrl-C, SIGTERM and a closed terminal (SIGHUP) stop the running tier with its whole process
