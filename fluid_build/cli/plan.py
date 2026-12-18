@@ -1116,7 +1116,8 @@ def _gate_contract_for_plan_or_apply(
     """Reject pre-0.7 + schema-invalid contracts before plan/apply.
 
     Two gates, run on the loaded contract dict BEFORE any plan generation
-    or DDL (a third, for ``plan`` and ``apply``, refuses an Iceberg table the
+    or DDL (a third refuses a ``kind: data_profile`` expose bound where a provider would
+    make it a table; a fourth, for ``plan`` and ``apply``, refuses an Iceberg table the
     local provider cannot publish; ``local_iceberg=False`` skips
     it for an apply mode that writes nothing, ``reconcile`` and ``maintain``;
     ``local_masking=False`` skips the refusal of a masking rule the local apply cannot
@@ -1196,13 +1197,41 @@ def _gate_contract_for_plan_or_apply(
             },
         )
 
-    # Gate 4 - an Iceberg table the local provider cannot publish. ``fluid plan`` on a 0.7.x
+    # Gate 4 - a data profile the providers would plan as a table: every planner and emitter
+    # reads a binding by its platform and format, never by the expose's kind, so this is the
+    # one place a kind: data_profile expose is kept from them (``fluid_build.data_profile``).
+    refuse_profile_bindings(contract)
+
+    # Gate 5 - an Iceberg table the local provider cannot publish. ``fluid plan`` on a 0.7.x
     # contract never reaches the local planner (it lists abstract actions), and apply would
     # write a plain file and report success, so both stop here, as ``fluid validate`` does.
     if local_iceberg and command in ("plan", "apply"):
         _refuse_local_iceberg(contract)
         if local_masking:
             _refuse_local_masking(contract)
+
+
+def refuse_profile_bindings(contract: Any) -> None:
+    """Exit 1 (``data_profile_binding_refused``) when a ``kind: data_profile`` expose is bound
+    where a planner or emitter would make it a table (``data_profile.binding_refusals``).
+
+    Called by :func:`_gate_contract_for_plan_or_apply` and by ``fluid generate iac``: every
+    path that hands a contract to the providers. A contract with no profile passes untouched.
+    """
+    from fluid_build import data_profile
+
+    refusals = data_profile.binding_refusals(contract)
+    if refusals:
+        raise CLIError(
+            1,
+            "data_profile_binding_refused",
+            {
+                "error": "; ".join(f.display for f in refusals),
+                "hint": "bind each data_profile to "
+                + ", ".join(data_profile.PROFILE_PLATFORMS)
+                + " with format: json",
+            },
+        )
 
 
 def _refuse_local_iceberg(contract: Dict[str, Any]) -> None:

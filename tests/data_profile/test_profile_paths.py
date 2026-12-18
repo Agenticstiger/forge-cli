@@ -169,3 +169,167 @@ def test_the_iac_stores_a_profile_like_a_file_and_creates_no_table(
     kind, name, key = store
     assert name in [r[key] for r in resources[kind].values()]
     assert len(resources[table]) == 1, "only the source is a table"
+
+
+#: A profile bound where a provider would make it a table, per platform.
+_TABLE_SHAPED = {
+    "snowflake": {
+        "platform": "snowflake",
+        "format": "snowflake_table",
+        "location": {"database": "LIBRARY", "schema": "CIRCULATION", "table": "LOANS_PROFILE"},
+    },
+    "local": {
+        "platform": "local",
+        "format": "parquet",
+        "location": {"path": "data/profiles/loans.parquet"},
+    },
+    "aws": {
+        "platform": "aws",
+        "format": "iceberg",
+        "location": {"database": "circulation", "table": "loans_profile", "bucket": "lib-lake"},
+    },
+    "gcp": {
+        "platform": "gcp",
+        "format": "bigquery_table",
+        "location": {"project": "library-project", "dataset": "circ", "table": "loans_profile"},
+    },
+    "databricks": {
+        "platform": "databricks",
+        "format": "json",
+        "location": {"catalog": "library", "schema": "circ", "table": "loans_profile"},
+    },
+}
+
+
+def _table_shaped(platform: str) -> Dict[str, Any]:
+    doc = _base()
+    doc["exposes"][1]["binding"] = _TABLE_SHAPED[platform]
+    return doc
+
+
+@pytest.mark.parametrize("platform", sorted(_TABLE_SHAPED))
+def test_validate_refuses_a_profile_bound_as_a_table(platform):
+    from fluid_build.data_profile import lint_contract
+
+    doc = _table_shaped(platform)
+    pointers = [f.pointer for f in lint_contract(doc) if f.severity == "error"]
+    field = "platform" if platform in ("databricks", "snowflake") else "format"
+    assert f"/exposes/1/binding/{field}" in pointers
+
+
+@pytest.mark.parametrize("platform", sorted(_TABLE_SHAPED))
+@pytest.mark.parametrize("command", ["plan", "apply", "generate-iac"])
+def test_no_command_plans_a_profile_as_a_table(tmp_path, capsys, monkeypatch, platform, command):
+    from fluid_build.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    path = _write(tmp_path, _table_shaped(platform))
+    argv = {
+        "plan": ["plan", str(path), "--out", str(tmp_path / "plan.json")],
+        "apply": ["apply", str(path), "--yes"],
+        "generate-iac": ["generate", "iac", str(path), "--out", str(tmp_path / "iac")],
+    }[command]
+    rc = main(argv)
+    captured = capsys.readouterr()
+    text = " ".join((captured.out + captured.err).split())
+    assert rc == 1, text
+    assert "ERR_DATA_PROFILE_BINDING_REFUSED" in text, text
+    assert not (tmp_path / "plan.json").exists()
+    assert not (tmp_path / "iac" / "main.tf.json").exists()
+    assert not (tmp_path / "runtime" / "out").exists() or not any(
+        (tmp_path / "runtime" / "out").glob("*.parquet")
+    )
+
+
+def test_a_json_profile_passes_the_gate(tmp_path, capsys, monkeypatch):
+    from fluid_build.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    path = _write(tmp_path, _base())
+    assert main(["plan", str(path), "--out", str(tmp_path / "plan.json")]) == 0
+
+
+def test_fluid_test_reports_a_profile_as_not_checked():
+    validator = ContractValidator.__new__(ContractValidator)
+    validator.provider_name = "local"
+    validator.check_data = True
+    validator.validation_provider = None
+    validator.report = ValidationReport(
+        contract_path="c.yaml",
+        contract_id="library.circulation.loans",
+        contract_version="1.0.0",
+        validation_time=datetime.now(),
+        duration=0,
+    )
+    validator._validate_single_expose(_base()["exposes"][1], 1)
+    issues = [(i.severity, i.message) for i in validator.report.issues]
+    assert [s for s, _ in issues] == ["info"]
+    assert "Data profile not checked" in issues[0][1]
+
+
+def test_product_add_refuses_a_dq_rule_on_a_profile():
+    from fluid_build.cli import product_add
+
+    args = argparse.Namespace(
+        what="dq",
+        id="q1",
+        type="completeness",
+        expose="loans_profile",
+        description=None,
+        location=None,
+        platform=None,
+    )
+    doc = _base()
+    with pytest.raises(CLIError) as raised:
+        product_add._add_dq_check(doc, args)
+    assert raised.value.event == "product_add_data_profile"
+    assert "contract" not in doc["exposes"][1]
+
+
+def _with_build(engine: str = "sql") -> Dict[str, Any]:
+    doc = _base()
+    doc["builds"] = [
+        {
+            "id": "load_loans",
+            "pattern": "embedded-logic",
+            "engine": engine,
+            "properties": {
+                "sql": "SELECT 'm1' AS member_id, 1.5 AS late_fee, 'b' AS branch, "
+                "'x' AS membership, 'e' AS event_type, CURRENT_TIMESTAMP AS event_ts"
+            },
+            "outputs": ["loans"],
+        }
+    ]
+    return doc
+
+
+def test_the_local_planner_lands_nothing_for_a_profile():
+    from fluid_build.providers.local.planner import plan_actions, validate_plan
+
+    actions = plan_actions(_with_build())
+    landed = [a for a in actions if a.get("op") == "materialize"]
+    assert [a.get("resource_id") or a.get("payload", {}).get("expose_id") for a in landed] != []
+    assert all("loans_profile" not in json.dumps(a) for a in landed)
+    assert validate_plan(actions, report=False)[0] is True
+
+
+@pytest.mark.parametrize("engine", ["dataform", "dbt"])
+def test_no_transformation_engine_models_a_profile(tmp_path, engine):
+    from fluid_build.cli import main
+
+    doc = _with_build(engine)
+    path = _write(tmp_path, doc)
+    out = tmp_path / "out"
+    main(["generate", "transformation", str(path), "--output", str(out)])
+    written = [p for p in out.rglob("*") if p.is_file()]
+    assert written, "the engine wrote its files"
+    assert not any("loans_profile" in p.name for p in written)
+    assert not any("loans_profile" in p.read_text(errors="replace") for p in written)
+
+
+def test_policy_check_asks_no_dq_rule_of_a_profile():
+    from fluid_build.policy.schema_engine import SchemaBasedPolicyEngine
+
+    result = SchemaBasedPolicyEngine(_base()).enforce_all()
+    profile = [v for v in result.violations if v.expose_id == "loans_profile"]
+    assert not any("freshness" in v.message for v in profile)

@@ -19,8 +19,8 @@ of the data.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
+from decimal import Decimal, InvalidOperation, localcontext
+from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from fluid_build.util.iso_duration import iso_duration_seconds
 from fluid_build.util.ref_confinement import format_pointer
@@ -47,6 +47,9 @@ _NUMBER_TYPES = frozenset(
         "bigint",
         "long",
         "longint",
+        "serial",
+        "bigserial",
+        "year",
         "float",
         "float4",
         "float8",
@@ -75,7 +78,7 @@ _TEXT_TYPES = frozenset(
         "char",
         "nchar",
         "character",
-        "character varying",
+        "clob",
         "enum",
     }
 )
@@ -93,14 +96,19 @@ _TIME_TYPES = frozenset(
         "timestamp_ntz",
         "timestamp_ltz",
         "timestampntz",
+        "timestamp with time zone",
+        "timestamp without time zone",
     }
 )
 
-#: Source sensitivities whose values are identifiers, so never a published label.
-_IDENTIFYING = frozenset({"pii", "phi"})
+#: Source sensitivities whose values are identifiers, so never a published label: a
+#: tokenized, pseudonymized or encrypted value is a stable stand-in for one.
+_IDENTIFYING = frozenset({"pii", "phi", "tokenized", "pseudonymized", "encrypted"})
 
-#: Permissions that read (``providers/_access_grants.READ_VERBS``).
-_READ_VERBS = frozenset({"read", "select", "query", "admin", "owner"})
+#: Where a profile's states may be stored: JSON documents in a file location the platform
+#: provisions as one (a bucket on aws and gcp, a directory on local), never a table.
+PROFILE_PLATFORMS = ("local", "aws", "gcp")
+PROFILE_FORMATS = ("json",)
 
 
 @dataclass(frozen=True)
@@ -146,6 +154,15 @@ def _decimal(raw: Any) -> Optional[Decimal]:
     return value if value.is_finite() else None
 
 
+def _multiple(value: Decimal, step: Decimal) -> bool:
+    """Whether ``value`` is a whole multiple of ``step``, exactly, however many digits."""
+    digits = len(value.as_tuple().digits) + len(step.as_tuple().digits)
+    exponent = abs(value.as_tuple().exponent) + abs(step.as_tuple().exponent)  # type: ignore[arg-type]
+    with localcontext() as context:
+        context.prec = digits + exponent + 2
+        return value % step == 0
+
+
 def _seconds(raw: Any, *, longest: bool = False) -> Optional[int]:
     try:
         return iso_duration_seconds(raw, longest=longest)
@@ -157,15 +174,13 @@ def _strings(raw: Any) -> List[str]:
     return [item for item in raw if isinstance(item, str)] if isinstance(raw, list) else []
 
 
+def _list(raw: Any) -> List[Any]:
+    """``raw`` when it is a list, else empty: the schema reports any other shape."""
+    return raw if isinstance(raw, list) else []
+
+
 def _mapping(raw: Any) -> Mapping[str, Any]:
     return raw if isinstance(raw, Mapping) else {}
-
-
-def _identity(raw: Any) -> str:
-    """A principal for comparison: type prefix dropped, case folded (as ``identity_key``)."""
-    from fluid_build.providers._access_grants import identity_key
-
-    return identity_key(raw)
 
 
 class _Expose:
@@ -205,22 +220,41 @@ class _Expose:
                 "state format, fixed by the spec",
                 "remove the contract block and declare what is profiled under profile",
             )
+        self._no_columns()
         if not self.profile:
             return self.findings
-        if not self._source():
-            return self.findings
-        columns = self._columns()
-        families = set(_strings(self.profile.get("families")))
-        self._entity(columns)
-        self._families(columns, families)
-        self._group_by(columns)
-        self._pairs(columns)
-        self._sequence(columns, families)
+        if self._source():
+            columns = self._columns()
+            families = set(_strings(self.profile.get("families")))
+            self._entity(columns)
+            self._families(columns, families)
+            self._group_by(columns)
+            self._pairs(columns)
+            self._sequence(columns, families)
+            self._restrictions(columns)
+        # These rules hold whatever the source is, so a wrong source does not hide them.
         self._window()
         self._disclosure()
         self._announce()
-        self._restrictions(columns)
         return self.findings
+
+    def _no_columns(self) -> None:
+        """Refuse what reads a profile as rows: it has no columns to restrict, mask or serve."""
+        policy = _mapping(self.expose.get("policy"))
+        authz = _mapping(policy.get("authz"))
+        for holder, where, what in (
+            (self.expose, ("mcp",), "serves an expose's rows to agents"),
+            (policy, ("policy", "privacy"), "masks columns"),
+            (authz, ("policy", "authz", "columnRestrictions"), "restricts columns"),
+            (authz, ("policy", "authz", "rowFilters"), "filters rows"),
+        ):
+            if where[-1] in holder:
+                name = ".".join(where)
+                self.error(
+                    where,
+                    f"{name} {what}, and a data_profile has none: it publishes statistics",
+                    f"remove {name}; restrict the source's columns and the profile's readers",
+                )
 
     def _source(self) -> bool:
         """``profile.source`` names a non-profile expose of this contract with a schema."""
@@ -263,7 +297,7 @@ class _Expose:
         return True
 
     def _known(self, where: Tuple[Any, ...], name: Any, what: str) -> bool:
-        if not isinstance(name, str):
+        if not isinstance(name, str) or not self.source:
             return False
         if name not in self.source_schema:
             self.error(
@@ -355,7 +389,7 @@ class _Expose:
             )
             return
         for i, value in enumerate(values):
-            if value % resolution != 0:
+            if not _multiple(value, resolution):
                 self.error(
                     where + ("edges", i),
                     "every edge must be a multiple of the column's resolution",
@@ -371,9 +405,11 @@ class _Expose:
             return
         published = set(columns)
         published.update(_strings(self.profile.get("groupBy")))
-        for pair in self.profile.get("pairs") or []:
+        for pair in _list(self.profile.get("pairs")):
             published.update(_strings(pair))
-        published.add(_mapping(self.profile.get("sequence")).get("activity"))
+        activity = _mapping(self.profile.get("sequence")).get("activity")
+        if isinstance(activity, str):
+            published.add(activity)
         if entity in published:
             self.error(
                 ("profile", "entity"),
@@ -419,7 +455,7 @@ class _Expose:
             )
 
     def _group_by(self, columns: Mapping[str, str]) -> None:
-        for i, name in enumerate(self.profile.get("groupBy") or []):
+        for i, name in enumerate(_list(self.profile.get("groupBy"))):
             if isinstance(name, str) and columns.get(name) != "category":
                 self.error(
                     ("profile", "groupBy", i),
@@ -428,7 +464,7 @@ class _Expose:
                 )
 
     def _pairs(self, columns: Mapping[str, str]) -> None:
-        for i, pair in enumerate(self.profile.get("pairs") or []):
+        for i, pair in enumerate(_list(self.profile.get("pairs"))):
             names = _strings(pair)
             if len(names) == 2 and names[0] == names[1]:
                 self.error(
@@ -493,8 +529,11 @@ class _Expose:
                 "add dwellEdges, such as [PT0S, PT1H, P1D]",
             )
         if isinstance(edges, list):
-            seconds = [_seconds(edge) for edge in edges]
-            for i, value in enumerate(seconds):
+            # A month or a year has no fixed length: each edge must be longer than the one
+            # before it at its shortest against the other at its longest.
+            shortest = [_seconds(edge) for edge in edges]
+            longest = [_seconds(edge, longest=True) for edge in edges]
+            for i, value in enumerate(shortest):
                 if value is None:
                     self.error(
                         ("profile", "sequence", "dwellEdges", i),
@@ -502,7 +541,7 @@ class _Expose:
                         "write a duration such as PT1H or P1D",
                     )
                     return
-                if i and value <= seconds[i - 1]:  # type: ignore[operator]
+                if i and value <= longest[i - 1]:  # type: ignore[operator]
                     self.error(
                         ("profile", "sequence", "dwellEdges", i),
                         "dwellEdges must strictly increase",
@@ -547,7 +586,14 @@ class _Expose:
         if slo is None:
             return
         freshness = _seconds(slo)
-        if freshness is not None and freshness <= length:
+        if freshness is None:
+            self.error(
+                ("qos", "freshnessSLO"),
+                "is not an ISO 8601 duration this rule can compare with the window length",
+                "write a duration with a value in each part, such as P8D or PT12H",
+            )
+            return
+        if freshness <= length:
             self.error(
                 ("qos", "freshnessSLO"),
                 f"must be longer than the window length {window.get('length')}: a window is "
@@ -619,13 +665,13 @@ class _Expose:
 
     def _read(self) -> Iterator[Tuple[Tuple[Any, ...], str]]:
         """``(path, column)`` for every column the profile reads and publishes from."""
-        for i, column in enumerate(self.profile.get("columns") or []):
+        for i, column in enumerate(_list(self.profile.get("columns"))):
             if isinstance(column, Mapping) and isinstance(column.get("name"), str):
                 yield ("profile", "columns", i, "name"), column["name"]
-        for i, name in enumerate(self.profile.get("groupBy") or []):
+        for i, name in enumerate(_list(self.profile.get("groupBy"))):
             if isinstance(name, str):
                 yield ("profile", "groupBy", i), name
-        for i, pair in enumerate(self.profile.get("pairs") or []):
+        for i, pair in enumerate(_list(self.profile.get("pairs"))):
             for j, name in enumerate(_strings(pair)):
                 yield ("profile", "pairs", i, j), name
         window = _mapping(self.profile.get("window"))
@@ -636,21 +682,29 @@ class _Expose:
             if isinstance(sequence.get(key), str):
                 yield ("profile", "sequence", key), sequence[key]
 
-    def _readers(self) -> Optional[Dict[str, str]]:
-        """Who reads this profile, ``{identity: principal as written}``: its
-        ``policy.authz.readers`` and every principal an ``accessPolicy`` read grant may reach
-        it through. ``None`` when that cannot be read as written, which refuses every
+    def _readers(self) -> Optional[Dict[str, "_Who"]]:
+        """Who reads this profile, ``{principal as written: who it is}``: its
+        ``policy.authz.readers`` and ``writers``, and the principal of every ``accessPolicy``
+        grant that may reach it, whatever its permissions (on a bucket, a grant to write or
+        delete objects can read them too) and whatever its conditions (a condition narrows
+        rows, never columns). Each is also what the profile's ``binding.principals`` maps it
+        to. ``None`` when any of that cannot be read as written, which refuses every
         restricted column."""
-        from fluid_build.providers._access_grants import read_grant_scope
+        from fluid_build.providers._access_grants import ReaderRuleError, read_grant_scope
 
-        found: Dict[str, str] = {}
-        authz = _mapping(_mapping(self.expose.get("policy")).get("authz"))
-        readers = authz.get("readers")
-        if readers is not None and not isinstance(readers, list):
+        try:
+            mapping = _principal_map(self.expose)
+        except ReaderRuleError:
             return None
-        for reader in _strings(readers):
-            if reader.strip():
-                found.setdefault(_identity(reader), reader.strip())
+        found: Dict[str, _Who] = {}
+        authz = _mapping(_mapping(self.expose.get("policy")).get("authz"))
+        for key in ("readers", "writers"):
+            listed = authz.get(key)
+            if listed is not None and not isinstance(listed, list):
+                return None
+            for reader in _strings(listed):
+                if reader.strip():
+                    found.setdefault(reader.strip(), _who(reader, mapping))
         policy = self.contract.get("accessPolicy")
         if policy is None:
             return found
@@ -668,52 +722,64 @@ class _Expose:
             principal = grant.get("principal")
             if not isinstance(principal, str) or not principal.strip():
                 continue
-            verbs = grant.get("permissions")
-            verbs = {str(v).strip().lower() for v in verbs} if isinstance(verbs, list) else set()
-            if not verbs & _READ_VERBS:
-                continue
-            scope = read_grant_scope(grant.get("resources"))
+            resources = grant.get("resources")
+            if isinstance(resources, list) and not resources:
+                continue  # an empty list names no resource (the schema's own words)
+            scope = read_grant_scope(resources)
             # A grant whose scope cannot be read may reach this expose: count its principal.
-            # A condition narrows rows, never columns, so a conditional reader still reads.
             if scope.covers(expose_id) or scope.unevaluable:
-                found.setdefault(_identity(principal), principal.strip())
+                found.setdefault(principal.strip(), _who(principal, mapping))
         return found
 
     def _restrictions(self, columns: Mapping[str, str]) -> None:
         """Refuse each column the profile reads (``entity`` aside: it is only counted) that
-        the source's ``policy.authz.columnRestrictions`` keeps from a reader of the profile."""
+        the source's ``policy.authz.columnRestrictions`` keeps from a reader of the profile.
+
+        A ``deny`` or ``mask`` restriction keeps the column from every reader who is, or is
+        inside, or contains, its principal; an ``allow`` keeps it from every reader not
+        wholly covered by the principals it names. Principals are compared as
+        ``binding.principals`` maps them, the source's for a restriction and the profile's
+        for a reader, so two spellings of one identity are one."""
+        from fluid_build.providers._access_grants import ReaderRuleError
+
         authz = _mapping(_mapping(self.source.get("policy")).get("authz"))
         raw = authz.get("columnRestrictions")
         if not isinstance(raw, list) or not raw:
             return
-        allowed: Dict[str, Set[str]] = {}
-        denied: Dict[str, Set[str]] = {}
+        try:
+            mapping: Optional[Mapping[str, Tuple[str, ...]]] = _principal_map(self.source)
+        except ReaderRuleError:
+            mapping = None
+        allowed: Dict[str, List[_Who]] = {}
+        denied: Dict[str, List[_Who]] = {}
         for restriction in raw:
             if not isinstance(restriction, Mapping):
                 continue
             target = allowed if restriction.get("access") == "allow" else denied
-            who = _identity(restriction.get("principal"))
+            who = _who(restriction.get("principal"), mapping or {})
             for name in _strings(restriction.get("columns")):
-                target.setdefault(name, set()).add(who)
-        readers = self._readers()
+                target.setdefault(name, []).append(who)
+        readers = None if mapping is None else self._readers()
         seen: Set[str] = set()
         for where, name in self._read():
             if name in seen or (name not in allowed and name not in denied):
                 continue
             seen.add(name)
-            if readers is None:
+            if readers is None or not readers:
                 self.error(
                     where,
-                    f"{name!r} is restricted on the source, and who reads this profile cannot "
-                    "be read from its policy and the accessPolicy grants",
-                    "write policy.authz.readers as a list and accessPolicy.grants as a list",
+                    f"{name!r} is restricted on the source, and who reads this profile is not "
+                    "named, or cannot be read from its policy, the accessPolicy grants and "
+                    "binding.principals",
+                    "name the profile's readers in policy.authz.readers or an accessPolicy "
+                    "grant, written as the schema shows them",
                 )
                 continue
             blocked = sorted(
                 written
-                for reader, written in readers.items()
-                if reader in denied.get(name, ())
-                or (name in allowed and reader not in allowed[name])
+                for written, who in readers.items()
+                if any(who.overlaps(other) for other in denied.get(name, ()))
+                or (name in allowed and not who.covered_by(allowed[name]))
             )
             if blocked:
                 self.error(
@@ -723,6 +789,99 @@ class _Expose:
                     "leave the column out of the profile, or narrow the profile's readers to "
                     "principals that may read it",
                 )
+
+
+@dataclass(frozen=True)
+class _Who:
+    """A principal for comparison: its identities (``identity_key``, and every identity
+    ``binding.principals`` maps it to) and, for a ``domain:`` principal, its domain."""
+
+    ids: FrozenSet[str]
+    domains: FrozenSet[str]
+
+    def _inside(self, other: "_Who") -> bool:
+        """Whether every identity of this one is one of ``other``'s or in its domain."""
+        return all(
+            ident in other.ids or any(ident.endswith("@" + d) for d in other.domains)
+            for ident in self.ids
+        )
+
+    def overlaps(self, other: "_Who") -> bool:
+        """Whether some identity is both: shared, or one's address in the other's domain."""
+        if self.ids & other.ids or self.domains & other.domains:
+            return True
+        return any(
+            ident.endswith("@" + d)
+            for a, b in ((self, other), (other, self))
+            for ident in a.ids
+            for d in b.domains
+        )
+
+    def covered_by(self, allowed: Sequence["_Who"]) -> bool:
+        """Whether every identity of this one is allowed by some of ``allowed``."""
+        union = _Who(
+            frozenset().union(*(a.ids for a in allowed)),
+            frozenset().union(*(a.domains for a in allowed)),
+        )
+        return self._inside(union)
+
+
+def _principal_map(expose: Mapping[str, Any]) -> Mapping[str, Tuple[str, ...]]:
+    """What the expose's ``binding.principals`` maps each principal to, as identity keys
+    (``providers/_access_grants``); raises ``ReaderRuleError`` for one it cannot read."""
+    from fluid_build.providers._access_grants import _mapped_identities
+
+    mapping, _nobody = _mapped_identities(expose)
+    return mapping
+
+
+def _who(raw: Any, mapping: Mapping[str, Tuple[str, ...]]) -> _Who:
+    from fluid_build.providers._access_grants import identity_key, logical_key
+
+    key = identity_key(raw)
+    ids = {key, *mapping.get(key, ())} - {""}
+    domains = {key} if logical_key(raw).lower().startswith("domain:") and key else set()
+    return _Who(frozenset(ids), frozenset(domains))
+
+
+def binding_refusals(contract: Any) -> List[Finding]:
+    """One error for each ``kind: data_profile`` expose whose binding is not a JSON file
+    location on a platform in :data:`PROFILE_PLATFORMS`.
+
+    Every planner and emitter reads a binding by its platform and format, not by the
+    expose's kind, so a profile bound to a table format would be planned as an empty
+    table. This is the one check that keeps it from them: ``fluid validate`` reports it,
+    and the gate every plan, apply and module build passes refuses it.
+    """
+    if not isinstance(contract, Mapping):
+        return []
+    found: List[Finding] = []
+    for index, expose in enumerate(_list(contract.get("exposes"))):
+        if not isinstance(expose, Mapping) or expose.get("kind") != KIND:
+            continue
+        binding = _mapping(expose.get("binding"))
+        platform, fmt = binding.get("platform"), binding.get("format")
+        if platform not in PROFILE_PLATFORMS:
+            found.append(
+                Finding(
+                    "error",
+                    ("exposes", index, "binding", "platform"),
+                    f"a data_profile stores JSON profile states in a file location, and "
+                    f"platform {platform!r} would provision something else for it",
+                    f"bind it to {', '.join(PROFILE_PLATFORMS)} with format: json",
+                )
+            )
+        elif fmt not in PROFILE_FORMATS:
+            found.append(
+                Finding(
+                    "error",
+                    ("exposes", index, "binding", "format"),
+                    f"a data_profile stores JSON profile states, never rows, and format "
+                    f"{fmt!r} would be planned as a table or a dataset of rows",
+                    "use format: json",
+                )
+            )
+    return found
 
 
 def _other_kinds(index: int, expose: Mapping[str, Any]) -> Optional[Finding]:
@@ -741,7 +900,7 @@ def lint(contract: Mapping[str, Any]) -> List[Finding]:
     """Every finding for the contract's data_profile exposes, in the order of the exposes."""
     raw = contract.get("exposes")
     exposes = raw if isinstance(raw, list) else []
-    findings: List[Finding] = []
+    findings: List[Finding] = binding_refusals(contract)
     sources: Dict[str, List[int]] = {}
     for index, expose in enumerate(exposes):
         if not isinstance(expose, Mapping):

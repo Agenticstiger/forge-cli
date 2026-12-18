@@ -802,6 +802,19 @@ class ContractValidator:
         if (dq_rules or expression_rules) and self.validation_provider and self.check_data:
             self._run_expose_quality_checks(live, dq_rules + expression_rules, path_prefix)
 
+        # A data profile's location holds profile states, not a table or a file of rows,
+        # so the resource probe below would misread it either way.
+        if expose.get("type") == "data_profile":
+            if self.check_data and self.provider_name:
+                self.report.add_issue(
+                    "info",
+                    "resource",
+                    f"Data profile not checked: {expose_id} holds profile states, which the "
+                    "resource check does not read",
+                    path_prefix,
+                )
+            return
+
         # Validate against actual resource (if provider available)
         if self.check_data and self.provider_name:
             first = len(self.report.issues)

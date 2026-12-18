@@ -38,6 +38,7 @@ except ImportError:
     _HAS_SDK_CONTRACT = False
 
 from fluid_build._errors import FluidUserError, doc_url
+from fluid_build.data_profile import is_profile
 from fluid_build.providers.local.iceberg_publish import (
     PUBLISH_OP,
     IcebergPublishError,
@@ -769,6 +770,14 @@ def plan_actions(
             )
             continue
         if _produced_outside_forge(expose_id, builds, log):
+            continue
+        if is_profile(_ei["_raw"]):
+            # Its states are JSON documents a profile run writes; a build lands no rows here.
+            log.info(
+                "local planner: expose '%s' is a data_profile, written by a profile run; "
+                "nothing to land",
+                expose_id,
+            )
             continue
 
         # Determine source table (from last build or explicit)

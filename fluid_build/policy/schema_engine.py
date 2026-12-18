@@ -436,7 +436,12 @@ class SchemaBasedPolicyEngine:
 
             # Check 4: QoS expectations should align with DQ rules
             qos = expose.get("qos", {})
-            if qos.get("freshnessSLO") and not any(r.get("type") == "freshness" for r in rules):
+            # A data profile has no dq rules: its freshness is its states' age, not a rule's.
+            if (
+                qos.get("freshnessSLO")
+                and expose.get("kind") != "data_profile"
+                and not any(r.get("type") == "freshness" for r in rules)
+            ):
                 self._add_violation(
                     PolicyViolation(
                         category=PolicyCategory.DATA_QUALITY,

@@ -125,6 +125,11 @@ def run(args, logger: logging.Logger) -> int:
         contract = load_contract_with_overlay(contract_path, getattr(args, "env", None), logger)
         contract = resolve_env_templates_in_contract(contract)
         contract = _without_managed_flink(contract)
+        # A data profile bound where an emitter would make it a table is refused, as plan
+        # and apply refuse it (``cli/plan.py::_gate_contract_for_plan_or_apply``).
+        from fluid_build.cli.plan import refuse_profile_bindings
+
+        refuse_profile_bindings(contract)
         # Packaging-modes PR1 (RFC-packaging-modes.md): resolve the packaging
         # block at the entry point. Read-only for now — the resolution is
         # computed (so an invalid `packaging` block fails fast with a typed

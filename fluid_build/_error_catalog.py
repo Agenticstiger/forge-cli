@@ -1041,6 +1041,14 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ["Run 'fluid validate' on the contract first; --type must be source|exposure|dq"],
         None,
     ),
+    "data_profile_binding_refused": (
+        [
+            "A kind data_profile expose stores JSON profile states, never rows: bind it to "
+            + "local, aws or gcp with format: json, so no provider plans it as a table",
+            "Run 'fluid validate' on the contract; it names the binding field to change",
+        ],
+        None,
+    ),
     "product_add_data_profile": (
         [
             "A data_profile expose names its source, columns, statistic families and minimum "

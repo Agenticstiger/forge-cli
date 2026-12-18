@@ -271,6 +271,10 @@ def _add_dq_check(contract: Dict[str, Any], args) -> Tuple[int, int]:
     else:
         target = exposes[0]
 
+    if target.get("kind") == "data_profile":
+        # A profile has no contract block, so no dq rules: it publishes statistics, and the
+        # rules about valid data belong to the expose it profiles.
+        raise CLIError(2, "product_add_data_profile", {"exposeId": target.get("exposeId")})
     expose_contract: Dict[str, Any] = target.setdefault("contract", {})
     rules: List[Dict[str, Any]] = expose_contract.setdefault("dq", {}).setdefault("rules", [])
     before = len(rules)
