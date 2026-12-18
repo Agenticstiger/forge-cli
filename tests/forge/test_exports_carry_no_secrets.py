@@ -14,7 +14,7 @@ output must hold none of:
 
 * a ``{{ env.* }}`` or ``{{ secret.* }}`` placeholder;
 * a credential key name (``password``, ``token``, ``connection`` ...);
-* URL userinfo (``scheme://user:password@host``);
+* URL userinfo (a user and password in front of the host);
 * any of the sentinel values planted in the contract.
 
 The test walks ``EMIT_KEYS``, so a new emit format cannot be added without being scanned:
@@ -43,9 +43,19 @@ _SECRET_VALUES = (
     "lib-s3cret-0001",
     "lib-s3cret-0002",
     "lib-s3cret-0003",
+    "lib-s3cret-0004",
+    "lib-s3cret-0005",
+    "lib-s3cret-0006",
+    "lib-s3cret-0007",
 )
 # The names of the environment variables the contract's placeholders read.
-_ENV_NAMES = ("LIB_SOURCE_PASSWORD", "LIB_SOURCE_HOST", "LIB_SOURCE_USER", "LIB_BINDING_TOKEN")
+_ENV_NAMES = (
+    "LIB_SOURCE_PASSWORD",
+    "LIB_SOURCE_HOST",
+    "LIB_SOURCE_USER",
+    "LIB_BINDING_TOKEN",
+    "LIB_API_TOKEN",
+)
 
 # A scheduler DAG runs inside the operator's own orchestrator and hands the run the
 # environment variables the contract reads, so it names them (``CONTRACT_ENV_NAMES``).
@@ -99,7 +109,7 @@ _CONTRACT: Dict[str, Any] = {
                 "format": "parquet",
                 "location": {"path": "data/loans/loans.parquet"},
                 "properties": {
-                    "password": "lib-s3cret-0003",
+                    "password": "lib-s3cret-0003",  # pragma: allowlist secret
                     "api_key": "{{ secret.LIB_BINDING_TOKEN }}",
                 },
             },
@@ -110,7 +120,47 @@ _CONTRACT: Dict[str, Any] = {
                 ]
             },
             "qos": {"availability": "99.5%", "freshnessSLO": "PT26H"},
-        }
+        },
+        {
+            # A binding whose location holds a URL with its user and password, and a path
+            # that names a credential variable: both are copied into servers, object names
+            # and access URLs, which are published with the contract.
+            "exposeId": "archive",
+            "title": "Archive",
+            "version": "1.0.0",
+            "kind": "table",
+            "binding": {
+                "platform": "aws",
+                "format": "csv",
+                "location": {
+                    "bucket": "lib-archive",
+                    "path": "{{ env.LIB_API_TOKEN }}",
+                    "endpointUrl": "http://minio:lib-s3cret-0004@minio.example:9000",  # pragma: allowlist secret
+                },
+            },
+            "contract": {"schema": [{"name": "loan_id", "type": "STRING", "required": True}]},
+        },
+        {
+            # A host with its user and password in it, a URL with one slash after its scheme and
+            # a link whose token parameter has a percent-encoded name: shapes a URL check can miss.
+            "exposeId": "reports",
+            "title": "Reports",
+            "version": "1.0.0",
+            "kind": "table",
+            "binding": {
+                "platform": "postgres",
+                "format": "postgres_table",
+                "location": {
+                    "host": "libreader:lib-s3cret-0005@db.library.example",
+                    "port": 5432,
+                    "database": "reports",
+                    "schema": "public",
+                    "endpointUrl": "https:/libreader:lib-s3cret-0006@minio.example/x",
+                    "url": "https://files.example/x?t%6fken=lib-s3cret-0007",
+                },
+            },
+            "contract": {"schema": [{"name": "report_id", "type": "STRING", "required": True}]},
+        },
     ],
     "builds": [
         {
@@ -128,7 +178,7 @@ _CONTRACT: Dict[str, Any] = {
                     },
                     "streams": ["public.loans"],
                 },
-                "connection_string": "postgres://LIB-USER-SENTINEL:lib-s3cret-0002@LIB-HOST-SENTINEL:5432/loans",
+                "connection_string": "postgres://LIB-USER-SENTINEL:lib-s3cret-0002@LIB-HOST-SENTINEL:5432/loans",  # pragma: allowlist secret
                 "token": "lib-s3cret-0001",
             },
             "execution": {"trigger": {"type": "schedule", "schedule": "0 4 * * *"}},
@@ -150,15 +200,15 @@ _CASES: Dict[str, str] = {
 }
 
 
-def _walk(node: Any, path: str = "") -> Iterator[tuple[str, Any]]:
+def _nodes(node: Any, path: str = "") -> Iterator[tuple[str, Any]]:
     """Every ``(path, key-or-value)`` of a parsed document: each key, then each string value."""
     if isinstance(node, dict):
         for key, value in node.items():
             yield f"{path}/{key}", key
-            yield from _walk(value, f"{path}/{key}")
+            yield from _nodes(value, f"{path}/{key}")
     elif isinstance(node, list):
         for index, item in enumerate(node):
-            yield from _walk(item, f"{path}[{index}]")
+            yield from _nodes(item, f"{path}[{index}]")
     elif isinstance(node, str):
         yield path, node
 
@@ -171,7 +221,7 @@ def _leaks(text: str, parsed: Any, *, env_names_allowed: bool = False) -> List[s
         found.append(f"URL userinfo {match.group(0)!r}")
     sentinels = _SECRET_VALUES if env_names_allowed else _SECRET_VALUES + _ENV_NAMES
     found.extend(f"sentinel {s!r}" for s in sentinels if s in text)
-    for where, item in _walk(parsed):
+    for where, item in _nodes(parsed):
         if isinstance(item, str) and item.lower() in _CREDENTIAL_KEYS and where.endswith(item):
             found.append(f"credential key {item!r} at {where}")
     return found
@@ -190,22 +240,7 @@ def test_every_emit_key_has_a_case() -> None:
     assert set(_CASES) == set(EMIT_KEYS)
 
 
-# The Linux Foundation ODPS exporter still carries each build whole in ``x-fluid``; it moves
-# to the same allow-list next.
-_NOT_YET = {"opds": "x-fluid still carries each build whole"}
-
-
-@pytest.mark.parametrize(
-    "key",
-    [
-        (
-            pytest.param(k, marks=pytest.mark.xfail(strict=True, reason=_NOT_YET[k]))
-            if k in _NOT_YET
-            else k
-        )
-        for k in EMIT_KEYS
-    ],
-)
+@pytest.mark.parametrize("key", EMIT_KEYS)
 def test_an_emit_format_carries_no_connection_detail(key: str, tmp_path: Path) -> None:
     contract_path = tmp_path / "contract.fluid.yaml"
     contract_path.write_text(yaml.safe_dump(_CONTRACT, sort_keys=False), encoding="utf-8")

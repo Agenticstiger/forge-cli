@@ -39,9 +39,9 @@ import logging
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import unquote
 
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
@@ -50,14 +50,17 @@ from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
 # quality mapper: both standards name the same dimensions, so one table serves.
 from fluid_build.providers.odcs.mappers.quality import _DQ_LIBRARY_METRICS
 from fluid_build.util.contract import (
-    consumes_to_canonical_ports,
     get_contract_version,
     get_expose_binding,
     get_expose_contract,
-    get_expose_id,
-    get_expose_kind,
     get_expose_location,
+    get_expose_versions,
 )
+
+#: Where the ODPS v4.1 specification publishes its JSON Schema. It serves the vendored
+#: ``opds-schema-v4.1.0.json`` byte for byte (``tests/test_odps_vendored_schema.py`` pins its
+#: hash); the GitHub page of a moving branch it replaces was an HTML page, not the schema.
+ODPS_4_1_SCHEMA_URL = "https://opendataproducts.org/v4.1/schema/odps.json"
 
 # Import optional validator module
 try:
@@ -738,6 +741,114 @@ def _expose_key(expose: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+#: Root keys of a FLUID contract that ODPS v4.1 has a field for, or that ``x-fluid`` carries
+#: by name; every other root key rides in ``x-fluid.customFields``.
+_OPDS_STANDARD_FIELDS = frozenset(
+    {
+        "id",
+        "name",
+        "description",
+        "domain",
+        "kind",
+        "metadata",
+        "consumes",
+        "exposes",
+        "build",
+        "builds",
+        "accessPolicy",
+        "validation",
+    }
+)
+
+
+def _x_fluid_builds(contract: Mapping[str, Any], dropped: List[int]) -> Dict[str, Any]:
+    """``builds`` (else the legacy ``build``) as ``x-fluid`` carries them: allow-listed."""
+    from fluid_build.providers._export_safety import carried_builds
+
+    if "builds" in contract:
+        builds = carried_builds(contract["builds"], dropped)
+        return {"builds": builds} if builds else {}
+    if "build" in contract:
+        builds = carried_builds(contract["build"], dropped)
+        return {"build": builds[0]} if builds else {}
+    return {}
+
+
+#: What an ISO 8601 duration looks like (upper case): ``P`` and a number or ``T`` and a number.
+_ISO_DURATION_SHAPE = re.compile(r"P(?=\d|T\d)[0-9YMWDTHS.,]*")
+
+
+def _cron_of_trigger(trigger: Any) -> Optional[str]:
+    """The cron a schedule trigger runs on: ``cron``, or ``schedule`` as FLUID writes it."""
+    if not isinstance(trigger, Mapping) or trigger.get("type") not in (
+        "schedule",
+        "schedule_and_dataset",
+    ):
+        return None
+    for key in ("cron", "schedule"):
+        value = trigger.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _schedule_max_wait(expression: Optional[str]) -> Optional[timedelta]:
+    """The longest wait between two runs of a five-field cron schedule, where the schedule
+    states one: it runs every day (day of month, month and day of week all ``*``), or on
+    some days of every week (day of week restricted). A schedule restricted to days of the
+    month or to months waits 28 to 31 days, by the calendar, and states no single wait;
+    neither does an expression that is not cron. ``None`` for those.
+
+    Each field is read by ``util/cron.py``'s parser, the one Databricks job schedules use.
+    """
+    from fluid_build.util.cron import _DAY_NAMES, _MACROS, _values
+
+    text = " ".join(str(expression or "").split())
+    fields = _MACROS.get(text.lower(), text).split(" ")
+    if len(fields) != 5:
+        return None
+    minute, hour, day, month, weekday = fields
+    if day != "*" or month != "*":
+        return None
+    try:
+        minutes = _values(minute, 0, 59, "minute")
+        hours = _values(hour, 0, 23, "hour")
+        days = {v % 7 for v in _values(weekday, 0, 7, "day of week", _DAY_NAMES)}
+    except ValueError:
+        return None
+    in_a_day = sorted(h * 60 + m for h in hours for m in minutes)
+    period, run_days = (1440, [0]) if weekday == "*" else (7 * 1440, sorted(days))
+    runs = sorted(d * 1440 + t for d in run_days for t in in_a_day)
+    if not runs:
+        return None
+    gaps = [later - earlier for earlier, later in zip(runs, runs[1:], strict=False)]
+    gaps.append(runs[0] + period - runs[-1])
+    return timedelta(minutes=max(gaps))
+
+
+def _objective_of(final: Any, ours: Any, ours_age: Optional[timedelta]) -> Optional[timedelta]:
+    """The freshness objective the ``freshness`` block ``final`` states: ``ours_age`` while it is
+    the block this export built, else the whole hours a replacing ``maxAgeHours`` names."""
+    if final is ours:
+        return ours_age
+    hours = final.get("maxAgeHours") if isinstance(final, Mapping) else None
+    if not isinstance(hours, int) or isinstance(hours, bool):
+        return None
+    try:
+        return timedelta(hours=hours)
+    except OverflowError:  # a value no ``timedelta`` holds states no objective
+        return None
+
+
+def _in_largest_whole_unit(age: timedelta) -> Optional[Tuple[int, str]]:
+    """``age`` as ``(amount, unit)`` in the largest ODPS unit that states it exactly."""
+    seconds = age.total_seconds()
+    for unit, size in (("hours", 3600), ("minutes", 60), ("seconds", 1)):
+        if seconds > 0 and seconds % size == 0:
+            return int(seconds // size), unit
+    return None
+
+
 def _is_whole(text: str) -> bool:
     """True when ``text`` reads as a whole number (``"100"``, ``"99.0"``)."""
     try:
@@ -839,9 +950,9 @@ class OdpsProvider(BaseProvider):
         # alias property below.
         self.opds_version = _env_legacy_opds("ODPS_VERSION", "OPDS_VERSION", "4.1")
         self.opds_spec_url = "https://github.com/Open-Data-Product-Initiative/v4.1"
-        self.opds_schema_url = (
-            "https://github.com/Open-Data-Product-Initiative/v4.1/blob/main/source/schema/odps.json"
-        )
+        # The URL the specification publishes its schema at, which serves the vendored
+        # ``opds-schema-v4.1.0.json`` byte for byte; not a GitHub page on a moving branch.
+        self.opds_schema_url = ODPS_4_1_SCHEMA_URL
 
     @property
     def odps_version(self) -> str:
@@ -1130,17 +1241,18 @@ class OdpsProvider(BaseProvider):
                         "description": _description_text(contract.get("description", "")),
                         "valueProposition": metadata.get("value_proposition", ""),
                         "productVersion": self._extract_version_info(contract),
-                        "categories": metadata.get("categories", []),
+                        "categories": self._categories(contract),
                         "tags": metadata.get("tags", []),
                     }
                 },
             },
         }
 
-        # A date left out for failing its format is not written as null.
+        # A date left out for failing its format is not written as null, and neither is a
+        # version or a category the contract does not state.
         for details in opds_artifact["product"]["details"].values():
-            for field in ("created", "updated"):
-                if details.get(field) is None:
+            for field in ("created", "updated", "productVersion", "categories"):
+                if details.get(field) in (None, []):
                     details.pop(field, None)
 
         # Data access: an object keyed by profile name (``default`` first).
@@ -1157,31 +1269,18 @@ class OdpsProvider(BaseProvider):
         if dq_info:
             opds_artifact["product"]["dataQuality"] = dq_info
 
-        # Add DataHolder information if available
+        # ``dataHolder`` is the legal entity that holds the data, which a FLUID contract
+        # does not name: the owner team is not one. It is written only for an owner that
+        # names its organisation; the owner itself is FLUID's own, in ``x-fluid``.
         owner_info = metadata.get("owner", {})
         if owner_info:
             data_holder = self._extract_data_holder_info(owner_info, lang_code)
             if data_holder:
                 opds_artifact["product"]["dataHolder"] = data_holder
 
-        # Legacy flat fields and FLUID extensions live under product
-        # to avoid root-level additionalProperties violation (OPDS v4.1
-        # only allows schema, version, product at root).
-        opds_artifact["product"]["_legacy"] = {
-            "dataProductId": contract_id,
-            "dataProductName": contract.get("name", contract_id),
-            "dataProductDescription": contract.get("description", ""),
-            "dataProductOwner": self._extract_owner_info(metadata.get("owner", {})),
-            "dataProductType": contract.get("kind", "DataProduct"),
-            "domain": contract.get("domain"),
-            "tags": metadata.get("tags", []),
-            "layer": metadata.get("layer"),
-            "status": metadata.get("status", "Draft"),
-            "outputPorts": self._extract_output_ports(contract.get("exposes", [])),
-            "inputPorts": self._extract_input_ports(contract),
-        }
-
-        # Preserve FLUID-specific metadata under product namespace
+        # FLUID extensions live under product to avoid a root-level
+        # additionalProperties violation (ODPS v4.1 allows only schema, version
+        # and product at the root).
         opds_artifact["product"]["x-fluid"] = self._extract_fluid_extensions(contract)
         # The ODPS description is a string, so a FLUID description object
         # ({purpose, usage, limitations}) is written as its purpose above; the
@@ -1199,6 +1298,20 @@ class OdpsProvider(BaseProvider):
         return {k: v for k, v in opds_artifact.items() if v is not None}
 
     @staticmethod
+    def _categories(contract: Mapping[str, Any]) -> List[str]:
+        """``details.categories``: the contract's domain, the one category it names."""
+        metadata = contract.get("metadata")
+        metadata = metadata if isinstance(metadata, Mapping) else {}
+        declared = metadata.get("categories")
+        if isinstance(declared, list) and declared and all(isinstance(c, str) for c in declared):
+            return list(declared)
+        domain = contract.get("domain")
+        context = metadata.get("businessContext")
+        if not (isinstance(domain, str) and domain.strip()) and isinstance(context, Mapping):
+            domain = context.get("domain")
+        return [domain.strip()] if isinstance(domain, str) and domain.strip() else []
+
+    @staticmethod
     def _coerce_owner(owner: Any) -> Dict[str, Any]:
         """Normalise a contract ``metadata.owner`` to a dict.
 
@@ -1214,123 +1327,6 @@ class OdpsProvider(BaseProvider):
         if isinstance(owner, str) and owner.strip():
             return {"team": owner.strip()}
         return {}
-
-    def _extract_owner_info(self, owner: Mapping[str, Any]) -> Dict[str, Any]:
-        """Extract and format owner information."""
-        owner = self._coerce_owner(owner)
-        return {
-            "name": owner.get("team", owner.get("name")),
-            "email": owner.get("email"),
-            "contact": owner.get("contact"),
-            "organization": owner.get("organization", owner.get("org")),
-        }
-
-    def _extract_output_ports(self, exposes: List[Mapping[str, Any]]) -> List[Dict[str, Any]]:
-        """Extract output port information from exposes section."""
-        ports = []
-
-        for expose in exposes:
-            if not isinstance(expose, dict):
-                continue
-            # Use canonical 0.7.x field accessors
-            expose_id = get_expose_id(expose)
-            expose_kind = get_expose_kind(expose)
-            binding = get_expose_binding(expose)
-            location = get_expose_location(expose)
-
-            # Get schema from contract section or direct schema field
-            contract_section = get_expose_contract(expose)
-            if contract_section and "schema" in contract_section:
-                schema = contract_section["schema"]
-            else:
-                schema = expose.get("schema", [])
-
-            # Handle v0.7.x format where schema is {"fields": [...]}
-            if isinstance(schema, dict) and "fields" in schema:
-                schema = schema["fields"]
-
-            port = {
-                "id": expose_id,
-                "name": expose.get("name", expose_id),
-                "description": expose.get("description", ""),
-                "type": expose_kind,
-                "format": binding.get("format") if binding else None,
-                "location": location if location else {},
-                "schema": self._extract_schema_info(schema),
-            }
-
-            # Add quality information if available from contract.dq
-            if contract_section and "dq" in contract_section:
-                port["quality"] = self._extract_quality_info(contract_section["dq"])
-            elif "quality" in expose:
-                port["quality"] = self._extract_quality_info(expose["quality"])
-
-            ports.append(port)
-
-        return ports
-
-    def _extract_input_ports(self, contract: Mapping[str, Any]) -> List[Dict[str, Any]]:
-        """Extract input port information from the contract's ``consumes[]``.
-
-        Delegates to the shared :func:`consumes_to_canonical_ports` helper so
-        that the 0.7.x field adapters live in exactly one place. The
-        output shape here is the OPDS v4.1 legacy ``inputPort`` dict, which
-        differs from the ODPS-Bitol shape emitted by ``OdpsStandardProvider``.
-        """
-        canonical = consumes_to_canonical_ports(contract, logger=self.logger)
-
-        ports: List[Dict[str, Any]] = []
-        for entry in canonical:
-            port: Dict[str, Any] = {
-                "id": entry["id"],
-                "name": entry["name"] or entry["id"],
-                "description": entry["description"],
-                "reference": entry["reference"],
-                "kind": entry["kind"] or "data",
-                "required": bool(entry["required"]) if entry["required"] is not None else True,
-            }
-            if entry["constraints"] is not None:
-                port["constraints"] = entry["constraints"]
-            ports.append(port)
-
-        return ports
-
-    def _extract_schema_info(self, schema: List[Mapping[str, Any]]) -> Dict[str, Any]:
-        """Extract and format schema information."""
-        if not schema:
-            return {"fields": []}
-
-        fields = []
-        for field in schema:
-            # Handle 0.7.x (required field)
-            if "required" in field:
-                nullable = not field["required"]
-            elif "nullable" in field:
-                nullable = field["nullable"]
-            else:
-                nullable = True
-
-            field_info = {
-                "name": field.get("name"),
-                "type": field.get("type"),
-                "nullable": nullable,
-                "description": field.get("description", ""),
-            }
-
-            # Add constraints if available
-            if "constraints" in field:
-                field_info["constraints"] = field["constraints"]
-
-            # Add format information if available
-            if "format" in field:
-                field_info["format"] = field["format"]
-
-            fields.append(field_info)
-
-        return {
-            "fields": fields,
-            "format": "json-schema",  # Default format
-        }
 
     def _extract_governance_info(self, contract: Mapping[str, Any]) -> Dict[str, Any]:
         """Extract governance and compliance information."""
@@ -1380,43 +1376,55 @@ class OdpsProvider(BaseProvider):
         return policy
 
     def _extract_sla_info(self, contract: Mapping[str, Any]) -> Dict[str, Any]:
-        """Extract SLA and quality information."""
-        sla = {}
+        """The SLA the contract declares, and nothing it does not.
 
-        # Check v0.7.x qos at expose level (most specific)
-        exposes = contract.get("exposes", [])
-        if exposes and len(exposes) > 0:
-            first_expose = exposes[0]
-            if "qos" in first_expose:
-                qos = first_expose["qos"]
-                if "availability" in qos:
-                    sla["availability"] = {
-                        "target": qos["availability"],
-                        "measurementWindow": "monthly",
-                    }
-                if "freshnessSLO" in qos:
-                    sla["freshness"] = {"slo": qos["freshnessSLO"], "format": "ISO8601"}
+        * ``availability.target``: the first expose's ``qos.availability``. No measurement
+          window is written: the contract states none.
+        * ``freshness.slo``: its ``qos.freshnessSLO`` as written; ``freshness.schedule``: the
+          cron of the build that produces that expose.
+        * ``freshness.maxAgeHours`` and the ``updateFrequency`` dimension state one freshness
+          objective. It is the declared ``freshnessSLO`` (an ISO 8601 duration) when there is
+          one, and only when none is declared the longest wait between two runs of the
+          build's schedule (:func:`_schedule_max_wait`). ``maxAgeHours`` is written for a
+          whole number of hours; the dimension takes the largest unit that states the
+          objective exactly. An objective that does not parse is kept as written, and no
+          guess replaces it.
+        """
+        from fluid_build.build_runners._late_arrival import parse_iso_duration
 
-        # Extract from builds array (v0.7.x) or build object (legacy, dropped)
-        builds = contract.get("builds", [])
-        if builds and len(builds) > 0:
-            build = builds[0]
+        sla: Dict[str, Any] = {}
+        exposes = contract.get("exposes") or []
+        first: Mapping[str, Any] = exposes[0] if exposes and isinstance(exposes[0], Mapping) else {}
+        raw_qos = first.get("qos")
+        qos: Mapping[str, Any] = raw_qos if isinstance(raw_qos, Mapping) else {}
+        if "availability" in qos:
+            sla["availability"] = {"target": qos["availability"]}
+        declared = "freshnessSLO" in qos
+        slo = qos.get("freshnessSLO")
+        if declared:
+            sla["freshness"] = {"slo": slo}
+            if isinstance(slo, str) and _ISO_DURATION_SHAPE.fullmatch(slo.upper()):
+                # Only what is written as an ISO 8601 duration is said to be one.
+                sla["freshness"]["format"] = "ISO8601"
+
+        build = self._producing_build(contract, first)
+        execution = build.get("execution") if isinstance(build, Mapping) else None
+        execution = execution if isinstance(execution, Mapping) else {}
+        schedule = _cron_of_trigger(execution.get("trigger"))
+        if schedule:
+            sla.setdefault("freshness", {})["schedule"] = schedule
+
+        if declared:
+            max_age = parse_iso_duration(slo) if isinstance(slo, str) else None
         else:
-            build = contract.get("build", {})
+            max_age = _schedule_max_wait(schedule)
+        if max_age is not None and max_age.total_seconds() % 3600 == 0:
+            sla["freshness"]["maxAgeHours"] = int(max_age.total_seconds() // 3600)
+        # The block as this export built it: ``execution.sla`` or ``metadata.sla`` may replace it.
+        ours = sla.get("freshness")
 
-        if build:
-            execution = build.get("execution", {})
-            if "trigger" in execution:
-                trigger = execution["trigger"]
-                if trigger.get("type") == "schedule":
-                    sla["freshness"] = sla.get("freshness", {})
-                    sla["freshness"]["schedule"] = trigger.get("cron")
-                    sla["freshness"]["maxAgeHours"] = self._cron_to_max_age_hours(
-                        trigger.get("cron")
-                    )
-
-            if "sla" in execution:
-                sla.update(execution["sla"])
+        if "sla" in execution:
+            sla.update(execution["sla"])
 
         # Extract from metadata
         metadata = contract.get("metadata", {})
@@ -1429,16 +1437,40 @@ class OdpsProvider(BaseProvider):
             return {}
 
         # ODPS v4.1: ``declarative`` is an object of named SlaDefinition, each
-        # with a ``dimensions`` array.
-        dimensions = self._sla_dimensions(sla)
+        # with a ``dimensions`` array. The freshness dimension states the objective the
+        # ``freshness`` block ends up with: ours, or the one ``execution.sla`` or
+        # ``metadata.sla`` replaced it with.
+        dimensions = self._sla_dimensions(sla, _objective_of(sla.get("freshness"), ours, max_age))
         if dimensions:
             sla["declarative"] = {"default": {"dimensions": dimensions}}
 
         return sla
 
     @staticmethod
-    def _sla_dimensions(sla: Mapping[str, Any]) -> List[Dict[str, Any]]:
-        """``SLADimension`` entries for the availability and the schedule."""
+    def _producing_build(contract: Mapping[str, Any], expose: Mapping[str, Any]) -> Any:
+        """The build that writes ``expose`` (its ``outputs`` name it), else the contract's only
+        build when that names no outputs at all (the legacy ``build`` object counts as one);
+        never another port's build, and none whose ``outputs`` is not a list of ids."""
+        builds = [b for b in contract.get("builds") or [] if isinstance(b, Mapping)]
+        expose_id = expose.get("exposeId") or expose.get("id")
+        for build in builds:
+            outputs = build.get("outputs")
+            if expose_id and isinstance(outputs, list) and expose_id in outputs:
+                return build
+        only = builds[0] if len(builds) == 1 else (contract.get("build") if not builds else None)
+        if not isinstance(only, Mapping):
+            return {}
+        outputs = only.get("outputs")
+        if outputs is None or outputs == []:
+            return only
+        # ``outputs`` that is not a list of ids does not say which port the build writes.
+        return only if isinstance(outputs, list) and expose_id and expose_id in outputs else {}
+
+    @staticmethod
+    def _sla_dimensions(
+        sla: Mapping[str, Any], max_age: Optional[timedelta] = None
+    ) -> List[Dict[str, Any]]:
+        """``SLADimension`` entries for the availability and the freshness objective."""
         dimensions: List[Dict[str, Any]] = []
         availability = sla.get("availability")
         target = availability.get("target") if isinstance(availability, Mapping) else None
@@ -1453,12 +1485,10 @@ class OdpsProvider(BaseProvider):
                     "unit": "percent",
                 }
             )
-        freshness = sla.get("freshness")
-        max_age = freshness.get("maxAgeHours") if isinstance(freshness, Mapping) else None
-        if isinstance(max_age, int) and not isinstance(max_age, bool):
-            dimensions.append(
-                {"dimension": "updateFrequency", "objective": max_age, "unit": "hours"}
-            )
+        stated = _in_largest_whole_unit(max_age) if max_age is not None else None
+        if stated is not None:
+            amount, unit = stated
+            dimensions.append({"dimension": "updateFrequency", "objective": amount, "unit": unit})
         return dimensions
 
     def _extract_lineage_info(self, contract: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1492,21 +1522,22 @@ class OdpsProvider(BaseProvider):
 
         return lineage
 
-    def _extract_version_info(self, contract: Mapping[str, Any]) -> str:
-        """Extract version information from contract."""
-        # The contract's own version first, then the one its id carries.
-        version = get_contract_version(contract) or self._extract_version_from_id(
-            contract.get("id", "")
+    def _extract_version_info(self, contract: Mapping[str, Any]) -> Optional[str]:
+        """``productVersion``: the version the product states, or ``None`` for none.
+
+        The contract's own ``version``, else the one version all its exposes state (each
+        states one, and they agree). Not the major an id suffix names (``_v1`` is ``1``),
+        and not a default: neither is a version the contract states.
+        """
+        version = get_contract_version(contract)
+        if version:
+            return version
+        exposes = [e for e in contract.get("exposes") or [] if isinstance(e, Mapping)]
+        versions = get_expose_versions(contract)
+        stated = set(versions.values())
+        return (
+            stated.pop() if exposes and len(versions) == len(exposes) and len(stated) == 1 else None
         )
-        return version or "1.0.0"
-
-    def _extract_version_from_id(self, contract_id: str) -> Optional[str]:
-        """Extract version from contract ID if it follows versioning patterns."""
-        import re
-
-        # Look for patterns like _v1, _v2.1, etc.
-        match = re.search(r"_v(\d+(?:\.\d+)*)", contract_id)
-        return match.group(1) if match else None
 
     def _extract_build_info(self, build: Mapping[str, Any]) -> Dict[str, Any]:
         """Extract build configuration information."""
@@ -1538,55 +1569,39 @@ class OdpsProvider(BaseProvider):
 
         return execution_info
 
-    def _extract_quality_info(self, quality: Mapping[str, Any]) -> Dict[str, Any]:
-        """Extract data quality information."""
-        return {
-            "rules": quality.get("rules", []),
-            "metrics": quality.get("metrics", {}),
-            "monitoring": quality.get("monitoring", {}),
-        }
-
     def _extract_fluid_extensions(self, contract: Mapping[str, Any]) -> Dict[str, Any]:
-        """Extract FLUID-specific extensions for preservation."""
-        extensions = {
+        """FLUID's own blocks under ``x-fluid``, as a published document may carry them.
+
+        Each build keeps only the keys ``providers/_export_safety.py`` allow-lists (no
+        connection, SQL or credentials), and every other block loses a key or a string that
+        can hold a credential, as in ODCS's ``fluidExtras``. The owner and ``consumes`` are
+        here because ODPS v4.1 has no field for either: the owner team is not the legal
+        entity ``dataHolder`` names, and v4.1 has no input ports.
+        """
+        from fluid_build.providers._export_safety import DROP, report_left_out, strip_internal
+
+        dropped = [0]
+        extensions: Dict[str, Any] = {
             "fluidVersion": contract.get("fluidVersion"),
             "originalId": contract.get("id"),
         }
+        extensions.update(_x_fluid_builds(contract, dropped))
 
-        # Preserve builds[] section (v0.7.x canonical)
-        if "builds" in contract:
-            extensions["builds"] = contract["builds"]
-        elif "build" in contract:
-            extensions["build"] = contract["build"]
+        blocks: Dict[str, Any] = {}
+        metadata = contract.get("metadata")
+        owner = metadata.get("owner") if isinstance(metadata, Mapping) else None
+        if owner:
+            blocks["owner"] = self._coerce_owner(owner)
+        blocks.update({k: contract[k] for k in ("consumes", "validation") if k in contract})
+        # Root keys ODPS v4.1 has no field for.
+        custom = {k: v for k, v in contract.items() if k not in _OPDS_STANDARD_FIELDS}
+        if custom:
+            blocks["customFields"] = custom
 
-        # Preserve validation rules
-        if "validation" in contract:
-            extensions["validation"] = contract["validation"]
-
-        # Preserve any custom fields not covered by OPDS
-        custom_fields = {}
-        opds_standard_fields = {
-            "id",
-            "name",
-            "description",
-            "domain",
-            "kind",
-            "metadata",
-            "consumes",
-            "exposes",
-            "build",
-            "builds",
-            "accessPolicy",
-            "validation",
-        }
-
-        for key, value in contract.items():
-            if key not in opds_standard_fields:
-                custom_fields[key] = value
-
-        if custom_fields:
-            extensions["customFields"] = custom_fields
-
+        kept = strip_internal(blocks, dropped)
+        if kept is not DROP:
+            extensions.update(kept)
+        report_left_out("ODPS v4.1 export (x-fluid)", dropped[0])
         return {k: v for k, v in extensions.items() if v is not None}
 
     def _map_fluid_kind_to_opds_type(self, kind: str) -> str:
@@ -1627,7 +1642,7 @@ class OdpsProvider(BaseProvider):
         The first expose is ``default`` (ODPS 4.2 requires that key, 4.1 takes
         any); each further expose is keyed by its id, made unique. A key whose
         value is empty is left out, and so is an ``accessURL`` that is not a
-        URI: a local path stays in ``_legacy``.
+        URI (a local path).
         """
         access: Dict[str, Dict[str, Any]] = {}
 
@@ -1737,7 +1752,9 @@ class OdpsProvider(BaseProvider):
     ) -> Dict[str, Dict[str, Any]]:
         """DataHolder as ODPS v4.1 writes it: per language, ``legalName`` required.
 
-        Only non-empty fields are written, and the whole block is left out
+        ``legalName`` is "the official name of the organization", which only an owner that
+        names its ``organization`` (or ``org``) gives; FLUID's owner names a team, which is
+        not one. Only non-empty fields are written, and the whole block is left out
         (``{}``) when there is no legal name to give.
         """
         owner = self._coerce_owner(owner)
@@ -1749,7 +1766,7 @@ class OdpsProvider(BaseProvider):
                     return value.strip()
             return None
 
-        legal_name = text("organization", "org", "team", "name")
+        legal_name = text("organization", "org")
         if not legal_name:
             return {}
         holder = {
@@ -1829,28 +1846,6 @@ class OdpsProvider(BaseProvider):
         return 100
 
     # ---------------- Utility Methods ----------------
-
-    def _cron_to_max_age_hours(self, cron_expr: Optional[str]) -> int:
-        """Convert cron expression to maximum age hours estimate."""
-        if not cron_expr:
-            return 24
-
-        # Simple heuristic: daily schedule = 24 hours, hourly = 1 hour, etc.
-        parts = cron_expr.split()
-        if len(parts) >= 5:
-            minute, hour, day, month, weekday = parts[:5]
-
-            # Daily at specific time
-            if day == "*" and month == "*" and weekday == "*":
-                return 24
-            # Weekly
-            elif weekday != "*":
-                return 168  # 7 days
-            # Monthly
-            elif day != "*":
-                return 744  # ~31 days
-
-        return 24  # Default to daily
 
     def _validate_opds_artifact(self, artifact: Dict[str, Any]) -> Dict[str, Any]:
         """
