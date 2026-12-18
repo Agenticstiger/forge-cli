@@ -47,6 +47,7 @@ from fluid_build.api.catalog_publication import (
     CatalogPublicationPayload,
 )
 
+from ._request_plan import PlannedPublish, PlannedRequest, RequestRecorder, empty_catalog_answer
 from ._standard_versions import at_versions
 
 LOG = logging.getLogger("fluid.acquire.catalog.datamesh_manager")
@@ -57,7 +58,7 @@ _MAX_PRODUCT_PAGES = 1000
 
 
 @dataclass
-class DataMeshManagerRegistrar(CatalogRegistrar):
+class DataMeshManagerRegistrar(PlannedPublish, CatalogRegistrar):
     # The standard versions sent to Entropy, whatever the exporters' defaults: the
     # ODCS version its API documents for ``/api/datacontracts`` and the ODPS version
     # its archetype custom property is read from. Both accepted by Entropy Data CE
@@ -76,6 +77,8 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
     # Defaults False (production safe); sandboxes opt in via
     # ``DMM_AUTO_APPROVE_ACCESS=true``.
     auto_approve_access: bool = False
+    # Set only on the copy a dry run plans with (``PlannedPublish.plan``).
+    _recorder: Optional[RequestRecorder] = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         # A blank token is no token: it must not read as "set" to the checks
@@ -381,13 +384,8 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
         if refusal:
             return RegistrationResult(target=self.target, urn=urn, succeeded=False, error=refusal)
         try:
-            from fluid_build.util.safe_http import safe_httpx_client
 
-            with safe_httpx_client(
-                base_url=self.api_url,
-                timeout=float(self.timeout_seconds),
-                allow_private=True,
-            ) as c:
+            with self._http_client() as c:
                 r = c.delete(
                     f"/api/dataproducts/{product_id}",
                     headers={"Authorization": f"Bearer {self.api_token}"},
@@ -402,6 +400,34 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
             return RegistrationResult(target=self.target, urn=urn, succeeded=True)
         except Exception as exc:  # noqa: BLE001
             return RegistrationResult(target=self.target, urn=urn, succeeded=False, error=str(exc))
+
+    # ── Dry run ───────────────────────────────────────────────────────
+
+    def _plan_base_url(self) -> str:
+        return str(self.api_url or "")
+
+    def _plan_answer(self, request: PlannedRequest, step: int) -> tuple:
+        """An empty Entropy: no products, no agreements, nothing found by id."""
+        if request.method == "GET" and request.path in ("/api/dataproducts", "/api/access"):
+            return 200, []
+        return empty_catalog_answer(request, step)
+
+    def _planning_copy(self, recorder: RequestRecorder) -> "DataMeshManagerRegistrar":
+        import dataclasses
+
+        # Without a key the publish refuses up front; the plan still shows what a
+        # publish with one sends (the key itself is masked either way).
+        return dataclasses.replace(
+            self, _recorder=recorder, api_token=self.api_token or "unset-in-dry-run"
+        )
+
+    def plan_notes(self) -> List[str]:
+        notes = []
+        if not self.api_token:
+            notes.append(
+                "No API key is set (DMM_API_KEY): a publish refuses before sending anything."
+            )
+        return notes
 
     # ── HTTP helpers ──────────────────────────────────────────────────
 
@@ -435,7 +461,6 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
         from fluid_build.providers.datamesh_manager._publish_flow import (
             drop_unresolved_port_contract_ids,
         )
-        from fluid_build.util.safe_http import safe_httpx_client
 
         body = self._render_dmm_data_product_body(payload)
         if sent_contract_ids is not None:
@@ -449,11 +474,7 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
                     "Entropy; the port goes out without a contractId.",
                     contract_id,
                 )
-        with safe_httpx_client(
-            base_url=self.api_url,
-            timeout=float(self.timeout_seconds),
-            allow_private=True,
-        ) as c:
+        with self._http_client() as c:
             r = c.put(
                 f"/api/dataproducts/{payload.product.product_id}",
                 json=body,
@@ -478,7 +499,6 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
         own per-port linkage convention (see
         ``DataMeshManagerProvider._publish_odcs_per_expose``).
         """
-        from fluid_build.util.safe_http import safe_httpx_client
 
         if body is None:
             body = self._render_dmm_data_contract_body(asset)
@@ -487,11 +507,7 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
             # than POSTing an empty body that DMM would reject. The
             # data-product PUT above still landed.
             return
-        with safe_httpx_client(
-            base_url=self.api_url,
-            timeout=float(self.timeout_seconds),
-            allow_private=True,
-        ) as c:
+        with self._http_client() as c:
             r = c.put(
                 f"/api/datacontracts/{quote(contract_id, safe='')}",
                 json=body,
@@ -737,14 +753,9 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
 
     def _read_product_ids(self) -> Optional[set]:
         """Every product id Entropy holds, or ``None`` when the list cannot be read."""
-        from fluid_build.util.safe_http import safe_httpx_client
 
         try:
-            with safe_httpx_client(
-                base_url=self.api_url,
-                timeout=float(self.timeout_seconds),
-                allow_private=True,
-            ) as c:
+            with self._http_client() as c:
                 ids: set[str] = set()
                 # Entropy pages the list at 1000 (``p`` from 0); reading page 0 only
                 # made every upstream past the first 1000 look missing.
@@ -793,14 +804,9 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
             return
         # GET first — if it already exists, skip the PUT (avoids 4xx noise
         # and matches native provider's behavior).
-        from fluid_build.util.safe_http import safe_httpx_client
 
         try:
-            with safe_httpx_client(
-                base_url=self.api_url,
-                timeout=float(self.timeout_seconds),
-                allow_private=True,
-            ) as c:
+            with self._http_client() as c:
                 head = c.get(f"/api/teams/{team_id}", headers=self._headers())
                 if head.status_code == 200:
                     return
@@ -817,11 +823,7 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
             "description": ("Auto-created by forge-cli on first publish referencing " "this team."),
         }
         try:
-            with safe_httpx_client(
-                base_url=self.api_url,
-                timeout=float(self.timeout_seconds),
-                allow_private=True,
-            ) as c:
+            with self._http_client() as c:
                 r = c.put(
                     f"/api/teams/{team_id}",
                     json=team_body,
@@ -938,7 +940,6 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
         Returns True on success, False on any failure (which is logged
         at WARNING — non-fatal).
         """
-        from fluid_build.util.safe_http import safe_httpx_client
 
         body: Dict[str, Any] = {
             "id": sys_id,
@@ -961,11 +962,7 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
             body["custom"] = custom
 
         try:
-            with safe_httpx_client(
-                base_url=self.api_url,
-                timeout=float(self.timeout_seconds),
-                allow_private=True,
-            ) as c:
+            with self._http_client() as c:
                 r = c.put(
                     f"/api/sourcesystems/{sys_id}",
                     json=body,
@@ -1022,14 +1019,9 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
     def _read_json(self, path: str) -> tuple:
         """``GET path`` as ``(found, body)``: ``(True, body)``, ``(False, None)`` on a 404,
         ``(None, None)`` when it could not be read."""
-        from fluid_build.util.safe_http import safe_httpx_client
 
         try:
-            with safe_httpx_client(
-                base_url=self.api_url,
-                timeout=float(self.timeout_seconds),
-                allow_private=True,
-            ) as c:
+            with self._http_client() as c:
                 r = c.get(path, headers=self._headers())
             if r.status_code == 404:
                 return False, None
@@ -1064,7 +1056,6 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
             retired_contract_body,
             stale_contract_candidates,
         )
-        from fluid_build.util.safe_http import safe_httpx_client
 
         retired: List[str] = []
         existing = existing_product if isinstance(existing_product, dict) else None
@@ -1075,11 +1066,7 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
             if body is None:
                 continue
             try:
-                with safe_httpx_client(
-                    base_url=self.api_url,
-                    timeout=float(self.timeout_seconds),
-                    allow_private=True,
-                ) as c:
+                with self._http_client() as c:
                     r = c.put(path, json=body, headers=self._headers())
                 if r.status_code >= 400:
                     LOG.warning(
@@ -1110,15 +1097,10 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
             stale_access_agreement_ids,
             stale_access_cancel_body,
         )
-        from fluid_build.util.safe_http import safe_httpx_client
 
         cancelled: List[str] = []
         try:
-            with safe_httpx_client(
-                base_url=self.api_url,
-                timeout=float(self.timeout_seconds),
-                allow_private=True,
-            ) as c:
+            with self._http_client() as c:
                 r = c.get(
                     "/api/access",
                     params={"consumerDataProductId": product_id, "pageSize": _ACCESS_PAGE_SIZE},
@@ -1223,13 +1205,8 @@ class DataMeshManagerRegistrar(CatalogRegistrar):
         the edge immediately. Without approval the edge stays 'pending'
         and the UI shows the product as having no upstreams.
         """
-        from fluid_build.util.safe_http import safe_httpx_client
 
-        with safe_httpx_client(
-            base_url=self.api_url,
-            timeout=float(self.timeout_seconds),
-            allow_private=True,
-        ) as c:
+        with self._http_client() as c:
             r = c.put(
                 f"/api/access/{agreement['id']}",
                 json=agreement,

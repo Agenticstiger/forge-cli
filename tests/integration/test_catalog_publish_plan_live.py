@@ -1,0 +1,199 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""Live: the dry-run plan of a catalog publish is the requests the push sends.
+
+Self-skipping. Each target runs only against a disposable instance of it:
+
+* Data Mesh Manager / Entropy Data (Community Edition in Docker is enough):
+  ``FLUID_DMM_LIVE=1``, ``DMM_API_URL``, ``DMM_API_KEY`` (an organization key);
+* DataHub: ``DATAHUB_GMS_URL`` (and ``DATAHUB_GMS_TOKEN`` when it asks for one);
+* OpenMetadata: ``FLUID_CATALOG_OPENMETADATA_URL`` and
+  ``FLUID_CATALOG_OPENMETADATA_TOKEN``.
+
+Each run uses fresh product, port and team ids, so the catalog holds nothing the
+plan's empty-catalog reads would miss: the plan of a first publish must then be,
+request for request, what the push sends. The DMM case also proves the server
+accepts the bodies (a freshness rule's ``implementation`` among them). What a run
+creates is deleted afterwards (best effort).
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+from typing import Any, Dict, List
+
+import pytest
+
+from tests._infrastructure.recorded_requests import assert_same_requests, record_push
+
+pytestmark = [pytest.mark.integration, pytest.mark.datamesh]
+
+
+def _contract(pid: str, team: str, *, consumes: List[Dict[str, str]] = ()) -> Dict[str, Any]:
+    return {
+        "fluidVersion": "0.7.3",
+        "kind": "DataProduct",
+        "id": pid,
+        "name": pid,
+        "description": "Books out on loan, per branch",
+        "domain": "library",
+        "metadata": {
+            "layer": "Gold",
+            "productType": "CDP",
+            "owner": {"team": team, "email": "desk@library.example"},
+        },
+        "consumes": list(consumes),
+        "exposes": [
+            {
+                "exposeId": "loans",
+                "kind": "table",
+                "binding": {
+                    "platform": "local",
+                    "format": "parquet",
+                    "location": {"path": f"out/{pid}.parquet"},
+                },
+                "contract": {
+                    "schema": [
+                        {"name": "loan_id", "type": "string", "required": True},
+                        {"name": "_loaded_at", "type": "timestamp"},
+                    ],
+                    "dq": {
+                        "rules": [
+                            {
+                                "id": "loans_fresh",
+                                "type": "freshness",
+                                "selector": "_loaded_at",
+                                "window": "PT26H",
+                                "operator": "<=",
+                                "severity": "warning",
+                            }
+                        ]
+                    },
+                },
+            }
+        ],
+    }
+
+
+@pytest.fixture
+def recorded_push(monkeypatch: pytest.MonkeyPatch) -> List[Any]:
+    """Every request a push sends, recorded as it leaves the guarded client."""
+    return record_push(monkeypatch)
+
+
+def _payload(contract: Dict[str, Any]) -> Any:
+    from fluid_build.api.catalog_publication import CatalogPublicationPayload
+
+    return CatalogPublicationPayload.from_contract(contract, {})
+
+
+_DMM = os.environ.get("FLUID_DMM_LIVE") == "1" and all(
+    os.environ.get(k) for k in ("DMM_API_URL", "DMM_API_KEY")
+)
+
+
+@pytest.mark.skipif(not _DMM, reason="set FLUID_DMM_LIVE=1, DMM_API_URL and DMM_API_KEY")
+def test_dmm_plan_is_the_push_and_entropy_accepts_it(recorded_push: List[Any]) -> None:
+    import httpx
+
+    from fluid_build.build_runners.catalog_registrars.datamesh_manager import (
+        DataMeshManagerRegistrar,
+    )
+
+    run = uuid.uuid4().hex[:8]
+    # Each product its own team, so the product's team is as new to Entropy as the
+    # plan's empty-catalog reads say it is.
+    upstream = _contract(f"silver.library{run}.catalogue", f"cataloguing-{run}")
+    product = _contract(
+        f"gold.library{run}.loans",
+        f"circulation-{run}",
+        consumes=[{"productId": upstream["id"], "exposeId": "loans"}],
+    )
+    registrar = DataMeshManagerRegistrar(
+        api_url=os.environ["DMM_API_URL"], api_token=os.environ["DMM_API_KEY"]
+    )
+    try:
+        # The upstream first, so the access agreement is not skipped as missing.
+        first = registrar.register_payload(_payload(upstream))
+        assert first.succeeded, first.error
+        recorded_push.clear()
+
+        planned = registrar.plan(_payload(product))
+        assert recorded_push == [], "planning sent a request"
+        result = registrar.register_payload(_payload(product))
+
+        assert result.succeeded, result.error
+        assert_same_requests(planned, recorded_push)
+    finally:
+        base = os.environ["DMM_API_URL"].rstrip("/")
+        headers = {"x-api-key": os.environ["DMM_API_KEY"]}
+        with httpx.Client(base_url=base, headers=headers, timeout=30) as client:
+            for access in (
+                client.get("/api/access", params={"consumerDataProductId": product["id"]}).json()
+                or []
+            ):
+                client.post(f"/api/access/{access['id']}/cancel", json={})
+                client.delete(f"/api/access/{access['id']}")
+            for pid in (product["id"], upstream["id"]):
+                client.delete(f"/api/dataproducts/{pid}")
+                client.delete(f"/api/datacontracts/{pid}.loans")
+
+
+_DATAHUB = os.environ.get("DATAHUB_GMS_URL")
+
+
+@pytest.mark.skipif(not _DATAHUB, reason="set DATAHUB_GMS_URL")
+def test_datahub_plan_is_the_push(
+    recorded_push: List[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from fluid_build.build_runners.catalog_registrars.datahub import DataHubRegistrar
+
+    monkeypatch.setattr(time, "time", lambda: 1_766_000_000.0)
+    run = uuid.uuid4().hex[:8]
+    product = _contract(f"gold.library{run}.loans", f"circulation-{run}")
+    registrar = DataHubRegistrar(
+        base_url=str(_DATAHUB), api_token=os.environ.get("DATAHUB_GMS_TOKEN") or None
+    )
+    try:
+        planned = registrar.plan(_payload(product))
+        assert recorded_push == [], "planning sent a request"
+        result = registrar.register_payload(_payload(product))
+
+        assert result.succeeded, result.error
+        assert_same_requests(planned, recorded_push)
+    finally:
+        registrar.unregister(product["id"], "loans")
+
+
+_OPENMETADATA = os.environ.get("FLUID_CATALOG_OPENMETADATA_URL")
+
+
+@pytest.mark.skipif(
+    not (_OPENMETADATA and os.environ.get("FLUID_CATALOG_OPENMETADATA_TOKEN")),
+    reason="set FLUID_CATALOG_OPENMETADATA_URL and FLUID_CATALOG_OPENMETADATA_TOKEN",
+)
+def test_openmetadata_plan_is_the_push(recorded_push: List[Any]) -> None:
+    from fluid_build.build_runners.catalog_registrars.openmetadata import (
+        OpenMetadataRegistrar,
+    )
+
+    run = uuid.uuid4().hex[:8]
+    product = _contract(f"gold.library{run}.loans", f"circulation-{run}")
+    registrar = OpenMetadataRegistrar(
+        base_url=str(_OPENMETADATA),
+        api_token=os.environ["FLUID_CATALOG_OPENMETADATA_TOKEN"],
+    )
+    try:
+        planned = registrar.plan(_payload(product))
+        assert recorded_push == [], "planning sent a request"
+        result = registrar.register_payload(_payload(product))
+
+        assert result.succeeded, result.error
+        assert not result.metadata.get("partial"), result.metadata
+        assert_same_requests(planned, recorded_push)
+    finally:
+        registrar.unregister(product["id"], "loans")

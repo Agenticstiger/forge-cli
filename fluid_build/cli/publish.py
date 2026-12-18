@@ -122,6 +122,9 @@ Examples:
   # Dry run: the request bodies and lineage edges, no network call
   fluid publish contract.fluid.yaml --target fluid-command-center --dry-run --format json
 
+  # Dry run to a catalog: every request the publish sends, in order, keys masked
+  fluid publish contract.fluid.yaml --target datamesh_manager --dry-run --format json
+
   # Verify publication without publishing again
   fluid publish contract.fluid.yaml --target fluid-command-center --verify-only
 
@@ -207,7 +210,10 @@ The publish command enables the full data product lifecycle: develop → deploy 
     mode_group.add_argument(
         "--dry-run",
         action="store_true",
-        help="Show what would be sent (request bodies, lineage edges); no network call",
+        help=(
+            "Show what would be sent (every request in order, with its body and masked "
+            "headers; lineage edges); no network call"
+        ),
     )
     mode_group.add_argument(
         "--verify-only",
@@ -329,6 +335,52 @@ def _command_center_dry_run(
         asset_id=asset_id,
         error=error_msg,
         details={**details, **preview},
+    )
+
+
+def _registrar_dry_run(
+    provider: object,
+    catalog_name: str,
+    asset: object,
+    details: Dict[str, Any],
+    error_msg: Optional[str],
+) -> PublishResult:
+    """The dry-run result for a catalog registrar: every request a publish sends.
+
+    The requests come from the publish code itself, run against a recorder instead
+    of the network (``RegistrarBackedCatalogProvider.preview``), so what is printed
+    is what a publish sends. A publish that would refuse before sending anything (no
+    endpoint it may send the key to, say) fails the dry run with the same reason.
+    """
+    from fluid_build.build_runners.catalog_registrars._request_plan import PlanRefused
+    from fluid_build.providers.catalogs import PublishResult
+
+    asset_id = str(getattr(asset, "id", ""))
+    preview = getattr(provider, "preview", None)
+    if not callable(preview):
+        return PublishResult(
+            success=bool(details.get("valid")),
+            catalog_id=catalog_name,
+            asset_id=asset_id,
+            error=error_msg,
+            details=details,
+        )
+    try:
+        planned = preview(asset)
+    except PlanRefused as exc:
+        return PublishResult(
+            success=False,
+            catalog_id=catalog_name,
+            asset_id=asset_id,
+            error=f"A publish would refuse: {exc}",
+            details={**details, "refused": True},
+        )
+    return PublishResult(
+        success=bool(details.get("valid")),
+        catalog_id=catalog_name,
+        asset_id=asset_id,
+        error=error_msg,
+        details={**details, **planned},
     )
 
 
@@ -581,13 +633,7 @@ async def publish_contract(
         details: Dict[str, Any] = {"dry_run": True, "valid": is_valid}
         if is_command_center:
             return _command_center_dry_run(provider, catalog_name, asset, details, error_msg)
-        return PublishResult(
-            success=is_valid,
-            catalog_id=catalog_name,
-            asset_id=asset.id,
-            error=error_msg,
-            details=details,
-        )
+        return _registrar_dry_run(provider, catalog_name, asset, details, error_msg)
 
     refused = _command_center_credential_refusal(
         provider, is_command_center, catalog_name, asset.id
