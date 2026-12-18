@@ -73,8 +73,10 @@ def strip_generated(rules: Any) -> Any:
 
 def _location_name(dialect: str, expose: Mapping[str, Any]) -> Optional[str]:
     """A linked expose's table, quoted for ``dialect``: its binding's catalog or project or
-    database, schema or dataset, and table, as far as the binding names them."""
+    database, schema or dataset, and table, as far as the binding names them. The query is
+    published, so a part that holds a credential names no table."""
     from fluid_build import fluid_sql as fs
+    from fluid_build.providers._export_safety import holds_location_userinfo, publishable
 
     binding = expose.get("binding")
     location = binding.get("location") if isinstance(binding, Mapping) else None
@@ -87,6 +89,8 @@ def _location_name(dialect: str, expose: Mapping[str, Any]) -> Optional[str]:
                 parts.append(location[key])
                 break
     parts.append(location["table"])
+    if not all(publishable(part) and not holds_location_userinfo(part) for part in parts):
+        return None
     try:
         return ".".join(fs.sql_name(dialect, part) for part in parts)
     except ValueError:  # an empty name, or a control character: no table to name

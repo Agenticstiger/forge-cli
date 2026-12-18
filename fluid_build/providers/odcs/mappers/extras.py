@@ -20,6 +20,12 @@ The mapping is deny-list driven — every FLUID key the ODCS mappers do *not*
 consume rides along automatically, so a new block added to the FLUID schema
 does not silently start leaking.
 
+What rides along is still a published document, so it is reduced first
+(:func:`_publishable`): a build keeps only the keys
+``fluid_build.providers._export_safety`` allow-lists (no connection, SQL or
+credentials), and every other carried block loses what can hold a credential.
+The round trip of those values is given up on purpose; the bundle keeps them.
+
 Set ``ODCS_FLUID_EXTRAS=false`` to publish a lean contract without the blob;
 the round-trip is then lossy again, which is the trade the flag names.
 """
@@ -133,7 +139,7 @@ def to_odcs(ctx: ExportCtx) -> None:
         # sufficient by construction: anything the round-trip already
         # reproduces is omitted, anything it does not is preserved.
         baseline = _reimport({k: v for k, v in ctx.odcs.items() if k != "customProperties"}, ctx)
-        extras = _collect(ctx.fluid, baseline)
+        extras = _publishable(_collect(ctx.fluid, baseline))
         fallback = _written_fallback_version(ctx)
         if fallback:
             # ODCS requires a version and the contract stated none: say the one written is
@@ -268,6 +274,72 @@ def _collect(fluid: Mapping[str, Any], baseline: Mapping[str, Any]) -> Dict[str,
     if exposes:
         extras["exposes"] = exposes
     return {} if _only_a_defaulted_version(fluid, extras) else extras
+
+
+def _publishable(extras: Dict[str, Any]) -> Dict[str, Any]:
+    """``extras`` as a published contract may carry it (:mod:`.._export_safety`).
+
+    Each build keeps only its allow-listed keys. Every other carried value loses a key that
+    names a secret, where one lives, or a connection, and a string that holds a placeholder,
+    URL userinfo or a credential. The structure keys of the blob itself (section names,
+    expose ids, column names) are not held to the key rule: a column may be called
+    ``api_key``. What leaves the round trip with it is the point: those values do not
+    belong in a document made to be published.
+    """
+    from fluid_build.providers._export_safety import (
+        DROP,
+        carried_builds,
+        report_left_out,
+        strip_internal,
+    )
+
+    dropped = [0]
+
+    def items(block: Any, *, builds: bool = False) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        for key, value in (block or {}).items():
+            if builds and key in ("builds", "build"):
+                kept_builds = carried_builds(value, dropped)
+                if kept_builds:
+                    single = key == "build" and isinstance(value, Mapping)
+                    out[key] = kept_builds[0] if single else kept_builds
+                continue
+            kept = strip_internal({key: value}, dropped)
+            if kept is not DROP:
+                out.update(kept)
+        return out
+
+    published: Dict[str, Any] = {}
+    for section, value in extras.items():
+        if section == "root" and isinstance(value, Mapping):
+            kept_root = items(value, builds=True)
+            if kept_root:
+                published[section] = kept_root
+        elif section == "metadata" and isinstance(value, Mapping):
+            kept_metadata = items(value)
+            if kept_metadata:
+                published[section] = kept_metadata
+        elif section == "exposes" and isinstance(value, Mapping):
+            exposes: Dict[str, Any] = {}
+            for expose_id, entry in value.items():
+                if not isinstance(entry, Mapping):
+                    continue
+                kept_entry = items({k: v for k, v in entry.items() if k != "fields"})
+                fields = {}
+                for name, delta in (entry.get("fields") or {}).items():
+                    kept_field = strip_internal(delta, dropped)
+                    if isinstance(kept_field, dict) and kept_field:
+                        fields[name] = kept_field
+                if fields:
+                    kept_entry["fields"] = fields
+                if kept_entry:
+                    exposes[expose_id] = kept_entry
+            if exposes:
+                published[section] = exposes
+        else:
+            published[section] = value
+    report_left_out("ODCS export (fluidExtras)", dropped[0])
+    return published
 
 
 def _only_a_defaulted_version(fluid: Mapping[str, Any], extras: Mapping[str, Any]) -> bool:

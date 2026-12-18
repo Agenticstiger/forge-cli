@@ -1,0 +1,585 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""The allow-list a published standards document carries a build by, and the reduction of
+every other block it carries verbatim (``fluid_build/providers/_export_safety.py``)."""
+
+from __future__ import annotations
+
+import pytest
+
+from fluid_build.providers._export_safety import (
+    DROP,
+    carried,
+    carried_build,
+    carried_builds,
+)
+
+pytestmark = pytest.mark.unit
+
+_BUILD = {
+    "id": "ingest_loans",
+    "description": "Loans from the circulation desk.",
+    "pattern": "acquisition",
+    "engine": "duckdb",
+    "repository": "https://git.example.com/library/loans.git",
+    "properties": {
+        "source": {
+            "kind": "postgres",
+            "mode": "incremental_append",
+            "connection": {
+                "host": "{{ env.LIB_HOST }}",
+                "user": "{{ env.LIB_USER }}",
+                "password": "{{ env.LIB_PASSWORD }}",
+            },
+            "streams": ["public.loans"],
+            "options": {"sslmode": "require"},
+        },
+        "sql": "SELECT * FROM loans",
+        "token": "lib-s3cret-0001",
+    },
+    "execution": {
+        "trigger": {"type": "schedule", "schedule": "0 4 * * *", "timezone": "UTC"},
+        "runtime": {"env": {"LIB_PASSWORD": "lib-s3cret-0002"}},  # pragma: allowlist secret
+        "retries": {"count": 3},
+    },
+    "outputs": ["loans"],
+    "dependencies": ["ingest_members"],
+    "labels": {"cost-center": "lending"},
+}
+
+
+def test_a_build_keeps_only_its_allow_listed_keys() -> None:
+    assert carried_build(_BUILD, [0]) == {
+        "id": "ingest_loans",
+        "description": "Loans from the circulation desk.",
+        "pattern": "acquisition",
+        "engine": "duckdb",
+        "outputs": ["loans"],
+        "dependencies": ["ingest_members"],
+        "properties": {
+            "source": {
+                "kind": "postgres",
+                "mode": "incremental_append",
+                "streams": ["public.loans"],
+            }
+        },
+        "execution": {"trigger": {"type": "schedule", "schedule": "0 4 * * *", "timezone": "UTC"}},
+    }
+
+
+def test_an_allow_listed_value_is_still_checked() -> None:
+    """A key on the list does not carry what its value cannot: a description holding a
+    pasted connection string goes."""
+    build = {
+        "id": "ingest_loans",
+        "description": "postgres://etl:lib-s3cret-0003@db.library.example/loans",  # pragma: allowlist secret
+    }
+    dropped = [0]
+    assert carried_build(build, dropped) == {"id": "ingest_loans"}
+    assert dropped == [1]
+
+
+def test_streams_are_carried_only_as_names() -> None:
+    build = {"id": "b", "properties": {"source": {"streams": [{"name": "x", "password": "p"}]}}}
+    assert carried_build(build, [0]) == {"id": "b"}
+
+
+def test_a_build_with_nothing_publishable_goes() -> None:
+    assert carried_builds([{"properties": {"sql": "SELECT 1"}}, _BUILD])[0]["id"] == "ingest_loans"
+    assert len(carried_builds([{"properties": {"sql": "SELECT 1"}}])) == 0
+
+
+def test_a_singular_build_mapping_is_read_as_one_build() -> None:
+    assert carried_builds({"id": "only"}) == [{"id": "only"}]
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"password": "{{ env.LIB_PASSWORD }}"},
+        {"api_key": "{{ secret.LIB_API }}"},
+        {"secretRef": "vault://kv/library#token"},  # pragma: allowlist secret
+        {"password_env": "LIB_PASSWORD"},  # pragma: allowlist secret
+        {"connection": {"host": "db.library.example", "port": 5432}},
+        {"Connection-String": "Server=db;Database=loans"},
+        {"note": "{{ env.LIB_DB_PASSWORD }}"},
+        {"note": "{{ secret.ANYTHING }}"},
+        {
+            "url": "https://reader:lib-s3cret-0004@catalog.library.example/loans"  # pragma: allowlist secret
+        },  # pragma: allowlist secret
+        {"note": "ghp_abcdefghijklmnopqrstuvwxyz0123456789"},  # pragma: allowlist secret
+    ],
+)
+def test_a_carried_block_leaves_out_what_can_hold_a_credential(block: dict) -> None:
+    assert carried(block, where="test") is DROP
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"principal": "arn:aws:iam::{{ env.AWS_ACCOUNT_ID }}:role/readers"},
+        {"key": "member_id"},
+        {"authz": {"readers": ["group:readers@library.example"]}},
+        {"primaryKey": True},
+        {"location": {"path": "data/loans/loans.parquet"}},
+        {"url": "https://catalog.library.example/loans"},
+    ],
+)
+def test_a_carried_block_keeps_ordinary_configuration(block: dict) -> None:
+    """``key``, ``authz`` and ``primaryKey`` name no secret, and a placeholder of a variable
+    that is not credential-shaped (an account id) is configuration, not a credential."""
+    assert carried(block, where="test") == block
+
+
+def test_only_the_internal_part_of_a_block_goes() -> None:
+    binding = {
+        "platform": "local",
+        "location": {"path": "data/loans/loans.parquet"},
+        "properties": {
+            "password": "lib-s3cret-0005",  # pragma: allowlist secret
+            "compression": "zstd",
+        },  # pragma: allowlist secret
+    }
+    assert carried(binding, where="test") == {
+        "platform": "local",
+        "location": {"path": "data/loans/loans.parquet"},
+        "properties": {"compression": "zstd"},
+    }
+
+
+def test_the_log_names_a_count_never_a_key_or_value(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("WARNING", logger="fluid_build.providers._export_safety")
+    carried(
+        {"password": "lib-s3cret-0006", "keep": "x"},  # pragma: allowlist secret
+        where="Test export",  # pragma: allowlist secret
+    )  # pragma: allowlist secret
+    text = caplog.text
+    assert "Test export left out 1 value(s)" in text
+    assert "password" not in text and "lib-s3cret-0006" not in text
+
+
+def test_what_is_left_out_does_not_depend_on_the_secrets_the_process_holds() -> None:
+    """A secret registered from the environment is not a reason to leave out a bucket that
+    happens to share its value: the document would differ from machine to machine."""
+    from fluid_build.observability import secret_redactor
+
+    secret_redactor.register_secret("library-archive-2026")
+    try:
+        block = {"bucket": "library-archive-2026"}
+        assert carried(block, where="test") == block
+    finally:
+        secret_redactor.forget_known_secrets()
+
+
+def test_a_build_keeps_the_cron_it_runs_on_and_its_dependencies() -> None:
+    """``cron`` is one of the two spellings of a schedule; the builds a build waits for are
+    objects of ``buildId`` and ``condition``, as FLUID writes them."""
+    build = {
+        "id": "b2",
+        "execution": {"trigger": {"type": "schedule", "cron": "0 3 * * *", "timezone": "UTC"}},
+        "dependencies": [
+            {"buildId": "b1", "condition": "success", "note": "dropped"},
+            "b0",
+            {"condition": "always"},
+        ],
+    }
+    assert carried_build(build, [0]) == {
+        "id": "b2",
+        "dependencies": [{"buildId": "b1", "condition": "success"}, "b0"],
+        "execution": {"trigger": {"type": "schedule", "cron": "0 3 * * *", "timezone": "UTC"}},
+    }
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"secretEnv": "FLUID_DISTORTION_GYM"},  # pragma: allowlist secret
+        {"secretKeyring": "distortion.gym"},  # pragma: allowlist secret
+        {"schemaSignature": "sha256:" + "ab12" * 16},
+        {"schemaSignature": "sha256:" + "AB12" * 16},
+    ],
+)
+def test_a_name_or_a_digest_stays_under_a_key_that_sounds_like_a_secret(block: dict) -> None:
+    """The schema restricts ``secretEnv`` to ``FLUID_DISTORTION_*`` names and ``secretKeyring``
+    to ``distortion.*`` entries, and ``schemaSignature`` is a content digest: none is a
+    credential, and dropping one changes what a re-import runs with."""
+    assert carried(block, where="test") == block
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"secretEnv": "hunter2"},  # pragma: allowlist secret
+        {"secretEnv": "PGPASSWORD"},  # pragma: allowlist secret
+        {"secretKeyring": "hunter2"},  # pragma: allowlist secret
+        {"secretKeyring": "stored-credentials.prod"},  # pragma: allowlist secret
+        {"password": "sha256:" + "ab12" * 16},  # pragma: allowlist secret
+        {"schemaSignature": "hunter2"},
+        {"auth": {"value": "hunter2"}},
+    ],
+)
+def test_a_value_that_is_no_name_or_digest_is_left_out(block: dict) -> None:
+    """The exceptions are exact: the variable must be one the schema allows there, not any
+    name (the environment also holds the operator's credentials)."""
+    assert carried(block, where="test") is DROP
+
+
+def test_publishable_is_the_same_check_as_the_scrub() -> None:
+    from fluid_build.providers._export_safety import publishable
+
+    assert publishable("group:analysts@library.example")
+    assert publishable("#library-team")
+    assert not publishable("{{ secret.reader }}")
+    assert not publishable("https://u:p@h/x")
+    assert not publishable("{{ env.DB_PASSWORD }}")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "http:///etl:lib-pw-0004@minio.example/x",
+        "http:////etl:lib-pw-0004@minio.example/x",
+        "http:\\\\etl:lib-pw-0004@minio.example/x",
+    ],
+)
+def test_userinfo_a_parser_reads_behind_extra_slashes_or_a_backslash_is_left_out(text: str) -> None:
+    from fluid_build.providers._export_safety import publishable
+
+    assert not publishable(text)
+
+
+_PASSWORD = "hunter2"  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"http:etl:{_PASSWORD}@minio.library.example/x",
+        f"https:/etl:{_PASSWORD}@minio.library.example/x",
+        "HTTPS:etl@minio.library.example",
+        f"wss:/etl:{_PASSWORD}@feed.library.example",
+        f"ftp:etl:{_PASSWORD}@files.library.example",
+        f"http:\\etl:{_PASSWORD}@minio.library.example",
+        f"//etl:{_PASSWORD}@minio.library.example/x",
+        f"url=//etl:{_PASSWORD}@minio.library.example/x",
+        f"\\\\etl:{_PASSWORD}@minio.library.example\\share",
+        f"the files are at https:etl:{_PASSWORD}@minio.library.example for now",
+    ],
+)
+def test_userinfo_behind_a_scheme_with_no_slashes_is_left_out(text: str) -> None:
+    """A URL parser reads ``https:user:password@host`` and ``https:/user:password@host`` as
+    the same URL with two slashes after its scheme, and ``//user:password@host`` as a URL with no
+    scheme."""
+    from fluid_build.providers._export_safety import publishable
+
+    assert not publishable(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "//cdn.library.example/lib.js",
+        "the files are at //cdn.library.example",
+        "https:docs.library.example/@library",
+        "http:docs.library.example/guide",
+        "ws:feed.library.example",
+        "mailto:reader@library.example",
+        "user:alice@library.example",
+        "group:readers@library.example",
+        "serviceAccount:etl@lib-prod.iam.gserviceaccount.com",
+        "reader@library.example",
+        "git@github.com:library/loans.git",
+        "@lib_stage/loans",
+        "/data//reports/loans@2024.parquet",
+        "s3://lib-archive//reports/x@y",
+        "a//b@c",
+    ],
+)
+def test_text_that_is_no_url_with_userinfo_stays(text: str) -> None:
+    """A principal such as ``user:alice@...`` or an e-mail address is no ``user:password@``
+    part, and a ``//`` inside a path opens no authority."""
+    from fluid_build.providers._export_safety import publishable
+
+    assert publishable(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["https://mastodon.social/@library", "https://registry.example/@scope/pkg", "file:///data/x"],
+)
+def test_a_link_with_an_at_sign_in_its_path_stays(text: str) -> None:
+    from fluid_build.providers._export_safety import publishable
+
+    assert publishable(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://storage.example/b/o?X-Goog-Signature=0123456789abcdef",
+        "https://store.example/c/b?sv=2024&sig=Zm9vYmFy%2Bg",
+        "https://api.example/v1/items?token=abc&page=2",
+        "https://maps.example/api?key=AIzaSyA-fake",
+        "https://app.example/cb#access_token=abc",
+        f"https://minio.library.example:9000/?t%6fken={_PASSWORD}",
+        f"https://minio.library.example/b?%73ig={_PASSWORD}",
+        f"https:/minio.library.example/b?token={_PASSWORD}",
+        f"http:minio.library.example/b?token={_PASSWORD}",
+        f"//minio.library.example/b?token={_PASSWORD}",
+        f"https://x.library.example/a?\uff54\uff4f\uff4b\uff45\uff4e={_PASSWORD}",
+    ],
+)
+def test_a_signed_link_is_left_out(text: str) -> None:
+    from fluid_build.providers._export_safety import publishable
+
+    assert not publishable(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["https://docs.example/guide?page=2&lang=en", "https://docs.example/a?utm_source=news#intro"],
+)
+def test_a_link_with_ordinary_parameters_stays(text: str) -> None:
+    from fluid_build.providers._export_safety import publishable
+
+    assert publishable(text)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"host": f"etl:{_PASSWORD}@db.library.example"},
+        {"host": "etl@db.library.example"},
+        {"Hostname": f"etl:{_PASSWORD}@db.library.example"},
+        {"endpointUrl": f"http:etl:{_PASSWORD}@minio.library.example:9000"},
+        {"endpoint_url": f"etl:{_PASSWORD}@minio.library.example:9000"},
+        {"uri": f"etl:{_PASSWORD}@catalog.library.example/api"},
+        {"bootstrapServers": f"etl:{_PASSWORD}@broker.library.example:9092"},
+        {
+            "brokers": [
+                "broker1.library.example:9092",
+                f"etl:{_PASSWORD}@broker2.library.example:9092",
+            ]
+        },
+        {"\uff48\uff4f\uff53\uff54": f"etl:{_PASSWORD}@db.library.example"},
+        {"database.hostname": f"etl:{_PASSWORD}@db.library.example"},
+        {"bootstrap.servers": f"etl:{_PASSWORD}@broker.library.example:9092"},
+        {"schema.registry.url": f"etl:{_PASSWORD}@registry.library.example"},
+    ],
+)
+def test_a_host_that_holds_a_user_is_left_out(block: dict) -> None:
+    """A bare host is no URL, so no URL check reads it: a key that names a host, an address or
+    a URL holds no ``@`` before its first ``/``."""
+    assert carried(block, where="test") is DROP
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"host": "db.library.example", "port": 5432},
+        {"host": "db.library.example:5432"},
+        {"endpointUrl": "https://minio.library.example:9000/x"},
+        {"url": "https://docs.library.example/@library"},
+        {"uri": "//cdn.library.example/@library"},
+        {"brokers": ["broker1.library.example:9092", "broker2.library.example:9092"]},
+        {"path": "@lib_stage/loans"},
+        {"location": "@lib_stage/loans"},
+        {"readers": ["user:alice@library.example"]},
+        {"owner": "reader@library.example"},
+        {"owner": "user:alice@library.example"},
+        {"contact_url": "mailto:reader@library.example"},
+        {"contactUri": "mailto:reader@library.example"},
+        {"location": {"bucket": "lib-archive", "path": "@lib_stage/loans", "table": "db:schema"}},
+    ],
+)
+def test_a_host_without_a_user_and_a_principal_stay(block: dict) -> None:
+    assert carried(block, where="test") == block
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"location": {"bucket": f"etl:{_PASSWORD}@minio.library.example"}},
+        {"location": {"path": f"etl:{_PASSWORD}@files.library.example/loans.csv"}},
+        {"location": {"options": {"table": f"etl:{_PASSWORD}@db.library.example"}}},
+        {"location": {"stages": [f"etl:{_PASSWORD}@files.library.example"]}},
+        {"location": f"etl:{_PASSWORD}@files.library.example/loans.csv"},
+        {"binding": {"location": {"bucket": f"etl:{_PASSWORD}@minio.library.example"}}},
+    ],
+)
+def test_a_location_value_that_starts_with_a_user_and_password_is_left_out(block: dict) -> None:
+    """A location names where data lives, never a principal, so ``user:password@`` in front of
+    any of its values is a credential, whatever the key is called."""
+    assert carried(block, where="test") is DROP
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"https://libuser:Zq9#{_PASSWORD}@h.library.example/x",
+        f"https://libuser:Zq9?{_PASSWORD}@h.library.example/x",
+        f"s3://libuser:Zq9#{_PASSWORD}@lib-archive/x",
+        f"ftp://libuser:Zq9#{_PASSWORD}@files.library.example/x",
+        f"https:libuser:Zq9#{_PASSWORD}@h.library.example",
+        f"https:libuser:Zq9?{_PASSWORD}@h.library.example",
+        f"//libuser:Zq9#{_PASSWORD}@h.library.example/x",
+        f"ws:libuser:Zq9#{_PASSWORD}@h.library.example",
+        f"FTP:/libuser:Zq9#{_PASSWORD}@h.library.example",
+        f"postgresql:/admin:{_PASSWORD}@db.library.example/x",
+        f"s3:/admin:{_PASSWORD}@minio.library.example/b",
+    ],
+)
+def test_userinfo_whose_password_holds_a_query_mark_or_a_hash_is_left_out(text: str) -> None:
+    """A password pasted without escaping ends a URL parser's authority early, but it is
+    still the credential the author put in front of the host."""
+    from fluid_build.providers._export_safety import publishable
+
+    assert not publishable(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://example.library:8080/path@x",
+        "https://api.library.example/v1?email=a@b.example",
+        "https://registry.library.example:4873/@scope%2fpkg",
+        "https://docs.library.example/a?next=https://y.example/b@c",
+        "file:/etc/lib@2x.conf",
+        "C:/data/lib@2x.csv",
+        "postgresql://db.library.example:5432/loans",
+    ],
+)
+def test_a_link_with_a_port_a_query_or_a_path_that_holds_an_at_sign_stays(text: str) -> None:
+    from fluid_build.providers._export_safety import publishable
+
+    assert publishable(text)
+
+
+@pytest.mark.parametrize(
+    "mark",
+    ["/", "?", "#", "\\"],
+)
+@pytest.mark.parametrize("key", ["host", "hostname", "url", "endpointUrl", "address"])
+def test_a_password_that_holds_a_delimiter_does_not_hide_a_user_in_front_of_a_host(
+    key: str, mark: str
+) -> None:
+    block = {key: f"libuser:Zq9{mark}{_PASSWORD}@db.library.example"}
+    assert carried(block, where="test") is DROP
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"host": f"scott/{_PASSWORD}@db.library.example"},
+        {"host": f"scott/{_PASSWORD}@//db.library.example:1521/ORCL"},
+        {"url": f"scott/{_PASSWORD}@db.library.example"},
+        {"address": f"libuser:{_PASSWORD}@db.library.example"},
+        {"addr": f"libuser:{_PASSWORD}@db.library.example"},
+        {"authority": f"libuser:{_PASSWORD}@db.library.example"},
+        {"netloc": f"libuser:{_PASSWORD}@db.library.example"},
+        {"hostPort": "libuser@db.library.example:5432"},
+        {"host_and_port": "libuser@db.library.example:5432"},
+        {"contactPoints": ["db1.library.example", f"libuser:{_PASSWORD}@db2.library.example"]},
+        {"seeds": "libuser@db1.library.example"},
+        {"fqdn": "libuser@db1.library.example"},
+        {"dsn": "anything"},
+        {"connString": "anything"},
+        {"conn_str": "anything"},
+    ],
+)
+def test_more_names_for_a_host_hold_no_user_either(block: dict) -> None:
+    assert carried(block, where="test") is DROP
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"repo_url": "git@github.com:library/loans.git"},
+        {"source": {"url": "git@github.com:library/loans.git"}},
+        {"support_url": "help@library.example"},
+        {"catalog_endpoint": "@lib_stage/loans"},
+        {"address": "reader@library.example"},
+        {"imageUri": "registry.library.example/loans:1.0@sha256:" + "ab" * 32},
+        {"owner": {"location": "Zurich @ Hardturm"}},
+        {"metadata": {"owner": {"location": "Zurich @ Hardturm"}}},
+        {"binding": {"location": {"stage": "@lib_stage/loans"}}},
+        {"binding": {"location": {"uri": "https://lk.library.example/catalog?owner=a@b"}}},
+        {"binding": {"location": {"uri": "https://lk.library.example/catalog#a@b"}}},
+    ],
+)
+def test_an_address_without_a_password_and_a_place_that_is_no_binding_stay(block: dict) -> None:
+    assert carried(block, where="test") == block
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"binding": {"location": {"table": f"scott/{_PASSWORD}@db.library.example"}}},
+        {"location": {"path": f"libuser:Zq9/{_PASSWORD}@files.library.example/loans.csv"}},
+        {
+            "exposes": {
+                "archive": {"binding": {"location": {"topic": f"libuser:Zq9?{_PASSWORD}@b"}}}
+            }
+        },
+        {"binding": {"location": {"path": "data/logo@2x.png"}}},
+    ],
+)
+def test_a_value_of_a_binding_location_with_an_at_sign_in_it_is_left_out(block: dict) -> None:
+    """A place a binding names holds no ``@`` other than a stage's leading one, so one anywhere
+    else may be a password's end, whatever characters the password holds."""
+    assert carried(block, where="test") is DROP
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://x.example/f?sign=" + _PASSWORD,
+        "https://x.example/f?signed=" + _PASSWORD,
+        "https://x.example/f?hmac=" + _PASSWORD,
+        "https://x.example/f?jsessionid=" + _PASSWORD,
+        "https://x.example/f?PHPSESSID=" + _PASSWORD,
+        "https://x.example/f?otp=" + _PASSWORD,
+    ],
+)
+def test_more_signed_link_parameters_are_left_out(text: str) -> None:
+    from fluid_build.providers._export_safety import publishable
+
+    assert not publishable(text)
+
+
+def test_a_full_width_key_is_the_key() -> None:
+    assert carried({"\uff50\uff41\uff53\uff53\uff57\uff4f\uff52\uff44": "x"}, where="t") is DROP
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a" * 400_000,
+        "eyJ" * 100_000,
+        "a" * 200_000 + "://x",
+        "a" * 200_000 + "@",
+        ":///" * 50_000,
+        "x:\\" * 50_000 + "@",
+        "http:" * 100_000 + "@",
+        "https:" * 100_000,
+        "//" * 100_000 + "@",
+        "https://x.example/" + "?a" * 100_000,
+        "https://x.example/?" + "a" * 400_000,
+        "https://x.example/" + "?a=1&" * 100_000 + "t%6fken",
+        "://" + "a:" * 200_000,
+        "://a:" * 100_000 + "@",
+        "http://" + "a" * 400_000 + ":" + "b" * 400_000,
+        "x:/" * 100_000 + "@",
+    ],
+)
+def test_a_long_run_of_letters_costs_linear_time(text: str) -> None:
+    """A pattern that starts again at every letter of a run is quadratic in its length: a
+    pasted blob of 40 000 letters took ten seconds per string."""
+    import time
+
+    from fluid_build.providers._export_safety import publishable
+
+    started = time.monotonic()
+    publishable(text)
+    assert time.monotonic() - started < 5

@@ -1,0 +1,513 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""What a published standards document may carry of a contract's internals.
+
+The ODCS and ODPS exports are made to leave the machine: to a catalog, a release archive,
+a consumer. Both carry FLUID blocks that the standard has no field for (ODCS in its
+``fluidExtras`` custom property, the Linux Foundation ODPS in ``x-fluid``), and both used to
+carry them verbatim, so every build's ``properties.source.connection`` (host, user and
+password placeholders) went out with them.
+
+Two rules, applied by both exporters through this one module:
+
+* A build is carried by allow-list (:func:`carried_builds`). It keeps its id, description,
+  pattern, engine, outputs and dependencies, the ``kind``, ``mode`` and ``streams`` of its
+  source, and the type, schedule and timezone of its trigger. Everything else is left out: the
+  connection, SQL, credentials, runtime settings and any key added to the FLUID schema
+  later. The bundle still holds the whole build; only the published document is reduced.
+* Any other block carried verbatim (a binding, governance, a consumed product) goes through
+  :func:`carried`, which leaves out a key that names a secret or where one lives
+  (``password``, ``api_key``, ``secretRef``, ``password_env``) or a connection block, and a
+  string that holds a ``{{ secret.* }}`` placeholder, a ``{{ env.* }}`` placeholder of a
+  credential-shaped variable, URL userinfo (a bare host with a user in it too), a link
+  that carries a token, or anything the shared secret redactor would mask.
+
+What was left out is logged by section and count, never by key or value: a key can be the
+secret itself.
+"""
+
+from __future__ import annotations
+
+import copy
+import logging
+import re
+import unicodedata
+from collections.abc import Mapping
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import unquote
+
+LOG = logging.getLogger(__name__)
+
+#: Returned by :func:`carried` for a value that is left out.
+DROP: Any = object()
+
+#: The keys of a build a published document may carry.
+BUILD_KEYS = ("id", "description", "pattern", "engine", "outputs")
+#: The keys of ``build.properties.source`` it may carry. ``kind`` and ``mode`` are the two an
+#: acquisition source requires, so a build that was valid FLUID stays valid once reduced.
+SOURCE_KEYS = ("kind", "mode", "streams")
+#: The keys of ``build.execution.trigger`` it may carry: its type and the schedule it runs on
+#: (FLUID writes it as ``schedule`` or as ``cron``), with its timezone.
+TRIGGER_KEYS = ("type", "schedule", "cron", "timezone")
+
+#: Keys that hold a connection rather than name one: left out with their whole value.
+_CONNECTION_KEYS = frozenset(
+    {"connection", "connections", "connectionstring", "connstring", "connstr", "conninfo", "dsn"}
+)
+
+_SECRET_PLACEHOLDER = re.compile(r"\{\{\s*secret\.", re.IGNORECASE)
+#: The authority of a URL up to the ``@`` that ends its userinfo, matched at the end of a ``://``.
+_AUTHORITY_AT = re.compile(r"[^/\s?#@]*@")
+#: ``user:password@`` right after the ``://`` of a URL, with a password that may hold a ``?`` or a
+#: ``#``: pasted without escaping, one ends a URL parser's authority early, but it is still the
+#: credential the author put in front of the host. A ``/`` or a backslash ends it: past one the
+#: text is a path.
+_USER_PASSWORD_AT = re.compile(r"[^/\\\s:@]+:[^/\\\s@]*@")
+#: Where a URL read in text ends for the checks below.
+_URL_END = re.compile(r"[\s?#]")
+#: A scheme's colon followed by what a URL parser for a special scheme skips before it reads the
+#: authority: three or more slashes, or a run holding a backslash.
+_HIDDEN_SCHEME = re.compile(r":(?:/{3}|[/\\]*\\)")
+#: A scheme whose URL parser skips every slash and backslash after its colon (the WHATWG URL
+#: "special" schemes), so ``https:user:password@host`` and ``https:/user:password@host`` read as
+#: that URL with two slashes after its scheme. ``file`` is left out: its URLs hold no userinfo.
+_SPECIAL_SCHEME = re.compile(r"(?<![A-Za-z0-9+.\-])(?:https?|wss?|ftp):", re.IGNORECASE)
+#: Any scheme followed by one slash and no other (``postgresql:/user:password@host``): a parser
+#: of a scheme it does not know reads a path, but the text is a credential in front of a host.
+_ONE_SLASH_SCHEME = re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*:/(?![/\\])")
+#: ``//host``, a reference with no scheme, at the start of a text or after a delimiter: a ``//``
+#: after a letter, a digit or a slash is part of a path.
+_NETWORK_PATH = re.compile(r"(?<![\w.~%/\\:+\-])[/\\]{2}")
+#: What ends an authority: a separator of the path, or the ``@`` that ends its userinfo.
+_AUTHORITY_END = re.compile(r"[/\\@]")
+#: Where the host of a host entry ends: at its first ``/``, ``\``, ``?`` or ``#``.
+_HOST_END = re.compile(r"[/\\?#]")
+#: A query or fragment parameter of a URL: its name. ``?`` is no part of a name, so each run of
+#: letters is read once however many ``?`` a text holds.
+_URL_PARAMETER = re.compile(r"[?&;#]([^=&;#?\s]+)=")
+
+
+def _opens_userinfo(token: str, starts: Iterable[int]) -> bool:
+    """Whether an authority that starts at one of ``starts`` holds an ``@``.
+
+    An authority runs from its start, past any slashes or backslashes, up to the next one. A
+    start inside an authority already read cannot find anything new, so each character is read
+    once and the cost stays linear however many starts a text has.
+    """
+    resume = 0
+    for start in starts:
+        if start < resume:
+            continue
+        while start < len(token) and token[start] in "/\\":
+            start += 1
+        found = _AUTHORITY_END.search(token, start)
+        if found is None:
+            return False
+        if found.group() == "@":
+            return True
+        resume = found.start()
+    return False
+
+
+def _ends(pattern: "re.Pattern[str]", token: str) -> Iterable[int]:
+    """Where each match of ``pattern`` in ``token`` ends, in order."""
+    return (match.end() for match in pattern.finditer(token))
+
+
+def _holds_userinfo(text: str) -> bool:
+    """Whether ``text`` holds a URL with a ``user:password@`` part, in the plain form after a
+    scheme and two slashes or in one a URL parser reads as userinfo: behind extra
+    slashes or a backslash, with one slash or none after a special scheme (``https:user@host``),
+    with one slash after any scheme, or with no scheme (``//user@host``); and, after a ``://``,
+    a password that holds a ``?`` or a ``#``. One pass over the text, however long its runs of
+    letters are: a pattern that starts again at each letter of such a run costs the square of its
+    length."""
+    if "@" not in text:
+        return False
+    start = text.find("://")
+    while start >= 0:
+        at = start + 3
+        if _AUTHORITY_AT.match(text, at) or _USER_PASSWORD_AT.match(text, at):
+            return True
+        start = text.find("://", at)
+    for token in _URL_END.split(text):
+        if "@" in token:
+            found = _HIDDEN_SCHEME.search(token)
+            if found and found.end() <= token.rfind("@"):
+                return True
+    # A ``?`` or a ``#`` may sit in a password, so these read the text up to a space.
+    for token in text.split():
+        if "@" in token and (
+            _opens_userinfo(token, _ends(_SPECIAL_SCHEME, token))
+            or _opens_userinfo(token, _ends(_ONE_SLASH_SCHEME, token))
+            or _opens_userinfo(token, _ends(_NETWORK_PATH, token))
+        ):
+            return True
+    return False
+
+
+#: Parameter names of a signed or session link that the shared name rule does not read as a
+#: secret. ``key`` alone is one here, as it is the name of the one parameter a map or API link
+#: puts its key in; as a key of a block it names a message key and stays.
+_SIGNED_PARAMETERS = frozenset(
+    {"key", "sign", "signed", "hmac", "jsessionid", "phpsessid", "sessionid", "otp"}
+)
+
+
+def _looks_like_url(text: str) -> bool:
+    """Whether ``text`` holds a URL a parser reads a query from."""
+    return "://" in text or text.startswith("//") or _SPECIAL_SCHEME.search(text) is not None
+
+
+def _signed_url(text: str) -> bool:
+    """Whether ``text`` is a URL whose query or fragment carries a credential: a signature, a
+    token or a key (``X-Goog-Signature``, ``sig``, ``token``, ``key``), as a signed link does.
+
+    A parameter name is read as a server reads it: percent-escapes decoded (``t%6fken`` is
+    ``token``) and compatibility forms folded, as in :func:`_key_is_internal`.
+    """
+    if not any(mark in text for mark in "?&;#") or not _looks_like_url(text):
+        return False
+    from fluid_build.providers.opds.opds import is_secret_key
+
+    for name in _URL_PARAMETER.findall(text):
+        decoded = unquote(name)
+        for form in {name, decoded, unicodedata.normalize("NFKC", decoded)}:
+            if form.lower() in _SIGNED_PARAMETERS or is_secret_key(form):
+                return True
+    return False
+
+
+def _text_is_internal(text: str) -> bool:
+    """Whether ``text`` names or holds a credential and so may not be published.
+
+    A ``{{ env.NAME }}`` placeholder counts when ``NAME`` is credential-shaped, by the rule
+    ``fluid publish`` uses to refuse rendering it (``env_templates.render_contract``). Any
+    other placeholder (an account id in a grant's principal, a bucket) is configuration a
+    published document already shows elsewhere, and stays. A build carries none at all:
+    :func:`carried_build` takes no key that can hold one.
+    """
+    from fluid_build.observability.secret_redactor import is_sensitive_key_name, redact_secret_text
+    from fluid_build.util.env_templates import placeholder_names
+
+    if _SECRET_PLACEHOLDER.search(text) or _holds_userinfo(text) or _signed_url(text):
+        return True
+    if any(is_sensitive_key_name(name) for name in placeholder_names(text)):
+        return True
+    # ``known_values=False``: what a document carries must not depend on the secrets this
+    # process happened to register (a bucket named like a password in the environment).
+    return redact_secret_text(text, known_values=False) != text
+
+
+#: The few keys of the FLUID schema that sound like a secret and hold none, each with the one
+#: shape the schema restricts its value to: a content digest (``schemaSignature``), the NAME of
+#: the variable (``secretEnv``) or keyring entry (``secretKeyring``) a masking policy reads its
+#: key from. The schema refuses any other variable or entry there, because the environment and
+#: the keyring also hold the operator's credentials, so a name of that shape is no credential and
+#: dropping it only changes what a re-import runs with. Every other key that names a secret, or
+#: where one lives (``secretRef``, ``password_env``), is left out whatever its value.
+_NAMES_THAT_ARE_NOT_SECRETS = {
+    "schemasignature": re.compile(r"sha256:[0-9a-fA-F]{64}"),
+    "secretenv": re.compile(r"FLUID_DISTORTION_[A-Z0-9_]{1,100}"),
+    "secretkeyring": re.compile(r"distortion\.[A-Za-z0-9_.:-]{1,117}"),
+}
+
+
+#: What the folded name (lower case, letters and digits only) of a key that holds a host ends in:
+#: ``host``, ``database.hostname``, ``bootstrap.servers``, ``contactPoints``. A host never holds
+#: an ``@``, so a value with one has a user in front of its host, a user with or without a
+#: password, wherever the password's own characters (``/``, ``?``, ``#``) cut the text.
+_HOST_ONLY_ENDINGS = (
+    "host",
+    "hosts",
+    "hostname",
+    "hostnames",
+    "hostip",
+    "hostport",
+    "hostandport",
+    "server",
+    "servers",
+    "broker",
+    "brokers",
+    "contactpoints",
+    "seeds",
+    "fqdn",
+)
+#: The same for a key that holds an address or a URL: ``url``, ``endpointUrl``, ``uri``,
+#: ``address``. A value of one is often a URL with an ``@`` in its path, a ``git@host:path`` or an
+#: e-mail address, all of which stay: only an address with no scheme that has a ``:``, a ``/`` or
+#: a backslash before its first ``@`` (``user:password@host``, ``user/password@host``) is a user.
+_URL_ENDINGS = (
+    "url",
+    "urls",
+    "uri",
+    "uris",
+    "endpoint",
+    "endpoints",
+    "address",
+    "addresses",
+    "addr",
+    "authority",
+    "netloc",
+)
+#: Schemes whose text puts an address after the colon with no authority: ``mailto:reader@host``.
+_NO_AUTHORITY_SCHEMES = frozenset({"mailto", "xmpp", "sip", "sips", "acct"})
+#: A content digest after the ``@`` of an image reference (``name:1.0@sha256:...``).
+_DIGEST_AFTER_AT = re.compile(r"(?:sha256|sha384|sha512):[0-9A-Fa-f]{32,}")
+
+
+def _folded(key: str) -> str:
+    """``key`` as the rules above read it: percent-escapes decoded, compatibility forms folded,
+    lower case, letters and digits only."""
+    return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKC", unquote(key)).lower())
+
+
+def _entry_holds_user(text: str, host_only: bool) -> bool:
+    """Whether the value of a host (``host_only``) or an address or URL entry has a user in it."""
+    at = text.find("@")
+    if at < 0 or text.partition(":")[0].lower() in _NO_AUTHORITY_SCHEMES:
+        return False
+    if host_only:
+        return True
+    if "://" in text or text.startswith(("//", "\\\\")):
+        return False  # a URL: the checks of a URL read it
+    return (
+        at > 0
+        and any(mark in text[:at] for mark in ":/\\")
+        and not _DIGEST_AFTER_AT.match(text, at + 1)
+    )
+
+
+def holds_host_userinfo(key: Any, value: Any) -> bool:
+    """Whether ``value`` sits under a key that names a host, an address or a URL and has a user in
+    front of the host: ``user@host`` or ``user:password@host`` where no URL check reads it.
+
+    A key that names a host (``host``, ``servers``, ``contactPoints``) holds no ``@`` at all. A key
+    that names an address or a URL (``url``, ``endpoint``, ``address``) holds none before its host
+    but a ``git@host:path``, an e-mail address or a URL with an ``@`` in its path stay. A list is
+    read item by item; ``mailto:reader@host`` is an address.
+    """
+    if not isinstance(key, str):
+        return False
+    folded = _folded(key)
+    host_only = folded.endswith(_HOST_ONLY_ENDINGS)
+    if not host_only and not folded.endswith(_URL_ENDINGS):
+        return False
+    items = value if isinstance(value, (list, tuple)) else (value,)
+    return any(isinstance(item, str) and _entry_holds_user(item, host_only) for item in items)
+
+
+def holds_location_userinfo(text: str) -> bool:
+    """Whether ``text``, a value of a binding's ``location``, holds an ``@`` other than a leading
+    one (a Snowflake stage, ``@stage/path``).
+
+    A location names where data lives (a bucket, a table, a topic, a host) and holds no ``@`` in
+    it: one is the end of ``user:password@`` in front of a host, whichever characters the password
+    holds. A path or a table with an ``@`` in its name is left out with it: the published document
+    names no place, and the bundle still holds the whole contract. A value with ``://`` is a URL,
+    which the checks of a URL read: an ``@`` in its query or fragment is no userinfo.
+    """
+    return "://" not in text and "@" in text[1:]
+
+
+def _key_is_internal(key: str, value: Any) -> bool:
+    """Whether the entry ``key: value`` names a secret, where one lives, or a connection block, or
+    is a host with a user in it (:func:`holds_host_userinfo`).
+
+    The key-word rules are the ODPS sanitiser's: ``key`` alone (a stream's message key),
+    ``authz`` and ``primaryKey`` name no secret, ``api_key`` and ``password`` do. The entries
+    of :data:`_NAMES_THAT_ARE_NOT_SECRETS` are the exceptions.
+    """
+    from fluid_build.providers.opds.opds import is_secret_key, is_secret_reference_key
+
+    if holds_host_userinfo(key, value):
+        return True
+    # Compatibility forms count as the plain one: a full-width ``ｐａｓｓｗｏｒｄ`` is a password.
+    decoded = unquote(key)
+    names = {key, decoded, unicodedata.normalize("NFKC", decoded)}
+    folded = re.sub(r"[^a-z0-9]", "", key.lower())
+    if folded in _CONNECTION_KEYS or any(_text_is_internal(name) for name in names):
+        return True
+    exception = _NAMES_THAT_ARE_NOT_SECRETS.get(folded)
+    if exception and isinstance(value, str) and exception.fullmatch(value):
+        return False
+    return any(is_secret_key(name) or is_secret_reference_key(name) for name in names)
+
+
+def _is_named(key: Any, name: str) -> bool:
+    return isinstance(key, str) and unicodedata.normalize("NFKC", key).lower() == name
+
+
+def strip_internal(value: Any, dropped: List[int], in_location: bool = False) -> Any:
+    """``value`` without what may not be published, or :data:`DROP` when nothing is left.
+
+    Adds the number of keys and strings left out to ``dropped[0]``, so a caller that
+    reduces several blocks reports them in one :func:`report_left_out` line. ``in_location``
+    says ``value`` is, or sits in, the ``location`` of a binding; the ``location`` key of a
+    ``binding`` (or at the top of ``value``) sets it, and any other ``location`` (an office) does
+    not.
+    """
+    return _strip(value, dropped, in_location, None)
+
+
+def _strip(value: Any, dropped: List[int], in_location: bool, parent: Any) -> Any:
+    if isinstance(value, str):
+        if _text_is_internal(value) or (in_location and holds_location_userinfo(value)):
+            dropped[0] += 1
+            return DROP
+        return value
+    if isinstance(value, Mapping):
+        out: Dict[Any, Any] = {}
+        for key, item in value.items():
+            if isinstance(key, str) and _key_is_internal(key, item):
+                dropped[0] += 1
+                continue
+            place = in_location or (
+                _is_named(key, "location") and (parent is None or _is_named(parent, "binding"))
+            )
+            kept = _strip(item, dropped, place, key)
+            if kept is not DROP:
+                out[key] = kept
+        # A block that only held internals goes with its key.
+        return out if out or not value else DROP
+    if isinstance(value, (list, tuple)):
+        items = [_strip(item, dropped, in_location, parent) for item in value]
+        kept_items = [item for item in items if item is not DROP]
+        return kept_items if kept_items or not value else DROP
+    return copy.deepcopy(value)
+
+
+def publishable(text: str) -> bool:
+    """Whether ``text`` may be written into a published document: it names or holds no
+    credential. A native field (a role, a support channel, an example) is held to the same
+    check as what rides in ``fluidExtras``, so the two never disagree about one value."""
+    return not _text_is_internal(text)
+
+
+def report_left_out(where: str, count: int) -> None:
+    """Warn how many values ``where`` left out; never which, since a key can be the secret.
+
+    A key a build's allow-list leaves out is not counted: that is the rule, not a finding.
+    """
+    if count:
+        LOG.warning(
+            "%s left out %d value(s) that can hold a credential or a connection", where, count
+        )
+
+
+def carried(value: Any, *, where: str) -> Any:
+    """``value`` without what may not be published, or :data:`DROP` when nothing is left.
+
+    A caller tests ``is DROP`` before it writes the result into a document: the sentinel is no
+    value (it fails ``json.dumps`` and ``yaml.safe_dump``, and a ``default=str`` would turn it
+    into text).
+
+    ``where`` names the export in the log line, for example ``"ODCS export (fluidExtras)"``.
+    """
+    dropped = [0]
+    result = strip_internal(value, dropped)
+    report_left_out(where, dropped[0])
+    return result
+
+
+def _string_list(value: Any) -> Optional[List[str]]:
+    """``value`` when it is a list of strings, else ``None``."""
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return list(value)
+    return None
+
+
+def _strings_of(source: Mapping[str, Any], keys: Tuple[str, ...]) -> Dict[str, str]:
+    """The entries of ``source`` named by ``keys`` whose value is a string."""
+    return {key: source[key] for key in keys if isinstance(source.get(key), str)}
+
+
+def _carried_source(properties: Any) -> Dict[str, Any]:
+    """``properties.source`` as a published document carries it: ``kind``, ``mode``, ``streams``."""
+    source = properties.get("source") if isinstance(properties, Mapping) else None
+    if not isinstance(source, Mapping):
+        return {}
+    kept: Dict[str, Any] = _strings_of(source, ("kind", "mode"))
+    streams = _string_list(source.get("streams"))
+    if streams is not None:
+        kept["streams"] = streams
+    return {"properties": {"source": kept}} if kept else {}
+
+
+def _carried_trigger(execution: Any) -> Dict[str, Any]:
+    """``execution.trigger`` as a published document carries it: ``TRIGGER_KEYS`` only."""
+    trigger = execution.get("trigger") if isinstance(execution, Mapping) else None
+    kept = _strings_of(trigger, TRIGGER_KEYS) if isinstance(trigger, Mapping) else {}
+    return {"execution": {"trigger": kept}} if kept else {}
+
+
+def _carried_dependencies(value: Any) -> Optional[List[Any]]:
+    """The builds a build waits for: each ``buildId`` with its ``condition``, as FLUID writes
+    them (a bare id, as an older contract wrote it, is kept as it is)."""
+    if not isinstance(value, list):
+        return None
+    kept: List[Any] = []
+    for item in value:
+        if isinstance(item, str):
+            kept.append(item)
+        elif isinstance(item, Mapping) and isinstance(item.get("buildId"), str):
+            kept.append(_strings_of(item, ("buildId", "condition")))
+    return kept or None
+
+
+def carried_build(build: Any, dropped: List[int]) -> Optional[Dict[str, Any]]:
+    """The part of one build a published document may carry, or ``None`` for none.
+
+    Counts what the value checks left out into ``dropped[0]``; the keys outside the
+    allow-list are not counted, as leaving them out is the rule rather than a finding.
+    """
+    if not isinstance(build, Mapping):
+        return None
+    out: Dict[str, Any] = {}
+    for key in BUILD_KEYS:
+        value = build.get(key)
+        if isinstance(value, str) or _string_list(value) is not None:
+            out[key] = copy.deepcopy(value)
+    dependencies = _carried_dependencies(build.get("dependencies"))
+    if dependencies:
+        out["dependencies"] = dependencies
+    out.update(_carried_source(build.get("properties")))
+    out.update(_carried_trigger(build.get("execution")))
+
+    # The allow-list names the keys; the values are still held to the same checks as any
+    # carried block (a description can hold a pasted connection string).
+    result = strip_internal(out, dropped) if out else DROP
+    return result if isinstance(result, dict) and result else None
+
+
+def carried_builds(builds: Any, dropped: Optional[List[int]] = None) -> List[Dict[str, Any]]:
+    """Each build as :func:`carried_build` reduces it, in order; a build with nothing left
+    goes. Without ``dropped`` the count is logged here."""
+    counter = dropped if dropped is not None else [0]
+    if isinstance(builds, Mapping):
+        builds = [builds]
+    kept = (
+        [build for build in (carried_build(item, counter) for item in builds) if build is not None]
+        if isinstance(builds, list)
+        else []
+    )
+    if dropped is None:
+        report_left_out("Export of a build", counter[0])
+    return kept
+
+
+__all__ = [
+    "BUILD_KEYS",
+    "DROP",
+    "SOURCE_KEYS",
+    "TRIGGER_KEYS",
+    "carried",
+    "carried_build",
+    "carried_builds",
+    "holds_host_userinfo",
+    "holds_location_userinfo",
+    "publishable",
+    "report_left_out",
+    "strip_internal",
+]
