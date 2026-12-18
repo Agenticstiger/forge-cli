@@ -9,6 +9,9 @@
   is a link leading outside the project (the folder whose `.fluid/iac` holds the apply's local
   state) is refused with `output_path_leads_outside` before anything is written; one that leads
   to another folder in the project is followed.
+- The run id kept in `.fluid/run-id.txt` between the stages of a pipeline is now read and
+  written only as a regular file inside the workspace: a symbolic link at that name is replaced
+  and never read through, and a `.fluid` that leads outside the workspace keeps no run id.
 
 ### Upgrade notes
 
@@ -19,3 +22,6 @@
   `--workspace-dir` (`fluid apply`, `diff` and `verify`): its `.fluid/iac` then holds it. A
   folder, named pipe or other special file at `main.tf.json` stops `fluid apply` with
   `opentofu_module_not_written`.
+- When `.fluid` leads outside the workspace, the stages of a pipeline run as separate commands
+  no longer share a run id: each command uses one of its own and says so once. `fluid ship`
+  still hands its stages one id through `FLUID_RUN_ID`.
