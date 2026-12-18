@@ -26,6 +26,7 @@ from urllib.parse import quote
 _ACCESS_ID_UNSAFE = re.compile(r"[^A-Za-z0-9._~-]+")
 
 from fluid_build.providers.base import ProviderError
+from fluid_build.providers.datamesh_manager._contract_body import entropy_contract_body
 from fluid_build.providers.datamesh_manager._contract_builders import (
     _PROVIDER_TYPE_MAP,
     _STATUS_MAP,
@@ -521,7 +522,7 @@ class _PublishFlowMixin:
                 {
                     "method": "PUT",
                     "url": f"{self.api_url}/api/datacontracts/{contract_id}",
-                    "payload": odcs_body,
+                    "payload": entropy_contract_body(odcs_body),
                 }
             )
         return previews
@@ -639,7 +640,9 @@ class _PublishFlowMixin:
 
             try:
                 resp = self._request(
-                    "PUT", f"/api/datacontracts/{contract_id}", json_body=odcs_body
+                    "PUT",
+                    f"/api/datacontracts/{contract_id}",
+                    json_body=entropy_contract_body(odcs_body),
                 )
                 self._log.info(
                     "Published ODCS contract %s (HTTP %s)", contract_id, resp.status_code

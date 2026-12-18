@@ -33,8 +33,6 @@ auto-registration is observability, not correctness.
 
 from __future__ import annotations
 
-import copy
-import json
 import logging
 import os
 from dataclasses import dataclass, field
@@ -46,6 +44,7 @@ from fluid_build.api.catalog_publication import (
     AssetPayload,
     CatalogPublicationPayload,
 )
+from fluid_build.providers.datamesh_manager._contract_body import entropy_contract_body
 
 from ._request_plan import PlannedPublish, PlannedRequest, RequestRecorder, empty_catalog_answer
 from ._standard_versions import at_versions
@@ -620,7 +619,7 @@ class DataMeshManagerRegistrar(PlannedPublish, CatalogRegistrar):
         """Parse the asset's pre-rendered ODCS YAML back to a dict, as Entropy reads it.
 
         ``/api/datacontracts/{id}`` takes ODCS natively; the one change is
-        :meth:`_adapt_contract_body`."""
+        :func:`~fluid_build.providers.datamesh_manager._contract_body.entropy_contract_body`."""
         if not asset.odcs_yaml:
             return None
         try:
@@ -629,26 +628,10 @@ class DataMeshManagerRegistrar(PlannedPublish, CatalogRegistrar):
             parsed = _yaml.safe_load(asset.odcs_yaml)
             if not isinstance(parsed, dict):
                 return None
-            return DataMeshManagerRegistrar._adapt_contract_body(parsed)
+            return entropy_contract_body(parsed)
         except Exception:  # noqa: BLE001
             LOG.debug("ODCS YAML parse failed for asset %s", asset.asset_id, exc_info=True)
             return None
-
-    @staticmethod
-    def _adapt_contract_body(document: Dict[str, Any]) -> Dict[str, Any]:
-        """A copy of the ODCS ``document`` in the form Entropy accepts.
-
-        ODCS 3.1 and 3.2 let a custom quality check's ``implementation`` be a string or
-        an object, and the export carries the freshness rule's as an object. Entropy
-        models it as a string and answers HTTP 500 to an object. The adaptation is
-        here, at the one catalog that needs it, so the export stays spec-valid for every
-        other reader: a dict (or list) ``implementation`` goes out as JSON with sorted
-        keys, so the same rule is the same bytes on every publish and a re-publish does
-        not diff. Anything that is already a string is left as it is.
-        """
-        adapted = copy.deepcopy(document)
-        _stringify_quality_implementations(adapted)
-        return adapted
 
     @staticmethod
     def _overlay_dmm_output_port_fields(
@@ -1237,29 +1220,6 @@ class DataMeshManagerRegistrar(PlannedPublish, CatalogRegistrar):
                         approve_r.status_code,
                         (approve_r.text or "")[:200],
                     )
-
-
-def _stringify_implementation(check: Any) -> None:
-    """In place: a quality check's dict or list ``implementation`` becomes JSON text."""
-    if isinstance(check, dict) and isinstance(check.get("implementation"), (dict, list)):
-        check["implementation"] = json.dumps(
-            check["implementation"], sort_keys=True, ensure_ascii=False, default=str
-        )
-
-
-def _stringify_quality_implementations(node: Any) -> None:
-    """In place: every ``quality[].implementation`` that is a dict or a list becomes JSON text."""
-    if isinstance(node, list):
-        for item in node:
-            _stringify_quality_implementations(item)
-        return
-    if not isinstance(node, dict):
-        return
-    for key, value in node.items():
-        if key == "quality" and isinstance(value, list):
-            for check in value:
-                _stringify_implementation(check)
-        _stringify_quality_implementations(value)
 
 
 def _slug_access_id(consumer: str, provider: str, output_port: str) -> str:

@@ -24,6 +24,7 @@ from fluid_build.api.catalog_publication import CatalogPublicationPayload
 from fluid_build.build_runners.catalog_registrars.datamesh_manager import (
     DataMeshManagerRegistrar,
 )
+from fluid_build.providers.datamesh_manager._contract_body import entropy_contract_body
 
 
 def _library_contract(rule: Dict[str, Any] | None = None) -> Dict[str, Any]:
@@ -164,7 +165,7 @@ def test_publishing_twice_sends_identical_contract_bytes() -> None:
 
 
 def test_an_implementation_that_is_already_a_string_is_left_alone() -> None:
-    body = DataMeshManagerRegistrar._adapt_contract_body(
+    body = entropy_contract_body(
         {
             "apiVersion": "v3.1.0",
             "schema": [
@@ -183,7 +184,7 @@ def test_every_level_a_quality_rule_can_sit_at_is_adapted() -> None:
     """ODCS allows ``quality`` on the contract, on a schema object and on a property."""
     check = {"type": "custom", "engine": "fluid", "implementation": {"b": 2, "a": 1}}
     expected = '{"a": 1, "b": 2}'
-    body = DataMeshManagerRegistrar._adapt_contract_body(
+    body = entropy_contract_body(
         {
             "quality": [dict(check)],
             "schema": [
@@ -212,16 +213,14 @@ def test_the_export_itself_still_carries_the_object_form() -> None:
 
 def test_adapting_a_body_does_not_change_the_document_it_was_given() -> None:
     source = {"quality": [{"type": "custom", "implementation": {"a": 1}}]}
-    DataMeshManagerRegistrar._adapt_contract_body(source)
+    entropy_contract_body(source)
 
     assert source["quality"][0]["implementation"] == {"a": 1}
 
 
 @pytest.mark.parametrize("value", [None, "", 0, False])
 def test_an_absent_or_empty_implementation_is_not_invented(value: Any) -> None:
-    body = DataMeshManagerRegistrar._adapt_contract_body(
-        {"quality": [{"type": "custom", "implementation": value}]}
-    )
+    body = entropy_contract_body({"quality": [{"type": "custom", "implementation": value}]})
 
     assert body["quality"][0]["implementation"] == value
 
