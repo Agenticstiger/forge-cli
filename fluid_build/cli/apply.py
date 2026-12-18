@@ -3398,6 +3398,9 @@ def _run_in_project(args, logger: logging.Logger) -> int:
         _gate_contract_for_apply(
             source_contract, logger, local_masking=not needs_build(resolved_mode)
         )
+        from fluid_build.cli.plan import print_governance_notes
+
+        print_governance_notes(source_contract)
         if needs_build(resolved_mode):
             _gate_build_ids_for_apply(source_contract)
             _gate_selected_build_for_apply(source_contract, resolved_build_id)

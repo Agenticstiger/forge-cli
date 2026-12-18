@@ -59,6 +59,7 @@ from ..access import (
 from ..base import UnsupportedBindingError
 from ..column_access import restrictions_for
 from ..credentials import GCP_ENV_PREFIXES
+from ..governance_notes import refuse_row_level_policy
 from ..importer import ImportBlock
 from ..module import _escape_tofu_literals
 from ..naming import TofuExpr, safe_ident, tofu_ref
@@ -1415,6 +1416,8 @@ class GcpIacPlugin:
             target = resolve_gcp_target(binding)
             loc = binding.get("location") or {}
             schema = (exposure.get("contract") or {}).get("schema") or []
+            # No emitter reads policy.privacy.rowLevelPolicy: refused, as Databricks does.
+            refuse_row_level_policy(exposure, index, "gcp")
             placement = _placement(packaging, exposure)
             # The contract's governance labels (its classification, jurisdiction,
             # regulation and own labels) under fluid's own two, which win.

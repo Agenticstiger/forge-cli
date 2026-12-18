@@ -20,11 +20,13 @@ at apply. The same shape as ``validate_gcp_binding``.
 
 from __future__ import annotations
 
-from typing import Any, List, Mapping, Tuple
+from typing import Any, List, Mapping, Optional, Tuple
 
 from ..providers._iceberg_catalog import binding_catalog_kind, is_glue_cataloged
+from ..util.excerpt import excerpt
 from .access import grants_covering, normalize_access_grants
 from .base import UnsupportedBindingError
+from .governance_notes import row_level_policy_refusals
 from .principals import gcp_grants, principal_map
 from .provider_match import is_cloud
 
@@ -152,6 +154,63 @@ def _grant_placement_errors(contract: Mapping[str, Any]) -> List[str]:
     return errors
 
 
+def _access_gap(
+    exposure: Mapping[str, Any], binding: Mapping[str, Any], index: int
+) -> Optional[Tuple[str, str]]:
+    """``("glue", id)`` or ``("elsewhere", "id (catalog)")`` for an aws binding that declares no
+    Lake Formation grants, the one place the contract's access intent has nothing to write it."""
+    if _lf_grants(binding):
+        return None
+    expose_id = excerpt(str(exposure.get("exposeId") or index))
+    if is_glue_cataloged(binding):
+        return "glue", expose_id
+    return "elsewhere", f"{expose_id} ({excerpt(str(binding_catalog_kind(binding)))})"
+
+
+def _access_warnings(grants: Any, unenforced: List[str], elsewhere: List[str]) -> List[str]:
+    """What ``accessPolicy.grants`` the AWS emitter does not write are reported as."""
+    warnings: List[str] = []
+    if grants and unenforced:
+        # Only here is the contract's access intent unenforced on AWS: a binding
+        # with Lake Formation grants is how the aws overlay says who reads, and
+        # warning for it too failed `fluid validate --strict` for every contract
+        # that carries accessPolicy for its gcp deployment.
+        warnings.append(
+            f"accessPolicy.grants are not enforced on aws binding(s) {', '.join(unenforced)}: "
+            "the AWS emitter does not write accessPolicy, and these bindings declare no "
+            "governance.lakeFormation.grants, the AWS form of who may read the table. Add "
+            "them to the aws overlay's binding (column restrictions then narrow them)."
+        )
+    if grants and elsewhere:
+        warnings.append(
+            f"accessPolicy.grants are not enforced on aws binding(s) {', '.join(elsewhere)}: "
+            "their Iceberg tables live in a catalog other than Glue, and the AWS emitter "
+            "writes access only as Lake Formation grants on a Glue table. Grant access in "
+            "that catalog."
+        )
+    return warnings
+
+
+def aws_access_warnings(contract: Mapping[str, Any]) -> List[str]:
+    """The ``accessPolicy.grants`` warnings of :func:`validate_governance`, alone, for the
+    commands that print them and refuse nothing (``fluid plan``, ``fluid apply``)."""
+    grants = normalize_access_grants(contract)
+    unenforced: List[str] = []
+    elsewhere: List[str] = []
+    for index, exposure in enumerate(contract.get("exposes") or []):
+        binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
+        if isinstance(binding, Mapping) and is_cloud(binding, "aws"):
+            # An expose the emitter refuses is reported as that refusal, not as an access gap.
+            gap = (
+                None
+                if _aws_refusal(contract, exposure, binding, index)
+                else _access_gap(exposure, binding, index)
+            )
+            if gap is not None:
+                (unenforced if gap[0] == "glue" else elsewhere).append(gap[1])
+    return _access_warnings(grants, unenforced, elsewhere)
+
+
 def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
     """``(errors, warnings)`` for the contract's cloud bindings.
 
@@ -212,14 +271,11 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
             principal_map(binding)
             if is_cloud(binding, "aws"):
                 refusal = _aws_refusal(contract, exposure, binding, index)
+                gap = None if refusal else _access_gap(exposure, binding, index)
                 if refusal:
                     errors.append(refusal)
-                elif not _lf_grants(binding):
-                    expose_id = str(exposure.get("exposeId") or index)
-                    if is_glue_cataloged(binding):
-                        unenforced.append(expose_id)
-                    else:
-                        elsewhere.append(f"{expose_id} ({binding_catalog_kind(binding)})")
+                elif gap is not None:
+                    (unenforced if gap[0] == "glue" else elsewhere).append(gap[1])
                 continue
             if not _gov.gcp_owned(binding):
                 continue
@@ -235,25 +291,10 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
                     gcp_grants(covering, binding, where=f"exposes[{index}] accessPolicy")
         except UnsupportedBindingError as exc:
             errors.append(_message(exc))
-    if grants and unenforced:
-        # Only here is the contract's access intent unenforced on AWS: a binding
-        # with Lake Formation grants is how the aws overlay says who reads, and
-        # warning for it too failed `fluid validate --strict` for every contract
-        # that carries accessPolicy for its gcp deployment.
-        warnings.append(
-            f"accessPolicy.grants are not enforced on aws binding(s) {', '.join(unenforced)}: "
-            "the AWS emitter does not write accessPolicy, and these bindings declare no "
-            "governance.lakeFormation.grants, the AWS form of who may read the table. Add "
-            "them to the aws overlay's binding (column restrictions then narrow them)."
-        )
-    if grants and elsewhere:
-        warnings.append(
-            f"accessPolicy.grants are not enforced on aws binding(s) {', '.join(elsewhere)}: "
-            "their Iceberg tables live in a catalog other than Glue, and the AWS emitter "
-            "writes access only as Lake Formation grants on a Glue table. Grant access in "
-            "that catalog."
-        )
+    for _index, refusal in row_level_policy_refusals(contract):
+        errors.append(_message(refusal))
+    warnings.extend(_access_warnings(grants, unenforced, elsewhere))
     return errors, warnings
 
 
-__all__ = ["validate_governance"]
+__all__ = ["aws_access_warnings", "validate_governance"]
