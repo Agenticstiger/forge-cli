@@ -468,10 +468,23 @@ def native_actions(contract, logger: logging.Logger, *, offline: bool = False) -
         # The same holds for a plan its own provider's validator rejected
         # (``PlanValidationError``): a dotted contract id made the AWS planner
         # refuse, and swallowing that left a module with no schedule, exit 0.
-        if _is_sovereignty_refusal(exc) or _is_plan_validation_refusal(exc):
+        # And for a schedule or trigger the provider refused (forge deploys nothing on AWS
+        # that runs a product's builds): a typed verdict, not a missing planner.
+        if (
+            _is_sovereignty_refusal(exc)
+            or _is_plan_validation_refusal(exc)
+            or _is_schedule_refusal(exc)
+        ):
             raise
         logger.debug("shadow: native planner unavailable: %s", exc)
     return []
+
+
+def _is_schedule_refusal(exc: BaseException) -> bool:
+    """True when ``exc`` (or its cause) is the refusal of a schedule that would run no build."""
+    from fluid_build._errors import AwsScheduleRunsNoBuildError
+
+    return _in_cause_chain(exc, (AwsScheduleRunsNoBuildError,))
 
 
 def _is_plan_validation_refusal(exc: BaseException) -> bool:
