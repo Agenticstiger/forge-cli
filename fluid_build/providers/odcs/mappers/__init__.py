@@ -8,7 +8,7 @@ Order matters:
   and seeds the metadata block.
 - ``team`` — populates ``owner``.
 - ``schema`` — fills ``exposes[]`` from ODCS SchemaObjects (needed before sla).
-- ``roles`` — ``exposes[].policy.authz`` readers and writers as ODCS ``roles``.
+- ``roles``: ``exposes[].policy.authz`` readers and writers as ODCS ``roles``.
   After ``schema``: on import it reads the exposes that mapper builds.
 - ``servers`` — fills ``expects[]`` from ODCS servers.
 - ``sla`` — attaches qos to ``exposes[0]`` (depends on schema).
