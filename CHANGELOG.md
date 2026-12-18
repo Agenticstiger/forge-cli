@@ -105,6 +105,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removing a Snowflake grant, masking policy, row access policy or a mask's attachment from a
   contract no longer needs `--allow-data-loss`: none of them holds rows. This covers the policies
   of `security.policies` too.
+- `fluid profile` reads and measures a Parquet source of 100,000 records or more in DuckDB
+  instead of Python, so profiling it takes much less time and memory. The profile it writes is
+  the same.
 
 ### Fixed
 

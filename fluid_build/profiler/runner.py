@@ -62,6 +62,8 @@ from typing import (
 
 from fluid_build.policy._common import iter_exposes
 from fluid_build.profiler import (
+    _duck_declared,
+    _duck_measure,
     calendars,
     confidentiality,
     dates,
@@ -703,7 +705,7 @@ def _present_owners(
 
 def _column(
     column: ColumnPlan,
-    raw: Sequence[Any],
+    raw: Union[Sequence[Any], Callable[[], Sequence[Any]]],
     row_count: int,
     backend: StatisticsBackend,
     rule: disclosure.DisclosureRule,
@@ -715,8 +717,15 @@ def _column(
     rounded: Optional[List[Tuple[str, str, str]]] = None,
     drop: FrozenSet[str] = frozenset(),
     owners: Optional[holding.Owners] = None,
+    summary: Optional[_duck_measure.ColumnSummary] = None,
 ) -> Dict[str, Any]:
     """One column of the table: its domain, then its checked metrics and statistics.
+
+    With *summary*, what DuckDB measured of the column where its records are held
+    (:mod:`fluid_build.profiler._duck_measure`), the metrics and ``mean/1`` are formed from it
+    and *raw* is not read (an end rounded to a calendar unit counts its records in DuckDB too),
+    unless DuckDB lacks the shapes ``mean/1`` needs: the column is then formed from *raw* as
+    without one. Either way the entry is the same.
 
     With *owners*, the table's records' contributors, a sum and the ungrouped ``mean/1`` are
     checked by contributor (:mod:`fluid_build.profiler.holding`).
@@ -732,6 +741,24 @@ def _column(
     column: that statistic replaces the fixed ``mean/1``, which is not formed.
     *withhold* names the metrics withheld whatever their value (:func:`_counted_levels`).
     """
+    if summary is not None and owners is None:
+        summarised = _summarised_column(
+            column,
+            summary,
+            row_count,
+            backend,
+            rule,
+            tally,
+            declares_mean,
+            withhold,
+            asked,
+            rounded,
+            drop,
+        )
+        if summarised is not None:
+            return summarised
+    if callable(raw):
+        raw = raw()
     read = [
         backend.read_value(column.domain, value, column=column.name, row_index=index)
         for index, value in enumerate(raw)
@@ -960,6 +987,196 @@ def _column_statistics(
                 "definition": identifier,
                 "sampleSize": disclosure.sample_size(len(present), rule),
                 "disclosure": rule.name if held_by is None else holding.rule_name(rule.name),
+                "groups": [group],
+            }
+        )
+    return statistics
+
+
+class _Summed(Sequence[int]):
+    """*count* grid points that add up to *total*: all a ``mean/1`` group reads of its values."""
+
+    def __init__(self, count: int, total: int) -> None:
+        self._count, self._total = count, total
+
+    def __len__(self) -> int:
+        return self._count
+
+    def __iter__(self) -> Iterator[int]:
+        yield self._total
+
+    def __getitem__(self, index: Any) -> Any:
+        raise TypeError("only the count and the total of the grid points are known")
+
+
+def _summarised_column(
+    column: ColumnPlan,
+    summary: _duck_measure.ColumnSummary,
+    row_count: int,
+    backend: StatisticsBackend,
+    rule: disclosure.DisclosureRule,
+    tally: "Counter[str]",
+    declares_mean: bool,
+    withhold: FrozenSet[str],
+    asked: Optional[RequestColumn],
+    rounded: Optional[List[Tuple[str, str, str]]],
+    drop: FrozenSet[str],
+) -> Optional[Dict[str, Any]]:
+    """:func:`_column` from what DuckDB measured, or ``None`` when ``mean/1`` lacks its grid
+    shapes (the column is then formed in Python).
+
+    It forms each metric and ``mean/1`` in the order and under the checks
+    :func:`_column_metrics` and :func:`_column_statistics` do, on the same values; the tally is
+    added to only once the entry is whole.
+    """
+    counted_here: "Counter[str]" = Counter()
+    listed = None if asked is None else frozenset(asked.metrics)
+    counted = disclosure.check_count(summary.count, rule)
+    available: Dict[str, MetricDefinition] = {
+        metric.name: metric for metric in backend.metrics() if column.domain in metric.domains
+    }
+    measured: Dict[str, Any] = {
+        "count": summary.count,
+        "nullCount": row_count - summary.count,
+        "distinctCount": summary.distinct,
+        "sum": summary.total if summary.total is not None else Fraction(0),
+        "min": summary.minimum,
+        "max": summary.maximum,
+        "quantiles": dict(summary.quantiles),
+    }
+    metrics: Dict[str, Any] = {}
+    for name in _METRICS:
+        metric = available.get(name)
+        if metric is None or (listed is not None and name not in listed) or name in drop:
+            continue
+        value = measured[name]
+        if name in _RECORD_COUNTS:
+            verdict = disclosure.check_count(value, rule)
+            if verdict.published:
+                verdict = disclosure.check_rounding(value, rule)
+            band = disclosure.sample_size(row_count, rule)
+            shown = disclosure.round_count(value, rule)
+        elif counted.published and _empty(value):
+            continue  # no such value: the column holds no non-null record
+        else:
+            band = disclosure.sample_size(summary.count, rule)
+            verdict, shown = counted, value
+            if counted.published:
+                verdict, shown = _check_summarised(name, value, summary, rule)
+                if name in ("min", "max") and not verdict.published and name not in withhold:
+                    verdict, shown = _round_summarised_end(
+                        column, name, verdict, shown, summary, rule, rounded
+                    )
+        if name in withhold:
+            verdict = disclosure.Verdict(disclosure.SECONDARY, "counts what a histogram withholds")
+        entry: Dict[str, Any] = {
+            "definition": metric.identifier,
+            "status": verdict.status,
+            "sampleSize": band,
+            "disclosure": rule.name,
+        }
+        if verdict.published:
+            entry.update(metric.spell(shown))
+            counted_here[disclosure.FREE] += 1
+        else:
+            counted_here[verdict.status] += 1
+        metrics[name] = entry
+    column_entry: Dict[str, Any] = {"domain": column.domain, "metrics": metrics}
+    if not (declares_mean or (asked is not None and "mean/1" not in asked.statistics)):
+        statistics = _summarised_statistics(column, summary, backend, rule, counted_here)
+        if statistics is None:
+            return None
+        if statistics:
+            column_entry["statistics"] = statistics
+    tally.update(counted_here)
+    return column_entry
+
+
+def _round_summarised_end(
+    column: ColumnPlan,
+    name: str,
+    verdict: disclosure.Verdict,
+    value: Any,
+    summary: _duck_measure.ColumnSummary,
+    rule: disclosure.DisclosureRule,
+    rounded: Optional[List[Tuple[str, str, str]]],
+) -> Tuple[disclosure.Verdict, Any]:
+    """:func:`_round_end` on what DuckDB measured: the end's buckets are counted where held."""
+    if column.extreme_bounds is None or verdict.status != disclosure.SMALL_COUNT:
+        return verdict, value
+    if summary.count_between is None or value is None:
+        raise AssertionError("a summarised date or timestamp end carries its counter")
+    floor, ceiling = column.extreme_bounds
+    found = disclosure.round_extreme_at(
+        name, value, summary.count_between, rule, date=column.date, floor=floor, ceiling=ceiling
+    )
+    if found is None:
+        return verdict, value
+    if rounded is not None:
+        rounded.append((column.name, name, found[1]))
+    return disclosure.PUBLISHED, found[0]
+
+
+def _check_summarised(
+    name: str, value: Any, summary: _duck_measure.ColumnSummary, rule: disclosure.DisclosureRule
+) -> Tuple[disclosure.Verdict, Any]:
+    """:func:`_check_described` on what DuckDB measured."""
+    if name == "distinctCount":
+        return disclosure.check_rounding(value, rule), disclosure.round_count(value, rule)
+    if name == "sum":
+        if summary.shape is None:
+            raise AssertionError("a summarised sum carries its shape")
+        return disclosure.check_sum_shape(summary.shape, rule), value
+    if name in ("min", "max"):
+        return disclosure.check_order_statistic(summary.holders[value], rule), value
+    if name == "quantiles":
+        for found in value.values():
+            verdict = disclosure.check_order_statistic(summary.holders[found], rule)
+            if not verdict.published:
+                return verdict, value
+        return disclosure.PUBLISHED, value
+    raise AssertionError(f"no disclosure rule for metric {name!r}")
+
+
+def _summarised_statistics(
+    column: ColumnPlan,
+    summary: _duck_measure.ColumnSummary,
+    backend: StatisticsBackend,
+    rule: disclosure.DisclosureRule,
+    tally: "Counter[str]",
+) -> Optional[List[Dict[str, Any]]]:
+    """:func:`_column_statistics` from what DuckDB measured, or ``None`` if it lacks the grid."""
+    available: Dict[str, StatisticDefinition] = {
+        definition.identifier: definition for definition in backend.statistics()
+    }
+    statistics: List[Dict[str, Any]] = []
+    for identifier, domains in _STATISTICS:
+        definition = available.get(identifier)
+        if definition is None or column.domain not in domains:
+            continue
+        if identifier != "mean/1":
+            raise AssertionError(f"no disclosure rule for statistic {identifier!r}")
+        if summary.count:
+            shape, encoded, residues = summary.shape, summary.encoded, summary.residues
+            if shape is None or encoded is None or residues is None:
+                return None
+            verdict = disclosure.check_mean_shapes(summary.count, shape, encoded, residues, rule)
+        else:
+            verdict = disclosure.check_mean([], [], 0, rule)
+        if verdict.published and not summary.count:
+            continue
+        if verdict.published:
+            group = definition.measure(_UNGROUPED, _Summed(summary.count, summary.grid_sum or 0))
+            group["k"] = disclosure.round_count(summary.count, rule)
+            group["status"] = disclosure.FREE
+        else:
+            group = {"group": _UNGROUPED, "status": verdict.status}
+        tally[verdict.status] += 1
+        statistics.append(
+            {
+                "definition": identifier,
+                "sampleSize": disclosure.sample_size(summary.count, rule),
+                "disclosure": rule.name,
                 "groups": [group],
             }
         )
@@ -4510,13 +4727,23 @@ def _span_table(
         if name in grouping.get(plan.expose_id, ()):
             no_span.setdefault(plan.expose_id, []).append((name, _SPAN_GROUPED + tail))
             continue
-        try:
-            milliseconds = [
-                value for value in dates.read_milliseconds(read, name, backend) if value is not None
-            ]
-        except ReadRefused:  # measuring the column refuses it, naming the row
-            continue
-        edges, reason = defaults.date_span(milliseconds, rule.minimum_cell)
+        days = (
+            _duck_measure.day_counts(read.values, name)
+            if isinstance(read.values, sources.HeldColumns)
+            else None
+        )
+        if days is not None:
+            edges, reason = defaults.date_span_of_days(days, rule.minimum_cell)
+        else:
+            try:
+                milliseconds = [
+                    value
+                    for value in dates.read_milliseconds(read, name, backend)
+                    if value is not None
+                ]
+            except ReadRefused:  # measuring the column refuses it, naming the row
+                continue
+            edges, reason = defaults.date_span(milliseconds, rule.minimum_cell)
         if edges is not None:
             spans.setdefault(plan.expose_id, {})[name] = edges
         elif reason is not None:
@@ -4730,10 +4957,11 @@ def _profile_table(
         for column in plan.columns
         if column.name in as_text
     }
+    summaries = _summaries(plan, read, as_text, replaced, fractional_bits, rule)
     columns_doc = {
         column.name: _column(
             replace(column, domain=CATEGORY) if column.name in as_text else column,
-            texts[column.name] if column.name in as_text else read.values[column.name],
+            texts[column.name] if column.name in as_text else _values_of(read, column.name),
             read.row_count,
             backend,
             rule,
@@ -4746,6 +4974,7 @@ def _profile_table(
             rounded,
             confidentiality.COARSE_UNBINNED_METRICS if column.name in sensitive else frozenset(),
             read.owners,
+            summaries.get(column.name),
         )
         for column in plan.columns
     }
@@ -4782,6 +5011,39 @@ def _profile_table(
         left_out=tuple(left_out),
         rounded_extremes=tuple(rounded),
         pending=perturbed.pending(perturbation, plan.expose_id, read, means),
+    )
+
+
+def _values_of(read: sources.SourceColumns, name: str) -> Callable[[], Sequence[Any]]:
+    """Column *name* of *read*, brought into Python only if it is asked for."""
+    return lambda: read.values[name]
+
+
+def _summaries(
+    plan: ExposePlan,
+    read: sources.SourceColumns,
+    as_text: FrozenSet[str],
+    replaced: FrozenSet[str],
+    fractional_bits: int,
+    rule: disclosure.DisclosureRule,
+) -> Dict[str, _duck_measure.ColumnSummary]:
+    """What DuckDB measures of the table's columns where its records are held, by column.
+
+    Only for a read held in DuckDB and with no contributor key; a column written as text
+    (*as_text*) is formed from its decimal texts. ``mean/1`` is measured for the number
+    columns whose ungrouped mean is not *replaced*.
+    """
+    if not isinstance(read.values, sources.HeldColumns) or read.owners is not None:
+        return {}
+    columns = [(c.name, c.domain) for c in plan.columns if c.name not in as_text]
+    means = [c.name for c in plan.columns if c.domain == NUMBER and c.name not in replaced]
+    return _duck_measure.summarise(
+        read.values,
+        columns,
+        levels=DEFAULT_QUANTILE_LEVELS,
+        fractional_bits=fractional_bits,
+        rule=rule,
+        means=means,
     )
 
 
@@ -4985,7 +5247,16 @@ def _declare_statistics(
     rows: Dict[Tuple[Tuple[str, ...], bool], List[Dict[str, Any]]] = {}
     left_out: List[Tuple[str, str]] = []
     formed: List[Tuple[DeclaredStatistic, MeasuredStatistic]] = []
-    for statistic in declared.statistics:
+    # What DuckDB counts where the records are held; the rest is measured from rows.
+    held = (
+        _duck_declared.measure_declared(read.values, declared, backend)
+        if isinstance(read.values, sources.HeldColumns) and read.owners is None
+        else {}
+    )
+    for position, statistic in enumerate(declared.statistics):
+        if position in held:
+            formed.append((statistic, held[position]))
+            continue
         which = (statistic.columns, statistic.outside is not None)
         if which not in rows:
             rows[which] = _statistic_rows(read, statistic)
@@ -5185,6 +5456,12 @@ def _check_declared_ranges(
     the bins, would count one just past a bound in an end bin. The value is never shown.
     """
     for name, declared_range in declared.declared_ranges.items():
+        if isinstance(read.values, sources.HeldColumns):
+            # A range holds every value when it holds the two ends: those are asked of DuckDB,
+            # and the values are read one by one only to name the first one outside.
+            ends = _duck_measure.number_ends(read.values, name)
+            if ends is not None and all(end is None or declared_range.holds(end) for end in ends):
+                continue
         for index, value in enumerate(read.values[name]):
             exact = backend.read_value("number", value, column=name, row_index=index)
             if exact is not None and not declared_range.holds(exact):

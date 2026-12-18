@@ -4,9 +4,9 @@
 """A file's records are held in DuckDB and brought into Python one column at a time, when asked.
 
 The values a held column gives are the ones the whole read used to give, in the read's order,
-and a read that cannot be read is refused as before. By default no read is held
-(``sources.HOLD_FROM_ROWS`` is ``None``): every read comes into Python whole. These tests hold
-every read unless they say otherwise.
+and a read that cannot be read is refused as before. By default a read is held from
+``sources.HOLD_FROM_ROWS`` records; a smaller one comes into Python whole, as before. These
+tests hold every read unless they say otherwise.
 """
 
 from __future__ import annotations
@@ -187,40 +187,62 @@ def test_a_profile_of_a_held_file_is_the_profile_of_the_file_read_whole(
             contract, [ExposeSource("wide", str(path))], backend=load_backend()
         )
         documents.append(result.canonical)
-    assert kinds == [sources.HeldColumns, dict]
+    # A CSV file is never held (read as text, it is measured in Python): read whole both times.
+    held_kind = sources.HeldColumns if kind == "parquet" else dict
+    assert kinds == [held_kind, dict]
     assert documents[0] == documents[1] and b'"order_date"' in documents[0]
 
 
-def test_by_default_a_large_read_comes_into_python_whole_and_closes(tmp_path, monkeypatch):
-    from fluid_build.providers import _duckdb_sandbox
-
-    assert DEFAULT_HOLD is None
-    monkeypatch.setattr(sources, "HOLD_FROM_ROWS", DEFAULT_HOLD)
-    path = tmp_path / "beds.parquet"
+def _beds(tmp_path, rows):
+    path = tmp_path / f"beds-{rows}.parquet"
     con = duckdb.connect()
     try:
-        con.execute(f"COPY (SELECT range AS bed, range % 7 AS row FROM range(100001)) TO '{path}'")
+        con.execute(f"COPY (SELECT range AS bed, range % 7 AS row FROM range({rows})) TO '{path}'")
     finally:
         con.close()
+    return path
+
+
+def _spied_connections(monkeypatch):
+    from fluid_build.providers import _duckdb_sandbox
+
     opened = []
     connect = _duckdb_sandbox.secure_duckdb_connect
 
-    settings = []
-
     def spy(*args, **kwargs):
-        settings.append(kwargs.get("config"))
-        opened.append(connect(*args, **kwargs))
-        return opened[-1]
+        opened.append((kwargs.get("config"), connect(*args, **kwargs)))
+        return opened[-1][1]
 
     monkeypatch.setattr(_duckdb_sandbox, "secure_duckdb_connect", spy)
-    monkeypatch.setattr(sources, "_fetch_held", None)  # the whole read never holds
+    return opened
+
+
+def test_by_default_a_read_under_the_line_runs_the_read_of_before(tmp_path, monkeypatch):
+    assert DEFAULT_HOLD == 100_000
+    monkeypatch.setattr(sources, "HOLD_FROM_ROWS", DEFAULT_HOLD)
+    path = _beds(tmp_path, DEFAULT_HOLD - 1)
+    opened = _spied_connections(monkeypatch)
+    monkeypatch.setattr(sources, "_fetch_held", None)  # a read under the line never holds
     read = sources.read_columns(str(path), ["bed", "row"])
-    assert settings == [None]  # DuckDB's own settings, every core
-    assert type(read.values) is dict and read.row_count == 100001
-    assert read.values["bed"][-1] == 100000 and read.values["row"][:3] == [0, 1, 2]
-    (con,) = opened
+    assert type(read.values) is dict and read.row_count == DEFAULT_HOLD - 1
+    assert read.values["bed"][-1] == DEFAULT_HOLD - 2 and read.values["row"][:3] == [0, 1, 2]
+    ((settings, con),) = opened  # one connection, on DuckDB's own settings, every core
+    assert settings is None
     with pytest.raises(duckdb.ConnectionException):
         con.execute("SELECT 1")
+
+
+def test_by_default_a_read_of_the_line_is_held_on_its_own_settings(tmp_path, monkeypatch):
+    monkeypatch.setattr(sources, "HOLD_FROM_ROWS", DEFAULT_HOLD)
+    path = _beds(tmp_path, DEFAULT_HOLD)
+    opened = _spied_connections(monkeypatch)
+    read = sources.read_columns(str(path), ["bed", "row"])
+    assert isinstance(read.values, sources.HeldColumns) and read.row_count == DEFAULT_HOLD
+    (counted, _), (held, _) = opened  # the one that counted, closed; the one that holds
+    assert counted is None and held == {"threads": sources.MEASURE_THREADS}
+    with pytest.raises(duckdb.ConnectionException):
+        opened[0][1].execute("SELECT 1")
+    assert read.values["bed"][-1] == DEFAULT_HOLD - 1
 
 
 def test_a_view_keeps_the_records_after_the_read_is_gone(parquet):
