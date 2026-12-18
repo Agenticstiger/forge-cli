@@ -60,6 +60,10 @@ def to_fluid(ctx: ImportCtx) -> None:
         return
     owner = _team_to_owner(team)
     if owner:
+        slack = slack_channel(ctx.odcs.get("support"))
+        if slack is not None:
+            owner["slack"] = slack
+            metadata_passthrough(ctx.fluid)[SLACK_IN_OWNER] = True
         ctx.fluid["owner"] = owner
     write_roster(ctx.fluid, team)
     if isinstance(team, Mapping):
@@ -163,6 +167,61 @@ def _owner_to_team(fluid: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     if members:
         team_obj["members"] = members
     return team_obj
+
+
+# ----- owner.slack ↔ support -----------------------------------------------
+#
+# FLUID's ``metadata.owner.slack`` is the owner's chat channel; Bitol's ``support`` lists a
+# contract's channels, one ``{channel, tool: slack}`` entry per Slack channel. The owner's
+# channel is that entry. Only the plain shape is read back (``channel`` and ``tool`` and
+# nothing else), and only when the document lists exactly one: with two, which is the
+# owner's is not said, and both stay in the pass-through as written.
+
+
+def _is_plain_slack(entry: Any) -> bool:
+    return (
+        isinstance(entry, Mapping)
+        and set(entry) == {"channel", "tool"}
+        and entry["tool"] == "slack"
+        and isinstance(entry["channel"], str)
+        and bool(entry["channel"])
+    )
+
+
+def slack_channel(support: Any) -> Optional[str]:
+    """The owner's Slack channel a Bitol ``support`` list states, if it states one."""
+    if not isinstance(support, list):
+        return None
+    plain = [entry for entry in support if _is_plain_slack(entry)]
+    return plain[0]["channel"] if len(plain) == 1 else None
+
+
+#: The pass-through key that notes the import read the document's one Slack channel into
+#: ``owner.slack``.
+SLACK_IN_OWNER = "slack_in_owner"
+
+
+def support_with_owner_slack(support: Any, fluid: Mapping[str, Any]) -> Optional[List[Any]]:
+    """The ``support`` list to publish: an imported document's own list, with the owner's
+    Slack channel in its plain entry (replaced where the import read it from, added when
+    there is none, and removed when the import read it from there and the contract no longer
+    names one). ``None`` when there is nothing to publish; an imported empty list is
+    published as it was."""
+    from fluid_build.providers._export_safety import publishable
+
+    base: List[Any] = copy.deepcopy(support) if isinstance(support, list) else []
+    owner = fluid.get("owner") or (fluid.get("metadata") or {}).get("owner") or {}
+    slack = owner.get("slack") if isinstance(owner, Mapping) else None
+    plain = [index for index, item in enumerate(base) if _is_plain_slack(item)]
+    if isinstance(slack, str) and slack and publishable(slack):
+        entry = {"channel": slack, "tool": "slack"}
+        if len(plain) == 1:
+            base[plain[0]] = entry
+        elif entry not in base:
+            base.append(entry)
+    elif len(plain) == 1 and get_metadata_passthrough(fluid).get(SLACK_IN_OWNER):
+        del base[plain[0]]
+    return base if base or support == [] else None
 
 
 # ----- roster: Bitol team ↔ FLUID metadata.team ----------------------------

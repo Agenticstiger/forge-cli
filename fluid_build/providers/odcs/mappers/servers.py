@@ -18,6 +18,12 @@ import unicodedata
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
+from fluid_build.providers._export_safety import (
+    holds_host_userinfo,
+    holds_location_userinfo,
+    publishable,
+)
+
 from ..versions import DEFAULT_VERSION, at_least
 from .base import (
     ExportCtx,
@@ -189,7 +195,7 @@ def _merge_binding_into_location(
     in one place. Location wins over binding when both are set.
     """
     if not isinstance(binding, Mapping):
-        return location
+        return _publishable_location(location)
     # Fields that ODCS expects on the server record but FLUID puts at
     # the binding sibling level (e.g. binding.format alongside
     # binding.location). Extend as new server types surface them.
@@ -201,7 +207,60 @@ def _merge_binding_into_location(
     for key in _BINDING_LIFTED:
         if key not in merged and key in binding:
             merged[key] = binding[key]
-    return merged
+    return _publishable_location(merged)
+
+
+_LEFT_OUT = object()
+
+
+#: How a URL cut is worded in the log, by the ``binding.location`` key that holds it: ``uri`` is
+#: only ever the Iceberg catalog's.
+_URL_LABELS = {"uri": ("the Iceberg catalog uri", "catalogUrl")}
+_DEFAULT_URL_LABEL = ("a binding URL", "the server")
+
+
+def _publishable_value(
+    value: Any, labels: Any = _DEFAULT_URL_LABEL, always_cut: bool = False, key: Any = None
+) -> Any:
+    """``value`` as a published server may carry it, or :data:`_LEFT_OUT`.
+
+    A server is published with the contract, so what it copies from a binding is held to what
+    the rest of the export is: a URL loses its ``user:password@`` (:func:`_without_userinfo`),
+    and a string that holds a ``{{ secret.* }}`` or credential-named ``{{ env.* }}`` placeholder,
+    userinfo that cannot be cut, or anything the shared redactor masks is not written at all
+    (:func:`~fluid_build.providers._export_safety.publishable`). So is a value that starts with
+    ``user:password@`` or sits under a key that names a host with a user in front of it (``key``
+    is the entry that holds ``value``): a bare host is no URL, so the cut above never read it. A
+    required field left out takes the deploy-time placeholder it always takes when the binding
+    names none.
+    """
+    if isinstance(value, str):
+        text = value
+        if always_cut or "://" in text or text.startswith("//"):
+            text = _without_userinfo(text, *labels)
+            if not text:
+                return _LEFT_OUT
+        if holds_host_userinfo(key, text) or holds_location_userinfo(text):
+            return _LEFT_OUT
+        return text if publishable(text) else _LEFT_OUT
+    if isinstance(value, Mapping):
+        kept = {k: _publishable_value(v, labels, always_cut, k) for k, v in value.items()}
+        return {k: v for k, v in kept.items() if v is not _LEFT_OUT}
+    if isinstance(value, (list, tuple)):
+        items = [_publishable_value(item, labels, always_cut, key) for item in value]
+        return [item for item in items if item is not _LEFT_OUT]
+    return value
+
+
+def _publishable_location(location: Mapping[str, Any]) -> Dict[str, Any]:
+    """``location`` with each value as :func:`_publishable_value` allows."""
+    cleaned = {
+        key: _publishable_value(
+            value, _URL_LABELS.get(key, _DEFAULT_URL_LABEL), key in _URL_LABELS, key
+        )
+        for key, value in location.items()
+    }
+    return {key: value for key, value in cleaned.items() if value is not _LEFT_OUT}
 
 
 def _expect_to_server(expect: Any, version: str = DEFAULT_VERSION) -> Optional[Dict[str, Any]]:
@@ -342,8 +401,12 @@ def _authority(url: str) -> str:
     return found.group(1) if found else ""
 
 
-def _without_userinfo(url: str) -> str:
+def _without_userinfo(
+    url: str, label: str = "the Iceberg catalog uri", target: str = "catalogUrl"
+) -> str:
     """``url`` without a ``user:password@`` part: the catalogUrl is published, a credential is not.
+
+    ``label`` and ``target`` only word the log lines (a binding URL, the server it is cut for).
 
     The rest of the URL is kept as written, a port or host that does not parse included: the
     part is cut by text, never through a URL parser that can fail and leave it in. Control
@@ -363,21 +426,15 @@ def _without_userinfo(url: str) -> str:
         url = (found.group(1) or "") + url[found.end() :]
         cut = True
     else:
-        LOG.warning(
-            "the Iceberg catalog uri holds a user and password that cannot be cut: not written"
-        )
+        LOG.warning("%s holds a user and password that cannot be cut: not written", label)
         return ""
     if "@" in _QUERY_OR_FRAGMENT_RE.split(url, maxsplit=1)[0] or any(
         "@" in _authority(form) for form in (url, unicodedata.normalize("NFKC", url))
     ):
-        LOG.warning(
-            "the Iceberg catalog uri holds a user and password that cannot be cut: not written"
-        )
+        LOG.warning("%s holds a user and password that cannot be cut: not written", label)
         return ""
     if cut:
-        LOG.warning(
-            "the user and password of the Iceberg catalog uri are not written to catalogUrl"
-        )
+        LOG.warning("the user and password of %s are not written to %s", label, target)
     return url
 
 

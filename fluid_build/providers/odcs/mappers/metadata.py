@@ -29,6 +29,7 @@ from .base import (
     metadata_passthrough,
     resolve_status,
 )
+from .team import support_with_owner_slack
 from .types import fluid_to_odcs_status, odcs_to_fluid_status
 
 #: The ``apiVersion`` an export writes when its options name none; the exporter's
@@ -197,7 +198,6 @@ def to_odcs(ctx: ExportCtx) -> None:
     for src, dst in (
         ("custom_properties", "customProperties"),
         ("authoritative_definitions", "authoritativeDefinitions"),
-        ("support", "support"),
         ("price", "price"),
         ("roles", "roles"),
         ("sla_default_element", "slaDefaultElement"),
@@ -205,6 +205,13 @@ def to_odcs(ctx: ExportCtx) -> None:
     ):
         if src in pt:
             odcs[dst] = pt[src]
+
+    # ``support`` holds the owner's Slack channel (``metadata.owner.slack``) as well as
+    # an imported document's own channels; the roles derived from ``policy.authz`` are
+    # added by the ``roles`` mapper, once the schema objects exist.
+    support = support_with_owner_slack(pt.get("support"), fluid)
+    if support is not None:
+        odcs["support"] = support
 
     # The product name is no longer in ``name`` on the per-port path, so keep
     # it somewhere it is not lost. Runs after the pass-through loop above,
