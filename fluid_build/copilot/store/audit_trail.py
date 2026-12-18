@@ -223,12 +223,48 @@ def _route_to_store(event: str, document: Dict[str, Any], when: datetime) -> boo
         return False
 
 
+def _fan_out(event: str, document: Dict[str, Any], now: datetime, *, mirror: bool) -> None:
+    """Send a written audit record to the optional extra sinks: the Store and a webhook.
+
+    The file is the record. A failure of either sink, a Store that raises or a webhook
+    setting that does not parse, must not make a record that was written read as one that
+    was not: a caller that refuses a call whose audit record failed would then refuse on a
+    sink it does not depend on. Each failure is logged at WARNING with the exception type.
+
+    The Store mirror dual-writes through the configured Store so Postgres, Sqlite and Vector
+    backends see audit traffic. It is skipped when the caller passes an explicit ``root``
+    (a test, a sandboxed caller): that caller asks for a file in a folder, not a fan-out to
+    the user's global Store.
+
+    The webhook forward, set by ``FLUID_MCP_AUDIT_WEBHOOK_URL`` and optionally
+    ``FLUID_MCP_AUDIT_WEBHOOK_HEADER_AUTH``, lets every gateway replica's decisions land in
+    one place, such as a SIEM. It runs in a background thread and never blocks the write.
+    """
+    try:
+        if mirror:
+            _route_to_store(event, document, now)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("fluid.copilot.audit_trail.store_mirror_failed: %s", type(exc).__name__)
+    try:
+        _maybe_forward_to_webhook(document)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("fluid.copilot.audit_trail.webhook_forward_failed: %s", type(exc).__name__)
+
+
 def write_audit_event(
     event: str,
     *,
     payload: Dict[str, Any],
     root: Optional[Path] = None,
+    mirror_to_store: Optional[bool] = None,
 ) -> Path:
+    """Write one audit event as a JSON file and return its path.
+
+    ``mirror_to_store`` says whether the event is also written to the configured Store.
+    Left as ``None`` it follows ``root``: an explicit ``root`` (a test, a sandboxed caller)
+    keeps the write local, and no ``root`` mirrors. A caller that redirects the files to
+    its own folder and still wants the Store copy passes ``True``.
+    """
     base = (root or (Path.home() / ".fluid" / "store" / "audit")).expanduser()
     base.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
@@ -251,23 +287,12 @@ def write_audit_event(
         encoding="utf-8",
     )
     tmp_path.replace(path)
-    # MEMORY-E2E-A finding #54: dual-write through the configured Store
-    # so Postgres/Sqlite/Vector backends actually see audit traffic.
-    # File write (above) is canonical; the Store mirror is best-effort.
-    # When an explicit ``root`` is passed (tests, sandboxed callers) we
-    # honour the existing isolation contract by skipping the Store hop —
-    # the test is asking "write a file here", not "fan out to the user's
-    # global Store".
-    if root is None:
-        _route_to_store(event, document, now)
-    # Multi-instance HA: optional webhook forward to a SIEM /
-    # central audit-log aggregator so every gateway replica's
-    # decisions land in one queryable place. Best-effort,
-    # fire-and-forget; webhook failures NEVER block the
-    # local-disk write above. Operators set
-    # ``FLUID_MCP_AUDIT_WEBHOOK_URL`` and (optionally)
-    # ``FLUID_MCP_AUDIT_WEBHOOK_HEADER_AUTH`` for a shared bearer.
-    _maybe_forward_to_webhook(document)
+    _fan_out(
+        event,
+        document,
+        now,
+        mirror=mirror_to_store if mirror_to_store is not None else root is None,
+    )
     return path
 
 

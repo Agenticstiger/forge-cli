@@ -22,6 +22,8 @@ import argparse
 import importlib.metadata
 import json
 import logging
+import os
+import stat
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -47,7 +49,7 @@ from ..providers.validation_provider import ValidationProvider
 from ..severity import is_error as _is_error_severity
 from ..severity import is_warning as _is_warning_severity
 from ..util.masked_values import mask_printed
-from ._common import load_contract_with_overlay
+from ._common import load_contract_with_overlay, write_report
 
 if TYPE_CHECKING:  # resolve annotation names for ruff/type-checkers only
     from ..schema_manager import FluidSchemaManager
@@ -184,6 +186,10 @@ class ValidationReport:
     #: renderers can say SKIPPED instead of asserting a green tick for a
     #: check that never ran.
     data_checks_performed: bool = True
+    #: How many exposes had their live resource compared with the contract. ``None`` when
+    #: not counted; 0 means no live check reached a table (an incomplete location, a
+    #: failed connection), so the live rows are reported as not checked.
+    resources_compared: Optional[int] = None
 
     def add_issue(
         self,
@@ -265,7 +271,7 @@ class ContractValidator:
         region: Optional[str] = None,
         strict: bool = False,
         check_data: bool = True,
-        use_cache: bool = True,
+        use_cache: bool = False,
         cache_ttl: int = 3600,
         cache_clear: bool = False,
         track_history: bool = True,
@@ -285,11 +291,13 @@ class ContractValidator:
         self.contract: Optional[Dict[str, Any]] = None
         self.report: Optional[ValidationReport] = None
 
-        # Initialize caching
+        # A resource's schema is read live unless the caller opts in to the cache: a cached
+        # schema can predate a change to the table, so a column dropped since it was read would
+        # still match. --cache-clear empties the cache whether or not this run uses it.
         self.use_cache = use_cache
         self.cache = ValidationCache(ttl=cache_ttl) if use_cache else None
-        if cache_clear and self.cache:
-            self.cache.clear()
+        if cache_clear:
+            (self.cache or ValidationCache(ttl=cache_ttl)).clear()
             self.logger.info("Cache cleared")
 
         # Initialize history tracking
@@ -348,6 +356,7 @@ class ContractValidator:
             validation_time=datetime.now(),
             duration=0.0,
             data_checks_performed=self.check_data,
+            resources_compared=0,
         )
         # The message already names the fix.
         for warning in overlay_warnings:
@@ -472,6 +481,13 @@ class ContractValidator:
             return []
         return [entry for entry in value if isinstance(entry, dict)]
 
+    def _reference_scope(self) -> Any:
+        """The products this contract's reference rules may read: itself, its ``consumes[]``
+        and the operator's allow list (``util.column_reference.ReferenceScope``)."""
+        from ..util.column_reference import ReferenceScope
+
+        return ReferenceScope.of(self.contract)
+
     def _detect_and_validate_provider(self) -> None:
         """Detect provider from contract and validate configuration."""
         LOG.info("Detecting and validating provider configuration...")
@@ -584,7 +600,7 @@ class ContractValidator:
             from ..providers.local_validation import LocalValidationProvider
 
             self.validation_provider = LocalValidationProvider(
-                {"base_dir": base_dir, "env": self.env}
+                {"base_dir": base_dir, "env": self.env, "reference_scope": self._reference_scope()}
             )
         elif self.provider_name == "databricks":
             if not DATABRICKS_VALIDATION_AVAILABLE:
@@ -601,7 +617,9 @@ class ContractValidator:
             # Host, credentials and the SQL warehouse come from the
             # environment (DATABRICKS_HOST, DATABRICKS_WAREHOUSE_ID), as for
             # `fluid apply`; the contract names neither.
-            self.validation_provider = DatabricksValidationProvider({})
+            self.validation_provider = DatabricksValidationProvider(
+                {"reference_scope": self._reference_scope()}
+            )
         elif self.provider_name in _NO_LIVE_VALIDATION:
             message, suggestion = _NO_LIVE_VALIDATION[self.provider_name]
             self.report.add_issue(
@@ -718,6 +736,28 @@ class ContractValidator:
                 "id",
             )
 
+    #: The fields each exposed data product needs, by kind (``None``: every other kind). A
+    #: data_profile has no schema: it serves the profile state format, and ``fluid
+    #: validate`` checks its profile block.
+    _REQUIRED_FIELDS: Dict[Any, List[str]] = {
+        None: ["id", "type", "binding", "schema"],
+        "data_profile": ["id", "type", "binding"],
+    }
+
+    def _profile_not_checked(self, expose: Dict[str, Any], expose_id: str, path: str) -> bool:
+        """Report a data profile as not checked: its location holds profile states, not a
+        table or a file of rows, so the resource probe would misread it either way."""
+        if expose.get("type") != "data_profile":
+            return False
+        self.report.add_issue(
+            "info",
+            "resource",
+            f"Data profile not checked: {expose_id} holds profile states, which the "
+            "resource check does not read",
+            path,
+        )
+        return True
+
     def _validate_single_expose(self, expose: Dict[str, Any], idx: int) -> None:
         """Validate a single exposed data product."""
         # Support FLUID DSL aliases: exposeId -> id, kind -> type, contract.schema -> schema
@@ -737,8 +777,9 @@ class ContractValidator:
 
         LOG.debug(f"Validating expose: {expose_id}")
 
-        # Validate required fields
-        required_fields = ["id", "type", "binding", "schema"]
+        # Validate required fields (a data_profile has no schema: _REQUIRED_FIELDS)
+        kind = expose.get("type")
+        required_fields = self._REQUIRED_FIELDS["data_profile" if kind == "data_profile" else None]
         for field in required_fields:
             if field not in expose:
                 self.report.add_issue(
@@ -775,13 +816,22 @@ class ContractValidator:
         # (rules of ``type: expression``), so counts, ``checks[]`` and junit stay one path.
         expression_rules = self._expression_rules(expose, expose_id, path_prefix)
         dq_rules = list(dq_rules) if isinstance(dq_rules, list) else []
+        # The live checks read the table the binding names, as ``fluid apply`` created it.
+        on_bigquery = self.provider_name == "gcp" and self.check_data
+        live = self._bigquery_live_expose(expose) if on_bigquery else expose
         if (dq_rules or expression_rules) and self.validation_provider and self.check_data:
-            self._run_expose_quality_checks(expose, dq_rules + expression_rules, path_prefix)
+            self._run_expose_quality_checks(live, dq_rules + expression_rules, path_prefix)
 
         # Validate against actual resource (if provider available)
-        if self.check_data and self.provider_name:
+        if (
+            self.check_data
+            and self.provider_name
+            and not self._profile_not_checked(expose, expose_id, path_prefix)
+        ):
             first = len(self.report.issues)
-            compared = self._validate_against_actual_resource(expose, path_prefix)
+            compared = self._validate_against_actual_resource(live, path_prefix)
+            if compared and self.report.resources_compared is not None:
+                self.report.resources_compared += 1
             if schema_rules and self.validation_provider:
                 self._decide_schema_rules(
                     expose_id, schema_rules, self.report.issues[first:], compared, path_prefix
@@ -1079,6 +1129,13 @@ class ContractValidator:
         comparison that could not run is a failed rule, not a pass.
         """
         missing_table = any(i.category == "missing_resource" for i in resource_issues)
+        # A schema --cache supplied can predate a change to the table: the outcome says so.
+        cached = [i for i in resource_issues if i.category == "cache"]
+        from_cache = (
+            f" (schema read from the cache, written {cached[0].actual}s ago, --cache)"
+            if cached
+            else ""
+        )
         broken = [
             i
             for i in resource_issues
@@ -1107,6 +1164,7 @@ class ContractValidator:
             else:
                 passed, actual = True, "all contract columns match"
                 message = "Schema conforms to the contract"
+            message += from_cache
             if not passed:
                 self.report.add_issue(
                     severity,
@@ -1350,9 +1408,11 @@ class ContractValidator:
 
         # Provider-specific validation
         if self.provider_name == "gcp":
-            binding = expose.get("binding", {})
-            location = binding.get("location", {})
-            props = location.get("properties", {})
+            location = (expose.get("binding") or {}).get("location") or {}
+            legacy = location.get("properties")
+            legacy = legacy if isinstance(legacy, dict) else {}
+            named = {k: location.get(k) or legacy.get(k) for k in ("project", "dataset", "table")}
+            props = {key: value for key, value in named.items() if value}
             return self._validate_bigquery_resource(expose, path, props)
         elif self.provider_name == "aws" and self._iceberg_outside_glue(expose, path):
             return False
@@ -1361,6 +1421,42 @@ class ContractValidator:
         else:
             LOG.debug("Provider '%s' resource validation not yet implemented", self.provider_name)
         return False
+
+    def _bigquery_live_expose(self, expose: Dict[str, Any]) -> Dict[str, Any]:
+        """``expose`` with ``binding.location`` naming the BigQuery table ``fluid apply`` creates.
+
+        The 0.7 schemas put ``project``, ``dataset`` and ``table`` directly under
+        ``binding.location``. They are read as ``fluid verify`` reads them: ``{{ env.* }}``
+        resolved, and a dataset or table the location leaves out named by the IaC's own
+        helpers. An older contract's ``location.properties`` block is read after the flat keys.
+        A location with no project takes ``--server``, then the detected project. A template
+        whose variable is unset, or a location that is not a mapping, leaves the expose as it
+        is, so the check reports the location instead of stopping the run.
+        """
+        from fluid_build.build_runners._bigquery_load import bigquery_load_target
+        from fluid_build.cli._verify_athena import _resolved_binding
+        from fluid_build.util.env_templates import EnvTemplateError
+
+        try:
+            binding = _resolved_binding(expose.get("binding", {}))
+            location = dict(binding.get("location") or {})
+            target = bigquery_load_target(binding, expose) or {}
+        except (EnvTemplateError, TypeError, ValueError) as exc:
+            LOG.debug("BigQuery location left as written: %s", type(exc).__name__)
+            return expose
+        legacy = location.get("properties")
+        legacy = legacy if isinstance(legacy, dict) else {}
+        named = {
+            "project": location.get("project")
+            or legacy.get("project")
+            or self.server
+            or self.project
+            or target.get("project"),
+            "dataset": location.get("dataset") or legacy.get("dataset") or target.get("dataset"),
+            "table": location.get("table") or legacy.get("table") or target.get("table"),
+        }
+        location.update({key: value for key, value in named.items() if value})
+        return {**expose, "binding": {**binding, "location": location}}
 
     def _validate_bigquery_resource(
         self, expose: Dict[str, Any], path: str, props: Dict[str, Any]
@@ -1395,8 +1491,8 @@ class ContractValidator:
                 "error",
                 "binding",
                 f"Incomplete BigQuery location: missing {', '.join(missing)}",
-                f"{path}.binding.location.properties",
-                suggestion=f"Add the following properties to binding.location.properties: {', '.join(missing)}",
+                f"{path}.binding.location",
+                suggestion=f"Add {', '.join(missing)} to binding.location",
                 documentation_url="https://agenticstiger.github.io/forge_docs/providers/gcp.html",
             )
             return False
@@ -1404,20 +1500,7 @@ class ContractValidator:
         table_fqn = f"{project}.{dataset}.{table}"
 
         try:
-            # Try to get schema from cache first
-            actual_schema = None
-            if self.cache:
-                actual_schema = self.cache.get_schema(table_fqn, self.provider_name)
-                if actual_schema:
-                    LOG.info(f"✨ Using cached schema for {table_fqn}")
-
-            # If not cached, fetch from provider
-            if actual_schema is None:
-                actual_schema = self.validation_provider.get_resource_schema(expose)
-
-                # Cache the result if caching is enabled
-                if self.cache and actual_schema:
-                    self.cache.set_schema(table_fqn, self.provider_name, actual_schema)
+            actual_schema = self._resource_schema(expose, table_fqn, path)
 
             # Validate the resource using the provider
             result = self.validation_provider.validate_resource(expose, actual_schema)
@@ -1539,22 +1622,9 @@ class ContractValidator:
         expose_id = expose.get("id") or expose.get("exposeId") or "unknown"
 
         try:
-            # Cache lookup. Databricks is always read live: its columns are a free
-            # metadata read, and a cached row count would report an hour-old table
-            # (and write it to a results table) after a build changed it.
-            cache = None if self.provider_name == "databricks" else self.cache
-            actual_schema = None
-            cache_key = self._resource_cache_key(expose, expose_id)
-            if cache:
-                actual_schema = cache.get_schema(cache_key, self.provider_name)
-                if actual_schema:
-                    LOG.info("Using cached schema for %s", cache_key)
-
-            # Fetch from provider
-            if actual_schema is None:
-                actual_schema = self.validation_provider.get_resource_schema(expose)
-                if cache and actual_schema:
-                    cache.set_schema(cache_key, self.provider_name, actual_schema)
+            actual_schema = self._resource_schema(
+                expose, self._resource_cache_key(expose, expose_id), path
+            )
 
             # Validate
             result = self.validation_provider.validate_resource(expose, actual_schema)
@@ -1618,8 +1688,68 @@ class ContractValidator:
             )
             return False
 
-    def _resource_cache_key(self, expose: Dict[str, Any], expose_id: str) -> str:
-        """Cache identity for an expose's bound resource.
+    def _local_file_identity(self, expose: Dict[str, Any]) -> Optional[str]:
+        """The file a local binding reads: its resolved path, size, inode and times.
+
+        The modification time alone is not enough: ``cp -p``, ``rsync -t`` and ``tar`` restore
+        it, and a coarse file system keeps one for a second or two. A file that is replaced has
+        another inode, and one that is written in place has another change time, which no
+        ``utime`` sets.
+
+        ``None`` when no single file answers (a pattern, a folder, a file that is not there, a
+        path the contract cannot resolve): nothing then says when what is read has changed, so it
+        is read each time, and the provider reports what it cannot read.
+        """
+        resolve = getattr(self.validation_provider, "_resolve_path", None)
+        if not callable(resolve):
+            return None
+        try:
+            resolved = resolve(expose)
+            if not isinstance(resolved, (str, os.PathLike)) or not resolved:
+                return None
+            path = Path(resolved)
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            return (
+                f"{path.resolve()}|{info.st_size}|{info.st_mtime_ns}|{info.st_ino}"
+                f"|{info.st_ctime_ns}"
+            )
+        except Exception:  # noqa: BLE001 - the key is never the reason a validation fails
+            return None
+
+    def _resource_schema(self, expose: Dict[str, Any], cache_key: Optional[str], path: str) -> Any:
+        """The bound resource's schema: read live, or with ``--cache`` from an entry written in
+        the last ``--cache-ttl`` seconds.
+
+        A schema the cache answers is reported, with its age, as a ``cache`` info issue: the
+        table may have changed since, so the checks it answered say where their schema came
+        from. Databricks is always read live: its columns are a free metadata read, and a
+        cached row count would report an hour-old table (and write it to a results table) after
+        a build changed it. ``cache_key`` is never printed: for a local file it holds the
+        file's absolute path.
+        """
+        cache = None if self.provider_name == "databricks" else self.cache
+        if cache and cache_key:
+            cached, age = cache.get_schema_and_age(cache_key, self.provider_name)
+            if cached is not None:
+                age = max(age or 0.0, 0.0)  # a clock set back reads as now, never as negative
+                self.report.add_issue(
+                    "info",
+                    "cache",
+                    f"Schema read from the cache, written {age:.0f}s ago (--cache)",
+                    path,
+                    actual=round(age),
+                    suggestion="Run without --cache to read the schema live",
+                )
+                return cached
+        schema = self.validation_provider.get_resource_schema(expose)
+        if cache and cache_key and schema:
+            cache.set_schema(cache_key, self.provider_name, schema)
+        return schema
+
+    def _resource_cache_key(self, expose: Dict[str, Any], expose_id: str) -> Optional[str]:
+        """Cache identity for an expose's bound resource, ``None`` when it is not cacheable.
 
         The key must identify the *resource*, not the contract's label
         for it. Keying on ``provider:exposeId`` meant two contracts that
@@ -1627,6 +1757,12 @@ class ContractValidator:
         contract pointing at a table that does not exist was validated
         against another table's cached schema and reported "Resource
         exists / All fields match" with exit 0.
+
+        A local file is named by a path relative to its contract, which is no
+        identity across projects: two contracts that bind ``data.parquet``
+        shared an entry, and a file that was rewritten kept its schema for
+        the hour. It is keyed by the file it resolves to, its size, inode and
+        times, and one that no single file answers is not cached.
 
         Falls back to the expose id only when the binding carries no
         addressable location at all (there is nothing better to key on,
@@ -1650,12 +1786,22 @@ class ContractValidator:
             "project": getattr(self.validation_provider, "project_id", None),
         }
 
+        local_file = None
+        if self.provider_name == "local":
+            local_file = self._local_file_identity(expose)
+            if local_file is None:
+                return None
+
         # Ordered from broadest scope to narrowest so the joined key
         # reads like a fully-qualified name for every provider shape
         # (warehouse: database/schema/table, BigQuery: project/dataset/
         # table, object store: bucket/path, streaming: topic/stream).
         parts = [
-            location.get(k) or props.get(k) or defaults.get(k)
+            (
+                local_file
+                if k == "path" and local_file
+                else location.get(k) or props.get(k) or defaults.get(k)
+            )
             for k in (
                 "account",
                 "project",
@@ -1927,17 +2073,25 @@ Examples:
     p.add_argument(
         "--cache",
         action="store_true",
-        default=True,
-        help="Enable result caching (default: enabled)",
+        default=False,
+        help=(
+            "Reuse a resource schema read in the last --cache-ttl seconds instead of reading it "
+            "live; the report says which checks a cached schema answered (default: off)"
+        ),
     )
 
-    p.add_argument("--no-cache", dest="cache", action="store_false", help="Disable result caching")
+    p.add_argument(
+        "--no-cache",
+        dest="cache",
+        action="store_false",
+        help="Read every resource schema live (the default)",
+    )
 
     p.add_argument(
         "--cache-ttl",
         type=int,
         default=3600,
-        help="Cache time-to-live in seconds (default: 3600 = 1 hour)",
+        help="With --cache, how old a cached schema may be, in seconds (default: 3600 = 1 hour)",
     )
 
     p.add_argument(
@@ -1996,7 +2150,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         region=getattr(args, "region", None),
         strict=getattr(args, "strict", False),
         check_data=not getattr(args, "no_data", False),
-        use_cache=getattr(args, "cache", True),
+        use_cache=getattr(args, "cache", False),
         cache_ttl=getattr(args, "cache_ttl", 3600),
         cache_clear=getattr(args, "cache_clear", False),
         track_history=getattr(args, "track_history", True),
@@ -2090,12 +2244,8 @@ def output_rich_report(report: ValidationReport, output_file: Optional[str] = No
 
     # Save to file if requested
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as f:
-            f.write(report.get_summary())
-            f.write("\n\n")
-            for issue in report.issues:
-                f.write(str(issue))
-                f.write("\n\n")
+        parts = [report.get_summary(), *(str(issue) for issue in report.issues)]
+        write_report(output_file, "".join(part + "\n\n" for part in parts))
         success(f"Report saved to: {output_file}")
 
 
@@ -2119,8 +2269,7 @@ def output_plain_report(report: ValidationReport, output_file: Optional[str] = N
     report_text = "\n".join(output)
 
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as f:
-            f.write(report_text)
+        write_report(output_file, report_text)
         success(f"Report saved to: {output_file}")
     else:
         # The report quotes contract text; as markup, the console's Rich-less
@@ -2161,8 +2310,7 @@ def output_json_report(report: ValidationReport, output_file: Optional[str] = No
     json_output = json.dumps(report_dict, indent=2)
 
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as f:
-            f.write(json_output)
+        write_report(output_file, json_output)
         success(f"Report saved to: {output_file}")
     else:
         cprint_json(json_output)

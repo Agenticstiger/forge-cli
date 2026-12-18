@@ -263,11 +263,51 @@ def contract_for_attribution(contract: Any, *, stage: Optional[str] = None) -> A
 
 
 def write_json(path: str, obj: Any) -> None:
-    dir_name = os.path.dirname(path)
-    if dir_name:  # Only create dir if path has a directory component
-        os.makedirs(dir_name, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(obj, f, indent=2)
+    """Write ``obj`` as JSON at ``path``, making its folders; never through a link
+    (``util/own_files``)."""
+    from fluid_build.util.own_files import write_text
+
+    write_text(path, json.dumps(obj, indent=2))
+
+
+def write_report(path: str, text: str, *, atomic: bool = False) -> None:
+    """Write a report, or another file an operator names, at ``path`` where it is named: a link
+    at the name is replaced, never written through, and an existing file is written in place
+    (``util/own_files``).
+    ``atomic`` writes a new file under a name no one can know in advance and renames it over
+    the name instead, so a reader never sees half of it.
+
+    Its folder is reached first, as ``validate_cli_path`` reaches an output's folder: one that
+    a link on the way leads outside the working folder is refused with the same
+    ``output_path_leads_outside`` error, and a missing one is made.
+    """
+    from fluid_build.util.own_files import OwnFileRefused, make_folder, write_text
+
+    try:
+        make_folder(path)
+    except OwnFileRefused as refused:
+        from .security import output_path_leads_outside
+
+        raise output_path_leads_outside(refused, path) from None
+    write_text(path, text, atomic=atomic)
+
+
+def check_output_folders(*paths: Optional[str]) -> None:
+    """Refuse, before any file is written, the first of ``paths`` whose folder
+    :func:`write_report` would refuse: a link on the way, below the working folder, that leads
+    outside it. Nothing is made; ``None`` is skipped. For a command that writes several files,
+    so a refusal leaves none of them behind."""
+    from fluid_build.util.own_files import OwnFileRefused, check_folder
+
+    for path in paths:
+        if path is None:
+            continue
+        try:
+            check_folder(path)
+        except OwnFileRefused as refused:
+            from .security import output_path_leads_outside
+
+            raise output_path_leads_outside(refused, path) from None
 
 
 def read_json(path: str) -> Any:

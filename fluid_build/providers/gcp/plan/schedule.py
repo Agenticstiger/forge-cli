@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
 from ....attribution.keys import gcp_service_domain_label, tags_for
+from ..._plan_validation import PlanValidationError
 from ..util.logging import format_event
 from ..util.names import normalize_job_name
 
@@ -108,6 +109,50 @@ def _plan_scheduled_execution(
     return actions
 
 
+def _render_composer_dag(
+    contract: Mapping[str, Any],
+    dag_id: str,
+    environment: str,
+    project: str,
+    location: str,
+    logger: logging.Logger,
+) -> Optional[str]:
+    """The DAG file for the contract's ``orchestration.tasks``, or ``None`` when it declares none.
+
+    A task the renderer refuses fails the plan. It used to be caught as best-effort and the
+    deployment planned with no content, so the apply skipped the DAG and succeeded: the
+    environment ran nothing and nothing said so. A contract that declares no tasks has
+    nothing to render (the DAGs of such a product come from ``fluid generate schedule``), so
+    the plan only names the environment."""
+    orchestration = contract.get("orchestration")
+    tasks = orchestration.get("tasks") if isinstance(orchestration, Mapping) else None
+    if not tasks:
+        logger.warning(
+            format_event(
+                "composer_dag_not_rendered",
+                reason="the contract declares no orchestration.tasks",
+                dag_id=dag_id,
+            )
+        )
+        return None
+    from fluid_build.schedulers.airflow import render_dag
+
+    try:
+        return render_dag(
+            contract, provider="gcp", provider_config={"project": project, "region": location}
+        )
+    except (ValueError, TypeError) as exc:
+        # The renderer refuses with a ValueError; a task id or a dependency of a shape it cannot
+        # read (a list where a name belongs) is a TypeError from the same refusal to render.
+        # A PlanValidationError: ``generate iac`` and ``apply`` treat a planner that ran and
+        # refused as fatal (``native_actions``), and a planner that could not run as best-effort.
+        raise PlanValidationError(
+            f"The Composer DAG {dag_id!r} for environment {environment!r} cannot be rendered "
+            "from the contract's orchestration.tasks, so nothing would be deployed and the "
+            f"apply would still succeed with no DAG in the environment: {exc}"
+        ) from exc
+
+
 def _plan_composer_dag(
     trigger: Mapping[str, Any],
     contract: Mapping[str, Any],
@@ -129,15 +174,7 @@ def _plan_composer_dag(
     # can upload it. A Composer environment's DAG bucket is auto-named and
     # not derivable, so the operator supplies it via `dag_gcs_bucket`.
     dag_bucket = properties.get("dag_gcs_bucket")
-    try:
-        from fluid_build.schedulers.airflow import render_dag
-
-        dag_content = render_dag(
-            contract, provider="gcp", provider_config={"project": project, "region": location}
-        )
-    except Exception as exc:  # noqa: BLE001 — DAG rendering is best-effort
-        logger.warning(format_event("composer_dag_render_failed", error=str(exc)))
-        dag_content = None
+    dag_content = _render_composer_dag(contract, dag_id, environment, project, location, logger)
 
     # 1. Deploy DAG to Composer environment
     actions.append(

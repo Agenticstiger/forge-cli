@@ -114,7 +114,9 @@ def fakesnow_patch() -> Iterator[None]:
 # ── GCP — bigquery-emulator (Docker) ────────────────────────────────────
 
 EMULATED_BQ_PROJECT = "forge-emulated"
-_BQ_EMULATOR_IMAGE = "ghcr.io/goccy/bigquery-emulator:latest"
+#: goccy/bigquery-emulator 0.8.1, by digest: a moved tag cannot change what runs. The
+#: fallback BigQuery emulator; ``tests/_infrastructure/floci_gcp.py`` is the other.
+_BQ_EMULATOR_IMAGE = "ghcr.io/goccy/bigquery-emulator:0.8.1@sha256:f4e428d265a93dc5ce36c294e1c584c7c9b384117d47ab8ddbb63d8d50b7f393"  # pragma: allowlist secret
 
 
 def _have_bigquery() -> bool:
@@ -147,9 +149,9 @@ def bigquery_emulator_client() -> Iterator[Any]:
     wired to it with anonymous credentials — no GCP project, no service
     account, no credentials.
 
-    The emulator image is published for amd64 only, so ``--platform
-    linux/amd64`` is forced: native on CI runners, emulated on arm64 dev
-    machines. Skips when ``google-cloud-bigquery`` or Docker is unavailable.
+    The image is published for amd64 and arm64, so it runs natively on CI
+    runners and on arm64 dev machines, on a free loopback port. Skips when
+    ``google-cloud-bigquery`` or Docker is unavailable.
     """
     if not _have_bigquery():
         pytest.skip("google-cloud-bigquery not installed — pip install -e '.[test-emulators]'")
@@ -169,12 +171,10 @@ def bigquery_emulator_client() -> Iterator[Any]:
             "docker",
             "run",
             "-d",
-            "--platform",
-            "linux/amd64",
             "--name",
             name,
             "-p",
-            "9050",
+            "127.0.0.1::9050",
             _BQ_EMULATOR_IMAGE,
             f"--project={EMULATED_BQ_PROJECT}",
             "--port=9050",
@@ -195,7 +195,7 @@ def bigquery_emulator_client() -> Iterator[Any]:
 
         client = bigquery.Client(
             project=EMULATED_BQ_PROJECT,
-            client_options=ClientOptions(api_endpoint=f"http://localhost:{host_port}"),
+            client_options=ClientOptions(api_endpoint=f"http://127.0.0.1:{host_port}"),
             credentials=AnonymousCredentials(),
         )
 
@@ -203,7 +203,8 @@ def bigquery_emulator_client() -> Iterator[Any]:
         last_error: Exception | None = None
         for _ in range(60):
             try:
-                list(client.list_datasets())
+                # No client retry: the default one waits up to 600 s on a refused connection.
+                list(client.list_datasets(retry=None, timeout=5))
                 break
             except Exception as exc:  # noqa: BLE001
                 last_error = exc

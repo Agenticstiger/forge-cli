@@ -105,11 +105,8 @@ def _library(*, domain: bool = True) -> Dict[str, Any]:
 
 def _scheduled(contract: Dict[str, Any]) -> Dict[str, Any]:
     contract = copy.deepcopy(contract)
-    contract["orchestration"] = {
-        "schedule": "cron(0 6 * * ? *)",
-        "triggers": [{"type": "s3", "bucket": "library-lake", "prefix": "gold/"}],
-        "engine": "step-functions",
-    }
+    # The scheduler of this engine runs the schedule: AWS plans nothing for it.
+    contract["orchestration"] = {"schedule": "0 6 * * *", "engine": "dagster"}
     return contract
 
 
@@ -195,7 +192,6 @@ def test_opentofu_emitter_covers_the_carrier_types_it_emits():
         "aws_glue_catalog_database",
         "aws_glue_catalog_table",
         "aws_kms_key",
-        "aws_lambda_function",
     } <= types
 
 
@@ -254,6 +250,7 @@ def test_native_planner_actions_carry_the_key_set():
 
 def test_native_schedule_actions_carry_the_key_set():
     contract = _scheduled(_library())
+    contract["orchestration"]["engine"] = "airflow"  # AWS plans the MWAA environment
     with use_environment(_ENV):
         expected = tags_for("aws", contract)
         names = key_set("aws", attribution_values(contract))

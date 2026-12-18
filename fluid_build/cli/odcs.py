@@ -17,7 +17,7 @@ from typing import Optional
 import click
 
 from fluid_build.cli import _odcs_version
-from fluid_build.cli._common import CLIError
+from fluid_build.cli._common import CLIError, write_report
 from fluid_build.cli._export_env import resolve_for_export
 from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.cli.console import error as console_error
@@ -212,16 +212,7 @@ def import_command(odcs_file: str, output: Optional[str], format: str):
             output = odcs_path.stem + f"-fluid.{format}"
 
         # Write FLUID contract
-        output_path = Path(output)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-
-        with open(output_path, "w", encoding="utf-8") as f:
-            if format == "yaml":
-                import yaml
-
-                yaml.dump(fluid_contract, f, default_flow_style=False, sort_keys=False)
-            else:
-                json.dump(fluid_contract, f, indent=2)
+        write_report(output, _contract_text(fluid_contract, format))
 
         click.echo(f"✓ Successfully imported to {output}")
 
@@ -236,6 +227,9 @@ def import_command(odcs_file: str, output: Optional[str], format: str):
         click.echo(f"Exposes: {len(exposes)}")
         click.echo(f"Expects: {len(expects)}")
 
+    except CLIError as e:  # a folder link that leads outside the working folder
+        click.echo(f"✗ Import failed: {e.message}", err=True)
+        raise click.Abort()
     except Exception as e:
         logger.error(f"Import failed: {e}", exc_info=True)
         click.echo(f"✗ Import failed: {e}", err=True)
@@ -430,14 +424,20 @@ def _run_odcs_export(args):
         args.output = contract_path.stem + f"-odcs.{args.format}"
 
     # Export
-    provider.render(fluid_contract, out=args.output, fmt=args.format)
+    from fluid_build.util.own_files import OwnFileRefused
+
+    try:
+        provider.render(fluid_contract, out=args.output, fmt=args.format)
+    except OwnFileRefused as refused:
+        from fluid_build.cli.security import output_path_leads_outside
+
+        raise output_path_leads_outside(refused, args.output) from None
     cprint(f"✓ Exported to {args.output}")
     return 0
 
 
 def _run_odcs_import(args):
     """Run ODCS import command."""
-    import json
     from pathlib import Path
 
     import yaml
@@ -458,16 +458,7 @@ def _run_odcs_import(args):
         args.output = odcs_path.stem + f"-fluid.{args.format}"
 
     # Write FLUID contract
-    output_path = Path(args.output)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-
-    with open(output_path, "w", encoding="utf-8") as f:
-        if args.format == "yaml":
-            import yaml
-
-            yaml.dump(fluid_contract, f, default_flow_style=False, sort_keys=False)
-        else:
-            json.dump(fluid_contract, f, indent=2)
+    write_report(args.output, _contract_text(fluid_contract, args.format))
 
     # Check our own work before claiming success. The importer used to print
     # "✓ Imported" for a file `fluid validate` then rejected — an ODCS document
@@ -491,6 +482,15 @@ def _run_odcs_import(args):
 
     cprint(f"✓ Imported to {args.output}")
     return 0
+
+
+def _contract_text(contract: dict, fmt: str) -> str:
+    """An imported FLUID contract as the text written for it, YAML or JSON."""
+    if fmt == "yaml":
+        import yaml
+
+        return yaml.dump(contract, default_flow_style=False, sort_keys=False)
+    return json.dumps(contract, indent=2)
 
 
 def _validate_imported_contract(contract: dict) -> list:
@@ -644,11 +644,8 @@ def _write_validate_report(args, report: dict) -> None:
     """Write the optional structured report (CI gate) for ``--report``."""
     if getattr(args, "report", None):
         report_path = Path(args.report)
-        report_path.parent.mkdir(parents=True, exist_ok=True)
         # The report quotes the document's values: masked as emitted output is (``mask_emitted``).
-        report_path.write_text(
-            json.dumps(mask_emitted(report), indent=2, default=str), encoding="utf-8"
-        )
+        write_report(args.report, json.dumps(mask_emitted(report), indent=2, default=str))
         cprint(f"📄 Report: {report_path}")
 
 

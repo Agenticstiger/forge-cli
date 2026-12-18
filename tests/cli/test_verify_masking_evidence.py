@@ -567,9 +567,40 @@ def test_two_exposes_with_an_untrusted_record_each_get_one_note(
     assert _flat(capsys.readouterr().out).count(NO_CHECK) == 1
 
 
-def test_a_record_that_lists_no_landed_files_is_stored_unsigned(tmp_path: Path) -> None:
-    """Only the record ``verify`` reads is signed: a landing under no masking rule lists no
-    files, and its record is stored as it always was."""
+def test_two_verify_runs_in_one_process_each_give_the_note(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    contract = _land(tmp_path)
+    _replace_output_with_source_and_vouch(tmp_path)  # edited, the old check left in place
+    capsys.readouterr()
+
+    assert _verify(contract, "--strict") == 1
+    first = _flat(capsys.readouterr().out)
+    assert _verify(contract, "--strict") == 1
+    second = _flat(capsys.readouterr().out)
+
+    assert first.count(NOTE) == 1 and second.count(NOTE) == 1
+
+
+def test_a_note_made_outside_a_run_is_said_once_and_each_run_starts_afresh(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    said = [("loans.json", True)]
+    verify_cmd._note_untrusted_run_record(said)
+    verify_cmd._note_untrusted_run_record(said)
+    assert _flat(capsys.readouterr().out).count(NOTE) == 1
+
+    token = verify_cmd._UNTRUSTED_RECORD_NOTED.set([])  # what ``run`` does at its start
+    try:
+        verify_cmd._note_untrusted_run_record(said)
+        assert _flat(capsys.readouterr().out).count(NOTE) == 1
+    finally:
+        verify_cmd._UNTRUSTED_RECORD_NOTED.reset(token)
+
+
+def test_a_record_that_lists_no_landed_files_is_stored_signed_and_bound(tmp_path: Path) -> None:
+    """The state store signs and binds every record it keeps, a landing under no masking rule
+    included: the record lists no files and still names its product and build."""
     contract = _contract(tmp_path)
     del contract["exposes"][0]["policy"]
     path = tmp_path / "contract.fluid.yaml"
@@ -578,7 +609,7 @@ def test_a_record_that_lists_no_landed_files_is_stored_unsigned(tmp_path: Path) 
 
     record = json.loads(_record_path(tmp_path).read_text(encoding="utf-8"))
     assert "files" not in record["facets"]["landed"]
-    assert record_trust.FIELD not in record
+    assert record_trust.is_trusted_for(record, PRODUCT, BUILD)
 
 
 def test_a_record_that_lists_landed_files_is_signed_and_one_that_lists_none_is_not(

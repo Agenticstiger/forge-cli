@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import yaml
 
-from fluid_build.providers._path_safety import contained_path, safe_filename_stem
+from fluid_build.providers._path_safety import contained_name, safe_filename_stem
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
 
 # The ODCS leg solved the same problem first, so its normaliser owns the shared
@@ -272,13 +272,14 @@ class BitolOdpsProvider(BaseProvider):
         canonical ``<contractId>.odcs.<fmt>`` sibling layout the
         :class:`ContractResolver` looks up on import.
         """
-        out_dir.mkdir(parents=True, exist_ok=True)
+        # ``write_output`` makes ``out_dir`` as it writes the first file, reaching
+        # it without following a link that leads outside the working folder.
         product_name = safe_filename_stem(product.get("id") or product.get("name"), "product")
-        product_path = contained_path(out_dir, f"{product_name}.odps.{fmt}")
+        product_path = contained_name(out_dir, f"{product_name}.odps.{fmt}")
         write_output(dict(product), product_path, fmt)
         self.logger.info("Exported ODPS product: %s", product_path)
         for contract_id, odcs in contracts.items():
-            contract_path = contained_path(
+            contract_path = contained_name(
                 out_dir, f"{safe_filename_stem(contract_id, 'contract')}.odcs.{fmt}"
             )
             write_output(dict(odcs), contract_path, fmt)

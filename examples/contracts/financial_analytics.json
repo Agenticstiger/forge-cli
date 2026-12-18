@@ -72,15 +72,6 @@
           "output_location": "s3://financial-data-lake-{{account_id}}/results/daily_summary/"
         }
       }
-    ],
-    "triggers": [
-      {
-        "id": "new_data_trigger",
-        "type": "s3",
-        "bucket": "financial-data-lake-{{account_id}}",
-        "prefix": "transactions/",
-        "events": ["s3:ObjectCreated:*"]
-      }
     ]
   }
 }

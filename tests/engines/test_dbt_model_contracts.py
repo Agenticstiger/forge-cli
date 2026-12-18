@@ -12,7 +12,8 @@ Covers the opt-in dbt model contract path (dbt-core >= 1.5):
    keyed off ``builds[].execution.runtime.platform`` — BigQuery rejects
    ``varchar``, so generic types alone fail there.
 3. Opt-in semantics: without the flag the emitted schema.yml is
-   unchanged (no default behavior change).
+   unchanged (no default behavior change), except on a model that builds a
+   governed BigQuery table (``test_dbt_governed_bigquery_contracts.py``).
 4. The live enforcement proof: a real ``dbt build`` (duckdb) fails when
    the model SQL diverges from the contract schema (integration test,
    self-skipped when dbt is unavailable).

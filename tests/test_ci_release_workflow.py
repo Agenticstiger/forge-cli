@@ -1258,7 +1258,14 @@ _CHANGELOG = """# Changelog
 
 
 def _notes(
-    tmp_path: Path, changelog: str, *, publish: bool, version: str = "", newer_tag: str = ""
+    tmp_path: Path,
+    changelog: str,
+    *,
+    publish: bool,
+    version: str = "",
+    newer_tag: str = "",
+    files: "dict[str, str] | None" = None,
+    is_pre: bool = False,
 ) -> tuple:
     """Run the release-notes step under bash on a repository tagged v1.2.0."""
     step = next(s for s in _steps("release-notes") if s.get("name", "").startswith("Generate"))
@@ -1266,7 +1273,10 @@ def _notes(
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
     (repo / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
-    _git(repo, "add", "CHANGELOG.md")
+    for name, text in (files or {}).items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8")
+    _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "first")
     _git(repo, "tag", "v1.2.0")
     _git(repo, "commit", "-q", "--allow-empty", "-m", "second")
@@ -1278,7 +1288,7 @@ def _notes(
         "PUBLISH": "true" if publish else "false",
         "VERSION": version,
         "PROFILE": "stable",
-        "IS_PRE": "false",
+        "IS_PRE": "true" if is_pre else "false",
         "GITHUB_STEP_SUMMARY": str(summary),
     }
     proc = subprocess.run(
@@ -1320,6 +1330,31 @@ def test_a_release_still_falls_back_to_git_log_with_a_warning(tmp_path) -> None:
     proc, notes, summary = _notes(tmp_path, _CHANGELOG, publish=True, version="1.3.0")
     assert proc.returncode == 0 and "::warning::" in proc.stdout, proc.stdout + proc.stderr
     assert "- second (" in notes and summary == "", notes
+
+
+_FRAGMENTS = {
+    "changes/README.md": "# Changelog fragments\n",
+    "changes/pond.md": "### Added\n\n- **A pond.**\n",
+}
+
+
+def test_a_release_warns_about_changelog_fragments_it_did_not_fold(tmp_path) -> None:
+    """A fragment at the tagged commit ships in the release without its notes."""
+    proc, notes, _ = _notes(tmp_path, _CHANGELOG, publish=True, version="1.2.0", files=_FRAGMENTS)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    warnings = [line for line in proc.stdout.splitlines() if line.startswith("::warning::")]
+    assert len(warnings) == 1 and warnings[0].endswith(": changes/pond.md"), proc.stdout
+    assert "[1.2.0]" in warnings[0] and "A garden planner." in notes, notes
+
+
+@pytest.mark.parametrize("publish, is_pre", [(False, False), (True, True)])
+def test_a_dry_run_or_a_pre_release_says_nothing_about_fragments(
+    tmp_path, publish: bool, is_pre: bool
+) -> None:
+    proc, _, _ = _notes(
+        tmp_path, _CHANGELOG, publish=publish, version="1.2.0", files=_FRAGMENTS, is_pre=is_pre
+    )
+    assert proc.returncode == 0 and "changes/pond.md" not in proc.stdout, proc.stdout
 
 
 # --------------------------------------------------------------------------

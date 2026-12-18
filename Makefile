@@ -212,6 +212,14 @@ else vp=$(PYTHON); fi; \
 echo "Using: $$vp"; \
 $$vp -m pytest -q --maxfail=1 --disable-warnings;'
 
+snowflake-live-gate: ## 🧪 Release gate: every Snowflake live test tier against the test account, then a sweep (ARGS="--list" for the tiers)
+	@bash -lc '\
+if [ -x "$(VENV)/bin/python" ]; then vp="$(VENV)/bin/python"; \
+elif [ -x "$(VENV)/Scripts/python.exe" ]; then vp="$(VENV)/Scripts/python.exe"; \
+else vp=$(PYTHON); fi; \
+echo "Using: $$vp"; \
+exec $$vp scripts/snowflake_live_gate.py $(ARGS);'
+
 doctor: ## Run doctor with optional extended workspace diagnostics
 	@bash -lc '\
 if [ -x "$(VENV)/bin/python" ]; then vp="$(VENV)/bin/python"; \

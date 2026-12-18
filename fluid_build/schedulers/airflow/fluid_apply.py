@@ -139,6 +139,7 @@ from fluid_build.util.contract import (
     is_continuous_build,
     is_databricks_job_build,
     is_unscheduled_build,
+    unscheduled_trigger_type,
 )
 
 #: Engine used for a scheduled build when the contract names none.
@@ -669,6 +670,40 @@ def runs_only_outside_schedulers(contract: Dict[str, Any], *, keepalive: bool = 
         _classify(b, managed)[0] == _OUTSIDE and not (keepalive and _keeps_alive(b, managed))
         for b in builds
     )
+
+
+def nothing_to_schedule(contract: Dict[str, Any], *, keepalive: bool = True) -> List[str]:
+    """Why no ``generate schedule`` DAG is written, one phrase per build; ``[]`` when some build
+    gets one (or when the cause is only builds that run outside every scheduler, which
+    :func:`runs_only_outside_schedulers` answers).
+
+    Every build either runs outside every scheduler (a stream ``fluid apply`` keeps running, a
+    Flink job, a Databricks job, ``trigger.type: continuous``) or declares a ``manual``,
+    ``event`` or ``timetable`` trigger (:func:`~fluid_build.util.contract.unscheduled_trigger_type`,
+    the rule the synthesized default follows too, whatever scheduler is named), and at least one
+    build is of the second kind. A table's Spark maintenance and a stream's keepalive have DAGs
+    of their own and end the answer.
+    """
+    if keepalive and declares_spark_maintenance(contract):
+        return []
+    builds = [b for b in get_builds(contract) if isinstance(b, dict)]
+    if not builds:
+        return []
+    managed = _managed_lane(contract)
+    reasons: List[str] = []
+    held = False
+    for build in builds:
+        kind, _ = _classify(build, managed)
+        label = str(build.get("id") or build.get("name") or "(a build with no id)")
+        trigger = unscheduled_trigger_type(build)
+        if kind == _OUTSIDE and not (keepalive and _keeps_alive(build, managed)):
+            reasons.append(f"{label} is {_outside_why(build, managed)}")
+        elif trigger:
+            held = True
+            reasons.append(f"{label} has trigger.type: {trigger}, so nothing schedules it")
+        else:
+            return []
+    return reasons if held else []
 
 
 def has_explicit_tasks(contract: Dict[str, Any]) -> bool:

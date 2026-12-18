@@ -65,7 +65,7 @@ def _find_repo_root(start: Path, *, outermost: bool = False) -> Optional[Path]:
 
     ``outermost=True``: walks all the way to the filesystem root and
     returns the OUTERMOST ancestor with a marker. Catches the
-    monorepo-with-nested-repos topology where an outer ``snowflake-biz-lab/.git``
+    monorepo-with-nested-repos topology where an outer ``workspace/.git``
     holds multiple inner workspace repos (e.g. ``gitlab/path-a/.git``,
     ``gitlab/path-b/.git``) and a cross-workspace hybrid-reference build
     needs the outer boundary, not the inner one.

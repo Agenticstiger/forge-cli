@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict
 
 
@@ -50,3 +51,11 @@ def minimal_acquisition_contract(workdir: str) -> Dict[str, Any]:
             }
         ],
     }
+
+
+def write_minimal_input(workdir: str) -> None:
+    """Write the CSV the minimal contract reads, at ``<workdir>/in/customers.csv``."""
+    source = Path(workdir) / "in"
+    source.mkdir(parents=True, exist_ok=True)
+    rows = ["id,name,city", "1,Ada,Leeds", "2,Grace,Bath", "3,Alan,York"]
+    (source / "customers.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")

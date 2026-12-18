@@ -1,0 +1,887 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""Snowflake access governance: grants, column masks and row filters from the portable contract.
+
+Three parts of a contract's access intent reach Snowflake here, each as OpenTofu resources the
+provider owns, so a later ``fluid apply`` finds nothing to do and removes what the contract no
+longer declares:
+
+* ``accessPolicy.grants[]`` and the expose's ``policy.authz.readers`` and ``writers``: a
+  ``snowflake_grant_privileges_to_account_role`` per role on the expose's table or view, with
+  the privileges ``fluid policy compile`` gives its permissions
+  (:func:`~fluid_build.policy.compiler.snowflake_table_privileges`; a reader reads, a writer
+  writes), and ``USAGE`` on the database and schema this module creates, which a role needs to
+  reach the table at all. A container the product only references belongs to the platform
+  team: its ``USAGE`` is theirs.
+* ``policy.authz.columnRestrictions[]``: a masking policy per restricted column, applied
+  through ``snowflake_table_column_masking_policy_application``. ``deny`` shows the column as
+  NULL; ``mask`` shows it masked (``last_four``, ``first_four`` or ``nullify``). ``allow``
+  is refused: a policy names the roles it covers, never the ones it does not know.
+* ``policy.authz.rowFilters[]``: one row access policy per table, attached through the table's
+  ``row_access_policy`` block. A reader no filter names reads every row, and a role that is
+  in several filtered principals reads the union of their predicates.
+
+The rules are the ones the other clouds follow (:mod:`fluid_build.iac.column_access`,
+:mod:`fluid_build.iac.row_access`, and Databricks' column masks and row filter in
+``databricks_access``): a restriction names the roles it covers and touches no other, so the
+role that owns the table and the build that writes it keep reading what they wrote (unless
+they hold a covered role), and a restriction never grants access.
+
+Principals are logical and resolve to roles through ``binding.principals``; a binding with none
+takes a principal written ``role:<NAME>`` as that role (:func:`~fluid_build.iac.principals.resolve_principal`), the reading
+``fluid verify`` uses to check the result. Membership is ``IS_ROLE_IN_SESSION``: a role that
+holds a covered role through the role hierarchy, and is active in the session, is covered too.
+
+A predicate is contract text that becomes a policy body, so it is parsed (sqlglot, Snowflake
+dialect), checked against the allowlist of ``databricks_access.render_predicate``, which this
+module shares, and written back from the tree with each column replaced by the policy's
+argument, never spliced.
+
+Refused, never emitted as written: a customer-managed key on a binding (``binding.encryption``;
+Snowflake keys are an account setting, Tri-Secret Secure on Business Critical or higher), a
+declared ``policy.privacy.masking`` (nothing applies it on Snowflake), a restriction or filter on
+a view or an Iceberg table, and a grant Snowflake would apply wider than written or not at all:
+one with ``conditions`` (a Snowflake grant has none), one whose permissions name no table
+privilege (``admin``, ``manage``, ``create``, an unknown word, or none), and one scoped to an
+expose the contract does not have.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from ...policy.compiler import SnowflakePermissionError, snowflake_table_privileges
+from ...providers._access_grants import read_grant_scope
+from ..access import expose_id_of, grants_covering, normalize_access_grants
+from ..base import UnsupportedBindingError
+from ..column_access import ALLOW, DENY, MASK, MASK_RULES, authz_principals, restrictions_for
+from ..masking_gate import declared_masking_columns
+from ..naming import safe_ident, tofu_ref, unique_ident
+from ..principals import SNOWFLAKE, grant_key, principal_map, resolve_principal
+from ..provider_match import is_cloud
+from ..row_access import row_filters_for
+from .databricks_access import MASK_STRICTNESS, render_predicate
+
+#: Text a mask leaves in front of (or after) the last (or first) four characters.
+_MASK_TEXT = "XXXXX"
+
+#: The argument every masking policy takes, and the prefix of a row access policy's. Written
+#: upper case: Snowflake stores an unquoted name upper case, so the body finds it either way.
+_VALUE_ARG = "VAL"
+_COLUMN_ARG = "COL_"
+
+#: Policy names this module creates start with these, so a policy a person made is never one of
+#: ours.
+MASK_PREFIX = "FLUID_MASK_"
+ROW_FILTER_PREFIX = "FLUID_RF_"
+
+_STRING_TYPES = ("VARCHAR", "STRING", "TEXT", "CHAR", "CHARACTER", "NVARCHAR")
+
+#: The order Snowflake lists a grant's privileges in: changes first, then the read.
+_PRIVILEGE_ORDER = ("INSERT", "UPDATE", "DELETE", "SELECT")
+
+
+def _refusal(kind: str, message: str, *remediation: str) -> UnsupportedBindingError:
+    return UnsupportedBindingError(f"snowflake-{kind}", message, tuple(remediation))
+
+
+# ── results ────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class GrantSpec:
+    """The privileges one role holds on one table or view."""
+
+    role: str
+    privileges: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class MaskSpec:
+    """A masking policy and the column it protects."""
+
+    column: str
+    policy: str
+    column_type: str
+    body: str
+
+
+@dataclass(frozen=True)
+class RowPolicySpec:
+    """A row access policy: its arguments (name, type) and the table columns they bind to."""
+
+    policy: str
+    arguments: Tuple[Tuple[str, str], ...]
+    columns: Tuple[str, ...]
+    body: str
+
+
+@dataclass(frozen=True)
+class ExposeGovernance:
+    grants: Tuple[GrantSpec, ...] = ()
+    masks: Tuple[MaskSpec, ...] = ()
+    row_policy: Optional[RowPolicySpec] = None
+
+    @property
+    def empty(self) -> bool:
+        return not (self.grants or self.masks or self.row_policy)
+
+
+# ── names and SQL text ─────────────────────────────────────────────────
+
+
+def _literal(text: str) -> str:
+    """A Snowflake string literal: backslash and quote are the two characters it escapes."""
+    return "'" + text.replace("\\", "\\\\").replace("'", "''") + "'"
+
+
+def _member(role: str) -> str:
+    """Whether the session holds ``role``. Snowflake reads the argument as an identifier, so the
+    role is quoted: it keeps the stored case, as the grant to the role does. Unquoted, a role
+    named ``Analysts`` is looked up as ``ANALYSTS``, never found, and the policy covers nobody."""
+    return f"IS_ROLE_IN_SESSION({_literal(chr(34) + role + chr(34))})"
+
+
+def _any_member(roles: Sequence[str]) -> str:
+    return "(" + " OR ".join(sorted({_member(role) for role in roles})) + ")"
+
+
+def _policy_name(prefix: str, table: str, column: Optional[str], seed: str) -> str:
+    """``<prefix><TABLE>[_<COLUMN>]_<hash8>``: stable for one definition's shape.
+
+    The hash is of the table, the column and the policy's argument signature: a changed
+    signature is a new name, so the new policy exists before the old one, which the table or
+    column still uses, is dropped.
+    """
+    stem = re.sub(r"[^A-Za-z0-9_]", "_", f"{table}_{column}" if column else table).upper()
+    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:8].upper()
+    return f"{prefix}{stem[:96]}_{digest}"
+
+
+def _mask_value(rule: str) -> str:
+    """The masked value of the policy's ``VAL``, for a rule."""
+    if rule == "nullify":
+        return "NULL"
+    shown = (
+        f"CONCAT('{_MASK_TEXT}', RIGHT({_VALUE_ARG}, 4))"
+        if rule == "last_four"
+        else f"CONCAT(LEFT({_VALUE_ARG}, 4), '{_MASK_TEXT}')"
+    )
+    return (
+        f"CASE WHEN {_VALUE_ARG} IS NULL THEN NULL "
+        f"WHEN LENGTH({_VALUE_ARG}) <= 4 THEN '{_MASK_TEXT}' ELSE {shown} END"
+    )
+
+
+def _is_text(column_type: str) -> bool:
+    return column_type.strip().upper().split("(", 1)[0].strip() in _STRING_TYPES
+
+
+# ── refusals that hold before anything is compiled ─────────────────────
+
+
+def _where(exposure: Mapping[str, Any], index: int) -> str:
+    return f"exposes[{exposure.get('exposeId') or index}]"
+
+
+def binding_refusals(exposure: Mapping[str, Any], index: int) -> List[UnsupportedBindingError]:
+    """What a Snowflake binding declares that nothing here applies: a key, and masking."""
+    out: List[UnsupportedBindingError] = []
+    where = _where(exposure, index)
+    binding = exposure.get("binding") or {}
+    encryption = binding.get("encryption") if isinstance(binding, Mapping) else None
+    # The schema defaults an encryption block's ``kms`` to ``product``, so a block that names
+    # no ``kms`` declares a key too.
+    kms = encryption.get("kms", "product") if isinstance(encryption, Mapping) else encryption
+    if kms not in (None, "", "none"):
+        out.append(
+            _refusal(
+                "customer-key-unmapped",
+                f"{where} declares binding.encryption, a customer-managed key. Snowflake "
+                "encrypts a table with keys it manages. A key of the customer's own is "
+                "Tri-Secret Secure, which needs the Business Critical edition or higher and is "
+                "set up for the whole account with Snowflake, not on a table, so nothing here "
+                "can apply it.",
+                "Remove binding.encryption from this Snowflake binding.",
+                "Enable Tri-Secret Secure for the account (Business Critical edition) "
+                "through Snowflake support; every table in the account then uses it.",
+            )
+        )
+    columns = declared_masking_columns(exposure)
+    if columns is not None:
+        named = f" ({', '.join(columns)})" if columns else ""
+        out.append(
+            _refusal(
+                "masking-unapplied",
+                f"{where} declares policy.privacy.masking{named}, and nothing applies it on "
+                "Snowflake: forge-cli's acquisition runner masks only while it lands rows from "
+                "DuckDB, and it does not write Snowflake tables. Applied anyway, the table "
+                "would hold the values the contract promises to mask.",
+                "Declare policy.authz.columnRestrictions with access: mask instead; each "
+                "becomes a Snowflake masking policy on the column.",
+                "Or remove policy.privacy.masking, and treat the columns in the build that "
+                "writes the table.",
+            )
+        )
+    return out
+
+
+# ── compile ────────────────────────────────────────────────────────────
+
+
+def _resolver(binding: Mapping[str, Any], where: str):
+    """Logical principal to roles. ``binding.principals`` is read when the first principal
+    needs it, so a contract that names no principal is never refused for the field."""
+    loaded: List[Any] = []
+
+    def resolve(principal: str, at: str) -> Tuple[str, ...]:
+        if not loaded:
+            loaded.append(principal_map(binding))
+        return resolve_principal(principal, loaded[0], platform=SNOWFLAKE, where=at or where)
+
+    return resolve
+
+
+def shared_table_refusal(where: str, other: str) -> UnsupportedBindingError:
+    """Two exposes write one Snowflake table and one of them declares access."""
+    return _refusal(
+        "shared-table-governance",
+        f"{where} and {other} write the same Snowflake table, and one of them declares "
+        "accessPolicy grants, column restrictions or row filters. Each expose builds its own "
+        "table, so one would replace the policies the other declares and the table would be "
+        "readable without them.",
+        "Declare the access once, on a single expose of the table, or write the exposes to "
+        "different tables.",
+    )
+
+
+def is_governed(held: Any) -> bool:
+    """Whether ``held`` (a resource body already emitted) is one this module wrote: a policy
+    named with its prefixes, or a grant on a table or view the module references."""
+    if not isinstance(held, Mapping):
+        return False
+    name = str(held.get("name") or "")
+    if name.startswith((MASK_PREFIX, ROW_FILTER_PREFIX)):
+        return True
+    target = held.get("on_schema_object")
+    return isinstance(target, Mapping) and str(target.get("object_name", "")).startswith("${")
+
+
+def governed_clash(key: str) -> UnsupportedBindingError:
+    """Another emitter's resource would take the name of one this module wrote."""
+    return _refusal(
+        "governance-key-clash",
+        f"a security.policies or security.access_control entry resolves to the resource {key!r}, "
+        "which holds a grant, mask or row filter derived from accessPolicy or policy.authz. "
+        "Written as it is, it would replace that one and leave the declared restriction unapplied.",
+        "Rename the policy or give the contract a different id.",
+    )
+
+
+def _put(section: Dict[str, Any], key: str, body: Dict[str, Any]) -> None:
+    """Set ``section[key]``. A key already holding something else is two resources sharing a
+    name: one would silently replace the other, so refuse."""
+    held = section.get(key)
+    if held is not None and held != body:
+        raise _refusal(
+            "governance-key-clash",
+            f"two Snowflake policies or grants of this product resolve to the resource {key!r} "
+            "and differ, so one would replace the other.",
+            "Rename a column, role or table so the two no longer share a name.",
+        )
+    section[key] = body
+
+
+def _grant_principal(grant: Any) -> str:
+    """The key a grant's principal is resolved by: the principal as written when it says
+    ``role:`` (``fluid verify`` reads it so), else its type and name."""
+    return grant.principal if grant.principal.lower().startswith("role:") else grant_key(grant)
+
+
+#: ``policy.authz`` lists that grant on their expose, and the permission each stands for.
+AUTHZ_GRANTS = (("readers", "read"), ("writers", "write"))
+
+
+def _permission_refusal(at: str, principal: str, exc: SnowflakePermissionError):
+    """A grant whose permissions name no Snowflake table privilege; the message says which
+    to use instead."""
+    return _refusal("permission-unmapped", f"{at} ({principal}) {exc}.")
+
+
+def _select_only_refusal(where: str, declared: str) -> UnsupportedBindingError:
+    """A grant that names only changes on a relation that takes ``SELECT`` only."""
+    return _refusal(
+        "grant-select-only",
+        f"{where} is a Snowflake view or an Iceberg table, which this module grants SELECT "
+        f"only, and {declared} names only insert, so it would grant nothing there.",
+        "Scope the grant with resources to the table exposes, or add read to its permissions.",
+    )
+
+
+def external_catalog_authz_refusals(
+    exposure: Mapping[str, Any], where: str
+) -> List[UnsupportedBindingError]:
+    """``policy.authz.readers`` and ``writers`` of an Iceberg expose in a Glue or REST catalog:
+    the module creates no table for it (its build creates it through the catalog-linked
+    database), so they could not be granted. Refused, as its ``accessPolicy`` grants are
+    (``snowflake_bindings.external_catalog_access_refusal``)."""
+    from fluid_build.providers._iceberg_catalog import binding_catalog_kind, catalog_kind_info
+
+    from .snowflake_platform import is_snowflake_cataloged, is_snowflake_iceberg
+
+    binding = exposure.get("binding")
+    if not isinstance(binding, Mapping):
+        return []
+    if not is_snowflake_iceberg(binding) or is_snowflake_cataloged(binding):
+        return []
+    named = [f"policy.authz.{key}" for key, _ in AUTHZ_GRANTS if authz_principals(exposure, key)]
+    if not named:
+        return []
+    catalog = catalog_kind_info(binding_catalog_kind(binding)).name
+    return [
+        _refusal(
+            "iceberg-external-catalog-access",
+            f"{where} is an Iceberg table in a {catalog} catalog: the module creates no table "
+            f"for it, so its {' and '.join(named)} cannot be granted.",
+            "Grant on the table after the build, or remove them.",
+        )
+    ]
+
+
+def has_snowflake_expose(contract: Mapping[str, Any]) -> bool:
+    """Whether any expose of ``contract`` is bound to Snowflake."""
+    return any(
+        isinstance(e, Mapping)
+        and isinstance(e.get("binding"), Mapping)
+        and is_cloud(e["binding"], "snowflake")
+        for e in contract.get("exposes") or []
+    )
+
+
+def contract_refusals(contract: Mapping[str, Any]) -> List[UnsupportedBindingError]:
+    """What the contract as a whole declares that a Snowflake grant would not apply as
+    written (:func:`grant_scope_refusals`); none when no expose is bound to Snowflake."""
+    return grant_scope_refusals(contract) if has_snowflake_expose(contract) else []
+
+
+#: ``binding.format`` values of an Iceberg table, as the Snowflake emitter reads them.
+ICEBERG_FORMATS = ("iceberg", "iceberg_table")
+
+
+def grants_select_only(binding: Mapping[str, Any]) -> bool:
+    """Whether an expose's relation takes ``SELECT`` only here: a view, or an Iceberg table
+    (the emitter's ``is_table`` is false for both)."""
+    fmt = str(binding.get("format") or "").lower() if isinstance(binding, Mapping) else ""
+    return fmt == "snowflake_view" or fmt in ICEBERG_FORMATS
+
+
+def raw_grant_refusals(
+    contract: Mapping[str, Any], exposure: Mapping[str, Any], where: str
+) -> List[UnsupportedBindingError]:
+    """What the ``accessPolicy.grants`` that cover ``exposure`` declare and a Snowflake grant
+    would apply wider than written, or not at all: ``conditions``, which no Snowflake grant
+    has (it would be unconditional), and permissions that name no table privilege, or none
+    (policy compile used to read either as ``SELECT``, and apply granted nothing for none).
+    Read from the contract as written: the normalized grants drop a grant with no
+    permissions and keep no conditions."""
+    policy = contract.get("accessPolicy")
+    entries = policy.get("grants") if isinstance(policy, Mapping) else None
+    if not isinstance(entries, list):
+        return []
+    expose_id = expose_id_of(exposure)
+    out: List[UnsupportedBindingError] = []
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, Mapping) or not entry.get("principal"):
+            continue
+        if not read_grant_scope(entry.get("resources")).covers(expose_id):
+            continue
+        at = f"accessPolicy.grants[{i}]"
+        principal = str(entry.get("principal"))
+        if entry.get("conditions"):
+            out.append(
+                _refusal(
+                    "grant-conditions-unmapped",
+                    f"{at} ({principal}) has conditions, which a Snowflake grant cannot "
+                    f"express: on {where} the grant would be unconditional.",
+                    "Remove conditions from grants that cover a Snowflake expose, or scope the "
+                    "grant with resources to the exposes that can enforce them.",
+                )
+            )
+        try:
+            snowflake_table_privileges(entry.get("permissions"))
+        except SnowflakePermissionError as exc:
+            out.append(_permission_refusal(at, principal, exc))
+    return out
+
+
+def grant_scope_refusals(contract: Mapping[str, Any]) -> List[UnsupportedBindingError]:
+    """``accessPolicy`` grants scoped to an ``exposeId`` no expose of the contract has: on
+    Snowflake the grant would apply nowhere, and only ``fluid policy compile`` said so."""
+    policy = contract.get("accessPolicy")
+    entries = policy.get("grants") if isinstance(policy, Mapping) else None
+    if not isinstance(entries, list):
+        return []
+    known = {
+        expose_id_of(exposure)
+        for exposure in contract.get("exposes") or ()
+        if isinstance(exposure, Mapping)
+    }
+    out: List[UnsupportedBindingError] = []
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, Mapping):
+            continue
+        unknown = sorted(read_grant_scope(entry.get("resources")).expose_ids - known)
+        if unknown:
+            out.append(
+                _refusal(
+                    "grant-scope-unmapped",
+                    f"accessPolicy.grants[{i}] ({entry.get('principal')}) is scoped to exposeId "
+                    f"{', '.join(repr(u) for u in unknown)}, which no expose of this contract "
+                    "has, so it would grant nothing there.",
+                    "Correct the exposeId in resources, or remove that resource.",
+                )
+            )
+    return out
+
+
+def compile_grants(
+    contract: Mapping[str, Any],
+    exposure: Mapping[str, Any],
+    index: int,
+    *,
+    is_table: bool = True,
+) -> Tuple[GrantSpec, ...]:
+    """The privileges each role holds on the expose, from ``accessPolicy`` and the expose's
+    ``policy.authz.readers`` and ``writers``. A view takes ``SELECT`` only: Snowflake refuses a
+    change on it."""
+    where = _where(exposure, index)
+    binding = exposure.get("binding") or {}
+    resolve = _resolver(binding, where)
+    held: Dict[str, set] = {}
+
+    def hold(privileges: Sequence[str], roles: Sequence[str], declared: str) -> None:
+        if not is_table:
+            privileges = [p for p in privileges if p == "SELECT"]
+            if not privileges:
+                raise _select_only_refusal(where, declared)
+        for role in roles:
+            held.setdefault(role, set()).update(privileges)
+
+    for grant in grants_covering(normalize_access_grants(contract), exposure):
+        try:
+            privileges = snowflake_table_privileges(grant.permissions)
+        except SnowflakePermissionError as exc:  # a grant only the legacy surface declares
+            raise _permission_refusal(f"{where} accessPolicy", grant.principal, exc) from exc
+        declared = f"the accessPolicy grant to {grant.principal}"
+        hold(privileges, resolve(_grant_principal(grant), f"{where} accessPolicy"), declared)
+    for key, permission in AUTHZ_GRANTS:
+        for principal in authz_principals(exposure, key):
+            at = f"{where}.policy.authz.{key}"
+            hold(snowflake_table_privileges([permission]), resolve(principal, at), at)
+    return tuple(
+        GrantSpec(role, tuple(p for p in _PRIVILEGE_ORDER if p in held[role]))
+        for role in sorted(held)
+    )
+
+
+def compile_governance(
+    contract: Mapping[str, Any],
+    exposure: Mapping[str, Any],
+    index: int,
+    *,
+    columns: Sequence[Tuple[str, str]],
+    table: str,
+    is_table: bool = True,
+) -> ExposeGovernance:
+    """The expose's grants, column masks and row filter. Raises :class:`UnsupportedBindingError`.
+
+    ``columns`` is the table's ``(name, Snowflake type)`` in order, ``table`` its name, which
+    the policy names carry. Nothing a contract declares is dropped: what Snowflake cannot
+    express is refused.
+    """
+    where = _where(exposure, index)
+    refusals = (
+        binding_refusals(exposure, index)
+        + raw_grant_refusals(contract, exposure, where)
+        + external_catalog_authz_refusals(exposure, where)
+    )
+    if refusals:
+        raise refusals[0]
+    binding = exposure.get("binding") or {}
+    resolve = _resolver(binding, where)
+    types = {name: str(kind) for name, kind in columns}
+    lower = {name.lower(): name for name in types}
+    try:
+        restrictions = restrictions_for(exposure, index, rule_per_principal=True)
+    except UnsupportedBindingError as exc:
+        raise _refusal("column-restriction-invalid", f"{where}: {exc}", *exc.remediation) from exc
+    try:
+        filters = row_filters_for(exposure, index, dialect="snowflake")
+    except UnsupportedBindingError as exc:
+        raise _refusal("row-filter-invalid", f"{where}: {exc}", *exc.remediation) from exc
+    if (restrictions or filters) and len(lower) != len(types):
+        twins = sorted(n for n in types if sum(m.lower() == n.lower() for m in types) > 1)
+        raise _refusal(
+            "column-names-collide",
+            f"{where} declares columns that differ only by case ({', '.join(twins)}), and a "
+            "restriction or a row filter names a column by its text, which Snowflake would "
+            "read as either.",
+            "Rename one of the columns, or declare no restriction or filter on this expose.",
+        )
+    grants = compile_grants(contract, exposure, index, is_table=is_table)
+    if (restrictions or filters) and not is_table:
+        raise _refusal(
+            "governance-unmapped",
+            f"{where} declares policy.authz.columnRestrictions or rowFilters on a Snowflake "
+            "view or an Iceberg table, or on an expose with no location.database and "
+            "location.schema (no table is provisioned for it), which this emitter does not "
+            "protect: applied anyway, the relation would be readable without the mask or filter "
+            "the contract promises.",
+            "Put the restriction on a Snowflake table expose, or remove it from this expose "
+            "and grant access with accessPolicy.",
+        )
+    masks = _compile_masks(where, table, types, lower, restrictions, resolve)
+    row_policy = _compile_row_filter(where, table, types, lower, filters, resolve)
+    if row_policy is not None:
+        clash = [m.column for m in masks if m.column in row_policy.columns]
+        if clash:
+            column = clash[0]
+            restricted_by = next(
+                i
+                for i, r in enumerate(restrictions)
+                if column in {lower[c.lower()] for c in r.columns}
+            )
+            filtered_by = next(
+                i for i, f in enumerate(filters) if column in {lower[c.lower()] for c in f.columns}
+            )
+            raise _refusal(
+                "row-filter-masked-column",
+                f"{where}.policy.authz.rowFilters[{filtered_by}] reads {column}, which "
+                f"{where}.policy.authz.columnRestrictions[{restricted_by}] restricts with a "
+                "masking policy. Snowflake does not let a row access policy read a column "
+                "that a masking policy protects, so the table would not apply.",
+                f"Filter on a column no restriction names, or remove the restriction on {column}.",
+            )
+    return ExposeGovernance(grants=grants, masks=masks, row_policy=row_policy)
+
+
+def _compile_masks(
+    where: str,
+    table: str,
+    types: Mapping[str, str],
+    lower: Mapping[str, str],
+    restrictions: Sequence[Any],
+    resolve,
+) -> Tuple[MaskSpec, ...]:
+    hidden: Dict[str, set] = {}
+    masked: Dict[str, Dict[str, set]] = {}
+    for i, restriction in enumerate(restrictions):
+        at = f"{where}.policy.authz.columnRestrictions[{i}]"
+        if restriction.access == ALLOW:
+            raise _refusal(
+                "column-allow-unmapped",
+                f"{at} is access: allow. An allow list would hide the column from every "
+                "role it does not name, the table's owner and its pipelines included, and "
+                "Snowflake has no grant that expresses it: a masking policy can only name "
+                "the roles it covers, so a role it does not know would read the column.",
+                "Use access: deny for the roles that must not read the columns, or "
+                "access: mask to let them read them masked.",
+            )
+        if restriction.access == MASK and restriction.mask not in MASK_RULES:
+            raise _refusal(
+                "mask-rule",
+                f"{at} masks by {restriction.mask!r}, which is not one of {', '.join(MASK_RULES)}.",
+                "Use last_four, first_four or nullify.",
+            )
+        roles = resolve(restriction.principal, at)
+        for column in restriction.columns:
+            canonical = lower[column.lower()]
+            if restriction.access == DENY:
+                hidden.setdefault(canonical, set()).update(roles)
+            elif restriction.access == MASK:
+                masked.setdefault(canonical, {}).setdefault(restriction.mask, set()).update(roles)
+    out: List[MaskSpec] = []
+    for column, column_type in types.items():  # the table's column order
+        by_rule = {rule: roles for rule, roles in masked.get(column, {}).items() if roles}
+        deny_roles = hidden.get(column, set())
+        if not (deny_roles or by_rule):
+            continue
+        for rule in by_rule:
+            if rule != "nullify" and not _is_text(column_type):
+                raise _refusal(
+                    "mask-type",
+                    f"{where} masks {column} ({column_type}) by {rule}, which masks text.",
+                    "Mask a string column, or use mask: nullify.",
+                )
+        # Strictest first, so a role in several principals gets the strictest rule that
+        # matches: the deny (NULL), then nullify (NULL), then first_four, then last_four.
+        branches: List[str] = []
+        if deny_roles:
+            branches.append(f"WHEN {_any_member(sorted(deny_roles))} THEN NULL")
+        for rule in MASK_STRICTNESS:
+            if rule in by_rule:
+                branches.append(
+                    f"WHEN {_any_member(sorted(by_rule[rule]))} THEN {_mask_value(rule)}"
+                )
+        body = f"CASE {' '.join(branches)} ELSE {_VALUE_ARG} END"
+        out.append(
+            MaskSpec(
+                column=column,
+                policy=_policy_name(MASK_PREFIX, table, column, f"{table}.{column}.{column_type}"),
+                column_type=column_type,
+                body=body,
+            )
+        )
+    return tuple(out)
+
+
+def _compile_row_filter(
+    where: str,
+    table: str,
+    types: Mapping[str, str],
+    lower: Mapping[str, str],
+    filters: Sequence[Any],
+    resolve,
+) -> Optional[RowPolicySpec]:
+    if not filters:
+        return None
+    active = []
+    for i, entry in enumerate(filters):
+        at = f"{where}.policy.authz.rowFilters[{i}]"
+        roles = resolve(entry.principal, at)
+        if roles:
+            active.append((entry, at, roles))
+        else:
+            # Mapped to no role on Snowflake: nothing to restrict there, but the predicate is
+            # still judged, so a refusal does not depend on the environment's mapping.
+            render_predicate(
+                entry.where, lower, at, types, dialect="snowflake", column_name=lambda c: "X"
+            )
+    if not active:
+        return None
+    # The table's ``row_access_policy.on`` is a set, which the provider writes in column-name
+    # order whatever order it is given. The arguments must follow that order, so they are
+    # numbered in it.
+    columns = tuple(
+        sorted({lower[c.lower()] for entry, _at, _roles in active for c in entry.columns})
+    )
+    argument_of: Dict[str, str] = {c: f"{_COLUMN_ARG}{i}" for i, c in enumerate(columns, 1)}
+    parts: List[Tuple[str, str]] = []
+    everyone: List[str] = []
+    for entry, at, roles in active:
+        sql, _used = render_predicate(
+            entry.where, lower, at, types, dialect="snowflake", column_name=argument_of.__getitem__
+        )
+        everyone.extend(roles)
+        parts.append((_any_member(sorted(roles)), sql))
+    arguments = tuple((argument_of[c], types[c]) for c in columns)
+    body = " OR ".join(
+        [f"NOT {_any_member(everyone)}"]
+        + [f"({member} AND ({predicate}))" for member, predicate in sorted(parts)]
+    )
+    signature = ",".join(f"{column}:{types[column]}" for column in columns)
+    return RowPolicySpec(
+        policy=_policy_name(ROW_FILTER_PREFIX, table, None, f"{table}|{signature}"),
+        arguments=arguments,
+        columns=columns,
+        body=body,
+    )
+
+
+# ── emit ───────────────────────────────────────────────────────────────
+
+
+def emit_governance(
+    resources: Dict[str, Any],
+    spec: ExposeGovernance,
+    *,
+    cid: str,
+    kind: str,
+    key: str,
+    database: Any,
+    schema: Any,
+    db_key: Optional[str],
+    sc_key: Optional[str],
+) -> None:
+    """Write ``spec`` into ``resources``: policies, their attachment and the grants.
+
+    ``kind`` and ``key`` name the table or view resource (``snowflake_table``,
+    ``snowflake_view``); ``database`` and ``schema`` are what the module's other resources use
+    for them (a reference, or a literal name for a container the product only references).
+    ``db_key`` and ``sc_key`` name the database and schema resources the module creates, ``None``
+    for a referenced one.
+    """
+    relation = tofu_ref(f"{kind}.{key}.fully_qualified_name")
+    for mask in spec.masks:
+        policy_key = safe_ident(f"{cid}_{key}_{mask.policy}")
+        _put(
+            resources.setdefault("snowflake_masking_policy", {}),
+            policy_key,
+            {
+                "name": mask.policy,
+                "database": database,
+                "schema": schema,
+                "argument": [{"name": _VALUE_ARG, "type": mask.column_type}],
+                "return_data_type": mask.column_type,
+                "body": mask.body,
+                # A changed signature is a new name: the new policy exists before the old one,
+                # which the column still uses, is dropped.
+                "lifecycle": {"create_before_destroy": True},
+            },
+        )
+        _put(
+            resources.setdefault("snowflake_table_column_masking_policy_application", {}),
+            unique_ident(f"{cid}_{key}_mask_{mask.column}"),
+            {
+                "table": relation,
+                "column": mask.column,
+                "masking_policy": tofu_ref(
+                    f"snowflake_masking_policy.{policy_key}.fully_qualified_name"
+                ),
+            },
+        )
+    row = spec.row_policy
+    if row is not None:
+        policy_key = safe_ident(f"{cid}_{key}_{row.policy}")
+        _put(
+            resources.setdefault("snowflake_row_access_policy", {}),
+            policy_key,
+            {
+                "name": row.policy,
+                "database": database,
+                "schema": schema,
+                "argument": [{"name": name, "type": kind_} for name, kind_ in row.arguments],
+                "body": row.body,
+                "lifecycle": {"create_before_destroy": True},
+            },
+        )
+        resources[kind][key]["row_access_policy"] = [
+            {
+                "policy_name": tofu_ref(
+                    f"snowflake_row_access_policy.{policy_key}.fully_qualified_name"
+                ),
+                "on": list(row.columns),
+            }
+        ]
+    object_type = {"snowflake_view": "VIEW", "snowflake_iceberg_table": "ICEBERG TABLE"}.get(
+        kind, "TABLE"
+    )
+    for grant in spec.grants:
+        role = grant.role
+        grants = resources.setdefault("snowflake_grant_privileges_to_account_role", {})
+        _put(
+            grants,
+            unique_ident(f"{cid}_{key}_access_{role}"),
+            {
+                "account_role_name": role,
+                "privileges": list(grant.privileges),
+                "on_schema_object": {"object_type": object_type, "object_name": relation},
+            },
+        )
+        # A role reaches the table only through USAGE on its database and schema. Those the
+        # product only references belong to the platform team, whose grants they are.
+        if db_key is not None:
+            grants[unique_ident(f"{cid}_usage_db_{role}_{db_key}")] = {
+                "account_role_name": role,
+                "privileges": ["USAGE"],
+                "on_account_object": {
+                    "object_type": "DATABASE",
+                    "object_name": tofu_ref(f"snowflake_database.{db_key}.name"),
+                },
+            }
+        if sc_key is not None:
+            grants[unique_ident(f"{cid}_usage_schema_{role}_{sc_key}")] = {
+                "account_role_name": role,
+                "privileges": ["USAGE"],
+                "on_schema": {
+                    "schema_name": tofu_ref(f"snowflake_schema.{sc_key}.fully_qualified_name")
+                },
+            }
+
+
+# ── validate ───────────────────────────────────────────────────────────
+
+
+def validate_snowflake_governance(
+    contract: Mapping[str, Any],
+    tables: Mapping[int, Tuple[str, Sequence[Tuple[str, str]]]],
+    relations: Optional[Mapping[int, str]] = None,
+) -> Tuple[List[str], List[str]]:
+    """``(errors, warnings)``: what the emitter would refuse about the contract's Snowflake
+    exposes: every refusal of a binding, the first of each expose's compile, and two exposes
+    that write one table when either declares access. ``tables`` is
+    ``{index in exposes: (table name, columns)}`` for the exposes written as tables;
+    ``relations`` is ``{index: identity of the relation it writes}``."""
+    errors: List[str] = [
+        f"{exc} {' '.join(exc.remediation)}".strip() for exc in contract_refusals(contract)
+    ]
+    declared: Dict[int, bool] = {}
+    for index, exposure in enumerate(contract.get("exposes") or []):
+        binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
+        if not isinstance(binding, Mapping) or not is_cloud(binding, "snowflake"):
+            continue
+        expose_id = str(exposure.get("exposeId") or exposure.get("id") or "?")
+        found = binding_refusals(exposure, index)
+        declared[index] = bool(found)
+        if not found:
+            table = tables.get(index)
+            try:
+                spec = compile_governance(
+                    contract,
+                    exposure,
+                    index,
+                    columns=table[1] if table else (),
+                    table=table[0] if table else expose_id,
+                    is_table=table is not None,
+                )
+                declared[index] = not spec.empty
+            except UnsupportedBindingError as exc:
+                found = [exc]
+                declared[index] = True
+        for exc in found:
+            errors.append(f"{exc} {' '.join(exc.remediation)}".strip())
+    first: Dict[str, int] = {}
+    for index, identity in sorted((relations or {}).items()):
+        if index not in declared:
+            continue
+        if identity not in first:
+            first[identity] = index
+            continue
+        earlier = first[identity]
+        if declared[index] or declared[earlier]:
+            exposes = contract.get("exposes") or []
+            exc = shared_table_refusal(
+                _where(exposes[index], index), _where(exposes[earlier], earlier)
+            )
+            errors.append(f"{exc} {' '.join(exc.remediation)}".strip())
+    return errors, []
+
+
+__all__ = [
+    "AUTHZ_GRANTS",
+    "ExposeGovernance",
+    "ICEBERG_FORMATS",
+    "GrantSpec",
+    "MASK_PREFIX",
+    "MaskSpec",
+    "ROW_FILTER_PREFIX",
+    "RowPolicySpec",
+    "binding_refusals",
+    "compile_governance",
+    "compile_grants",
+    "contract_refusals",
+    "external_catalog_authz_refusals",
+    "grant_scope_refusals",
+    "grants_select_only",
+    "has_snowflake_expose",
+    "raw_grant_refusals",
+    "emit_governance",
+    "governed_clash",
+    "is_governed",
+    "shared_table_refusal",
+    "validate_snowflake_governance",
+]

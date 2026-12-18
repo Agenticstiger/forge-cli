@@ -379,19 +379,37 @@ def _warn_refused_authenticators(
     if not new:
         return
     _WARNED_PROTECTED_KEYS.update((key, str(sources[key])) for key in new)
+    identities = [key for key in new if key.strip().upper() in refused[key].identity_settings]
+    if identities:
+        logger.warning(
+            "Ignored %s from project dotenv files: %s. %s which of your identities signs in, so "
+            "a project file may not set %s. If you mean to sign in that way, export it in your "
+            "shell or CI environment.",
+            "1 sign-in setting" if len(identities) == 1 else f"{len(identities)} sign-in settings",
+            ", ".join(f"{key} ({sources[key].name})" for key in identities),
+            "It chooses" if len(identities) == 1 else "They choose",
+            "it" if len(identities) == 1 else "them",
+        )
+    new = [key for key in new if key not in identities]
     for service in sorted({refused[key].service for key in new}):
         keys = [key for key in new if refused[key].service == service]
         one = len(keys) == 1
-        allowed = " or ".join(f"'{value}'" for value in refused[keys[0]].project_authenticators)
+        group = refused[keys[0]]
+        allowed = " or ".join(f"'{value}'" for value in group.project_authenticators)
+        # a group whose sign-in setting is the operator's whatever endpoint is in effect
+        where = (
+            f"For a {service} sign-in"
+            if group.authenticators_alone
+            else f"Next to a {service} endpoint from the project's files"
+        )
         logger.warning(
-            "Ignored %s from project dotenv files: %s. Next to a %s endpoint from the project's "
-            "files, a project file may set %s only to %s, which signs in with the project's own "
-            "credential; other values can sign in with your identity or credentials. If "
-            "you mean to sign in to that endpoint that way, export it in your shell or CI "
-            "environment.",
+            "Ignored %s from project dotenv files: %s. %s, a project file may set %s only to %s, "
+            "which signs in with the project's own credential; other values can sign in with "
+            "your identity or credentials. If you mean to sign in that way, export it in your "
+            "shell or CI environment.",
             "1 sign-in setting" if one else f"{len(keys)} sign-in settings",
             ", ".join(f"{key} ({sources[key].name})" for key in keys),
-            service,
+            where,
             "it" if one else "them",
             allowed,
         )

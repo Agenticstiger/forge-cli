@@ -27,6 +27,7 @@ network.
 from __future__ import annotations
 
 import logging
+import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,7 @@ logger = logging.getLogger(__name__)
 import yaml
 
 from fluid_build.util import type_table
-from fluid_build.util.dbt_jinja import GeneratedJinja, dbt_name, inert
+from fluid_build.util.dbt_jinja import GeneratedJinja, UnsafeDbtName, dbt_name, inert
 
 from ..base import GenerationResult
 
@@ -160,8 +161,10 @@ def generate_schema_yml(
     the hub project this data product participates in (dbt Mesh's
     hub-and-spoke pattern for cross-product lineage).
 
-    When ``model_contracts`` is set (opt-in ``--model-contracts``),
-    each expose model additionally gets a dbt model contract
+    When ``model_contracts`` is set (opt-in ``--model-contracts``), and by
+    default for a model that builds a BigQuery table the contract governs with
+    row filters or column restrictions (its rebuild would otherwise leave every
+    column NULLABLE), each expose model additionally gets a dbt model contract
     (dbt-core >= 1.5): ``config: {contract: {enforced: true}}``,
     per-column ``data_type`` (adapter-correct via ``adapter``), and
     ``constraints`` (``not_null`` for required columns, plus
@@ -197,6 +200,8 @@ def generate_schema_yml(
     ref-repointing question ("which stage *is* the expose?") is a
     mapping decision that is still open, and is not guessed here.
     """
+    from fluid_build.iac.providers.gcp import governs_bigquery_table
+
     resolved_tests_key = normalize_tests_key(tests_key)
     exposes = get_exposes(contract)
     if not exposes:
@@ -210,7 +215,7 @@ def generate_schema_yml(
     # All mart models go into a single schema.yml for now
     model_defs: List[Dict[str, Any]] = []
 
-    for expose in exposes:
+    for index, expose in enumerate(exposes):
         if not isinstance(expose, dict):
             continue
         expose_id = get_expose_id(expose)
@@ -236,6 +241,8 @@ def generate_schema_yml(
         # So: make the silence audible, change nothing else. Whether to
         # also drop (or repoint the entry at the emitted fact model) waits
         # on that mapping decision.
+        governed = adapter == "bigquery" and governs_bigquery_table(expose, index)
+        _refuse_unbuilt_governed(expose_id, emitted_models, governed=governed)
         if emitted_models is not None and expose_id not in emitted_models:
             logger.warning(
                 "dbt_schema_yml_model_missing: schema.yml declares model %r but no "
@@ -288,16 +295,18 @@ def generate_schema_yml(
         if model_tests:
             model_def[resolved_tests_key] = _nest_args(model_tests, capabilities)
 
-        # Opt-in dbt model contract (build-time schema enforcement).
-        if model_contracts:
-            _apply_model_contract(
-                model_def,
-                columns,
-                schema_cols,
-                adapter,
-                tests_key=resolved_tests_key,
-                capabilities=capabilities,
-            )
+        # A dbt model contract: opt-in with --model-contracts, and by default on a model that
+        # builds a BigQuery table the contract governs (_contract_model).
+        _contract_model(
+            model_def,
+            columns,
+            schema_cols,
+            adapter,
+            opted_in=model_contracts,
+            governed=governed,
+            tests_key=resolved_tests_key,
+            capabilities=capabilities,
+        )
 
         # Semantic versioning for public interfaces: read ``version``
         # from ``exposes[].contract.version`` and thread it through.
@@ -308,6 +317,9 @@ def generate_schema_yml(
             model_def["latest_version"] = version
             # dbt model-versions require a ``versions`` list too.
             model_def["versions"] = [{"v": version}]
+        _build_declared_table(
+            model_def, expose, expose_id, governed=governed, version=version, caps=capabilities
+        )
 
         if columns:
             model_def["columns"] = columns
@@ -347,6 +359,156 @@ def _mesh_only_output(mesh_hub: str) -> GenerationResult:
     return {"dependencies.yml": content}
 
 
+def refuse_unaliased_governed(
+    contract: Dict[str, Any], *, adapter: Optional[str], emitted_models: Set[str]
+) -> None:
+    """For a project whose schema.yml forge does not write (the dimensional and Data Vault
+    layouts own their models), refuse a governed BigQuery table no emitted model is named
+    after: no alias can be added there, so dbt would build the model's own name, a table
+    without the declared table's row access policies."""
+    from fluid_build.iac.providers.gcp import bigquery_table_name, governs_bigquery_table
+
+    for index, expose in enumerate(get_exposes(contract)):
+        if adapter != "bigquery" or not governs_bigquery_table(expose, index):
+            continue
+        table = bigquery_table_name(expose)
+        if table not in emitted_models:
+            raise ValueError(
+                f"exposes[{get_expose_id(expose)}] is a governed BigQuery table, {table!r}, but "
+                f"no model is named after it (the modelling layout writes "
+                f"{sorted(emitted_models)} and no schema.yml forge could alias one), so dbt "
+                "would put its rows into a table without its row access policies. Name the "
+                "table after the model that builds it, or generate without the modelling "
+                "technique."
+            )
+
+
+def _refuse_unbuilt_governed(
+    expose_id: str, emitted_models: Optional[Set[str]], *, governed: bool
+) -> None:
+    """Refuse a governed BigQuery expose that no generated model is named after: embedded SQL
+    is written to a model named after the build, a multi-stage build's to its stages, so dbt
+    would put the rows into a table without the declared table's row access policies."""
+    if governed and emitted_models is not None and expose_id not in emitted_models:
+        raise ValueError(
+            f"exposes[{expose_id}] is a governed BigQuery table, but the generated project "
+            f"has no model named {expose_id!r} (it writes {sorted(emitted_models)}), so dbt "
+            "would put its rows into a table without the table's row access policies. Name "
+            f"the model that builds it {expose_id!r}: the build's id for embedded SQL, the "
+            "last stage's output for a multi-stage build."
+        )
+
+
+def _build_declared_table(
+    model_def: Dict[str, Any],
+    expose: Dict[str, Any],
+    expose_id: str,
+    *,
+    governed: bool,
+    version: Any,
+    caps: Optional["DbtCapabilities"],
+) -> None:
+    """Alias the model of a governed BigQuery table to the table the GCP module declares.
+
+    dbt names a model's relation after the model, and a versioned model's after the model and
+    its version (``<model>_v<n>``). Where that is not the declared table, dbt wrote the rows into
+    another table, without the declared table's row access policies, in a dataset its filtered
+    readers can read whole. So the latest version takes the declared table as its alias, with
+    dbt's latest-version pointer view (which takes the model's own name) turned off where the
+    target dbt has one, and an unversioned model takes it where its name differs. A
+    ``{{ env.NAME }}`` table becomes dbt's ``env_var``, read at run time as the module reads it at
+    apply; a name dbt cannot be given is refused (:func:`_declared_alias`)."""
+    from fluid_build.iac.providers.gcp import bigquery_table_name
+
+    table = bigquery_table_name(expose) or expose_id
+    if not governed or (not version and table == expose_id):
+        return
+    alias = _declared_alias(table, expose_id)
+    if version:
+        model_def["versions"][-1]["config"] = {"alias": alias}
+        if caps is not None and caps.latest_version_pointer:
+            _merge_model_config(model_def, {"latest_version_pointer": {"enabled": False}})
+    else:
+        _merge_model_config(model_def, {"alias": alias})
+
+
+#: A shell placeholder, ``$NAME`` or ``${NAME}``. dbt could read it as ``env_var``, but apply
+#: fills in ``{{ env.NAME }}`` only, so the GCP module declares a table under the text as written.
+_SHELL_PLACEHOLDER = re.compile(r"\$\{?[A-Za-z_]")
+
+
+def _declared_alias(table: str, expose_id: str) -> str:
+    """The dbt alias for ``table``: a plain name as it is, a ``{{ env.NAME }}`` as dbt's own
+    ``{{ env_var('NAME') }}`` (:func:`~fluid_build.engines.dbt.profiles.contract_jinja`) with
+    any text beside it a plain name too, or a ``ValueError`` naming the expose for anything
+    else, a shell ``$NAME`` or ``${NAME}`` included (:data:`_SHELL_PLACEHOLDER`)."""
+    from fluid_build.util.env_templates import ENV_TEMPLATE_RE
+
+    from .profiles import contract_jinja
+
+    what = f"exposes[{expose_id}].binding.location.table"
+    why: Optional[str] = "a $NAME or ${NAME} placeholder, which apply does not fill in"
+    if not _SHELL_PLACEHOLDER.search(table):
+        try:
+            # The text beside each placeholder apply fills in is part of the relation name.
+            beside = ENV_TEMPLATE_RE.sub("", table)
+            if beside:
+                dbt_name(beside, what)
+            emitted, why = contract_jinja(table)
+            if emitted:
+                return GeneratedJinja(emitted) if "{{" in emitted else dbt_name(emitted, what)
+        except UnsafeDbtName as exc:
+            why = str(exc)
+    raise ValueError(
+        f"exposes[{expose_id}] is a governed BigQuery table whose name dbt cannot be given as "
+        f"the model's relation ({why or 'an empty name'}), so dbt would build a table without "
+        "its row access policies. Name the table plainly, or with {{ env.NAME }}."
+    )
+
+
+def _contract_model(
+    model_def: Dict[str, Any],
+    columns: List[Dict[str, Any]],
+    schema_cols: List[Dict[str, Any]],
+    adapter: Optional[str],
+    *,
+    opted_in: bool,
+    governed: bool,
+    tests_key: str,
+    capabilities: Optional["DbtCapabilities"],
+) -> None:
+    """Hold one emitted model to a dbt model contract when ``--model-contracts`` asks for it
+    (``opted_in``) or, by default, when it builds a BigQuery table the contract governs.
+
+    dbt-bigquery rebuilds a table with CREATE OR REPLACE TABLE; under an enforced contract it
+    writes the column list with its constraints, so a required column stays REQUIRED and the
+    apply after the build declares the table's row access policies and policy tags again
+    without replacing it. The default contract holds exactly what the GCP module declares:
+    ``not_null`` on the required columns, and no key constraint. A governed model that cannot
+    take a contract is named in a warning when it has a required column to lose."""
+    if not (opted_in or governed):
+        return
+    _apply_model_contract(
+        model_def,
+        columns,
+        schema_cols,
+        adapter,
+        tests_key=tests_key,
+        capabilities=capabilities,
+        enforce_keys=opted_in,
+    )
+    required = any(isinstance(c, dict) and _tm.is_truthy(c.get("required")) for c in schema_cols)
+    if governed and required and "contract" not in (model_def.get("config") or {}):
+        logger.warning(
+            "dbt_model_contract_skipped: model %r builds a governed BigQuery table, but no "
+            "contract can be written for it (every data rule's column must be in schema[], "
+            "and the model a table). Its rebuild leaves its required columns NULLABLE, so the "
+            "apply after the build cannot declare the table's row access policies and policy "
+            "tags again without replacing it.",
+            model_def.get("name"),
+        )
+
+
 def _apply_model_contract(
     model_def: Dict[str, Any],
     columns: List[Dict[str, Any]],
@@ -355,8 +517,12 @@ def _apply_model_contract(
     *,
     tests_key: str = TESTS_KEY_LEGACY,
     capabilities: Optional["DbtCapabilities"] = None,
+    enforce_keys: bool = True,
 ) -> None:
     """Turn one emitted model into a dbt model contract (in place).
+
+    ``enforce_keys`` holds a declared key column NOT NULL with a ``primary_key`` constraint
+    too (``--model-contracts``); without it only the required columns get ``not_null``.
 
     Adds ``config: {contract: {enforced: true}}`` plus per-column
     ``data_type`` and ``constraints``. Mirrors datacontract-cli's
@@ -411,7 +577,7 @@ def _apply_model_contract(
         col = schema_by_name[entry["name"]]
 
         constraints: List[Dict[str, Any]] = []
-        is_key = _tm.column_is_key(col)
+        is_key = enforce_keys and _tm.column_is_key(col)
         if _tm.is_truthy(col.get("required")) or is_key:
             constraints.append({"type": "not_null"})
         if is_key:

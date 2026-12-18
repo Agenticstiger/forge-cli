@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ._common import CLIError, load_contract_with_overlay
+from ._common import CLIError, check_output_folders, load_contract_with_overlay, write_report
 from ._logging import info
 
 SUBCOMMAND = "dbt-tests"
@@ -157,6 +157,10 @@ def run(args, logger: logging.Logger) -> int:
     contract = load_contract_with_overlay(str(contract_path), getattr(args, "env", None), logger)
     from ..util.dbt_jinja import UnsafeDbtName
 
+    # Each folder a file goes in is checked before that file and the ones after it are
+    # written: a refused one (a link that leads outside the working folder) leaves no tests
+    # behind without their macros.
+    check_output_folders(args.out, getattr(args, "coverage_out", None))
     _check_coverage(contract, args, logger)
     try:
         rendered = render_project_tests(contract, tests_key=_resolve_dbt_tests_key(args, logger))
@@ -200,20 +204,18 @@ def run(args, logger: logging.Logger) -> int:
                 },
             )
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(yaml_text, encoding="utf-8")
+    check_output_folders(*(str(path) for path in (macro_path, combo_path) if path is not None))
+    write_report(str(out_path), yaml_text)
     info(logger, "dbt_tests_written", out=str(out_path), bytes=len(yaml_text))
     if macro_path is not None:
         from ..data_rules._dbt import MACRO
 
-        macro_path.parent.mkdir(parents=True, exist_ok=True)
-        macro_path.write_text(MACRO, encoding="utf-8")
+        write_report(str(macro_path), MACRO)
         info(logger, "dbt_tests_macro_written", out=str(macro_path))
     if combo_path is not None:
         from ..engines.dbt._test_mapping import UNIQUE_COMBINATION_MACRO
 
-        combo_path.parent.mkdir(parents=True, exist_ok=True)
-        combo_path.write_text(UNIQUE_COMBINATION_MACRO, encoding="utf-8")
+        write_report(str(combo_path), UNIQUE_COMBINATION_MACRO)
         info(logger, "dbt_tests_macro_written", out=str(combo_path))
     for skipped in rendered.skipped:
         if skipped.adapters:
@@ -255,8 +257,7 @@ def _check_coverage(contract: Any, args: Any, logger: logging.Logger) -> None:
     if out:
         import json
 
-        Path(out).parent.mkdir(parents=True, exist_ok=True)
-        Path(out).write_text(json.dumps(as_json(rows), indent=2) + "\n", encoding="utf-8")
+        write_report(out, json.dumps(as_json(rows), indent=2) + "\n")
         info(logger, "dbt_tests_coverage_written", out=str(out))
     if not required:
         return
@@ -518,5 +519,5 @@ def _emit_packages_yml(out_path: Path, yaml_text: str, logger: logging.Logger) -
         return
 
     content = render_packages_yml(needed)
-    pkg_path.write_text(content, encoding="utf-8")
+    write_report(str(pkg_path), content)
     info(logger, "dbt_tests_packages_written", out=str(pkg_path), packages=needed)

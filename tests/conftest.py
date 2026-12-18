@@ -9,9 +9,64 @@ Pytest configuration and shared fixtures for FLUID tests.
 import argparse
 import logging
 import os
+import subprocess
+import sys
+import warnings
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+
+# ── DuckDB extensions: installed once, before the xdist workers start ──
+#
+# INSTALL writes an extension into the folder every DuckDB on the machine shares
+# (~/.duckdb/extensions/<version>/<platform>), through a temporary file and its metadata, each
+# locked while it is written. On DuckDB 1.5, a connection that lists the extensions meanwhile
+# reads that metadata too, and fails with "Could not set lock on file
+# ...duckdb_extension.tmp-<uuid>.duckdb_extension.info". The sandbox lists them
+# (duckdb_extensions()) on every connection it opens, so under xdist one worker's first INSTALL
+# failed an unrelated test on another. The controller installs the extensions the suite uses
+# before any worker starts, and a test's INSTALL then finds the extension and writes nothing.
+# The installs run in a child process with a deadline: the first one that fails (no network, no
+# build for this platform) ends them, a repository that does not answer costs at most the
+# deadline, and the tests install what they still need, as before.
+
+#: The DuckDB extensions the suite's tests install. A test that installs another one adds it
+#: here. A connection opened with a TimeZone option installs icu too, even where icu is built
+#: in: pin the zone once connected instead (fluid_build/providers/_duckdb_compat.py).
+_SUITE_DUCKDB_EXTENSIONS = ("httpfs", "sqlite", "postgres", "mysql", "azure", "aws")
+
+#: How long the controller waits for those installs, in seconds.
+_DUCKDB_INSTALL_DEADLINE_S = 60
+
+#: Installs each extension named on its command line, and stops at the first that fails.
+_DUCKDB_INSTALL_SCRIPT = """
+import sys
+
+import duckdb
+
+con = duckdb.connect()
+for name in sys.argv[1:]:
+    con.execute(f"INSTALL {name}")
+"""
+
+
+def pytest_configure(config):
+    """Install the suite's DuckDB extensions in the xdist controller (see above)."""
+    _install_duckdb_extensions_before_workers(config)
+
+
+def _install_duckdb_extensions_before_workers(config) -> None:
+    if hasattr(config, "workerinput") or not getattr(config.option, "numprocesses", 0):
+        return  # a worker, which the controller served, or a run with no workers to race
+    try:
+        subprocess.run(
+            [sys.executable, "-c", _DUCKDB_INSTALL_SCRIPT, *_SUITE_DUCKDB_EXTENSIONS],
+            capture_output=True,
+            timeout=_DUCKDB_INSTALL_DEADLINE_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # the tests install what they still need, as before
 
 
 # ── Root-logger isolation: no test may leak global logging state ──────
@@ -401,6 +456,22 @@ def _hermetic_schema_cache(monkeypatch, _empty_fluid_home):
     monkeypatch.setattr(schema_manager, "default_cache_dir", lambda: folder)
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_composition_cache(monkeypatch, _empty_fluid_home):
+    """No test reads or writes the developer's ``~/.fluid/cache/composition-index``.
+
+    The composition rule keeps what its workspace scan parsed there, one file per workspace. A
+    test's workspace would leave a file in the real home on every run, and a file one test kept
+    would serve the next. The folder is a per-test one (made only when a scan keeps a cache).
+    """
+    import uuid
+
+    from fluid_build.forge import _composition_cache
+
+    folder = _empty_fluid_home / uuid.uuid4().hex / "composition-index"
+    monkeypatch.setattr(_composition_cache, "default_cache_dir", lambda: folder)
+
+
 # What interactive setup writes straight into ``os.environ``: ``set_session_env``
 # exports the provider key it found (``PROVIDER_ENV_VARS``), and a saved Ollama
 # choice sets ``OLLAMA_HOST``. Monkeypatch cannot undo a direct assignment.
@@ -514,6 +585,145 @@ def pytest_runtest_teardown(item, nextitem):
             pytrace=False,
         )
     return result
+
+
+def _fluid_dir_state(root: str) -> "dict[str, tuple]":
+    """Modification times of ``<root>/.fluid``: every directory, and the files directly in it.
+
+    A new or changed file changes its parent directory's modification time, so the
+    directories show every file written below them. A file rewritten in place changes no
+    directory, so the files at the top of ``.fluid`` (``run-id.txt``, ``team-memory.yaml``)
+    are read too. A missing ``.fluid`` is one ``stat``.
+    """
+    top = os.path.join(root, ".fluid")
+    try:
+        if not os.path.isdir(top):
+            return {}
+    except OSError:
+        return {}
+    state: dict = {}
+    pending = [top]
+    while pending:
+        folder = pending.pop()
+        try:
+            state[folder] = (os.stat(folder).st_mtime_ns,)
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    elif folder == top:
+                        info = entry.stat(follow_symlinks=False)
+                        state[entry.path] = (info.st_mtime_ns, info.st_size)
+        except OSError:
+            continue
+    return state
+
+
+def _strict_cwd_guard() -> bool:
+    """Whether a write into the working directory fails the run (``FLUID_STRICT_CWD_GUARD=1``).
+
+    Off by default: the guard reports each write as a warning, because tests outside the
+    copilot directory still write checkpoints into the checkout (any test that builds an MCP
+    server or runs a generate command). Turn it on to list them one by one, and when none is
+    left, make it the default.
+    """
+    return os.environ.get("FLUID_STRICT_CWD_GUARD", "").lower() in {"1", "true", "yes"}
+
+
+@pytest.fixture(autouse=True)
+def _no_write_into_the_working_directory(request):
+    """A test that creates or changes anything under the ``.fluid`` of its starting directory.
+
+    Run ids, run folders (``.fluid/agents/<run-id>/``) and team memory are written under
+    ``.fluid`` relative to the working directory whenever it holds ``.fluid/run-id.txt`` or
+    ``FLUID_RUN_ID`` is set. A test that does not move into its own directory leaves those
+    files in the checkout, where the next run reads them back. The test is compared with
+    the directory it started in (noted in ``pytest_runtest_setup``), so a test that moved
+    into ``tmp_path`` is never reported.
+    """
+    started = request.node.stash.get(_STARTED_IN, None)
+    if started is None or os.environ.get("PYTEST_XDIST_WORKER"):
+        # Under xdist every worker shares the one working directory, so a write seen
+        # during this test may be another worker's: ``pytest_sessionfinish`` reports it.
+        yield
+        return
+    before = _fluid_dir_state(started)
+    yield
+    after = _fluid_dir_state(started)
+    if after == before:
+        return
+    touched = sorted(
+        path for path in set(before) | set(after) if before.get(path) != after.get(path)
+    )
+    listing = "\n  ".join(os.path.relpath(path, started) for path in touched[:10])
+    message = (
+        f"{request.node.nodeid} created or changed paths under {started}/.fluid while it ran:"
+        f"\n  {listing}\nA test must not write into the working directory. Call "
+        "monkeypatch.chdir(tmp_path) (and monkeypatch.delenv('FLUID_RUN_ID', raising=False)) "
+        "before the code under test runs."
+    )
+    if _strict_cwd_guard():
+        pytest.fail(message, pytrace=False)
+    warnings.warn(message, UserWarning, stacklevel=1)
+
+
+_FLUID_AT_START = pytest.StashKey["dict[str, tuple]"]()
+
+
+def pytest_sessionstart(session):
+    """Note ``.fluid`` of the directory the run started in, once, in the controlling process."""
+    if not os.environ.get("PYTEST_XDIST_WORKER"):
+        session.config.stash[_FLUID_AT_START] = (os.getcwd(), _fluid_dir_state(os.getcwd()))
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Report (strictly: fail) a run that left files under the starting directory's ``.fluid``.
+
+    One serial test is named by ``_no_write_into_the_working_directory``. With xdist the
+    workers share the directory, so the run is compared as a whole instead: it reports once
+    and lists the paths, without blaming a test that happened to run at the same time.
+    """
+    noted = session.config.stash.get(_FLUID_AT_START, None)
+    if noted is None or os.environ.get("PYTEST_XDIST_WORKER"):
+        return
+    root, before = noted
+    after = _fluid_dir_state(root)
+    if after == before:
+        return
+    touched = sorted(
+        path for path in set(before) | set(after) if before.get(path) != after.get(path)
+    )
+    listing = "\n  ".join(os.path.relpath(path, root) for path in touched[:10])
+    sys.stderr.write(
+        f"\nThe run created or changed paths under {root}/.fluid:\n  {listing}\n"
+        "A test must not write into the working directory. Call monkeypatch.chdir(tmp_path) "
+        "(and monkeypatch.delenv('FLUID_RUN_ID', raising=False)) before the code under test runs.\n"
+    )
+    if _strict_cwd_guard() and session.exitstatus == pytest.ExitCode.OK:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.fixture(autouse=True)
+def _no_cached_boto3_session():
+    """No test sees the boto3 session another test's credentials were cached in.
+
+    ``boto3.client(...)`` builds ``boto3.DEFAULT_SESSION`` on first use and keeps it, with
+    the credentials that were in the environment then. A later test that signs through the
+    default session (the Snowflake login test, for one) used the earlier test's key. The
+    session is dropped before and after every test, only when boto3 is already imported:
+    importing it here would put it on the start-up path of every run.
+    """
+    import sys
+
+    def drop() -> None:
+        boto3 = sys.modules.get("boto3")
+        # ``vars``, not ``getattr``: a test may stand in a module that refuses any attribute read.
+        if boto3 is not None and vars(boto3).get("DEFAULT_SESSION") is not None:
+            boto3.DEFAULT_SESSION = None
+
+    drop()
+    yield
+    drop()
 
 
 @pytest.fixture(autouse=True)

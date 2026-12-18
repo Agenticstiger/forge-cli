@@ -6,7 +6,7 @@ For the contributor-facing view, see [`INTEGRATION_TESTING.md`](INTEGRATION_TEST
 
 ## Testing community PRs against cloud providers (pre-merge)
 
-Tier-1 (DuckDB) integration runs automatically on every PR. For Tier-2 (Snowflake / BigQuery / AWS) validation before merging a community PR, push the PR's commits to a maintainer-controlled `staging/*` branch:
+Tier-1 (DuckDB) integration runs automatically on every PR. For Tier-2 (BigQuery / AWS) validation before merging a community PR, push the PR's commits to a maintainer-controlled `staging/*` branch:
 
 ```bash
 # In your local checkout of the forge-cli upstream repo:
@@ -41,7 +41,7 @@ Maintainers can fire `integration.yml` ad-hoc via the GitHub UI or `gh`:
 gh workflow run integration.yml --ref main
 
 # One provider only
-gh workflow run integration.yml --ref main -f providers=snowflake
+gh workflow run integration.yml --ref main -f providers=bigquery
 ```
 
 This is useful after rotating credentials, after a known-flaky cloud outage, or to verify a hotfix without waiting for the nightly cron.
@@ -84,7 +84,7 @@ Fix:
 
 1. Run the cleanup script manually with the same env vars to flush orphans:
    ```bash
-   FORGE_CI_RUN_TAG="" python scripts/cleanup_snowflake_test_artifacts.py
+   FORGE_CI_RUN_TAG="" python scripts/cleanup_bigquery_test_artifacts.py
    ```
    (The empty `FORGE_CI_RUN_TAG` triggers the prefix-based sweep that catches everything.)
 2. Investigate why the script crashed. The cleanup scripts use `try/except` per-resource so one bad object shouldn't take down the whole sweep — if the entire script crashed, it's likely an auth or import failure in the script itself.
@@ -96,13 +96,7 @@ The Layer-3 daily orphan-sweep cron is the safety net; it catches anything older
 
 ### Snowflake
 
-1. Log into the Snowflake test account as an admin.
-2. Generate a new password for the `FORGE_CI_USER` user.
-3. Update the `SNOWFLAKE_PASSWORD` secret in GitHub repo settings → Secrets and variables → Actions.
-4. Trigger `integration.yml` manually to verify the new password works.
-5. Revoke the old password.
-
-Do this every 90 days at minimum, or immediately if you suspect compromise.
+No Snowflake credential is stored in GitHub: its live tests run on a maintainer's machine, with a key pair for a service user (`make snowflake-live-gate`, see `AGENTS.md`). Rotate that key pair in Snowflake and on that machine; nothing here changes.
 
 ### BigQuery
 
@@ -129,6 +123,14 @@ forge-cli's `release.yml` is already wired with:
   that `pip install` skips unless asked for one
 - The GHCR image and the GitHub Release only once PyPI has accepted the upload: when
   `publish-pypi` fails, neither is published
+
+A stable release starts with a release pull request that folds the changelog fragments.
+`python scripts/changelog_fragments.py fold X.Y.Z` moves what `## [Unreleased]` holds and every
+file in `changes/`, oldest first, into `## [X.Y.Z] - <today>` in `CHANGELOG.md`, and deletes the
+files (`--date` sets another date; `--draft` prints the section and changes nothing). Edit the
+wording in the same pull request, merge it, and tag its merge commit. A fragment that merges after
+it ships in the release without its notes, so the release notes job warns about any fragment it
+finds at the tagged commit.
 
 To cut a release:
 
@@ -189,7 +191,7 @@ When standing up Tier-2 integration for a new provider (e.g. Azure when its prov
 2. **Set a hard billing alert** at $50/month with email notifications. Configure auto-disable if available.
 3. **Provision a service principal / IAM role** with the minimum privileges the integration tests need. Document the privileges in `INTEGRATION_TESTING.md`.
 4. **Configure OIDC federation** if the provider supports it. Otherwise generate a long-lived credential and add it to GitHub repo secrets.
-5. **Add a new job** to `integration.yml` matching the existing Snowflake / BigQuery / AWS shape: setup-python, install extras, configure auth, run tests, `if: always()` cleanup.
+5. **Add a new job** to `integration.yml` matching the existing BigQuery / AWS shape: setup-python, install extras, configure auth, run tests, `if: always()` cleanup.
 6. **Write a cleanup script** in `scripts/cleanup_<provider>_test_artifacts.py` modeled on the existing ones.
 7. **Write a live test file** in `tests/providers/test_<provider>_live_happy_path.py` modeled on the existing ones.
 8. **Update the orphan-sweep daily cron** to also clean the new provider.

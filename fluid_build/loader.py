@@ -1712,8 +1712,33 @@ def load_contract_fields(path: Union[str, Path], *fields: str) -> Dict[str, Any]
     """
     raw = _parse_file(Path(path))
     if any(_ref_along(raw, field.split(".")) for field in fields):
+        noted = _COMPOSED_SINK.get()
+        if noted is not None:
+            noted.add(str(path))
         return load_contract(path)
     return raw
+
+
+#: The set of the :func:`noting_composed` block that is running, ``None`` outside one. A context
+#: variable, so a load in another thread or task does not add to this block's set.
+_COMPOSED_SINK: contextvars.ContextVar[Optional[Set[str]]] = contextvars.ContextVar(
+    "composed_sink", default=None
+)
+
+
+@contextlib.contextmanager
+def noting_composed() -> Iterator[Set[str]]:
+    """The paths :func:`load_contract_fields` composed inside the block, as it was given them.
+
+    For a reader that keeps what it read between runs (the composition rule's index cache): a
+    contract read raw is settled by its own bytes, one that was composed by its fragments too.
+    """
+    noted: Set[str] = set()
+    token = _COMPOSED_SINK.set(noted)
+    try:
+        yield noted
+    finally:
+        _COMPOSED_SINK.reset(token)
 
 
 def _ref_along(node: Any, keys: List[str]) -> bool:

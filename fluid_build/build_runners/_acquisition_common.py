@@ -508,22 +508,24 @@ def _default_succeeded_states() -> Tuple:
 
 def _sanitize_error_text(err_raw: Any) -> str:
     """Apply two transforms to a runner's ``result.error`` string before
-    it reaches the user's terminal:
+    it reaches the user's terminal, in this order:
 
-    1. **Redact secrets.** Runtime exceptions inside the duckdb
-       postgres / mysql extensions routinely echo the libpq DSN —
-       including the password — into the exception message.
-       ``redact_secret_text`` catches the same patterns the global
-       logging filter does (``password=…``, ``api_key=…``, JWTs, etc.).
-    2. **Strip ANSI / control chars.** A contract-supplied error string
+    1. **Strip ANSI / control chars.** A contract-supplied error string
        can carry ANSI escapes (``\\x1b[2J``) or carriage returns to
        overwrite prior terminal output. Strip every C0 control char
        except newline and tab, plus full CSI sequences.
+    2. **Redact secrets** in the text as it will be shown. Runtime
+       exceptions inside the duckdb postgres / mysql extensions routinely
+       echo the libpq DSN, password included, into the exception message.
+       ``redact_secret_text`` catches the same patterns the global logging
+       filter does (``password=…``, ``api_key=…``, JWTs, etc.). Stripping
+       first means a control character inside a key (``pass\\x0cword=``) or a
+       value is gone before the patterns read it, as it is from what prints.
     """
     from fluid_build.observability.secret_redactor import redact_secret_text
 
-    text = redact_secret_text(str(err_raw or "(no error message captured)"))
-    return _CONTROL_CHAR_RE.sub("", text)
+    text = _CONTROL_CHAR_RE.sub("", str(err_raw or "(no error message captured)"))
+    return redact_secret_text(text)
 
 
 def finalize_run_result(
@@ -630,7 +632,9 @@ def landed_expose(ctx: Any) -> Dict[str, Any]:
         resolved = build_output_exposes(ctx.contract, build)
         if resolved:
             return resolved[0]
-    return exposes[0] if exposes else {}
+    # A data profile holds statistics, never a build's rows, so it is never the fallback.
+    landable = [e for e in exposes if e.get("kind") != "data_profile"]
+    return landable[0] if landable else {}
 
 
 def enforce_schema_policy_or_raise(ctx: Any, runner: Any) -> None:

@@ -29,7 +29,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import pytest
 
@@ -1342,6 +1342,60 @@ def test_explain_runs_schedule_sync_only_for_a_contract_with_something_to_schedu
     )
     assert ship_run(argv) == 0
     assert stage_11()[2] == "run"
+
+
+@pytest.mark.parametrize(
+    "trigger, expected",
+    [
+        ({"type": "manual"}, "skip"),
+        ({"type": "event"}, "skip"),
+        ({"type": "timetable"}, "skip"),
+        ({"type": "continuous"}, "skip"),
+        ({"type": "schedule", "schedule": "0 3 * * *"}, "run"),
+    ],
+    ids=["manual", "event", "timetable", "continuous", "cron"],
+)
+def test_explain_plans_schedule_sync_as_stage_3_will_leave_it(
+    work: Path,
+    fake: FakeRun,
+    capsys: pytest.CaptureFixture[str],
+    trigger: Dict[str, Any],
+    expected: str,
+) -> None:
+    """A contract that names an engine but whose only builds nothing schedules (a person, an
+    event or the platform starts them) gets no DAG: ``generate schedule`` writes none and stage 3
+    removes the empty folder, so stage 11 has nothing to mirror and is skipped."""
+    import yaml
+
+    contract = yaml.safe_load(HELLO.read_text())
+    contract["builds"][0]["execution"] = {"trigger": trigger}
+    contract["orchestration"] = {"engine": "airflow"}
+    (work / "contract.fluid.yaml").write_text(yaml.safe_dump(contract, sort_keys=False))
+
+    argv = ["--explain", "--stage", "1-4,11", "--schedule-sync", "--scheduler", "airflow"]
+    assert ship_run(argv) == 0
+    lines = capsys.readouterr().out.splitlines()
+    stage_11 = next(line for line in lines if "11 schedule-sync" in line).split()
+    assert stage_11[2] == expected
+
+
+def test_explain_plans_schedule_sync_for_hand_declared_tasks_whatever_the_trigger(
+    work: Path, fake: FakeRun, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import yaml
+
+    contract = yaml.safe_load(HELLO.read_text())
+    contract["builds"][0]["execution"] = {"trigger": {"type": "manual"}}
+    contract["orchestration"] = {
+        "engine": "airflow",
+        "tasks": [{"taskId": "a", "type": "provider_action", "action": "s3.ensure_bucket"}],
+    }
+    (work / "contract.fluid.yaml").write_text(yaml.safe_dump(contract, sort_keys=False))
+
+    argv = ["--explain", "--stage", "1-4,11", "--schedule-sync", "--scheduler", "airflow"]
+    assert ship_run(argv) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert next(line for line in lines if "11 schedule-sync" in line).split()[2] == "run"
 
 
 def test_junit_stays_well_formed_whatever_an_argument_holds() -> None:

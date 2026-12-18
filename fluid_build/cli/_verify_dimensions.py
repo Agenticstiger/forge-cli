@@ -12,7 +12,26 @@ dimensions here, from a diff with ``matching``, ``missing``, ``extra``,
 
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping
+from typing import Any, Dict, List, Mapping, Sequence, Tuple
+
+
+def critical_severity(
+    severity: Dict[str, Any], problems: Sequence[Tuple[str, str]]
+) -> Dict[str, Any]:
+    """``severity`` raised to CRITICAL with each ``(reason, action)`` of ``problems``; unchanged
+    when there is none. A severity that is already CRITICAL keeps its reason and actions."""
+    if not problems:
+        return severity
+    already = severity.get("level") == "CRITICAL"
+    actions: List[str] = list(severity.get("actions") or []) if already else []
+    return {
+        "level": "CRITICAL",
+        "impact": "HIGH",
+        "symbol": "🔴",
+        "remediation": "MANUAL_INTERVENTION_REQUIRED",
+        "reason": "; ".join(([severity["reason"]] if already else []) + [p[0] for p in problems]),
+        "actions": actions + [p[1] for p in problems],
+    }
 
 
 def schema_dimensions(diff: Mapping[str, Any]) -> Dict[str, Any]:
@@ -33,4 +52,4 @@ def schema_dimensions(diff: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
-__all__ = ["schema_dimensions"]
+__all__ = ["critical_severity", "schema_dimensions"]

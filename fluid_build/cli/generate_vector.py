@@ -85,15 +85,13 @@ def run(args, logger: logging.Logger) -> int:
             )
             return 0
 
+        from fluid_build.util.own_files import write_text
+
         out_dir = getattr(args, "out", None) or "runtime/vector"
-        os.makedirs(out_dir, exist_ok=True)
         sql_path = os.path.join(out_dir, "embeddings.sql")
         manifest_path = os.path.join(out_dir, "vector_manifest.json")
-        with open(sql_path, "w", encoding="utf-8") as f:
-            f.write(artifacts.ddl)
-        with open(manifest_path, "w", encoding="utf-8") as f:
-            json.dump(artifacts.manifest, f, indent=2, sort_keys=True)
-            f.write("\n")
+        write_text(sql_path, artifacts.ddl)
+        write_text(manifest_path, json.dumps(artifacts.manifest, indent=2, sort_keys=True) + "\n")
     except CLIError:
         raise
     except FluidUserError:

@@ -34,6 +34,7 @@ duckdb = pytest.importorskip("duckdb")
 
 from fluid_build.build_runners import _bigquery_load  # noqa: E402
 from fluid_build.cli.verify import run, verify_bigquery_table  # noqa: E402
+from tests._signed_run_records import write_signed  # noqa: E402
 
 _LOG = logging.getLogger("test")
 PRODUCT = "bronze.customer_subscriptions"
@@ -207,11 +208,11 @@ def _run_record(
     }
     if table is not None:
         facets["bigquery_load"] = {"table": table, "rows": rows, "job_id": "j"}
-    path = tmp_path / ".fluid" / "runs" / PRODUCT / build_id / "runs"
-    path.mkdir(parents=True, exist_ok=True)
-    (path / f"{run_id}.json").write_text(
-        json.dumps({"run_id": run_id, "state": state, "records_total": rows, "facets": facets}),
-        encoding="utf-8",
+    write_signed(
+        tmp_path,
+        PRODUCT,
+        build_id,
+        {"run_id": run_id, "state": state, "records_total": rows, "facets": facets},
     )
 
 

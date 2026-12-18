@@ -92,22 +92,22 @@ def test_dump_schema_ddl_requires_database_and_schema() -> None:
     with pytest.raises(ValueError):
         dump_schema_ddl("", "SEEDED")
     with pytest.raises(ValueError):
-        dump_schema_ddl("BIZ_LAB", "")
+        dump_schema_ddl("LIBRARY", "")
 
 
 def test_dump_schema_ddl_whole_schema(monkeypatch: pytest.MonkeyPatch) -> None:
     from fluid_build.forge_datamodel.from_ddl.snowflake_dumper import dump_schema_ddl
 
     ddl_payload = (
-        "CREATE TABLE BIZ_LAB.SEEDED.PARTY (PARTY_ID NUMBER);\n"
-        "CREATE TABLE BIZ_LAB.SEEDED.SERVICE (SERVICE_ID NUMBER);\n"
+        "CREATE TABLE LIBRARY.SEEDED.PARTY (PARTY_ID NUMBER);\n"
+        "CREATE TABLE LIBRARY.SEEDED.SERVICE (SERVICE_ID NUMBER);\n"
     )
     cursor = _FakeCursor(rows_by_pattern=[("SCHEMA", ddl_payload)])
     _install_fake_connector(monkeypatch, cursor)
 
-    result = dump_schema_ddl("biz_lab", "seeded")
+    result = dump_schema_ddl("library", "seeded")
 
-    assert result.database == "BIZ_LAB"
+    assert result.database == "LIBRARY"
     assert result.schema == "SEEDED"
     assert "PARTY" in result.ddl
     # GET_DDL for a whole schema counts CREATE TABLE occurrences.
@@ -115,7 +115,7 @@ def test_dump_schema_ddl_whole_schema(monkeypatch: pytest.MonkeyPatch) -> None:
     # Exactly one SQL call for the whole-schema path.
     assert len(cursor.executed) == 1
     assert cursor.executed[0] == "SELECT GET_DDL(%s, %s, TRUE)"
-    assert cursor.params[0] == ("SCHEMA", '"BIZ_LAB"."SEEDED"')
+    assert cursor.params[0] == ("SCHEMA", '"LIBRARY"."SEEDED"')
 
 
 def test_dump_schema_ddl_per_table_filter(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -123,14 +123,14 @@ def test_dump_schema_ddl_per_table_filter(monkeypatch: pytest.MonkeyPatch) -> No
 
     cursor = _FakeCursor(
         rows_by_pattern=[
-            ("PARTY", "CREATE TABLE BIZ_LAB.SEEDED.PARTY (PARTY_ID NUMBER);"),
-            ("SERVICE", "CREATE TABLE BIZ_LAB.SEEDED.SERVICE (SERVICE_ID NUMBER);"),
+            ("PARTY", "CREATE TABLE LIBRARY.SEEDED.PARTY (PARTY_ID NUMBER);"),
+            ("SERVICE", "CREATE TABLE LIBRARY.SEEDED.SERVICE (SERVICE_ID NUMBER);"),
         ]
     )
     _install_fake_connector(monkeypatch, cursor)
 
     result = dump_schema_ddl(
-        "biz_lab",
+        "library",
         "seeded",
         tables=["party", "service"],
     )
@@ -142,8 +142,8 @@ def test_dump_schema_ddl_per_table_filter(monkeypatch: pytest.MonkeyPatch) -> No
     # Identifiers must be uppercased + double-quoted and passed as bound
     # parameters rather than interpolated into SQL text.
     assert cursor.params == [
-        ("TABLE", '"BIZ_LAB"."SEEDED"."PARTY"'),
-        ("TABLE", '"BIZ_LAB"."SEEDED"."SERVICE"'),
+        ("TABLE", '"LIBRARY"."SEEDED"."PARTY"'),
+        ("TABLE", '"LIBRARY"."SEEDED"."SERVICE"'),
     ]
 
 
@@ -151,9 +151,9 @@ def test_dump_schema_ddl_rejects_unsafe_identifiers() -> None:
     from fluid_build.forge_datamodel.from_ddl.snowflake_dumper import dump_schema_ddl
 
     with pytest.raises(ValueError, match="Invalid Snowflake database identifier"):
-        dump_schema_ddl("BIZ_LAB'; select current_user(); --", "SEEDED")
+        dump_schema_ddl("LIBRARY'; select current_user(); --", "SEEDED")
     with pytest.raises(ValueError, match="Invalid Snowflake table identifier"):
-        dump_schema_ddl("BIZ_LAB", "SEEDED", tables=["PARTY'; drop table X; --"])
+        dump_schema_ddl("LIBRARY", "SEEDED", tables=["PARTY'; drop table X; --"])
 
 
 def test_dump_schema_ddl_accepts_quoted_identifiers_with_bound_params(
@@ -164,19 +164,19 @@ def test_dump_schema_ddl_accepts_quoted_identifiers_with_bound_params(
     cursor = _FakeCursor(
         rows_by_pattern=[
             (
-                '"Biz Lab"."Seeded Schema"."Party Table"',
-                'CREATE TABLE "Biz Lab"."Seeded Schema"."Party Table" (PARTY_ID NUMBER);',
+                '"Library Db"."Seeded Schema"."Party Table"',
+                'CREATE TABLE "Library Db"."Seeded Schema"."Party Table" (PARTY_ID NUMBER);',
             )
         ]
     )
     _install_fake_connector(monkeypatch, cursor)
 
-    result = dump_schema_ddl('"Biz Lab"', '"Seeded Schema"', tables=['"Party Table"'])
+    result = dump_schema_ddl('"Library Db"', '"Seeded Schema"', tables=['"Party Table"'])
 
-    assert result.database == "Biz Lab"
+    assert result.database == "Library Db"
     assert result.schema == "Seeded Schema"
     assert cursor.executed == ["SELECT GET_DDL(%s, %s, TRUE)"]
-    assert cursor.params == [("TABLE", '"Biz Lab"."Seeded Schema"."Party Table"')]
+    assert cursor.params == [("TABLE", '"Library Db"."Seeded Schema"."Party Table"')]
 
 
 def test_dump_schema_ddl_to_file_writes_header(
@@ -186,16 +186,16 @@ def test_dump_schema_ddl_to_file_writes_header(
         dump_schema_ddl_to_file,
     )
 
-    ddl_payload = "CREATE TABLE BIZ_LAB.SEEDED.PARTY (PARTY_ID NUMBER);"
+    ddl_payload = "CREATE TABLE LIBRARY.SEEDED.PARTY (PARTY_ID NUMBER);"
     cursor = _FakeCursor(rows_by_pattern=[("SCHEMA", ddl_payload)])
     _install_fake_connector(monkeypatch, cursor)
 
-    output = tmp_path / "dump" / "biz_lab.sql"
-    dump_schema_ddl_to_file("BIZ_LAB", "SEEDED", output)
+    output = tmp_path / "dump" / "library.sql"
+    dump_schema_ddl_to_file("LIBRARY", "SEEDED", output)
 
     text = output.read_text(encoding="utf-8")
     assert text.startswith("-- Dumped by fluid forge data-model dump-ddl")
-    assert "BIZ_LAB.SEEDED" in text
+    assert "LIBRARY.SEEDED" in text
     assert ddl_payload in text
 
 
@@ -216,5 +216,5 @@ def test_dump_schema_ddl_empty_response_raises(monkeypatch: pytest.MonkeyPatch) 
     # ``FluidGenerationError`` parent still catches it for legacy
     # handlers, so we belt-and-brace the type check below.
     with pytest.raises(DDLGenerationError, match="GET_DDL returned empty") as exc_info:
-        dump_schema_ddl("BIZ_LAB", "EMPTY")
+        dump_schema_ddl("LIBRARY", "EMPTY")
     assert isinstance(exc_info.value, FluidGenerationError)

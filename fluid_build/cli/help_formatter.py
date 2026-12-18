@@ -210,7 +210,7 @@ def print_main_help(parser: argparse.ArgumentParser) -> None:
     gen_tbl.add_row("  generate schedule", "Airflow, Dagster, Prefect DAGs")
     gen_tbl.add_row("  generate ci", "GitHub Actions, GitLab CI pipelines")
     gen_tbl.add_row(
-        "  generate standard", "Bitol ODPS v1.0.0 (default), ODCS, LF/ODPI v4.1 (opt-in)"
+        "  generate standard", "Bitol ODPS v1.0.0, ODCS, Open Data Product Specification v4.1"
     )
     console.print(gen_tbl)
     console.print()
@@ -596,9 +596,9 @@ _COMMAND_ENRICHMENT: dict[str, tuple[str, str]] = {
         ),
     ),
     "export-opds": (
-        "[deprecated alias] Export a FLUID contract to LF/ODPI ODPS v4.1 JSON. "
+        "[deprecated alias] Export a FLUID contract to the Open Data Product Specification v4.1 JSON. "
         "Prefer `fluid generate standard --format odps-v4.1` for new scripts. "
-        "(For Bitol ODPS v1.0.0 — the center-stage default — use `--format odps`.)",
+        "(For Bitol's Open Data Product Standard v1.0.0 use `--format odps-bitol`.)",
         (
             "  fluid export-opds contract.fluid.yaml\n"
             "  fluid export-opds contract.fluid.yaml --out my-product.odps-v4.1.json\n"

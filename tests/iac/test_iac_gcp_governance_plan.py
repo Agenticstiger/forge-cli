@@ -253,6 +253,11 @@ def _with_readers(*readers: str) -> Dict[str, Any]:
     contract["accessPolicy"]["grants"] = [
         {"principal": f"group:{r}", "permissions": ["read"]} for r in readers
     ]
+    # BigQuery refuses a dataset access list with no owner, so one an older forge-cli really
+    # applied always held one: an `admin` grant, kept by every contract of these tests.
+    contract["accessPolicy"]["grants"].append(
+        {"principal": "group:owners@example.com", "permissions": ["admin"]}
+    )
     return contract
 
 

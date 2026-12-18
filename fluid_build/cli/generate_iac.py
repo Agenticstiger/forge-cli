@@ -125,6 +125,11 @@ def run(args, logger: logging.Logger) -> int:
         contract = load_contract_with_overlay(contract_path, getattr(args, "env", None), logger)
         contract = resolve_env_templates_in_contract(contract)
         contract = _without_managed_flink(contract)
+        # A data profile bound where an emitter would make it a table is refused, as plan
+        # and apply refuse it (``cli/plan.py::_gate_contract_for_plan_or_apply``).
+        from fluid_build.cli.plan import refuse_profile_bindings
+
+        refuse_profile_bindings(contract)
         # Packaging-modes PR1 (RFC-packaging-modes.md): resolve the packaging
         # block at the entry point. Read-only for now — the resolution is
         # computed (so an invalid `packaging` block fails fast with a typed
@@ -157,11 +162,11 @@ def run(args, logger: logging.Logger) -> int:
         )
         rendered = render_tofu_json(document)
         _refuse_an_unset_aws_account(rendered)
+        from fluid_build.util.own_files import write_text
+
         out_dir = getattr(args, "out", None) or "runtime/iac"
-        os.makedirs(out_dir, exist_ok=True)
         out_path = os.path.join(out_dir, "main.tf.json")
-        with open(out_path, "w", encoding="utf-8") as f:
-            f.write(rendered)
+        write_text(out_path, rendered)
         # Next to the module, as OpenTofu expects a committed lock: `--validate`
         # and the reviewer's own `tofu init` then install the locked provider.
         write_dependency_lock(plugin, out_dir)
@@ -463,10 +468,23 @@ def native_actions(contract, logger: logging.Logger, *, offline: bool = False) -
         # The same holds for a plan its own provider's validator rejected
         # (``PlanValidationError``): a dotted contract id made the AWS planner
         # refuse, and swallowing that left a module with no schedule, exit 0.
-        if _is_sovereignty_refusal(exc) or _is_plan_validation_refusal(exc):
+        # And for a schedule or trigger the provider refused (forge deploys nothing on AWS
+        # that runs a product's builds): a typed verdict, not a missing planner.
+        if (
+            _is_sovereignty_refusal(exc)
+            or _is_plan_validation_refusal(exc)
+            or _is_schedule_refusal(exc)
+        ):
             raise
         logger.debug("shadow: native planner unavailable: %s", exc)
     return []
+
+
+def _is_schedule_refusal(exc: BaseException) -> bool:
+    """True when ``exc`` (or its cause) is the refusal of a schedule that would run no build."""
+    from fluid_build._errors import AwsScheduleRunsNoBuildError
+
+    return _in_cause_chain(exc, (AwsScheduleRunsNoBuildError,))
 
 
 def _is_plan_validation_refusal(exc: BaseException) -> bool:

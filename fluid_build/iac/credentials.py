@@ -232,6 +232,11 @@ def build_tofu_env(
     source = os.environ if base is None else base
     names, prefixes = _allowance(plugin, tuple(clouds))
     env = {key: value for key, value in source.items() if _allowed(key, names, prefixes)}
+    if getattr(plugin, "name", None) == "snowflake":
+        # gosnowflake, the provider's driver, probes the cloud it runs on at each sign-in
+        from fluid_build.providers._snowflake_sign_in import child_environment
+
+        child_environment(env, source)
     dropped = sorted(key for key in source if key.startswith("TF_") and key not in env)
     if dropped:
         _LOG.warning(

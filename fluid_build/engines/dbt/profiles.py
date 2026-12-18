@@ -12,6 +12,8 @@ from typing import Any, Dict, Optional, Tuple
 
 import yaml
 
+from fluid_build.util.dbt_jinja import inert
+
 from .project_yml import _sanitize_project_name
 from .sources import rewrite_placeholders
 
@@ -153,8 +155,8 @@ def _declared_expr(
     return None
 
 
-def _contract_expr(value: Any) -> Optional[str]:
-    """``value`` as profiles.yml Jinja, or ``None`` when it may not go there.
+def contract_jinja(value: Any) -> Tuple[Optional[str], Optional[str]]:
+    """``value`` as dbt Jinja, as ``(emitted, None)``, or ``(None, why)`` when it may not be.
 
     An allowlist: besides literal text the value may carry FLUID placeholders
     (``{{ env.NAME }}``, ``${NAME}``, translated to ``env_var('NAME')``) and
@@ -162,7 +164,7 @@ def _contract_expr(value: Any) -> Optional[str]:
     NAME may be credential-shaped: ``{{ env.DATABRICKS_TOKEN }}`` as a catalog
     puts the secret where dbt prints names back (``catalog not found``, run
     logs), the names ``resolve_env_templates_in_contract`` refuses to resolve.
-    A refused value is not used; the caller falls back to its environment default.
+    ``why`` names the variable, never a value. An empty value is ``(None, None)``.
 
     Checked as emitted, after the translation: ``{{ env.X }}`` inside an
     ``env_var`` default only becomes a second, nested call there.
@@ -171,20 +173,24 @@ def _contract_expr(value: Any) -> Optional[str]:
 
     text = str(value).strip() if value is not None else ""
     if not text:
-        return None
+        return None, None
     emitted = rewrite_placeholders(text) or ""
     if any(marker in _ENV_VAR_JINJA_RE.sub("", emitted) for marker in _JINJA_MARKERS):
-        _logger.warning("profiles.yml: a contract value carries Jinja; not used")
-        return None
+        return None, "a contract value carries Jinja"
     names = _ENV_VAR_JINJA_RE.findall(emitted)
-    # The variable's NAME is logged, never a value.
     refused = next((name for name in names if is_sensitive_key_name(name)), None)
     if refused:
-        _logger.warning(
-            "profiles.yml: a contract value reads %s, a credential-shaped variable; not used",
-            refused,
-        )
-        return None
+        return None, f"a contract value reads {refused}, a credential-shaped variable"
+    return emitted, None
+
+
+def _contract_expr(value: Any) -> Optional[str]:
+    """``value`` as profiles.yml Jinja (:func:`contract_jinja`), or ``None`` when it may not
+    go there. A refused value is not used, the caller falls back to its environment default,
+    and the reason is logged."""
+    emitted, why = contract_jinja(value)
+    if why:
+        _logger.warning("profiles.yml: %s; not used", why)
     return emitted
 
 
@@ -229,7 +235,10 @@ def _profile_for_platform(
         # the same profiles.yml works across environments. The target schema
         # comes from the contract when it declares one (see
         # ``resolve_schema_expr``); the env-var chain is only the fallback
-        # for a contract that declares no schema at all.
+        # for a contract that declares no schema at all. A key pair signs in
+        # beside the password: the key file, else the key itself (dbt-snowflake
+        # refuses both); an unset variable reads empty, so whichever sign-in
+        # the environment holds is the one dbt uses, and no secret is written.
         return {
             profile_name: {
                 "target": "dev",
@@ -238,7 +247,15 @@ def _profile_for_platform(
                         "type": "snowflake",
                         "account": "{{ env_var('SNOWFLAKE_ACCOUNT') }}",
                         "user": "{{ env_var('SNOWFLAKE_USER') }}",
-                        "password": "{{ env_var('SNOWFLAKE_PASSWORD') }}",
+                        "password": "{{ env_var('SNOWFLAKE_PASSWORD', '') }}",
+                        "private_key_path": "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PATH', '') }}",
+                        "private_key": (
+                            "{{ '' if env_var('SNOWFLAKE_PRIVATE_KEY_PATH', '') "
+                            "else env_var('SNOWFLAKE_PRIVATE_KEY', '') }}"
+                        ),
+                        "private_key_passphrase": (
+                            "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PASSPHRASE', '') }}"
+                        ),
                         "role": "{{ env_var('SNOWFLAKE_ROLE') }}",
                         "database": "{{ env_var('SNOWFLAKE_DATABASE') }}",
                         "warehouse": "{{ env_var('SNOWFLAKE_WAREHOUSE') }}",
@@ -274,7 +291,9 @@ def _profile_for_platform(
     # Default: local / DuckDB. Use a project-local absolute path when
     # the generator knows the output directory so `dbt run --project-dir`
     # works from any current working directory.
-    duckdb_path = (
+    # The output folder can come from the contract (``builds[].repository``), and dbt renders
+    # profiles.yml as Jinja: the path is written as text.
+    duckdb_path = inert(
         str((output_dir / "dev.duckdb").resolve()) if output_dir is not None else "dev.duckdb"
     )
     return {

@@ -29,6 +29,7 @@ import re
 import shlex
 import stat
 import tempfile
+import time
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -58,7 +59,7 @@ from fluid_build.iac.encryption import (
     explain_state_failure,
     require_supported_tofu,
 )
-from fluid_build.iac.module import write_dependency_lock
+from fluid_build.iac.module import MODULE_FILE_NAME, write_dependency_lock, write_module
 from fluid_build.iac.naming import safe_ident
 from fluid_build.iac.source import contract_source, source_contract_file
 from fluid_build.iac.state_migration import (
@@ -101,6 +102,7 @@ def apply_via_opentofu(
     contract: Optional[Mapping[str, Any]] = None,
     *,
     applied_state: Optional[List[Dict[str, Any]]] = None,
+    redeclare: bool = False,
 ) -> int:
     """Run ``fluid apply`` through the OpenTofu engine. Returns an exit code.
 
@@ -117,9 +119,14 @@ def apply_via_opentofu(
 
     Every compile of the run sees the contract's file (``iac/source.py``), so a
     plugin that ships a build's local files finds them as the runners do.
+
+    ``redeclare`` is the second apply after a build (:func:`bigquery_governance_after_dbt`):
+    it plans afresh, as a saved plan was made before the build and cannot declare again what
+    the build dropped, and it reports nothing to the Command Center, which the first apply
+    of the run already did.
     """
     with contract_source(source_contract_file(getattr(args, "contract", None))):
-        return _apply_via_opentofu(args, logger, contract, applied_state)
+        return _apply_via_opentofu(args, logger, contract, applied_state, redeclare)
 
 
 @dataclass
@@ -141,9 +148,16 @@ class _Engine:
         return str(self.target.workdir)
 
     def emit(self, logger: logging.Logger) -> None:
-        """Compile the contract for :attr:`target` and write the module."""
+        """Compile the contract for :attr:`target` and write the module in its workdir, made
+        first without following a link out of the project (:func:`make_workdir`)."""
+        from fluid_build.util.own_files import OwnFileRefused
+
         self.module, self.actions = emit_module(self.plugin, self.contract, self.target, logger)
-        self.module_path.write_text(self.module, encoding="utf-8")
+        make_workdir(self.target)
+        try:
+            write_module(self.module_path, self.module)
+        except (OwnFileRefused, IsADirectoryError) as refused:  # not a regular file there
+            raise CLIError(1, "opentofu_module_not_written", {"error": str(refused)}) from None
 
 
 def _apply_via_opentofu(
@@ -151,6 +165,7 @@ def _apply_via_opentofu(
     logger: logging.Logger,
     contract: Optional[Mapping[str, Any]],
     applied_state: Optional[List[Dict[str, Any]]] = None,
+    redeclare: bool = False,
 ) -> int:
     # Plan-binding verification — must run BEFORE any tofu apply so a
     # tampered plan.json is rejected before infra changes. The native
@@ -164,10 +179,12 @@ def _apply_via_opentofu(
     _name_planned_project(args, plan_data)
     # A plan.json from ``fluid plan --tofu`` binds a saved OpenTofu plan: read
     # once and checked here, before init, and those bytes are what is applied.
-    bound = _bound_tofu_plan(args, plan_data, logger)
+    bound = None if redeclare else _bound_tofu_plan(args, plan_data, logger)
     _refuse_answer_with_a_saved_plan(args, bound)
 
-    eng = _open_engine(args, logger, contract, bound=bound[0] if bound else None)
+    eng = _open_engine(
+        args, logger, contract, bound=bound[0] if bound else None, with_report=not redeclare
+    )
     # Consumed subjects whose registry needs a credential: plan leaves them to apply,
     # which resolves it. Before any tofu apply, saved plan or not (schema_registry/verify.py).
     _verify_registry_at_apply(
@@ -186,7 +203,7 @@ def _apply_via_opentofu(
         read = read_target(eng.target, eng.provider, eng.env, logger)
         if read is not eng.target:
             eng.target = read
-            eng.module_path = read.workdir / "main.tf.json"
+            eng.module_path = read.workdir / MODULE_FILE_NAME
             eng.emit(logger)
             init = runner.tofu_init(
                 eng.workdir,
@@ -367,6 +384,7 @@ def _open_engine(
     contract: Optional[Mapping[str, Any]],
     *,
     bound: Optional[Mapping[str, Any]] = None,
+    with_report: bool = True,
 ) -> _Engine:
     """Everything up to and including ``tofu init``, shared by ``fluid apply`` and
     ``fluid plan --tofu``: the contract, the plugin, a usable ``tofu``, the state
@@ -374,10 +392,11 @@ def _open_engine(
 
     ``bound`` is the ``opentofuPlan`` record of a saved plan being applied: one
     made for another provider or state is refused before anything is initialised.
+    ``with_report=False`` leaves the run's Command Center report alone.
     """
     contract = _load_contract(args, logger, contract)
     provider = _resolve_provider(contract, getattr(args, "provider", None) or "auto")
-    report = current_report()
+    report = current_report() if with_report else None
     if report is not None:
         # Known from here on, so a refusal before the run is registered (a
         # sovereignty refusal in the emitter, an init that fails) still
@@ -439,13 +458,12 @@ def _open_engine(
     if bound is not None:
         _check_plan_target(bound, provider, target)
     backend, backend_origin, workdir = target.backend, target.origin, target.workdir
-    workdir.mkdir(parents=True, exist_ok=True)
     eng = _Engine(
         contract=contract,
         provider=provider,
         plugin=plugin,
         target=target,
-        module_path=workdir / "main.tf.json",
+        module_path=workdir / MODULE_FILE_NAME,
         module="",
         actions=(),
         env={},
@@ -674,6 +692,7 @@ def _review_plan(
             + ", ".join(built)
         )
     _report_plan_notices(eng.plugin, eng.contract, logger)
+    _report_removal_notices(eng.plugin, eng.contract, removals, logger)
     shown = _shown_for_review(eng, changes, shown)
     # In-place updates that delete data — a dropped column — which the destroy
     # count above never sees (``~`` in the summary, not ``-``).
@@ -1614,10 +1633,209 @@ def build_after_apply(
     runs no hook (its plan already printed what the apply would declare)."""
     from fluid_build.build_runners import run_builds_from_args
 
+    started = time.time()
     rc = run_builds_from_args(args, logger, force_run=True, **build_kwargs)
     if not getattr(args, "dry_run", False):
         after_builds(args, logger, contract)
+        # After a failed build too: one that failed part way may already have rebuilt a table.
+        governed = bigquery_governance_after_dbt(args, logger, contract, built_since=started)
+        rc = rc or governed
     return rc
+
+
+def _runs_dbt_here(build: Mapping[str, Any]) -> bool:
+    """Whether the build runner runs ``build`` as a dbt project in this process. Not a dbt job
+    that runs in a Databricks workspace, not a build another platform runs, and not inline
+    ``properties.sql``, which runs as forge's own build, whose BigQuery load keeps a table's
+    row access policies (``WRITE_TRUNCATE_DATA``)."""
+    from fluid_build.build_runners.base import is_dbt_build, is_embedded_sql_build
+    from fluid_build.util.contract import is_databricks_job_build, is_externally_run_build
+
+    return (
+        is_dbt_build(dict(build))
+        and not is_embedded_sql_build(dict(build))
+        and not is_databricks_job_build(build)
+        and not is_externally_run_build(build)
+    )
+
+
+def _governs_bigquery(contract: Mapping[str, Any]) -> bool:
+    """Whether the contract governs a BigQuery table with row filters or column restrictions
+    (row access policies, policy tags)."""
+    from fluid_build.iac.providers.gcp import governs_bigquery_table
+
+    exposes = contract.get("exposes") or []
+    return any(governs_bigquery_table(exposure, index) for index, exposure in enumerate(exposes))
+
+
+def _governed_tables(
+    resolved: Mapping[str, Any],
+) -> Dict[Tuple[str, str, str], Tuple[str, List[str]]]:
+    """``(project, dataset, table)`` of each governed BigQuery table with required columns, as
+    the OpenTofu emitter names it (the project case-folded), to its expose id and required
+    column names."""
+    from fluid_build.build_runners._bigquery_load import bigquery_load_target
+    from fluid_build.iac.providers.gcp import governs_bigquery_table
+
+    tables: Dict[Tuple[str, str, str], Tuple[str, List[str]]] = {}
+    for index, exposure in enumerate(resolved.get("exposes") or []):
+        if not isinstance(exposure, Mapping) or not governs_bigquery_table(exposure, index):
+            continue
+        target = bigquery_load_target(exposure.get("binding") or {}, exposure)
+        schema = (exposure.get("contract") or {}).get("schema") or []
+        required = [
+            str(c["name"])
+            for c in schema
+            if isinstance(c, Mapping) and c.get("required") and c.get("name")
+        ]
+        if target and target.get("project") and required:
+            key = (str(target["project"]).casefold(), target["dataset"], target["table"])
+            tables[key] = (str(exposure.get("exposeId") or index), required)
+    return tables
+
+
+def _dbt_projects(args, contract: Mapping[str, Any], resolved: Mapping[str, Any]) -> List[Path]:
+    """The dbt project of each dbt build this run ran here, read as written and as resolved
+    (the runner reads a contract's builds as written and a plan's resolved)."""
+    from fluid_build.build_runners._databricks_job_run import selected_builds
+    from fluid_build.build_runners.dbt.runner import resolve_dbt_project_path
+    from fluid_build.iac.source import source_contract_file
+
+    source = source_contract_file(getattr(args, "contract", None))
+    if source is None:
+        return []
+    build_id = getattr(args, "build_id", None)
+    projects = {
+        resolve_dbt_project_path(source, dict(build))
+        for form in (contract, resolved)
+        for build in selected_builds(form, build_id, _runs_dbt_here)
+    }
+    return sorted(p for p in projects if p is not None)
+
+
+def _dbt_model_notes(
+    args, contract: Mapping[str, Any], resolved: Mapping[str, Any], built_since: float
+) -> List[str]:
+    """One line for each dbt model this run rebuilt into a governed BigQuery table that leaves
+    a required column NULLABLE: the model, its file, the table, the expose, and the fix. Read
+    from the manifest and run results the run's dbt wrote
+    (:func:`~fluid_build.build_runners.dbt.artifacts.built_models`); a model only counts when
+    its build replaced the table (:func:`~fluid_build.build_runners.dbt.artifacts.replaces_table`).
+    """
+    from fluid_build.build_runners.dbt.artifacts import built_models, contract_gaps, replaces_table
+    from fluid_build.build_runners.dbt.runner import full_refresh_mode
+
+    tables = _governed_tables(resolved)
+    full_refresh = full_refresh_mode(getattr(args, "mode", None))
+    notes: List[str] = []
+    for project in _dbt_projects(args, contract, resolved) if tables else []:
+        for model in built_models(project, written_since=built_since) or []:
+            key = (
+                str(model.get("database") or "").casefold(),
+                model.get("schema"),
+                model.get("alias") or model.get("name"),
+            )
+            if key not in tables or not replaces_table(model, full_refresh=full_refresh):
+                continue
+            expose_id, required = tables[key]
+            notes.extend(
+                f"  dbt model {model.get('name')} ({model.get('original_file_path')}) rebuilt "
+                f"the governed BigQuery table {'.'.join(key)} (expose {expose_id}) with {gap}, "
+                f"so the rebuild leaves {', '.join(required)} NULLABLE and the table cannot keep "
+                "its row access policies and policy tags without being replaced. Enforce a "
+                "contract on the model, `config: {contract: {enforced: true}}`, with a not_null "
+                "constraint on each of those columns; `fluid generate transformation` writes one."
+                for gap in contract_gaps(model, required)
+            )
+    return notes
+
+
+def _print_dbt_model_notes(
+    args,
+    logger: logging.Logger,
+    contract: Mapping[str, Any],
+    resolved: Mapping[str, Any],
+    built_since: float,
+) -> None:
+    """Print :func:`_dbt_model_notes`. Advisory: anything it cannot read prints nothing, and
+    the apply that follows decides."""
+    try:
+        notes = _dbt_model_notes(args, contract, resolved, built_since)
+    except Exception as exc:  # noqa: BLE001 - advisory: the apply below decides
+        logger.debug("dbt_model_notes_unread: %s", type(exc).__name__)
+        return
+    for note in notes:
+        cprint_literal(note)
+
+
+def bigquery_governance_after_dbt(
+    args,
+    logger: logging.Logger,
+    contract: Mapping[str, Any],
+    *,
+    built_since: Optional[float] = None,
+) -> int:
+    """Apply the module again after a dbt build into a governed BigQuery table.
+
+    dbt-bigquery builds a ``table`` model, and an ``incremental`` one under ``--full-refresh``
+    (``--mode replace-and-build``), with CREATE OR REPLACE TABLE. BigQuery drops every row
+    access policy of a replaced table, and the new table takes its schema from the SELECT, so
+    its column policy tags go too. The second apply declares both again: ``tofu`` finds the
+    policies gone and creates them, and puts the policy tags back on the schema. The data-loss
+    gate stays on whatever the run passed, so a change that would replace the table is refused,
+    not run. Between the build and this apply the table is readable without them; an
+    ``incremental`` model with the ``merge`` or ``insert_overwrite`` strategy, run without
+    ``--full-refresh``, keeps them throughout. Returns the apply's exit code, 0 when nothing ran.
+    ``built_since``, when the build phase started, names models first (:func:`_dbt_model_notes`).
+    """
+    from fluid_build.build_runners._databricks_job_run import selected_builds
+
+    try:
+        resolved = _load_contract(args, logger, contract)
+        provider = _resolve_provider(resolved, getattr(args, "provider", None) or "auto")
+    except Exception:  # noqa: BLE001 - the apply resolved it already; when unsure, declare
+        resolved, provider = dict(contract), "gcp"
+    build_id = getattr(args, "build_id", None)
+    # The runner reads a contract's builds as written and a plan's resolved: either may run dbt.
+    ran_dbt = any(selected_builds(c, build_id, _runs_dbt_here) for c in (contract, resolved))
+    # Only the GCP module declares a BigQuery table's policies.
+    if provider != "gcp" or not ran_dbt or not _governs_bigquery(resolved):
+        return 0
+    cprint_literal(
+        "\n  A dbt build can recreate a governed BigQuery table, which drops its row access "
+        "policies and policy tags: applying them again."
+    )
+    if built_since is not None:
+        _print_dbt_model_notes(args, logger, contract, resolved, built_since)
+    again = replace_namespace(args, allow_data_loss=False)
+    try:
+        return apply_via_opentofu(again, logger, contract=contract, redeclare=True)
+    except CLIError as exc:
+        if exc.event != "opentofu_data_loss_gate":
+            raise
+        losses = str(exc.context.get("error", "")).split("; `tofu`", 1)[0]
+        raise CLIError(
+            1,
+            "apply_governance_after_build_refused",
+            {
+                "error": "applying the module again after the dbt build, to declare the row "
+                "access policies and policy tags a rebuilt BigQuery table loses, was refused "
+                f"({losses}), so a governed table the build rebuilt stays without them. "
+                "--allow-data-loss does not apply to this step. Make the dbt model build the "
+                "contract's schema (the same column types and modes; a required column is NOT "
+                "NULL), then run fluid apply again"
+            },
+        ) from exc
+
+
+def replace_namespace(args: Any, **changes: Any) -> Any:
+    """A copy of the parsed arguments with ``changes`` set, the run's own left as they were."""
+    import argparse
+
+    copied = argparse.Namespace(**vars(args))
+    for key, value in changes.items():
+        setattr(copied, key, value)
+    return copied
 
 
 def after_builds(args, logger: logging.Logger, contract: Mapping[str, Any]) -> None:
@@ -1840,6 +2058,9 @@ class StateTarget:
     #: True when the other environments of a remote default key could not be listed, so a
     #: copy among them cannot be looked for (the owner question says so).
     siblings_unlisted: bool = False
+    #: The project folder whose ``.fluid/iac`` holds ``workdir`` (``_iac_root``): the workdir
+    #: is reached below it without following a link out of it (:func:`make_workdir`).
+    project: Path = Path(".")
 
     @property
     def location(self) -> str:
@@ -2023,7 +2244,42 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
         siblings=siblings,
         owner_env=owner,
         siblings_unlisted=unlisted,
+        project=root,
     )
+
+
+#: What to do about a workdir a link leads outside the project, shown with the refusal.
+_WORKDIR_LINK_FIXES = [
+    "Move the folder the link leads to into the project and remove the link: the OpenTofu "
+    + "workdir is kept in the project's .fluid/iac",
+    "Or keep the workdir in another folder with --workspace-dir (fluid apply, diff and verify): "
+    + "its .fluid/iac then holds it",
+]
+
+
+def make_workdir(target: StateTarget) -> None:
+    """Make ``target``'s workdir, reaching it from its project as forge reaches its own folders.
+
+    Each folder below ``target.project`` is opened without following a link (``util/own_files``):
+    a link that leads to another folder inside the project is followed, and one that leads
+    outside it is refused as ``output_path_leads_outside`` before anything is made or written
+    where it leads. A checkout can hold such a link at ``.fluid``.
+    """
+    from fluid_build.util.own_files import OwnFileRefused, make_folder
+
+    from .security import output_path_leads_outside
+
+    # The project is taken as named (a --workspace-dir not made yet is made), and walked from
+    # where it is: ``tofu`` and the module's writes reach the workdir through it the same way.
+    os.makedirs(target.project, exist_ok=True)
+    project = os.path.realpath(target.project)
+    below = os.path.relpath(os.path.abspath(target.workdir), os.path.abspath(target.project))
+    try:
+        make_folder(os.path.join(project, below, MODULE_FILE_NAME), root=project)
+    except OwnFileRefused as refused:
+        raise output_path_leads_outside(
+            refused, target.workdir, suggestions=_WORKDIR_LINK_FIXES
+        ) from None
 
 
 def _owner_answer(args, env: Optional[str]) -> Optional[str]:
@@ -2880,7 +3136,7 @@ def _verify_plan_binding_for_opentofu(args, logger: logging.Logger) -> Optional[
         logger.warning(
             "--no-verify-plan-binding: plan-binding verification was SKIPPED. "
             "This is an emergency escape hatch; the apply may be running "
-            "against a tampered or stale plan. Make sure this is recorded "
+            "against a changed or stale plan. Make sure this is recorded "
             "in the change log."
         )
     try:
@@ -3580,7 +3836,13 @@ def _report_suppressed_drift(
 #: decrypt the table. ``databricks_grant`` is authoritative for one principal on one
 #: securable, so removing it revokes that principal's privileges and nothing else. A
 #: ``databricks_entity_tag_assignment`` is one governance tag on a schema or table:
-#: removing a label from the contract deletes the tag, and the table keeps its data.
+#: removing a label from the contract deletes the tag, and the table keeps its data. A
+#: Snowflake grant, masking policy, row access policy or a mask's attachment to a column
+#: is access too: dropping one lifts a restriction or revokes a role, and the table keeps
+#: its rows (a changed row filter creates its new policy first and drops the old one).
+#: A ``snowflake_tag_association`` is one tag on one object: removing it deletes metadata, not
+#: data. A ``snowflake_tag`` is not listed: dropping it also unassigns the masking policies on
+#: it and removes every assignment of the tag, including ones a person made, so it keeps the gate.
 ACCESS_ONLY_RESOURCE_TYPES = frozenset(
     {
         "google_bigquery_dataset_iam_member",
@@ -3592,6 +3854,11 @@ ACCESS_ONLY_RESOURCE_TYPES = frozenset(
         "aws_lakeformation_permissions",
         "databricks_grant",
         "databricks_entity_tag_assignment",
+        "snowflake_grant_privileges_to_account_role",
+        "snowflake_masking_policy",
+        "snowflake_row_access_policy",
+        "snowflake_table_column_masking_policy_application",
+        "snowflake_tag_association",
     }
 )
 
@@ -3682,6 +3949,25 @@ def _report_plan_notices(plugin: Any, contract: Mapping[str, Any], logger: loggi
         logger.debug("plan notices unavailable: %s", type(exc).__name__)
 
 
+def _report_removal_notices(
+    plugin: Any,
+    contract: Mapping[str, Any],
+    removals: List[Tuple[str, str]],
+    logger: logging.Logger,
+) -> None:
+    """Print what the plugin says about the plan's removals (``removal_notices``), such as
+    a plain table the contract now declares another kind of table. Advisory only: the
+    data-loss gate that follows is unchanged."""
+    notices = getattr(plugin, "removal_notices", None)
+    if not callable(notices):
+        return
+    try:
+        for line in notices(contract, list(removals)):
+            cprint_literal(f"  note: {line}")
+    except Exception as exc:  # noqa: BLE001 - advisory only, never fails an apply
+        logger.debug("removal notices unavailable: %s", type(exc).__name__)
+
+
 def _reconcile_with_state(
     plugin: Any,
     module_path: Path,
@@ -3717,23 +4003,31 @@ def _reconcile_with_state(
             "opentofu_dataset_access_unreconciled",
             {
                 "error": "state holds dataset(s) an older forge-cli applied with an "
-                "authoritative access list, and every entry of it is a grant the contract "
-                "no longer makes, so it cannot be narrowed in place: "
+                "authoritative access list that holds no owner entry once the grants the "
+                "contract no longer makes are revoked, so it cannot be narrowed in place: "
                 + "; ".join(f"{r['dataset']}: {', '.join(r['revoked'])}" for r in blocked),
                 "remediation": [
-                    "Revoke those entries on the dataset (bq update or the console), or "
-                    "keep one of them in accessPolicy for this apply, then re-run."
+                    "Give the dataset an owner entry (bq update or the console), or keep one "
+                    "of those grantees in accessPolicy for this apply, then re-run."
                 ],
             },
         )
-    module_path.write_text(json.dumps(module, indent=2), encoding="utf-8")
+    write_module(module_path, json.dumps(module, indent=2))
     if not announce:
         return reports
     for report in reports:
+        kept = report.get("kept") or []
         cprint(
             f"\n  dataset {report['dataset']}: its access list was written by an older "
-            "forge-cli; this apply revokes the entries no grant of the contract covers: "
+            "forge-cli; this apply revokes the entries no grant of the contract gives on "
+            "the whole dataset: "
             + ", ".join(report["revoked"])
+            + (
+                f"; it keeps {', '.join(kept)}, because a dataset needs an owner "
+                "(remove it by hand if it should go)"
+                if kept
+                else ""
+            )
         )
     warn(logger, "gcp_dataset_access_reconciled", datasets=reports)
     return reports

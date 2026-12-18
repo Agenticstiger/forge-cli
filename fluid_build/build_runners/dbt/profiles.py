@@ -22,14 +22,15 @@ import os
 import re
 import stat
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, Tuple
 
 import yaml
 
 from fluid_build._errors import FluidUserError, doc_url
 from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE
+from fluid_build.util.dbt_jinja import GeneratedJinja, inert
 from fluid_build.util.env_templates import placeholder_names
 
 from .._path_safety import is_inside, repo_root_of, workspace_root_of
@@ -143,16 +144,26 @@ def _refuse_glue_text(resources: Mapping[str, Any]) -> None:
             )
 
 
+#: Variables the profile itself reads as credentials that neither rule below flags: the BigQuery
+#: service account key, whole (:func:`_profile_for_runtime`).
+_KEY_VARIABLES = ("GCP_SERVICE_ACCOUNT_JSON", "GOOGLE_SERVICE_ACCOUNT_JSON")
+
+
 def _is_credential_name(name: str) -> bool:
     """Whether the variable ``name`` holds a credential, by either rule the
     codebase keeps: the redactor's (``is_sensitive_key_name``) and the dotenv
     policy's suffixes (``credentials/protected_env.py::CREDENTIAL_NAME_SUFFIXES``:
     ``_KEY``, ``_PAT``, ``_PASS`` ...), which catch names the first misses, such
-    as ``DATABRICKS_PAT`` and ``FLUID_ENCRYPTION_KEY``."""
+    as ``DATABRICKS_PAT`` and ``FLUID_ENCRYPTION_KEY``, and the variables the profile reads as a
+    credential whatever their name (:data:`_KEY_VARIABLES`)."""
     from fluid_build.credentials.protected_env import CREDENTIAL_NAME_SUFFIXES
     from fluid_build.observability.secret_redactor import is_sensitive_key_name
 
-    return is_sensitive_key_name(name) or name.upper().endswith(CREDENTIAL_NAME_SUFFIXES)
+    return (
+        is_sensitive_key_name(name)
+        or name.upper().endswith(CREDENTIAL_NAME_SUFFIXES)
+        or name.upper() in _KEY_VARIABLES
+    )
 
 
 def _credentials_in(text: str, *, plan_resolvable: bool = False) -> Set[str]:
@@ -192,7 +203,7 @@ def _credentials_in(text: str, *, plan_resolvable: bool = False) -> Set[str]:
 
 
 def _databricks_name(
-    build: Dict[str, Any], raw_resources: Any, resources: Dict[str, Any], key: str
+    build: Dict[str, Any], raw_resources: Any, resources: Mapping[str, Any], key: str
 ) -> Optional[str]:
     """The contract's Databricks ``catalog`` or ``schema``; ``None`` for the
     environment default.
@@ -327,7 +338,121 @@ def _databricks_name(
     held = sorted(_credentials_in(emitted) | _credentials_in(final))
     if held:
         raise _carries(held, by_value=True)
-    return emitted or None
+    # The one call checked above is Jinja dbt reads as such; every other name is text.
+    return GeneratedJinja(emitted) if call else (emitted or None)
+
+
+#: The fields a guard of their own reads, by platform: the Databricks catalog and schema
+#: (:func:`_databricks_name`) and a DuckDB database path (:func:`_duckdb_database`).
+_GUARDED_FIELDS = {"databricks": ("catalog", "schema"), "duckdb": ("path",), "local": ("path",)}
+
+
+def _credential_placeholder(
+    build: Mapping[str, Any], field: str, variables: List[str]
+) -> DbtProfileError:
+    """The refusal for a profile field that reads a credential variable: names the field and the
+    variables, never a value."""
+    listed = ", ".join(variables)
+    return DbtProfileError(
+        what=(
+            f"build '{build.get('id', 'unknown')}': {field} reads {listed}, "
+            "which looks like a credential"
+        ),
+        why=(
+            "dbt prints the values of a profile back in its errors and run logs, so a "
+            "credential written into one would appear there."
+        ),
+        fix=(
+            f"If {listed} holds no secret, rename it outside the "
+            f"password/secret/token/key/auth family, or remove {field} and set the matching "
+            "variable in the environment that runs the build."
+        ),
+        doc=doc_url(),
+        extras={"field": field, "variables": variables},
+    )
+
+
+#: dbt's prefix for a secret environment variable (``SECRET_ENV_PREFIX`` in dbt-core's
+#: ``dbt_common/constants.py``). Once ``SecretRenderer`` (``dbt/config/renderer.py``) has rendered a
+#: profile value, text that holds the prefix is a secret to it: ``$$$DBT_SECRET_START$$$
+#: DBT_ENV_SECRET_NAME$$$DBT_SECRET_END$$$`` becomes that variable's value, which needs no Jinja, so
+#: writing a value as a literal does not stop it, and any other text that holds the prefix renders
+#: as nothing.
+_SECRET_PREFIX = "DBT_ENV_SECRET"  # pragma: allowlist secret (a prefix, not a value)
+
+
+def _refuse_secret_text(build: Mapping[str, Any], profile: Mapping[str, Any]) -> None:
+    """Refuse a generated profile whose ``target`` or output holds text dbt reads as a secret
+    variable (:data:`_SECRET_PREFIX`), whether it came from the contract, from a variable the
+    contract names or from the environment: dbt would read a ``DBT_ENV_SECRET_`` variable into the
+    field, and send it to the warehouse as a name. Names the field, never the value.
+
+    ``profile`` is the finished text (:func:`inert` has run): a value of another type (a set or
+    bytes from a YAML contract) is the text it is written as, and that is what dbt reads."""
+    (entry,) = profile.values()
+    (output,) = entry["outputs"].values()
+    for field, value in {"target": entry["target"], **output}.items():
+        if _SECRET_PREFIX in json.dumps(value, default=str, skipkeys=True):
+            raise DbtProfileError(
+                what=(
+                    f"build '{build.get('id', 'unknown')}': the generated dbt profile's {field} "
+                    "holds text dbt reads as a secret variable"
+                ),
+                why=(
+                    "After it has rendered a profile, dbt replaces text written as "
+                    "$$$DBT_SECRET_START$$$DBT_ENV_SECRET_NAME$$$DBT_SECRET_END$$$ with the value "
+                    "of that variable, however the value is quoted, so the variable would be "
+                    "sent to the warehouse as a name; any other text with DBT_ENV_SECRET in it "
+                    "renders as nothing."
+                ),
+                fix=(
+                    f"Remove DBT_ENV_SECRET from the {field} value: it comes from "
+                    "execution.runtime.resources, the build's properties, a variable one of "
+                    "them names, or the environment that runs the build."
+                ),
+                doc=doc_url(),
+                extras={"field": field},
+            )
+
+
+@dataclass(eq=False, repr=False)
+class _ProfileFields(Mapping[str, Any]):
+    """A build's runtime resources, or its properties, as the generated profile reads them.
+
+    ``{{ env.NAME }}`` is filled in (:func:`_resolve_env_placeholders`). A field the profile
+    writes may not read a credential, on any platform: a placeholder that names one
+    (:func:`_is_credential_name`) is refused when the field is read, the way a Databricks catalog
+    or a DuckDB path already refuses it, because dbt shows a profile's values (``dbt debug``, its
+    errors and run logs). The ``guarded`` fields are left to their own guard. Only a field the
+    profile reads is looked at, so a key it never writes is not refused.
+    """
+
+    build: Mapping[str, Any]
+    where: str
+    written: Mapping[str, Any]
+    guarded: Tuple[str, ...]
+    _filled: Dict[str, Any] = field(init=False)
+
+    def __post_init__(self) -> None:
+        self._filled = _resolve_env_placeholders(self.written)
+
+    def __getitem__(self, key: str) -> Any:
+        value = self._filled[key]
+        if key not in self.guarded:
+            named = sorted(
+                name
+                for name in placeholder_names(self.written.get(key))
+                if _is_credential_name(name)
+            )
+            if named:
+                raise _credential_placeholder(self.build, f"{self.where}.{key}", named)
+        return value
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._filled)
+
+    def __len__(self) -> int:
+        return len(self._filled)
 
 
 def _load_dbt_project_config(project_dir: Path) -> Dict[str, Any]:
@@ -336,7 +461,7 @@ def _load_dbt_project_config(project_dir: Path) -> Dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _resolve_dbt_profile_name(props: Dict[str, Any], project_config: Dict[str, Any]) -> str:
+def _resolve_dbt_profile_name(props: Mapping[str, Any], project_config: Dict[str, Any]) -> str:
     return str(
         props.get("profile")
         or os.getenv("DBT_PROFILE")
@@ -345,7 +470,7 @@ def _resolve_dbt_profile_name(props: Dict[str, Any], project_config: Dict[str, A
     )
 
 
-def _resolve_dbt_target_name(props: Dict[str, Any]) -> str:
+def _resolve_dbt_target_name(props: Mapping[str, Any]) -> str:
     return str(props.get("target") or os.getenv("DBT_TARGET") or "dev")
 
 
@@ -432,7 +557,7 @@ class DuckDBSite:
     base: Path
     #: Where a file the project names may sit (:func:`_profile_workspace`).
     workspace: Path
-    #: Whether dbt runs in a container, asked only when the profile is a DuckDB one.
+    #: Whether dbt runs in a container, asked for a DuckDB profile and a Snowflake key file.
     in_container: Callable[[], bool]
     #: Create the directory the file goes in. Off for a dry run, which writes nothing.
     prepare: bool = True
@@ -446,7 +571,8 @@ def _on_the_host() -> bool:
 class DbtRun:
     """How a build's dbt will run, which decides where a DuckDB database its profile names lives."""
 
-    #: Asked only for a DuckDB profile: whether dbt runs in a container. Default: on the host.
+    #: Asked for a DuckDB profile and a Snowflake key file: whether dbt runs in a container.
+    #: Default: on the host.
     in_container: Callable[[], bool] = _on_the_host
     #: Create the directory the database goes in. Off for a dry run, which writes nothing.
     prepare: bool = True
@@ -734,6 +860,101 @@ def _duckdb_database(
     return _host_duckdb_file(build, field, text, site)
 
 
+def _env_reference(name: str, *, default: Optional[str] = None) -> str:
+    """dbt's reference to the environment variable ``name`` (``{{ env_var('NAME') }}``), so the
+    secret it holds is read by dbt when it runs and never written into the generated profile.
+
+    dbt runs in this process's environment (the local subprocess inherits it, and a container
+    gets every ``SNOWFLAKE_``, ``REDSHIFT_``, ``DATABRICKS_`` and ``PG*`` variable by name), so it
+    reads the value the profile used to copy. ``default`` is what an unset variable reads as.
+    """
+    if default is None:
+        return GeneratedJinja("{{ env_var('" + name + "') }}")
+    return GeneratedJinja("{{ env_var('" + name + "', '" + default + "') }}")
+
+
+def _snowflake_sign_in(build: Mapping[str, Any], site: Optional[DuckDBSite]) -> Dict[str, str]:
+    """The sign-in fields of a generated Snowflake profile, each secret by reference.
+
+    One method, as the provider's own connection chooses it
+    (``providers/snowflake/util/config.py::get_connection_params``): a workload identity, a key
+    pair (the key file ``SNOWFLAKE_PRIVATE_KEY_PATH`` names), an OAuth token, another
+    authenticator (with the password when one is set), a password. When dbt runs in a
+    container, the key file on this machine is not there: the same key is named by its text in
+    ``SNOWFLAKE_PRIVATE_KEY`` (PEM, or base64 of the DER key), and a key file without it is
+    refused with what to set. A key pair needs no ``authenticator`` (``SNOWFLAKE_JWT``): the
+    connector signs in with the key it is given, and so does the provider. A blank variable is
+    unset.
+    """
+    authenticator = _set("SNOWFLAKE_AUTHENTICATOR")
+    if authenticator.upper() == "WORKLOAD_IDENTITY":
+        return _snowflake_workload_identity()
+    if _set("SNOWFLAKE_PRIVATE_KEY_PATH"):
+        return _snowflake_key_pair(build, site)
+    if _set("SNOWFLAKE_OAUTH_TOKEN"):
+        return {"authenticator": "oauth", "token": _env_reference("SNOWFLAKE_OAUTH_TOKEN")}
+    fields: Dict[str, str] = {}
+    if authenticator and authenticator.lower() != "snowflake":
+        fields["authenticator"] = authenticator
+    if _set("SNOWFLAKE_PASSWORD"):
+        fields["password"] = _env_reference("SNOWFLAKE_PASSWORD")
+    return fields
+
+
+def _snowflake_workload_identity() -> Dict[str, str]:
+    """A workload identity sign-in: no secret, the provider named when one is set."""
+    fields = {"authenticator": "workload_identity"}
+    provider = _set("SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER")
+    if provider:
+        fields["workload_identity_provider"] = provider
+    return fields
+
+
+def _snowflake_key_pair(build: Mapping[str, Any], site: Optional[DuckDBSite]) -> Dict[str, str]:
+    """A key-pair sign-in with the key file ``SNOWFLAKE_PRIVATE_KEY_PATH`` names, or in a
+    container, where that file is not, the same key by its text."""
+    fields: Dict[str, str] = {}
+    if site is not None and site.in_container():
+        if not _set("SNOWFLAKE_PRIVATE_KEY"):
+            raise _key_file_not_in_the_container(build)
+        # the same key, by its text, which reaches the container as a variable
+        fields["private_key"] = _env_reference("SNOWFLAKE_PRIVATE_KEY")
+    else:
+        # a path, not a secret: dbt reads the key from the file
+        fields["private_key_path"] = _set("SNOWFLAKE_PRIVATE_KEY_PATH")
+    if _set("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"):
+        fields["private_key_passphrase"] = _env_reference("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE")
+    return fields
+
+
+def _set(name: str) -> str:
+    """The environment's value of ``name`` with surrounding spaces taken off; a blank one is unset."""
+    return (os.getenv(name) or "").strip()
+
+
+def _key_file_not_in_the_container(build: Mapping[str, Any]) -> DbtProfileError:
+    """The refusal for a Snowflake key file when dbt runs in a container: the container gets the
+    environment by name, not this machine's files."""
+    return DbtProfileError(
+        what=(
+            f"build '{build.get('id', 'unknown')}' signs in to Snowflake with the key file "
+            "SNOWFLAKE_PRIVATE_KEY_PATH names, and dbt runs in a container"
+        ),
+        why=(
+            "No dbt with the Snowflake adapter answered on this machine, so dbt runs in a "
+            "container, which receives the environment by name but not the files of this "
+            "machine: the key file is not there."
+        ),
+        fix=(
+            "Set SNOWFLAKE_PRIVATE_KEY to the key's text (PEM, or base64 of the DER key); it "
+            "reaches the container as a variable and the profile names it, never writes it. Or "
+            "install dbt-snowflake here (pip install dbt-snowflake) so dbt runs on this machine."
+        ),
+        doc=doc_url(),
+        extras={"variable": "SNOWFLAKE_PRIVATE_KEY_PATH"},
+    )
+
+
 def _build_generated_dbt_profile(
     build: Dict[str, Any],
     project_config: Dict[str, Any],
@@ -746,13 +967,43 @@ def _build_generated_dbt_profile(
     an environment credential goes, or what dbt evaluates around it. A DuckDB profile
     needs ``site`` to give its database a place (:class:`DuckDBSite`), and creates the
     directory the file goes in.
+
+    dbt renders every string of a profile as Jinja, so what the contract chose (and what a
+    variable it names holds) is written as the text it is: :func:`inert` writes a string with
+    ``{{``, ``{%`` or ``{#`` in it as a Jinja literal of itself, which dbt renders back to the same
+    text, and leaves every other string as written. The only Jinja the profile keeps is what forge
+    built from literals (:class:`GeneratedJinja`): its references to the environment
+    (:func:`_env_reference`) and a Databricks catalog or schema that is exactly
+    ``{{ env_var('NAME') }}`` (:func:`_databricks_name`). dbt also reads a variable out of text
+    written in its secret marker, with no Jinja at all (:data:`_SECRET_PREFIX`), so a value that
+    holds it is refused.
     """
+    profile = _profile_for_runtime(build, project_config, site=site)
+    if profile is None:
+        return None
+    text: Dict[str, Any] = inert(profile)
+    _refuse_secret_text(build, text)
+    return text
+
+
+def _profile_for_runtime(
+    build: Dict[str, Any],
+    project_config: Dict[str, Any],
+    *,
+    site: Optional[DuckDBSite] = None,
+) -> Optional[Dict[str, Any]]:
+    """The profile of :func:`_build_generated_dbt_profile`, before its strings are made text."""
     execution = build.get("execution") or {}
     runtime = execution.get("runtime") or {}
     platform = str(runtime.get("platform", "local")).strip().lower()
     raw_resources = runtime.get("resources") or {}
-    resources = _resolve_env_placeholders(raw_resources)
-    props = _resolve_env_placeholders(build.get("properties") or {})
+    resources = _ProfileFields(
+        build,
+        "execution.runtime.resources",
+        raw_resources,
+        _GUARDED_FIELDS.get(platform, ()),
+    )
+    props = _ProfileFields(build, "build.properties", build.get("properties") or {}, ("path",))
     profile_name = _resolve_dbt_profile_name(props, project_config)
     target_name = _resolve_dbt_target_name(props)
     from fluid_build.engines.dbt._glue_text import targets_glue
@@ -777,25 +1028,7 @@ def _build_generated_dbt_profile(
         if role:
             output["role"] = role
 
-        password = os.getenv("SNOWFLAKE_PASSWORD")
-        if password:
-            output["password"] = password
-
-        private_key_path = os.getenv("SNOWFLAKE_PRIVATE_KEY_PATH")
-        if private_key_path:
-            output["private_key_path"] = private_key_path
-            private_key_passphrase = os.getenv("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE")
-            if private_key_passphrase:
-                output["private_key_passphrase"] = private_key_passphrase
-
-        authenticator = os.getenv("SNOWFLAKE_AUTHENTICATOR")
-        oauth_token = os.getenv("SNOWFLAKE_OAUTH_TOKEN")
-        if oauth_token:
-            output["authenticator"] = authenticator or "oauth"
-            output["token"] = oauth_token
-        elif authenticator and authenticator != "snowflake":
-            output["authenticator"] = authenticator
-
+        output.update(_snowflake_sign_in(build, site))
         return {profile_name: {"target": target_name, "outputs": {target_name: output}}}
 
     if platform in {"gcp", "bigquery"}:
@@ -1000,7 +1233,7 @@ def _build_generated_dbt_profile(
             elif cluster_id:
                 output["cluster_id"] = cluster_id
         else:
-            output["password"] = os.getenv("REDSHIFT_PASSWORD", "")
+            output["password"] = _env_reference("REDSHIFT_PASSWORD", default="")
 
         return {profile_name: {"target": target_name, "outputs": {target_name: output}}}
 
@@ -1010,7 +1243,7 @@ def _build_generated_dbt_profile(
             "type": "postgres",
             "host": os.getenv("PGHOST", ""),
             "user": resources.get("user") or os.getenv("PGUSER", ""),
-            "password": os.getenv("PGPASSWORD", ""),
+            "password": _env_reference("PGPASSWORD", default=""),
             "port": int(resources.get("port") or os.getenv("PGPORT") or 5432),
             "dbname": resources.get("database") or os.getenv("PGDATABASE", ""),
             "schema": resources.get("schema") or "public",
@@ -1029,7 +1262,7 @@ def _build_generated_dbt_profile(
             "type": "databricks",
             "host": os.getenv("DATABRICKS_HOST", ""),
             "http_path": resources.get("http_path") or os.getenv("DATABRICKS_HTTP_PATH", ""),
-            "token": os.getenv("DATABRICKS_TOKEN", ""),
+            "token": _env_reference("DATABRICKS_TOKEN", default=""),
             "catalog": catalog or os.getenv("DATABRICKS_CATALOG", ""),
             "schema": schema or os.getenv("DATABRICKS_SCHEMA", "default"),
             "threads": int(resources.get("threads") or props.get("threads") or 4),
@@ -1104,9 +1337,10 @@ def _create_temp_dbt_profiles_dir(
         ),
         encoding="utf-8",
     )
-    # The profile may carry a literal password. The tempdir is 0o700 by default
-    # but the file inherits the process umask — force 0o600 so another local
-    # user cannot read it during the intent lifetime of the run.
+    # The profile names its secrets by reference (``env_var``), but a key path and the
+    # account still say where to sign in. The tempdir is 0o700 by default, and the file
+    # inherits the process umask: force 0o600 so another local user cannot read it while
+    # the run lasts.
     try:
         os.chmod(profiles_path, 0o600)
     except OSError:

@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 from pathlib import Path
 from typing import Any, Optional
+
+from rich.markup import escape as _escape_markup
 
 from fluid_build.cli._logging import error, info
 from fluid_build.cli.artifact_envelope import dump_json_with_envelope
@@ -25,7 +28,45 @@ from fluid_build.cli.artifact_scan import diff_snapshots, snapshot_workspace
 from fluid_build.cli.console import cprint, success, warning
 from fluid_build.cli.console import error as console_error
 from fluid_build.cli.next_steps import print_next_steps
+from fluid_build.cli.workspace_config import product_parent_dir
 from fluid_build.util.contract import slugify_identifier
+
+
+def _product_dir(project_name: str) -> Path:
+    """Where ``fluid init`` writes ``project_name``.
+
+    In the workspace's ``products_dir`` when the workspace sets one, else in the current
+    folder. The path stays relative to the current folder when the products folder is
+    inside it, so a workspace with no setting gives ``Path(project_name)`` as before.
+    """
+    parent = product_parent_dir(unset_means_start=True)
+    try:
+        return parent.resolve().relative_to(Path.cwd().resolve()) / project_name
+    except ValueError:
+        return parent / project_name
+
+
+def _shown(project_dir: Path, *, markup: bool = True) -> str:
+    """``project_dir`` as a path the reader can ``cd`` to from the current folder.
+
+    The products folder is workspace text, so with Rich on, brackets in it are escaped and
+    cannot read as markup. Pass ``markup=False`` for text that is not printed through Rich.
+    """
+    try:
+        text = os.path.relpath(project_dir)
+    except ValueError:
+        text = str(project_dir)
+    return _escape_markup(text) if markup and _init.RICH_AVAILABLE else text
+
+
+def _cd_target(project_dir: Path, *, markup: bool = True) -> str:
+    """The folder to ``cd`` into, quoted for a shell and, by default, safe to print through Rich."""
+    try:
+        text = os.path.relpath(project_dir)
+    except ValueError:
+        text = str(project_dir)
+    text = shlex.quote(text)
+    return _escape_markup(text) if markup and _init.RICH_AVAILABLE else text
 
 
 def demo_mode(args, logger: logging.Logger) -> int:
@@ -56,34 +97,35 @@ def demo_mode(args, logger: logging.Logger) -> int:
     else:
         cprint(f"🚀 Creating {project_name} with customer analytics...")
 
-    project_dir = Path(project_name)
+    project_dir = _product_dir(project_name)
+    shown = _shown(project_dir)
 
     # Guard against symlink attacks.
     if project_dir.is_symlink():
         if _init.RICH_AVAILABLE:
-            _init.console.print(f"[red]❌ '{project_name}' is a symlink — refusing to write[/red]")
+            _init.console.print(f"[red]❌ '{shown}' is a symlink: refusing to write[/red]")
         else:
-            console_error(f"'{project_name}' is a symlink — refusing to write")
+            console_error(f"'{shown}' is a symlink: refusing to write")
         return 1
 
     # Check if directory already exists
     if project_dir.exists() and any(project_dir.iterdir()):
         if _init.RICH_AVAILABLE:
             _init.console.print(
-                f"[red]❌ Directory '{project_name}' already exists and is not empty[/red]"
+                f"[red]❌ Directory '{shown}' already exists and is not empty[/red]"
             )
         else:
-            console_error(f"Directory '{project_name}' already exists")
+            console_error(f"Directory '{shown}' already exists")
         return 1
 
     if args.dry_run:
         if _init.RICH_AVAILABLE:
             _init.console.print("[yellow]🔍 Dry run - would create:[/yellow]")
-            _init.console.print(f"  📁 {project_name}/")
-            _init.console.print(f"  📄 {project_name}/contract.fluid.yaml")
-            _init.console.print(f"  📊 {project_name}/data/customers.csv")
-            _init.console.print(f"  📊 {project_name}/data/orders.csv")
-            _init.console.print(f"  💾 {project_name}/.fluid/db.duckdb")
+            _init.console.print(f"  📁 {shown}/")
+            _init.console.print(f"  📄 {shown}/contract.fluid.yaml")
+            _init.console.print(f"  📊 {shown}/data/customers.csv")
+            _init.console.print(f"  📊 {shown}/data/orders.csv")
+            _init.console.print(f"  💾 {shown}/.fluid/db.duckdb")
         return 0
 
     try:
@@ -171,7 +213,8 @@ def blank_mode(args, logger: logging.Logger) -> int:
     )
 
     project_name = slugify_identifier(args.name, fallback="my-project")
-    project_dir = Path(project_name)
+    project_dir = _product_dir(project_name)
+    shown = _shown(project_dir)
 
     if _init.RICH_AVAILABLE:
         _init.console.print(
@@ -188,23 +231,23 @@ def blank_mode(args, logger: logging.Logger) -> int:
     # Guard against symlink attacks.
     if project_dir.is_symlink():
         if _init.RICH_AVAILABLE:
-            _init.console.print(f"[red]❌ '{project_name}' is a symlink — refusing to write[/red]")
+            _init.console.print(f"[red]❌ '{shown}' is a symlink: refusing to write[/red]")
         return 1
 
     if project_dir.exists() and any(project_dir.iterdir()):
         if _init.RICH_AVAILABLE:
             _init.console.print(
-                f"[red]❌ Directory '{project_name}' already exists and is not empty[/red]"
+                f"[red]❌ Directory '{shown}' already exists and is not empty[/red]"
             )
         else:
-            console_error(f"Directory '{project_name}' already exists and is not empty")
+            console_error(f"Directory '{shown}' already exists and is not empty")
         return 1
 
     if getattr(args, "dry_run", False):
         preview_lines = [
-            f"  📁 {project_name}/",
-            f"  📄 {project_name}/contract.fluid.yaml",
-            f"  📄 {project_name}/.fluid/forge-receipt.json",
+            f"  📁 {shown}/",
+            f"  📄 {shown}/contract.fluid.yaml",
+            f"  📄 {shown}/.fluid/forge-receipt.json",
         ]
         if _init.RICH_AVAILABLE:
             _init.console.print("[yellow]🔍 Dry run - would create:[/yellow]")
@@ -279,10 +322,12 @@ def blank_mode(args, logger: logging.Logger) -> int:
         logger.debug("blank_mode_receipt_write_failed", extra={"error": str(exc)})
 
     if _init.RICH_AVAILABLE:
-        _init.console.print(f"\n✅ Created [cyan]{project_name}/contract.fluid.yaml[/cyan]")
-        _init.console.print(f"[dim]Next:[/dim] [cyan]cd {project_name} && fluid validate[/cyan]")
+        _init.console.print(f"\n✅ Created [cyan]{shown}/contract.fluid.yaml[/cyan]")
+        _init.console.print(
+            f"[dim]Next:[/dim] [cyan]cd {_cd_target(project_dir)} && fluid validate[/cyan]"
+        )
     else:
-        cprint(f"Created {project_name}/contract.fluid.yaml")
+        cprint(f"Created {shown}/contract.fluid.yaml")
 
     return 0
 
@@ -316,7 +361,8 @@ def blueprint_mode(args, logger: logging.Logger) -> int:
 
     fallback_name = str(bp.get("id", "blueprint")).split(".")[-1]
     project_name = slugify_identifier(args.name, fallback=fallback_name)
-    project_dir = Path(project_name)
+    project_dir = _product_dir(project_name)
+    shown = _shown(project_dir)
 
     if _init.RICH_AVAILABLE:
         _init.console.print(
@@ -332,10 +378,12 @@ def blueprint_mode(args, logger: logging.Logger) -> int:
 
     # Guard against symlink attacks + clobbering a non-empty dir (mirrors blank).
     if project_dir.is_symlink():
-        console_error(f"'{project_name}' is a symlink — refusing to write")
+        console_error(f"'{_shown(project_dir, markup=False)}' is a symlink: refusing to write")
         return 1
     if project_dir.exists() and any(project_dir.iterdir()):
-        console_error(f"Directory '{project_name}' already exists and is not empty")
+        console_error(
+            f"Directory '{_shown(project_dir, markup=False)}' already exists and is not empty"
+        )
         return 1
 
     # Blueprint params — ``product_name`` is required; the rest fall back to
@@ -350,12 +398,12 @@ def blueprint_mode(args, logger: logging.Logger) -> int:
     }
 
     if getattr(args, "dry_run", False):
-        line = f"  📄 {project_name}/contract.fluid.yaml  (from {blueprint_id})"
+        line = f"  📄 {shown}/contract.fluid.yaml  (from {blueprint_id})"
         if _init.RICH_AVAILABLE:
             _init.console.print("[yellow]🔍 Dry run - would create:[/yellow]")
             _init.console.print(line)
         else:
-            cprint(f"Dry run - would create {project_name}/contract.fluid.yaml from {blueprint_id}")
+            cprint(f"Dry run - would create {shown}/contract.fluid.yaml from {blueprint_id}")
         return 0
 
     try:
@@ -422,12 +470,14 @@ def blueprint_mode(args, logger: logging.Logger) -> int:
 
     if _init.RICH_AVAILABLE:
         _init.console.print(
-            f"\n✅ Created [cyan]{project_name}/contract.fluid.yaml[/cyan] "
+            f"\n✅ Created [cyan]{shown}/contract.fluid.yaml[/cyan] "
             f"from blueprint [cyan]{blueprint_id}[/cyan]"
         )
-        _init.console.print(f"[dim]Next:[/dim] [cyan]cd {project_name} && fluid validate[/cyan]")
+        _init.console.print(
+            f"[dim]Next:[/dim] [cyan]cd {_cd_target(project_dir)} && fluid validate[/cyan]"
+        )
     else:
-        cprint(f"Created {project_name}/contract.fluid.yaml from {blueprint_id}")
+        cprint(f"Created {shown}/contract.fluid.yaml from {blueprint_id}")
     return 0
 
 
@@ -453,7 +503,14 @@ def template_mode(args, logger: logging.Logger) -> int:
         return 1
 
     project_name = slugify_identifier(args.name or template_name, fallback="my-project")
-    project_dir = Path(project_name)
+    project_dir = _product_dir(project_name)
+    shown = _shown(project_dir)
+
+    # Refuse a link as the product folder, as the other init modes do: copying into it
+    # would write wherever the link points.
+    if project_dir.is_symlink():
+        console_error(f"'{_shown(project_dir, markup=False)}' is a symlink: refusing to write")
+        return 1
 
     if _init.RICH_AVAILABLE:
         _init.console.print(
@@ -484,7 +541,7 @@ def template_mode(args, logger: logging.Logger) -> int:
     )
 
     if _init.RICH_AVAILABLE:
-        _init.console.print(f"\n✅ Created project from {template_name} template")
+        _init.console.print(f"\n✅ Created project from {template_name} template in {shown}/")
 
     return 0
 

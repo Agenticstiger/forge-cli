@@ -14,7 +14,11 @@ When ``maxRecordsBeforeAbort`` is exceeded, the run transitions to
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
+import os
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -27,6 +31,10 @@ from fluid_build._errors import DLQOverflowError  # noqa: E402,F401
 from fluid_build.util.location_scheme import has_scheme
 
 from ._acquisition_common import utc_now_iso
+
+# ``dlq/<run-id>/.owner`` names the product behind a run's dead letters; the retention sweep
+# reads it to hold the folder to that product's ``dlq`` period.
+from ._retention import OWNER_FILE, read_owner_marker
 
 
 @dataclass
@@ -50,6 +58,100 @@ class DLQConfig:
         )
 
 
+LOG = logging.getLogger("fluid.acquire.dlq")
+
+
+def _marker_body(run_id: str, product_id: str, build_id: str) -> Dict[str, Any]:
+    body: Dict[str, Any] = {"run_id": run_id, "product_id": product_id}
+    if build_id:
+        body["build_id"] = build_id
+    return body
+
+
+def _write_owner(folder: Path, run_id: str, product_id: str, build_id: str) -> None:
+    """Leave ``folder/.owner`` naming the product (and build) that wrote the dead letters.
+
+    The envelope of a dead letter carries the run id and no product, and the run record that
+    does name the product is swept sooner than the dead letters, so for most of their life the
+    owner of a folder would be unknown to the sweep. The file is made with ``O_EXCL``, so the
+    first writer of a run keeps its claim, and never through a link.
+
+    A run id is one product's. When a second product writes under the same one, the claim of
+    the first is not the whole truth and the marker says the folder is shared (no owner: the
+    sweep then holds it for the longest period any product declared, as it would with no
+    marker). A marker the sweep would not believe (left empty by a crash, on a file system with
+    no hard links) is replaced by this writer's claim. A marker that cannot be written costs the
+    sweep its certainty and never the run: it is logged and the run goes on.
+    """
+    path = folder / OWNER_FILE
+    claim = _marker_body(run_id, product_id, build_id)
+    try:
+        _create_marker(path, claim)
+        return
+    except FileExistsError:
+        # A marker is already there: read it below and decide whose claim it is.
+        pass
+    except OSError as exc:
+        LOG.warning("dlq.owner.write_failed run_id=%s err=%s", run_id, type(exc).__name__)
+        return
+    state, owner = read_owner_marker(folder)
+    if state == "shared" or (state == "owner" and owner == product_id):
+        return
+    body = claim if state == "invalid" else {"run_id": run_id, "shared": True}
+    try:
+        _replace_marker(path, body)
+    except OSError as exc:
+        LOG.warning("dlq.owner.write_failed run_id=%s err=%s", run_id, type(exc).__name__)
+
+
+def _marker_flags() -> int:
+    return os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+
+
+def _write_new(path: Path, body: Dict[str, Any]) -> None:
+    """Make ``path`` with ``body``, or raise ``FileExistsError`` when it is there."""
+    fd = os.open(path, _marker_flags(), 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(body, sort_keys=True) + "\n")
+
+
+def _create_marker(path: Path, body: Dict[str, Any]) -> None:
+    """Make ``path`` holding ``body``, or raise ``FileExistsError`` when it is there.
+
+    The marker is written beside ``path`` and linked into place, which fails when ``path``
+    exists and otherwise shows the whole file at once: a second writer or the sweep never reads
+    a marker that is still empty, and a crash leaves no empty marker. A file system with no hard
+    links gets the file made in place."""
+    staged = path.with_name(f"{OWNER_FILE}.tmp-{uuid.uuid4().hex}")
+    try:
+        _write_new(staged, body)
+        os.link(staged, path)
+    except FileExistsError:
+        raise
+    except OSError:
+        # No hard links here (or the staged file could not be written): make the marker in place.
+        with contextlib.suppress(OSError):
+            staged.unlink()
+        _write_new(path, body)
+        return
+    finally:
+        with contextlib.suppress(OSError):
+            staged.unlink()
+
+
+def _replace_marker(path: Path, body: Dict[str, Any]) -> None:
+    """Put ``body`` at ``path`` in one step (a file beside it, then a rename), so a reader sees
+    the old marker or the new one and never half of either."""
+    staged = path.with_name(f"{OWNER_FILE}.tmp-{uuid.uuid4().hex}")
+    try:
+        _write_new(staged, body)
+        os.replace(staged, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            staged.unlink()
+        raise
+
+
 class DLQWriter:
     """Append-only JSONL writer at ``location/<run-id>/<stream>.ndjson``.
 
@@ -60,9 +162,21 @@ class DLQWriter:
     writer so high-throughput batches don't pay an open/close syscall
     per record. Call :meth:`close` (or use ``with`` semantics by
     holding the writer in a try/finally) to flush + release the handles.
+
+    ``product_id`` (and ``build_id``) name the writer's product: they are written to
+    ``<run-id>/.owner`` so the retention sweep keeps the folder for that product's ``dlq``
+    period. A writer that is not told its product writes no marker.
     """
 
-    def __init__(self, config: DLQConfig, run_id: str, default_root: Path):
+    def __init__(
+        self,
+        config: DLQConfig,
+        run_id: str,
+        default_root: Path,
+        *,
+        product_id: str = "",
+        build_id: str = "",
+    ):
         self.config = config
         self.run_id = run_id
         loc = config.location
@@ -73,6 +187,8 @@ class DLQWriter:
             base = Path(loc)
         self.root = base / run_id
         self.root.mkdir(parents=True, exist_ok=True)
+        if product_id:
+            _write_owner(self.root, run_id, product_id, build_id)
         self.count = 0
         self._handles: Dict[str, Any] = {}
 

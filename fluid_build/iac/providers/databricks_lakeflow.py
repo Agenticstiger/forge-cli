@@ -65,6 +65,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, 
 
 from ...attribution.keys import tags_for
 from ...providers._sql_safety import validate_ident
+from ...util.column_reference import ReferenceScope, reference_refusal
 from ...util.contract import builds_writing_expose, is_lakeflow_build
 from ...util.dq_checks import DqCheck, read_rules
 from ..base import UnsupportedBindingError
@@ -619,11 +620,26 @@ def _severity(rule: Mapping[str, Any], check: DqCheck) -> str:
 
 
 def _referenced_table(
-    check: DqCheck, resolve: ReferenceResolver
+    check: DqCheck, resolve: ReferenceResolver, scope: ReferenceScope
 ) -> Tuple[Optional[str], Optional[Tuple[str, str, str]]]:
-    """``(the referenced table, None)`` for a reference check, or ``(None, problem)``."""
+    """``(the referenced table, None)`` for a reference check, or ``(None, problem)``.
+
+    The referenced product must be in the contract's scope, as for ``fluid test``
+    (``util/column_reference.ReferenceScope``): the contract itself, a product its
+    ``consumes[]`` lists, or one the operator names in ``FLUID_QUALITY_REFERENCE_ALLOWLIST``.
+    It is checked before the workspace is read.
+    """
     assert check.reference is not None
     ref = check.reference
+    why = reference_refusal(scope, ref.product_id)
+    if why is not None:
+        return None, (
+            "reference-outside-scope",
+            f"rule {check.rule_id!r} checks {check.column} against "
+            f"{ref.product_id}.{ref.column}, and {why}.",
+            f"List {ref.product_id} in consumes[] with the exposeId of its table; or, as the "
+            "operator, name it in FLUID_QUALITY_REFERENCE_ALLOWLIST.",
+        )
     try:
         validate_ident(ref.column.lower())
         full_name, why_not = resolve(ref.product_id, ref.expose_id, ref.column)
@@ -681,6 +697,7 @@ def _rules(
             )
         )
     known = {column["name"] for column in table.columns}
+    scope = ReferenceScope.of(contract)
     grouped: Dict[str, List[DqCheck]] = {}
     referenced: Dict[str, str] = {}
     refused: Set[str] = set()
@@ -690,7 +707,7 @@ def _rules(
         severity = _severity(written.get(check.rule_id) or {}, check)
         problem = _check_problem(check, severity, known, table) or _view_problem(table, check)
         if problem is None and check.kind == "reference":
-            full_name, problem = _referenced_table(check, resolve)
+            full_name, problem = _referenced_table(check, resolve, scope)
             if full_name is not None:
                 referenced[check.name] = full_name
         if problem is not None:

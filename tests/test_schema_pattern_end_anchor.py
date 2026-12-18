@@ -247,7 +247,7 @@ _SHIPPED = sorted(_SCHEMA_DIR.glob("*.json")) + [
 #: which take any key, the value is then checked as a language entry.
 #: ``$defs/Languages`` takes no other key, so a hand-written OPDS file can carry
 #: ``{"en\n": ...}`` there; fluid's emitter writes ``en``.
-_KEY_PATTERNS = {"opds-schema-v4.1.0.json": [("^[a-z]{2}$",)] * 3}
+_KEY_PATTERNS = {"opds-schema-v4.1.0.json": [("^[a-z]{2}$",)] * 4}
 
 
 def test_every_bundled_schema_pattern_is_rewritten_anchor_for_anchor() -> None:

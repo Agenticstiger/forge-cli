@@ -29,6 +29,7 @@ from fluid_build.cli._acquisition_stage_ext import (
     schedule_sync_acquisition,
     verify_acquisition,
 )
+from tests._signed_run_records import write_signed
 
 
 def _base_contract(**overrides: Any) -> Dict[str, Any]:
@@ -93,8 +94,6 @@ def _seed_run_record(
     dlq_records: int = 0,
     classifications: Dict[str, Any] = None,
 ) -> Path:
-    runs_dir = workdir / ".fluid" / "runs" / product_id / build_id / "runs"
-    runs_dir.mkdir(parents=True, exist_ok=True)
     rec = {
         "run_id": "01HXX000000000000000000000",
         "state": state,
@@ -104,9 +103,7 @@ def _seed_run_record(
     }
     if classifications:
         rec["facets"]["classifications"] = classifications
-    p = runs_dir / "001.json"
-    p.write_text(json.dumps(rec))
-    return p
+    return write_signed(workdir, product_id, build_id, rec)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────
@@ -377,6 +374,56 @@ class TestPolicyApplyAcquisition:
 
         cost_file = tmp_path / ".fluid" / "policies" / "bronze.orders" / "ingest_cost_budget.json"
         assert cost_file.exists()
+
+    def test_a_retention_block_that_went_away_takes_its_policy_file_with_it(self, tmp_path: Path):
+        """The file is a copy of the contract's block. Left behind after the block was removed,
+        it kept the old periods and made the sweep refuse the product as disagreeing."""
+        retention_file = tmp_path / ".fluid" / "policies" / "bronze.orders" / "retention.json"
+        policy_apply_acquisition(_base_contract(), tmp_path)
+        assert retention_file.exists()
+
+        without = _base_contract()
+        del without["retention"]
+        results = policy_apply_acquisition(without, tmp_path)
+
+        assert not retention_file.exists()
+        assert "retention" not in results[0].actions_applied
+        assert (retention_file.parent / "alert_channels.json").exists(), "only its own file goes"
+
+    def test_a_retention_file_that_cannot_be_removed_stops_nothing_else(self, tmp_path: Path):
+        """A folder where the file should be cannot be unlinked: the sweep will say the contract and
+        the policy disagree, and the other policy files are still written."""
+        policies = tmp_path / ".fluid" / "policies" / "bronze.orders"
+        (policies / "retention.json").mkdir(parents=True)
+        without = _base_contract()
+        del without["retention"]
+
+        results = policy_apply_acquisition(without, tmp_path)
+
+        assert (policies / "retention.json").is_dir()
+        assert (policies / "alert_channels.json").exists()
+        assert "retention" not in results[0].actions_applied
+
+    def test_a_retention_link_is_removed_and_not_the_file_it_points_at(self, tmp_path: Path):
+        policies = tmp_path / ".fluid" / "policies" / "bronze.orders"
+        policies.mkdir(parents=True)
+        (policies / "notes.json").write_text("{}", encoding="utf-8")
+        (policies / "retention.json").symlink_to("notes.json")
+        without = _base_contract()
+        del without["retention"]
+
+        policy_apply_acquisition(without, tmp_path)
+
+        assert not (policies / "retention.json").is_symlink()
+        assert (policies / "notes.json").exists()
+
+    def test_a_contract_that_never_declared_retention_has_no_file_to_remove(self, tmp_path: Path):
+        without = _base_contract()
+        del without["retention"]
+
+        policy_apply_acquisition(without, tmp_path)
+
+        assert not (tmp_path / ".fluid" / "policies" / "bronze.orders" / "retention.json").exists()
 
     def test_pii_masking_applied_when_classifications_known(self, tmp_path: Path):
         _seed_run_record(

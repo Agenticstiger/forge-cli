@@ -633,6 +633,30 @@ def _load_table(catalog: Any, identifier: Tuple[str, ...]) -> Any:
         return None
 
 
+def _refuse_equality_deletes(table: Any, name: str) -> None:
+    """Refuse a table whose current snapshot holds equality deletes, before anything is written.
+
+    A change-data-capture sink that applies changes (``sink.changes: apply``) commits an
+    equality delete for every key it writes. PyIceberg cannot plan the files of such a table,
+    and replacing its data files would leave the deletes behind, so the publish stops here
+    with what to do instead of PyIceberg's own error.
+    """
+    snapshot = table.current_snapshot()
+    summary = getattr(snapshot, "summary", None)
+    try:
+        held = int((summary.get("total-equality-deletes") if summary is not None else 0) or 0)
+    except (TypeError, ValueError):
+        held = 0
+    if held > 0:
+        raise IcebergPublishError(
+            f"The table {name} holds equality deletes, which a change-data-capture sink that "
+            "applies changes writes, and the local writer cannot read or replace a table "
+            "that holds them.",
+            "Publish to another table, or compact this one (rewrite its data files) with an "
+            "engine that reads equality deletes first.",
+        )
+
+
 def _check_existing(table: Any, schema: Any, target: PublishTarget, create_only: bool) -> None:
     name = target.fq_table
     if create_only:
@@ -641,6 +665,7 @@ def _check_existing(table: Any, schema: Any, target: PublishTarget, create_only:
             "Apply with a mode that may replace the table's rows.",
         )
     _refuse_location_provider(table.properties)
+    _refuse_equality_deletes(table, name)
     if not table.spec().is_unpartitioned():
         raise IcebergPublishError(
             f"The table {name} is partitioned, and the local writer writes unpartitioned "

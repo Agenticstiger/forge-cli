@@ -43,9 +43,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Iterable, Mapping, Optional, Tuple
 
-from ..providers._access_grants import GrantScope, parse_grant_scope
+from ..providers._access_grants import GrantScope, grant_resources, parse_grant_scope
 
 #: Principal type prefixes the ``accessPolicy`` schema documents.
 USER = "user"
@@ -80,15 +81,30 @@ class AccessGrant:
     principal_type: str
     permissions: Tuple[str, ...]
     resources: Tuple[str, ...] = ()
+    #: ``resources: []`` as written: a list that names no expose. ``resources`` holds it as
+    #: the text ``"[]"`` (:func:`grant_resources`), which a resource written ``"[]"`` holds too;
+    #: this tells the two apart for the messages that describe them.
+    empty_list: bool = False
 
     @property
     def scope(self) -> GrantScope:
-        """The exposes ``resources`` names (every expose when it is empty)."""
-        return parse_grant_scope(self.resources)
+        """The exposes ``resources`` names (every expose when it is empty).
+
+        Parsed once per distinct ``resources`` (:func:`_scope_of`): an emitter asks it
+        for every expose and every container, and of copies of the grant (one per mapped
+        identity, per expose) as well.
+        """
+        return _scope_of(self.resources)
 
     @property
     def is_service_account(self) -> bool:
         return self.principal_type == SERVICE_ACCOUNT
+
+
+@lru_cache(maxsize=2048)
+def _scope_of(resources: Tuple[str, ...]) -> GrantScope:
+    """:func:`parse_grant_scope` of a grant's ``resources``, kept: a scope is immutable."""
+    return parse_grant_scope(resources)
 
 
 def _split_principal(raw: Any) -> Optional[Tuple[str, str]]:
@@ -146,15 +162,19 @@ def _from_access_policy(contract: Mapping[str, Any]) -> Tuple[AccessGrant, ...]:
         if not split:
             continue
         principal, principal_type = split
-        # A blank entry is kept: dropped, it would leave an empty list, which means every
-        # expose; kept, ``parse_grant_scope`` reports it as unevaluable.
-        resources = tuple(str(r) for r in (entry.get("resources") or ()))
+        # Read with ``grant_resources``, as policy compile, validate and the gateway read
+        # it: a blank entry, a blank string and any value that is not a list of strings are
+        # kept, so ``parse_grant_scope`` reports them as unevaluable; dropped, they would
+        # read as every expose. A string is one resource.
+        raw = entry.get("resources")
+        resources = grant_resources(raw)
         grants.append(
             AccessGrant(
                 principal=principal,
                 principal_type=principal_type,
                 permissions=_normalize_permissions(entry.get("permissions")),
                 resources=resources,
+                empty_list=isinstance(raw, list) and not raw,
             )
         )
     return tuple(grants)
@@ -216,17 +236,56 @@ def normalize_access_grants(contract: Mapping[str, Any]) -> Tuple[AccessGrant, .
     half its grants. Duplicates — same principal, type, and permission set —
     collapse, and order is stable for deterministic emit.
     """
-    seen: set[Tuple[str, str, Tuple[str, ...], Tuple[str, ...]]] = set()
+    seen: set[Tuple[str, str, Tuple[str, ...], Tuple[str, ...], bool]] = set()
     out: list[AccessGrant] = []
     for grant in _from_access_policy(contract) + _from_legacy_metadata_policies(contract):
         if not grant.permissions:
             continue
-        key = (grant.principal, grant.principal_type, grant.permissions, grant.resources)
+        key = (
+            grant.principal,
+            grant.principal_type,
+            grant.permissions,
+            grant.resources,
+            grant.empty_list,
+        )
         if key in seen:
             continue
         seen.add(key)
         out.append(grant)
     return tuple(out)
+
+
+def expose_id_of(exposure: Mapping[str, Any]) -> str:
+    """The ``exposeId`` that a grant's ``resources`` name an expose by: ``""`` for an expose
+    without one, which no resource names (``"None"`` would be a name like any other)."""
+    raw = exposure.get("exposeId")
+    return "" if raw is None else str(raw)
+
+
+def uncovered_exposes(scope: GrantScope, expose_ids: Iterable[str]) -> Tuple[str, ...]:
+    """The ``expose_ids`` that ``scope`` does not cover, in their order: what
+    ``GrantScope.covers`` says of each, without asking it once per expose."""
+    if scope.unevaluable:
+        return tuple(expose_ids)
+    if scope.all_exposes:
+        return ()
+    return tuple(i for i in expose_ids if i not in scope.expose_ids)
+
+
+def grants_covering(
+    grants: Iterable[AccessGrant], exposure: Mapping[str, Any]
+) -> Tuple[AccessGrant, ...]:
+    """The grants whose ``resources`` cover ``exposure``, in their order.
+
+    A grant covers an expose by its ``exposeId``: with no ``resources``, or
+    ``$.exposes[*]``, it covers every expose; with ``$.exposes[?(@.exposeId=='<id>')]`` it
+    covers that one; a scope that cannot be read covers none (``GrantScope.covers``).
+    An emitter filters with this *before* it maps a grant's principal and expands its
+    roles, so a grant is neither written for an expose it does not name nor refused for
+    a principal that expose's binding does not map.
+    """
+    expose_id = expose_id_of(exposure)
+    return tuple(grant for grant in grants if grant.scope.covers(expose_id))
 
 
 def role_grants(
@@ -259,6 +318,9 @@ __all__ = [
     "GrantScope",
     "SERVICE_ACCOUNT",
     "USER",
+    "expose_id_of",
+    "grants_covering",
+    "uncovered_exposes",
     "normalize_access_grants",
     "parse_grant_scope",
     "role_grants",

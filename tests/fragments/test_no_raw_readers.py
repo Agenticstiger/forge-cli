@@ -370,11 +370,15 @@ REGISTRY: Dict[Site, Tuple[str, str]] = {
         NOT_A_CONTRACT,
         "state, run records, replay markers, dbt and dlt project files",
         *_site("build_runners/_replay.py", "list_dirty_products"),
-        *_site("build_runners/_state.py", "_read_json"),
+        *_site("build_runners/_state.py", "_read_json", "read_record_file"),
+        # The .owner marker of a dead-letter folder: a few bytes of JSON its writer made.
+        *_site("build_runners/_retention.py", "read_owner_marker"),
         # A local Spark run's own record and status (run.json, status.json) under .fluid.
         *_site("build_runners/spark/_local.py", "_read_json"),
         *_site("build_runners/base.py", "_report_build", "run_builds_from_args"),
-        *_site("build_runners/dbt/artifacts.py", "parse_run_results"),
+        # dbt's run results, and the manifest and run results a run's dbt wrote (the models
+        # it rebuilt and their model contracts, for the apply after a governed BigQuery build).
+        *_site("build_runners/dbt/artifacts.py", "parse_run_results", "_fresh_json"),
         *_site(
             "build_runners/dbt/profiles.py", "_list_profile_targets", "_load_dbt_project_config"
         ),

@@ -30,6 +30,7 @@ import functools
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import types
@@ -208,7 +209,17 @@ def _dbt_output(platform: str) -> Dict[str, Any]:
     profile = _build_generated_dbt_profile({"execution": {"runtime": {"platform": platform}}}, {})
     assert profile is not None
     (block,) = profile.values()
-    return dict(block["outputs"][block["target"]])
+    return {key: _as_dbt_reads(value) for key, value in block["outputs"][block["target"]].items()}
+
+
+#: dbt's ``{{ env_var('NAME') }}`` / ``{{ env_var('NAME', 'default') }}``, as the generated
+#: profile writes a secret: read here from the environment, as dbt reads it when it runs.
+_ENV_VAR_REFERENCE = re.compile(r"\{\{ env_var\('([A-Za-z_][A-Za-z0-9_]*)'(?:, '([^']*)')?\) \}\}")
+
+
+def _as_dbt_reads(value: Any) -> Any:
+    match = _ENV_VAR_REFERENCE.fullmatch(value) if isinstance(value, str) else None
+    return value if match is None else os.environ.get(match.group(1), match.group(2))
 
 
 # ── a. endpoint variables the SDKs FLUID runs read ────────────────────────

@@ -1011,6 +1011,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                     table=each.table,
                     cwd=Path.cwd(),
                     scales=runner.column_scales(contract, each.expose_id),
+                    hold=False,  # a release brings every column into Python
                 )
                 for each in exposes
                 if each.expose_id in plan.read_tables
@@ -1030,6 +1031,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 table=exposes[0].table,
                 cwd=Path.cwd(),
                 scales=runner.column_scales(contract, exposes[0].expose_id),
+                hold=False,  # a release brings every column into Python
             )
             drawn = release.draw(
                 plan,
@@ -1201,6 +1203,7 @@ def _plan_with_references(
             table=each.table,
             cwd=Path.cwd(),
             scales=runner.column_scales(contract, each.expose_id),
+            hold=False,  # a release brings every column into Python
         )
         for each in exposes
         if each.expose_id in plan.reference_candidates

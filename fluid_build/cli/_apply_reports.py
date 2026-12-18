@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timezone
+from html import escape
 from pathlib import Path
 from typing import Any, Dict
 
@@ -133,7 +134,6 @@ def _generate_final_report(
     """Generate comprehensive final report"""
     try:
         report_path = Path(args.report)
-        report_path.parent.mkdir(parents=True, exist_ok=True)
 
         if args.report_format == "html":
             _generate_html_report(execution_result, report_path, context)
@@ -169,7 +169,7 @@ def _generate_html_report(
     <body>
         <div class="header">
             <h1>🌊 FLUID Apply Execution Report</h1>
-            <p>Execution ID: {context.execution_id}</p>
+            <p>Execution ID: {escape(str(context.execution_id), quote=True)}</p>
             <p>Status: {"✅ Success" if execution_result.get("success") else "❌ Failed"}</p>
         </div>
         
@@ -199,8 +199,8 @@ def _generate_html_report(
         status_class = "success" if phase.get("status") == "success" else "failed"
         html_content += f"""
         <div class="phase {status_class}">
-            <h3>{phase.get("phase", "Unknown").title()}</h3>
-            <p>Status: {phase.get("status", "unknown")}</p>
+            <h3>{escape(str(phase.get("phase", "Unknown")).title(), quote=True)}</h3>
+            <p>Status: {escape(str(phase.get("status", "unknown")), quote=True)}</p>
             <p>Actions: {phase.get("action_count", 0)}</p>
             <p>Duration: {phase.get("duration", 0):.2f}s</p>
         </div>
@@ -211,8 +211,9 @@ def _generate_html_report(
     </html>
     """
 
-    with open(report_path, "w", encoding="utf-8") as f:
-        f.write(html_content)
+    from fluid_build.util.own_files import write_text
+
+    write_text(report_path, html_content)
 
 
 def _generate_json_report(
@@ -227,8 +228,9 @@ def _generate_json_report(
         "result": execution_result,
     }
 
-    with open(report_path, "w", encoding="utf-8") as f:
-        json.dump(report_data, f, indent=2)
+    from fluid_build.util.own_files import write_text
+
+    write_text(report_path, json.dumps(report_data, indent=2))
 
 
 def _generate_markdown_report(
@@ -266,8 +268,9 @@ def _generate_markdown_report(
 - **Duration**: {phase.get("duration", 0):.2f}s
 """
 
-    with open(report_path, "w", encoding="utf-8") as f:
-        f.write(markdown_content)
+    from fluid_build.util.own_files import write_text
+
+    write_text(report_path, markdown_content)
 
 
 def _send_notifications(

@@ -22,6 +22,7 @@ from fluid_build.providers.common.codegen_utils import (
     json_literal,
     py_str_literal,
     task_identifier,
+    task_upstream_ids,
 )
 
 
@@ -308,7 +309,7 @@ def _generate_flow(contract_id: str, contract_name: str, tasks: List[Dict[str, A
         # generated file, and they must resolve to exactly the name the task
         # emitters defined — same sanitize_identifier call, same result.
         task_id = task_identifier(task.get("taskId"))
-        depends_on = task.get("dependsOn", [])
+        depends_on = task_upstream_ids(task)
 
         if depends_on:
             # Wait for dependencies (in Prefect, execution order is implicit)

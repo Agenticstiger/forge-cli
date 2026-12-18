@@ -1109,7 +1109,7 @@ def _verify_plan_digests(
 ) -> None:
     """Enforce the stage-7 plan-binding gate.
 
-    Cryptographic "apply consumes exact plan" guarantee: before any DDL runs,
+    "Apply consumes exact plan" check: before any DDL runs,
     recompute ``planDigest`` over the plan body and compare against the
     value stored in ``plan.json``. When the plan carries a non-empty
     ``bundleDigest``, the bundle is also re-verified — a missing bundle
@@ -1121,15 +1121,18 @@ def _verify_plan_digests(
     emergencies (bundle unreachable during DR). The waiver is logged at
     WARNING level so audit trails show the operator made the call.
 
-    Plans without a ``planDigest`` field are treated as tamper signals —
-    legitimate plans always carry one. This catches both (a) plans produced
-    by an older fluid version and (b) plans that had the digest stripped.
+    Plans without a ``planDigest`` field are refused: legitimate plans always
+    carry one. This catches both (a) plans produced by an older fluid version
+    and (b) plans that had the digest stripped.
+
+    The digests are unkeyed SHA-256, so this is integrity against accident, not
+    authenticity: anyone who can write ``plan.json`` can recompute them.
     """
     if getattr(args, "no_verify_plan_binding", False):
         logger.warning(
             "--no-verify-plan-binding: plan-binding verification was SKIPPED. "
             "This is an emergency escape hatch; the apply may be running "
-            "against a tampered or stale plan. Make sure this is recorded "
+            "against a changed or stale plan. Make sure this is recorded "
             "in the change log."
         )
         return
@@ -2200,8 +2203,9 @@ def _write_apply_report(
     # Generate report if requested (simple mode)
     if hasattr(args, "report") and args.report:
         try:
+            from fluid_build.util.own_files import write_text
+
             report_path = Path(args.report)
-            report_path.parent.mkdir(parents=True, exist_ok=True)
 
             report_format = getattr(args, "report_format", "html")
             contract_name = contract.get("name") or contract.get("id") or "Unknown"
@@ -2209,6 +2213,12 @@ def _write_apply_report(
             failed_count = result.get("failed", 0)
 
             if report_format == "html":
+                from html import escape
+
+                # The name is contract text and the id may come from the environment: both
+                # are shown as text, never read as markup.
+                shown_name = escape(str(contract_name), quote=True)
+                shown_id = escape(str(execution_id), quote=True)
                 html_content = f"""<!DOCTYPE html>
 <html>
 <head>
@@ -2223,8 +2233,8 @@ def _write_apply_report(
 <body>
     <div class="header">
         <h1>FLUID Apply Report</h1>
-        <p>Contract: {contract_name}</p>
-        <p>Execution ID: {execution_id}</p>
+        <p>Contract: {shown_name}</p>
+        <p>Execution ID: {shown_id}</p>
         <p>Status: {"Success" if success else "Failed"}</p>
     </div>
     <div class="metrics">
@@ -2235,13 +2245,13 @@ def _write_apply_report(
     </div>
 </body>
 </html>"""
-                with open(report_path, "w", encoding="utf-8") as f:
-                    f.write(html_content)
+                write_text(report_path, html_content)
             elif report_format == "json":
                 import json as json_mod
 
-                with open(report_path, "w", encoding="utf-8") as f:
-                    json_mod.dump(
+                write_text(
+                    report_path,
+                    json_mod.dumps(
                         {
                             "execution_id": execution_id,
                             "contract": contract_name,
@@ -2251,9 +2261,9 @@ def _write_apply_report(
                             "duration_seconds": round(total_time, 2),
                             "mode": "simple",
                         },
-                        f,
                         indent=2,
-                    )
+                    ),
+                )
 
             logger.info(f"📄 Execution report generated: {report_path}")
         except Exception as e:
@@ -3388,6 +3398,9 @@ def _run_in_project(args, logger: logging.Logger) -> int:
         _gate_contract_for_apply(
             source_contract, logger, local_masking=not needs_build(resolved_mode)
         )
+        from fluid_build.cli.plan import print_governance_notes
+
+        print_governance_notes(source_contract)
         if needs_build(resolved_mode):
             _gate_build_ids_for_apply(source_contract)
             _gate_selected_build_for_apply(source_contract, resolved_build_id)

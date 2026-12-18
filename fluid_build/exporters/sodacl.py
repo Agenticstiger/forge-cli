@@ -337,6 +337,13 @@ def _convert_dq_rule(
     if rule_type in _NO_SODACL_EQUIVALENT:
         return [], _NO_SODACL_EQUIVALENT[rule_type]
 
+    from fluid_build.providers.quality_engine import window_not_applied
+
+    # A window the native engine does not apply either: ``row_count > 0`` would read green.
+    unapplied = window_not_applied(rule_type, selector, rule.get("window", rule.get("freshness")))
+    if unapplied is not None:
+        return [], f"the rule {unapplied[0]}. {unapplied[1]}"
+
     if rule_type == "anomaly_detection" and selector in ("", "*"):
         # Row-count rule. Native: COUNT(*) <operator> threshold, or > 0 when
         # no threshold is declared.

@@ -21,22 +21,40 @@ self-skip unless ALL of the following hold, so a plain ``pytest`` run never
 touches a cloud account:
 
 * the ``tofu`` (OpenTofu) binary is on ``PATH``;
-* Snowflake credentials are in the environment (``SNOWFLAKE_ACCOUNT``,
-  ``SNOWFLAKE_USER`` and a password or key-pair);
+* Snowflake credentials are in the environment, the variables the OpenTofu
+  provider reads (``tests/iac/_live_snowflake.py``): ``SNOWFLAKE_ACCOUNT`` (or
+  ``SNOWFLAKE_ORGANIZATION_NAME`` and ``SNOWFLAKE_ACCOUNT_NAME``),
+  ``SNOWFLAKE_USER``, and a key pair (``SNOWFLAKE_PRIVATE_KEY_PATH`` or
+  ``SNOWFLAKE_PRIVATE_KEY``, with ``SNOWFLAKE_PRIVATE_KEY_PASSPHRASE`` for an
+  encrypted key) or a password;
 * the explicit opt-in flag ``FLUID_IAC_LIVE_SNOWFLAKE=1`` is set.
 
-Run the live suite against the snowflake-biz-lab account::
+Run the live suite against a test account, with a key-pair service user::
 
-    set -a; . <lab>/runtime/generated/fluid.local.env; set +a
+    export SNOWFLAKE_ACCOUNT=<org>-<account> SNOWFLAKE_USER=<user> \\
+        SNOWFLAKE_ROLE=<role> SNOWFLAKE_WAREHOUSE=<warehouse> \\
+        SNOWFLAKE_AUTHENTICATOR=SNOWFLAKE_JWT \\
+        SNOWFLAKE_PRIVATE_KEY_PATH=<key.p8> SNOWFLAKE_PRIVATE_KEY="$(cat <key.p8>)"
     FLUID_IAC_LIVE_SNOWFLAKE=1 .venv/bin/python -m pytest \\
         tests/iac -m "integration and snowflake"
 
+(``SNOWFLAKE_PRIVATE_KEY_PASSPHRASE`` too for an encrypted key; the provider
+reads the PEM text, the verification connection either form.)
+
 Isolation
 ---------
-Every live test provisions into a unique throwaway database named
-``FLUID_IACTEST_<hex>``; teardown drops it. No pre-existing database
-(``TELCO_LAB`` or otherwise) is ever touched. A session finalizer sweeps
-stray ``FLUID_IACTEST_*`` databases left behind by a hard-killed run.
+Every live object carries a token unique to the process that made it
+(``tests/iac/_live_names.py``): a Snowflake test provisions into a throwaway
+database named ``FLUID_IACTEST_<run>_<hex>`` that its teardown drops, and AWS and
+GCP names read ``fluid-iactest-<run>-<slug>-<id>``. No pre-existing object is ever
+touched. At session end each cloud's sweep drops the objects of its own run, and
+those of another run only once they are older than
+``FLUID_IAC_LIVE_SWEEP_AFTER_HOURS`` (12 by default), so concurrent runs against
+one account never drop each other's objects, and a crashed run's leftovers go at
+the first sweep after they turn stale. ``FLUID_IAC_LIVE_NAME_PREFIX`` moves a run
+to its own prefix (``fluid-lane-docs`` gives ``FLUID_LANE_DOCS_<run>_...``); the
+stale rule then stays within that prefix. Each sweep prints one summary line:
+what it dropped, what it kept and what it could not drop.
 """
 
 from __future__ import annotations
@@ -61,6 +79,9 @@ from fluid_build.iac import (
 )
 from fluid_build.iac.credentials import build_tofu_env
 
+from ._live_names import LiveNames, sweep_after
+from ._live_snowflake import connect_kwargs, missing_settings
+from ._live_sweep import SweepReport, sweep_aws, sweep_gcp, sweep_snowflake
 from ._moto_s3 import keep_create_bucket_tags
 
 # moto's CreateBucket drops the tags of its request body, which terraform-provider-aws
@@ -121,9 +142,18 @@ def pytest_runtest_makereport(item, call):
         )
 
 
-# Throwaway databases all share this prefix so the session finalizer can
-# find and drop any a crashed run left behind.
-TEST_DB_PREFIX = "FLUID_IACTEST_"
+#: The names this process gives its live objects on every cloud, and the rule for what
+#: its session sweep may drop (``tests/iac/_live_names.py``). One token per process, so
+#: each xdist worker sweeps only its own objects.
+LIVE_NAMES = LiveNames.for_this_process()
+
+
+def _print_sweep(config: Any, report: SweepReport) -> None:
+    """One line per sweep in the terminal summary (not under xdist, which has none)."""
+    reporter = config.pluginmanager.get_plugin("terminalreporter")
+    if reporter is not None:
+        reporter.write_line(report.line(), red=bool(report.failed))
+
 
 _TRUE = {"1", "true", "yes", "on"}
 
@@ -139,15 +169,9 @@ def _live_snowflake_ready() -> tuple[bool, str]:
         return False, "the `tofu` (OpenTofu) binary is not on PATH"
     if os.environ.get("FLUID_IAC_LIVE_SNOWFLAKE", "").strip().lower() not in _TRUE:
         return False, "live Snowflake tests are opt-in — set FLUID_IAC_LIVE_SNOWFLAKE=1"
-    missing = [v for v in ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER") if not os.environ.get(v)]
+    missing = missing_settings(os.environ)
     if missing:
-        return False, f"missing Snowflake credentials: {', '.join(missing)}"
-    has_auth = any(
-        os.environ.get(v)
-        for v in ("SNOWFLAKE_PASSWORD", "SNOWFLAKE_PRIVATE_KEY", "SNOWFLAKE_PRIVATE_KEY_PATH")
-    )
-    if not has_auth:
-        return False, "missing Snowflake auth (SNOWFLAKE_PASSWORD or a key-pair)"
+        return False, f"missing Snowflake credentials: {'; '.join(missing)}"
     try:
         import snowflake.connector  # noqa: F401
     except ImportError:
@@ -399,13 +423,13 @@ def _sf_supports_governance_policies(conn_id: int) -> bool:
 
     Two properties this probe has to hold, both learned the hard way:
 
-    * **It is fully qualified into a throwaway ``FLUID_IACTEST_*`` database.**
+    * **It is fully qualified into a throwaway database of this run.**
       An unqualified ``CREATE`` lands in whatever the user's
       ``DEFAULT_NAMESPACE`` resolves to — a real, operator-owned database —
       which breaks this module's "no pre-existing database is ever touched"
-      guarantee, and leaves residue that ``_sweep_stray_test_databases``
-      (databases only) could never reach. Creating our own database means the
-      existing sweeper covers the probe for free.
+      guarantee, and leaves residue that the session sweep (databases only)
+      could never reach. Creating our own database means the sweep covers the
+      probe for free.
     * **Only the edition signal counts as "unsupported".** A bare ``except``
       would fold "no current schema", a permissions error and a network blip
       into the same answer, and the memoised ``False`` would silently skip the
@@ -418,7 +442,7 @@ def _sf_supports_governance_policies(conn_id: int) -> bool:
     conn = _SF_CONN_BY_ID.get(conn_id)
     if conn is None:  # pragma: no cover - defensive
         return False
-    database = f"{TEST_DB_PREFIX}CAPPROBE_{uuid.uuid4().hex[:8].upper()}"
+    database = LIVE_NAMES.snowflake_database("CAPPROBE")
     schema = "S1"
     probe = f'"{database}"."{schema}"."CAPABILITY_PROBE"'
     try:
@@ -494,17 +518,6 @@ def create_container(
 def _drop_database(conn: Any, database: str) -> None:
     with contextlib.closing(conn.cursor()) as cur:
         cur.execute(f'DROP DATABASE IF EXISTS "{database}"')
-
-
-def _sweep_stray_test_databases(conn: Any) -> None:
-    """Drop any leftover ``FLUID_IACTEST_*`` databases (crash-safety net)."""
-    try:
-        rows = sf_rows(conn, f"SHOW DATABASES LIKE '{TEST_DB_PREFIX}%'")
-    except Exception:  # noqa: BLE001 — best-effort sweep
-        return
-    for row in rows:
-        with contextlib.suppress(Exception):
-            _drop_database(conn, row[1])
 
 
 def _prune_dangling_depends_on(resources: Mapping[str, Any]) -> Dict[str, Any]:
@@ -681,29 +694,29 @@ def tofu_env() -> Dict[str, str]:
 
 
 @pytest.fixture(scope="session")
-def sf_connection() -> Iterator[Any]:
+def sf_connection(request) -> Iterator[Any]:
     """A live ``snowflake.connector`` connection — the verification oracle.
 
     Session-scoped: one connection serves the whole live suite. Skips the
-    test when the live gate is closed. On teardown it sweeps any stray
-    ``FLUID_IACTEST_*`` databases before closing.
+    test when the live gate is closed. It signs in as the provider does
+    (``tests/iac/_live_snowflake.py``: a key pair, or a password). On teardown
+    it sweeps this run's databases, and other runs' stale ones, before closing.
     """
     if not LIVE_SNOWFLAKE_ENABLED:
         pytest.skip(LIVE_SKIP_REASON)
     import snowflake.connector
 
-    conn = snowflake.connector.connect(
-        account=os.environ["SNOWFLAKE_ACCOUNT"],
-        user=os.environ["SNOWFLAKE_USER"],
-        password=os.environ.get("SNOWFLAKE_PASSWORD"),
-        role=os.environ.get("SNOWFLAKE_ROLE"),
-        warehouse=os.environ.get("SNOWFLAKE_WAREHOUSE"),
-    )
+    conn = snowflake.connector.connect(**connect_kwargs(os.environ))
     try:
         yield conn
     finally:
-        with contextlib.suppress(Exception):
-            _sweep_stray_test_databases(conn)
+        try:
+            _print_sweep(request.config, sweep_snowflake(conn, LIVE_NAMES, after=sweep_after()))
+        except Exception as exc:  # noqa: BLE001 - reported, then the connection closes
+            _print_sweep(
+                request.config,
+                SweepReport("Snowflake", failed=[("<sweep>", type(exc).__name__)]),
+            )
         conn.close()
 
 
@@ -716,7 +729,7 @@ def live_db(sf_connection: Any) -> Iterator[str]:
     :func:`create_container`. Teardown is a ``DROP DATABASE IF EXISTS`` so
     it cleans up regardless of how far the test got.
     """
-    name = f"{TEST_DB_PREFIX}{uuid.uuid4().hex[:10].upper()}"
+    name = LIVE_NAMES.snowflake_database()
     try:
         yield name
     finally:
@@ -1427,9 +1440,9 @@ def glue_job_action(
 #   * the four ``FLUID_AWS_*_ROLE_ARN`` env vars are set
 #   * the explicit opt-in flag ``FLUID_IAC_LIVE_AWS=1``
 #
-# Every test provisions into resources with a unique
-# ``fluid-iactest-<uuid>`` prefix; teardown destroys; a session finalizer
-# sweeps any survivors. No pre-existing AWS resources are ever touched.
+# Every test provisions into resources named ``fluid-iactest-<run>-<slug>-<id>``
+# (``LIVE_NAMES``); teardown destroys; a session finalizer sweeps this run's
+# survivors and other runs' stale ones. No pre-existing AWS resource is ever touched.
 
 
 def _aws_live_ready() -> Tuple[bool, str]:
@@ -1459,10 +1472,6 @@ def _aws_live_ready() -> Tuple[bool, str]:
 
 
 AWS_LIVE_ENABLED, AWS_LIVE_SKIP_REASON = _aws_live_ready()
-# Throwaway resource-name prefix so the sweeper can find leftovers. An ad-hoc run of one
-# test can name its own prefix (``FLUID_IAC_LIVE_NAME_PREFIX``); the session sweeper then
-# deletes only what carries it, never another run's ``fluid-iactest-*`` resources.
-AWS_LIVE_PREFIX = os.environ.get("FLUID_IAC_LIVE_NAME_PREFIX", "").strip() or "fluid-iactest"
 
 
 def aws_real_boto(service: str) -> Any:
@@ -1503,8 +1512,8 @@ class RealAwsProject:
         self.uid = _aws_live_uuid()
 
     def name(self, slug: str) -> str:
-        """``fluid-iactest-<slug>-<uid>`` — unique, sweeper-discoverable."""
-        return f"{AWS_LIVE_PREFIX}-{slug}-{self.uid}"
+        """``fluid-iactest-<run>-<slug>-<uid>``: unique, and this run's sweep finds it."""
+        return LIVE_NAMES.name(slug, self.uid)
 
     def emit(
         self,
@@ -1593,12 +1602,12 @@ def aws_real_project(aws_account: Dict[str, str], tmp_path: Path) -> Iterator[Re
 
 @pytest.fixture(scope="session", autouse=True)
 def _aws_live_sweeper(request) -> Iterator[None]:
-    """Session finalizer: list and delete any ``fluid-iactest-*`` resources
-    still present in the account when the test session ends.
+    """Session finalizer: drop this run's AWS objects, and other runs' stale ones.
 
-    Catches resources that a crashed or interrupted test left behind. Only
-    fires when the live tier is enabled; otherwise a no-op so plain test
-    runs don't touch any AWS API.
+    Catches resources that a crashed or interrupted test left behind, without
+    touching a concurrent run's (``tests/iac/_live_names.py``; the services covered
+    are listed in ``tests/iac/_live_sweep.py::sweep_aws``). Only fires when the live
+    tier is enabled; otherwise a no-op so plain test runs don't touch any AWS API.
 
     Region note: every boto client below passes ``region_name`` explicitly
     — when ``AWS_PROFILE`` is set and the profile carries its own
@@ -1607,11 +1616,6 @@ def _aws_live_sweeper(request) -> Iterator[None]:
     would scan ``us-east-1`` (profile default) and silently miss any
     test that ran in another region — which is exactly how a
     Redshift Serverless workgroup once leaked at $2.88/hour.
-
-    Coverage: S3 buckets, Glue databases/tables, Kinesis streams,
-    Lambda functions, Step Functions state machines, Redshift Serverless
-    namespaces + workgroups (workgroup first, then namespace —
-    AWS rejects namespace deletes while a workgroup still attaches).
     """
     yield
     if not AWS_LIVE_ENABLED:
@@ -1622,87 +1626,13 @@ def _aws_live_sweeper(request) -> Iterator[None]:
         return
 
     region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1"
-
-    def _client(service: str):
-        return boto3.client(service, region_name=region)
-
-    # S3 buckets — global namespace; region doesn't matter for listing.
-    # Bootstrap-managed buckets use the ``fluid-iacboot-*`` prefix so
-    # they never match ``AWS_LIVE_PREFIX`` here. As defense-in-depth
-    # we additionally re-check the bucket's tags and skip anything
-    # tagged ``purpose=stage3-iac-testing``.
-    def _is_bootstrap_resource(client_get_tags) -> bool:
-        try:
-            tags = client_get_tags() or []
-        except Exception:  # noqa: BLE001
-            return False
-        for t in tags:
-            if t.get("Key") == "purpose" and t.get("Value") == "stage3-iac-testing":
-                return True
-        return False
-
-    with contextlib.suppress(Exception):
-        s3 = _client("s3")
-        s3r = boto3.resource("s3", region_name=region)
-        for entry in s3.list_buckets().get("Buckets", []):
-            name = entry["Name"]
-            if not name.startswith(AWS_LIVE_PREFIX):
-                continue
-            if _is_bootstrap_resource(lambda: s3.get_bucket_tagging(Bucket=name).get("TagSet")):
-                continue
-            with contextlib.suppress(Exception):
-                s3r.Bucket(name).objects.all().delete()
-                s3r.Bucket(name).object_versions.all().delete()
-                s3.delete_bucket(Bucket=name)
-    # Glue databases — must drop tables first.
-    with contextlib.suppress(Exception):
-        glue = _client("glue")
-        for db in glue.get_databases().get("DatabaseList", []):
-            name = db["Name"]
-            if not name.startswith(AWS_LIVE_PREFIX.replace("-", "_")):
-                continue
-            with contextlib.suppress(Exception):
-                for tbl in glue.get_tables(DatabaseName=name).get("TableList", []):
-                    glue.delete_table(DatabaseName=name, Name=tbl["Name"])
-                glue.delete_database(Name=name)
-    # Kinesis streams.
-    with contextlib.suppress(Exception):
-        ks = _client("kinesis")
-        for name in ks.list_streams().get("StreamNames", []):
-            if name.startswith(AWS_LIVE_PREFIX):
-                with contextlib.suppress(Exception):
-                    ks.delete_stream(StreamName=name, EnforceConsumerDeletion=True)
-    # Lambda functions.
-    with contextlib.suppress(Exception):
-        lam = _client("lambda")
-        paginator = lam.get_paginator("list_functions")
-        for page in paginator.paginate():
-            for fn in page.get("Functions", []):
-                if fn["FunctionName"].startswith(AWS_LIVE_PREFIX):
-                    with contextlib.suppress(Exception):
-                        lam.delete_function(FunctionName=fn["FunctionName"])
-    # Step Functions state machines.
-    with contextlib.suppress(Exception):
-        sfn = _client("stepfunctions")
-        paginator = sfn.get_paginator("list_state_machines")
-        for page in paginator.paginate():
-            for sm in page.get("stateMachines", []):
-                if sm["name"].startswith(AWS_LIVE_PREFIX):
-                    with contextlib.suppress(Exception):
-                        sfn.delete_state_machine(stateMachineArn=sm["stateMachineArn"])
-    # Redshift Serverless — workgroups MUST go before namespaces. Both
-    # are billable while AVAILABLE; the workgroup at base-capacity-8
-    # alone is ~$2.88/hour, so this is the highest-impact sweep target.
-    with contextlib.suppress(Exception):
-        rs = _client("redshift-serverless")
-        for wg in rs.list_workgroups().get("workgroups", []):
-            if wg["workgroupName"].startswith(AWS_LIVE_PREFIX):
-                with contextlib.suppress(Exception):
-                    rs.delete_workgroup(workgroupName=wg["workgroupName"])
-        for ns in rs.list_namespaces().get("namespaces", []):
-            if ns["namespaceName"].startswith(AWS_LIVE_PREFIX):
-                with contextlib.suppress(Exception):
-                    rs.delete_namespace(namespaceName=ns["namespaceName"])
+    report = sweep_aws(
+        lambda service: boto3.client(service, region_name=region),
+        lambda service: boto3.resource(service, region_name=region),
+        LIVE_NAMES,
+        after=sweep_after(),
+    )
+    _print_sweep(request.config, report)
 
 
 def aws_real_iceberg_contract(
@@ -1738,8 +1668,8 @@ def aws_real_role_arn(kind: str) -> str:
 #
 # Mirrors the AWS Stage 3 harness: per-test ``tofu`` workdir bound to a
 # real GCP project + service-account impersonation, with a session
-# sweeper that cleans up any ``fluid-iactest-*`` resources at session
-# end (BigQuery datasets, GCS buckets, Pub/Sub topics).
+# sweeper that drops this run's ``fluid-iactest-<run>-*`` resources at session
+# end, and other runs' stale ones (BigQuery datasets, GCS buckets, Pub/Sub).
 #
 # Quad-gated:
 #   * ``tofu`` on PATH
@@ -1753,9 +1683,6 @@ def aws_real_role_arn(kind: str) -> str:
 # guard against leaked credentials). The bootstrap grants the runner's
 # user principal ``serviceAccountTokenCreator`` on the test SA so ADC
 # + impersonation works without any key material on disk.
-
-
-GCP_LIVE_PREFIX = "fluid-iactest"
 
 
 def _gcp_adc_path() -> Optional[str]:
@@ -1868,13 +1795,13 @@ class GcpRealProject:
         self.uid = _gcp_live_uuid()
 
     def name(self, slug: str) -> str:
-        """``fluid-iactest-<slug>-<uid>``. Resource-naming rules differ
+        """``fluid-iactest-<run>-<slug>-<uid>``. Resource-naming rules differ
         by GCP service (BQ datasets want ``[a-zA-Z0-9_]`` only; GCS
         buckets want lowercase alphanumeric + dashes; Pub/Sub topics
         are lenient). Callers normalise with ``.replace("-", "_")``
         for BQ, leave hyphens for GCS / Pub/Sub.
         """
-        return f"{GCP_LIVE_PREFIX}-{slug}-{self.uid}"
+        return LIVE_NAMES.name(slug, self.uid)
 
     def emit(
         self,
@@ -1945,19 +1872,29 @@ def gcp_account() -> Dict[str, str]:
     }
 
 
+def gcp_tofu_env() -> Dict[str, str]:
+    """The environment ``tofu`` gets in the GCP live tier: the GCP plugin's allowlist.
+
+    It carries the run's provider cache too (``build_tofu_env`` passes it through).
+    """
+    return build_tofu_env(get_iac_plugin("gcp"))
+
+
 @pytest.fixture
-def gcp_real_project(
-    gcp_account: Dict[str, str], tofu_env: Dict[str, str], tmp_path: Path
-) -> Iterator[GcpRealProject]:
+def gcp_real_project(gcp_account: Dict[str, str], tmp_path: Path) -> Iterator[GcpRealProject]:
     """A :class:`GcpRealProject` bound to a fresh workdir.
 
     Teardown: best-effort ``tofu destroy``. The session-end sweeper is
     the belt-and-suspenders net (catches resources left behind by
     crashed tests).
+
+    ``tofu`` gets the GCP plugin's environment, not ``tofu_env``: that one is
+    built for the Snowflake plugin, whose allowlist keeps no ``GOOGLE_*``
+    variable, so ``tofu`` would start without the run's credentials.
     """
     if not GCP_LIVE_ENABLED:
         pytest.skip(GCP_LIVE_SKIP_REASON)
-    project = GcpRealProject(tmp_path, tofu_env)
+    project = GcpRealProject(tmp_path, gcp_tofu_env())
     try:
         yield project
     finally:
@@ -1968,53 +1905,14 @@ def gcp_real_project(
 
 @pytest.fixture(scope="session", autouse=True)
 def _gcp_live_sweeper(request) -> Iterator[None]:
-    """Session finalizer: nuke any ``fluid-iactest-*`` GCP resources
-    still present in the project at session end.
+    """Session finalizer: drop this run's GCP objects, and other runs' stale ones.
 
-    BigQuery: lists datasets matching the prefix and deletes them
-    (with ``delete_contents=true`` to drop any straggling tables).
-    GCS: empties + deletes matching buckets.
-    Pub/Sub: deletes matching topics + subscriptions.
-
-    Only fires when the live tier is enabled.
+    BigQuery datasets (with their tables), GCS buckets, and Pub/Sub topics and
+    subscriptions (``tests/iac/_live_sweep.py::sweep_gcp``). Only fires when the live
+    tier is enabled.
     """
     yield
     if not GCP_LIVE_ENABLED:
         return
-    bq_prefix = GCP_LIVE_PREFIX.replace("-", "_")  # BQ dataset names disallow hyphens
-    with contextlib.suppress(Exception):
-        bq = gcp_real_client("bigquery")
-        for ds in bq.list_datasets():
-            if not ds.dataset_id.startswith(bq_prefix):
-                continue
-            with contextlib.suppress(Exception):
-                bq.delete_dataset(ds.dataset_id, delete_contents=True, not_found_ok=True)
-    with contextlib.suppress(Exception):
-        gcs = gcp_real_client("storage")
-        for b in gcs.list_buckets(prefix=GCP_LIVE_PREFIX):
-            with contextlib.suppress(Exception):
-                # Empty any objects first, then delete.
-                bkt = gcs.bucket(b.name)
-                for blob in bkt.list_blobs():
-                    with contextlib.suppress(Exception):
-                        blob.delete()
-                bkt.delete(force=True)
-    with contextlib.suppress(Exception):
-        from google.cloud import pubsub_v1
-
-        pub = gcp_real_client("pubsub_publisher")
-        for topic in pub.list_topics(request={"project": f"projects/{GCP_LIVE_PROJECT}"}):
-            name = topic.name.rsplit("/", 1)[-1]
-            if not name.startswith(GCP_LIVE_PREFIX):
-                continue
-            with contextlib.suppress(Exception):
-                pub.delete_topic(request={"topic": topic.name})
-        sub_client = gcp_real_client("pubsub_subscriber")
-        for sub in sub_client.list_subscriptions(
-            request={"project": f"projects/{GCP_LIVE_PROJECT}"}
-        ):
-            sname = sub.name.rsplit("/", 1)[-1]
-            if not sname.startswith(GCP_LIVE_PREFIX):
-                continue
-            with contextlib.suppress(Exception):
-                sub_client.delete_subscription(request={"subscription": sub.name})
+    report = sweep_gcp(gcp_real_client, GCP_LIVE_PROJECT, LIVE_NAMES, after=sweep_after())
+    _print_sweep(request.config, report)

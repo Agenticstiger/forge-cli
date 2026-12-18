@@ -21,10 +21,12 @@ __all__ = [
     "discover_workspace_products",
     "find_workspace_root",
     "load_workspace_config",
+    "product_parent_dir",
     "save_workspace_config",
 ]
 
 import logging
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -211,6 +213,45 @@ def save_workspace_config(
     root.mkdir(parents=True, exist_ok=True)
     ws_path.write_text(body, encoding="utf-8")
     return ws_path
+
+
+def product_parent_dir(start: Optional[Path] = None, *, unset_means_start: bool = False) -> Path:
+    """The folder a new product goes in: the workspace's ``products_dir``, else ``start``.
+
+    ``start`` is the current folder when not given. ``products_dir`` is read from workspace
+    text, so a value that leaves the workspace (``..``, an absolute path, a link out), is
+    not a usable folder (a file, a loop, a name too long to create) or cannot be read is
+    held to the workspace root, with a warning.
+
+    With ``unset_means_start``, a workspace that does not set ``products_dir`` gives
+    ``start`` and not the workspace root, which is where ``fluid init`` has always put a
+    product when run from a subfolder.
+    """
+    here = Path(start) if start is not None else Path.cwd()
+    ws_root = find_workspace_root(here)
+    if ws_root is None:
+        return here
+    try:
+        setting = load_workspace_config(ws_root).products_dir
+        if unset_means_start and setting == DEFAULT_PRODUCTS_DIR:
+            return here
+        wanted = (ws_root / setting).resolve()
+        wanted.relative_to(ws_root.resolve())
+        if wanted.is_symlink():  # a resolved path is never a link unless the links loop
+            raise ValueError("link loop")
+        if wanted.exists() and not wanted.is_dir():
+            raise ValueError("not a folder")
+        if any(len(os.fsencode(part)) > 255 for part in wanted.parts):
+            raise ValueError("name too long")
+    except (ValueError, OSError, RuntimeError, AttributeError) as exc:
+        LOG.warning(
+            "products_dir in %s is not a usable folder inside the workspace (%s); "
+            "using the workspace root",
+            ws_root / WORKSPACE_FILENAME,
+            type(exc).__name__,
+        )
+        return ws_root
+    return wanted
 
 
 def discover_workspace_products(root: Path) -> List[DiscoveredProduct]:

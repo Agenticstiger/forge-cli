@@ -1,0 +1,74 @@
+fluidVersion: "0.7.7"
+kind: DataProduct
+id: library.circulation.loans
+name: Library Loans
+description: Loans of a public library, with a profile port that publishes aggregate statistics of them and never a row.
+domain: circulation
+metadata:
+  layer: Bronze
+  owner:
+    team: circulation
+    email: circulation@example.com
+
+exposes:
+  - exposeId: loans
+    kind: table
+    version: "1.0.0"
+    binding:
+      platform: local
+      format: parquet
+      location:
+        path: data/loans.parquet
+    contract:
+      schema:
+        - name: member_id
+          type: string
+          sensitivity: pii
+        - name: late_fee
+          type: "decimal(8,2)"
+        - name: branch
+          type: string
+        - name: membership
+          type: string
+        - name: event_type
+          type: string
+        - name: event_ts
+          type: timestamp
+
+  - exposeId: loans_profile
+    kind: data_profile
+    version: "1.0.0"
+    binding:
+      platform: local
+      format: json
+      location:
+        path: data/profiles/loans/
+    qos:
+      freshnessSLO: P8D
+    policy:
+      authz:
+        readers: [group:collection-planners]
+    profile:
+      source: loans
+      entity: member_id
+      window: { column: event_ts, length: P7D, mode: tumbling }
+      columns:
+        - name: late_fee
+          domain: range
+          edges: ["0", "1", "2.5", "5", "10", "25"]
+          resolution: "0.01"
+        - name: membership
+          domain: category
+        - name: branch
+          domain: category
+        - name: event_type
+          domain: category
+      families: [histogram, moments, quantiles, distinct, transitions, dwell]
+      quantiles: ["0.5", "0.9"]
+      groupBy: [branch]
+      sequence:
+        activity: event_type
+        time: event_ts
+        dwellEdges: [PT0S, PT1H, PT6H, P1D, P7D]
+      disclosure:
+        minCellSize: 10

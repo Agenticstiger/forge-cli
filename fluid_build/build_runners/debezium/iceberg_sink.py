@@ -31,6 +31,7 @@ def emit_debezium_iceberg_sink_config(
     *,
     overrides: Optional[Mapping[str, str]] = None,
     catalog_auth: Optional[CatalogAuth] = None,
+    upsert: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, str]:
     """Build the flat BARE-key Debezium-Server Iceberg sink config.
 
@@ -45,6 +46,9 @@ def emit_debezium_iceberg_sink_config(
     Iceberg resolves from the server's environment. The runner starts the
     server with its own environment, so its preflight refuses a run where the
     variable is unset or empty.
+
+    ``upsert``: the properties ``sink.changes`` sets (``_sink_changes``);
+    ``None`` keeps the implicit upsert of a contract older than 0.7.7.
     """
     cfg: Dict[str, str] = {}
 
@@ -78,10 +82,10 @@ def emit_debezium_iceberg_sink_config(
         # ``client.region`` key (there is no dedicated server key).
         cfg["client.region"] = resolved.region
 
-    # id_columns has no column-list key on this sink. Enable upsert + identifier
-    # fields; the identity columns are taken from the CDC message KEY (source
-    # PK), NOT from this list — a documented translation-loss point.
-    if resolved.id_columns:
+    # The sink keys an upsert on the CDC message KEY (the source's primary key).
+    if upsert is not None:
+        cfg.update(upsert)
+    elif resolved.id_columns:
         cfg["upsert"] = "true"
         cfg["create-identifier-fields"] = "true"
 

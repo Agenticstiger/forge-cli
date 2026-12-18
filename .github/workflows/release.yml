@@ -828,6 +828,16 @@ jobs:
             fi
           fi
 
+          # The release pull request folds every changelog fragment into CHANGELOG.md
+          # (scripts/changelog_fragments.py fold). A fragment still under changes/ at a
+          # stable release's commit is a change that ships without its notes.
+          if [ "$PUBLISH" = "true" ] && [ "$IS_PRE" != "true" ] && [ -d changes ]; then
+            UNFOLDED=$(find changes -maxdepth 1 -type f -name '*.md' ! -name README.md | sort | paste -sd ' ' -)
+            if [ -n "$UNFOLDED" ]; then
+              echo "::warning::Changelog fragments not folded into the [$BASE] section of CHANGELOG.md ship in this release without their notes: $UNFOLDED"
+            fi
+          fi
+
           {
             echo "## Installation"
             echo

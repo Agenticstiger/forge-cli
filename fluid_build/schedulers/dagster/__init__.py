@@ -6,22 +6,62 @@
 Generates Dagster pipeline definitions from FLUID contracts.  Provider-aware:
 generates GCP, AWS, or Snowflake resource/op definitions based on the
 ``provider`` parameter.
+
+Every value that comes from the contract is written into the file as data:
+text through :func:`py_str_literal` (string literals) or
+:func:`escape_for_docstring` (docstrings), ids through :func:`task_identifier`
+and :func:`unique_task_identifiers` (names).  The provider emitters under
+``fluid_build/providers/*/codegen`` use the same helpers.
 """
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 from datetime import timezone as dt_timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fluid_build.engines.base import Severity, ValidationIssue
 from fluid_build.providers.common.codegen_utils import (
     convert_schedule_to_cron,
+    escape_for_docstring,
+    py_str_literal,
     sanitize_identifier,
+    task_edges,
+)
+from fluid_build.schedulers._codegen import (
+    dependencies,
+    name_of,
+    own_name,
+    params_of,
+    setting,
+    task_id,
+    task_names,
 )
 from fluid_build.schedulers.base import ScheduleEngine, ScheduleGenerationResult, ScheduleIntent
 from fluid_build.schedulers.registry import register_scheduler
+
+#: Names the generated file reads after its tasks are defined, or while they run: Dagster's
+#: decorators and types, the logging module, the cloud libraries and the resource functions the
+#: job names. A task id must not take one of them, or a later line of the file would call the
+#: task instead. A name the file only imports and never reads (``json``, ``storage``,
+#: ``snowflake``, ``Out``, ``logger``) is not listed, so a task of that name keeps it.
+_MODULE_NAMES: Tuple[str, ...] = (
+    "op",
+    "job",
+    "resource",
+    "In",
+    "Nothing",
+    "ScheduleDefinition",
+    "logging",
+    "bigquery",
+    "boto3",
+    "gcp_config",
+    "bigquery_client",
+    "aws_config",
+    "boto_session",
+    "snowflake_config",
+    "pipeline_config",
+)
 
 
 @register_scheduler
@@ -39,35 +79,41 @@ class DagsterScheduler(ScheduleEngine):
         provider_config: Optional[Dict[str, Any]] = None,
         schedule_intent: Optional[ScheduleIntent] = None,
     ) -> ScheduleGenerationResult:
-        orchestration = contract.get("orchestration", {})
-        tasks = orchestration.get("tasks", [])
-        contract_id = contract.get("id", "unknown")
-        contract_name = contract.get("name", contract_id)
-        schedule = orchestration.get("schedule", "0 2 * * *")
-        timezone = orchestration.get("timezone", "UTC")
+        orchestration = contract.get("orchestration") or {}
+        tasks = orchestration.get("tasks") or []
+        contract_id = str(contract.get("id") or "unknown")
+        contract_name = str(contract.get("name") or contract_id)
+        schedule = str(orchestration.get("schedule") or "0 2 * * *")
+        timezone = str(orchestration.get("timezone") or "UTC")
 
         if schedule_intent:
-            schedule = schedule_intent.schedule or schedule
-            timezone = schedule_intent.timezone or timezone
+            schedule = str(schedule_intent.schedule or schedule)
+            timezone = str(schedule_intent.timezone or timezone)
             if schedule_intent.tasks:
                 tasks = schedule_intent.tasks
 
-        provider = provider or contract.get("provider", "")
+        provider = str(provider or contract.get("provider") or "")
         provider_config = provider_config or {}
         provider_tasks = [t for t in tasks if t.get("type") == "provider_action"]
 
-        code = _generate_header(contract_id, contract_name, schedule, timezone, provider)
-        code += "\n\n"
-        code += _generate_imports(provider)
-        code += "\n\n"
-        code += _generate_resources(provider, provider_config)
-        code += "\n\n"
-        code += _generate_ops(provider_tasks, provider, provider_config)
-        code += "\n\n"
-        code += _generate_job(contract_id, provider_tasks, schedule, timezone, provider)
+        job_name = own_name(contract_id, _MODULE_NAMES, "_schedule", "dagster")
+        names = task_names(
+            provider_tasks,
+            (*_MODULE_NAMES, job_name, f"{job_name}_schedule"),
+            "dagster",
+            extra_ids=[dep for task in provider_tasks for dep in dependencies(task)],
+        )
 
+        parts = [
+            _generate_header(contract_id, contract_name, schedule, timezone, provider),
+            _generate_imports(provider),
+            _generate_resources(provider, provider_config),
+            _generate_ops(provider_tasks, provider, provider_config, names),
+            _generate_job(job_name, contract_id, provider_tasks, provider, names),
+            _generate_schedule(job_name, schedule, timezone),
+        ]
         filename = f"{sanitize_identifier(contract_id)}_pipeline.py"
-        return {filename: code}
+        return {filename: "\n\n".join(parts)}
 
     def validate(
         self,
@@ -95,7 +141,8 @@ class DagsterScheduler(ScheduleEngine):
                 )
             )
 
-        task_ids = [t.get("taskId") for t in (tasks or [])]
+        # Ids are compared as text: the generated names are made from the text.
+        task_ids = [task_id(t) for t in (tasks or [])]
         if len(task_ids) != len(set(task_ids)):
             issues.append(
                 ValidationIssue(
@@ -107,13 +154,13 @@ class DagsterScheduler(ScheduleEngine):
 
         task_id_set = set(task_ids)
         for task in tasks or []:
-            for dep in task.get("dependsOn", []):
+            for dep, key in task_edges(task):
                 if dep not in task_id_set:
                     issues.append(
                         ValidationIssue(
                             message=f"Task '{task.get('taskId')}' depends on non-existent task '{dep}'",
                             severity=Severity.ERROR,
-                            field=f"orchestration.tasks[{task.get('taskId')}].dependsOn",
+                            field=f"orchestration.tasks[{task.get('taskId')}].{key}",
                         )
                     )
 
@@ -125,10 +172,6 @@ class DagsterScheduler(ScheduleEngine):
 # ---------------------------------------------------------------------------
 
 
-def _sanitize_name(name: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9_]", "_", name)
-
-
 def _generate_header(
     contract_id: str,
     contract_name: str,
@@ -137,12 +180,12 @@ def _generate_header(
     provider: Optional[str],
 ) -> str:
     return f'''"""
-FLUID Generated Dagster Pipeline: {contract_name}
+FLUID Generated Dagster Pipeline: {escape_for_docstring(contract_name)}
 
-Contract ID: {contract_id}
-Schedule: {schedule}
-Timezone: {timezone}
-Provider: {(provider or "generic").upper()}
+Contract ID: {escape_for_docstring(contract_id)}
+Schedule: {escape_for_docstring(schedule)}
+Timezone: {escape_for_docstring(timezone)}
+Provider: {escape_for_docstring((provider or "generic").upper())}
 
 Auto-generated by FLUID Forge - DO NOT EDIT MANUALLY
 Generated: {datetime.now(dt_timezone.utc).replace(tzinfo=None).isoformat()}Z
@@ -179,13 +222,13 @@ def _generate_resources(provider: Optional[str], config: Dict[str, Any]) -> str:
     provider_lower = (provider or "").lower()
 
     if provider_lower == "gcp":
-        project = config.get("project", "my-project")
-        region = config.get("region", "us-central1")
+        project = py_str_literal(setting(config, "project", "my-project"))
+        region = py_str_literal(setting(config, "region", "us-central1"))
         return f'''# GCP Resources
 @resource
 def gcp_config():
     """GCP configuration resource."""
-    return {{"project": "{project}", "region": "{region}"}}
+    return {{"project": {project}, "region": {region}}}
 
 @resource
 def bigquery_client(context):
@@ -194,12 +237,12 @@ def bigquery_client(context):
     return bigquery.Client(project=cfg["project"])'''
 
     elif provider_lower == "aws":
-        region = config.get("region", "us-east-1")
+        region = py_str_literal(setting(config, "region", "us-east-1"))
         return f'''# AWS Resources
 @resource
 def aws_config():
     """AWS configuration resource."""
-    return {{"region": "{region}"}}
+    return {{"region": {region}}}
 
 @resource
 def boto_session(context):
@@ -208,12 +251,12 @@ def boto_session(context):
     return boto3.Session(region_name=cfg["region"])'''
 
     elif provider_lower == "snowflake":
-        conn_id = config.get("connection_id", "snowflake_default")
+        conn_id = py_str_literal(setting(config, "connection_id", "snowflake_default"))
         return f'''# Snowflake Resources
 @resource
 def snowflake_config():
     """Snowflake configuration resource."""
-    return {{"connection_id": "{conn_id}"}}'''
+    return {{"connection_id": {conn_id}}}'''
 
     return """# Generic Resources
 @resource
@@ -226,10 +269,11 @@ def _generate_ops(
     tasks: List[Dict[str, Any]],
     provider: Optional[str],
     config: Dict[str, Any],
+    names: Optional[Dict[str, str]] = None,
 ) -> str:
     ops_code = "# Pipeline Ops\n"
     for task in tasks:
-        ops_code += _generate_single_op(task, provider, config)
+        ops_code += _generate_single_op(task, provider, config, names)
         ops_code += "\n\n"
     return ops_code.rstrip()
 
@@ -238,93 +282,101 @@ def _generate_single_op(
     task: Dict[str, Any],
     provider: Optional[str],
     config: Dict[str, Any],
+    names: Optional[Dict[str, str]] = None,
 ) -> str:
-    task_id = task.get("taskId")
-    action = task.get("action", "")
-    params = task.get("params", {})
-    depends_on = task.get("dependsOn", [])
+    name = name_of(task_id(task), names)
+    action = str(task.get("action") or "")
+    params = params_of(task, "dagster")
+    depends_on = dependencies(task)
 
     if depends_on:
-        dep_items = ", ".join([f'"dep_{d}": In(Nothing)' for d in depends_on])
+        # ``dep_<name>`` holds only name characters, so it is safe inside quotes.
+        dep_items = ", ".join(f'"dep_{name_of(d, names)}": In(Nothing)' for d in depends_on)
         ins_def = f"ins={{{dep_items}}}, "
     else:
         ins_def = ""
 
     provider_lower = (provider or "").lower()
     action_parts = action.split(".")
+    doc_action = escape_for_docstring(action)
 
     if len(action_parts) >= 3 and provider_lower == "gcp":
         service = action_parts[1]
         if service == "bigquery":
-            return _generate_bq_op(task_id, action_parts[2], params, ins_def)
+            return _generate_bq_op(name, action_parts[2], params, ins_def)
 
     if len(action_parts) >= 3 and provider_lower == "snowflake":
-        sql = params.get("sql", params.get("query", f"-- TODO: {action}"))
+        sql = str(params.get("sql", params.get("query", f"-- TODO: {action}")))
+        log_line = py_str_literal("SQL: " + sql)
         return f'''@op({ins_def}required_resource_keys={{"snowflake_config"}})
-def {task_id}(context):
-    """Execute: {action}"""
+def {name}(context):
+    """Execute: {doc_action}"""
     # TODO: connect via snowflake.connector and execute
-    context.log.info("SQL: {sql}")
+    context.log.info({log_line})
     return True'''
 
+    action_line = py_str_literal("Action: " + action)
+    params_line = py_str_literal(f"Params: {params!r}")
     return f'''@op({ins_def})
-def {task_id}(context):
-    """Generic op: {action}"""
-    context.log.info("Action: {action}")
-    context.log.info("Params: {params!r}")
+def {name}(context):
+    """Generic op: {doc_action}"""
+    context.log.info({action_line})
+    context.log.info({params_line})
     return True'''
 
 
-def _generate_bq_op(task_id: str, operation: str, params: Dict[str, Any], ins_def: str) -> str:
+def _generate_bq_op(name: str, operation: str, params: Dict[str, Any], ins_def: str) -> str:
     if operation == "create_dataset":
-        dataset_id = params.get("dataset_id", "unknown_dataset")
+        dataset_id = str(params.get("dataset_id", "unknown_dataset"))
+        dataset_literal = py_str_literal(dataset_id)
         return f'''@op({ins_def}required_resource_keys={{"bigquery_client", "gcp_config"}})
-def {task_id}(context):
-    """Create BigQuery dataset: {dataset_id}"""
+def {name}(context):
+    """Create BigQuery dataset: {escape_for_docstring(dataset_id)}"""
     client = context.resources.bigquery_client
     cfg = context.resources.gcp_config
-    dataset = bigquery.Dataset(f"{{cfg['project']}}.{dataset_id}")
+    dataset = bigquery.Dataset(cfg["project"] + "." + {dataset_literal})
     dataset = client.create_dataset(dataset, exists_ok=True)
     context.log.info(f"Created dataset {{dataset.dataset_id}}")
     return dataset.dataset_id'''
 
     elif operation in ("query", "run_query"):
-        query_sql = params.get("query", "SELECT 1").replace('"', '\\"')
+        query_literal = py_str_literal(str(params.get("query", "SELECT 1")))
         return f'''@op({ins_def}required_resource_keys={{"bigquery_client"}})
-def {task_id}(context):
+def {name}(context):
     """Run BigQuery query"""
     client = context.resources.bigquery_client
-    results = client.query("{query_sql}").result()
+    results = client.query({query_literal}).result()
     context.log.info(f"Query completed: {{results.total_rows}} rows")
     return results.total_rows'''
 
+    operation_line = py_str_literal(f"Operation: {operation}, Params: {params!r}")
     return f'''@op({ins_def}required_resource_keys={{"bigquery_client"}})
-def {task_id}(context):
-    """BigQuery op: {operation}"""
-    context.log.info("Operation: {operation}, Params: {params!r}")
+def {name}(context):
+    """BigQuery op: {escape_for_docstring(operation)}"""
+    context.log.info({operation_line})
     return True'''
 
 
 def _generate_job(
+    job_name: str,
     contract_id: str,
     tasks: List[Dict[str, Any]],
-    schedule: str,
-    timezone: str,
     provider: Optional[str],
+    names: Optional[Dict[str, str]] = None,
 ) -> str:
     op_calls = []
     for task in tasks:
-        task_id = task.get("taskId")
-        depends_on = task.get("dependsOn", [])
+        name = name_of(task_id(task), names)
+        depends_on = dependencies(task)
         if depends_on:
-            dep_args = ", ".join([f"dep_{d}={d}_result" for d in depends_on])
-            op_calls.append(f"    {task_id}_result = {task_id}({dep_args})")
+            dep_args = ", ".join(
+                f"dep_{name_of(d, names)}={name_of(d, names)}_result" for d in depends_on
+            )
+            op_calls.append(f"    {name}_result = {name}({dep_args})")
         else:
-            op_calls.append(f"    {task_id}_result = {task_id}()")
+            op_calls.append(f"    {name}_result = {name}()")
 
     op_calls_str = "\n".join(op_calls)
-    cron_schedule = convert_schedule_to_cron(schedule)
-    job_name = _sanitize_name(contract_id)
 
     provider_lower = (provider or "").lower()
     if provider_lower == "gcp":
@@ -336,18 +388,23 @@ def _generate_job(
     else:
         resource_defs = '"pipeline_config": pipeline_config'
 
+    contract_literal = py_str_literal(contract_id)
+    provider_literal = py_str_literal(provider or "generic")
     return f'''# Job definition
 @job(
     resource_defs={{{resource_defs}}},
-    tags={{"fluid": "auto-generated", "contract_id": "{contract_id}", "provider": "{provider or "generic"}"}},
+    tags={{"fluid": "auto-generated", "contract_id": {contract_literal}, "provider": {provider_literal}}},
 )
 def {job_name}():
-    """{contract_id} pipeline."""
-{op_calls_str}
+    """{escape_for_docstring(contract_id)} pipeline."""
+{op_calls_str}'''
 
-# Schedule
+
+def _generate_schedule(job_name: str, schedule: str, timezone: str) -> str:
+    cron_schedule = py_str_literal(convert_schedule_to_cron(schedule))
+    return f"""# Schedule
 {job_name}_schedule = ScheduleDefinition(
     job={job_name},
-    cron_schedule="{cron_schedule}",
-    execution_timezone="{timezone}",
-)'''
+    cron_schedule={cron_schedule},
+    execution_timezone={py_str_literal(timezone)},
+)"""

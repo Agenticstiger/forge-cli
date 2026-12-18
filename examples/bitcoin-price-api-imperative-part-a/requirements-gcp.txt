@@ -6,16 +6,16 @@ pandas>=3.1.2
 # Floors for packages installed underneath the ones in this file, raised past their
 # published advisories.
 certifi>=2026.11.20
-idna>=3.21
+idna>=3.22
 protobuf>=7.36.2
 
 # Google Cloud
-google-cloud-bigquery>=3.47.1
-google-cloud-storage>=3.17.3
-google-cloud-logging>=3.17.2
+google-cloud-bigquery>=3.47.2
+google-cloud-storage>=3.18.1
+google-cloud-logging>=3.17.3
 
 # Optional: Enhanced error handling
-tenacity>=8.2.0
+tenacity>=9.2.1
 
 # Optional: Data validation
 pydantic>=2.14.4

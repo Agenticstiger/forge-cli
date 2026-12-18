@@ -160,7 +160,10 @@ class TestCrossEmitterContract:
 
     def test_snowflake_shape_is_unchanged(self):
         """Regression guard: the BigQuery branch must not leak into Snowflake."""
-        contract = _contract(database="DB", table="T", bucket="lake")
+        # An S3 bucket takes the role Snowflake assumes; without one no catalog is written.
+        contract = _contract(
+            database="DB", table="T", bucket="beds", iam_role_arn="arn:aws:iam::123456789012:role/r"
+        )
         contract["exposes"][0]["binding"]["platform"] = "snowflake"
         content = generate_catalogs_yml(
             contract, {"engine": "dbt", "execution": {"runtime": {"platform": "snowflake"}}}

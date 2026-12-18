@@ -210,11 +210,18 @@ def pin_to_own_material(credentials: SourceCredentialsT) -> SourceCredentialsT:
       the block names, ``basic`` sends this host's password to it. An explicit
       ``auth_type`` is never overwritten, and with it the SDK uses the token
       only. (Unity ``oauth_m2m`` already names its ``auth_type``.)
-    * Snowflake: ``platform_detection_timeout_seconds=0.0``. Building its login
-      request the connector probes this host's cloud identity (an STS
+    * Snowflake: ``platform_detection_timeout_seconds=0.0`` and
+      ``disable_platform_detection=True``, whatever this host's
+      ``SNOWFLAKE_DISABLE_PLATFORM_DETECTION`` says. Building its login request
+      the connector probes this host's cloud identity (an STS
       ``GetCallerIdentity`` signed with this host's AWS credentials, the Azure
-      managed-identity and GCP metadata endpoints) and reports what it found
-      to the account the block names. A timeout of 0 turns the probes off.
+      managed-identity and GCP metadata endpoints) and reports what it found to
+      the account the block names. Connector 4.x turns the probes off with a
+      timeout of 0; 5.x runs them in its Rust core, which ignores that argument
+      and reads ``disable_platform_detection`` instead (5.4.0 still probes with
+      the timeout alone). Each release ignores the argument it does not know.
+      A login with the operator's own settings turns the probe off too, unless
+      the operator keeps it (``fluid_build.providers._snowflake_sign_in``).
 
     The other SDKs need nothing: boto3 takes explicit keys as the whole
     credential (no env, profile, container or instance lookup); the DataHub SDK
@@ -265,9 +272,15 @@ class SnowflakeCredentials(SourceCredentials):
             kw["role"] = self.role
         if self.warehouse:
             kw["warehouse"] = self.warehouse
-        if self._own_material_only:
-            # No probe of this host's cloud identity (see pin_to_own_material).
-            kw["platform_detection_timeout_seconds"] = 0.0
+        # No probe of this host's cloud identity, as at every sign-in forge makes to
+        # Snowflake: the timeout for connector 4.x, the switch for the 5.x core, whose
+        # warning about it is hidden. The operator keeps the probe for a login with their
+        # own settings by setting SNOWFLAKE_DISABLE_PLATFORM_DETECTION to false; a block
+        # pinned to its own material (see pin_to_own_material) reads no setting of this
+        # host's, that one included, so its probe is always off.
+        from fluid_build.providers._snowflake_sign_in import connector_arguments
+
+        kw.update(connector_arguments({} if self._own_material_only else None))
         if self.auth_method == "password":
             if self.password is None:
                 raise CredentialNotFoundError(
@@ -1533,7 +1546,9 @@ class CredentialResolver:
         suggestions = [
             f"Run: fluid ai setup --source {catalog_name} --name {credential_id or '<credential-id>'}  "
             f"(interactive wizard for {catalog_name})",
-            f"Or set the {catalog_name} env vars (see docs/catalogs/{catalog_name}.md).",
+            f"Or set the {catalog_name} env vars (see "
+            f"https://agenticstiger.github.io/forge_docs/cli/catalogs/"
+            f"{catalog_name.replace('_', '-')}.html).",
         ]
         if not self.allow_metadata_service and catalog_name in {
             "bigquery",

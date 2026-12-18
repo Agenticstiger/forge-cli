@@ -16,6 +16,7 @@ Entry points:
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import functools
 import json
@@ -137,6 +138,12 @@ def resolve_dbt_project_path(contract_path: Path, build: Dict[str, Any]) -> Opti
             logger=LOG,
         )
     return None
+
+
+def full_refresh_mode(apply_mode: Optional[str]) -> bool:
+    """Whether ``fluid apply --mode <apply_mode>`` runs dbt with ``--full-refresh``: the
+    destructive modes (``replace``, ``replace-and-build``) rebuild incremental models too."""
+    return bool(apply_mode) and str(apply_mode).lower() in ("replace", "replace-and-build")
 
 
 def _resolve_dbt_executable() -> Optional[str]:
@@ -534,6 +541,19 @@ def _listed_plugins(output: str) -> Optional[FrozenSet[str]]:
     return frozenset(name.lower() for name in _PLUGIN_LINE_RE.findall(output[start:]))
 
 
+#: ``  - snowflake: 1.12.6 - Up to date!``: the name, then the version token after the colon.
+_PLUGIN_VERSION_RE = re.compile(r"^\s*-\s*([A-Za-z0-9_]+)\s*:\s*(\S+)", re.MULTILINE)
+
+
+def _plugin_versions(output: str) -> Dict[str, str]:
+    """The version of each plugin dbt-core v1 lists under ``Plugins:``, by lower-cased name;
+    empty when the output has no such section."""
+    start = output.lower().find("plugins:")
+    if start < 0:
+        return {}
+    return {name.lower(): version for name, version in _PLUGIN_VERSION_RE.findall(output[start:])}
+
+
 def _user_configured_forward_env() -> List[str]:
     """Return extra env keys/prefixes declared via ``FLUID_DBT_FORWARD_ENV``.
 
@@ -675,6 +695,10 @@ _ENV_VAR_TEMPLATE_RE = re.compile(
     r"(?:,\s*['\"]([^'\"]*)['\"]\s*)?\)\s*\}\}"
 )
 
+#: A string literal of the text it holds, ``{{ "..." }}``, which is how the profile writes a value
+#: that holds Jinja (``fluid_build.util.dbt_jinja.jinja_text``): dbt renders it back to that text.
+_JINJA_TEXT_RE = re.compile(r'\{\{ "((?:[^"\\]|\\.)*)" \}\}')
+
 
 def _digest_pinned_image(image: str, env_name: str) -> str:
     """``image`` when it is an image reference pinned by digest; ``RuntimeError`` otherwise."""
@@ -769,6 +793,14 @@ def _profile_name_value(value: Any, env: Dict[str, str]) -> Optional[str]:
     if not isinstance(value, str) or not value.strip():
         return None
     text = value.strip()
+    written = _JINJA_TEXT_RE.fullmatch(text)
+    if written is not None:
+        # A name that holds Jinja is written as a Jinja literal of itself (``inert``); dbt renders
+        # it back to the text, which is the profile's name.
+        try:
+            return codecs.decode(written.group(1).encode("ascii"), "unicode_escape").strip() or None
+        except (UnicodeError, ValueError):
+            return None
     if "{{" not in text and "{%" not in text:
         return text
     match = _ENV_VAR_TEMPLATE_RE.fullmatch(text)
@@ -834,14 +866,16 @@ def _refuse_unreadable_aws_credentials(
     )
 
 
-def _container_env() -> Dict[str, str]:
+def _container_env(adapter: Optional[str] = None) -> Dict[str, str]:
     """What the container gets: the dbt environment, without the host-only AWS
     settings, pip's (a project .env must not choose the index) or the
     interpreter's. A ``PYTHON*`` name passes only when it is one forge sets
     (``DBT_ENV_EXACT_KEYS``) or the operator forwards it (``FLUID_DBT_FORWARD_ENV``):
-    a project .env must not steer the Python that runs pip and dbt."""
+    a project .env must not steer the Python that runs pip and dbt. For the
+    ``snowflake`` adapter, the switch that turns the connector's cloud platform
+    probe off too (:mod:`fluid_build.providers._snowflake_sign_in`)."""
     forwarded = _user_configured_forward_env()
-    return {
+    env = {
         key: value
         for key, value in _collect_dbt_container_env().items()
         if key not in _HOST_ONLY_AWS_ENV
@@ -852,6 +886,21 @@ def _container_env() -> Dict[str, str]:
             or _env_is_user_forwarded(key, forwarded)
         )
     }
+    if adapter == "snowflake":
+        from fluid_build.providers._snowflake_sign_in import child_environment
+
+        child_environment(env)
+    return env
+
+
+def _host_env() -> Dict[str, str]:
+    """This process's environment for the dbt child process (``docker`` for a run
+    in a container, which hands the container each ``-e NAME`` from it), with the
+    Snowflake connector's cloud platform probe off: only that connector reads the
+    switch (:mod:`fluid_build.providers._snowflake_sign_in`)."""
+    from fluid_build.providers._snowflake_sign_in import child_environment
+
+    return dict(child_environment(dict(os.environ)))
 
 
 def _build_containerized_dbt_command(
@@ -871,7 +920,7 @@ def _build_containerized_dbt_command(
     # ``-e KEY`` (no ``=value``) tells docker to inherit the value from the current
     # process env. That keeps secrets out of argv (visible via ``ps``) and out of
     # the command-log line printed by ``cprint``.
-    env_keys = sorted(_container_env())
+    env_keys = sorted(_container_env(adapter))
     container_args = _rewrite_dbt_args_for_container(args, project_dir, profiles_dir)
 
     cmd = [
@@ -1025,7 +1074,7 @@ def build_dbt_command(
     # is a no-op for ``table`` / ``view`` materializations (they
     # always rebuild) so this is safe to add unconditionally for
     # destructive modes.
-    if apply_mode and apply_mode.lower() in ("replace", "replace-and-build"):
+    if full_refresh_mode(apply_mode):
         dbt_args.append("--full-refresh")
 
     launch = _dbt_launch(build)
@@ -1384,6 +1433,62 @@ def _unbound_project_error(build_id: str, project_dir: Path) -> Tuple[str, str]:
     )
 
 
+def _refuse_unbuildable_iceberg(build: Dict[str, Any], contract_dir: Path) -> None:
+    """Stop, before dbt runs, a build whose Snowflake Iceberg table the installed dbt-snowflake
+    cannot create (``refuse_unbuildable_iceberg``). Nothing is checked when no contract beside
+    the build declares one, or the dbt that would run is not a host install with a listed
+    version."""
+    contract = _contract_of_build(contract_dir, build)
+    if contract is None:
+        return
+    from fluid_build.engines.dbt.catalogs_yml import catalog_names, refuse_unbuildable_iceberg
+
+    try:
+        if not catalog_names(contract, build):
+            return
+        launch = _dbt_launch(build)
+        output = _dbt_version_output(launch.executable) if launch.how == "host" else None
+        version = _plugin_versions(output).get("snowflake") if output else None
+        refuse_unbuildable_iceberg(contract, build, version)
+    except RuntimeError:
+        raise  # the gate's own refusal
+    except Exception as exc:  # noqa: BLE001 - a contract the gate cannot read is validate's to name
+        LOG.debug("iceberg_gate_skip: build=%s error=%s", build.get("id"), type(exc).__name__)
+        return
+
+
+def _contract_of_build(contract_dir: Path, build: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The one contract in ``contract_dir`` that declares ``build``, composed where a ``$ref``
+    holds its builds or exposes (``load_contract_fields``); ``None`` when there is none or
+    several declare the same build id."""
+    from fluid_build.contract_refs import quiet_ref_warnings
+    from fluid_build.loader import load_contract_fields
+
+    build_id = build.get("id")
+    if not build_id:
+        return None
+    candidates = sorted(contract_dir.glob("*.fluid.yaml")) + sorted(
+        contract_dir.glob("*.fluid.yml")
+    )
+    found: List[Dict[str, Any]] = []
+    for path in candidates:
+        try:
+            # The run composed and reported this contract already; the gate only reads it.
+            with quiet_ref_warnings("the dbt runner read this contract for its builds and exposes"):
+                doc = load_contract_fields(path, "builds", "exposes")
+        except Exception as exc:  # noqa: BLE001 - an unreadable file declares no build
+            LOG.debug("iceberg_gate_skip: path=%s error=%s", path.name, type(exc).__name__)
+            continue
+        builds = doc.get("builds") if isinstance(doc, dict) else None
+        if any(isinstance(b, dict) and b.get("id") == build_id for b in builds or []):
+            found.append(doc)
+    if len(found) > 1:
+        # Which contract is applied is unknown, so the gate stays out of it.
+        LOG.debug("iceberg_gate_ambiguous: build_id=%s contracts=%d", build_id, len(found))
+        return None
+    return found[0] if found else None
+
+
 def execute_dbt_build(
     build: Dict[str, Any],
     project_dir: Path,
@@ -1450,6 +1555,7 @@ def execute_dbt_build(
         return 1
 
     try:
+        _refuse_unbuildable_iceberg(build, contract_dir)
         command = build_dbt_command(
             build,
             project_dir,
@@ -1502,6 +1608,7 @@ def execute_dbt_build(
                         cwd=contract_dir,
                         capture_output=no_output,
                         text=True,
+                        env=_host_env(),
                     )
 
                     duration = time.time() - start_time

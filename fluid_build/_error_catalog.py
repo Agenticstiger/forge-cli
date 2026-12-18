@@ -1041,6 +1041,32 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ["Run 'fluid validate' on the contract first; --type must be source|exposure|dq"],
         None,
     ),
+    "data_profile_binding_refused": (
+        [
+            "A kind data_profile expose stores JSON profile states, never rows: bind it to "
+            + "local, aws or gcp with format: json, so no provider plans it as a table",
+            "Run 'fluid validate' on the contract; it names the binding field to change",
+        ],
+        None,
+    ),
+    "sink_changes_refused": (
+        [
+            "A change-data-capture Iceberg sink that writes a table with a key column says what "
+            + "it does with each change: sink.changes: apply (applied by the key, deleted rows "
+            + "removed) or sink.changes: append (every change a row)",
+            "sink.changes: apply works only on the embedded Debezium Server sink forge-cli "
+            + "derives; Kafka Connect's Iceberg sink appends every record",
+        ],
+        None,
+    ),
+    "product_add_data_profile": (
+        [
+            "A data_profile expose names its source, columns, statistic families and minimum "
+            + "cell size, so product-add cannot write one: add it to exposes[] by hand",
+            "Run 'fluid validate' on the contract after adding it; it names every field to fix",
+        ],
+        None,
+    ),
     "product_add_expose_not_found": (
         [
             "The --expose target does not exist in the contract — list exposes with 'fluid status'",
@@ -1686,6 +1712,14 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_grant_scope_unreadable": (
+        [
+            "Name each expose the grant is for in resources "
+            + "($.exposes[?(@.exposeId=='<id>')]), use $.exposes[*] for every expose, "
+            + "or drop resources to grant it on every expose",
+        ],
+        "validate",
+    ),
     "contract_task_runner_misplaced": (
         [
             "Move the block to the build it is for: "
@@ -1706,6 +1740,9 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
             + "columns the expose declares, write one rule per column for a freshness rule, "
             + "give an accuracy rule numeric columns only, and use '*' or one numeric column "
             + "for an anomaly_detection rule (a column list is never read as a sequence)",
+            "An anomaly_detection rule that names a window judges a load against earlier loads, "
+            + "and forge keeps no record of them: remove window to check the row count or the "
+            + "column against threshold and operator alone",
             "A rule on a warn or info severity is reported as a note and does not fail "
             + "--strict; an error or critical rule is a warning and does",
         ],
@@ -1779,6 +1816,17 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
             "orchestration.airflow.poolPerOutputTable gives a task one pool, so a build that "
             + "writes several tables cannot be serialized with it: declare one output per build "
             + "(builds[].outputs) or split the build",
+        ],
+        "validate",
+    ),
+    "contract_unrendered_orchestration_task": (
+        [
+            "Remove the task, or run it outside the DAG: the Airflow renderer makes operators of "
+            + "provider_action tasks only, so fluid generate schedule refuses a contract that "
+            + "declares another task type",
+            "To run builds on a schedule instead, remove orchestration.tasks, give each build a "
+            + "trigger (builds[].execution.trigger) and let fluid generate schedule write the "
+            + "DAG; to order builds, list the earlier one in builds[].dependencies",
         ],
         "validate",
     ),
@@ -1907,6 +1955,14 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_data_profile": (
+        [
+            "Fix the field the message names: a kind data_profile expose has a profile block "
+            + "and no contract, reads only columns its source declares and its readers may "
+            + "read, and declares noise or differencing: accepted for a snapshot window",
+        ],
+        "validate",
+    ),
     "contract_dq_condition": (
         [
             "Fix the dq rule of type condition the message names: check, when and every summary "
@@ -1940,6 +1996,16 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
             "Otherwise correct the product id and column, and keep the upstream contract under "
             + "the directory holding fluid.workspace.yaml (or list its repository in "
             + "FLUID_UPSTREAM_CONTRACTS)",
+        ],
+        "validate",
+    ),
+    "contract_reference_outside_scope": (
+        [
+            "List the referenced product in consumes[]: a reference reads only the contract's "
+            + "own product and the products its consumes[] lists",
+            "For a product that consumes nothing (a source-aligned one), the operator can name "
+            + "the referenced product in FLUID_QUALITY_REFERENCE_ALLOWLIST (comma-separated "
+            + "product ids, set in the environment of the run, not in a project .env file)",
         ],
         "validate",
     ),
@@ -2075,6 +2141,11 @@ _EXAMPLES: Dict[str, str] = {
         "accessPolicy:\n  grants:\n  - principal: group:analysts@example.com\n"
         "    permissions: [read]\n"
     ),
+    "contract_grant_scope_unreadable": (
+        "accessPolicy:\n  grants:\n  - principal: group:analysts@example.com\n"
+        "    permissions: [read]\n"
+        "    resources: [\"$.exposes[?(@.exposeId=='loans')]\"]\n"
+    ),
     "contract_task_runner_misplaced": (
         "builds:\n- id: ingest\n  execution:\n    orchestration:\n      engine: airflow\n"
         "      airflow:\n        dagId: ingest_dag\n        taskRunner:\n          kind: bash\n"
@@ -2104,6 +2175,11 @@ _EXAMPLES: Dict[str, str] = {
         "  bucket: acme-lake\n  path: warehouse/sales/orders/\n"
     ),
     "contract_table_pools": _VERBOSE,
+    "contract_unrendered_orchestration_task": (
+        "# orchestration.tasks: provider_action tasks only\norchestration:\n  engine: airflow\n"
+        "  tasks:\n  - taskId: make_dataset\n    type: provider_action\n"
+        "    action: gcp.bigquery.create_dataset\n    params:\n      dataset_id: sales\n"
+    ),
     "contract_maintenance_actions": _VERBOSE,
     "contract_confluent_binding": _VERBOSE,
     "contract_databricks_binding": (
@@ -2136,9 +2212,11 @@ _EXAMPLES: Dict[str, str] = {
     "contract_packaging": _VERBOSE,
     "contract_semantics": _VERBOSE,
     "contract_data_rules": _VERBOSE,
+    "contract_data_profile": _VERBOSE,
     "contract_dq_condition": _VERBOSE,
     "contract_quality_expression": _VERBOSE,
     "contract_reference_unresolved": _VERBOSE,
+    "contract_reference_outside_scope": _VERBOSE,
     "contract_privacy": _VERBOSE,
     "contract_extension": _VERBOSE,
     "contract_validator_finding": _VERBOSE,

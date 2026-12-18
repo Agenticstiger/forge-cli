@@ -127,7 +127,10 @@ Examples:
             "``exposes[].contract.schema[]``. ``dbt build`` then fails in "
             "producer CI whenever the model's output diverges from the "
             "contract schema (dbt-core >= 1.5). Opt-in because enforcement "
-            "fails builds for already-drifted user SQL. dbt-only; ignored "
+            "fails builds for already-drifted user SQL, except on a model that "
+            "builds a BigQuery table the contract governs with row filters or "
+            "column restrictions, which gets one without the flag so its "
+            "rebuild keeps the required columns REQUIRED. dbt-only; ignored "
             "with a warning for other engines."
         ),
     )
@@ -685,8 +688,12 @@ def _generate_single_build(
 
     _warn_unwired_consumes(contract, engine, engine_name, build_id=build.get("id"))
 
+    # An engine models the rows a build writes; a data profile holds statistics a profile
+    # run writes, so it gets no model, table or schema entry.
+    from fluid_build.data_profile import without_profiles
+
     files = engine.generate(
-        contract,
+        without_profiles(contract),
         build,
         build_index=build_index,
         transformation_intent=transformation_intent,

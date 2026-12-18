@@ -663,8 +663,7 @@
       "required": [
         "exposeId",
         "kind",
-        "binding",
-        "contract"
+        "binding"
       ],
       "examples": [
         {
@@ -739,6 +738,7 @@
             "vector",
             "graph",
             "time_series",
+            "data_profile",
             "other"
           ]
         },
@@ -896,8 +896,37 @@
         "mcp": {
           "$ref": "#/$defs/exposeMcp",
           "description": "NEW in v0.7.4: Declares this expose as agent-consumable over MCP, with per-expose overrides for the consumer-side output-port server (`fluid mcp output-port serve`). Its presence opts the expose into the Fluid MCP gateway, where `policy.agentPolicy.allowedModels` / `allowedUseCases` are enforced at every read."
+        },
+        "profile": {
+          "$ref": "#/$defs/exposeProfile",
+          "description": "NEW in v0.7.7 (preview): what a kind data_profile expose publishes about another expose of this contract: aggregate statistics only, never a row. Required on kind data_profile, which has no contract block, and refused on every other kind. The statistics themselves are written to the binding as profile states, never into the contract, so a refresh does not change the contract digest. See RFC-data-profile-port.md."
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "data_profile"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "profile",
+              "version"
+            ]
+          },
+          "else": {
+            "required": [
+              "contract"
+            ]
+          }
+        }
+      ]
     },
     "icebergMaintenance": {
       "type": "object",
@@ -1092,6 +1121,330 @@
         "options": {
           "type": "object",
           "description": "JSON values the kind reads. No secret: a kind reads its own."
+        }
+      }
+    },
+    "exposeProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "NEW in v0.7.7 (preview): the declaration of a data profile output port. It names the profiled expose, the columns and statistic families, the minimum cell size and any noise. fluid validate checks what the schema cannot: that every column it reads is in the source's schema and readable by the profile's readers, that edges increase and are multiples of the resolution, and that a profile which counts the same rows twice declares noise or accepts differencing.",
+      "required": [
+        "source",
+        "window",
+        "columns",
+        "families",
+        "disclosure"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/identifier",
+          "description": "The exposeId of the profiled expose, in this contract. It has a contract.schema and is not itself a data_profile."
+        },
+        "entity": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The source column that identifies the person or thing a row is about: the privacy unit. Never published, only counted. With it, the minimum cell size counts distinct entities; without it, rows."
+        },
+        "window": {
+          "$ref": "#/$defs/exposeProfileWindow"
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/exposeProfileColumn"
+          },
+          "description": "The profiled columns of the source, each once."
+        },
+        "families": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "histogram",
+              "moments",
+              "quantiles",
+              "distinct",
+              "transitions",
+              "dwell"
+            ]
+          },
+          "description": "What a state carries. histogram and distinct: every column; moments and quantiles: every range column; transitions and dwell: the sequence."
+        },
+        "quantiles": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^0\\.[0-9]*[1-9]$"
+          },
+          "description": "The probabilities whose bucket a state names, as decimal strings between 0 and 1 (\"0.5\", \"0.9\"). Required with the quantiles family."
+        },
+        "pairs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "Pairs of range columns whose sum of products moments carries."
+        },
+        "groupBy": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Up to two category columns of the profile; every family is computed per cell of their categories and for the total."
+        },
+        "sequence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "activity",
+            "time"
+          ],
+          "description": "For transitions and dwell: the activity column (a category column of the profile) and the time column that orders each entity's events.",
+          "properties": {
+            "activity": {
+              "type": "string",
+              "minLength": 1
+            },
+            "time": {
+              "type": "string",
+              "minLength": 1
+            },
+            "dwellEdges": {
+              "type": "array",
+              "minItems": 2,
+              "items": {
+                "$ref": "#/$defs/isoDuration"
+              },
+              "description": "Increasing ISO 8601 durations, the buckets of the time between two events. Required with the dwell family."
+            }
+          }
+        },
+        "disclosure": {
+          "$ref": "#/$defs/exposeProfileDisclosure"
+        },
+        "announce": {
+          "type": "string",
+          "enum": [
+            "commitment",
+            "summary"
+          ],
+          "default": "commitment",
+          "description": "commitment: a state is announced over OpenLineage by its digests only. summary: also the row, null and distinct counts as the standard data quality metrics input facet; refused for a snapshot window, with noise or with differencing accepted."
+        }
+      }
+    },
+    "exposeProfileWindow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode"
+      ],
+      "description": "Which rows a state covers. tumbling: consecutive windows of length on column, each published once when it closes. snapshot: the whole source at each refresh, which counts the same rows again and so needs noise or differencing: accepted.",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "tumbling",
+            "snapshot"
+          ]
+        },
+        "column": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The source's time column the windows cut."
+        },
+        "length": {
+          "$ref": "#/$defs/isoDuration",
+          "description": "The window length. A qos.freshnessSLO on the profile must be longer."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "tumbling"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "required": [
+              "column",
+              "length"
+            ]
+          }
+        }
+      ]
+    },
+    "exposeProfileColumn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "domain"
+      ],
+      "description": "A profiled column. range: a numeric column bucketed on edges; a value outside the first and last edge refuses the state. category: a string column counted per label, a label below the minimum cell size pooled and never named.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "domain": {
+          "type": "string",
+          "enum": [
+            "range",
+            "category"
+          ]
+        },
+        "edges": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+          },
+          "description": "Strictly increasing bucket edges, as decimal strings, each a multiple of resolution. Buckets are half-open except the last, which is closed."
+        },
+        "resolution": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+          "description": "The step, above 0, values are rounded to for sums, as a decimal string. Required with the moments family."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "domain": {
+                "const": "range"
+              }
+            },
+            "required": [
+              "domain"
+            ]
+          },
+          "then": {
+            "required": [
+              "edges"
+            ]
+          }
+        }
+      ]
+    },
+    "exposeProfileDisclosure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "minCellSize"
+      ],
+      "description": "What a state may not reveal. Every count from 1 to minCellSize - 1 is suppressed, with everything computed from it, and so is a sum that two contributors dominate.",
+      "properties": {
+        "minCellSize": {
+          "type": "integer",
+          "minimum": 5,
+          "description": "The smallest count, of distinct entities when entity is set and of rows otherwise, that a state publishes. At least 5."
+        },
+        "maxDominance": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 1,
+          "default": 0.8,
+          "description": "The largest share of a sum that its two largest contributions may make up."
+        },
+        "differencing": {
+          "type": "string",
+          "const": "accepted",
+          "description": "Accepts that states which count the same rows again can be subtracted, for a snapshot window or a restatement without noise."
+        },
+        "noise": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mechanism",
+            "epsilon",
+            "budget"
+          ],
+          "description": "Calibrated noise added before suppression, with the edges as clipping bounds.",
+          "properties": {
+            "mechanism": {
+              "type": "string",
+              "enum": [
+                "laplace",
+                "gaussian"
+              ]
+            },
+            "epsilon": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+              "description": "The privacy loss each state spends, above 0, as a decimal string."
+            },
+            "delta": {
+              "type": "string",
+              "pattern": "^0\\.[0-9]*[1-9]$",
+              "description": "Required with gaussian, refused with laplace."
+            },
+            "budget": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "epsilon",
+                "period"
+              ],
+              "properties": {
+                "epsilon": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                  "description": "The privacy loss all states of one period may spend together, at least the per-state epsilon."
+                },
+                "period": {
+                  "$ref": "#/$defs/isoDuration"
+                }
+              }
+            },
+            "maxRowsPerEntity": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Bounds each entity's contribution. Required when entity is set."
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "mechanism": {
+                    "const": "gaussian"
+                  }
+                },
+                "required": [
+                  "mechanism"
+                ]
+              },
+              "then": {
+                "required": [
+                  "delta"
+                ]
+              }
+            }
+          ]
         }
       }
     },
@@ -4276,7 +4629,7 @@
               },
               "resources": {
                 "type": "array",
-                "description": "Resources this grant applies to. JSONPath expressions referencing exposes[] items. If omitted, applies to all exposed resources.",
+                "description": "Resources this grant applies to. JSONPath expressions referencing exposes[] items. If omitted, applies to all exposed resources. An empty list names no resource, so the grant applies to none and fluid validate and fluid policy compile warn: omit resources to apply it to every exposed resource.",
                 "items": {
                   "type": "string"
                 },
@@ -5781,6 +6134,14 @@
       "description": "Destination format for ingested data. binding.platform on the expose remains the source of truth for where; sink.format describes how.",
       "additionalProperties": false,
       "properties": {
+        "changes": {
+          "type": "string",
+          "enum": [
+            "append",
+            "apply"
+          ],
+          "description": "NEW in v0.7.7: what a change-data-capture build's Iceberg sink does with each change event. append: every event becomes a row. apply: inserts, updates and deletes are applied to the table by its key, so the table holds the source's current rows; deleted rows are removed. The key is the source table's primary key, which the sink reads from each change event; apply needs the written expose to mark it in contract.schema (semanticType: primary_key or identifier, or labels.constraint: primary_key), naming the same columns as the source's primary key: forge cannot read the source key before the run, and the sink applies by the source's key whatever the contract names. Read by the embedded Debezium Server sink forge-cli derives. Kafka Connect's Iceberg sink appends every record, so apply is refused there. A derived embedded Debezium Iceberg sink that writes an expose with a key column must declare it."
+        },
         "format": {
           "type": "string",
           "enum": [

@@ -13,6 +13,7 @@ the next one. The member cap is the bundler's own cap.
 
 from __future__ import annotations
 
+import errno
 import io
 import os
 import shutil
@@ -134,6 +135,83 @@ def test_a_new_fluid_folder_others_cannot_write_to_is_made(one: Setup) -> None:
     one.place()
     assert (one.work / ".fluid").stat().st_mode & 0o022 == 0
     assert (one.work / ".fluid" / "release").stat().st_mode & 0o077 == 0
+
+
+def _lose_the_race_to(
+    monkeypatch: pytest.MonkeyPatch, target: Path, *, instead: Any = None
+) -> List[str]:
+    """Make ``os.mkdir`` of ``target`` fail as it does when another run made the folder between
+    the check that it is absent and the call: that run's folder is there (``instead`` makes it,
+    a plain folder by default), and this call raises ``FileExistsError``. Other folders are made
+    as usual. The list holds the folders the race was lost for."""
+    real = os.mkdir
+    lost: List[str] = []
+
+    def mkdir(path: Any, mode: int = 0o777, *args: Any, **kwargs: Any) -> None:
+        if Path(path) == target and not lost:
+            lost.append(str(path))
+            if instead is None:
+                real(path, mode)
+            else:
+                instead(path)
+            raise FileExistsError(errno.EEXIST, "File exists", str(path))
+        real(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", mkdir)
+    return lost
+
+
+@pytest.mark.parametrize("which", [".fluid", ".fluid/release"])
+def test_a_folder_another_run_made_first_is_used_not_an_error(
+    one: Setup, monkeypatch: pytest.MonkeyPatch, which: str
+) -> None:
+    """Two first applies in a fresh workspace both find no ``.fluid/release``: the one that
+    makes it second used to end with an uncaught ``FileExistsError`` (exit 2)."""
+    lost = _lose_the_race_to(monkeypatch, one.work / which)
+
+    placed = one.place()
+
+    assert lost and placed.folder.is_dir()
+    assert (one.work / ".fluid" / "release" / placed.folder.name).is_dir()
+
+
+@pytest.mark.parametrize("which", [".fluid", ".fluid/release"])
+def test_a_folder_another_run_made_first_is_still_checked(
+    one: Setup, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, which: str
+) -> None:
+    """The folder that won the race is trusted as any other: a link there is refused, and
+    nothing is written through it."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    target = one.work / which
+    if which == ".fluid/release":
+        (one.work / ".fluid").mkdir(mode=0o755)
+    lost = _lose_the_race_to(monkeypatch, target, instead=lambda path: os.symlink(elsewhere, path))
+
+    with pytest.raises(arc.ArchiveRefused, match="link"):
+        one.place()
+
+    assert lost and list(elsewhere.iterdir()) == []
+
+
+def test_a_folder_that_cannot_be_made_for_another_reason_is_not_hidden(
+    one: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a folder that is there is the race: a full disk or a read-only workspace still
+    says so (the caller reports it), and nothing is made believed."""
+    real = os.mkdir
+
+    def mkdir(path: Any, mode: int = 0o777, *args: Any, **kwargs: Any) -> None:
+        if Path(path) == one.work / ".fluid":
+            raise OSError(errno.ENOSPC, "No space left on device", str(path))
+        real(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", mkdir)
+
+    with pytest.raises(OSError) as raised:
+        one.place()
+
+    assert raised.value.errno == errno.ENOSPC
 
 
 @pytest.mark.parametrize("inside", ["", "project", "project/dbt", "bundle"])
@@ -580,6 +658,109 @@ def test_a_folder_with_no_live_process_and_no_write_for_fifteen_minutes_is_swept
     assert young.is_dir()
 
 
+DAY = 24 * 60 * 60
+
+
+@pytest.mark.parametrize("who", ["process one", "this process", "a running process"])
+def test_a_partial_folder_nothing_wrote_in_for_a_day_is_swept_whatever_its_process_id_says(
+    one: Setup, who: str
+) -> None:
+    """A process id means nothing across containers: every run in one is process 1, and the id
+    of a run in another namespace may be this process's or an unrelated one's here. A run holds
+    its working folder for seconds, so one nothing wrote in for a day was abandoned."""
+    digest_hex = _private_release(one)
+    pid = {"process one": 1, "this process": os.getpid(), "a running process": os.getppid()}[who]
+    old = _partial(one.release, digest_hex, pid, "aaaaaaaa", age=DAY + 3600)
+    young = _partial(one.release, digest_hex, pid, "bbbbbbbb", age=DAY - 3600)
+
+    one.place()
+
+    assert not old.exists()
+    assert young.is_dir()
+
+
+def test_a_write_in_an_old_partial_folder_keeps_it_for_another_day(one: Setup) -> None:
+    digest_hex = _private_release(one)
+    busy = _partial(one.release, digest_hex, 1, "cccccccc", age=2 * DAY)
+    now = time.time()
+    os.utime(busy / "bundle" / "big", (now - 3600, now - 3600))
+
+    one.place()
+
+    assert busy.is_dir()
+
+
+def test_what_is_not_a_partial_folder_of_ours_is_left_alone_however_old(
+    one: Setup, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    digest_hex = _private_release(one)
+    dead = _dead_pid()
+    long_ago = time.time() - 3 * DAY
+    kept: List[Path] = []
+    for name in (
+        f"notes.partial-{dead}-0a1b2c3d",
+        f"{digest_hex}.partial-{dead}",
+        f"{digest_hex}.partial-x-0a1b2c3d",
+        f"{digest_hex}.partial-1-0a1b2c3dX",
+    ):
+        path = one.release / name
+        path.mkdir()
+        os.utime(path, (long_ago, long_ago))
+        kept.append(path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "precious").write_text("keep")
+    link = one.release / f"{digest_hex}.partial-1-aaaaaaaa"
+    link.symlink_to(elsewhere)
+    kept.append(link)
+    foreign = _partial(one.release, digest_hex, 1, "eeeeeeee", age=3 * DAY)
+    _not_mine(monkeypatch, foreign)
+    kept.append(foreign)
+    a_file = one.release / f"{digest_hex}.partial-1-bbbbbbbb"
+    a_file.write_text("not a folder")
+    os.utime(a_file, (long_ago, long_ago))
+    kept.append(a_file)
+
+    one.place()
+
+    assert all(os.path.lexists(p) for p in kept)
+    assert (elsewhere / "precious").read_text() == "keep"
+
+
+def test_a_folder_that_vanishes_while_it_is_read_counts_as_written_just_now(
+    tmp_path: Path,
+) -> None:
+    """The age of a partial folder comes from what was written in it. One that cannot be read,
+    because another run removed it between the listing and the read, is not taken for old."""
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    info = os.lstat(gone)
+    os.utime(gone, (info.st_atime, 1000))
+    gone.rmdir()
+
+    assert abs(tree._newest_write(str(gone), os.lstat(tmp_path)) - time.time()) < 60
+
+
+def test_a_partial_folder_is_swept_after_a_day_on_windows_where_no_process_is_probed(
+    one: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    digest_hex = _private_release(one)
+    old = _partial(one.release, digest_hex, 4242, "aaaaaaaa", age=DAY + 3600)
+    hour = _partial(one.release, digest_hex, 4243, "bbbbbbbb", age=3600)
+    monkeypatch.setattr(tree, "os", _windows_os())
+
+    tree._remove_stale_partials(one.release)
+
+    assert not old.exists()
+    assert hour.is_dir()  # a process there counts as running: only the day's limit applies
+
+
+def test_the_two_limits_are_the_ones_the_changelog_names() -> None:
+    """15 minutes for a run whose process is gone, a day for any other."""
+    assert tree.STALE_AFTER_SECONDS == 15 * 60
+    assert tree.ABANDONED_AFTER_SECONDS == 24 * 60 * 60
+
+
 def test_a_working_folder_that_vanishes_while_a_run_unpacks_is_a_typed_refusal(
     one: Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -701,11 +882,12 @@ def test_a_check_that_refuses_leaves_a_folder_that_was_already_there_alone(one: 
 def _windows_shaped(real: os.stat_result, *, entry: bool = False) -> os.stat_result:
     """What Python reports on Windows: no permission bits (a folder reads 0o777, a file 0o666,
     whatever its access list says) and no owner. The status a directory entry carries also has
-    no inode, device or link count (zero); ``os.lstat`` of the file has them."""
+    no inode, device or link count (zero); ``os.lstat`` of the file has them. The times are real."""
     kind = stat.S_IFMT(real.st_mode)
     mode = kind | (0o777 if stat.S_ISDIR(real.st_mode) else 0o666)
     ino, dev, nlink = (0, 0, 0) if entry else (real.st_ino, real.st_dev, real.st_nlink)
-    return os.stat_result((mode, ino, dev, nlink, 0, 0, real.st_size, 0, 0, 0))
+    times = (int(real.st_atime), int(real.st_mtime), int(real.st_ctime))
+    return os.stat_result((mode, ino, dev, nlink, 0, 0, real.st_size, *times))
 
 
 class _WindowsEntry:

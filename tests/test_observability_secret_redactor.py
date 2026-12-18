@@ -14,7 +14,6 @@ import pytest
 from fluid_build.cli import _setup_enhanced_logging
 from fluid_build.observability.secret_redactor import (
     SecretRedactingFilter,
-    _redact_jose_tokens,
     forget_known_secrets,
     redact_jose_tokens,
     redact_secret_text,
@@ -837,9 +836,13 @@ class TestJoseTokensAndDottedNames:
         assert redact_secret_text(f"got {token}.Next step") == "got ***REDACTED***.Next step"
 
     def test_the_snowflake_twin_shares_the_rule(self):
-        from fluid_build.providers.snowflake.util.logging import _redact_jose_tokens as twin
+        # The twin runs the global layer's core, which holds the rule.
+        from fluid_build.observability import secret_redactor
+        from fluid_build.providers.snowflake.util import logging as twin
 
-        assert twin is _redact_jose_tokens
+        assert twin._redact_secret_text is secret_redactor._redact_secret_text
+        token = _JOSE_TOKENS["compact JWS"]
+        assert twin.redact_string(f"got {token}") == "got [REDACTED]"
 
     @pytest.mark.parametrize(
         "evil",

@@ -1,6 +1,6 @@
 # RFC: Versioned tables and the relationships that reach them
 
-**Status:** Proposed (2026-11-24) · **Target schema:** 0.7.7 (preview, per `schema_manager.PREVIEW_VERSIONS`), additive
+**Status:** Accepted, partly built (2026-12-17) · **Schema:** 0.7.7 (preview, per `schema_manager.PREVIEW_VERSIONS`), additive
 · **Scope:** `$defs.semanticModel` dimensions (`typeParams.validityParams`) and entities, `$defs.semanticRelationship`
 (`asOf`), FLUID SQL/1 paths and `sharedColumns` through a relationship, and the consumers that read them: the
 validator, the dbt bridge, the ODCS exporter, the MCP query compiler, `fluid profile` and FLUX
@@ -8,6 +8,8 @@ validator, the dbt bridge, the ODCS exporter, the MCP query compiler, `fluid pro
 **Related:** `RFC-semantics-tier1.md` §5 (validity windows) · `RFC-data-rules.md` §1.2 (functional dependencies), §2
 (FLUID SQL/1) and §5 (shared attributes) · `RFC-data-profile-port.md` (measured statistics stay out of the
 contract) · flux-engine ADR 0017 (histories and `asOf`) and ADR 0027 (snapshots, events and periods)
+
+**Built:** the §2.5 schema members and the §2.4 errors, by-entity and as-of paths in FLUID SQL/1 and the data rules, the dbt bridge's snapshot configs and the ODCS exporter (#1099, first released in v0.41.0); histories of versioned tables and children counted per entity in `fluid profile` (#1111, v0.41.0); as-of joins in the MCP `query` tool (#1117, v0.42.0); the §1 conventions checked on a table's versions as data rules (`validity.versions`, `validity.chain`, `validity.openEnd`, `lifecycle.activation`, `lifecycle.endMarker`, `lifecycle.currentFlag`), which `fluid test`, the dbt and Databricks job tests, the ODCS export and masking carry like every declared rule (unreleased). **Not built:** `fluid profile`'s share of rows or entities that keep each convention (§3). §4 lives in flux-engine.
 
 ---
 

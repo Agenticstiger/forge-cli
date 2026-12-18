@@ -35,18 +35,16 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 import yaml
 
-from ...attribution.keys import tags_for
 from ...observability.secret_redactor import collect_secret_values, redact_secret_text
 from ...providers._iceberg_catalog import (
     FAMILY_GLUE,
     STORAGE_PROVIDERS,
     binding_catalog_kind,
     catalog_kind_info,
-    iceberg_external_volume_is_override,
     iceberg_external_volume_name,
 )
 from ...providers._sql_safety import validate_ident
@@ -57,6 +55,17 @@ from ..naming import safe_ident, tofu_ref
 from ..packaging import ContainerDecision, PackagingResolution, resolve_packaging
 from ..provider_match import is_cloud
 from ..versions import required_providers
+from . import snowflake_governance, snowflake_tags
+from .snowflake_platform import (
+    SNOWFLAKE_CATALOG,
+    dbt_base_location,
+    iceberg_outcome,
+    iceberg_storage,
+    is_snowflake_cataloged,
+    is_snowflake_iceberg,
+    replacement_notices,
+    replacement_refusal,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -121,8 +130,17 @@ def _sf_outcome(raw: Any) -> column_types.TypeOutcome:
 
 
 def _sf_column_type_findings(
-    expose: str, schema: Iterable[Any]
+    expose: str, schema: Iterable[Any], iceberg: bool = False
 ) -> Tuple[Optional[UnsupportedBindingError], List[str]]:
+    """``(refusal, warnings)`` for the columns of a Snowflake table, or of a Snowflake Iceberg
+    table when ``iceberg`` (:func:`snowflake_platform.iceberg_outcome`)."""
+    if iceberg:
+        return column_types.column_type_findings(
+            expose,
+            schema,
+            lambda raw: iceberg_outcome(_sf_outcome(raw)),
+            "a Snowflake Iceberg table",
+        )
     return column_types.column_type_findings(expose, schema, _sf_outcome, "Snowflake")
 
 
@@ -135,27 +153,42 @@ def _sf_table_binding(binding: Mapping[str, Any]) -> bool:
     return bool(loc.get("database") and loc.get("schema") and (loc.get("table") or loc.get("view")))
 
 
-def snowflake_tables(contract: Mapping[str, Any]) -> Iterator[Tuple[str, List[Any]]]:
-    """``(expose id, columns)`` for each Snowflake table :func:`_emit_snowflake` writes
+def snowflake_tables(
+    contract: Mapping[str, Any],
+) -> Iterator[Tuple[str, List[Any], Mapping[str, Any]]]:
+    """``(expose id, columns, binding)`` for each Snowflake table :func:`_emit_snowflake` writes
     typed columns for: the tables :func:`validate_snowflake_column_types` judges."""
     for exposure in column_types.exposes_of(contract):
         binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
         if not isinstance(binding, Mapping) or not is_cloud(binding, "snowflake"):
             continue
         if _sf_table_binding(binding):
-            yield _expose_id(exposure) or "?", column_types.schema_of(exposure)
+            yield _expose_id(exposure) or "?", column_types.schema_of(exposure), binding
 
 
 def validate_snowflake_column_types(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
-    """``(errors, warnings)`` for the column types of the contract's Snowflake tables:
-    the refusal :func:`_emit_snowflake` raises. ``fluid validate`` runs this, so
+    """``(errors, warnings)`` for what the emitter refuses for Snowflake bindings: the
+    column types of its tables and the shape of each binding (``snowflake_bindings``). The
+    warnings name each column of an Iceberg table the module writes, in Snowflake's own
+    catalog, that is not written as declared. ``fluid validate`` runs this, so
     ``generate iac`` finds nothing new."""
+    from .snowflake_bindings import binding_shape_findings
+
     errors: List[str] = []
-    for expose, schema in snowflake_tables(contract):
-        refusal, _lossy = _sf_column_type_findings(expose, schema)
+    lossy: List[str] = []
+    for expose, schema, binding in snowflake_tables(contract):
+        # Judged by its own binding, as the emitter judges it.
+        iceberg = is_snowflake_cataloged(binding)
+        refusal, warned = _sf_column_type_findings(expose, schema, iceberg=iceberg)
+        if iceberg:
+            # A declared length, or a scale above 6, that the Iceberg table does not keep.
+            lossy.extend(warned)
         if refusal is not None:
             errors.append(f"{refusal} {' '.join(refusal.remediation)}".strip())
-    return errors, []
+    refusals, warnings = binding_shape_findings(contract)
+    for refusal in refusals:
+        errors.append(f"{refusal} {' '.join(refusal.remediation)}".strip())
+    return errors, lossy + warnings
 
 
 @dataclass(frozen=True)
@@ -229,6 +262,69 @@ def _literal_ident(name: Any) -> str:
     return validate_ident(str(name))
 
 
+@dataclass(frozen=True)
+class _Emitted:
+    """Where :func:`_emit_snowflake` put an expose's relation."""
+
+    kind: str  # "snowflake_table", "snowflake_iceberg_table" or "snowflake_view"
+    key: str  # its resource name
+    database: Any  # a reference to the database, or its literal name
+    schema: Any  # a reference to the schema, or its literal name
+    placement: _Placement
+    name: str
+    #: The database and schema resources the module creates; ``None`` for a referenced one.
+    db_key: Optional[str]
+    sc_key: Optional[str]
+
+
+#: What the contract's access declarations (``accessPolicy.grants``, ``policy.authz.readers``
+#: and ``writers``) grant, by the object it is on: ``("RELATION", db, schema, name)``,
+#: ``("DATABASE", db)`` or ``("SCHEMA", db, schema)``, to the expose that first declares it and
+#: the privileges each role holds there.
+_Declared = Dict[Tuple[str, ...], Tuple[str, Dict[str, set]]]
+
+
+def _relation_identity(loc: Any) -> Optional[str]:
+    """What names the relation an expose writes (its database, schema and table or view), or
+    ``None`` when it writes none. Two exposes with one identity share one resource."""
+    if not isinstance(loc, Mapping):
+        return None
+    database, schema = loc.get("database"), loc.get("schema")
+    name = loc.get("table") or loc.get("view")
+    if not (database and schema and name):
+        return None
+    return safe_ident(f"{database}_{schema}_{name}")
+
+
+def validate_snowflake_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
+    """``(errors, warnings)`` for the governance of the contract's Snowflake exposes: every
+    refusal :func:`_emit_governance` raises. ``fluid validate`` runs this, so ``generate iac``
+    finds nothing new."""
+    tables: Dict[int, Tuple[str, List[Tuple[str, str]]]] = {}
+    relations: Dict[int, str] = {}
+    for index, exposure in enumerate(column_types.exposes_of(contract)):
+        binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
+        if not isinstance(binding, Mapping) or not is_cloud(binding, "snowflake"):
+            continue
+        identity = _relation_identity(binding.get("location"))
+        if identity is not None:
+            relations[index] = identity
+        if not _sf_table_binding(binding) or str(binding.get("format") or "").lower() in (
+            _ICEBERG_FORMATS
+        ):
+            continue
+        loc = binding.get("location") or {}
+        tables[index] = (
+            str(loc.get("table") or loc.get("view") or ""),
+            [
+                (str(col.get("name")), _sf_type(col.get("type")))
+                for col in column_types.schema_of(exposure)
+                if isinstance(col, Mapping) and col.get("name")
+            ],
+        )
+    return snowflake_governance.validate_snowflake_governance(contract, tables, relations)
+
+
 class SnowflakeIacPlugin:
     """``IacProviderPlugin`` for Snowflake."""
 
@@ -265,16 +361,28 @@ class SnowflakeIacPlugin:
     # Every SNOWFLAKE_* variable reaches tofu (iac/credentials.py), the TOML
     # config path and workload identity settings included.
     credential_env_prefixes = ("SNOWFLAKE_",)
+    # The provider version and its checksums, written next to every module before
+    # ``tofu init`` (iac/module.py::write_dependency_lock), so a workspace installs the
+    # version this emitter was tested against, never a newer minor that renames a field.
+    dependency_lock = "snowflake.terraform.lock.hcl"
 
     def emit(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
     ) -> Dict[str, Any]:
+        from .snowflake_bindings import refuse_binding_shape
+
+        refuse_binding_shape(contract)
         resources: Dict[str, Dict[str, Any]] = {}
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
         packaging = resolve_packaging(contract)
 
         first_loc: Mapping[str, Any] = {}
-        for exposure in contract.get("exposes") or []:
+        claimed: Dict[str, Tuple[str, bool]] = {}
+        granted: _Declared = {}
+        refusals = snowflake_governance.contract_refusals(contract)
+        if refusals:
+            raise refusals[0]
+        for index, exposure in enumerate(contract.get("exposes") or []):
             binding = exposure.get("binding") or {}
             if not is_cloud(binding, "snowflake"):
                 continue
@@ -284,7 +392,7 @@ class SnowflakeIacPlugin:
             fmt = binding.get("format")
             schema_cols = (exposure.get("contract") or {}).get("schema") or []
             placement = _placement(packaging, exposure)
-            _emit_snowflake(
+            emitted = _emit_snowflake(
                 resources,
                 loc,
                 fmt,
@@ -294,10 +402,14 @@ class SnowflakeIacPlugin:
                 placement=placement,
                 properties=binding.get("properties") or {},
                 expose_id=_expose_id(exposure) or "?",
+                binding=binding,
+            )
+            _emit_governance(
+                resources, contract, exposure, index, cid, emitted, fmt, claimed, granted
             )
             _emit_warehouse(resources, loc, cid, placement=placement)
             _emit_iceberg_prereqs(resources, contract, binding, loc, fmt, cid)
-        _emit_grants(resources, contract, cid)
+        _emit_grants(resources, contract, cid, granted)
         # Streams / tasks / views / procedures / functions — the planner
         # already interpreted the `streams[]`, `views[]`, `build` and
         # `orchestration.tasks[]` sections into structured `sf.*.ensure` ops.
@@ -399,8 +511,11 @@ class SnowflakeIacPlugin:
 
         Each address lines up with what :meth:`emit` produced. The v2
         provider's import ids vary by resource: a database is its bare name,
-        a schema / view is the quoted-identifier path (``"db"."schema"``),
-        and a table is the pipe-delimited ``db|schema|table``.
+        and a schema, view or table is the quoted-identifier path
+        (``"db"."schema"``, ``"db"."schema"."table"``). Provider 2.24 moved the
+        table from the pipe-delimited ``db|schema|table`` to that path, and
+        since then importing a table that does not exist fails instead of
+        recording an empty one.
 
         **REFERENCED containers are never import candidates** (RFC file 5).
         ``_adopt_existing`` runs on every apply; left ungated it would
@@ -414,6 +529,9 @@ class SnowflakeIacPlugin:
         packaging = resolve_packaging(contract)
         blocks: List[ImportBlock] = []
         seen: set[str] = set()
+        schema_keys: List[str] = []  # the schemas this module creates: one holds the tags
+        tagged: List[Mapping[str, Any]] = []  # exposes whose table or view the emitter writes
+        planned = list(actions)
 
         def _add(address: str, resource_id: str) -> None:
             if address not in seen:
@@ -437,6 +555,7 @@ class SnowflakeIacPlugin:
                     f"snowflake_schema.{_schema_key(cid, database, schema)}",
                     f'"{database}"."{schema}"',
                 )
+                schema_keys.append(_schema_key(cid, database, schema))
             table = loc.get("table") or loc.get("view")
             if table:
                 tkey = safe_ident(f"{cid}_{database}_{schema}_{table}")
@@ -448,15 +567,36 @@ class SnowflakeIacPlugin:
                     # with "Configuration for import target does not exist".
                     if _expose_view_statement(loc) is not None:
                         _add(f"snowflake_view.{tkey}", f'"{database}"."{schema}"."{table}"')
+                        tagged.append(exposure)
+                elif is_snowflake_iceberg(binding):
+                    # A Glue or REST table is created by the build, through the
+                    # catalog-linked database: the module has no address for it.
+                    if is_snowflake_cataloged(binding):
+                        _add(
+                            f"snowflake_iceberg_table.{tkey}",
+                            f'"{database}"."{schema}"."{table}"',
+                        )
+                        tagged.append(exposure)
                 else:
-                    _add(f"snowflake_table.{tkey}", f"{database}|{schema}|{table}")
+                    _add(f"snowflake_table.{tkey}", f'"{database}"."{schema}"."{table}"')
+                    tagged.append(exposure)
+        # A tag that already exists is adopted once its schema is in state.
+        blocks.extend(
+            snowflake_tags.import_blocks(contract, cid, schema_keys, tagged, bool(planned))
+        )
         return blocks
+
+    def plan_notices(self, contract: Mapping[str, Any]) -> List[str]:
+        """What a product with no schema of its own is told: its labels and classification
+        are not applied as Snowflake tags there."""
+        return snowflake_tags.notices(contract)
 
     def provider_block(self) -> Dict[str, Any]:
         """Enable the v2 provider's preview resources the emitter relies on.
 
-        ``snowflake_table`` and the SQL ``procedure`` / ``function`` resources
-        are still preview-gated in the ``snowflakedb/snowflake`` v2 provider;
+        ``snowflake_table``, ``snowflake_iceberg_table``, the column masking policy
+        application and the SQL ``procedure`` / ``function`` resources are still
+        preview-gated in the ``snowflakedb/snowflake`` v2 provider;
         ``tofu`` rejects them unless the feature is named in
         ``preview_features_enabled``. Feature flags only — no credentials, so
         the emitted ``provider {}`` block stays commit-safe.
@@ -464,10 +604,52 @@ class SnowflakeIacPlugin:
         return {
             "preview_features_enabled": [
                 "snowflake_function_sql_resource",
+                "snowflake_iceberg_table_resource",
                 "snowflake_procedure_sql_resource",
+                "snowflake_table_column_masking_policy_application_resource",
                 "snowflake_table_resource",
             ]
         }
+
+    def removal_notices(
+        self, contract: Mapping[str, Any], removals: Iterable[Tuple[str, str]]
+    ) -> List[str]:
+        """One line per plain table the plan drops because the contract now declares it
+        Iceberg: the module emits ``snowflake_iceberg_table.<key>`` where state holds
+        ``snowflake_table.<key>``, or, for a Glue or REST catalog, no table at all.
+
+        ``removals`` is the plan's ``(address, resource type)`` pairs, the ones the
+        data-loss gate counts. Advisory: the gate stops such a plan, and
+        :meth:`prepare_destroys` refuses it under ``--allow-data-loss`` too.
+        """
+        return replacement_notices(contract, removals)
+
+    def prepare_destroys(
+        self,
+        contract: Mapping[str, Any],
+        destroyed: Iterable[Mapping[str, Any]],
+        say: Optional[Callable[[str], None]] = None,
+        dry_run: bool = False,
+    ) -> None:
+        """Before ``tofu apply``: refuse a plan that replaces a plain table by an Iceberg table
+        of the same name, which ``--allow-data-loss`` let past the data-loss gate.
+
+        OpenTofu creates the new table and drops the old one in the same apply with no order
+        between them. Snowflake refuses the create while the plain table exists (001998), and
+        the provider drops the plain table with ``DROP TABLE IF EXISTS``, which drops an Iceberg
+        table of that name too if it runs second. The plain table is dropped by hand first; the
+        next apply then only creates. ``dry_run`` prints the refusal instead.
+        """
+        destroyed = list(destroyed)
+        removals = [(str(d.get("address") or ""), str(d.get("type") or "")) for d in destroyed]
+        befores = {str(d.get("address") or ""): d.get("before") for d in destroyed}
+        refusal = replacement_refusal(contract, removals, befores)
+        if refusal is None:
+            return
+        if dry_run:
+            (say or print)(f"  apply would refuse: {refusal}")
+            return
+        raise refusal
 
     def suppressed_drift(
         self,
@@ -477,7 +659,7 @@ class SnowflakeIacPlugin:
         """Report column drift this emitter's ``ignore_changes`` swallows.
 
         ``_emit_snowflake`` pins ``lifecycle.ignore_changes = ["column"]`` on
-        every ``snowflake_table`` so a re-apply never fights the build
+        every ``snowflake_table`` and ``snowflake_iceberg_table`` so a re-apply never fights the build
         engine's ``CREATE OR REPLACE`` (Snowflake rejects most in-place scale
         changes anyway). The cost is that ``tofu`` reports ``~1``/``+0 ~0 -0``
         and exit 0 for a contract whose declared column types no longer match
@@ -507,7 +689,7 @@ class SnowflakeIacPlugin:
         for resource in prior_resources or []:
             if not isinstance(resource, Mapping):
                 continue
-            if resource.get("type") != "snowflake_table":
+            if resource.get("type") not in ("snowflake_table", "snowflake_iceberg_table"):
                 continue
             name = resource.get("name")
             if isinstance(name, str):
@@ -612,7 +794,7 @@ def _container_deps(
             deps.append(f"snowflake_schema.{sc_key}")
         if table:
             tbl_key = safe_ident(f"{cid}_{database}_{schema}_{table}")
-            for resource_type in ("snowflake_table", "snowflake_view"):
+            for resource_type in ("snowflake_table", "snowflake_iceberg_table", "snowflake_view"):
                 if tbl_key in resources.get(resource_type, {}):
                     deps.append(f"{resource_type}.{tbl_key}")
     return deps
@@ -638,6 +820,24 @@ def _task_schedule(raw: Any) -> Dict[str, Any]:
     return {"using_cron": _USING_CRON_RE.sub("", text)}
 
 
+#: ``snowflake_table`` properties forge never sets, left as Snowflake has them. Provider
+#: 2.24 added them: an unset one reads ``"default"`` (``change_tracking``: null), while
+#: ``tofu import`` reads the table's real ``"false"``. So the first plan after a
+#: brownfield adoption updated four of them in place and replaced the table for
+#: ``is_transient``, which forces a new resource: a DROP of a table holding data
+#: (measured on 2.25.0; 2.23 adopted the same table with no replacement). A state that
+#: 2.24 upgraded from 2.23 holds ``"default"``, so a pinned ``"false"`` would replace
+#: those tables instead. A stream turns ``change_tracking`` on, and a build engine can
+#: turn on schema evolution; forge does not fight either.
+_TABLE_PROPERTIES_LEFT_TO_SNOWFLAKE = (
+    "is_transient",
+    "change_tracking",
+    "enable_schema_evolution",
+    "error_logging",
+    "row_timestamp",
+)
+
+
 def _emit_snowflake(
     resources: Dict[str, Any],
     loc: Mapping[str, Any],
@@ -649,13 +849,19 @@ def _emit_snowflake(
     placement: _Placement = _LEGACY_PLACEMENT,
     properties: Mapping[str, Any] = MappingProxyType({}),
     expose_id: str = "?",
-) -> None:
+    binding: Mapping[str, Any] = MappingProxyType({}),
+) -> Optional[_Emitted]:
     """Emit a Snowflake exposure — its database, schema, and table (or view).
+
+    Returns where the relation went (:class:`_Emitted`), or ``None`` when none was written.
 
     ``tofu`` owns the whole shape: database + schema are infrastructure, and
     the table carries the contract's column schema. ``snowflake_table`` is a
     v2 preview resource, so :meth:`SnowflakeIacPlugin.provider_block` enables
     ``snowflake_table_resource``.
+
+    An Iceberg expose (``binding.format: iceberg``) is written by
+    :func:`_emit_iceberg_table`, never as a plain table.
 
     Catalog-style enrichments (table COMMENT + per-column comments) are
     folded in here from the retired ``catalog_registrars.snowflake_horizon``
@@ -709,7 +915,13 @@ def _emit_snowflake(
 
     tbl_res = safe_ident(f"{cid}_{database}_{schema_name}_{table}")
 
-    table_comment = _build_horizon_table_comment(contract, pool=placement.pool) if contract else ""
+    table_comment = (
+        _build_horizon_table_comment(
+            contract, pool=placement.pool, description=properties.get("comment")
+        )
+        if contract
+        else ""
+    )
 
     if fmt == "snowflake_view":
         statement = _expose_view_statement(loc)
@@ -742,29 +954,68 @@ def _emit_snowflake(
         if table_comment:
             view_body["comment"] = table_comment
         resources.setdefault("snowflake_view", {})[tbl_res] = view_body
-        return
+        return _Emitted(
+            "snowflake_view",
+            tbl_res,
+            db_ref,
+            sc_ref,
+            placement,
+            table,
+            None if placement.database_referenced else db_res,
+            None if placement.schema_referenced else sc_res,
+        )
 
     # The same refusal ``fluid validate`` reports (:func:`validate_snowflake_column_types`).
-    refusal, _lossy = _sf_column_type_findings(expose_id, schema_cols)
+    # Only a table in Snowflake's own catalog is written here with Iceberg columns: the build
+    # creates a Glue or REST one through the catalog-linked database.
+    iceberg = is_snowflake_iceberg(binding)
+    iceberg_columns = iceberg and is_snowflake_cataloged(binding)
+    refusal, _lossy = _sf_column_type_findings(expose_id, schema_cols, iceberg=iceberg_columns)
     if refusal is not None:
         raise refusal
+
+    columns = [
+        {
+            "name": col.get("name"),
+            "type": (
+                iceberg_outcome(_sf_outcome(col.get("type"))).target
+                if iceberg_columns
+                else _sf_type(col.get("type"))
+            ),
+            # Provider 2.24 replaced ``nullable`` with ``not_null``, its inverse.
+            "not_null": bool(col.get("required", False)),
+            # Per-column ``comment``, absorbed from the retired Snowflake Horizon
+            # registrar's ``columns[].comment``. Snowflake shows it in DESC TABLE
+            # and Snowsight.
+            **({"comment": col["description"]} if col.get("description") else {}),
+        }
+        for col in schema_cols
+    ]
+    if iceberg:
+        return _emit_iceberg_table(
+            resources,
+            contract,
+            binding,
+            loc,
+            columns,
+            cid=cid,
+            table=table,
+            tbl_res=tbl_res,
+            table_comment=table_comment,
+            cluster_by=_cluster_by(properties),
+            db_ref=db_ref,
+            sc_ref=sc_ref,
+            placement=placement,
+            db_res=db_res,
+            sc_res=sc_res,
+            expose_id=expose_id,
+        )
 
     table_body: Dict[str, Any] = {
         "name": table,
         "database": db_ref,
         "schema": sc_ref,
-        "column": [
-            {
-                "name": col.get("name"),
-                "type": _sf_type(col.get("type")),
-                "nullable": not col.get("required", False),
-                # Per-column ``comment`` — absorbed from the retired
-                # Snowflake Horizon registrar's ``columns[].comment``.
-                # Snowflake surfaces this in DESC TABLE + Snowsight.
-                **({"comment": col["description"]} if col.get("description") else {}),
-            }
-            for col in schema_cols
-        ],
+        "column": columns,
         # An exposure table is materialized by the contract's build engine
         # (dbt for silver, the acquisition runner for bronze), which sets the
         # real column types from its own SQL. tofu provisions the table from
@@ -772,7 +1023,7 @@ def _emit_snowflake(
         # fights the build's CREATE OR REPLACE (e.g. NUMBER(38,0) vs a
         # dbt-computed NUMBER(19,6) — Snowflake rejects the scale change).
         # ``fluid verify`` is the gate that checks the live table vs contract.
-        "lifecycle": {"ignore_changes": ["column"]},
+        "lifecycle": {"ignore_changes": ["column", *_TABLE_PROPERTIES_LEFT_TO_SNOWFLAKE]},
     }
     if table_comment:
         table_body["comment"] = table_comment
@@ -780,6 +1031,139 @@ def _emit_snowflake(
     if cluster_by:
         table_body["cluster_by"] = cluster_by
     resources.setdefault("snowflake_table", {})[tbl_res] = table_body
+    return _Emitted(
+        "snowflake_table",
+        tbl_res,
+        db_ref,
+        sc_ref,
+        placement,
+        table,
+        None if placement.database_referenced else db_res,
+        None if placement.schema_referenced else sc_res,
+    )
+
+
+def _emit_iceberg_table(
+    resources: Dict[str, Any],
+    contract: Optional[Mapping[str, Any]],
+    binding: Mapping[str, Any],
+    loc: Mapping[str, Any],
+    columns: List[Dict[str, Any]],
+    *,
+    cid: str,
+    table: Any,
+    tbl_res: str,
+    table_comment: str,
+    cluster_by: Any,
+    db_ref: Any,
+    sc_ref: Any,
+    placement: _Placement,
+    db_res: str,
+    sc_res: str,
+    expose_id: str,
+) -> Optional[_Emitted]:
+    """The ``snowflake_iceberg_table`` of an Iceberg expose in Snowflake's own catalog, or
+    ``None`` for a Glue or REST catalog.
+
+    An Iceberg expose (``binding.format: iceberg``) in Snowflake's own catalog is a
+    ``snowflake_iceberg_table`` (a preview resource too), never a plain table. Its
+    files sit on the external volume of :func:`snowflake_platform.iceberg_storage`:
+    the volume this module creates, one the operator names, or none for Snowflake's
+    own storage (``SNOWFLAKE_MANAGED``, which the provider would quote as a name). A
+    table in a Glue or REST catalog is created by the build through the
+    catalog-linked database, so the module writes no table for it.
+
+    ``lifecycle.ignore_changes`` of an Iceberg table lists four attributes, each
+    hiding drift the build causes:
+
+    * ``column``: a build that rebuilds the table with its own column types
+      (``fluid verify`` compares the columns);
+    * ``base_location``: dbt rebuilds the table under ``_dbt/<schema>/<identifier>``
+      with its own names, and the first table's files stay on the volume;
+    * ``external_volume`` and ``catalog``: a table recreated on another volume or
+      catalog (``fluid verify`` reports both).
+
+    Without the list every plan after an apply would replace the table.
+    """
+    if not is_snowflake_cataloged(binding):
+        from .snowflake_bindings import external_catalog_access_refusal
+
+        exposure = next(
+            (
+                e
+                for e in (contract or {}).get("exposes") or []
+                if isinstance(e, Mapping) and _expose_id(e) == expose_id
+            ),
+            {"exposeId": expose_id, "binding": binding},
+        )
+        refusal = external_catalog_access_refusal(f"exposes[{expose_id}]", contract or {}, exposure)
+        if refusal is not None:
+            raise refusal
+        return None
+    try:
+        storage = iceberg_storage(contract or {}, binding)
+    except ValueError as exc:
+        raise UnsupportedBindingError(
+            "snowflake-iceberg-storage",
+            f"exposes[{expose_id}]: binding.icebergConfig.properties.external_volume is not a "
+            f"Snowflake identifier ({exc}).",
+            (
+                "Name an existing volume with letters, digits, _ and $ only, or "
+                "SNOWFLAKE_MANAGED for Snowflake's own storage.",
+            ),
+        ) from exc
+    if storage is None:
+        raise UnsupportedBindingError(
+            "snowflake-iceberg-storage",
+            f"exposes[{expose_id}] is an Iceberg table in Snowflake's catalog and names no "
+            "storage for its files: Snowflake needs an external volume, and the binding gives "
+            "neither a location the module can create one on nor a volume of its own.",
+            (
+                "Set binding.location.warehouse (s3:// or gs://) or binding.location.bucket, "
+                "with binding.location.iam_role_arn for S3.",
+                "Or set binding.icebergConfig.properties.external_volume to the name of an "
+                "existing volume, or to SNOWFLAKE_MANAGED for Snowflake's own storage.",
+            ),
+        )
+    body: Dict[str, Any] = {
+        "name": table,
+        "database": db_ref,
+        "schema": sc_ref,
+        "column": columns,
+        # The account's CATALOG parameter is empty by default, and Snowflake refuses an
+        # Iceberg table on an external volume that names no catalog (dbt names it too).
+        "catalog": SNOWFLAKE_CATALOG,
+    }
+    if not storage.managed:
+        if storage.created_by_module:
+            volume_key = safe_ident(f"{cid}_vol_{storage.volume}")
+            body["external_volume"] = tofu_ref(f"snowflake_external_volume.{volume_key}.name")
+        else:
+            # Snowflake folds the unquoted name dbt writes to upper case, and the provider
+            # quotes what it is given, so a lower-case name would name another volume.
+            body["external_volume"] = storage.volume.upper()
+        # The base location dbt gives its table on a volume, so a first build finds it.
+        body["base_location"] = dbt_base_location(loc.get("schema"), table)
+    if table_comment:
+        body["comment"] = table_comment
+    if cluster_by:
+        body["cluster_by"] = cluster_by
+    # Each attribute here is rewritten by the build (see ``_emit_snowflake``); without
+    # the list every plan after an apply would replace the table.
+    body["lifecycle"] = {
+        "ignore_changes": ["column", "base_location", "external_volume", "catalog"]
+    }
+    resources.setdefault("snowflake_iceberg_table", {})[tbl_res] = body
+    return _Emitted(
+        "snowflake_iceberg_table",
+        tbl_res,
+        db_ref,
+        sc_ref,
+        placement,
+        table,
+        None if placement.database_referenced else db_res,
+        None if placement.schema_referenced else sc_res,
+    )
 
 
 #: ``binding.format`` values that mark an Iceberg-table expose (the alias
@@ -882,8 +1266,12 @@ def _emit_iceberg_prereqs(
         # Snowflake cannot integrate the catalog at all.
         return
 
-    if iceberg_external_volume_is_override(binding):
-        # Operator-owned volume: reference-only on the dbt side, no CREATE.
+    storage = iceberg_storage(contract, binding)
+    if storage is None or not storage.created_by_module:
+        # A volume the operator names (reference-only on the dbt side, no CREATE,
+        # SNOWFLAKE_MANAGED included), or storage the module cannot build one on (an S3
+        # volume needs the role Snowflake assumes). The table decides through the same
+        # rule, so it never names a volume this function does not create.
         return
 
     # Snowflake-managed (Horizon) catalog: the EXTERNAL VOLUME path. An
@@ -900,13 +1288,7 @@ def _emit_iceberg_prereqs(
         path = str(loc.get("path") or "").strip("/")
         base_url = f"s3://{loc['bucket']}/{path}" if path else f"s3://{loc['bucket']}/"
         provider = "S3"
-    if not base_url:
-        return
-
     role_arn = loc.get("iam_role_arn")
-    if provider == "S3" and not role_arn:
-        # Snowflake requires storage_aws_role_arn for S3 volumes.
-        return
 
     volume_name = iceberg_external_volume_name(contract, binding)
     storage_location: Dict[str, Any] = {
@@ -1012,7 +1394,32 @@ def _emit_warehouse(
     )
 
 
-def _build_horizon_table_comment(contract: Mapping[str, Any], *, pool: Optional[str] = None) -> str:
+#: The parts of an object ``description`` (FLUID 0.7.6+), in the order the comment shows them.
+_DESCRIPTION_PARTS = ("purpose", "usage", "limitations")
+
+
+def _description_text(description: Any) -> str:
+    """A description as the comment's text. A string stays as written; the object form
+    ``{purpose, usage, limitations}`` becomes one labelled line per part that is set, any
+    other key after them in sorted order, so the text is the same for every apply input."""
+    if not isinstance(description, Mapping):
+        return "" if description is None else str(description).strip()
+    keys = [k for k in _DESCRIPTION_PARTS if k in description]
+    keys += sorted((k for k in description if k not in _DESCRIPTION_PARTS), key=str)
+    lines = []
+    for key in keys:
+        value = description[key]
+        if value is not None and str(value).strip():
+            lines.append(f"{str(key).capitalize()}: {value}")
+    return "\n".join(lines)
+
+
+def _build_horizon_table_comment(
+    contract: Mapping[str, Any],
+    *,
+    pool: Optional[str] = None,
+    description: Any = None,
+) -> str:
     """Render the markdown table COMMENT that Snowsight + DESC TABLE expose
     to analysts. Mirrors the retired ``SnowflakeHorizonRegistrar._build_payload``
     so existing reader tooling keeps working — sections in the same order
@@ -1021,12 +1428,17 @@ def _build_horizon_table_comment(contract: Mapping[str, Any], *, pool: Optional[
     ``pool`` (the packaging pool id, absent for every LEGACY contract) is
     appended to the classification section as ``fluid_pool`` so an analyst
     reading the table in Snowsight can see which platform pool it lives in.
+
+    ``description`` is the binding's own ``properties.comment``: it describes this
+    table, so when it is set it takes the place of the product's description.
     """
     meta = contract.get("metadata") or {}
     sections: List[str] = []
-    desc = meta.get("description") or contract.get("description")
+    # The first of the three that has any text: an empty one does not hide the next.
+    texts = (description, meta.get("description"), contract.get("description"))
+    desc = next((t for t in map(_description_text, texts) if t), "")
     if desc:
-        sections.append(str(desc))
+        sections.append(desc)
     meta_lines: List[str] = []
     if meta.get("layer"):
         meta_lines.append(f"- fluid_layer: {meta['layer']}")
@@ -1083,14 +1495,133 @@ def _build_horizon_table_comment(contract: Mapping[str, Any], *, pool: Optional[
 _ACCOUNT_LEVEL_OBJECTS = {"DATABASE", "WAREHOUSE", "INTEGRATION"}
 
 
-def _emit_grants(resources: Dict[str, Any], contract: Mapping[str, Any], cid: str) -> None:
+def _object_parts(object_name: Any) -> Tuple[str, ...]:
+    """The parts of a dotted object name as the provider reads them: split on the dots outside
+    double quotes, each part without its quotes (``""`` inside one is a quote) and otherwise
+    as written, since the provider quotes every part it is given."""
+    parts: List[str] = []
+    current: List[str] = []
+    quoted = False
+    text = str(object_name)
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char == '"':
+            if quoted and text[i + 1 : i + 2] == '"':
+                current.append('"')
+                i += 2
+                continue
+            quoted = not quoted
+        elif char == "." and not quoted:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+        i += 1
+    parts.append("".join(current))
+    return tuple(parts)
+
+
+#: Object types a legacy grant names that are one relation to the contract's declarations.
+_RELATION_TYPES = ("TABLE", "VIEW", "ICEBERG TABLE")
+
+
+def _declared_key(object_type: str, parts: Tuple[str, ...]) -> Optional[Tuple[str, ...]]:
+    """The key :data:`_Declared` holds an object by, for a legacy grant on it."""
+    if object_type in _RELATION_TYPES and len(parts) == 3:
+        return ("RELATION",) + parts
+    if object_type == "DATABASE" and len(parts) == 1:
+        return ("DATABASE",) + parts
+    if object_type == "SCHEMA" and len(parts) == 2:
+        return ("SCHEMA",) + parts
+    return None
+
+
+def _refuse_incomplete_object(at: str, grant: Mapping[str, Any], object_type: str) -> None:
+    """A legacy grant that names an object type without the object, or the object without its
+    type, fell through to a grant on the whole account. ``ACCOUNT`` with no object says that
+    on purpose."""
+    has_name = bool(grant.get("object_name"))
+    if object_type == "ACCOUNT":
+        if not has_name:
+            return
+        problem = "names object_type ACCOUNT and an object_name, and an account has no name"
+        fixes: Tuple[str, ...] = (
+            "For an account privilege, drop object_name; otherwise name the object's type.",
+        )
+    elif bool(object_type) == has_name:
+        return
+    else:
+        named, missing = (
+            ("object_type", "object_name") if object_type else ("object_name", "object_type")
+        )
+        problem = f"names its {named} but no {missing}, so it would be granted on the whole account"
+        fixes = (
+            f"Name the {missing} the privilege is for.",
+            "For an account privilege, write object_type: ACCOUNT with no object_name.",
+        )
+    raise UnsupportedBindingError(
+        "snowflake-grant-object-incomplete",
+        f"{at} grants {grant.get('privilege')} to {grant.get('role')} and {problem}.",
+        fixes,
+    )
+
+
+def _refuse_grant_twice(
+    at: str,
+    grant: Mapping[str, Any],
+    object_type: str,
+    parts: Tuple[str, ...],
+    declared: "_Declared",
+) -> None:
+    """A privilege the contract's declarations already grant the role on the same object: two
+    resources would hold it, and removing either would revoke it. The role is compared as the
+    provider reads it (its quotes off, its case kept)."""
+    key = _declared_key(object_type, parts)
+    held = declared.get(key) if key else None
+    role_parts = _object_parts(grant.get("role"))
+    role = role_parts[0] if len(role_parts) == 1 else str(grant.get("role"))
+    privilege = str(grant.get("privilege")).strip().upper()
+    if held is None or privilege not in held[1].get(role, ()):
+        return
+    raise UnsupportedBindingError(
+        "snowflake-grant-twice",
+        f"{at} grants {grant.get('privilege')} on {grant.get('object_name')} to "
+        f"{grant.get('role')}, which {held[0]} also grants it (accessPolicy.grants or "
+        "policy.authz). Two resources would hold one privilege, and removing either would "
+        "revoke it.",
+        (f"Declare it once: remove it from {at}, or from the contract's access declarations.",),
+    )
+
+
+def _legacy_grant_deps(
+    resources: Dict[str, Any], cid: str, object_type: str, parts: Tuple[str, ...]
+) -> List[str]:
+    """The resources a legacy grant must wait for, when this module also emits its target."""
+    parts = tuple(p for p in parts if p)
+    if object_type in _ACCOUNT_LEVEL_OBJECTS:
+        return _container_deps(resources, cid, parts[0]) if parts else []
+    if len(parts) == 3:
+        return _container_deps(resources, cid, parts[0], parts[1], table=parts[2])
+    return []
+
+
+def _emit_grants(
+    resources: Dict[str, Any],
+    contract: Mapping[str, Any],
+    cid: str,
+    declared: "_Declared" = MappingProxyType({}),  # type: ignore[assignment]
+) -> None:
     """``security.access_control.grants[]`` → ``snowflake_grant_privileges_to_account_role``.
 
-    Mirrors the retired native ``sf.grant.privilege`` op: each grant
-    names an account role, a privilege, and the target object.
+    Mirrors the retired native ``sf.grant.privilege`` op: each grant names an account role, a
+    privilege, and the target object. Refused: a grant that names an object type without the
+    object, or the object without its type (:func:`_refuse_incomplete_object`), and a privilege
+    the contract's access declarations already grant the role on the same object
+    (:func:`_refuse_grant_twice`).
     """
     access = (contract.get("security") or {}).get("access_control") or {}
-    for grant in access.get("grants") or []:
+    for index, grant in enumerate(access.get("grants") or []):
         if not isinstance(grant, Mapping):
             continue
         role = grant.get("role")
@@ -1099,21 +1630,19 @@ def _emit_grants(resources: Dict[str, Any], contract: Mapping[str, Any], cid: st
             continue
         object_type = str(grant.get("object_type") or "").strip().upper()
         object_name = grant.get("object_name")
+        at = f"security.access_control.grants[{index}]"
+        _refuse_incomplete_object(at, grant, object_type)
         body: Dict[str, Any] = {"account_role_name": role, "privileges": [privilege]}
         if object_type and object_name:
             block = (
                 "on_account_object" if object_type in _ACCOUNT_LEVEL_OBJECTS else "on_schema_object"
             )
             body[block] = {"object_type": object_type, "object_name": object_name}
+            parts = _object_parts(object_name)
+            _refuse_grant_twice(at, grant, object_type, parts, declared)
             # Order the grant after the object it targets when this module
             # also emits it — a schema-qualified name is ``db.schema.object``.
-            parts = [p for p in str(object_name).replace('"', "").split(".") if p]
-            if object_type in _ACCOUNT_LEVEL_OBJECTS:
-                deps = _container_deps(resources, cid, parts[0]) if parts else []
-            elif len(parts) == 3:
-                deps = _container_deps(resources, cid, parts[0], parts[1], table=parts[2])
-            else:
-                deps = []
+            deps = _legacy_grant_deps(resources, cid, object_type, parts)
             if deps:
                 body["depends_on"] = deps
         else:
@@ -1121,7 +1650,108 @@ def _emit_grants(resources: Dict[str, Any], contract: Mapping[str, Any], cid: st
         name = safe_ident(
             f"{cid}_grant_{role}_{privilege}_{object_name or object_type or 'account'}"
         )
-        resources.setdefault("snowflake_grant_privileges_to_account_role", {})[name] = body
+        _claim_unless_governed(
+            resources.setdefault("snowflake_grant_privileges_to_account_role", {}), name, body
+        )
+
+
+def _record_declared(
+    declared: "_Declared", where: str, loc: Mapping[str, Any], emitted: "_Emitted", spec: Any
+) -> None:
+    """Add what ``spec`` grants on ``emitted`` (and the ``USAGE`` on the containers this module
+    owns, which ``emit_governance`` grants with it) to ``declared``."""
+    database, schema = loc.get("database"), loc.get("schema")
+    if not (database and schema):
+        return
+    for grant in spec.grants:
+        held = [(("RELATION", str(database), str(schema), str(emitted.name)), grant.privileges)]
+        if emitted.db_key is not None:
+            held.append((("DATABASE", str(database)), ("USAGE",)))
+        if emitted.sc_key is not None:
+            held.append((("SCHEMA", str(database), str(schema)), ("USAGE",)))
+        for key, privileges in held:
+            roles = declared.setdefault(key, (where, {}))[1]
+            roles.setdefault(grant.role, set()).update(privileges)
+
+
+def _emit_governance(
+    resources: Dict[str, Any],
+    contract: Mapping[str, Any],
+    exposure: Mapping[str, Any],
+    index: int,
+    cid: str,
+    emitted: Optional[_Emitted],
+    fmt: Any,
+    claimed: Dict[str, Tuple[str, bool]],
+    granted: Optional["_Declared"] = None,
+) -> None:
+    """The expose's grants, column masks and row filter (:mod:`snowflake_governance`).
+
+    Compiled for every Snowflake expose, so what Snowflake cannot express is refused even when
+    no relation is written (a view with no body). ``claimed`` holds, for each relation an
+    earlier expose wrote, that expose and whether it declares access: a second expose on the
+    same relation would replace the first one's policies, so it is refused.
+    """
+    binding = exposure.get("binding") or {}
+    schema_cols = (exposure.get("contract") or {}).get("schema") or []
+    is_table = (
+        emitted is not None
+        and emitted.kind == "snowflake_table"
+        and str(fmt or "").lower() not in _ICEBERG_FORMATS
+    )
+    spec = snowflake_governance.compile_governance(
+        contract,
+        exposure,
+        index,
+        columns=[
+            (str(col.get("name")), _sf_type(col.get("type")))
+            for col in schema_cols
+            if isinstance(col, Mapping) and col.get("name")
+        ],
+        table=emitted.name if emitted else str((binding.get("location") or {}).get("table") or ""),
+        is_table=is_table,
+    )
+    if emitted is None:
+        if spec.grants:
+            _logger.warning(
+                "snowflake: the grants of expose %s are not applied: no relation is "
+                "provisioned for it (a view with no body, or no database and schema).",
+                _expose_id(exposure) or "?",
+            )
+        return
+    where = f"exposes[{_expose_id(exposure) or index}]"
+    _claim_relation(claimed, binding.get("location"), where, spec.empty)
+    if spec.empty:
+        return
+    if granted is not None:
+        _record_declared(granted, where, binding.get("location") or {}, emitted, spec)
+    snowflake_governance.emit_governance(
+        resources,
+        spec,
+        cid=cid,
+        kind=emitted.kind,
+        key=emitted.key,
+        database=emitted.database,
+        schema=emitted.schema,
+        db_key=emitted.db_key,
+        sc_key=emitted.sc_key,
+    )
+
+
+def _claim_relation(
+    claimed: Dict[str, Tuple[str, bool]], location: Any, here: str, empty: bool
+) -> None:
+    """Record that ``here`` writes the relation at ``location`` and whether it declares access
+    (``empty`` is false). A second expose on the same relation would replace the first one's
+    policies when either declares access, so it is refused."""
+    identity = _relation_identity(location)
+    if identity is None:
+        return
+    earlier = claimed.get(identity)
+    if earlier is not None and (not empty or earlier[1]):
+        raise snowflake_governance.shared_table_refusal(here, earlier[0])
+    if earlier is None or not empty:
+        claimed[identity] = (here, not empty)
 
 
 def _emit_from_actions(
@@ -1347,14 +1977,16 @@ def _parse_policy_signature(
 _TAGGABLE_OBJECT_TYPES = (
     ("snowflake_warehouse", "WAREHOUSE"),
     ("snowflake_table", "TABLE"),
+    # Snowflake refuses ALTER TABLE ... SET TAG on an Iceberg table.
+    ("snowflake_iceberg_table", "ICEBERG TABLE"),
     ("snowflake_view", "VIEW"),
     ("snowflake_task", "TASK"),
     ("snowflake_stream_on_table", "STREAM"),
 )
 
 
-def _tag_home(resources: Dict[str, Any]) -> Optional[Tuple[Any, Any, List[str]]]:
-    """``(database, schema, depends_on)`` the attribution tags are created in.
+def _tag_home(resources: Dict[str, Any]) -> Optional[Tuple[Any, Any, List[str], str]]:
+    """``(database, schema, depends_on, schema key)`` the object tags are created in.
 
     The first schema this module creates itself. Tags have fixed names, so a schema that
     another product also uses (a pooled or referenced one) is never their home: two products
@@ -1363,45 +1995,14 @@ def _tag_home(resources: Dict[str, Any]) -> Optional[Tuple[Any, Any, List[str]]]
     """
     for key, body in sorted(resources.get("snowflake_schema", {}).items()):
         if body.get("database") and body.get("name"):
-            return body["database"], tofu_ref(f"snowflake_schema.{key}.name"), []
+            return body["database"], tofu_ref(f"snowflake_schema.{key}.name"), [], key
     return None
 
 
 def _emit_attribution(resources: Dict[str, Any], contract: Mapping[str, Any], cid: str) -> None:
-    """The cost-attribution tags (``attribution.keys``) and their application.
-
-    One ``snowflake_tag`` per key, and, per tag and object type, one
-    ``snowflake_tag_association`` naming every emitted object of that type. A product that
-    emits no taggable object, or no schema to hold the tags, emits none.
-    """
-    home = _tag_home(resources)
-    if home is None:
-        return
-    groups = [
-        (object_type, sorted(resources[rtype]), rtype)
-        for rtype, object_type in _TAGGABLE_OBJECT_TYPES
-        if resources.get(rtype)
-    ]
-    if not groups:
-        return
-    database, schema, deps = home
-    for tag_name, tag_value in sorted(tags_for("snowflake", contract).items()):
-        tag_key = safe_ident(f"{cid}_tag_{tag_name.lower()}")
-        tag_body: Dict[str, Any] = {"name": tag_name, "database": database, "schema": schema}
-        if deps:
-            tag_body["depends_on"] = list(deps)
-        resources.setdefault("snowflake_tag", {})[tag_key] = tag_body
-        for object_type, names, rtype in groups:
-            resources.setdefault("snowflake_tag_association", {})[
-                safe_ident(f"{cid}_tagged_{tag_name.lower()}_{object_type.lower()}")
-            ] = {
-                "object_identifiers": [
-                    tofu_ref(f"{rtype}.{name}.fully_qualified_name") for name in names
-                ],
-                "object_type": object_type,
-                "tag_id": tofu_ref(f"snowflake_tag.{tag_key}.fully_qualified_name"),
-                "tag_value": tag_value,
-            }
+    """The object tags (``snowflake_tags``): the cost-attribution keys, and the contract's
+    labels, classification and lineage, on every taggable object emitted above."""
+    snowflake_tags.emit_tags(resources, contract, cid, _tag_home(resources), _TAGGABLE_OBJECT_TYPES)
 
 
 def _emit_policies(
@@ -1420,6 +2021,15 @@ def _emit_policies(
     for policy in policies.get("row_access") or []:
         if isinstance(policy, Mapping):
             _emit_row_access_policy(resources, policy, cid, database, schema)
+
+
+def _claim_unless_governed(section: Dict[str, Any], key: str, body: Dict[str, Any]) -> None:
+    """``section[key] = body``, refused when the key holds what the contract's access
+    declarations derived: two names of the contract author's making must not leave a declared
+    mask, filter or grant unapplied."""
+    if snowflake_governance.is_governed(section.get(key)):
+        raise snowflake_governance.governed_clash(key)
+    section[key] = body
 
 
 def _emit_masking_policy(
@@ -1443,7 +2053,7 @@ def _emit_masking_policy(
     deps = _container_deps(resources, cid, database, schema)
     if deps:
         masking["depends_on"] = deps
-    resources.setdefault("snowflake_masking_policy", {})[res] = masking
+    _claim_unless_governed(resources.setdefault("snowflake_masking_policy", {}), res, masking)
 
 
 def _emit_row_access_policy(
@@ -1466,7 +2076,7 @@ def _emit_row_access_policy(
     deps = _container_deps(resources, cid, database, schema)
     if deps:
         row_access["depends_on"] = deps
-    resources.setdefault("snowflake_row_access_policy", {})[res] = row_access
+    _claim_unless_governed(resources.setdefault("snowflake_row_access_policy", {}), res, row_access)
 
 
 def _expose_view_statement(loc: Mapping[str, Any]) -> Optional[str]:

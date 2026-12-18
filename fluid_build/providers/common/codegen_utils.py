@@ -14,7 +14,7 @@ import logging
 import re
 from datetime import datetime
 from datetime import timezone as dt_timezone
-from typing import Any, Dict, Iterable, List
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Set, Tuple
 
 
 def sanitize_identifier(name: str) -> str:
@@ -69,21 +69,33 @@ def task_identifier(name: Any) -> str:
     :func:`sanitize_identifier` strips a leading digit, so ``2024_run`` and
     ``9999_run`` both collapse to ``_run`` — two declared tasks landing on one
     generated ``def``, with the second silently overwriting the first. That is
-    fine for generator-owned names, but contract ids are attacker-adjacent and
-    arbitrary, so prefix instead of stripping: distinct ids stay distinct.
+    fine for generator-owned names, but contract ids are arbitrary, so prefix
+    instead of stripping: distinct ids stay distinct.
+
+    A name that comes out starting with two underscores gets the same prefix: a
+    task called ``__name__`` or ``__file__`` (or ``..name..``, which cleans to
+    the same) would otherwise rebind a module attribute that Python or the
+    generated file itself reads.
 
     Everything else (keyword guard, empty guard, non-identifier characters) is
     still :func:`sanitize_identifier`'s job — this only changes the
-    leading-digit case.
+    leading-digit and leading-double-underscore cases.
     """
     raw = str(name or "")
     if raw[:1].isdigit():
         raw = f"task_{raw}"
-    return sanitize_identifier(raw)
+    cleaned = sanitize_identifier(raw)
+    if cleaned.startswith("__"):
+        cleaned = f"task_{cleaned}"
+    return cleaned
 
 
 def unique_task_identifiers(
-    tasks: List[Dict[str, Any]], reserved: Iterable[str] = ()
+    tasks: List[Dict[str, Any]],
+    reserved: Iterable[str] = (),
+    identifier: Callable[[Any], str] = sanitize_identifier,
+    derived_suffixes: Iterable[str] = (),
+    label: str = "airflow",
 ) -> Dict[str, str]:
     """Map each raw ``taskId`` to a Python variable name unique within one DAG.
 
@@ -97,27 +109,35 @@ def unique_task_identifiers(
     binds (``dag``, ``default_args``, the imported operator classes, ...), so a
     ``taskId`` of ``dag`` cannot rebind one of them: the DAG would otherwise
     break at task run time, not at import. Two tasks with the same raw id get
-    one identifier, because the DAG is keyed by task id and only the last
-    declaration can survive; a warning says so.
+    one identifier; a warning says so.
+
+    ``identifier`` turns a raw id into the name a collision suffix is added to
+    (:func:`task_identifier` keeps ids apart that differ only in leading
+    digits). Each of ``derived_suffixes`` names a second variable the file binds
+    for every task (``("_result",)`` for ``<name>_result``): it is held back
+    alongside the name, so a task called ``x_result`` cannot meet the result of
+    ``x``. ``label`` names the generator in the warning.
     """
     identifiers: Dict[str, str] = {}
     used = set(reserved)
+    suffixes = tuple(derived_suffixes)
     log = logging.getLogger(__name__)
     for task in tasks:
         raw = task.get("taskId") or ""
         if raw in identifiers:
             log.warning(
-                "airflow: duplicate taskId %r, only the last occurrence is emitted; "
-                "taskIds must be unique",
+                "%s: duplicate taskId %r, the repeats share one name; taskIds must be unique",
+                label,
                 raw,
             )
             continue
-        base = sanitize_identifier(raw)
+        base = identifier(raw)
         candidate, suffix = base, 2
-        while candidate in used:
+        while candidate in used or any(f"{candidate}{s}" in used for s in suffixes):
             candidate = f"{base}_{suffix}"
             suffix += 1
         used.add(candidate)
+        used.update(f"{candidate}{s}" for s in suffixes)
         identifiers[raw] = candidate
     return identifiers
 
@@ -451,12 +471,55 @@ def escape_sql_for_python(sql: str) -> str:
     return escaped
 
 
+#: The keys of an orchestration task that name the tasks it runs after. ``dependsOn`` is the one
+#: every renderer read; ``dependencies`` is the one the schema declares
+#: (``$defs.airflowTask.dependencies``), so an edge written in the schema's own spelling was dropped
+#: and the DAG said "No dependencies defined".
+TASK_EDGE_KEYS = ("dependsOn", "dependencies")
+
+
+def _ids_under(raw: Any) -> List[str]:
+    """The task ids a ``dependsOn`` or ``dependencies`` value holds: a list or tuple of them, or one
+    id written without a list (ordinary YAML). Anything else holds none."""
+    if isinstance(raw, str):
+        return [raw] if raw else []
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [str(dep) for dep in raw if dep is not None and str(dep) != ""]
+
+
+def task_edges(task: Any) -> List[Tuple[str, str]]:
+    """``(upstream task id, the key it was written under)`` for each task ``task`` runs after.
+
+    Both :data:`TASK_EDGE_KEYS` are read, ``dependsOn`` first, in the order written, and an
+    upstream named twice (in one key or both) is one edge. A task that is not a mapping, and a
+    value that is not a list of ids, have none: the renderers never raised on those and still
+    do not. Every renderer, planner and check that needs a task's edges reads them here, so the
+    two spellings mean the same thing everywhere."""
+    if not isinstance(task, Mapping):
+        return []
+    seen: Set[str] = set()
+    edges: List[Tuple[str, str]] = []
+    for key in TASK_EDGE_KEYS:
+        for upstream in _ids_under(task.get(key)):
+            if upstream not in seen:
+                seen.add(upstream)
+                edges.append((upstream, key))
+    return edges
+
+
+def task_upstream_ids(task: Any) -> List[str]:
+    """The ids of the tasks ``task`` runs after (:func:`task_edges` without the key)."""
+    return [upstream for upstream, _key in task_edges(task)]
+
+
 def generate_task_dependencies_code(tasks: List[Dict[str, Any]], syntax: str = "airflow") -> str:
     """
     Generate task dependency declarations.
 
     Args:
-        tasks: List of task specifications with 'taskId' and 'dependsOn'
+        tasks: List of task specifications with 'taskId' and their edges ('dependsOn' or
+            'dependencies', see :func:`task_edges`)
         syntax: Dependency syntax style ('airflow', 'dagster', 'prefect')
 
     Returns:
@@ -469,7 +532,7 @@ def generate_task_dependencies_code(tasks: List[Dict[str, Any]], syntax: str = "
 
     for task in tasks:
         task_id = task.get("taskId")
-        depends_on = task.get("dependsOn", [])
+        depends_on = task_upstream_ids(task)
 
         if not depends_on:
             continue
@@ -528,8 +591,7 @@ def validate_contract_for_export(contract: Dict[str, Any]) -> None:
     # Validate dependencies reference existing tasks
     task_id_set = set(task_ids)
     for task in tasks:
-        depends_on = task.get("dependsOn", [])
-        for dep in depends_on:
+        for dep in task_upstream_ids(task):
             if dep not in task_id_set:
                 raise ValueError(
                     f"Task '{task.get('taskId')}' depends on non-existent task '{dep}'"
@@ -550,7 +612,7 @@ def detect_circular_dependencies(tasks: List[Dict[str, Any]]) -> List[str]:
     graph = {}
     for task in tasks:
         task_id = task.get("taskId")
-        graph[task_id] = task.get("dependsOn", [])
+        graph[task_id] = task_upstream_ids(task)
 
     # DFS to detect cycles
     visited = set()

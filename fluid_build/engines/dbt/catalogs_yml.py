@@ -60,20 +60,22 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from typing import Any, Dict, List, Mapping, Optional
 
 import yaml
 
+from fluid_build.iac.providers.snowflake_platform import iceberg_storage
 from fluid_build.providers._iceberg_catalog import (
     FAMILY_GLUE,
     CatalogKind,
     binding_catalog_kind,
     canonical_catalog_kind,
     catalog_kind_info,
-    iceberg_external_volume_name,
     iceberg_storage_uri,
     known_catalog_kinds,
 )
+from fluid_build.util.dbt_jinja import inert
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +192,15 @@ def _warn_unreachable(expose_id: str, kind: str, adapter: str) -> None:
     )
 
 
+def _warn_no_storage(expose_id: str) -> None:
+    logger.warning(
+        "catalogs.yml: omitting expose %r: it names no storage and no external volume, so "
+        "the volume dbt would reference does not exist. Give the binding a warehouse or "
+        "bucket (with iam_role_arn for S3), or icebergConfig.properties.external_volume.",
+        expose_id,
+    )
+
+
 def _bigquery_write_integration(
     contract: Mapping[str, Any],
     binding: Mapping[str, Any],
@@ -266,7 +277,13 @@ def _write_integration(
         # Snowflake Horizon writes through an EXTERNAL VOLUME that dbt will not
         # create. The name is derived, not read from the contract, because
         # bindingLocation is additionalProperties:false and has no slot for it.
-        integration["external_volume"] = iceberg_external_volume_name(contract, binding)
+        # The volume the Snowflake module creates or the binding names (``iceberg_storage``);
+        # without one, no volume exists and ``fluid validate`` refuses the binding.
+        storage = iceberg_storage(contract, binding)
+        if storage is None:
+            _warn_no_storage(expose_id)
+            return None
+        integration["external_volume"] = storage.volume
 
     props = _adapter_properties(info, location)
     if props:
@@ -275,30 +292,28 @@ def _write_integration(
 
 
 def _render_v1(catalogs: List[Dict[str, Any]]) -> str:
+    # Location text from the contract, which dbt renders as Jinja: written as text.
     return _HEADER + yaml.dump(
-        {"catalogs": catalogs}, sort_keys=False, default_flow_style=False, width=100
+        {"catalogs": inert(catalogs)}, sort_keys=False, default_flow_style=False, width=100
     )
 
 
-def generate_catalogs_yml(
-    contract: Dict[str, Any],
-    build: Dict[str, Any],
-) -> Optional[str]:
-    """Render ``catalogs.yml``, or ``None`` when there is nothing to write.
+def _catalog_entries(
+    contract: Mapping[str, Any], build: Mapping[str, Any]
+) -> List[tuple[str, Dict[str, Any]]]:
+    """``(expose id, catalog entry)`` for every expose ``catalogs.yml`` lists, in file order.
 
-    Returns ``None`` when the contract has no Iceberg expose, or when the
-    build's adapter is not one whose shape has been verified. In both cases the
-    caller simply omits the file, which is what dbt expects when a project has
-    no external catalogs.
+    The one path :func:`generate_catalogs_yml` and :func:`catalog_names` both read, so the
+    names a model's ``catalog_name`` carries are the names the file defines.
     """
     from . import _types as _types
 
     adapter = _types.adapter_for_build(build, contract)
     if adapter not in _SUPPORTED_ADAPTERS:
-        return None
+        return []
 
     exposes = contract.get("exposes") or []
-    catalogs: List[Dict[str, Any]] = []
+    entries: List[tuple[str, Dict[str, Any]]] = []
     seen_names: set = set()
     for expose in exposes:
         if not isinstance(expose, Mapping) or not _is_iceberg_expose(expose):
@@ -323,14 +338,88 @@ def generate_catalogs_yml(
             # no derivable bucket (biglake_metastore would name storage that
             # does not exist), or a catalog the adapter cannot reach.
             continue
-        catalogs.append(
-            {
-                "name": catalog_name,
-                "active_write_integration": integration_name,
-                "write_integrations": [integration],
-            }
+        entries.append(
+            (
+                expose_id,
+                {
+                    "name": catalog_name,
+                    "active_write_integration": integration_name,
+                    "write_integrations": [integration],
+                },
+            )
         )
+    return entries
 
+
+def catalog_names(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Dict[str, str]:
+    """Expose id to the dbt catalog name, for each expose :func:`generate_catalogs_yml` writes
+    a catalog for. A model names its catalog by this, so dbt builds it as an Iceberg table."""
+    return {expose_id: str(entry["name"]) for expose_id, entry in _catalog_entries(contract, build)}
+
+
+def generate_catalogs_yml(
+    contract: Dict[str, Any],
+    build: Dict[str, Any],
+) -> Optional[str]:
+    """Render ``catalogs.yml``, or ``None`` when there is nothing to write.
+
+    Returns ``None`` when the contract has no Iceberg expose, or when the
+    build's adapter is not one whose shape has been verified. In both cases the
+    caller simply omits the file, which is what dbt expects when a project has
+    no external catalogs.
+    """
+    catalogs = [entry for _expose_id, entry in _catalog_entries(contract, build)]
     if not catalogs:
         return None
     return _render_v1(catalogs)
+
+
+#: dbt-snowflake releases below this always write a base location in an Iceberg CREATE.
+_BASE_LOCATION_FREE_RELEASE = (1, 13)
+
+_RELEASE_RE = re.compile(r"\s*(\d+)\.(\d+)")
+
+
+def refuse_unbuildable_iceberg(
+    contract: Mapping[str, Any],
+    build: Mapping[str, Any],
+    snowflake_version: Optional[str],
+) -> None:
+    """Refuse a build dbt-snowflake cannot create its Iceberg table for.
+
+    Before 1.13 dbt-snowflake writes ``BASE_LOCATION`` in every Iceberg CREATE, and Snowflake
+    refuses one for a table on its own storage. An unknown version is not refused: the check
+    is for an installed plugin that is known to be too old. Raises ``RuntimeError``, the type
+    the runner raises for a build it will not run.
+    """
+    from fluid_build.iac.providers.snowflake_platform import (
+        build_writes,
+        iceberg_storage,
+        is_snowflake_cataloged,
+    )
+
+    from . import _types as _types
+
+    if not snowflake_version or _types.adapter_for_build(build, contract) != "snowflake":
+        return
+    found = _RELEASE_RE.match(snowflake_version)
+    if not found or (int(found.group(1)), int(found.group(2))) >= _BASE_LOCATION_FREE_RELEASE:
+        return
+    exposes = {
+        str(e.get("exposeId") or e.get("id") or ""): e
+        for e in contract.get("exposes") or []
+        if isinstance(e, Mapping)
+    }
+    for expose_id in catalog_names(contract, build):
+        binding = (exposes.get(expose_id) or {}).get("binding") or {}
+        if not is_snowflake_cataloged(binding) or not build_writes(contract, build, expose_id):
+            continue
+        storage = iceberg_storage(contract, binding)
+        if storage is not None and storage.managed:
+            raise RuntimeError(
+                f"expose {expose_id!r} is an Iceberg table on Snowflake's own storage "
+                f"({storage.volume}), and the installed dbt-snowflake {snowflake_version} "
+                "sets a base location when it creates one, which Snowflake refuses for its "
+                "own storage. Install dbt-snowflake 1.13 or later, or give the expose an "
+                "external volume (icebergConfig.properties.external_volume)."
+            )

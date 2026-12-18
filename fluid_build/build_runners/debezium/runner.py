@@ -763,9 +763,12 @@ def _execute_debezium_server(
                 sink=ctx.sink,
                 account_ref=ctx.env.get("AWS_ACCOUNT_ID", ""),
             )
+            from .._sink_changes import upsert_properties
+
             derived = emit_debezium_iceberg_sink_config(
                 resolved,
                 catalog_auth=catalog_auth_of((build.get("properties") or {}).get("sink")),
+                upsert=upsert_properties(ctx.contract, build),
             )
             sink_config = {**derived, **handwritten}
 

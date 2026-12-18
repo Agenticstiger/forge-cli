@@ -155,32 +155,50 @@ def _apply_with_provider(args, data: dict, logger: logging.Logger) -> dict:
 
     if hasattr(provider, "apply_policy"):
         res = provider.apply_policy(data, mode=args.mode)
+        # A provider that applies nothing here says why in its result; said on the terminal
+        # too, or exit 0 reads as the bindings having been enforced.
+        if res.get("status") == "ok" and not res.get("applied") and res.get("message"):
+            cprint(f"\nNote: no bindings were applied by this command. {res['message']}")
     else:
         res = {"status": "noop", "note": "provider has no policy applier"}
         # Make the no-op visible: otherwise the operator sees exit 0 and
-        # assumes the GRANT/IAM bindings were enforced. For cloud providers
-        # the policies are emitted + applied during `fluid apply` (stage 7),
-        # so a standalone `policy-apply` is genuinely a no-op here — say so
-        # rather than exiting silently green.
-        cprint(
-            f"\n⚠️  No policy bindings were enforced — the "
-            f"'{provider_name or 'configured'}' provider has no standalone "
-            f"policy applier. For cloud providers, IAM/GRANT, masking and "
-            f"row-access policies are emitted and applied during "
-            f"`fluid apply` (stage 7), so `fluid policy-apply` is a no-op "
-            f"for this provider."
-        )
+        # assumes the GRANT/IAM bindings were enforced.
+        cprint(_no_applier_text(provider_name or "configured"))
     info(logger, "policy_apply_result", **res)
     return res
 
 
-def _register_acquisition_policies(data: dict, logger: logging.Logger) -> None:
-    """Acquisition pattern: register retention + alert + cost policies.
+def _no_applier_text(provider_name: str) -> str:
+    """What a provider with no standalone policy applier tells the operator, by provider."""
+    from fluid_build.iac.provider_match import canonical_cloud
 
-    Bronze acquisition contracts emit retention sweeper schedules,
-    alerter-channel config, PII-masking actions for classified columns, and
-    cost-budget guards. These land under ``.fluid/policies/<contract-id>/``
-    and are picked up at next apply by the acquisition runtime.
+    if canonical_cloud(provider_name) == "aws":
+        return (
+            "\n⚠️  No policy bindings were enforced: the 'aws' provider has no standalone "
+            "policy applier. `fluid apply` (stage 7) writes access on AWS only as the binding's "
+            "governance.lakeFormation grants (and the column restrictions and row filters "
+            "that narrow them); accessPolicy grants on a binding with no Lake Formation "
+            "grants are applied by neither command."
+        )
+    return (
+        f"\n⚠️  No policy bindings were enforced: the '{provider_name}' provider has no "
+        "standalone policy applier. For cloud providers, IAM/GRANT, masking and "
+        "row-access policies are emitted and applied during `fluid apply` (stage 7), so "
+        "`fluid policy-apply` is a no-op for this provider."
+    )
+
+
+def _register_acquisition_policies(data: dict, logger: logging.Logger) -> None:
+    """Acquisition pattern: write a contract's policy files, when ``data`` carries the contract.
+
+    For a Bronze acquisition contract that is the ``retention`` block (as
+    ``retention.json``), the alert channels, the PII-masking actions of
+    classified columns and the cost budgets, under ``.fluid/policies/<contract-id>/``.
+    Only ``retention.json`` is read back, by ``fluid retention sweep``, which reads
+    the contract too and needs the two to agree; this command does not run the sweep.
+
+    The bindings files ``fluid generate artifacts`` and ``fluid policy compile`` write
+    carry no contract, so ``fluid policy-apply`` of either registers nothing here.
     """
     try:
         contract = data.get("contract") or {}

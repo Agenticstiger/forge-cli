@@ -201,6 +201,7 @@ _PREVIEW_FIELDS = {
     ("fields", "identifierFormat"): ("exposes", "the field's identifier formats"),
     ("fields", "placeholders"): ("exposes", "the field's placeholder values"),
     ("fields", "sharedAttribute"): ("exposes", "an attribute shared across exposes"),
+    ("sink", "changes"): ("builds", "what a change-data-capture sink does with each change"),
     ("consumers", "audience"): ("consumers", "who a consumer is, relative to the data's owner"),
     ("consumers", "clearance"): ("consumers", "the classification a consumer is cleared to read"),
 }
@@ -961,6 +962,38 @@ class SchemaCache:
         return list(self._cache_index.keys())
 
 
+def _not_executed_reason(
+    engine: Any, expose: Any, rule: Any, columns: Any
+) -> Optional[Tuple[str, str]]:
+    """``engine.rule_not_executed`` for ``rule`` of ``expose``, except that a window is no reason
+    on an expose Databricks data quality monitoring watches (:func:`_monitored_window`): the
+    monitor judges the table against its own history. Any other reason still stands."""
+    found = engine.rule_not_executed(rule, columns)
+    if found is not None and _monitored_window(engine, expose, rule):
+        without = {k: v for k, v in rule.items() if k not in ("window", "freshness")}
+        found = engine.rule_not_executed(without, columns)
+    return found
+
+
+def _monitored_window(engine: Any, expose: Any, rule: Any) -> bool:
+    """``rule`` is an ``anomaly_detection`` rule that names a window, on an expose Databricks data
+    quality monitoring watches (``iac/providers/databricks_quality.py``, the reading the Databricks
+    dbt job uses): the monitor judges the table against its own history, so the rule is not
+    unchecked there. Any error reads as not watched, so the finding stays."""
+    if not isinstance(rule, dict) or not isinstance(expose, dict):
+        return False
+    window = rule.get("window", rule.get("freshness"))
+    if engine.window_not_applied(rule.get("type"), rule.get("selector"), window) is None:
+        return False
+    try:
+        match = importlib.import_module("fluid_build.iac.provider_match")
+        quality = importlib.import_module("fluid_build.iac.providers.databricks_quality")
+        binding = expose.get("binding") or {}
+        return bool(match.is_cloud(binding, "databricks") and quality.monitoring_request(expose))
+    except Exception:  # noqa: BLE001 - not known to be watched: the finding stays
+        return False
+
+
 class FluidSchemaManager:
     """
     Enhanced FLUID Schema Manager with dynamic fetching, caching, and validation.
@@ -1609,25 +1642,6 @@ class FluidSchemaManager:
         ]
 
     @staticmethod
-    def _grant_scope(grant: Dict[str, Any]) -> Any:
-        """The :class:`~fluid_build.providers._access_grants.GrantScope` of a grant's
-        ``resources``: one written as a string is that one resource, and one that is neither a
-        string nor a list of strings is kept as written, so it reads as unevaluable rather than
-        as every expose."""
-        # Imported where used, as ``streaming.rules`` does, so a validate that meets no grant
-        # does not import ``fluid_build.providers``.
-        from fluid_build.providers._access_grants import parse_grant_scope
-
-        resources = grant.get("resources")
-        if resources is None:
-            return parse_grant_scope(())
-        if isinstance(resources, str):
-            return parse_grant_scope((resources,))
-        if isinstance(resources, list) and all(isinstance(r, str) for r in resources):
-            return parse_grant_scope(resources)
-        return parse_grant_scope((repr(resources),))
-
-    @staticmethod
     def _is_kafka_topic_expose(expose: Any) -> bool:
         """The shape the policy compiler reports as unsupported: it routes on the platform first,
         so an aws binding that names the topic format, or a kafka binding with a file format, is
@@ -1644,7 +1658,7 @@ class FluidSchemaManager:
         """A read grant over a Kafka topic: nothing enforces it.
 
         A grant covers the exposes its ``resources`` name (every expose when it names none,
-        read by :func:`~fluid_build.providers._access_grants.parse_grant_scope`, as the IaC
+        read by :func:`~fluid_build.providers._access_grants.read_grant_scope`, as the IaC
         emitters read it), and no provider grants anything on a Kafka topic (``fluid
         policy-compile`` reports ``Unsupported platform/format: kafka/kafka_topic`` and writes
         no binding), so a grant covering a topic reads as declared while the broker decides who
@@ -1652,12 +1666,26 @@ class FluidSchemaManager:
         as one. A grant scoped to other exposes does not touch the topic and gets none. A grant
         whose scope cannot be read may cover the topic, so it is warned about too, by name. The
         topic's access stays with the broker's own ACLs.
+
+        A grant whose scope cannot be read at all (an empty list included) is bound to no
+        expose by ``fluid policy compile``, on every platform, read grant or not, so it gets
+        a warning of its own that names it, unless the topic's warning already does or every
+        expose is a Kafka topic. On GCP and Databricks it stands beside the emitters' refusal,
+        which covers only the exposes they place a grant on.
         """
         exposes = contract.get("exposes")
-        grants = self._read_grants(contract)
-        if not grants or not isinstance(exposes, list):
+        policy = contract.get("accessPolicy")
+        every = policy.get("grants") if isinstance(policy, dict) else None
+        if not every or not isinstance(every, list) or not isinstance(exposes, list):
             return
-        scoped = [(g["principal"], self._grant_scope(g)) for g in grants]
+        grants = self._read_grants(contract)
+        # Imported where used, as ``streaming.rules`` does, so a validate that meets no grant
+        # does not import ``fluid_build.providers``.
+        from fluid_build.providers._access_grants import read_grant_scope
+
+        scopes = [read_grant_scope(g.get("resources")) for g in grants]
+        scoped = [(g["principal"], scope) for g, scope in zip(grants, scopes, strict=True)]
+        named = set()  # the grants a topic warning names, by identity
         for i, expose in enumerate(exposes):
             if not self._is_kafka_topic_expose(expose):
                 continue
@@ -1678,6 +1706,7 @@ class FluidSchemaManager:
                 )
             elif unclear:
                 who, scope = unclear[0]
+                named.add(id(next(g for g, s in zip(grants, scopes, strict=True) if s.unevaluable)))
                 result.add_warning(
                     f"exposes[{i}]: accessPolicy grants read access ({who!r}) scoped with "
                     f"{scope.unevaluable[0]!r}, which does not name an expose, so it may cover "
@@ -1688,6 +1717,28 @@ class FluidSchemaManager:
                     event="contract_topic_grant_not_enforced",
                     pointer=json_pointer(["accessPolicy", "grants"]),
                 )
+
+        if all(self._is_kafka_topic_expose(e) for e in exposes):
+            return  # nothing grants on a Kafka topic; the topic warning names the grant
+        for n, grant in enumerate(every):
+            who = grant.get("principal") if isinstance(grant, dict) else None
+            scope = read_grant_scope(grant.get("resources")) if isinstance(who, str) else None
+            if scope is None or not scope.unevaluable or id(grant) in named:
+                continue
+            shown = (
+                "an empty resources list"
+                if grant.get("resources") == []
+                else repr(scope.unevaluable[0])
+            )
+            result.add_warning(
+                f"accessPolicy.grants[{n}] ({who!r}) is scoped with {shown}, which does not name "
+                "an expose by id or $.exposes[*], so fluid policy compile binds it to no expose "
+                "and nothing grants what it declares. Name each expose it is for in resources "
+                "(for example $.exposes[?(@.exposeId=='<id>')]), use $.exposes[*] for every "
+                "expose, or drop resources to grant it on every expose.",
+                event="contract_grant_scope_unreadable",
+                pointer=json_pointer(["accessPolicy", "grants", n]),
+            )
 
     def _warn_unexecuted_dq_rules(self, contract: Dict[str, Any], result: ValidationResult) -> None:
         """A finding for each ``exposes[].contract.dq.rules[]`` entry the native quality engine
@@ -1706,7 +1757,7 @@ class FluidSchemaManager:
         # By name, not ``from ... import``: ``_error_catalog`` (a tier-0 leaf) reaches this module,
         # and the engine's own deferred build_runners edge would put one behind that leaf.
         engine = importlib.import_module("fluid_build.providers.quality_engine")
-        expose_columns, rule_not_executed = engine.expose_columns, engine.rule_not_executed
+        expose_columns = engine.expose_columns
 
         for i, expose in enumerate(exposes):
             spec = expose.get("contract") if isinstance(expose, dict) else None
@@ -1716,7 +1767,7 @@ class FluidSchemaManager:
                 continue
             columns = expose_columns(expose)
             for j, rule in enumerate(rules):
-                found = rule_not_executed(rule, columns)
+                found = _not_executed_reason(engine, expose, rule, columns)
                 if found is None:
                     continue
                 reason, fix = found

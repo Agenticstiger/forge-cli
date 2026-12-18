@@ -27,11 +27,12 @@ did before this pass existed.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import logging
 import os
 from pathlib import Path
-from typing import Any, Callable, List, Mapping, Optional
+from typing import Any, Callable, List, Mapping, NamedTuple, Optional
 
 from fluid_build.iac import drift as state_drift
 from fluid_build.iac.drift import StateDriftReport
@@ -269,7 +270,8 @@ def _plan_and_classify(
     plugin: Any, contract: Mapping[str, Any], target: Any, logger: logging.Logger
 ) -> StateDriftReport:
     from fluid_build.iac import runner
-    from fluid_build.iac.module import write_dependency_lock
+    from fluid_build.iac.module import MODULE_FILE_NAME, write_dependency_lock, write_module
+    from fluid_build.util.own_files import OwnFileRefused
 
     from ._apply_opentofu_engine import (
         _guard_region_move,
@@ -277,21 +279,33 @@ def _plan_and_classify(
         _tail,
         _tofu_env,
         emit_module,
+        make_workdir,
         read_target,
         recorded_legacy_backend,
     )
 
     workdir: Path = target.workdir
     location = target.location
-    module_path = workdir / "main.tf.json"
-    previous = module_path.read_bytes() if module_path.is_file() else None
+    module_path = workdir / MODULE_FILE_NAME
+    try:
+        module, _actions = emit_module(plugin, contract, target, logger)
+    except CLIError as exc:
+        return _error(f"the module could not be emitted: {_cli_error_text(exc)}", location)
+    try:
+        # Reached as `fluid apply` reaches it: a link on the way out of the project is
+        # refused before this pass reads, writes or puts back anything where it leads.
+        make_workdir(target)
+    except CLIError as exc:
+        why = getattr(exc, "message", "") or _cli_error_text(exc)
+        return _error(f"the apply's workdir was not used: {why}", location)
+    found = _module_before(module_path)
+    written = True  # from here the module may change, a write that fails part way included
     try:
         try:
-            module, _actions = emit_module(plugin, contract, target, logger)
-        except CLIError as exc:
-            return _error(f"the module could not be emitted: {_cli_error_text(exc)}", location)
-        workdir.mkdir(parents=True, exist_ok=True)
-        module_path.write_text(module, encoding="utf-8")
+            write_module(module_path, module)
+        except OwnFileRefused:
+            written = False  # refused before anything was written: not a file at the name
+            raise
         # The same locked provider `fluid apply` installs (iac/module.py).
         write_dependency_lock(plugin, workdir)
 
@@ -326,7 +340,7 @@ def _plan_and_classify(
         if read is not target:
             target, location = read, read.location
             module, _actions = emit_module(plugin, contract, target, logger)
-            module_path.write_text(module, encoding="utf-8")
+            write_module(module_path, module)
             init = runner.tofu_init(str(workdir), backend=True, env=env, reconfigure=True)
             if not init.ok:
                 return _error(
@@ -354,10 +368,56 @@ def _plan_and_classify(
         return state_drift.report_from_plan(doc, state=location, plan_exit_code=plan.returncode)
     finally:
         (workdir / PLAN_FILE).unlink(missing_ok=True)
-        if previous is not None:
-            module_path.write_bytes(previous)
-        elif module_path.exists():
-            module_path.unlink()
+        if written:
+            _put_back(module_path, found)
+
+
+class _Found(NamedTuple):
+    """What the workdir held at ``main.tf.json`` before this pass, to leave it as found."""
+
+    #: The module, read where the pass's write goes; ``None`` when nothing was there to read.
+    content: Optional[bytes]
+    #: Where a symbolic link at the name led, as written in the link; ``None`` for no link.
+    link: Optional[str]
+    #: The file a link at the name leads to in the workdir when it is not there yet: the pass's
+    #: write makes it through the link, and it is removed after. ``None`` otherwise.
+    made: Optional[str]
+
+
+def _module_before(module_path: Path) -> _Found:
+    """What :func:`_put_back` needs to leave ``module_path`` as this pass found it.
+
+    The module is read where the pass's own write goes (``iac.module.write_module``): the file
+    at the name, or the one a link there leads to when that is a file in the workdir or below
+    it. A link that leads anywhere else is replaced by that write, and what it leads to is
+    never read: the link itself is kept, to be put back.
+    """
+    link = os.readlink(module_path) if os.path.islink(module_path) else None
+    folder = os.path.realpath(module_path.parent)
+    where = os.path.realpath(module_path)
+    inside = where.startswith(folder.rstrip(os.sep) + os.sep)
+    if inside and os.path.isfile(where):
+        return _Found(Path(where).read_bytes(), link, None)
+    made = where if link is not None and inside and not os.path.lexists(where) else None
+    return _Found(None, link, made)
+
+
+def _put_back(module_path: Path, found: _Found) -> None:
+    """Leave the module as :func:`_module_before` found it, after the pass wrote its own."""
+    from fluid_build.iac.module import write_module
+
+    if found.content is not None:
+        write_module(module_path, found.content)
+    elif found.made is not None and os.path.islink(module_path):
+        # The pass wrote through a link in the workdir to a file that was not there: remove
+        # that file, and only while the link still leads to it.
+        if os.path.realpath(module_path) == found.made:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(found.made)
+    else:
+        module_path.unlink(missing_ok=True)
+        if found.link is not None:  # a link the pass's write replaced, put back as it was
+            os.symlink(found.link, module_path)
 
 
 def _refresh_failure(plan: Any) -> str:

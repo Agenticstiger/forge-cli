@@ -1,9 +1,8 @@
 # RFC: Mission-based deep agents — goal-driven autonomous missions
 
-> Status: PROPOSED (2026-07-18). Zero contract-schema changes — composes existing
-> copilot/agent machinery; see 'v1 scope' for the 2-PR plan.
+**Status:** Superseded (2026-12-17) by the skills-based AI mode · **Scope:** `fluid_build/` only (docs go to forge_docs)
 
-**Status:** Proposed · **Scope:** `fluid_build/` only (docs go to forge_docs) · **Target:** 2 PRs
+Built in #434 and #436 (`fluid mission check | trust | list | run`, first released in v0.13.0) and extended in #854 (v0.29.0). Removed with the embedded assistant in #881 (v0.31.0), which says why. No `fluid mission` command exists today. The text below is kept as the record of the design.
 
 ## Motivation
 

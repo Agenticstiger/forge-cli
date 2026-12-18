@@ -374,6 +374,7 @@ def test_a_scaffold_bundle_kept_at_the_output_name_is_never_deleted(
         {"CHANGE_ID": "42"},
         {"GITHUB_EVENT_NAME": "pull_request"},
         {"GITHUB_EVENT_NAME": "pull_request_target"},
+        {"GITHUB_EVENT_NAME": "merge_group"},
         {"CI_MERGE_REQUEST_IID": "3"},
         {"CI_PIPELINE_SOURCE": "merge_request_event"},
         {"BUILD_REASON": "PullRequest"},

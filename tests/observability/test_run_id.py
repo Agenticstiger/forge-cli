@@ -18,6 +18,7 @@ correlation guarantee.
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
@@ -107,6 +108,103 @@ class TestClear:
         # Calling clear before any id was created shouldn't raise.
         clear_run_id(workspace)
         clear_run_id(workspace)
+
+
+_SEED = "seed list\n"
+
+
+def _is_generated(run_id: str) -> bool:
+    return len(run_id) == 12 and all(c in "0123456789abcdef" for c in run_id)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links need privileges on Windows")
+class TestLinks:
+    """A checkout can hold a symbolic link at ``.fluid`` or at ``.fluid/run-id.txt``. The id is
+    read and kept only as a regular file at its name in a ``.fluid`` inside the workspace: a
+    link at the name is never read through, and the id is written only where it is named."""
+
+    @pytest.fixture
+    def shed(self, workspace: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+        outside = tmp_path_factory.mktemp("shed")
+        (outside / "list.txt").write_text(_SEED)
+        return outside
+
+    def test_a_link_at_the_id_s_name_is_never_read_and_is_replaced(self, workspace, shed):
+        (workspace / ".fluid").mkdir()
+        named = workspace / ".fluid" / RUN_ID_FILE
+        named.symlink_to(shed / "list.txt")
+
+        run_id = get_or_create_run_id(workspace)
+
+        assert _is_generated(run_id)
+        assert (shed / "list.txt").read_text() == _SEED
+        assert not named.is_symlink() and named.read_text().strip() == run_id
+
+    def test_a_link_at_the_id_s_name_inside_the_workspace_is_not_read_either(self, workspace):
+        (workspace / "notes.txt").write_text(_SEED)
+        (workspace / ".fluid").mkdir()
+        (workspace / ".fluid" / RUN_ID_FILE).symlink_to(workspace / "notes.txt")
+
+        assert _is_generated(get_or_create_run_id(workspace))
+        assert (workspace / "notes.txt").read_text() == _SEED
+
+    def test_a_fluid_folder_that_leads_outside_is_neither_read_nor_written(
+        self, workspace, shed, caplog
+    ):
+        away = shed / "away"
+        away.mkdir()
+        (away / RUN_ID_FILE).write_text(_SEED)
+        (workspace / ".fluid").symlink_to(away)
+
+        with caplog.at_level(logging.WARNING, logger="fluid.observability.run_id"):
+            run_id = get_or_create_run_id(workspace)
+            again = get_or_create_run_id(workspace, create_persisted_file=False)
+
+        assert _is_generated(run_id) and again == run_id  # one id for the whole command
+        assert caplog.text.count("run_id_not_kept") == 1
+        assert sorted(os.listdir(away)) == [RUN_ID_FILE]
+        assert (away / RUN_ID_FILE).read_text() == _SEED
+
+    def test_a_link_in_fluid_at_the_id_s_name_is_replaced_and_what_it_leads_to_kept(
+        self, workspace
+    ):
+        (workspace / ".fluid").mkdir()
+        (workspace / ".fluid" / "list.txt").write_text(_SEED)
+        (workspace / ".fluid" / RUN_ID_FILE).symlink_to("list.txt")
+
+        run_id = get_or_create_run_id(workspace)
+
+        assert _is_generated(run_id) and get_or_create_run_id(workspace) == run_id
+        assert (workspace / ".fluid" / "list.txt").read_text() == _SEED
+        assert not (workspace / ".fluid" / RUN_ID_FILE).is_symlink()
+
+    def test_clear_removes_nothing_through_a_fluid_folder_that_leads_outside(self, workspace, shed):
+        away = shed / "away"
+        away.mkdir()
+        (away / RUN_ID_FILE).write_text(_SEED)
+        (workspace / ".fluid").symlink_to(away)
+
+        clear_run_id(workspace)
+
+        assert (away / RUN_ID_FILE).read_text() == _SEED
+
+    def test_a_fluid_folder_link_inside_the_workspace_is_followed(self, workspace):
+        kept = workspace / "cache" / "fluid"
+        kept.mkdir(parents=True)
+        (workspace / ".fluid").symlink_to(kept)
+
+        run_id = get_or_create_run_id(workspace)
+
+        assert (kept / RUN_ID_FILE).read_text().strip() == run_id
+        assert get_or_create_run_id(workspace) == run_id
+        clear_run_id(workspace)
+        assert not (kept / RUN_ID_FILE).exists()
+
+    def test_a_named_pipe_at_the_id_s_name_is_not_read(self, workspace):
+        (workspace / ".fluid").mkdir()
+        os.mkfifo(workspace / ".fluid" / RUN_ID_FILE)
+
+        assert _is_generated(get_or_create_run_id(workspace, create_persisted_file=False))
 
 
 class TestSpanAttribute:

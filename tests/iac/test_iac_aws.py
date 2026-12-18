@@ -14,6 +14,7 @@ import os
 import pytest
 
 from fluid_build.iac import build_module, get_iac_plugin
+from fluid_build.iac.base import UnsupportedBindingError
 
 pytestmark = [pytest.mark.unit, pytest.mark.provider]
 
@@ -298,20 +299,17 @@ class TestAwsPlannedActions:
         assert sm["role_arn"] == "arn:aws:iam::123456789012:role/SfnRole"
         assert sm["type"] == "STANDARD"
 
-    def test_lambda_ops_are_skipped(self):
-        # The Lambda-based schedule path is imperative (inline code, no
-        # deployable artifact) — it must not produce a resource.
-        res = _aws().emit(
-            _contract([]),
-            [
-                {"op": "lambda.ensure_function", "function_name": "f", "code": {}},
-                {"op": "eventbridge.ensure_schedule", "schedule_name": "s"},
-                {"op": "lambda.add_permission", "function_name": "f"},
-            ],
-        )
-        # mwaa.ensure_environment used to be skipped here too; it is now
-        # refused (tests/iac/test_iac_aws_unemitted_ops.py).
-        assert res == {}
+    def test_lambda_ops_missing_fields_are_refused(self):
+        # A planned op with no field to build its resource from is named, never dropped.
+        for action, missing in [
+            ({"op": "lambda.ensure_function", "function_name": "f", "code": {}}, "role"),
+            ({"op": "eventbridge.ensure_schedule", "schedule_name": "s"}, "schedule_expression"),
+            ({"op": "lambda.add_permission", "function_name": "f"}, "statement_id"),
+        ]:
+            with pytest.raises(UnsupportedBindingError) as excinfo:
+                _aws().emit(_contract([]), [action])
+            assert action["op"] in str(excinfo.value)
+            assert missing in str(excinfo.value)
 
     def test_no_actions_emits_no_planned_resources(self):
         assert _aws().emit(_contract([]), []) == {}
@@ -426,8 +424,8 @@ class TestAwsLambdaPath:
         assert esm["event_source_arn"] == "arn:aws:sqs:us-east-1:1:q"
         assert esm["batch_size"] == 10
 
-    def test_function_without_code_skipped(self):
-        # No deployable source → no resource (and no dangling archive ref).
+    def test_function_without_code_is_refused(self):
+        # No deployable source: named, rather than a missing function and a clean apply.
         actions = [
             {
                 "op": "lambda.ensure_function",
@@ -435,8 +433,8 @@ class TestAwsLambdaPath:
                 "role": "arn:aws:iam::1:role/r",
             }
         ]
-        assert _aws().emit(_contract([]), actions) == {}
-        assert _aws().emit_data(_contract([]), actions) == {}
+        with pytest.raises(UnsupportedBindingError, match="code.ZipFile"):
+            _aws().emit(_contract([]), actions)
 
     def test_no_data_when_no_lambda(self):
         assert _aws().emit_data(_contract([]), []) == {}

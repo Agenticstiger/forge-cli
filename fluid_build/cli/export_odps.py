@@ -19,7 +19,7 @@ def register(subparsers: argparse._SubParsersAction):
     p = subparsers.add_parser(
         COMMAND,
         help=(
-            "[deprecated alias] Export FLUID → LF/ODPI ODPS v4.1 JSON. "
+            "[deprecated alias] Export FLUID → Open Data Product Specification v4.1 JSON. "
             "Prefer `fluid generate standard --format odps-v4.1`."
         ),
     )
@@ -34,12 +34,11 @@ def register(subparsers: argparse._SubParsersAction):
 
 
 def run(args, logger: logging.Logger) -> int:
-    """Emit a real LF/ODPI ODPS v4.1 JSON via :class:`OdpsProvider`.
+    """Emit the Open Data Product Specification v4.1 (Linux Foundation) JSON
+    via :class:`OdpsProvider`.
 
-    Bitol ODPS is the center-stage default elsewhere in the CLI; this
-    command is the back-compat entry point for the LF/ODPI Open Data Product
-    Specification v4.1. It logs a DEPRECATION warning pointing at the
-    canonical ``fluid generate standard --format odps-v4.1`` path so audit
+    This is the back-compat entry point for ``fluid generate standard --format
+    odps-v4.1``. It logs a DEPRECATION warning pointing at that command so audit
     aggregators surface usage during the rename window.
     """
     try:
@@ -50,9 +49,9 @@ def run(args, logger: logging.Logger) -> int:
         # Banner to STDERR so users piping the exporter's stdout get clean JSON.
         console_error(
             "WARNING: `fluid export-opds` is the historical letter-swap name for "
-            "the LF/ODPI ODPS v4.1 export. Prefer `fluid generate standard "
-            "--format odps-v4.1` for new scripts. (The center-stage `--format "
-            "odps` emits Bitol ODPS v1.0.0.)"
+            "the Open Data Product Specification v4.1 (Linux Foundation) export. "
+            "Prefer `fluid generate standard --format odps-v4.1` for new scripts. "
+            "(`--format odps` emits Bitol's Open Data Product Standard v1.0.0.)"
         )
 
         from fluid_build.cli._export_env import resolve_for_export

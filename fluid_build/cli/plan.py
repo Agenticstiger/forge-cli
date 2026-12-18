@@ -22,9 +22,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from fluid_build.attribution.keys import environment_scoped
 from fluid_build.cli.console import cprint, cprint_literal, warning
 
-# 11-stage pipeline: stage-6 → stage-7 cryptographic plan-binding. ``plan.json``
-# carries ``bundleDigest`` (pins input bundle) + ``planDigest`` (catches
-# plan-file tampering). ``fluid apply`` re-verifies both before any DDL.
+from .._errors import AwsScheduleRunsNoBuildError, FluidUserError
+
+# 11-stage pipeline: stage-6 → stage-7 plan-binding. ``plan.json`` carries
+# ``bundleDigest`` (pins input bundle) + ``planDigest`` (catches an accidental
+# edit of the plan file). Both are unkeyed SHA-256: integrity against accident,
+# not authenticity. ``fluid apply`` re-verifies both before any DDL.
 from ..forge.core.plan_digest import TOFU_PLAN_FIELD as _TOFU_PLAN_FIELD
 from ..forge.core.plan_digest import coerce_keys_to_str, inject_digests, is_bundle_path
 from ..observability.tracing import traced_stage as _traced_stage
@@ -38,7 +41,7 @@ from ._logging import error, info, warn
 
 # Path-B scheduling engines. When ``orchestration.engine`` matches one of
 # these, plan.py invokes the provider-native scheduler planner so the
-# scheduling resources (EventBridge rules, Snowflake tasks, MWAA env) land
+# scheduling resources (Snowflake tasks, an MWAA environment) land
 # inside ``plan.json`` and get applied alongside DDL in stage 7. Path-A
 # engines (airflow/prefect/dagster) go through ``fluid generate schedule``
 # + ``fluid schedule-sync`` and do not need plan-time action emission.
@@ -100,9 +103,6 @@ def write_json_idempotent(path: str, obj: Any) -> None:
     - Preserves timestamps if content unchanged
     - Better for CI/CD (doesn't trigger unnecessary rebuilds)
     """
-    # Ensure directory exists (like mkdir -p)
-    os.makedirs(os.path.dirname(path) if os.path.dirname(path) else ".", exist_ok=True)
-
     # Serialize to string with consistent formatting. Coerce non-str dict
     # keys to str first: a contract with a YAML magic-word key (on/off/
     # yes/no) yields a Python bool key, and ``sort_keys=True`` cannot
@@ -111,8 +111,8 @@ def write_json_idempotent(path: str, obj: Any) -> None:
         coerce_keys_to_str(obj), indent=2, sort_keys=True
     )  # sort_keys for determinism
 
-    # Check if file exists and content is identical
-    if Path(path).exists():
+    # Check if file exists and content is identical (a link at the name is always replaced)
+    if Path(path).exists() and not Path(path).is_symlink():
         try:
             with open(path, encoding="utf-8") as f:
                 existing_content = f.read()
@@ -124,9 +124,11 @@ def write_json_idempotent(path: str, obj: Any) -> None:
             # If we can't read the file, proceed with write
             pass
 
-    # Write only if new or changed
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(new_content)
+    # Write only if new or changed, where the path is named and never through a link
+    # (util/own_files makes the folders, as mkdir -p did).
+    from fluid_build.util.own_files import write_text
+
+    write_text(path, new_content)
 
 
 def register(subparsers: argparse._SubParsersAction):
@@ -175,17 +177,20 @@ transformations, access grants, and orchestration tasks.
         ),
     )
     p.add_argument("--env", help="environment overlay (dev, staging, prod)")
+    from fluid_build.forge.core.apply_modes import PLAN_CHOICES
+
     p.add_argument(
         "--mode",
+        choices=PLAN_CHOICES,
         default=None,
         help=(
             "Apply mode the plan is being generated FOR. Stamped into "
             "plan.json so a subsequent ``fluid apply plan.json --mode X`` "
             "can detect a mismatch and refuse rather than running an "
             "additive apply when the operator asked for replace. "
-            "Choices: amend (default) | amend-and-build | replace | "
-            "replace-and-build | dry-run | create-only. When unset, the "
-            "plan is generated mode-less and apply must use the same."
+            f"Choices: {' | '.join(PLAN_CHOICES)}. "
+            "When unset, the plan is generated mode-less and apply must "
+            "use the same."
         ),
     )
     p.add_argument(
@@ -193,7 +198,9 @@ transformations, access grants, and orchestration tasks.
         "--output",
         dest="out",
         default="plan.json",
-        help="output file for the execution plan (default: plan.json in the current directory)",
+        help="output file for the execution plan (default: plan.json in the current directory). "
+        "The plan carries digests that `fluid apply` checks; they catch an accidental edit, "
+        "not a deliberate one, and do not show who made the plan.",
     )
     p.add_argument(
         "--verbose",
@@ -423,6 +430,7 @@ def run(args, logger: logging.Logger) -> int:
         _warn_unusable_build_ids(contract)
         _note_local_masking(contract)
         _warn_unapplied_masking(contract)
+        print_governance_notes(contract)
 
         # --- --provider gate -------------------------------------------------
         # ``--provider`` reaches ``build_provider`` only on the legacy planner
@@ -518,7 +526,7 @@ def run(args, logger: logging.Logger) -> int:
 
         # --- Path-B scheduling (stage 6 ⇒ stage 7 pipeline) -----------------
         # When ``orchestration.engine`` selects a provider-native scheduler
-        # (EventBridge / Snowflake Tasks / MWAA / Step Functions), merge the
+        # (Snowflake Tasks / MWAA; an AWS schedule nothing runs is refused), merge the
         # schedule actions into ``plan["actions"]`` so stage-7 apply creates
         # them alongside DDL. Path-A engines (airflow/prefect/dagster) emit
         # DAG files via ``fluid generate schedule`` — handled in stage 3, not
@@ -565,8 +573,9 @@ def run(args, logger: logging.Logger) -> int:
 
         # --- Plan-binding digests (stage 6 ⇒ stage 7 pipeline) --------------
         # ``bundleDigest`` pins the input bundle when the contract is a tgz;
-        # ``planDigest`` catches tampering of plan.json between stages 6 and
-        # 7. Both are verified by ``fluid apply`` before any DDL runs.
+        # ``planDigest`` catches an accidental edit of plan.json between stages 6
+        # and 7. Both are unkeyed, so they do not show who made the plan. Both are
+        # verified by ``fluid apply`` before any DDL runs.
         bundle_path: Path | None = Path(args.contract) if is_bundle_path(args.contract) else None
         if bundle_path is not None:
             # ``contract_metadata.source_path`` names the BUNDLE, whose
@@ -710,7 +719,7 @@ def run(args, logger: logging.Logger) -> int:
                 plan["cost_estimate"] = estimate.to_dict()
                 # Re-inject digests — cost_estimate was added AFTER the
                 # first inject, so planDigest no longer covers the plan
-                # body. Recompute to keep the stage-7 tamper gate honest.
+                # body. Recompute to keep the stage-7 digest gate honest.
                 # ``force=True``: the plan is already bound from the
                 # injection above; this is a deliberate, in-process
                 # re-bind over a mutation we just made ourselves, so we
@@ -742,6 +751,9 @@ def run(args, logger: logging.Logger) -> int:
         return 0
 
     except CLIError:
+        raise
+    except AwsScheduleRunsNoBuildError:
+        # Typed, with its own why and fix, and the same text `generate iac` and `apply` show.
         raise
     except Exception as e:
         raise CLIError(1, "planner_failed", context={"error": str(e)})
@@ -1110,7 +1122,10 @@ def _gate_contract_for_plan_or_apply(
     """Reject pre-0.7 + schema-invalid contracts before plan/apply.
 
     Two gates, run on the loaded contract dict BEFORE any plan generation
-    or DDL (a third, for ``plan`` and ``apply``, refuses an Iceberg table the
+    or DDL (a third refuses a ``kind: data_profile`` expose bound where a provider would
+    make it a table; a fourth refuses a change-data-capture sink whose ``sink.changes`` is
+    missing where it must be declared or would not be read; a fifth, for ``plan`` and
+    ``apply``, refuses an Iceberg table the
     local provider cannot publish; ``local_iceberg=False`` skips
     it for an apply mode that writes nothing, ``reconcile`` and ``maintain``;
     ``local_masking=False`` skips the refusal of a masking rule the local apply cannot
@@ -1190,13 +1205,69 @@ def _gate_contract_for_plan_or_apply(
             },
         )
 
-    # Gate 4 - an Iceberg table the local provider cannot publish. ``fluid plan`` on a 0.7.x
+    # Gate 4 - a data profile the providers would plan as a table: every planner and emitter
+    # reads a binding by its platform and format, never by the expose's kind, so this is the
+    # one place a kind: data_profile expose is kept from them (``fluid_build.data_profile``).
+    refuse_profile_bindings(contract)
+
+    # Gate 5 - a change-data-capture sink whose sink.changes is missing where it must be
+    # declared, or names an ``apply`` nothing would read (``build_runners/_sink_changes``,
+    # which ``fluid validate`` reports too): such a sink would append changes silently.
+    refuse_sink_changes(contract)
+
+    # Gate 6 - an Iceberg table the local provider cannot publish. ``fluid plan`` on a 0.7.x
     # contract never reaches the local planner (it lists abstract actions), and apply would
     # write a plain file and report success, so both stop here, as ``fluid validate`` does.
     if local_iceberg and command in ("plan", "apply"):
         _refuse_local_iceberg(contract)
         if local_masking:
             _refuse_local_masking(contract)
+
+
+def refuse_sink_changes(contract: Any) -> None:
+    """Exit 1 (``sink_changes_refused``) when a build's ``sink.changes`` is missing where it
+    must be declared, names an ``apply`` nothing would read, or meets an override that
+    contradicts it (:func:`fluid_build.build_runners._sink_changes.change_errors`)."""
+    if not isinstance(contract, dict):
+        return
+    from fluid_build.build_runners._sink_changes import change_errors
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    errors = [redact_secret_text(e) for e in change_errors(contract)]
+    if errors:
+        raise CLIError(
+            1,
+            "sink_changes_refused",
+            {
+                "error": "; ".join(errors),
+                "hint": "each message names the build and what to change; run "
+                "`fluid validate` for the full report",
+            },
+        )
+
+
+def refuse_profile_bindings(contract: Any) -> None:
+    """Exit 1 (``data_profile_binding_refused``) when a ``kind: data_profile`` expose is bound
+    where a planner or emitter would make it a table, or a build writes it
+    (``data_profile.provider_refusals``).
+
+    Called by :func:`_gate_contract_for_plan_or_apply`, by ``fluid generate iac`` and by the
+    drift mode of ``fluid diff``: every path that hands a contract to the providers. A contract with no profile passes untouched.
+    """
+    from fluid_build import data_profile
+
+    refusals = data_profile.provider_refusals(contract)
+    if refusals:
+        raise CLIError(
+            1,
+            "data_profile_binding_refused",
+            {
+                "error": "; ".join(f.display for f in refusals),
+                "hint": "bind each data_profile to "
+                + ", ".join(data_profile.PROFILE_PLATFORMS)
+                + " with format: json",
+            },
+        )
 
 
 def _refuse_local_iceberg(contract: Dict[str, Any]) -> None:
@@ -1330,6 +1401,28 @@ def _warn_unapplied_masking(contract: Dict[str, Any]) -> None:
     _print_notes(masking_notes(contract))
 
 
+def print_governance_notes(contract: Dict[str, Any]) -> None:
+    """Print what ``fluid validate`` notes about governance the target does not apply
+    (``iac/governance_notes.py``), and the AWS ``accessPolicy`` warning it gives.
+
+    Printed by ``fluid plan`` and ``fluid apply``, never recorded in ``plan.json``, so no
+    digest moves. Text only: a contract the schema gate let through that these helpers cannot
+    read costs the text, never the plan or the apply. Function-local imports: the emitters
+    stay off the ``fluid --help`` cold path.
+    """
+    try:
+        from fluid_build.iac.governance_notes import governance_notes
+        from fluid_build.iac.governance_validation import aws_access_warnings
+
+        notes = governance_notes(contract)
+        warnings = aws_access_warnings(contract)
+    except Exception:  # noqa: BLE001  # pragma: no cover - defensive
+        return
+    _print_notes(notes)
+    for message in warnings:
+        cprint_literal(f"\nWarning: {message}", highlight=False, soft_wrap=True)
+
+
 def _validate_plan_actions(plan: Dict[str, Any], logger: logging.Logger) -> None:
     """Run SDK ``validate_actions()`` over the plan's action list.
 
@@ -1446,15 +1539,16 @@ def _gate_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger) 
 
 def _refused_whatever_the_environment(exc: BaseException) -> bool:
     """A refusal no operator list or variable clears, which apply raises too: a Spark policy
-    refusal naming what no list admits, or a plan the provider's own validator rejected
-    (``native_actions`` re-raises it, and ``fluid generate iac`` fails on it)."""
+    refusal naming what no list admits, a plan the provider's own validator rejected, or a
+    schedule or trigger AWS would fire with no build behind it (``native_actions`` re-raises
+    both, and ``fluid generate iac`` fails on them)."""
     from fluid_build.spark.policy import SparkPolicyError
 
-    from .generate_iac import _is_plan_validation_refusal
+    from .generate_iac import _is_plan_validation_refusal, _is_schedule_refusal
 
     if isinstance(exc, SparkPolicyError):
         return not exc.listable
-    return _is_plan_validation_refusal(exc)
+    return _is_plan_validation_refusal(exc) or _is_schedule_refusal(exc)
 
 
 def _quiet_logger() -> logging.Logger:
@@ -1572,9 +1666,21 @@ def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger)
             waiting.append(needs)
         skipped(waiting, f"{kind or exc.event}: {context.get('error') or exc}")
     except Exception as exc:  # noqa: BLE001 - re-raised unless a placeholder may clear it
+        if _schedule_refused_as_written(exc, contract):
+            raise  # no placeholder elsewhere, and no other checkout, changes this verdict
         if not unset or not _refused_whatever_the_environment(exc):
             raise
         skipped(unset, f"{type(exc).__name__}: {exc}")
+
+
+def _schedule_refused_as_written(exc: BaseException, contract: Dict[str, Any]) -> bool:
+    """A schedule or trigger AWS would run no build for, refused from ``orchestration`` as
+    written: only a placeholder in ``orchestration`` itself could change it."""
+    from .generate_iac import _is_schedule_refusal
+
+    if not _is_schedule_refusal(exc):
+        return False
+    return "{{" not in json.dumps(contract.get("orchestration"), default=str)
 
 
 def _templated_platform(contract: Dict[str, Any]) -> bool:
@@ -1664,10 +1770,9 @@ def _plan_schedule_actions(
     (airflow/prefect/dagster — Path A) emit DAG files at stage 3 and get
     synced at stage 11; they return ``[]`` here.
 
-    The helper is defensive by design — any import/runtime failure
-    degrades gracefully to "no schedule actions" with a warning. A
-    plan-time failure should never block apply for a contract whose
-    author didn't need schedule wiring at all.
+    The helper degrades gracefully to "no schedule actions" with a warning on
+    an import or unexpected runtime failure. A typed refusal
+    (``FluidUserError``) is not such a failure and propagates.
     """
     orchestration = contract.get("orchestration") or {}
     engine = str(orchestration.get("engine") or "").strip().lower()
@@ -1733,10 +1838,14 @@ def _plan_schedule_actions(
     try:
         planner = SchedulePlanner(account_id=str(account_id), region=str(region), logger=logger)
         actions = planner.plan_schedule_actions(contract)
+    except FluidUserError:
+        # A typed refusal (a schedule or trigger AWS would fire with no build behind it)
+        # carries its own why and fix, and `generate iac` and `apply` refuse the same
+        # contract: let it reach the user instead of planning without the schedule.
+        raise
     except Exception as exc:
-        # Non-fatal — the contract will still apply, but operators need to
-        # set up schedules manually. Surfacing via warn() (not error()) is
-        # intentional: plan doesn't fail because schedule planning fails.
+        # Non-fatal for an unexpected failure: the contract will still apply, but
+        # operators need to set up schedules manually.
         warn(
             logger,
             "schedule_planner_failed",

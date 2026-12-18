@@ -32,9 +32,11 @@ classifiers = [
 # Core runtime deps (keep lean; providers add heavy SDKs via extras)
 dependencies = [
   "click>=8.1",
-  # 6.0.4 (2026-11-20) lets the LAST mapping of a list of merge keys win for keys longer than
-  # one character, where YAML 1.1 and 6.0.3 let the first win (yaml/pyyaml#953). Drop the
-  # exclusion once a PyYAML release fixes it.
+  # forge's loaders copy merge keys, refuse what PyYAML releases read differently and cap base60
+  # ints themselves (fluid_build/util/safe_yaml.py), so they read as plain yaml.SafeLoader does
+  # on 6.0.3 and 6.0.5. 6.0.4 lets the LAST mapping of a merge list win for keys longer than one
+  # character (yaml/pyyaml#953), so a plain reader in the same install would read it otherwise.
+  # The floor stays at 6.0: Airflow's constraint files pin PyYAML.
   "pyyaml>=6.0,!=6.0.4",
   "jsonschema>=4.22",
   # RFC 8785 (JSON Canonicalization Scheme) — the substrate the agentPolicy
@@ -505,7 +507,7 @@ privacy = [
 # the two equal.
 audit = [
   "data-product-forge[profile]",
-  "syntheval==1.7.3",
+  "syntheval==1.7.4",
 ]
 
 # Publishing a local Iceberg expose to an Iceberg REST catalogue (PyIceberg,
@@ -590,6 +592,7 @@ dev = [
   "hypothesis>=6.100",           # Property-based testing — used by tests/property/
   "cel-python>=0.5.0,<0.6",      # Test-only: the differential proof of render_cel (tests/fluid_sql/test_render_cel.py); never imported by fluid_build
   "deepdiff>=7.0",               # Structural diff — used by OdcsProvider.roundtrip_check
+  "open-data-products==0.9.0",   # The official ODPS SDK: tests/test_odps_spec_export.py checks every example against its validator
   "tomli>=2.0 ; python_version < '3.11'",   # tests/ci_guards resolves pyproject extras; tomllib is 3.11+
   "bashlex>=0.18",               # Real bash parser — tests/test_ci_dbt_ceiling.py parses workflow run-blocks properly instead of tokenising them (three regex/shlex attempts all had false-green paths)
   "mypy>=1.10",
@@ -648,7 +651,7 @@ test-emulators = [
   # protocol on localhost, so the UNPATCHED connector can be exercised —
   # see tests/providers/test_snowflake_server_emulated_happy_path.py.
   # Without this extra that test skips, and the lane goes green proving less.
-  "fakesnow[server]>=0.9",
+  "fakesnow[server]>=0.13.0",
   # fakesnow depends on duckdb and not on numpy, so this extra alone makes
   # the DuckDB runner importable without what its masking UDFs need (see the
   # `local` extra).

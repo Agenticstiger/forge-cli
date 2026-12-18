@@ -16,7 +16,7 @@ Part B demonstrates **schema-compliant governance** using FLUID v0.5.7's `policy
 | **Authentication** | ❌ Default | ✅ `authn: iam` | GCP IAM-based authentication |
 | **Authorization** | ❌ Open | ✅ `authz.readers/writers` | Role-based access control (RBAC) |
 | **Column Restrictions** | ❌ None | ✅ `columnRestrictions` | Column-level access control |
-| **Privacy Controls** | ❌ None | ✅ `privacy.rowLevelPolicy` | Row-level security (example) |
+| **Row Filters** | ❌ None | ✅ `authz.rowFilters` | Row-level access control |
 | **Policy Tags** | ❌ Basic | ✅ `policy.tags/labels` | Governance automation tags |
 | **Field-level Tags** | ❌ None | ✅ Schema field tags | Business context metadata |
 | **Compliance Metadata** | ❌ None | ✅ `labels` (GDPR, SOC2) | Compliance framework tracking |
@@ -70,12 +70,11 @@ exposes:
             columns: ["market_cap_usd", "volume_24h_usd"]
             access: deny
       
-      # Privacy controls
-      privacy:
-        # Row-level security (example)
-        rowLevelPolicy:
-          expression: "ingestion_timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY)"
-      
+        # Row-level access control
+        rowFilters:
+          - principal: "group:data-analytics@company.com"
+            where: "ingestion_timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY)"
+
       # Policy metadata for automation
       tags:
         - gdpr-compliant
@@ -95,7 +94,7 @@ exposes:
 | **Authorization (RBAC)** | ✅ Yes | `exposes[].policy.authz.readers/writers` |
 | **Column Restrictions** | ✅ Yes | `exposes[].policy.authz.columnRestrictions` |
 | **Privacy/Masking** | ✅ Yes | `exposes[].policy.privacy.masking` |
-| **Row-Level Security** | ✅ Yes | `exposes[].policy.privacy.rowLevelPolicy` |
+| **Row-Level Security** | ✅ Yes | `exposes[].policy.authz.rowFilters` |
 | **Policy Tags/Labels** | ✅ Yes | `exposes[].policy.tags/labels` |
 | **Field-level Tags** | ✅ Yes | `exposes[].contract.schema[].tags` |
 | **Sensitivity** | ✅ Yes | `exposes[].contract.schema[].sensitivity` |
@@ -473,13 +472,14 @@ The `example.com` identities are placeholders to replace with your own. An
 unmapped `<<YOUR_PROJECT_HERE>>` principal is refused at `fluid validate`,
 since BigQuery would refuse it at apply.
 
-### 5. Privacy Controls (Row-Level Security)
+### 5. Row Filters (Row-Level Security)
 
 ```yaml
 policy:
-  privacy:
-    rowLevelPolicy:
-      expression: "ingestion_timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY)"
+  authz:
+    rowFilters:
+      - principal: "group:data-analytics@company.com"
+        where: "ingestion_timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY)"
 ```
 
 **Why it matters:**

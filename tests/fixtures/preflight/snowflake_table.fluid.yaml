@@ -1,0 +1,29 @@
+# One Snowflake table, for the preflight's live identity check.
+fluidVersion: "0.7.7"
+kind: DataProduct
+id: demo.snowflake_table
+name: Snowflake table demo
+description: a Snowflake table for the preflight fixture
+domain: demo
+metadata:
+  layer: Bronze
+  owner:
+    team: data
+exposes:
+  - exposeId: loans
+    version: "1.0.0"
+    kind: table
+    binding:
+      platform: snowflake
+      format: snowflake_table
+      location:
+        database: LIBRARY
+        schema: LENDING
+        table: LOANS
+    contract:
+      schema:
+        - name: loan_id
+          type: string
+          required: true
+        - name: lent_on
+          type: date

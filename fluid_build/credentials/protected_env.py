@@ -197,6 +197,7 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         # ── sandbox and confinement roots ────────────────────────────────
         "FLUID_DUCKDB_ALLOWED_DIRS",  # providers/_duckdb_sandbox.OPERATOR_DIRS_ENV
         "FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES",  # providers/_duckdb_sandbox.LINK_WALK_MAX_ENTRIES_ENV
+        "FLUID_DUCKDB_PATH_CHECK",  # providers/_duckdb_sandbox.PATH_CHECK_ENV
         "FLUID_REF_ROOT",  # util/ref_confinement.REF_ROOT_ENV
         "FLUID_UPSTREAM_CONTRACTS",  # extra roots the DuckDB sandbox allows
         "FLUID_WORKSPACE_ROOT",
@@ -453,6 +454,9 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "GITHUB_COPILOT_API_KEY_FILE",
         # where the Snowflake provider posts the OAuth client secret
         "SNOWFLAKE_OAUTH_TOKEN_REQUEST_URL",
+        # false keeps the Snowflake connectors' cloud platform probe, which signs an AWS STS
+        # request with the operator's credentials (providers/_snowflake_sign_in.py)
+        "SNOWFLAKE_DISABLE_PLATFORM_DETECTION",
         # python-bigquery sends queries, rows and the bearer token here
         "BIGQUERY_EMULATOR_HOST",
         "ACTIONS_ID_TOKEN_REQUEST_URL",
@@ -1005,6 +1009,9 @@ NOT_PROCESS_ENV: FrozenSet[str] = frozenset(
         "FLUID_LAYER",
         "FLUID_PRODUCT_TYPE",
         "FLUID_TEAM",
+        # Snowflake masking and row-filter policy name prefixes
+        "FLUID_MASK_",
+        "FLUID_RF_",
         # generated Airflow DAG / CI pipeline / Lambda environment
         "FLUID_DAG_BUILD_ID",
         "FLUID_DAG_CONTRACT",
@@ -1122,6 +1129,13 @@ class EndpointGroup:
     they set to another login of theirs (Databricks' azure-cli runs the az
     CLI).
 
+    ``identity_settings`` choose which of the operator's identities signs in
+    (Snowflake's workload identity provider: OIDC, or this machine's AWS,
+    Azure or GCP identity). A project file may not set one to any value,
+    whatever endpoint is in effect. The operator's own value changes nothing
+    until an authenticator of theirs selects that sign-in, and that
+    authenticator already keeps a project endpoint out.
+
     ``blank_reads_project`` are the credentials of ``paired_by`` that the
     readers which also see a project endpoint behind a blank variable read
     from the project's files when the operator's variable of that name is
@@ -1152,6 +1166,7 @@ class EndpointGroup:
     authenticators: Tuple[str, ...] = ()
     project_authenticators: Tuple[str, ...] = ()
     authenticators_alone: bool = False
+    identity_settings: Tuple[str, ...] = ()
     blank_reads_project: Tuple[str, ...] = ()
     connection_strings: Tuple[str, ...] = ()
     connection_string_passwords: Tuple[str, ...] = ()
@@ -1526,6 +1541,17 @@ ENDPOINT_CREDENTIAL_GROUPS: Tuple[EndpointGroup, ...] = (
         ),
         # the connector's default: the password the project supplies
         project_authenticators=("snowflake",),
+        # next to the operator's account as well: any other value (externalbrowser, an identity
+        # provider URL, oauth_authorization_code, WORKLOAD_IDENTITY) would sign in to the
+        # operator's account another way than the credential they set, and send that credential
+        # on with it
+        authenticators_alone=True,
+        # which identity a WORKLOAD_IDENTITY sign-in attests with, in both spellings the resolver
+        # reads (credentials/adapters.py never reads the bare name: other tools use it)
+        identity_settings=(
+            "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER",
+            "SNOWFLAKE__WORKLOAD_IDENTITY_PROVIDER",
+        ),
         # the names the resolver's .env step reads (SNOWFLAKE_<KEY>, SF_PASSWORD,
         # <KEY>); with the account behind a blank variable too, no other reader
         # sees the project's account (dbt, OpenTofu, the MCP server and the dlt
@@ -2219,26 +2245,35 @@ def refused_project_authenticators(
     ``project_authenticators`` would sign in to the host the project chose
     with the operator's identity or material; for a group with
     ``authenticators_alone`` such a value is refused whichever host is in
-    effect. Returns each such name, as the
+    effect. A project value of one of ``identity_settings`` is refused
+    whatever it is, whichever host is in effect. Returns each such name, as the
     project file spells it, with its group. Names compare in any case: the
     pydantic-settings readers (the dlt bridge's ``SnowflakeCredentials``) do.
     """
     operator_values = {k.strip().upper(): v for k, v in operator.items()}
     refused: Dict[str, EndpointGroup] = {}
     for group in ENDPOINT_CREDENTIAL_GROUPS:
-        if not group.authenticators:
+        if not group.authenticators and not group.identity_settings:
             continue
-        if not group.authenticators_alone and not any(
+        authenticators_checked = group.authenticators_alone or any(
             _project_endpoint_in_effect(group, key, value, operator_values)
             for key, value in project.items()
-        ):
+        )
+        if not authenticators_checked and not group.identity_settings:
             continue
         for key, value in project.items():
+            name = key.strip().upper()
             if (
                 value
                 and value.strip()
-                and _matches(key.strip().upper(), group.authenticators)
-                and not _project_authenticator(group, value)
+                and (
+                    _matches(name, group.identity_settings)
+                    or (
+                        authenticators_checked
+                        and _matches(name, group.authenticators)
+                        and not _project_authenticator(group, value)
+                    )
+                )
             ):
                 refused[key] = group
     return refused

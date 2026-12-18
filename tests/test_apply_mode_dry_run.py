@@ -9,7 +9,7 @@ computed an ``effective_dry_run`` that combined the two, but the actual
 gate at the provider-call site only checked ``args.dry_run``. That meant
 ``--mode dry-run`` slipped past the gate and reached the Snowflake /
 GCP / AWS providers, which then attempted to authenticate. Discovered
-while running biz-lab contracts: ``apply --mode dry-run`` against a
+while running demo contracts: ``apply --mode dry-run`` against a
 Snowflake contract failed with "Snowflake account not specified" /
 "No Snowflake credentials found", because the provider was actually
 called.

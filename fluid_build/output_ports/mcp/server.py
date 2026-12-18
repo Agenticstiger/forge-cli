@@ -80,7 +80,7 @@ from ._expose_utils import (
 )
 from .auth import JURISDICTION_ATTR, MTLS_IDENTITY_ATTRS, PRINCIPAL_ATTR
 from .drivers import EngineDriver, build_driver
-from .policy import OutputPortPolicy
+from .policy import OutputPortPolicy, audit_required
 from .query_compiler import QueryValidationError
 from .tools import check_tool_permission, derive_advertised_tools
 
@@ -542,7 +542,7 @@ class OutputPortMcpServer:
                     use_case=use_case,
                     caller_jurisdiction=self._resolve_verified_jurisdiction(request_context),
                 )
-                self._write_audit(decision_payload, identity=audit_identity)
+                audited = self._write_audit(decision_payload, identity=audit_identity)
                 _set_span_attrs(
                     span,
                     {
@@ -550,6 +550,24 @@ class OutputPortMcpServer:
                         "fluid.reason": reason or "",
                     },
                 )
+                if allowed and not audited and self._audit_required():
+                    # The record that says this call was allowed is the one that could
+                    # not be written, and the expose requires an audit trail: serve nothing.
+                    _set_span_attrs(
+                        span, {"fluid.decision": "deny", "fluid.reason": "audit-unavailable"}
+                    )
+                    return _error_result(
+                        {
+                            "error": "AuditUnavailable",
+                            "tool": name,
+                            "message": (
+                                "agentPolicy.auditRequired is true (the schema default when the "
+                                "key is left out) and the audit record "
+                                "could not be written, so nothing was served. See the "
+                                "gateway log (output_port_audit_write_failed)."
+                            ),
+                        }
+                    )
                 if not allowed:
                     return _error_result(
                         {
@@ -1026,21 +1044,44 @@ class OutputPortMcpServer:
 
         return mask_stored({"exposeId": self.state.expose.get("exposeId")})["exposeId"]
 
+    def _audit_required(self) -> bool:
+        """Whether the expose requires the audit: see :func:`policy.audit_required`."""
+        return audit_required(self.state.expose)
+
     def _write_audit(
         self, payload: Mapping[str, Any], *, identity: Optional[Mapping[str, Any]] = None
-    ) -> None:
+    ) -> bool:
+        """Write one ``data_access`` record. ``False`` when it could not be written.
+
+        A failed write never crashes the dispatcher, and it is never silent: it is logged
+        at WARNING with the tool and the error. What a caller does with the ``False``
+        depends on ``auditRequired`` (see :meth:`_audit_required`).
+        """
         if identity:
             payload = {**payload, **identity}
         try:
             # Honour FLUID_AUDIT_ROOT so operators can redirect to a
             # SIEM-forwarded path; the writer falls back to
-            # ~/.fluid/store/audit/ when the env var is unset.
+            # ~/.fluid/store/audit/ when the env var is unset. The record is
+            # mirrored to the configured Store either way.
             audit_root_env = os.environ.get("FLUID_AUDIT_ROOT")
             audit_root = Path(audit_root_env) if audit_root_env else None
-            write_audit_event("data_access", payload=dict(payload), root=audit_root)
+            write_audit_event(
+                "data_access", payload=dict(payload), root=audit_root, mirror_to_store=True
+            )
         except Exception as exc:  # noqa: BLE001
-            # Audit logging must never crash the dispatcher.
-            self.state.logger.debug("audit_log_failed: %s", exc)
+            self.state.logger.warning(
+                "output_port_audit_write_failed",
+                extra={
+                    "tool": payload.get("tool"),
+                    "exposeId": self._recorded_expose_id(),
+                    "exception_type": type(exc).__name__,
+                    "error": str(exc)[:300],
+                    "audit_required": self._audit_required(),
+                },
+            )
+            return False
+        return True
 
     # ------------------------------------------------------------------
     # Tool dispatch (after policy allowed)

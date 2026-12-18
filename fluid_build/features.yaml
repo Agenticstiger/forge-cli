@@ -119,7 +119,7 @@ providers:
     note: "ODPI v4.1 (Linux Foundation) export — legacy opt-in via --spec odpi-4.1"
     blockers:
       - "Export-only; no import or apply"
-      - "Will be deprecated once Bitol ODPS covers all biz-lab use cases"
+      - "Will be deprecated once Bitol ODPS covers the same use cases"
     target_release: "deprecate-when-bitol-covers-all"
 
     # AUTO-UPDATED

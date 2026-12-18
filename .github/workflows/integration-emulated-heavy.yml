@@ -15,7 +15,7 @@
 #     `fluid apply --provider kafka` creating topics on the same broker.
 #     Keyless, in its own job (`confluent-schema-registry`).
 #
-# WHY THIS LANE RUNS NIGHTLY, NOT ON A LABEL AND NOT PER MERGE
+# WHY THIS LANE RUNS WEEKLY, NOT ON A LABEL AND NOT PER MERGE
 # ------------------------------------------------------------
 # It was label-gated + required-reviewer gated because emulated runs were
 # assumed to cost something. They do not: the repo is public, so standard
@@ -28,23 +28,27 @@
 # twelve days and was cancelled. The lane proved nothing between
 # 2026-07-13 and now.
 #
-# Nightly rather than per-merge, deliberately. iac-tests.yml ALREADY runs
+# Weekly rather than per-merge, deliberately. iac-tests.yml ALREADY runs
 # this same GCP emulator stack on every push to main (2-3 min, green), so
 # per-merge here would re-run covered ground; the only half it would add
 # is LocalStack. Against that: every run writes an `integration-emulated`
 # deployment record, and at ~19 merges a week that buries the environment
-# page this lane is meant to keep readable. Nightly puts ~3 merges between
-# runs — still cheap to bisect — for one record a day.
+# page this lane is meant to keep readable. Weekly gives one record a week.
 #
-# Weekly would be too slow: ~19 merges between runs is not an attributable
-# failure. If that trade ever changes, this is a one-line edit to the cron.
+# About 19 merges land between scheduled runs, so a red run does not name
+# its commit. Bisect it by dispatching this workflow on older commits, each
+# on a branch or tag:
+#   gh workflow run integration-emulated-heavy.yml --ref <branch>
+# Dispatch it on main before a release is tagged, so the tag never waits on
+# the next Monday:
+#   gh workflow run integration-emulated-heavy.yml --ref main
 #
 # The `pull_request` path keeps the `ci:integration-emulated` label as its
 # maintainer vouch, re-vouched per push to a same-repository PR by
 # integration-label-guard.yml (a fork's run gets no secret, so its label
 # stays); that is the control that gates un-reviewed PR code, and
 # actionlint.yml enforces it. Use the label to prove a change here before
-# it merges, rather than waiting for the nightly.
+# it merges, rather than waiting for the weekly run.
 #
 # `integration-emulated` remains a SEPARATE environment from
 # `integration-live` — it holds only LOCALSTACK_AUTH_TOKEN, so this lane
@@ -64,8 +68,8 @@ on:
   pull_request:
     types: [labeled, synchronize]
   schedule:
-    # 05:00 UTC — clear of iac-tests (03:00) and integration.yml (04:00).
-    - cron: "0 5 * * *"
+    # Mondays 05:00 UTC, clear of iac-tests (03:00) and integration.yml (04:00).
+    - cron: "0 5 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -105,8 +109,8 @@ jobs:
       - name: Install OpenTofu
         uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4  # v2.0.2
         with:
-          tofu_version: 1.12.12
-          checksums: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip  # pragma: allowlist secret
+          tofu_version: 1.12.13
+          checksums: 4414965d848085690a5fde0a22a5d5d66eb02023054ac70f8d4bbf4c65f1ef69  # 1.12.13 linux_amd64 zip  # pragma: allowlist secret
 
       # ``local`` brings DuckDB: the embedded-SQL chain on the bigquery-emulator
       # runs its SQL there. Without it that test skips, and the lane-coverage
@@ -118,7 +122,7 @@ jobs:
 
       # Skip-clean: a secret cannot gate a job-level `if:`. With no token
       # the LocalStack steps skip and the GCP half still runs — EXCEPT on
-      # the nightly, where a missing token is the failure being looked
+      # the weekly run, where a missing token is the failure being looked
       # for. A token that silently expires is how the sibling lane in
       # command_center stayed dead across four commits.
       - name: Check for the LocalStack auth token
@@ -665,8 +669,8 @@ jobs:
       - name: Install OpenTofu
         uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4  # v2.0.2
         with:
-          tofu_version: 1.12.12
-          checksums: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip  # pragma: allowlist secret
+          tofu_version: 1.12.13
+          checksums: 4414965d848085690a5fde0a22a5d5d66eb02023054ac70f8d4bbf4c65f1ef69  # 1.12.13 linux_amd64 zip  # pragma: allowlist secret
 
       - name: Install fluid-build
         run: |
@@ -815,8 +819,8 @@ jobs:
       # which refused this job's runner with a 403 on two runs while its siblings were served.
       - name: Install OpenTofu
         env:
-          TOFU_VERSION: 1.12.12
-          TOFU_SHA256: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip  # pragma: allowlist secret
+          TOFU_VERSION: 1.12.13
+          TOFU_SHA256: 4414965d848085690a5fde0a22a5d5d66eb02023054ac70f8d4bbf4c65f1ef69  # 1.12.13 linux_amd64 zip  # pragma: allowlist secret
         run: |
           curl -fsSL --retry 5 --retry-delay 3 -o "$RUNNER_TEMP/tofu.zip" \
             "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.zip"

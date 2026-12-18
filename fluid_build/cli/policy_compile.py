@@ -76,7 +76,14 @@ def _compiler_schema_errors(contract: Any) -> List[str]:
 
 
 def _compile_failed(contract: Any, exc: Exception) -> CLIError:
-    """The ``policy_compiler_crashed`` error for a crash inside ``compile_policy``."""
+    """The ``policy_compiler_crashed`` error for a crash inside ``compile_policy``. A grant the
+    compiler refuses is reported as itself: its message names the grant and the fix."""
+    from fluid_build.policy.compiler import SnowflakePermissionError
+
+    if isinstance(exc, SnowflakePermissionError):
+        return CLIError(
+            1, "policy_compiler_crashed", {"error": f"policy compile refused a grant: {exc}"}
+        )
     schema_errors = _compiler_schema_errors(contract)
     if schema_errors:
         error = "policy compile failed on contract values of the wrong type: " + "; ".join(

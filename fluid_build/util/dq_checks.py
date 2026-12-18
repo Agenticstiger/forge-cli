@@ -44,7 +44,7 @@ How each rule type reads:
   data quality monitoring learns an anomaly's bounds from the table's history
   (``iac/providers/databricks_quality.py``), which a check of the table as it stands cannot do.
   ``fluid test`` reads the same rule as a row count (``*``) or a bound on one column, and as not
-  executed over a column list.
+  executed over a column list or when it names a window.
 
 ``threshold`` is the share of rows that pass, from 0 to 1: the non-null share for
 completeness and the distinct share of non-null values for uniqueness, as ``fluid test``
@@ -343,7 +343,8 @@ class _Rule:
                     "has no check of the table as it stands here: an anomaly or a drift is "
                     "judged against the table's history",
                     "Check it with fluid test against the deployed table (it reads an "
-                    "anomaly_detection threshold as a row count), or remove it from this expose.",
+                    "anomaly_detection threshold as a row count, and runs no rule that names a "
+                    "window), or remove it from this expose.",
                     needs_history=True,
                 )
             else:
@@ -745,7 +746,9 @@ class _Rule:
             )
             return None
         # Not consumed (a source-aligned product consumes nothing): an engine that finds the
-        # product's table another way can still check it; one that cannot refuses.
+        # product's table another way checks it only when the operator names the product in
+        # FLUID_QUALITY_REFERENCE_ALLOWLIST (``util/column_reference.ReferenceScope``: `fluid
+        # test` and the Lakeflow check views); the dbt tests refuse it.
         return Reference(product_id, exposes[0] if exposes else None, column)
 
     def _product_and_expose(self, head: str) -> "tuple[str, Optional[str]]":

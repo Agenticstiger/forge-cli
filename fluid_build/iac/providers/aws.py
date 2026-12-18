@@ -76,6 +76,7 @@ from .. import column_access, column_types
 from ..base import UnsupportedBindingError
 from ..credentials import AWS_ENV_PREFIXES
 from ..governance_labels import governance_labels
+from ..governance_notes import refuse_row_level_policy
 from ..importer import ImportBlock
 from ..naming import TofuExpr, safe_ident, tofu_ref
 from ..packaging import (
@@ -797,6 +798,8 @@ class AwsIacPlugin:
             # Glue table, and there is none (see :func:`_glue_cataloged`).
             refuse_lake_formation_on_external_catalog(exposure, binding, index)
             refuse_unknown_iceberg_catalog(exposure, binding, index)
+            # No emitter reads policy.privacy.rowLevelPolicy: refused, as Databricks does.
+            refuse_row_level_policy(exposure, index, "aws")
             # The contract's column restrictions, as each Lake Formation grant's
             # excluded columns (``iac/column_access.py``), its row filters, each on
             # the read grant of its principal, and the protected views its masked
@@ -1922,11 +1925,9 @@ _UNEMITTED_OPS: Dict[str, Tuple[str, str]] = {
     ),
     "events.ensure_schedule": (
         "execution.trigger of type schedule",
-        "Set orchestration.schedule (an EventBridge Scheduler cron() or rate() "
-        "expression, passed as written) with an orchestration.engine other than airflow "
-        "or mwaa, e.g. custom: fluid apply provisions it as an EventBridge Scheduler "
-        "schedule. "
-        "Remove execution.trigger.",
+        "Remove execution.trigger. To run the product on a schedule, use a scheduler that "
+        "runs it (`fluid generate schedule` for airflow, dagster or prefect), or run "
+        "`fluid apply --mode amend-and-build` on that cadence from CI.",
     ),
 }
 _OPS_NOT_YET_EMITTED = frozenset(_UNEMITTED_OPS)
@@ -1989,9 +1990,9 @@ def _mwaa_requested(contract: Mapping[str, Any]) -> Optional[_MwaaRequest]:
     """The MWAA environment the contract asks for, or ``None``.
 
     The same test the AWS schedule planner applies before it plans
-    :data:`_MWAA_OP` (``_plan_scheduled_execution``: a schedule, and the
-    engine lower-cased, unstripped, is ``airflow`` or ``mwaa``), and the same
-    name it gives the environment.
+    :data:`_MWAA_OP` (``SchedulePlanner.plan_schedule_actions``: a schedule, and
+    the engine is ``airflow`` or ``mwaa``), and the same name it gives the
+    environment.
     """
     orchestration = contract.get("orchestration")
     if not isinstance(orchestration, Mapping) or not orchestration.get("schedule"):
@@ -2061,9 +2062,10 @@ def _refuse_mwaa_environment(name: Any, request: Optional[_MwaaRequest]) -> Unsu
         "groups) that the contract does not carry. Applying would report success with no "
         "Airflow environment, so nothing was applied.",
         (
-            "To schedule without Airflow, set orchestration.engine to 'none' and keep "
-            "orchestration.schedule: fluid apply then creates an EventBridge Scheduler "
-            "schedule.",
+            "To schedule without an MWAA environment from forge, run the product from a "
+            "scheduler you run (`fluid generate schedule` writes it for Airflow, Dagster or "
+            "Prefect), or on a CI cadence with `fluid apply --mode amend-and-build`, and "
+            "remove orchestration.schedule from what AWS is asked to do.",
             keep_airflow,
         ),
     )
@@ -2253,12 +2255,36 @@ def _emit_lambda_archive(archives: Dict[str, Any], action: Mapping[str, Any], ci
     )
 
 
+def _require_fields(op: str, action: Mapping[str, Any], *fields: str) -> None:
+    """Refuse a planned ``op`` that lacks a field its resource needs.
+
+    A resource dropped for a missing field would leave an apply that reports success
+    without it, so the gap is named instead: the op and every missing field.
+    """
+    _refuse_missing(op, [name for name in fields if not action.get(name)])
+
+
+def _refuse_missing(op: str, missing: List[str]) -> None:
+    """Raise the typed refusal for ``op`` when ``missing`` names any field."""
+    if missing:
+        raise UnsupportedBindingError(
+            "aws-op-missing-fields",
+            f"The AWS plan lists {op} without {', '.join(missing)}, so the OpenTofu engine "
+            "cannot create it. Applying would report success without that resource, so "
+            "nothing was applied.",
+            (f"Give {op} a value for: {', '.join(missing)}.",),
+        )
+
+
 def _emit_lambda_function(resources: Dict[str, Any], action: Mapping[str, Any], cid: str) -> None:
     """``lambda.ensure_function`` → ``aws_lambda_function`` (code via ``data.archive_file``)."""
     function_name = action.get("function_name")
     role = action.get("role")
-    if not (function_name and role and _lambda_source(action)):
-        return
+    _refuse_missing(
+        "lambda.ensure_function",
+        [name for name in ("function_name", "role") if not action.get(name)]
+        + ([] if _lambda_source(action) else ["code.ZipFile"]),
+    )
     res = _lambda_res(cid, function_name)
     body: Dict[str, Any] = {
         "function_name": function_name,
@@ -2285,8 +2311,7 @@ def _emit_lambda_permission(resources: Dict[str, Any], action: Mapping[str, Any]
     function_name = action.get("function_name")
     statement_id = action.get("statement_id")
     principal = action.get("principal")
-    if not (function_name and statement_id and principal):
-        return
+    _require_fields("lambda.add_permission", action, "function_name", "statement_id", "principal")
     res = _lambda_res(cid, function_name)
     body: Dict[str, Any] = {
         "statement_id": statement_id,
@@ -2305,8 +2330,9 @@ def _emit_event_source_mapping(
     """``lambda.create_event_source_mapping`` → ``aws_lambda_event_source_mapping``."""
     function_name = action.get("function_name")
     source_arn = action.get("event_source_arn")
-    if not (function_name and source_arn):
-        return
+    _require_fields(
+        "lambda.create_event_source_mapping", action, "function_name", "event_source_arn"
+    )
     res = _lambda_res(cid, function_name)
     body: Dict[str, Any] = {
         "event_source_arn": source_arn,
@@ -2338,8 +2364,17 @@ def _emit_scheduler_schedule(
     target = action.get("target") or {}
     target_arn = target.get("arn")
     role_arn = target.get("role_arn")
-    if not (name and expression and target_arn and role_arn):
-        return
+    missing = [
+        label
+        for label, value in (
+            ("schedule_name", name),
+            ("schedule_expression", expression),
+            ("target.arn", target_arn),
+            ("target.role_arn", role_arn),
+        )
+        if not value
+    ]
+    _refuse_missing("eventbridge.ensure_schedule", missing)
     res = _lambda_res_from_arn(target_arn, cid)
     target_body: Dict[str, Any] = {
         "arn": _lambda_ref(resources, res, target_arn, "arn"),
@@ -2365,9 +2400,8 @@ def _emit_scheduler_schedule(
 
 def _emit_event_rule(resources: Dict[str, Any], action: Mapping[str, Any], cid: str) -> None:
     """``eventbridge.ensure_rule`` → ``aws_cloudwatch_event_rule`` + ``_event_target``."""
-    name = action.get("rule_name")
-    if not name:
-        return
+    _require_fields("eventbridge.ensure_rule", action, "rule_name")
+    name = action["rule_name"]
     rule_res = safe_ident(f"{cid}_{name}")
     rule_body: Dict[str, Any] = {"name": name}
     if action.get("event_pattern"):
@@ -2379,11 +2413,18 @@ def _emit_event_rule(resources: Dict[str, Any], action: Mapping[str, Any], cid: 
     resources.setdefault("aws_cloudwatch_event_rule", {})[rule_res] = rule_body
     for target in action.get("targets") or []:
         if not isinstance(target, Mapping):
-            continue
+            _refuse_missing("eventbridge.ensure_rule", ["targets[].arn", "targets[].id"])
         arn = target.get("arn")
         target_id = target.get("id")
         if not (arn and target_id):
-            continue
+            _refuse_missing(
+                "eventbridge.ensure_rule",
+                [
+                    label
+                    for label, value in (("targets[].arn", arn), ("targets[].id", target_id))
+                    if not value
+                ],
+            )
         lambda_res = _lambda_res_from_arn(arn, cid)
         resources.setdefault("aws_cloudwatch_event_target", {})[
             safe_ident(f"{cid}_{name}_{target_id}")
@@ -2398,8 +2439,7 @@ def _emit_s3_notification(resources: Dict[str, Any], action: Mapping[str, Any], 
     """``s3.ensure_notification`` → ``aws_s3_bucket_notification`` (Lambda target)."""
     bucket = action.get("bucket")
     lambda_arn = action.get("lambda_function_arn")
-    if not (bucket and lambda_arn):
-        return
+    _require_fields("s3.ensure_notification", action, "bucket", "lambda_function_arn")
     res = _lambda_res_from_arn(lambda_arn, cid)
     lambda_block: Dict[str, Any] = {
         "lambda_function_arn": _lambda_ref(resources, res, lambda_arn, "arn"),

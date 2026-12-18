@@ -20,11 +20,13 @@ at apply. The same shape as ``validate_gcp_binding``.
 
 from __future__ import annotations
 
-from typing import Any, List, Mapping, Tuple
+from typing import Any, List, Mapping, Optional, Tuple
 
 from ..providers._iceberg_catalog import binding_catalog_kind, is_glue_cataloged
-from .access import normalize_access_grants
+from ..util.excerpt import excerpt
+from .access import grants_covering, normalize_access_grants
 from .base import UnsupportedBindingError
+from .governance_notes import row_level_policy_refusals
 from .principals import gcp_grants, principal_map
 from .provider_match import is_cloud
 
@@ -133,74 +135,41 @@ def _aws_refusal(
     return ""
 
 
-def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
-    """``(errors, warnings)`` for the contract's cloud bindings.
-
-    Each binding is dispatched on its platform first: an ``aws`` binding is checked
-    against what the AWS emitter writes, whatever its format resolves to on GCP
-    (``resolve_gcp_target`` resolves an Iceberg format with a bucket to GCP Iceberg
-    storage on any platform).
-    """
+def _grant_placement_errors(contract: Mapping[str, Any]) -> List[str]:
+    """What the GCP emitter refuses about where a grant may be placed, in one pass: a scope
+    it cannot read, and a bucket or a table resource that a grant names only some of the
+    exposes of."""
     from .providers import gcp as _gcp
-    from .providers import gcp_governance as _gov
-    from .providers.aws import validate_aws_column_types
-    from .providers.snowflake import validate_snowflake_column_types
 
     errors: List[str] = []
-    warnings: List[str] = []
-    # Column types a Glue table cannot hold: refused by the emitter, written as
-    # ``string`` with a warning here, or exact.
-    type_errors, type_warnings = validate_aws_column_types(contract)
-    errors.extend(type_errors)
-    warnings.extend(type_warnings)
-    # A Snowflake decimal whose precision and scale a NUMBER cannot take: refused by the
-    # emitter, which would otherwise write it into the table's DDL.
-    type_errors, type_warnings = validate_snowflake_column_types(contract)
-    errors.extend(type_errors)
-    warnings.extend(type_warnings)
-    grants = normalize_access_grants(contract)
-    unenforced: List[str] = []
-    # AWS Iceberg tables in another catalog: Lake Formation cannot reach them,
-    # so the remedy the warning below gives would itself be refused.
-    elsewhere: List[str] = []
-    try:
-        _gov.refuse_mixed_dataset_encryption(contract)
-    except UnsupportedBindingError as exc:
-        errors.append(_message(exc))
-    errors.extend(_lf_tag_definition_errors(contract))
-    errors.extend(_unemitted_op_errors(contract))
-    for index, exposure in enumerate(contract.get("exposes") or []):
-        if not isinstance(exposure, Mapping):
-            continue
-        binding = exposure.get("binding") or {}
-        if not isinstance(binding, Mapping):
-            continue
+    for refuse in (
+        _gcp.refuse_unmapped_grant_scopes,
+        _gcp.refuse_shared_bucket_grants,
+        _gcp.refuse_shared_table_grants,
+    ):
         try:
-            principal_map(binding)
-            if is_cloud(binding, "aws"):
-                refusal = _aws_refusal(contract, exposure, binding, index)
-                if refusal:
-                    errors.append(refusal)
-                elif not _lf_grants(binding):
-                    expose_id = str(exposure.get("exposeId") or index)
-                    if is_glue_cataloged(binding):
-                        unenforced.append(expose_id)
-                    else:
-                        elsewhere.append(f"{expose_id} ({binding_catalog_kind(binding)})")
-                continue
-            if not _gov.gcp_owned(binding):
-                continue
-            target = _gcp.resolve_gcp_target(binding)
-            if target in (_gcp.BIGQUERY_TABLE, _gcp.BIGQUERY_VIEW):
-                _gov.validate_bigquery_governance(
-                    contract, exposure, index, is_view=(target == _gcp.BIGQUERY_VIEW)
-                )
-            elif target is not None:
-                _gov.refuse_unsupported_target(exposure, index, target)
-                if target in (_gcp.GCS_BUCKET, _gcp.ICEBERG_STORAGE):
-                    gcp_grants(grants, binding, where=f"exposes[{index}] accessPolicy")
+            refuse(contract, validating=True)
         except UnsupportedBindingError as exc:
             errors.append(_message(exc))
+    return errors
+
+
+def _access_gap(
+    exposure: Mapping[str, Any], binding: Mapping[str, Any], index: int
+) -> Optional[Tuple[str, str]]:
+    """``("glue", id)`` or ``("elsewhere", "id (catalog)")`` for an aws binding that declares no
+    Lake Formation grants, the one place the contract's access intent has nothing to write it."""
+    if _lf_grants(binding):
+        return None
+    expose_id = excerpt(str(exposure.get("exposeId") or index))
+    if is_glue_cataloged(binding):
+        return "glue", expose_id
+    return "elsewhere", f"{expose_id} ({excerpt(str(binding_catalog_kind(binding)))})"
+
+
+def _access_warnings(grants: Any, unenforced: List[str], elsewhere: List[str]) -> List[str]:
+    """What ``accessPolicy.grants`` the AWS emitter does not write are reported as."""
+    warnings: List[str] = []
     if grants and unenforced:
         # Only here is the contract's access intent unenforced on AWS: a binding
         # with Lake Formation grants is how the aws overlay says who reads, and
@@ -219,7 +188,113 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
             "writes access only as Lake Formation grants on a Glue table. Grant access in "
             "that catalog."
         )
+    return warnings
+
+
+def aws_access_warnings(contract: Mapping[str, Any]) -> List[str]:
+    """The ``accessPolicy.grants`` warnings of :func:`validate_governance`, alone, for the
+    commands that print them and refuse nothing (``fluid plan``, ``fluid apply``)."""
+    grants = normalize_access_grants(contract)
+    unenforced: List[str] = []
+    elsewhere: List[str] = []
+    for index, exposure in enumerate(contract.get("exposes") or []):
+        binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
+        if isinstance(binding, Mapping) and is_cloud(binding, "aws"):
+            # An expose the emitter refuses is reported as that refusal, not as an access gap.
+            gap = (
+                None
+                if _aws_refusal(contract, exposure, binding, index)
+                else _access_gap(exposure, binding, index)
+            )
+            if gap is not None:
+                (unenforced if gap[0] == "glue" else elsewhere).append(gap[1])
+    return _access_warnings(grants, unenforced, elsewhere)
+
+
+def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
+    """``(errors, warnings)`` for the contract's cloud bindings.
+
+    Each binding is dispatched on its platform first: an ``aws`` binding is checked
+    against what the AWS emitter writes, whatever its format resolves to on GCP
+    (``resolve_gcp_target`` resolves an Iceberg format with a bucket to GCP Iceberg
+    storage on any platform).
+    """
+    from .providers import gcp as _gcp
+    from .providers import gcp_governance as _gov
+    from .providers.aws import validate_aws_column_types
+    from .providers.snowflake import validate_snowflake_column_types, validate_snowflake_governance
+
+    errors: List[str] = []
+    warnings: List[str] = []
+    # Column types a Glue table cannot hold: refused by the emitter, written as
+    # ``string`` with a warning here, or exact.
+    type_errors, type_warnings = validate_aws_column_types(contract)
+    errors.extend(type_errors)
+    warnings.extend(type_warnings)
+    # Snowflake column types the emitter refuses (a decimal a NUMBER cannot take, a type an
+    # Iceberg table has no column for), and the Iceberg columns not written as declared.
+    type_errors, type_warnings = validate_snowflake_column_types(contract)
+    errors.extend(type_errors)
+    warnings.extend(type_warnings)
+    # Grants, column masks and row filters Snowflake cannot express, and what nothing applies
+    # there (a customer-managed key, declared masking): refused by the emitter.
+    governance_errors, governance_warnings = validate_snowflake_governance(contract)
+    errors.extend(governance_errors)
+    warnings.extend(governance_warnings)
+    # Labels that meet one tag name, a value or a count a Snowflake tag cannot hold: refused
+    # by the emitter too.
+    from .providers.snowflake_tags import validate_snowflake_tags
+
+    tag_errors, tag_warnings = validate_snowflake_tags(contract)
+    errors.extend(tag_errors)
+    warnings.extend(tag_warnings)
+    grants = normalize_access_grants(contract)
+    unenforced: List[str] = []
+    # AWS Iceberg tables in another catalog: Lake Formation cannot reach them,
+    # so the remedy the warning below gives would itself be refused.
+    elsewhere: List[str] = []
+    try:
+        _gov.refuse_mixed_dataset_encryption(contract)
+    except UnsupportedBindingError as exc:
+        errors.append(_message(exc))
+    errors.extend(_grant_placement_errors(contract))
+    warnings.extend(_gcp.view_grant_warnings(contract))
+    errors.extend(_lf_tag_definition_errors(contract))
+    errors.extend(_unemitted_op_errors(contract))
+    for index, exposure in enumerate(contract.get("exposes") or []):
+        if not isinstance(exposure, Mapping):
+            continue
+        binding = exposure.get("binding") or {}
+        if not isinstance(binding, Mapping):
+            continue
+        try:
+            principal_map(binding)
+            if is_cloud(binding, "aws"):
+                refusal = _aws_refusal(contract, exposure, binding, index)
+                gap = None if refusal else _access_gap(exposure, binding, index)
+                if refusal:
+                    errors.append(refusal)
+                elif gap is not None:
+                    (unenforced if gap[0] == "glue" else elsewhere).append(gap[1])
+                continue
+            if not _gov.gcp_owned(binding):
+                continue
+            target = _gcp.resolve_gcp_target(binding)
+            if target in (_gcp.BIGQUERY_TABLE, _gcp.BIGQUERY_VIEW):
+                _gov.validate_bigquery_governance(
+                    contract, exposure, index, is_view=(target == _gcp.BIGQUERY_VIEW)
+                )
+            elif target is not None:
+                _gov.refuse_unsupported_target(exposure, index, target)
+                if target in (_gcp.GCS_BUCKET, _gcp.ICEBERG_STORAGE):
+                    covering = grants_covering(grants, exposure)
+                    gcp_grants(covering, binding, where=f"exposes[{index}] accessPolicy")
+        except UnsupportedBindingError as exc:
+            errors.append(_message(exc))
+    for _index, refusal in row_level_policy_refusals(contract):
+        errors.append(_message(refusal))
+    warnings.extend(_access_warnings(grants, unenforced, elsewhere))
     return errors, warnings
 
 
-__all__ = ["validate_governance"]
+__all__ = ["aws_access_warnings", "validate_governance"]

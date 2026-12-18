@@ -157,7 +157,10 @@ class AwsProvider(BaseProvider):
         """
         # Imported here, not at module scope: this module is loaded by
         # ``fluid --help``, whose module count is budgeted.
+        from fluid_build._errors import AwsScheduleRunsNoBuildError
         from fluid_build.providers._plan_validation import PlanValidationError
+
+        from .plan.schedule import refuse_schedule_without_build
 
         self.debug_kv(
             event="plan_started",
@@ -170,6 +173,12 @@ class AwsProvider(BaseProvider):
             # Validate sovereignty constraints (FLUID 0.7.1). First, and with no
             # account needed: this is the only place AWS enforces jurisdiction.
             self._validate_sovereignty(contract)
+
+            # Before the account is needed: a contract asking AWS to run the product on a
+            # schedule or event is refused the same way with or without credentials.
+            orchestration = contract.get("orchestration")
+            if isinstance(orchestration, Mapping) and orchestration:
+                refuse_schedule_without_build(orchestration)
 
             if not self.account_id:
                 self._no_plan_without_account(contract)
@@ -221,6 +230,9 @@ class AwsProvider(BaseProvider):
 
         except ProviderError:
             # Re-raise ProviderError as-is
+            raise
+        except AwsScheduleRunsNoBuildError:
+            # A typed refusal with its own why and fix: not a planner failure to wrap.
             raise
         except Exception as e:
             # Imported here: _iceberg_catalog imports this package's util, so a
@@ -337,20 +349,20 @@ class AwsProvider(BaseProvider):
 
         With ``None`` the planner builds ``None-fluid-staging`` and the validator
         refuses the plan with a message about a bucket, hiding the cause. A
-        contract that declares orchestration (a schedule, triggers or tasks)
-        needs this plan, since its Lambda, permission and schedule come from
-        nowhere else, so the gap is refused by name. Any other contract's
+        contract whose orchestration AWS plans (an airflow schedule's MWAA
+        environment, or its tasks) needs this plan, since that comes from
+        nowhere else, so the gap is refused by name. A schedule another engine
+        runs plans nothing on AWS and needs no account. Any other contract's
         resources come from its exposes, which tofu applies with its own
         credentials: the planner reports that it could not run, and
         ``native_actions`` treats that as best-effort, as before. ``generate
         iac`` passes a placeholder account, so it never reaches this.
         """
+        from .plan.schedule import plans_on_aws
         from .util.config import AwsAccountUnresolvedError, account_unresolved_message
 
         orchestration = contract.get("orchestration")
-        if isinstance(orchestration, Mapping) and any(
-            orchestration.get(key) for key in ("schedule", "triggers", "tasks")
-        ):
+        if isinstance(orchestration, Mapping) and plans_on_aws(dict(orchestration)):
             raise AwsAccountUnresolvedError(account_unresolved_message())
         raise ProviderError(f"native AWS plan skipped: {account_unresolved_message()}")
 
@@ -396,39 +408,24 @@ class AwsProvider(BaseProvider):
         if not orchestration:
             return []
 
-        # Only plan schedules if schedule or triggers are present
-        if not orchestration.get("schedule") and not orchestration.get("triggers"):
+        # Only plan schedules if schedule or triggers are present, or the engine asks for
+        # a Step Functions state machine, which nothing here can run.
+        engine = str(orchestration.get("engine") or "").strip().lower()
+        if (
+            not orchestration.get("schedule")
+            and not orchestration.get("triggers")
+            and engine != "step-functions"
+        ):
             return []
 
+        from fluid_build._errors import AwsScheduleRunsNoBuildError
         from fluid_build.providers._plan_validation import PlanValidationError
 
-        from .plan.schedule import (
-            SCHEDULER_INVOKE_ROLE,
-            WORKFLOW_EXECUTION_ROLE,
-            plan_schedule_actions,
-        )
+        from .plan.schedule import plan_schedule_actions
 
         try:
             actions = plan_schedule_actions(contract, self.account_id, self.region, self.logger)
 
-            if any(a.get("op") == "eventbridge.ensure_schedule" for a in actions):
-                # The schedule fires a Lambda whose body only logs each task and
-                # records it ok; it runs no build. Its two roles are named by
-                # literal ARN and nothing here creates them. Say so on every
-                # plan that emits it, rather than let a green apply imply a
-                # working pipeline.
-                self.warn_kv(
-                    event="schedule_placeholder_lambda",
-                    message=(
-                        "The scheduled Lambda is a placeholder: it logs each task and does "
-                        "not run this product's builds. The IAM roles "
-                        f"arn:aws:iam::{self.account_id}:role/{WORKFLOW_EXECUTION_ROLE} "
-                        f"(Lambda) and arn:aws:iam::{self.account_id}:role/"
-                        f"{SCHEDULER_INVOKE_ROLE} (EventBridge Scheduler) are referenced by "
-                        "name and not created: they must already exist in the account."
-                    ),
-                    contract_id=contract.get("id"),
-                )
             if actions:
                 self.info_kv(
                     event="schedule_planned",
@@ -439,6 +436,10 @@ class AwsProvider(BaseProvider):
 
             return actions
 
+        except AwsScheduleRunsNoBuildError as e:
+            # The typed refusal reaches `plan`, `generate iac` and `apply` unchanged.
+            self.err_kv(event="aws_schedule_runs_no_build", error=str(e))
+            raise
         except Exception as e:
             self.err_kv(event="schedule_planning_failed", error=str(e))
             raise PlanValidationError(f"Schedule planning failed: {e}") from e

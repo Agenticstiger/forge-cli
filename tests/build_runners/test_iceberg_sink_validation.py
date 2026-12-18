@@ -109,9 +109,11 @@ def test_iceberg_table_alias_binding_counts_as_iceberg_expose():
 # ── upsert / routing gates ──────────────────────────────────────────────────
 
 
-def test_upsert_mode_rejected_in_v1():
+def test_upsert_mode_rejected_since_kafka_connect_appends_every_record():
     errs = _errs(_contract(kc={"streamingSink": {"upsertMode": True}}))
-    assert any("upsertMode is not supported in v1" in e for e in errs)
+    assert any(
+        "upsertMode is not supported" in e and "appends every record" in e for e in errs
+    ), errs
 
 
 def test_dynamic_routing_requires_route_field():

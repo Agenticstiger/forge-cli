@@ -14,6 +14,7 @@ from __future__ import annotations
 import pytest
 
 from fluid_build.iac import get_iac_plugin
+from fluid_build.iac.providers.snowflake import _emit_iceberg_prereqs
 from fluid_build.providers._iceberg_catalog import iceberg_external_volume_name
 
 pytestmark = [pytest.mark.unit, pytest.mark.provider]
@@ -36,6 +37,17 @@ def _iceberg_exposure(**location):
         "binding": {"platform": "snowflake", "format": "iceberg", "location": location},
         "contract": {"schema": [{"name": "ID", "type": "integer"}]},
     }
+
+
+def _prereqs(exposure):
+    """What the prerequisites emit alone: the table of such an expose is refused instead
+    (``test_snowflake_iceberg_table_emit``)."""
+    res: dict = {}
+    binding = exposure["binding"]
+    _emit_iceberg_prereqs(
+        res, _contract([exposure]), binding, binding["location"], binding["format"], "silver_demo"
+    )
+    return res
 
 
 class TestExternalVolume:
@@ -114,11 +126,11 @@ class TestExternalVolume:
     def test_s3_without_role_arn_emits_no_volume(self):
         """Snowflake rejects an S3 volume without storage_aws_role_arn, so
         emitting one would just move the failure to apply time."""
-        res = _sf().emit(_contract([_iceberg_exposure(warehouse="s3://lake/p/")]))
+        res = _prereqs(_iceberg_exposure(warehouse="s3://garden/p/"))
         assert "snowflake_external_volume" not in res
 
     def test_no_storage_location_emits_no_volume(self):
-        res = _sf().emit(_contract([_iceberg_exposure()]))
+        res = _prereqs(_iceberg_exposure())
         assert "snowflake_external_volume" not in res
 
     def test_storage_location_name_derives_from_the_volume(self):
@@ -202,7 +214,7 @@ class TestVolumeConflicts:
     predicate divergence between the two emitters."""
 
     def _second_exposure(self, **location):
-        exposure = _iceberg_exposure(**location)
+        exposure = _iceberg_exposure(table="T2", **location)
         return {**exposure, "exposeId": "t2"}
 
     def test_two_exposes_same_warehouse_coalesce_into_one_volume(self):
@@ -291,13 +303,23 @@ class TestVolumeConflicts:
 
 class TestScopeBoundaries:
     def test_non_iceberg_exposes_emit_no_prereqs(self):
+        # Called directly: emit refuses a role on a plain table before it gets here
+        # (test_snowflake_binding_shape), and the format gate must hold on its own.
         exposure = _iceberg_exposure(
             warehouse="s3://lake/p/", iam_role_arn="arn:aws:iam::123456789012:role/r"
         )
-        exposure["binding"]["format"] = "snowflake_table"
-        res = _sf().emit(_contract([exposure]))
+        binding = exposure["binding"]
+        res: dict = {}
+        _emit_iceberg_prereqs(
+            res, _contract([exposure]), binding, binding["location"], "snowflake_table", "demo"
+        )
         assert "snowflake_external_volume" not in res
         assert "snowflake_catalog_integration_aws_glue" not in res
+        binding["format"] = "iceberg"
+        _emit_iceberg_prereqs(
+            res, _contract([exposure]), binding, binding["location"], "iceberg", "demo"
+        )
+        assert "snowflake_external_volume" in res
 
     @pytest.mark.parametrize(
         "catalog",

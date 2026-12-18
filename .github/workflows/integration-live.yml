@@ -24,10 +24,11 @@
 # label stays, and needs none: a fork's run gets no secret and no OIDC token.
 #
 # Cloud auth is OIDC (AWS IAM role, GCP workload-identity) — no cloud
-# credentials are stored. The only stored secrets are the Snowflake
-# key-pair and the LLM API key, held as secrets on the `integration-live`
-# environment. Every credentialed step is skip-clean: a partially-armed
-# environment ends green (skipped), never red.
+# credentials are stored. The only stored secret is the LLM API key, held
+# as a secret on the `integration-live` environment. Snowflake does not run
+# here: its live tests run on a maintainer's machine (`make
+# snowflake-live-gate`). Every credentialed step is skip-clean: a
+# partially-armed environment ends green (skipped), never red.
 name: Integration (live, admin-gated)
 
 on:
@@ -71,7 +72,7 @@ jobs:
       - name: Install with provider extras
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,aws,gcp,snowflake]"
+          python -m pip install -e ".[dev,aws,gcp]"
 
       # Skip-clean: secrets cannot gate a job-level `if:`. This precheck
       # sets per-provider outputs the credentialed steps gate on, so a
@@ -83,9 +84,6 @@ jobs:
           AWS_ROLE: ${{ secrets.AWS_INTEGRATION_ROLE }}
           GCP_WIF: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           GCP_SA: ${{ secrets.GCP_SERVICE_ACCOUNT_EMAIL }}
-          SF_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
-          SF_USER: ${{ secrets.SNOWFLAKE_USER }}
-          SF_KEY: ${{ secrets.SNOWFLAKE_PRIVATE_KEY }}
           LLM_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           [ -n "$AWS_ROLE" ] && echo "aws=true" >> "$GITHUB_OUTPUT" || echo "aws=false" >> "$GITHUB_OUTPUT"
@@ -94,13 +92,8 @@ jobs:
           else
             echo "gcp=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ -n "$SF_ACCOUNT" ] && [ -n "$SF_USER" ] && [ -n "$SF_KEY" ]; then
-            echo "snowflake=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "snowflake=false" >> "$GITHUB_OUTPUT"
-          fi
           [ -n "$LLM_KEY" ] && echo "llm=true" >> "$GITHUB_OUTPUT" || echo "llm=false" >> "$GITHUB_OUTPUT"
-          echo "::notice::integration-live armed; credential groups — aws/gcp/snowflake/llm gated below."
+          echo "::notice::integration-live armed; credential groups — aws/gcp/llm gated below."
 
       # ── AWS — OIDC role assumption, no static keys ──────────────────
       - name: Configure AWS credentials via OIDC
@@ -148,32 +141,6 @@ jobs:
           GCP_PROJECT: ${{ secrets.GCP_PROJECT }}
         run: python scripts/cleanup_bigquery_test_artifacts.py
 
-      # ── Snowflake — key-pair auth (no OIDC for Snowflake service users) ──
-      - name: Stage the Snowflake private key
-        if: steps.gate.outputs.snowflake == 'true'
-        env:
-          SNOWFLAKE_PRIVATE_KEY: ${{ secrets.SNOWFLAKE_PRIVATE_KEY }}
-        run: |
-          key_path="${RUNNER_TEMP}/snowflake_key.p8"
-          printf '%s' "$SNOWFLAKE_PRIVATE_KEY" > "$key_path"
-          chmod 600 "$key_path"
-          echo "SNOWFLAKE_PRIVATE_KEY_PATH=${key_path}" >> "$GITHUB_ENV"
-
-      - name: Run Snowflake integration tests
-        if: steps.gate.outputs.snowflake == 'true'
-        timeout-minutes: 12
-        env:
-          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
-          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
-          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
-          SNOWFLAKE_ROLE: ${{ secrets.SNOWFLAKE_ROLE }}
-          SNOWFLAKE_DATABASE: ${{ secrets.SNOWFLAKE_DATABASE }}
-          SNOWFLAKE_SCHEMA: ${{ secrets.SNOWFLAKE_SCHEMA }}
-        run: |
-          python -m pytest -v -m "integration and snowflake" \
-            tests/providers/test_snowflake_live_happy_path.py \
-            tests/providers/test_snowflake_governance_live.py
-
       # ── LLM — real provider key (no OIDC path for LLM APIs) ─────────
       - name: Run live LLM tests
         if: steps.gate.outputs.llm == 'true'
@@ -192,4 +159,4 @@ jobs:
         run: |
           echo "armed=${{ vars.INTEGRATION_LIVE_ARMED }}"
           echo "aws=${{ steps.gate.outputs.aws }} gcp=${{ steps.gate.outputs.gcp }}" \
-               "snowflake=${{ steps.gate.outputs.snowflake }} llm=${{ steps.gate.outputs.llm }}"
+               "llm=${{ steps.gate.outputs.llm }}"

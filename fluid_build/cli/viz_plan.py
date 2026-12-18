@@ -7,7 +7,6 @@ import argparse
 import html
 import json
 import logging
-import os
 
 from ._common import CLIError, read_json
 from ._logging import info
@@ -260,11 +259,9 @@ def render_plan_html(plan_path: str, out_html: str, logger: logging.Logger) -> N
         mermaid_body=mermaid_body,
         actions_json=actions_json_safe,
     )
-    out_dir = os.path.dirname(out_html)
-    if out_dir:
-        os.makedirs(out_dir, exist_ok=True)
-    with open(out_html, "w", encoding="utf-8") as f:
-        f.write(rendered)
+    from fluid_build.util.own_files import write_text
+
+    write_text(out_html, rendered)
     info(logger, "viz_plan_ok", out=out_html, actions=len(actions))
 
 

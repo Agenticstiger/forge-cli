@@ -225,8 +225,12 @@ def build_output_exposes(
                 by_stage_name.setdefault(expose_id, expose)  # type: ignore[arg-type]
         return [by_stage_name[n] for n in dict.fromkeys(stage_outputs) if n in by_stage_name]
     # An expose that declares an outside producer is not one this build writes: it is left out
-    # of the guess, so a build that names no outputs still writes the exposes beside it.
-    exposes = [e for e in exposes if not declares_external_producer(e)]
+    # of the guess, so a build that names no outputs still writes the exposes beside it. A
+    # ``kind: data_profile`` expose is never one either: it holds statistics a profile run
+    # writes, never a build's rows (``fluid_build.data_profile``).
+    exposes = [
+        e for e in exposes if not declares_external_producer(e) and e.get("kind") != "data_profile"
+    ]
     if len(exposes) > 1:
         raise BuildOutputsError(
             code="build_outputs_undeclared",
@@ -393,6 +397,26 @@ def trigger_type_of(build: Mapping[str, Any]) -> str:
     if kind is None:
         return "manual"
     return kind.strip().lower() if isinstance(kind, str) else str(kind)
+
+
+#: The ``execution.trigger.type`` values no scheduler of forge's starts: a person, another
+#: system, or a timetable Airflow itself owns. ``generate schedule`` writes no DAG for them.
+UNSCHEDULED_TRIGGER_TYPES = frozenset({"manual", "event", "timetable"})
+
+
+def unscheduled_trigger_type(build: Mapping[str, Any]) -> Optional[str]:
+    """The build's ``execution.trigger.type`` when it declares one of
+    :data:`UNSCHEDULED_TRIGGER_TYPES`, else ``None``.
+
+    Unlike :func:`trigger_type_of`, which reads a missing trigger as ``manual``, this answers
+    only for a trigger the contract states: a build with none keeps the synthesized default
+    schedule, a build that says ``manual`` opts out of it."""
+    execution = build.get("execution")
+    trigger = execution.get("trigger") if isinstance(execution, Mapping) else None
+    kind = trigger.get("type") if isinstance(trigger, Mapping) else None
+    if isinstance(kind, str) and kind.strip().lower() in UNSCHEDULED_TRIGGER_TYPES:
+        return kind.strip().lower()
+    return None
 
 
 def is_continuous_build(build: Mapping[str, Any]) -> bool:
@@ -965,9 +989,9 @@ def consumes_to_canonical_ports(
         if not consume_id:
             if logger is not None:
                 logger.warning(
-                    "Skipping consumes[%d]: missing required 'exposeId' field (keys=%s)",
+                    "Skipping consumes[%d]: missing required 'exposeId' field (%d keys)",
                     index,
-                    sorted(consume.keys()),
+                    len(consume),
                 )
             continue
 
@@ -1225,9 +1249,9 @@ def builds_to_canonical_input_ports(
             if logger is not None:
                 logger.warning(
                     "Skipping builds[%d].properties.source: missing 'kind' "
-                    "(can't derive source system id, keys=%s)",
+                    "(can't derive source system id, %d keys)",
                     build_index,
-                    sorted(source.keys()),
+                    len(source),
                 )
             continue
 

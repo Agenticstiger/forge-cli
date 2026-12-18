@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import FrameType
-from typing import Any, Optional, Set, Union
+from typing import Any, List, Optional, Set, Union
 
 from fluid_build._path_policy import FORBIDDEN_PATHS
 
@@ -118,9 +118,9 @@ class SecurePathValidator:
 
         path_obj = Path(path).resolve()
 
-        # Security validations
+        # Security validations: where the path leads, then its directory as named
         self._validate_path_security(path_obj, "write")
-        self._validate_output_directory(path_obj)
+        self._validate_output_directory(Path(os.path.abspath(path)))
 
         return path_obj
 
@@ -265,12 +265,21 @@ class SecurePathValidator:
                 )
 
     def _validate_output_directory(self, path: Path) -> None:
-        """Validate output directory is safe and writable"""
+        """Make the output's directory and check that a new file can be made in it.
+
+        ``path`` is the path as named. Its directory is reached as forge's writers reach it
+        (``util/own_files``): below the working folder, a folder link that leads outside it is
+        refused before anything is made where it leads.
+        """
+        from fluid_build.util.own_files import OwnFileRefused, make_folder
+
         parent_dir = path.parent
 
         # Ensure parent directory exists or can be created
         try:
-            parent_dir.mkdir(parents=True, exist_ok=True)
+            make_folder(path)
+        except OwnFileRefused as e:
+            raise output_path_leads_outside(e, path)
         except PermissionError:
             raise FluidCLIError(
                 1,
@@ -283,11 +292,14 @@ class SecurePathValidator:
                 ],
             )
 
-        # Test write permissions
-        test_file = parent_dir / f".fluid_write_test_{os.getpid()}"
+        # Test write permissions with a new file of an unpredictable name, made exclusively:
+        # a link left at a predictable name is never written through.
         try:
-            test_file.write_text("test", encoding="utf-8")
-            test_file.unlink()
+            import tempfile
+
+            fd, probe = tempfile.mkstemp(prefix=".fluid_write_test_", dir=parent_dir)
+            os.close(fd)
+            os.unlink(probe)
         except Exception as e:
             raise FluidCLIError(
                 1,
@@ -309,6 +321,25 @@ class SecurePathValidator:
 # CLI-path helper below widens the extension allowlist for exactly these
 # pipeline inputs without loosening the generic file-read surface.
 _BUNDLE_EXTENSIONS = (".tgz", ".tar.gz")
+
+
+def output_path_leads_outside(
+    refused: OSError, path: Union[str, Path], *, suggestions: Optional[List[str]] = None
+) -> FluidCLIError:
+    """The error for an output ``path`` that ``util/own_files`` refused to reach: a folder link
+    on the way leads outside the working folder (``refused`` says which). ``suggestions``
+    replaces the fixes for a path the operator does not name directly."""
+    return FluidCLIError(
+        1,
+        "output_path_leads_outside",
+        str(refused),
+        context={"path": str(path)},
+        suggestions=suggestions
+        or [
+            "Remove the link, or point it at a folder inside the working folder",
+            "Name the folder the link leads to directly, as an absolute path",
+        ],
+    )
 
 
 def validate_cli_path(
@@ -357,7 +388,8 @@ def validate_cli_path(
             forbidden-path, depth and symlink rules still apply.
 
     Returns:
-        The resolved, validated :class:`pathlib.Path`.
+        The resolved, validated :class:`pathlib.Path` for a read; for a write, the path as
+        named (absolute), after the place it resolves to is validated.
 
     Raises:
         FluidCLIError: on traversal (``..``), Windows device/UNC
@@ -417,9 +449,13 @@ def validate_cli_path(
                 validator._validate_file_extension(resolved)
                 validator._validate_file_size(resolved)
     else:
-        # Write target — confirm the parent directory is creatable and
-        # writable (mirrors ``validate_output_path``).
-        validator._validate_output_directory(resolved)
+        # The place the path leads to is what was validated; the caller writes the path as
+        # named, so a writer that never writes through a link (``util/own_files``) replaces a
+        # link at the name rather than writing where it leads. Its directory is made and
+        # checked as named too (mirrors ``validate_output_path``).
+        named = Path(os.path.abspath(path))
+        validator._validate_output_directory(named)
+        return named
 
     return resolved
 
@@ -497,29 +533,20 @@ class SecureFileOperations:
     def write_file_safe(
         self, path: Union[str, Path], content: str, file_type: str = "output"
     ) -> None:
-        """Safely write a file with validation and atomic operations"""
+        """Safely write a file with validation.
+
+        The place the path leads to is validated, and the file is written at the path as
+        named (``util/own_files``): a link at the name is replaced, not written through, and a
+        folder link below the working folder that leads outside it is refused.
+        """
         validated_path = self.validator.validate_output_path(path, file_type)
-
-        # Use atomic write for safety
-        temp_file = None
         try:
-            # Create temporary file in same directory
-            temp_file = validated_path.with_suffix(f".tmp.{os.getpid()}")
-            temp_file.write_text(content, encoding="utf-8")
+            from fluid_build.util.own_files import write_text
 
-            # Atomic move
-            temp_file.replace(validated_path)
-
+            write_text(path, content)
             self.logger.info(f"Safely wrote {file_type}: {validated_path}")
 
         except Exception as e:
-            # Clean up temp file
-            if temp_file and temp_file.exists():
-                try:
-                    temp_file.unlink()
-                except OSError:
-                    pass
-
             raise FluidCLIError(
                 1,
                 "file_write_failed",

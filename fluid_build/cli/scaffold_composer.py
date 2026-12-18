@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import shlex
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .._console import cprint
 from ..providers.common.codegen_utils import (
@@ -17,7 +17,7 @@ from ..providers.common.codegen_utils import (
     py_str_literal,
     sanitize_identifier,
 )
-from ..util.contract import is_unscheduled_build
+from ..util.contract import is_unscheduled_build, unscheduled_trigger_type
 from ._acquisition_stage_ext import _validate_cron as _validate_cron_grammar
 from ._common import CLIError, load_contract_with_overlay
 from ._logging import info
@@ -174,11 +174,12 @@ def _extract_cron(c: dict) -> object:
     """Pull the trigger cron of the first build a scheduler starts, from the
     normalized ``builds: [...]`` list or the legacy singular ``build: {...}``
     mapping. A build no scheduler starts (a Flink job, or a continuous trigger:
-    :func:`~fluid_build.util.contract.is_unscheduled_build`) is skipped, so a
-    cron it carries for its own platform does not schedule this DAG. Returns
-    the default daily cron when absent."""
+    :func:`~fluid_build.util.contract.is_unscheduled_build`), or one that
+    declares a manual, event or timetable trigger, is skipped, so a cron it
+    carries for its own platform or for a run by hand does not schedule this DAG.
+    Returns the default daily cron when absent."""
     for b in _builds(c):
-        if is_unscheduled_build(b):
+        if is_unscheduled_build(b) or unscheduled_trigger_type(b):
             continue
         cron = ((b.get("execution") or {}).get("trigger") or {}).get("cron")
         if cron is not None:
@@ -202,18 +203,26 @@ def _wrote_dag(dag_path: str, dag_id: str) -> bool:
     )
 
 
-def _report_nothing_to_schedule(dag_path: str, dag_id: str, *, keepalive: bool = False) -> None:
+def _report_nothing_to_schedule(
+    dag_path: str, dag_id: str, *, keepalive: bool = False, reasons: Optional[List[str]] = None
+) -> None:
     """Say why no DAG is written, as ``fluid generate schedule`` does, and name
     a DAG this command wrote for the product before: left in place, it keeps
     scheduling the product wherever it was deployed. A file of the same name
     that it did not write is someone else's, and is not mentioned. With
     ``keepalive``, a stream declares ``execution.retries``: say which command
     writes the DAG that keeps it running."""
-    cprint(
-        "Every build runs outside forge-cli (a Flink job, for example), as a stream that fluid "
-        "apply keeps running, or continuously (trigger.type: continuous), so there is nothing "
-        "to schedule. No DAG written."
-    )
+    if reasons:
+        cprint(
+            f"No build needs a DAG, so there is nothing to schedule: {'; '.join(reasons)}. "
+            "No DAG written."
+        )
+    else:
+        cprint(
+            "Every build runs outside forge-cli (a Flink job, for example), as a stream that "
+            "fluid apply keeps running, or continuously (trigger.type: continuous), so there is "
+            "nothing to schedule. No DAG written."
+        )
     if keepalive:
         cprint(
             "A stream that declares execution.retries gets a keepalive DAG from fluid generate "
@@ -253,6 +262,7 @@ def run(args, logger: logging.Logger) -> int:
         # stream running, so here a stream with execution.retries is outside too.
         from fluid_build.schedulers.airflow.fluid_apply import (
             has_explicit_tasks,
+            nothing_to_schedule,
             runs_only_outside_schedulers,
         )
 
@@ -260,6 +270,12 @@ def run(args, logger: logging.Logger) -> int:
             dag_path = os.path.join(os.path.abspath(args.out_dir), f"{dag_id}.py")
             kept_alive = not runs_only_outside_schedulers(c)
             _report_nothing_to_schedule(dag_path, dag_id, keepalive=kept_alive)
+            return 0
+        # The builds a person, an event or a timetable starts are no more a DAG's to run here.
+        held = nothing_to_schedule(c, keepalive=False)
+        if held and not has_explicit_tasks(c):
+            dag_path = os.path.join(os.path.abspath(args.out_dir), f"{dag_id}.py")
+            _report_nothing_to_schedule(dag_path, dag_id, reasons=held)
             return 0
         cron = _validate_cron(_extract_cron(c))
         # SECURITY (shell + Python-literal injection): the contract path is
@@ -274,25 +290,25 @@ def run(args, logger: logging.Logger) -> int:
         provider = sanitize_identifier("gcp")
         validate_cmd, plan_cmd, apply_cmd = _build_pipeline_bash_commands(contract_path, provider)
         out_dir = os.path.abspath(args.out_dir)
-        os.makedirs(out_dir, exist_ok=True)
         path = os.path.join(out_dir, f"{dag_id}.py")
         # Defence in depth: confirm the write target stays inside ``out_dir`` even
-        # though ``dag_id`` is already a safe component. The file may be a link,
-        # and ``open`` writes where a link leads, so the place checked is the one
-        # opened: the path with every link followed, against ``out_dir`` the same way.
+        # though ``dag_id`` is already a safe component.
         target = os.path.realpath(path)
         if os.path.commonpath([os.path.realpath(out_dir), target]) != os.path.realpath(out_dir):
             raise ValueError(f"refusing to write DAG outside out_dir: {path!r}")
-        with open(target, "w", encoding="utf-8") as f:
-            f.write(
-                DAG_TMPL.format(
-                    dag_id=py_str_literal(dag_id),
-                    cron=py_str_literal(cron),
-                    validate_cmd=validate_cmd,
-                    plan_cmd=plan_cmd,
-                    apply_cmd=apply_cmd,
-                )
-            )
+        from fluid_build.util.own_files import write_text
+
+        # Written at its name in out_dir, never through a link (util/own_files).
+        write_text(
+            path,
+            DAG_TMPL.format(
+                dag_id=py_str_literal(dag_id),
+                cron=py_str_literal(cron),
+                validate_cmd=validate_cmd,
+                plan_cmd=plan_cmd,
+                apply_cmd=apply_cmd,
+            ),
+        )
         info(logger, "composer_dag_written", path=path)
         return 0
     except Exception as e:

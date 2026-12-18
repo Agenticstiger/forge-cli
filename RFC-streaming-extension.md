@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Draft / proposed — **spike-validated** (observed green run, §14) |
+| **Status** | Accepted, partly built (2026-12-17). Built, all first released in v0.9.0: the §9 plan (#262, #264, #266, #267, #268, #270, #280), the Debezium Server sink (#284) and Confluent Tableflow (#285); schema 0.7.5, stable. **v2, change data capture (§16):** `sink.changes` (schema 0.7.7 preview) applies inserts, updates and deletes through the embedded Debezium Server sink; Kafka Connect still refuses `streamingSink.upsertMode`, since Apache Iceberg's sink appends every record. **Not built:** the rest of what §3 and §4 defer. The plan-time small-files advisory is not built. Compaction is no longer advisory only: contract-declared Iceberg maintenance runs it with `fluid apply --mode maintain` (#1057, v0.38.0; #1068, v0.39.0). |
 | **Scope** | `fluid` CLI (`fluid_build/`) — streaming build-runners + AWS provider |
 | **Created** | 2026-06-21 |
 | **Owner** | _assign via GitHub_ |
@@ -100,7 +100,7 @@ schema-level Iceberg-table surface, no routing/exactly-once ergonomics.
 
 **Non-goals (v1)**
 - Reimplementing exactly-once / commit coordination / compaction (owned upstream).
-- CDC/upsert equality-deletes (deferred — see §4).
+- CDC/upsert equality-deletes (deferred, see §4; v2 applies change events through the embedded Debezium Server sink, §16).
 - REST/GCP catalogs end-to-end (Glue-first — see §4).
 - A forge-managed compaction subsystem (advisory-only — see §4).
 
@@ -313,7 +313,7 @@ seam (`cli/plan.py`, after action-type parse, before `plan.json` serialization):
    `warehouse + region + io-impl`; reject `type` and `catalog-impl` both set.
 2. **io-impl-required** — object-store warehouse (`s3://`, `gs://`, `abfss://`)
    must carry `io-impl` (the #1 "works in REST demo, fails on Glue" trap).
-3. **`upsertMode` is rejected** in v1 (deferred — §4).
+3. **`upsertMode` is rejected**: Apache Iceberg's Kafka Connect sink appends every record (through 1.12.0). Change events are applied by the embedded Debezium Server sink (§16).
 4. **Dynamic routing** requires `routeField`; mixed-mode topics rejected.
 5. **Build→expose join (first-class)** — a streaming build with
    `sink.format=iceberg` must reference, via `build.outputs`/`exposeId`, an
@@ -691,6 +691,95 @@ contract-*reversible* only; the **data layer is not free to move**
 `aws_glue` catalog integration (`byob_aws` only) + determinism/credential-free
 unit tests → `F3` `FLUID_IAC_LIVE_CONFLUENT=1` tier-3 test + `fluid-iactest-*`
 sweep (mirrors the existing `FLUID_IAC_LIVE_{AWS,GCP,SNOWFLAKE}` gates).
+
+---
+
+## 16. v2: change data capture (2026-12-18)
+
+A change-data-capture build's Iceberg table can now hold the source's current rows instead of
+one row per change event.
+
+### 16.1 What was found
+
+- Apache Iceberg's Kafka Connect sink does not apply change events. Its documentation through
+  1.12.0 (2026-09-30) says "The sink does not apply CDC operations, so every record is
+  appended". The two upstream attempts to add upsert and delete (apache/iceberg#14797, #15499)
+  closed unmerged. apache/iceberg#18003 is part 1 of 4 of a series that adds them without
+  committing equality deletes: the coordinator converts them to deletion vectors, because the
+  v4 table spec forbids writing new equality deletes. Until that series ships there is nothing
+  for forge to configure on Kafka Connect, so `streamingSink.upsertMode` stays refused.
+- The embedded Debezium Server Iceberg sink forge already launches
+  (memiiso/debezium-server-iceberg, Apache-2.0, 1.3.0.Final) applies them: `upsert=true` keys
+  each event on the CDC message key (the source table's primary key) and
+  `upsert-keep-deletes=false` removes deleted rows. It creates format version 3 tables by
+  default. In upsert mode each commit is a row delta with an equality delete for every key it
+  writes (observed live with 1.3.0.Final, §16.4).
+- Up to this change forge's deriver turned `upsert` on whenever `metadata.primaryKey` was set,
+  and left the sink's default of keeping deleted rows (a soft delete with a `__deleted`
+  column). No bundled schema declares `metadata.primaryKey`, so a contract that passed
+  `fluid validate` never reached that rule.
+
+### 16.2 The contract
+
+`builds[].properties.sink.changes` (0.7.7 preview), one of:
+
+| Value | The table |
+| --- | --- |
+| `append` | every change event is a row |
+| `apply` | inserts, updates and deletes are applied by the table's key; deleted rows are removed |
+
+The sink keys each event on the CDC message key, the source table's primary key. The contract
+says the table has one with the primary-key shapes forge reads elsewhere
+(`util.contract.column_is_key`, without its `unique` shapes): a column of the written expose
+with `semanticType: primary_key` or `identifier`, or `labels.constraint: primary_key`. The two must name the same columns, and forge cannot check
+that: the embedded server reads the source key from the database when it runs, and the
+contract gives no way to read it at plan time (its source config has no key override). If they
+differ, the sink applies each change by the source's key, not by the columns the contract
+names. A source table without a primary key gives events with no key, and the sink appends
+them even under `apply`.
+
+On a 0.7.7 contract, `fluid validate`, the runner's preflight and the plan gate
+(`sink_changes_refused`) refuse:
+
+1. A derived embedded Debezium Iceberg sink that writes an expose with a key column and
+   declares no `changes`: appending changes to a keyed table would duplicate every changed row
+   without a word, so the contract must choose.
+2. `apply` when a table the sink writes has no key column (each one needs its own): the sink
+   appends to a table whose source has no primary key. A `unique` column is not the key.
+3. `apply` on any build that would not read it: Kafka Connect, a bring-your-own Debezium build,
+   any other engine.
+4. `changes` beside a hand-written `debezium.server.sink.config` that forge does not derive, and
+   an override in that config that sets a key `changes` decides: `upsert` and
+   `upsert-keep-deletes`, and under `apply` also `create-identifier-fields`,
+   `nested-as-variant`, `allow-field-addition` and `upsert-op-field`. Each of those can create
+   or keep a table without identifier fields, and the sink then falls back to appending
+   without an error.
+
+A contract older than 0.7.7 cannot declare `changes` and keeps what it had, with no new
+refusal: the runner's implicit upsert from `metadata.primaryKey`, with soft deletes.
+
+`apply` writes equality deletes: the sink commits an equality delete for every key it writes,
+on its default format 3 table too. A reader of the table must support equality deletes (Spark,
+Trino, Flink and DuckDB do; PyIceberg does not yet), and compaction folds them into the data
+files. forge's one PyIceberg reader of a table's files, the local provider's Iceberg publish
+(`providers/local/_iceberg_pyiceberg.py`), refuses a table whose current snapshot holds them,
+before it writes. Upstream is moving away from them (the v4 table spec does not allow new
+ones), so this is the part to revisit when the sink can write deletion vectors for an upsert.
+Soft deletes are not offered under `changes`.
+
+### 16.3 What "exactly once" means here
+
+Debezium Server delivers at least once: it stores the source offset after the Iceberg commit,
+so a crash between the two replays the batch. With `apply` each event is applied by its key,
+so a replayed batch leaves the table as it was: every change is applied once to the table's
+state, though not delivered once. With `append` a replay duplicates rows, as before.
+
+### 16.4 Tested
+
+Unit: `tests/build_runners/test_sink_changes.py`. Live, local Docker: Postgres with logical
+replication, the Debezium Server Iceberg sink forge launches, an Iceberg REST catalog on
+S3-compatible storage. Inserts, updates, deletes and a primary-key change, the server killed
+mid-stream and started again, then the table read back and compared with the source.
 
 ---
 

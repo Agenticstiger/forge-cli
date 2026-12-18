@@ -7,8 +7,8 @@ domain: telco
 metadata:
   layer: Gold
   owner:
-    team: bizlab
-    email: bizlab@example.com
+    team: library
+    email: library@example.com
 
 consumes:
   - productId: compat.telco.subscriber_usage_072

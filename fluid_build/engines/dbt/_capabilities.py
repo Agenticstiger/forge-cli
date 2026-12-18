@@ -68,6 +68,10 @@ FRESHNESS_CONFIG_FLOOR: Tuple[int, int, int] = (1, 10, 5)
 #: ``arguments:``-nested generic-test inputs are a compile error below this
 #: version (1.10.5 introduces them behind a flag that defaults off).
 TEST_ARGUMENTS_FLOOR: Tuple[int, int, int] = (1, 10, 8)
+#: ``config.latest_version_pointer`` (the view dbt makes under a versioned model's own name,
+#: on by default in v2) is read from this version: measured on 1.12.7 and 1.12.8, and below
+#: 1.12 dbt has no such view.
+LATEST_VERSION_POINTER_FLOOR: Tuple[int, int, int] = (1, 12, 7)
 
 _VERSION_RE = re.compile(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?")
 
@@ -100,6 +104,8 @@ class DbtCapabilities:
     #: Put source ``freshness``/``loaded_at_field`` under ``config:``
     #: (dbt >= 1.10.5, or v2).
     config_scoped_source_freshness: bool = False
+    #: Read ``config.latest_version_pointer`` (dbt >= 1.12.7, or v2).
+    latest_version_pointer: bool = False
 
 
 #: What forge emits when it cannot tell which engine will run the project.
@@ -109,7 +115,9 @@ class DbtCapabilities:
 LEGACY = DbtCapabilities()
 
 #: Everything the v2 engine requires.
-MODERN = DbtCapabilities(nest_test_arguments=True, config_scoped_source_freshness=True)
+MODERN = DbtCapabilities(
+    nest_test_arguments=True, config_scoped_source_freshness=True, latest_version_pointer=True
+)
 
 
 def resolve_dbt_capabilities(flavor: Optional[str], version: str) -> DbtCapabilities:
@@ -130,4 +138,5 @@ def resolve_dbt_capabilities(flavor: Optional[str], version: str) -> DbtCapabili
     return DbtCapabilities(
         nest_test_arguments=parsed >= TEST_ARGUMENTS_FLOOR,
         config_scoped_source_freshness=parsed >= FRESHNESS_CONFIG_FLOOR,
+        latest_version_pointer=parsed >= LATEST_VERSION_POINTER_FLOOR,
     )

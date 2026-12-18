@@ -42,6 +42,7 @@ from typing import Any, Collection, Dict, Iterator, List, Mapping, Optional, Seq
 from fluid_build._contract_loader import CLIError
 from fluid_build.cli.console import cprint_literal
 from fluid_build.iac.adoption import declared_resources
+from fluid_build.iac.module import write_module
 from fluid_build.iac.table_hold import ALLOW_ICEBERG_UPDATE_FLAG, TableHold
 
 from ._logging import warn
@@ -126,8 +127,9 @@ def to_hold(args: Any, updates: Mapping[str, Held]) -> Dict[str, Held]:
 
 def hold_still(module_path: Path, held: Mapping[str, Held]) -> bool:
     """Add each held table's attributes to its ``ignore_changes`` in the module at
-    ``module_path``, for this run's plan only (the module is written again on every run).
-    Returns whether there was anything to hold."""
+    ``module_path``, for this run's plan only (the module is written again on every run,
+    where it is named: ``iac.module.write_module``). Returns whether there was anything to
+    hold."""
     if not held:
         return False
     document = json.loads(module_path.read_text(encoding="utf-8"))
@@ -142,7 +144,7 @@ def hold_still(module_path: Path, held: Mapping[str, Held]) -> bool:
         lifecycle["ignore_changes"] = ignored + [
             attribute for attribute in entry.hold.attributes if attribute not in ignored
         ]
-    module_path.write_text(json.dumps(document, indent=2), encoding="utf-8")
+    write_module(module_path, json.dumps(document, indent=2))
     return True
 
 

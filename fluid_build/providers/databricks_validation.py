@@ -381,6 +381,14 @@ class DatabricksValidationProvider(ValidationProvider):
         catalog cannot stand in for the product's own. Raises ``LookupError`` saying
         why when there is no such table, or more than one.
         """
+        from fluid_build.util.column_reference import reference_refusal
+
+        # The tag lookup takes the whole head as the product id, so that is what must be in
+        # the contract's scope (``reference_scope`` in the config; without one, a rule reads no
+        # other product), before any statement runs.
+        why = reference_refusal(self.config.get("reference_scope"), product_id)
+        if why is not None:
+            raise LookupError(why)
         key = (product_id, column.lower(), (prefer_catalog or "").lower())
         if key not in self._references:
             try:

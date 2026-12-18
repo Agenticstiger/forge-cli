@@ -50,7 +50,7 @@ try:
 except ImportError:
     RICH_AVAILABLE = False
 
-from ._common import CLIError
+from ._common import CLIError, print_cli_error_to_stderr, write_report
 
 COMMAND = "market"
 
@@ -834,6 +834,19 @@ def build_search_filters(args) -> SearchFilters:
     return filters
 
 
+def _write_results(path: str, content: str, logger: logging.Logger) -> int:
+    """Write the JSON results at ``path``, where it is named (``util/own_files``)."""
+    try:
+        write_report(path, content)
+    except CLIError as refused:  # a folder link that leads outside the working folder
+        return print_cli_error_to_stderr(refused)
+    except Exception as e:
+        logger.error(f"Failed to write output file: {e}")
+        return 1
+    logger.info(f"📄 Results written to {path}")
+    return 0
+
+
 def generate_output(
     products: List[DataProductMetadata], args, console: Optional[Console], logger: logging.Logger
 ) -> int:
@@ -843,15 +856,8 @@ def generate_output(
     if args.format == "json":
         output_content = format_json_output(products)
         if args.output:
-            try:
-                with open(args.output, "w", encoding="utf-8") as f:
-                    f.write(output_content)
-                logger.info(f"📄 Results written to {args.output}")
-            except Exception as e:
-                logger.error(f"Failed to write output file: {e}")
-                return 1
-        else:
-            cprint(output_content)
+            return _write_results(args.output, output_content, logger)
+        cprint(output_content)
         return 0
 
     if not products:

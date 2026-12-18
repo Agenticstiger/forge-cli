@@ -5,23 +5,22 @@
 
 Exports FLUID contracts to industry-standard data product formats.
 
-**Bitol Open Data Product Standard v1.0.0 is the center-stage ODPS in this
-codebase.** The Linux Foundation / ODPI ODPS Specification v4.1 is supported
-as a secondary, opt-in target for catalogs that require it.
+Two standards share the initials ODPS: Bitol's Open Data Product Standard
+v1.0.0 and the Open Data Product Specification v4.1 (Linux Foundation). They are
+different documents with different schemas, and each has its own format name
+here.
 
 Supported formats:
-    odps        Bitol Open Data Product Standard v1.0.0 (bare product YAML;
-                the canonical, default ODPS in this codebase)
-    odps-bitol  Explicit alias of ``odps`` — same Bitol v1.0.0 output
+    odps        Bitol's Open Data Product Standard v1.0.0 (bare product YAML);
+                the short name for ``odps-bitol``
+    odps-bitol  Bitol's Open Data Product Standard v1.0.0, same output as ``odps``
     odcs        Open Data Contract Standard v3.1 (Bitol.io) — per-port
-    odps-v4.1   Open Data Product Specification v4.1 (Linux Foundation /
-                ODPI) — secondary back-pocket option, JSON output
-    opds        Deprecated letter-swap alias of ``odps-v4.1`` — emits the
-                LF/ODPI v4.1 JSON (historical default of this flag)
+    odps-v4.1   Open Data Product Specification v4.1 (Linux Foundation), JSON
+    opds        Deprecated alias of ``odps-v4.1``
 
 Usage:
-    fluid generate standard contract.fluid.yaml --format odps           # Bitol
-    fluid generate standard contract.fluid.yaml --format odps-v4.1      # LF/ODPI
+    fluid generate standard contract.fluid.yaml --format odps-bitol
+    fluid generate standard contract.fluid.yaml --format odps-v4.1
     fluid generate standard --list
 """
 
@@ -30,6 +29,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import sys
 
 from fluid_build.cli.console import cprint
 from fluid_build.cli.console import error as console_error
@@ -39,17 +39,23 @@ from ._common import CLIError, load_contract_with_overlay, write_json
 from ._export_env import resolve_for_export
 from ._logging import info
 
-# Ordered Bitol-first. The dispatcher reads the leading entry as the
-# canonical-ODPS default; the LF/ODPI v4.1 spec sits behind its explicit
-# ``odps-v4.1`` key and the historical ``opds`` letter-swap alias.
+
+def _write_text(path: str, text: str) -> None:
+    """Write an export at ``path``, never through a link (``util/own_files``, imported when
+    used so the CLI's start stays light)."""
+    from fluid_build.util.own_files import write_text
+
+    write_text(path, text)
+
+
+# ``odps`` and ``odps-bitol`` write Bitol's standard, ``odps-v4.1`` writes the
+# Specification, and ``opds`` is a deprecated alias of ``odps-v4.1``.
 SUPPORTED_FORMATS = ["odps", "odps-bitol", "odcs", "odps-v4.1", "opds"]
 
-# Format aliases that resolve to a canonical key. ``opds`` is the historical
-# letter-swap of the LF/ODPI spec name (``ODPS`` v4.1) — it has always meant
-# "the LF/ODPI export" in this codebase, so it resolves to ``odps-v4.1`` (NOT
-# the new Bitol-default ``odps``) so back-compat callers keep getting the
-# spec they actually consume. ``odps-bitol`` is an explicit alias of ``odps``
-# for callers that want the disambiguation in their CI logs.
+# Format aliases that resolve to a key the dispatcher knows. ``opds`` is the
+# historical letter-swap of ``odps``; it has always written the Open Data Product
+# Specification v4.1, so it resolves to ``odps-v4.1`` and not to ``odps``, which
+# is Bitol's standard. ``odps-bitol`` is the long spelling of ``odps``.
 FORMAT_ALIASES = {
     "odps-bitol": "odps",  # explicit, no deprecation warning
 }
@@ -69,27 +75,25 @@ def register_subcommand(subparsers: argparse._SubParsersAction):
     """Register as a subcommand of ``fluid generate``."""
     p = subparsers.add_parser(
         "standard",
-        help="Export to data product standards (Bitol ODPS = default; ODCS; LF/ODPI v4.1 opt-in)",
+        help="Export to data product standards (ODPS Bitol v1.0.0, ODPS v4.1, ODCS)",
         description=(
             "Export a FLUID contract to an industry-standard data product format.\n\n"
-            "Two distinct standards share the ODPS acronym — Bitol's Open Data\n"
-            "Product STANDARD v1.0.0 (the center-stage default here) and the LF/ODPI\n"
-            "Open Data Product SPECIFICATION v4.1 (a secondary opt-in target):\n\n"
+            "Two standards share the initials ODPS: Bitol's Open Data Product\n"
+            "Standard v1.0.0 and the Open Data Product Specification v4.1\n"
+            "(Linux Foundation).\n\n"
             "Supported formats:\n"
-            "  odps        Bitol ODPS v1.0.0 — bare product YAML (default ODPS)\n"
-            "  odps-bitol  Explicit alias of ``odps`` (same Bitol v1.0.0 output)\n"
+            "  odps        Short name for odps-bitol (same output)\n"
+            "  odps-bitol  Bitol's Open Data Product Standard v1.0.0, bare product YAML\n"
             "  odcs        Open Data Contract Standard v3.1 (Bitol.io), or v3.2 with\n"
             "              --odcs-version 3.2.0; per-port\n"
-            "  odps-v4.1   LF/ODPI Open Data Product Specification v4.1 — JSON,\n"
-            "              opt-in back-pocket option for LF-aligned catalogs\n"
-            "  opds        Deprecated letter-swap alias of ``odps-v4.1`` (historical\n"
-            "              default of this flag; emits the same LF/ODPI v4.1 JSON)\n"
+            "  odps-v4.1   Open Data Product Specification v4.1 (Linux Foundation), JSON\n"
+            "  opds        Deprecated alias of odps-v4.1 (same output)\n"
         ),
         epilog="""Examples:
-  # Bitol ODPS (the canonical, default export):
-  fluid generate standard contract.fluid.yaml --format odps
+  # Bitol's Open Data Product Standard v1.0.0:
+  fluid generate standard contract.fluid.yaml --format odps-bitol
 
-  # LF/ODPI ODPS v4.1 (opt-in):
+  # The Open Data Product Specification v4.1 (Linux Foundation):
   fluid generate standard contract.fluid.yaml --format odps-v4.1 -o out.json
 
   fluid generate standard --list
@@ -146,11 +150,11 @@ def run(args, logger: logging.Logger) -> int:
 
 def _format_description(fmt: str) -> str:
     descriptions = {
-        "odps": "Bitol Open Data Product Standard v1.0.0 (default, center-stage)",
-        "odps-bitol": "Explicit alias of 'odps' (Bitol ODPS v1.0.0)",
+        "odps": "Short name for 'odps-bitol' (Bitol's Open Data Product Standard v1.0.0)",
+        "odps-bitol": "Bitol's Open Data Product Standard v1.0.0",
         "odcs": "Open Data Contract Standard v3.1 (Bitol.io; v3.2 with --odcs-version), per exposed port",
-        "odps-v4.1": "LF/ODPI Open Data Product Specification v4.1 (opt-in)",
-        "opds": "Deprecated letter-swap alias of 'odps-v4.1' (LF/ODPI v4.1 JSON)",
+        "odps-v4.1": "Open Data Product Specification v4.1 (Linux Foundation), JSON",
+        "opds": "Deprecated alias of 'odps-v4.1'",
     }
     return descriptions.get(fmt, fmt)
 
@@ -172,9 +176,9 @@ def _export_format(fmt: str, contract_path: str, args, logger: logging.Logger) -
         # Banner goes to STDERR so users piping the exporter's stdout to a
         # file (`... > out.json`) get clean JSON without the warning bleed.
         console_error(
-            f"WARNING: --format {fmt} is a deprecated letter-swap alias of "
-            f"--format {canonical} (LF/ODPI ODPS v4.1 JSON). The canonical Bitol "
-            f"ODPS v1.0.0 export is --format odps."
+            f"WARNING: --format {fmt} is a deprecated alias of --format {canonical} "
+            f"(the Open Data Product Specification v4.1, Linux Foundation). "
+            f"Bitol's Open Data Product Standard v1.0.0 is --format odps-bitol."
         )
         fmt = canonical
     elif fmt in FORMAT_ALIASES:
@@ -215,17 +219,51 @@ def _export_odps_v4_1(contract_path: str, env, out: str, logger: logging.Logger)
     rendered = provider.render(c)
 
     # Unwrap the provider's ``{opds_version, generator, ..., artifacts: {...}}``
-    # envelope so the on-disk file is the canonical bare ODPS v4.1 doc.
+    # envelope so the on-disk file is the bare ODPS v4.1 doc.
     payload = rendered.get("artifacts", rendered) if isinstance(rendered, dict) else rendered
 
-    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     write_json(out, payload)
     info(logger, "generate_standard_odps_v4_1_ok", out=out)
     # Every format confirms what it wrote and where. Three of the five used to
     # write the file and print nothing at all, which is indistinguishable from
     # a no-op — including on the documented default (`--format odps`).
-    cprint(f"✓ Wrote 1 ODPS v4.1 (LF/ODPI) doc to {out}")
+    validation = rendered.get("validation") if isinstance(rendered, dict) else None
+    if isinstance(validation, dict) and not validation.get("valid", True):
+        _print_stderr(
+            f"✗ {out} does not conform to the {_ODPS_SPEC_NAME}: "
+            f"{_first_error(validation.get('errors') or [])}"
+        )
+        return 1
+    cprint(f"✓ Wrote 1 {_ODPS_SPEC_NAME} doc to {out}")
     return 0
+
+
+_ODPS_SPEC_NAME = "Open Data Product Specification v4.1"
+
+
+def _first_error(errors: list) -> str:
+    """The first validation error and how many more there are, on one line.
+
+    The validator reports at most ten errors and ends the list with a
+    ``... and N more errors`` entry; that count is added to the rest.
+    """
+    errors = [str(e) for e in errors]
+    extra = 0
+    if errors and errors[-1].startswith("... and "):
+        digits = "".join(ch for ch in errors[-1] if ch.isdigit())
+        extra = int(digits) if digits else 0
+        errors = errors[:-1]
+    if not errors:
+        return "see the document"
+    more = len(errors) - 1 + extra
+    return errors[0] + (f" (and {more} more)" if more else "")
+
+
+def _print_stderr(text: str) -> None:
+    """One redacted line on stderr (``cprint`` writes to stdout)."""
+    from fluid_build._console import _redact_error_str, _show_controls
+
+    sys.stderr.write(_show_controls(_redact_error_str(text)) + "\n")
 
 
 # Back-compat alias — earlier callers / tests may have imported these names.
@@ -281,29 +319,28 @@ def _export_odcs(
     # Directory mode: write one file per port.
     if out.endswith(os.sep) or os.path.isdir(out):
         out_dir = out.rstrip(os.sep)
-        os.makedirs(out_dir, exist_ok=True)
         # exposeId is document-controlled; gate it through the shared
         # provider path-safety helper so a foreign contract cannot name a
         # file outside out_dir. A schema-valid id is used verbatim.
-        from fluid_build.providers._path_safety import safe_output_path
+        from fluid_build.providers._path_safety import safe_filename_stem, safe_output_path
 
         written: list[str] = []
         for eid, doc in results:
-            path = str(
-                safe_output_path(out_dir, f"product.odcs.{eid}", ".yaml", fallback="product.odcs")
+            # Refuses a name that resolves outside out_dir; the file is written at the name in
+            # out_dir, not at the place a link there leads to.
+            safe_output_path(out_dir, f"product.odcs.{eid}", ".yaml", fallback="product.odcs")
+            path = os.path.join(
+                out_dir, f"{safe_filename_stem(f'product.odcs.{eid}', 'product.odcs')}.yaml"
             )
-            with open(path, "w", encoding="utf-8") as fh:
-                _yaml.safe_dump(doc, fh, default_flow_style=False, sort_keys=False)
+            _write_text(path, _yaml.safe_dump(doc, default_flow_style=False, sort_keys=False))
             written.append(path)
         info(logger, "generate_standard_odcs_ok", out=out_dir, ports=len(written))
         cprint(f"✓ Wrote {len(written)} ODCS {provider.odcs_version} doc(s) to {out_dir}/")
         return 0
 
     # Single-file mode: multi-document YAML stream (one ---block per port).
-    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     docs = [doc for _, doc in results]
-    with open(out, "w", encoding="utf-8") as fh:
-        _yaml.safe_dump_all(docs, fh, default_flow_style=False, sort_keys=False)
+    _write_text(out, _yaml.safe_dump_all(docs, default_flow_style=False, sort_keys=False))
     info(
         logger,
         "generate_standard_odcs_ok",
@@ -341,13 +378,9 @@ def _export_odps_bitol(contract_path: str, env, out: str, logger: logging.Logger
         bundle = provider.render(c)
         product = bundle["product"]
 
-        # ``os.path.dirname`` is "" for a bare file name like ``-o out.yaml``,
-        # and ``makedirs("")`` raises FileNotFoundError.
-        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
         import yaml as _yaml
 
-        with open(out, "w", encoding="utf-8") as f:
-            _yaml.safe_dump(product, f, default_flow_style=False)
+        _write_text(out, _yaml.safe_dump(product, default_flow_style=False))
         info(logger, "generate_standard_odps_bitol_ok", out=out)
         # Print the apiVersion actually written: ODPS_API_VERSION=v1.1.0 emits
         # a v1.1.0 document, and announcing v1.0.0 for it is simply wrong.
@@ -365,10 +398,7 @@ def _export_odps_bitol(contract_path: str, env, out: str, logger: logging.Logger
                 "x-fluidId": c.get("id"),
             },
         }
-        # Same empty-dirname guard as the try branch.
-        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-        with open(out, "w", encoding="utf-8") as f:
-            _yaml.safe_dump(odps_bitol, f, default_flow_style=False)
+        _write_text(out, _yaml.safe_dump(odps_bitol, default_flow_style=False))
         info(logger, "generate_standard_odps_bitol_ok", out=out, mode="fallback-skeleton")
         cprint(f"✓ Wrote 1 Bitol ODPS v1.0.0 doc to {out} (minimal skeleton)")
         return 0

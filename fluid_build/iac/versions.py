@@ -27,11 +27,13 @@ REQUIRED_TOFU_VERSION = ">= 1.12"
 PROVIDER_PINS: Dict[str, Dict[str, str]] = {
     "google": {"source": "hashicorp/google", "version": "~> 6.0"},
     "aws": {"source": "hashicorp/aws", "version": "~> 6.0"},
-    # Held below 2.24: that release changed the preview ``snowflake_table``
-    # resource (``column.nullable`` became ``column.not_null``), which the
-    # plugin does not emit yet. Moving to 2.24 changes the emitter and this pin
-    # together.
-    "snowflake": {"source": "snowflakedb/snowflake", "version": "~> 2.23.0"},
+    # Held to one minor, like Databricks: ``snowflake_table`` and
+    # ``snowflake_iceberg_table`` are preview resources whose schema moves between
+    # minors (2.24 replaced ``column.nullable`` with ``column.not_null`` and made the import id the
+    # quoted ``"db"."schema"."table"``). The checksums are in the committed lock
+    # (``iac/providers/locks/snowflake.terraform.lock.hcl``); a bump moves this
+    # pin and that lock together, after a live plan, apply and destroy.
+    "snowflake": {"source": "snowflakedb/snowflake", "version": "~> 2.25.0"},
     # Confluent Cloud — Tableflow (managed Kafka→Iceberg) + Glue catalog /
     # provider integration. The managed control plane owns compaction +
     # snapshot-expiry (RFC-streaming-extension §15).

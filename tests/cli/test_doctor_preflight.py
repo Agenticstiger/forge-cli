@@ -1026,17 +1026,33 @@ def test_provider_scopes_what_apply_needs():
 
 
 def test_identity_fix_offers_live_only_where_a_live_check_exists():
-    contract = _load(AWS)
-    contract["exposes"][0]["binding"] = {
+    kafka = _load(AWS)
+    kafka["exposes"][0]["binding"] = {
+        "platform": "kafka",
+        "format": "kafka_topic",
+        "location": {"topic": "orders"},
+        "properties": {"topic": {"partitions": 3}},
+    }
+    confluent = _load(AWS)
+    confluent["exposes"][0]["binding"] = {
+        "platform": "confluent",
+        "format": "kafka_topic",
+        "location": {"topic": "orders"},
+    }
+    snowflake = _load(AWS)
+    snowflake["exposes"][0]["binding"] = {
         "platform": "snowflake",
         "location": {"database": "DEMO", "schema": "RAW", "table": "ORDERS"},
     }
-    snowflake = pf.build_report(contract, operation="apply", probe=FakeProbe())
+    kafka = pf.build_report(kafka, operation="apply", probe=FakeProbe())
+    confluent = pf.build_report(confluent, operation="apply", probe=FakeProbe())
+    snowflake = pf.build_report(snowflake, operation="apply", probe=FakeProbe())
     aws = pf.build_report(_load(AWS), operation="apply", probe=FakeProbe())
-    assert [c["target"] for c in _caps(snowflake, area="identity")] == ["snowflake"]
-    assert "no read-only snowflake check" in _caps(snowflake, area="identity")[0]["fix"]
-    assert "--live" in _caps(aws, area="identity")[0]["fix"]
-    assert "no read-only" not in _caps(aws, area="identity")[0]["fix"]
+    assert [c["target"] for c in _caps(kafka, area="identity")] == ["kafka"]
+    assert "no read-only kafka check" in _caps(kafka, area="identity")[0]["fix"]
+    for report in (aws, confluent, snowflake):
+        assert "--live" in _caps(report, area="identity")[0]["fix"]
+        assert "no read-only" not in _caps(report, area="identity")[0]["fix"]
 
 
 def test_a_provider_the_contract_does_not_declare_is_unsupported():

@@ -140,8 +140,8 @@ def _lake_formation() -> Dict[str, Any]:
 
 
 def _scheduled() -> Dict[str, Any]:
-    """An EventBridge schedule, whose planned Lambda and schedule ARNs name the account."""
-    return _orders(orchestration={"schedule": "rate(1 hour)"})
+    """An MWAA schedule, whose planned environment names the account."""
+    return _orders(orchestration={"engine": "airflow", "schedule": "0 * * * *"})
 
 
 def _args(contract: Path, out: Path) -> argparse.Namespace:
@@ -175,24 +175,26 @@ class TestGenerateIacCallsNoCloudApi:
         text = (out / "main.tf.json").read_text(encoding="utf-8")
         assert "${data.aws_caller_identity.fluid_lf_caller.account_id}-fluid-data" in text
 
-    def test_an_orchestration_that_names_the_account_is_refused(self, tmp_path, clients):
+    def test_an_mwaa_schedule_is_refused_by_name_with_no_client_built(self, tmp_path, clients):
         out = tmp_path / "out"
         with pytest.raises(CLIError) as excinfo:
             generate_iac.run(_args(_write(tmp_path, _scheduled()), out), logging.getLogger("t"))
-        assert excinfo.value.event == "generate_iac_aws_account_required"
-        assert "AWS_ACCOUNT_ID" in excinfo.value.context["error"]
-        assert excinfo.value.suggestions
+        assert excinfo.value.event == "unsupported_binding"
+        assert excinfo.value.context["kind"] == "mwaa-environment-not-emitted"
         assert not (out / "main.tf.json").exists(), "nothing is written with a placeholder"
         assert clients == []
 
-    def test_with_aws_account_id_the_orchestration_is_emitted(self, tmp_path, clients, monkeypatch):
+    def test_with_aws_account_id_a_schedule_with_no_engine_to_run_it_is_refused(
+        self, tmp_path, clients, monkeypatch
+    ):
+        from fluid_build._errors import AwsScheduleRunsNoBuildError
+
         monkeypatch.setenv("AWS_ACCOUNT_ID", ACCOUNT)
         out = tmp_path / "out"
-        rc = generate_iac.run(_args(_write(tmp_path, _scheduled()), out), logging.getLogger("t"))
-        assert rc == 0
-        module = json.loads((out / "main.tf.json").read_text(encoding="utf-8"))
-        (function,) = module["resource"]["aws_lambda_function"].values()
-        assert function["role"] == f"arn:aws:iam::{ACCOUNT}:role/fluid-workflow-execution"
+        contract = _orders(orchestration={"schedule": "rate(1 hour)"})
+        with pytest.raises(AwsScheduleRunsNoBuildError):
+            generate_iac.run(_args(_write(tmp_path, contract), out), logging.getLogger("t"))
+        assert not (out / "main.tf.json").exists()
         assert clients == []
 
 
@@ -213,4 +215,4 @@ class TestApplyStillResolvesTheAccount:
         actions = generate_iac.native_actions(_scheduled(), logging.getLogger("t"), offline=True)
         assert clients == []
         # The planner still ran, sovereignty check included, on the placeholder.
-        assert any(a.get("op") == "lambda.ensure_function" for a in actions)
+        assert any(a.get("op") == "mwaa.ensure_environment" for a in actions)

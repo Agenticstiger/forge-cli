@@ -18,7 +18,9 @@ ODCS export may differ by the one line the 0.7.6 promotion (#752) moved, and
 only as the default moved (see ``_ODCS_OUTPUTS``), and by its expose's version
 replacing the 1.0.0 default (see ``_expose_version_promoted``), and by the
 differences a merged PR made on purpose, each registered on its own (see
-``_REGISTERED_DIFFERENCES``).
+``_REGISTERED_DIFFERENCES``). The ODPS v4.1 export moved to the official schema's shapes: its document is compared without the parts that moved on purpose (see
+``_ODPS41_MOVED``), and ``tests/test_odps_spec_export.py`` checks the whole of it against
+the official schema and the ODPS SDK.
 
 The baseline-harness scenarios (M-02 to M-07, M-13) are not here: they are run
 by ``repro/baseline/run_baseline.sh`` outside pytest.
@@ -624,6 +626,14 @@ _MASKING_NOTE = (
 )
 _PLAN_BANNER = "\n" + "=" * 60 + "\nFLUID Execution Plan\n"
 
+_GOVERNANCE_NOTED = "validate notes and plan prints governance a target does not apply"
+_WRITERS_NOTE = (
+    "exposes[{expose}]: GCP grants no table access from policy.authz.writers. "
+    "accessPolicy.grants give access."
+)
+_NOTE_B = _WRITERS_NOTE.format(expose="bitcoin_prices_table")
+_NOTE_C = _WRITERS_NOTE.format(expose="bitcoin_prices_enhanced")
+
 
 _DBT_PROJECT_BOUND = "fluid plan binds each dbt build's project files (planDigest covers them)"
 _UNBOUND_WHY = (
@@ -714,9 +724,32 @@ _REGISTERED_DIFFERENCES: Dict[Tuple[str, str, str], Tuple[_Registered, ...]] = {
             f'  "warnings": [],\n  "notes": [\n    {json.dumps(_MASKING_NOTE)}\n  ],\n'
             '  "validation_time"',
         ),
+        # ... and the writers its accessPolicy gives no access to, the note after it
+        _Registered(
+            _GOVERNANCE_NOTED,
+            f"{json.dumps(_MASKING_NOTE)}\n  ],\n",
+            f"{json.dumps(_MASKING_NOTE)},\n    {json.dumps(_NOTE_C)}\n  ],\n",
+        ),
     ),
     ("examples/bitcoin-price-api-declarative-part-c/contract.fluid.yaml", "plan", "stdout"): (
         _Registered(_MASKING_NOTED, _PLAN_BANNER, f"\nNote: {_MASKING_NOTE}\n" + _PLAN_BANNER),
+        _Registered(
+            _GOVERNANCE_NOTED,
+            f"\nNote: {_MASKING_NOTE}\n",
+            f"\nNote: {_MASKING_NOTE}\n\nNote: {_NOTE_C}\n",
+        ),
+    ),
+    # ── a GCP expose whose writers no grant is written from: noted (2) ──
+    ("examples/bitcoin-price-api-declarative-part-b/contract.fluid.yaml", "validate", "stdout"): (
+        _Registered(
+            _GOVERNANCE_NOTED,
+            '  "warnings": [],\n  "validation_time"',
+            f'  "warnings": [],\n  "notes": [\n    {json.dumps(_NOTE_B)}\n  ],\n'
+            '  "validation_time"',
+        ),
+    ),
+    ("examples/bitcoin-price-api-declarative-part-b/contract.fluid.yaml", "plan", "stdout"): (
+        _Registered(_GOVERNANCE_NOTED, _PLAN_BANNER, f"\nNote: {_NOTE_B}\n" + _PLAN_BANNER),
     ),
     # ── the quality rules of an AWS example, which `fluid test` does not run there (5) ──
     (
@@ -884,6 +917,29 @@ def _plan_without_attribution(text: Optional[str]) -> Optional[str]:
     return json.dumps(plan, indent=2, sort_keys=True)
 
 
+# The parts of the ODPS v4.1 document the move to the official schema changed on purpose: the official schema's shapes for
+# data access, quality, SLA and data holder, and a description object written as its purpose.
+_ODPS41_MOVED = ("dataAccess", "dataQuality", "SLA", "dataHolder")
+_ODPS41_WROTE = (
+    "Wrote 1 ODPS v4.1 (LF/ODPI) doc",
+    "Wrote 1 Open Data Product Specification v4.1 doc",
+)
+
+
+def _odps41_without_moved_parts(text: Optional[str]) -> Optional[str]:
+    """An ``odps-v4.1.json`` read without the parts that moved, written canonically."""
+    if text is None:
+        return None
+    doc = json.loads(text)
+    product = doc.get("product", {})
+    for key in _ODPS41_MOVED:
+        product.pop(key, None)
+    for details in product.get("details", {}).values():
+        details.pop("description", None)
+    product.get("x-fluid", {}).pop("description", None)
+    return json.dumps(doc, indent=2, sort_keys=True)
+
+
 def _masked(side: Any, normalise: Any, directory: str, filename: str) -> Optional[str]:
     raw = side.raw_out_file(directory, filename)
     return None if raw is None else side.mask(normalise(raw))
@@ -948,6 +1004,8 @@ def mismatches(
     command = job.split(".", 1)[-1]
     for key in ("rc", "exc", "stdout", "stderr"):
         a, b = old[key], new[key]
+        if key == "stdout" and command == "odps41":
+            a = a.replace(*_ODPS41_WROTE)
         if key in ("stdout", "stderr") and name:
             a, problems = _apply_registered(a, (name, command, key))
             found += [f"{job}: {p}" for p in problems]
@@ -962,6 +1020,9 @@ def mismatches(
         if filename.startswith("plan") and filename.endswith(".json"):
             old_file = _masked(diff.old, _plan_without_attribution, directory, filename)
             new_file = _masked(diff.new, _plan_without_attribution, directory, filename)
+        if filename == "odps-v4.1.json":
+            old_file = _masked(diff.old, _odps41_without_moved_parts, directory, filename)
+            new_file = _masked(diff.new, _odps41_without_moved_parts, directory, filename)
         if name:
             old_file, problems = _apply_registered(old_file, (name, command, filename))
             found += [f"{job}: {p}" for p in problems]
@@ -1117,7 +1178,7 @@ _OUTPUT_OF = {name: spec[0] for name, spec in _COMMANDS.items()}
 def test_m01_a_contract_without_refs_exports_as_v0_24_0_did(
     differential: Differential, command: str
 ) -> None:
-    """bundle, ODCS, Bitol ODPS, ODPS v4.1, validate --format json and plan, byte for byte."""
+    """bundle, ODCS, Bitol ODPS, ODPS v4.1 (without the parts that moved), validate --format json and plan."""
     found: List[str] = []
     succeeded = 0
     for index, name in enumerate(differential.corpus):
@@ -1402,6 +1463,11 @@ _INTENTIONAL_CHANGES: Dict[str, Tuple[str, str, str]] = {
     _MASKING_NOTED: (
         r"`fluid validate` notes, and `fluid plan` prints",
         "tests/iac/test_cloud_masking_warning.py",
+        r"^test_validate_json_reports_it_under_notes",
+    ),
+    _GOVERNANCE_NOTED: (
+        r"`fluid validate` adds a note",
+        "tests/iac/test_governance_unenforced.py",
         r"^test_validate_json_reports_it_under_notes",
     ),
     "fluid docs reads a contract whole, and the output changes": (

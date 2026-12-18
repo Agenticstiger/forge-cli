@@ -16,12 +16,12 @@ Provides severity-based drift assessment with clear remediation guidance.
 """
 
 import argparse
+import contextvars
 import json
 import logging
-import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.attribution.keys import command_environment, environment_scoped
 from fluid_build.cli.console import cprint, cprint_literal, success, warning
@@ -36,7 +36,7 @@ from fluid_build.providers.snowflake.util.typefamily import (
 )
 from fluid_build.util.masked_values import mask_emitted
 
-from ._common import CLIError, load_contract_with_overlay
+from ._common import CLIError, load_contract_with_overlay, write_report
 
 LOG = logging.getLogger("fluid.cli.verify")
 
@@ -47,6 +47,19 @@ LOG = logging.getLogger("fluid.cli.verify")
 # the dominant materialization in any staging layer — so rejecting it made
 # `fluid verify` unusable on the importer's own output.
 _SNOWFLAKE_RELATION_FORMATS = frozenset({"snowflake_table", "snowflake_view"})
+
+
+def _is_snowflake_relation(format_type: Any, expose: Mapping[str, Any]) -> bool:
+    """An expose verified as a Snowflake table: a ``snowflake_table`` or ``snowflake_view``, or
+    an Iceberg table in Snowflake's own catalog (read like a table, plus its ``iceberg``
+    dimension). An Iceberg table in a Glue or REST catalog is not checked here: the build writes
+    it into the catalog-linked database, under names this location does not give."""
+    from fluid_build.iac.providers.snowflake_platform import is_snowflake_cataloged
+
+    return format_type in _SNOWFLAKE_RELATION_FORMATS or is_snowflake_cataloged(
+        expose.get("binding") or {}
+    )
+
 
 COMMAND = "verify"
 
@@ -942,8 +955,12 @@ def verify_snowflake_table(
     private_key_passphrase: Optional[str] = None,
     oauth_token: Optional[str] = None,
     pin_to_project: bool = False,
+    expose: Optional[Dict[str, Any]] = None,
+    contract: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Verify a Snowflake table's shape and constraints.
+    """Verify a Snowflake table's shape and constraints, and, given its ``expose`` and
+    ``contract``, the grants, masking and row access policies and tags the contract declares
+    for it (``_verify_snowflake_governance.py``).
 
     ``pin_to_project`` is set when ``account`` is one the contract named and the
     operator did not choose: a credential not passed in is then read from the
@@ -963,6 +980,8 @@ def verify_snowflake_table(
         return {"status": "error", "error": str(exc), "exists": False}
 
     try:
+        from fluid_build.cli import _verify_snowflake_governance as _sf_gov
+        from fluid_build.cli import _verify_snowflake_platform as _sf_platform
         from fluid_build.providers.snowflake.connection import SnowflakeConnection
         from fluid_build.providers.snowflake.util.config import get_connection_params
 
@@ -996,6 +1015,13 @@ def verify_snowflake_table(
             count_rows = conn.execute(f"SELECT COUNT(*) FROM {qualified}")
             num_rows = count_rows[0][0] if count_rows else 0
 
+            # Grants, masking and row access policies and tags, when the expose declares them.
+            governance = _sf_gov.for_expose(conn.execute, expose, contract, database, qualified)
+            # Whether an Iceberg expose is an Iceberg table, on the volume the contract names.
+            platform = _sf_platform.for_expose(
+                conn.execute, expose, contract, database, schema, table
+            )
+
         missing_fields = diff["missing"]
         extra_fields = diff["extra"]
         type_mismatches = diff["type_mismatches"]
@@ -1009,7 +1035,7 @@ def verify_snowflake_table(
         )
         has_issues = bool(missing_fields or extra_fields or type_mismatches or mode_mismatches)
 
-        return {
+        result: Dict[str, Any] = {
             "status": "mismatch" if has_issues else "match",
             "exists": True,
             "table_id": qualified,
@@ -1044,6 +1070,9 @@ def verify_snowflake_table(
                 "modified": None,
             },
         }
+        _sf_gov.merge_into(result, governance)
+        _sf_platform.merge_into(result, platform)
+        return result
     except Exception as exc:
         LOG.error("Error verifying Snowflake table %s.%s.%s: %s", database, schema, table, exc)
         return {"status": "error", "error": str(exc), "exists": False}
@@ -1364,8 +1393,12 @@ def _masking_with_run_record(
     return applied
 
 
-#: Whether this run has said that a run record was found and not used (once per run).
-_UNTRUSTED_RECORD_NOTED = False
+#: Whether this verify run has said that a run record was found and not used (once per run):
+#: a list made by :func:`run`, holding ``True`` once said. Two runs in one process each get their
+#: own, and a call made outside a run gets one that lasts for its context.
+_UNTRUSTED_RECORD_NOTED: contextvars.ContextVar[Optional[List[bool]]] = contextvars.ContextVar(
+    "fluid_verify_untrusted_record_noted", default=None
+)
 
 
 def _note_untrusted_run_record(found: List[Tuple[str, bool]]) -> None:
@@ -1377,13 +1410,18 @@ def _note_untrusted_run_record(found: List[Tuple[str, bool]]) -> None:
     named, and only when it is a plain one: it comes from a folder the operator may not have
     made, so no path, no digest and nothing else of the record.
     """
-    global _UNTRUSTED_RECORD_NOTED
-    if _UNTRUSTED_RECORD_NOTED:
+    state = _UNTRUSTED_RECORD_NOTED.get()
+    if state is None:
+        state = []
+        _UNTRUSTED_RECORD_NOTED.set(state)
+    if state:
         return
-    _UNTRUSTED_RECORD_NOTED = True
+    state.append(True)
     checked = [name for name, has_check in found if has_check]
     name = (checked or [n for n, _ in found])[0]
-    shown = f" ({name})" if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", name) else ""
+    from fluid_build.build_runners._state import shown_record_name
+
+    shown = shown_record_name(name)
     if checked:
         warning(
             f"A run record{shown} was found that this machine did not write; it is not used as "
@@ -1759,6 +1797,10 @@ _FINDINGS_DIMENSIONS = (
     ("jobs", "\n   🔍 Jobs"),
     ("owner_alerts", "\n   🔍 Owner breach alerts (Databricks SQL alerts)"),
     ("freshness", "\n   🔍 Freshness (Iceberg snapshots)"),
+    ("grants", "\n   🔍 Grants (Snowflake accessPolicy)"),
+    ("masking_policies", "\n   🔍 Masking policies (Snowflake columnRestrictions)"),
+    ("row_access_policy", "\n   🔍 Row access policy (Snowflake rowFilters)"),
+    ("tags", "\n   🔍 Attribution tags (Snowflake)"),
 )
 
 
@@ -1774,6 +1816,9 @@ def _render_findings_dimensions(dimensions: Dict[str, Any]) -> None:
             continue
         if dimension.get("status") == "skip":
             cprint(f"      ⚪ SKIPPED - {dimension.get('message', '')}", markup=False)
+            continue
+        if dimension.get("status") == "error":
+            cprint(f"      ❌ NOT CHECKED - {dimension.get('message', '')}", markup=False)
             continue
         if dimension.get("status") == "warn":
             cprint(f"      ⚠️  WARN - {dimension.get('message', '')}", markup=False)
@@ -2158,9 +2203,11 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     # A contract with managed Flink builds beside other work is verified in two halves; the
     # managed half's result is kept here and the run ends with the worse of the two.
     managed_half: Dict[str, Any] = {}
-    global _UNTRUSTED_RECORD_NOTED
-    _UNTRUSTED_RECORD_NOTED = False
-    rc = _run(args, logger, managed_half)
+    token = _UNTRUSTED_RECORD_NOTED.set([])
+    try:
+        rc = _run(args, logger, managed_half)
+    finally:
+        _UNTRUSTED_RECORD_NOTED.reset(token)
     return max(rc, int(managed_half.get("rc", 0)))
 
 
@@ -2298,7 +2345,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             )
         unenforced = _attach_rule_findings(evidence, contract)
         if getattr(args, "out", None):
-            Path(args.out).write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+            write_report(args.out, json.dumps(evidence, indent=2) + "\n")
         _print_streaming_evidence(evidence, unenforced)
         return 1 if unenforced and _fails_on_warning(args) else 0
 
@@ -2502,7 +2549,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             )
 
             results[expose_name] = result
-        elif format_type in _SNOWFLAKE_RELATION_FORMATS:
+        elif _is_snowflake_relation(format_type, expose_config):
             if snowflake_settings is None:
                 snowflake_settings = resolve_snowflake_settings(
                     contract=contract,
@@ -2557,6 +2604,8 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                 private_key_passphrase=snowflake_settings.get("private_key_passphrase"),
                 oauth_token=snowflake_settings.get("oauth_token"),
                 pin_to_project=bool(snowflake_settings.get("_pinned_to_project")),
+                expose=expose_config,
+                contract=contract,
             )
             results[expose_name] = result
         elif gcp_kind == _GCP_NO_VERIFIER:
@@ -2686,7 +2735,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
         if not properties:
             binding = expose_config.get("binding", {})
             location = binding.get("location", {})
-            if format_type in _SNOWFLAKE_RELATION_FORMATS:
+            if _is_snowflake_relation(format_type, expose_config):
                 target = ".".join(
                     part
                     for part in [
@@ -2746,6 +2795,9 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             # Not markup: a message such as "pip install 'data-product-forge[aws]'"
             # lost its ``[aws]`` to Rich, which read it as a style tag.
             cprint_literal(f"   ❌ Error: {result.get('error', 'Unknown error')}", markup=False)
+            # A verifier that read some dimensions before one could not be read (the Snowflake
+            # governance ones) still shows what it found.
+            _render_findings_dimensions(result.get("dimensions") or {})
             error_count += 1
             continue
 
@@ -3036,9 +3088,8 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             report["state_drift"] = state_report.to_dict()
 
         output_path = Path(args.out)
-        with open(output_path, "w", encoding="utf-8") as f:
-            # The report quotes the contract's paths and ids: written as a stored record is.
-            json.dump(mask_emitted(report), f, indent=2)
+        # The report quotes the contract's paths and ids: written as a stored record is.
+        write_report(args.out, json.dumps(mask_emitted(report), indent=2))
 
         cprint(f"\n📄 Report saved: {output_path}")
 

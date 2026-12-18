@@ -484,9 +484,16 @@ class FluidOrchestrationEngine:
                 "phase_durations": self.context.metrics.phase_durations,
             },
         }
-        self.context.state_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.context.state_file, "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2)
+        from fluid_build.util.own_files import write_text
+
+        try:
+            write_text(self.context.state_file, json.dumps(state, indent=2))
+        except OSError as exc:
+            # The state file is a record of the run, not part of it: a place forge does not
+            # write to (a link that leads outside the project, say) never fails an apply that
+            # succeeded, nor starts its rollback.
+            if self.context.logger:
+                self.context.logger.warning(f"apply_state_not_written: {exc}")
 
     async def _handle_execution_failure(self, error: Exception):
         self._log_error(f"💥 Execution failed: {error}")

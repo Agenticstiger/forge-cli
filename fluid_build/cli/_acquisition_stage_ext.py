@@ -129,17 +129,28 @@ def is_acquisition_contract(contract: Dict[str, Any]) -> bool:
 
 
 def latest_run_record(workdir: Path, product_id: str, build_id: str) -> Optional[Dict[str, Any]]:
-    """Return the newest run record for ``product_id/build_id`` or None."""
-    runs_dir = workdir / ".fluid" / "runs" / product_id / build_id / "runs"
-    if not runs_dir.exists():
-        return None
-    candidates = sorted(runs_dir.glob("*.json"))
-    if not candidates:
-        return None
-    try:
-        return json.loads(candidates[-1].read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001
-        return None
+    """Return the newest run record for ``product_id/build_id`` that this machine signed for
+    that product and build, or None (``fluid_build.util.record_trust``)."""
+    from fluid_build.build_runners._state import latest_trusted_run_record
+
+    return latest_trusted_run_record(workdir, product_id, build_id).latest
+
+
+def unusable_record_detail(workdir: Path, product_id: str, build_id: str) -> str:
+    """Why a build with no usable latest run record cannot be checked: ``not checkable`` and,
+    when records exist that were not used, the first one's file name (a plain name only)."""
+    from fluid_build.build_runners._state import latest_trusted_run_record, shown_record_name
+
+    found = latest_trusted_run_record(workdir, product_id, build_id).skipped
+    if not found:
+        return ""
+    checked = [n for n, has_check in found if has_check]
+    shown = shown_record_name((checked or [n for n, _ in found])[0])
+    return (
+        f"not checkable: {len(found)} run record(s) found{shown} that this machine did not "
+        "sign for this build, so none is used as evidence; apply again on this machine, with "
+        "a FLUID_USER_HOME where its key can be kept"
+    )
 
 
 # ── Stage: verify ────────────────────────────────────────────────────────
@@ -195,7 +206,8 @@ def verify_acquisition(contract: Dict[str, Any], workdir: Path) -> List[VerifyRe
                 VerifyCheck(
                     name="run_record_present",
                     passed=False,
-                    detail="no run record found — has the build been applied?",
+                    detail=unusable_record_detail(workdir, product_id, bid)
+                    or "no run record found: has the build been applied?",
                 )
             )
             results.append(result)
@@ -676,22 +688,39 @@ class PolicyApplyResult:
     skipped: List[str] = field(default_factory=list)
 
 
+def _remove_stale_retention(policy_root: Path) -> None:
+    """Remove the ``retention.json`` an earlier run wrote for a block the contract no longer has.
+
+    Best effort, and never at the cost of the other policy files: a file that cannot be removed
+    stays, and the sweep says the contract and the file disagree. ``policy_root`` is already
+    confined to the policy folder, and a link named ``retention.json`` is removed itself, not
+    the file it points at."""
+    try:
+        (policy_root / "retention.json").unlink(missing_ok=True)
+    except OSError as exc:
+        LOG.warning("policy_apply.retention_file_not_removed err=%s", type(exc).__name__)
+
+
 def policy_apply_acquisition(contract: Dict[str, Any], workdir: Path) -> List[PolicyApplyResult]:
     """Translate acquisition-level policy declarations into runtime actions.
 
     For each acquisition build we register:
 
-    * **PII column masking** — when the run record carries column-level
-      classifications, generate masking actions for each tagged column.
-    * **Retention** — write the contract's top-level ``retention`` block
-      into ``.fluid/policies/<product>/retention.json`` so the sweeper
-      picks it up on its next run.
-    * **DLQ alert routing** — write
-      ``observability.alert.channels`` to
-      ``.fluid/policies/<product>/alert_channels.json`` so the alerter
-      picks it up at next run.
-    * **Cost budgets** — write ``properties.cost.budget`` to
-      ``.fluid/policies/<product>/cost_budget.json``.
+    * **PII column masking**: when the run record carries column-level
+      classifications, write them to
+      ``.fluid/policies/<product>/<build>_pii_masking.json``.
+    * **Retention**: write the contract's top-level ``retention`` block
+      into ``.fluid/policies/<product>/retention.json``, which ``fluid
+      retention sweep`` reads (and compares with the contract). A contract
+      with no ``retention`` block takes a file an earlier run wrote with it:
+      a block that went away must not keep its old periods.
+    * **DLQ alert routing**: write ``observability.alert`` to
+      ``.fluid/policies/<product>/alert_channels.json``.
+    * **Cost budgets**: write each build's ``properties.cost`` to
+      ``.fluid/policies/<product>/<build>_cost_budget.json``.
+
+    Only ``retention.json`` is read back by anything in forge-cli; the other three files are
+    written for a tool that reads the policy folder.
 
     Returning a list of applied actions makes the result inspectable by
     the CLI for human-readable output.
@@ -708,6 +737,8 @@ def policy_apply_acquisition(contract: Dict[str, Any], workdir: Path) -> List[Po
         _safe_subpath(policy_root, "retention.json").write_text(
             json.dumps(retention, indent=2), encoding="utf-8"
         )
+    else:
+        _remove_stale_retention(policy_root)
 
     obs = (contract.get("observability") or {}).get("alert") or {}
     if obs:

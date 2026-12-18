@@ -40,6 +40,7 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+from fluid_build.providers._snowflake_sign_in import connector_arguments
 from fluid_build.providers._sql_safety import validate_ident
 
 from .types import ProviderOptions
@@ -48,7 +49,14 @@ log = logging.getLogger("fluid.provider.snowflake")
 
 
 class SnowflakeConnection:
-    def __init__(self, opts: ProviderOptions = None, **kwargs):
+    def __init__(
+        self,
+        opts: ProviderOptions = None,
+        *,
+        login_timeout: Optional[float] = None,
+        network_timeout: Optional[float] = None,
+        **kwargs,
+    ):
         """
         Initialize Snowflake connection.
 
@@ -56,6 +64,10 @@ class SnowflakeConnection:
         matching ProviderOptions fields. This supports both:
             SnowflakeConnection(opts=provider_options)
             SnowflakeConnection(**connection_params_dict)
+
+        ``login_timeout`` and ``network_timeout`` (seconds) cap the sign-in and each
+        request, for a caller that must answer quickly (``fluid doctor --live``).
+        Unset, the connector's own defaults apply, which a browser sign-in needs.
         """
         if opts is not None:
             self.opts = opts
@@ -80,6 +92,14 @@ class SnowflakeConnection:
         else:
             raise ValueError("SnowflakeConnection requires either opts or keyword arguments")
         self._conn = None
+        self._timeouts = {
+            name: value
+            for name, value in (
+                ("login_timeout", login_timeout),
+                ("network_timeout", network_timeout),
+            )
+            if value is not None
+        }
 
     def __enter__(self):
         self._conn = self._connect()
@@ -152,6 +172,9 @@ class SnowflakeConnection:
             kwargs.get("database"),
             kwargs.get("schema"),
         )
+        kwargs.update(self._timeouts)
+        # the sign-in reaches Snowflake and nothing else: no cloud platform probe
+        kwargs.update(connector_arguments())
         conn = _self.snowflake.connector.connect(**kwargs)
         self._initialize_session(conn, self.opts)
         return conn

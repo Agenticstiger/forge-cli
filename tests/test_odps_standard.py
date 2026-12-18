@@ -19,7 +19,7 @@ def _sample_fluid_contract_with_consumes_and_expose_id():
     return {
         "fluidVersion": "0.7.1",
         "kind": "DataProduct",
-        "id": "bizlab.teleforge.subscriber_health_360_lineage_local",
+        "id": "library.teleforge.subscriber_health_360_lineage_local",
         "name": "TeleForge Subscriber Health 360 Local",
         "description": (
             "Gold subscriber health mart built from the Silver usage and billing daily products."
@@ -27,16 +27,16 @@ def _sample_fluid_contract_with_consumes_and_expose_id():
         "domain": "telco",
         "metadata": {
             "layer": "Gold",
-            "owner": {"team": "bizlab", "email": "bizlab@example.com"},
+            "owner": {"team": "library", "email": "library@example.com"},
         },
         "consumes": [
             {
-                "productId": "bizlab.teleforge.subscriber_usage_daily_lineage_local",
+                "productId": "library.teleforge.subscriber_usage_daily_lineage_local",
                 "exposeId": "subscriber_usage_daily",
                 "purpose": "Supply daily subscriber usage features to the health model.",
             },
             {
-                "productId": "bizlab.teleforge.billing_health_daily_lineage_local",
+                "productId": "library.teleforge.billing_health_daily_lineage_local",
                 "exposeId": "billing_health_daily",
                 "purpose": "Supply payment behavior and overdue indicators to the health model.",
             },
@@ -68,13 +68,13 @@ def test_provider_render_supports_expose_id_only_contracts():
 
     result = provider.render(_sample_fluid_contract_with_consumes_and_expose_id())
 
-    assert result["id"] == "bizlab.teleforge.subscriber_health_360_lineage_local"
+    assert result["id"] == "library.teleforge.subscriber_health_360_lineage_local"
     assert result["description"] == {
         "purpose": (
             "Gold subscriber health mart built from the Silver usage and billing daily products."
         )
     }
-    assert result["team"]["name"] == "bizlab"
+    assert result["team"]["name"] == "library"
     # ODPS-Bitol v1.0.0 OutputPort forbids ``id`` (additionalProperties: false).
     # The expose identifier travels via ``name``; validation against the
     # vendored schema would fail if we emitted ``id``. See
@@ -119,14 +119,14 @@ def test_provider_render_maps_consumes_to_input_ports():
             # per-port ODCS render emits as its ``id``, which is what makes the
             # lineage edge resolvable.
             "contractId": (
-                "bizlab.teleforge.subscriber_usage_daily_lineage_local.subscriber_usage_daily"
+                "library.teleforge.subscriber_usage_daily_lineage_local.subscriber_usage_daily"
             ),
         },
         {
             "name": "billing_health_daily",
             "version": "1.0.0",
             "contractId": (
-                "bizlab.teleforge.billing_health_daily_lineage_local.billing_health_daily"
+                "library.teleforge.billing_health_daily_lineage_local.billing_health_daily"
             ),
         },
     ]

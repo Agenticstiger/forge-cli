@@ -62,7 +62,7 @@ def test_dbt_is_present_when_the_leg_requires_it() -> None:
     )
 
 
-def test_forge_generate_dbt_parse_dimensional(tmp_path: Path) -> None:
+def test_forge_generate_dbt_parse_dimensional(tmp_path: Path, monkeypatch) -> None:
     """Retail → dimensional → dbt project must parse cleanly end-to-end.
 
     Mirrors the manual Phase 6 validation flow:
@@ -70,6 +70,9 @@ def test_forge_generate_dbt_parse_dimensional(tmp_path: Path) -> None:
       2. generate speed-transformation --all-builds --dbt-validate
       3. dbt parse gate runs inside step 2; returncode 0 ⇒ pass
     """
+    # The coordinator writes its checkpoints under ``.fluid`` of the working directory.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("FLUID_RUN_ID", raising=False)
     intent_path = tmp_path / "intent.yaml"
     intent_path.write_text(
         """

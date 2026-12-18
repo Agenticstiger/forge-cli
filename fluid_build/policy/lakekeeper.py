@@ -169,6 +169,23 @@ def _logical(grant: "AccessGrant", written_roles: Set[str]) -> str:
     return grant_key(grant)
 
 
+def _unevaluable_scope_warning(who: str, grant: Any) -> str:
+    """Why a grant whose scope cannot be read stops every Lakekeeper grant compiling."""
+    if getattr(grant, "empty_list", False):
+        return (
+            f"Lakekeeper: the grant to {who} has an empty resources list, which names no table, "
+            "so no Lakekeeper grant was compiled, and policy-apply leaves every Lakekeeper "
+            "table's grants as they are. Name the exposes it is for, or drop resources to grant "
+            "it on every expose."
+        )
+    return (
+        f"Lakekeeper: the grant to {who} names resources {list(grant.scope.unevaluable)}, which "
+        "are not $.exposes[*] or $.exposes[?(@.exposeId=='<id>')]. It could cover any table, so "
+        "no Lakekeeper grant was compiled, and policy-apply leaves every Lakekeeper table's "
+        "grants as they are. Scope the grant to exposes by id."
+    )
+
+
 def compile_lakekeeper_bindings(
     contract: Mapping[str, Any], exposes: Iterable[Mapping[str, Any]]
 ) -> Tuple[List[Dict[str, Any]], List[str]]:
@@ -198,13 +215,7 @@ def compile_lakekeeper_bindings(
     unevaluable = [g for g in grants if g.scope.unevaluable]
     if unevaluable:
         for grant in unevaluable:
-            warnings.append(
-                f"Lakekeeper: the grant to {_logical(grant, written_roles)} names resources "
-                f"{list(grant.scope.unevaluable)}, which are not $.exposes[*] or "
-                "$.exposes[?(@.exposeId=='<id>')]. It could cover any table, so no Lakekeeper "
-                "grant was compiled, and policy-apply leaves every Lakekeeper table's grants as "
-                "they are. Scope the grant to exposes by id."
-            )
+            warnings.append(_unevaluable_scope_warning(_logical(grant, written_roles), grant))
         return bindings, warnings
 
     #: Tables an expose could not compile for: no expose may grant on them then.

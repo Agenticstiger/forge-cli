@@ -140,7 +140,7 @@ def _snowflake_contract(packaging: Dict[str, Any] | None = None) -> Dict[str, An
                 "exposeId": "orders",
                 "binding": {
                     "platform": "snowflake",
-                    "format": "table",
+                    "format": "snowflake_table",
                     "location": {
                         "database": "SALES_POOL",
                         "schema": "ORDERS_CDP",
@@ -377,11 +377,14 @@ class TestGcpPackagingEmit:
         # string literal as inert text rather than terminating it.
         assert '\\"' in expression
         # The security property: after removing the escaped quotes the
-        # expression is still exactly one `startsWith("…")` call with
-        # nothing appended — no second term, no trailing operator.
-        assert re.fullmatch(r'resource\.name\.startsWith\("[^"]*"\)', expression.replace('\\"', ""))
+        # expression is still exactly the two terms the emitter writes, an
+        # object name and a prefix test, with nothing appended.
+        assert re.fullmatch(
+            r'resource\.name == "[^"]*" \|\| resource\.name\.startsWith\("[^"]*"\)',
+            expression.replace('\\"', ""),
+        )
 
-    @pytest.mark.parametrize("path", [None, "", "/", "   ", "///"])
+    @pytest.mark.parametrize("path", [None, "", "/", "   ", "///", "\x01", "/\x7f/", " \x00 "])
     def test_shared_bucket_grant_without_a_usable_path_fails_closed(self, path):
         # SECURITY REGRESSION: GCS bucket IAM is bucket-scoped, so with no
         # prefix condition the member reads every tenant's objects in the

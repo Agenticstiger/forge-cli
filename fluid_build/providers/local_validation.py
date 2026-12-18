@@ -14,9 +14,9 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from fluid_build.providers._duckdb_compat import first_row
+from fluid_build.providers._duckdb_compat import first_row, pin_session_zone_to_utc
 from fluid_build.providers._duckdb_sandbox import (
     DuckDBAllowlist,
     confine_connection_sql,
@@ -111,6 +111,28 @@ def _file_kind(schema: ResourceSchema) -> Optional[str]:
     return _INFERRED_FORMATS.get(name) if isinstance(name, str) else None
 
 
+def _scoped_reference(
+    scope: Any, workspace: Any, head: str, column: str, env: Any
+) -> Tuple[Any, Any]:
+    """``(file, None)`` for the file ``head.column`` reads, or ``(None, why)`` it may not be read.
+
+    The label is the contract author's: a head that cannot name a product in ``scope`` is refused
+    before the workspace is read, and the product the workspace chose is checked again before its
+    file is granted (``util.column_reference.ReferenceScope``).
+    """
+    from fluid_build.build_runners._reference_files import resolve_reference_file
+    from fluid_build.util.column_reference import reference_refusal
+
+    if scope is None or not scope.may_name(head):
+        return None, str(reference_refusal(scope, head))
+    try:
+        ref = resolve_reference_file(workspace, head, column, env=env, logger=LOG)
+    except LookupError as exc:
+        return None, str(exc)
+    why = reference_refusal(scope, ref.product_id)
+    return (None, why) if why is not None else (ref, None)
+
+
 class LocalValidationProvider(ValidationProvider):
     """Validation provider for local files using DuckDB."""
 
@@ -179,9 +201,29 @@ class LocalValidationProvider(ValidationProvider):
         Every connection this provider opens goes through here: the quality
         rules it runs are contract input, so each reaches the one file it
         checks and nothing else.
+
+        The session zone is UTC, set before the sandbox locks the configuration: DuckDB
+        takes it from the machine, and the date of a ``TIMESTAMPTZ``, ``CURRENT_DATE`` and
+        the age of a zone-less timestamp go through it, so a rule's verdict would depend on
+        where it ran. It is set once connected and not as a start-up option, because that
+        option makes DuckDB load its ICU extension while it connects, which it cannot do
+        without a network or a writable home folder. A zone the caller names itself is kept.
         """
+        self._get_duckdb()  # a base install has none: say what to install, not a bare ImportError
+        return secure_duckdb_connect(
+            database,
+            allow=allow,
+            read_only=read_only,
+            config=config,
+            before_lock=None if "TimeZone" in (config or {}) else self._pin_zone,
+        )
+
+    def _pin_zone(self, con: Any) -> None:
+        """Set the zone of ``con`` and of its cursors to UTC (``GLOBAL``, as a cursor is a
+        connection of its own). A DuckDB without a ``TimeZone`` setting goes on, with a warning
+        (:func:`~fluid_build.providers._duckdb_compat.pin_session_zone_to_utc`)."""
         self._get_duckdb()
-        return secure_duckdb_connect(database, allow=allow, read_only=read_only, config=config)
+        pin_session_zone_to_utc(con)
 
     @property
     def provider_name(self) -> str:
@@ -489,11 +531,7 @@ class LocalValidationProvider(ValidationProvider):
         wanted = rule_references(rules, expose_columns(resource_spec))
         if not wanted:
             return allow, None
-        from fluid_build.build_runners._reference_files import (
-            open_workspace,
-            require_present,
-            resolve_reference_file,
-        )
+        from fluid_build.build_runners._reference_files import open_workspace, require_present
 
         contract_dir = Path(self.base_dir).resolve()
         # As the local provider confines its own declarations: the contract's directory unless
@@ -502,11 +540,13 @@ class LocalValidationProvider(ValidationProvider):
         workspace = open_workspace(contract_dir)
         found: Dict[Any, Any] = {}
         refused: Dict[Any, str] = {}
+        # Whose references the rules may follow (``util.column_reference.ReferenceScope``);
+        # without one, a reference rule reads no other product.
+        scope = self.config.get("reference_scope")
         for product, column in wanted:
-            try:
-                ref = resolve_reference_file(workspace, product, column, env=self.env, logger=LOG)
-            except LookupError as exc:
-                refused[(product, column)] = str(exc)
+            ref, why = _scoped_reference(scope, workspace, product, column, self.env)
+            if why is not None:
+                refused[(product, column)] = why
                 continue
             try:
                 granted = allow.with_declared(ref.path, within=within)

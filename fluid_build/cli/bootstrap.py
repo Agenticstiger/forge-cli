@@ -719,7 +719,7 @@ CORE_COMMANDS: Tuple[CoreCommand, ...] = (
         (
             _cmd(
                 "export-opds",
-                "[deprecated alias] Export FLUID → LF/ODPI ODPS v4.1 JSON. Prefer `fluid generate standard --format odps-v4.1`.",
+                "[deprecated alias] Export FLUID → Open Data Product Specification v4.1 JSON. Prefer `fluid generate standard --format odps-v4.1`.",
             ),
         ),
     ),
@@ -729,7 +729,7 @@ CORE_COMMANDS: Tuple[CoreCommand, ...] = (
         (
             _cmd(
                 "odps",
-                "Bitol ODPS v1.0.0 (default) or ODPS v4.1 (LF/ODPI) — export, import, validate",
+                "Bitol ODPS v1.0.0 or Open Data Product Specification v4.1: export, import, validate",
                 "opds",
             ),
         ),

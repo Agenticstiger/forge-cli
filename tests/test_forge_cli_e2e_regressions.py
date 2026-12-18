@@ -1,8 +1,8 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""Pin tests for forge-cli bugs surfaced by the snowflake-biz-lab E2E
-run.
+"""Pin tests for forge-cli bugs surfaced by an end-to-end run against a
+Snowflake account.
 
 Each ``Test*`` class corresponds to one fix, with comments linking back
 to the symptom the demo exposed:

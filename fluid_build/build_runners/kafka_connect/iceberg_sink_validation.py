@@ -5,7 +5,9 @@
 
 These catch the connector's silent-fail-at-first-record traps BEFORE any apply:
 a sink with no matching Iceberg expose (the deriver would no-op or mis-target),
-the v1-deferred upsert mode, dynamic routing without a route field, and the
+an upsert mode the Kafka Connect sink would append through, a ``sink.changes``
+choice nothing reads or a primary key with none declared (``_sink_changes``),
+dynamic routing without a route field, and the
 catalog traps below. It is a pure function returning (errors, warnings) — the
 validate stage routes errors to its collector and surfaces warnings, mirroring
 product_types.py. The Kafka-Connect and Debezium-Server runners run the SAME
@@ -375,6 +377,10 @@ def _validate(contract: Mapping[str, Any], *, builds: Optional[Iterable[Any]] = 
     for build in candidates:
         if not isinstance(build, Mapping):
             continue
+        # sink.changes, on every build: an ``apply`` that nothing reads would append.
+        from fluid_build.build_runners._sink_changes import build_change_errors
+
+        errors.extend(build_change_errors(contract, build))
         runtime = iceberg_sink_plan(build)
         if runtime is None:
             # Not a build that writes an Iceberg sink forge-cli knows of, so
@@ -440,12 +446,15 @@ def _check_build(
             f"Iceberg expose(s) {sorted(x for x in expose_ids if x)}; the join is implicit"
         )
 
-    # 2. upsert is deferred to v2 (locked v1 decision) — gate, don't silently
-    #    append-only. HARD.
+    # 2. Apache Iceberg's Kafka Connect sink appends every record (through 1.12.0),
+    #    so an upsert mode would silently append. HARD. Change events are applied
+    #    by the embedded Debezium Server sink (``sink.changes: apply``).
     if streaming.get("upsertMode") is True:
         errors.append(
-            f"iceberg sink (build {bid!r}): streamingSink.upsertMode is not supported in "
-            "v1 (CDC/upsert deferred); remove it or use append mode"
+            f"iceberg sink (build {bid!r}): streamingSink.upsertMode is not supported: "
+            "Apache Iceberg's Kafka Connect sink appends every record. Remove it, or apply "
+            "change events with the embedded Debezium Server sink (engine: debezium, "
+            "sink.changes: apply)"
         )
 
     # 3. dynamic routing needs a route field, else records with no target are

@@ -424,7 +424,7 @@ def parse_emit_set(
                 "alias": "odps",
                 "canonical": "opds",
                 "note": (
-                    "--emit odps is a deprecated alias of --emit opds (LF/ODPI "
+                    "--emit odps is a deprecated alias of --emit opds (the "
                     "Open Data Product Specification v4.1); resolving to opds. "
                     "Bitol's Open Data Product Standard is --emit odps-bitol."
                 ),

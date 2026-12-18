@@ -22,6 +22,7 @@ works for resources whose database / schema is supplied out of band).
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 
 import pytest
@@ -29,6 +30,7 @@ import pytest
 from fluid_build.iac import runner
 
 from .conftest import (
+    LIVE_NAMES,
     create_container,
     function_action,
     grant_contract,
@@ -53,6 +55,15 @@ pytestmark = [
     pytest.mark.snowflake,
     pytest.mark.slow,
 ]
+
+
+def _setting(name: str) -> str:
+    """A setting the live run needs, or a skip that names it."""
+    value = os.environ.get(name)
+    if not value:
+        pytest.skip(f"{name} is not set")
+    return value
+
 
 # A non-PUBLIC schema name — PUBLIC is auto-created with every database, so
 # a ``snowflake_schema`` resource named PUBLIC would collide on apply.
@@ -156,7 +167,7 @@ def test_live_stream(tofu_project, live_db, sf_connection):
 def test_live_task(tofu_project, live_db, sf_connection):
     """``snowflake_task`` — a scheduled SQL task."""
     create_container(sf_connection, live_db, _SCHEMA)
-    action = task_action(live_db, _SCHEMA, os.environ["SNOWFLAKE_WAREHOUSE"], name="ROLLUP_TASK")
+    action = task_action(live_db, _SCHEMA, _setting("SNOWFLAKE_WAREHOUSE"), name="ROLLUP_TASK")
     tofu_project.apply_ok(_NO_EXPOSES, actions=[action])
     assert sf_exists(
         sf_connection, "TASKS", "ROLLUP_TASK", in_clause=f'IN SCHEMA "{live_db}"."{_SCHEMA}"'
@@ -204,7 +215,7 @@ def test_live_function(tofu_project, live_db, sf_connection):
 def test_live_grant(tofu_project, live_db, sf_connection):
     """``snowflake_grant_privileges_to_account_role`` — a table-scoped grant
     really shows up in ``SHOW GRANTS``."""
-    role = os.environ["SNOWFLAKE_ROLE"]
+    role = _setting("SNOWFLAKE_ROLE")
     create_container(sf_connection, live_db, _SCHEMA, base_table="EVENTS")
     contract = grant_contract(live_db, _SCHEMA, "EVENTS", role=role, privilege="SELECT")
     resources = snowflake_plugin().emit(contract)
@@ -368,7 +379,7 @@ def test_live_grant_with_emitted_target_single_apply(tofu_project, live_db, sf_c
     """A contract with both a table exposure AND a grant on that table
     applies in one shot — the grant's ``depends_on`` orders it after the
     table, so ``GRANT SELECT ON TABLE`` does not race ``CREATE TABLE``."""
-    role = os.environ["SNOWFLAKE_ROLE"]
+    role = _setting("SNOWFLAKE_ROLE")
     contract = grant_contract(live_db, _SCHEMA, "EVENTS", role=role, privilege="SELECT")
 
     tofu_project.apply_ok(contract)
@@ -394,7 +405,7 @@ def test_live_task_with_minute_interval_schedule(tofu_project, live_db, sf_conne
         "name": "EVERY_5_MIN",
         "sql": "SELECT CURRENT_TIMESTAMP()",
         "schedule": "5 MINUTE",
-        "warehouse": os.environ["SNOWFLAKE_WAREHOUSE"],
+        "warehouse": _setting("SNOWFLAKE_WAREHOUSE"),
         "after": [],
     }
     tofu_project.apply_ok(_NO_EXPOSES, actions=[action])
@@ -523,13 +534,21 @@ def test_live_iceberg_external_volume(tofu_project, live_db, sf_connection):
     """
     from fluid_build.providers._iceberg_catalog import iceberg_external_volume_name
 
-    contract = table_contract(live_db, _SCHEMA, "EVENTS", cid="iac.livetest.iceberg")
+    # The volume is account-level and named from the contract id: an id built from the run's
+    # family keeps two runs from creating, and then destroying, the same volume, and lets a
+    # sweep of the family find it.
+    contract = table_contract(live_db, _SCHEMA, "EVENTS", cid=LIVE_NAMES.iceberg_contract_id())
     binding = contract["exposes"][0]["binding"]
     binding["format"] = "iceberg"
     binding["location"]["warehouse"] = "s3://fluid-iactest-iceberg-lab/products/livetest/"
     binding["location"]["iam_role_arn"] = "arn:aws:iam::123456789012:role/fluid-iactest-placeholder"
 
-    tofu_project.apply_ok(contract)
+    # The expose is an Iceberg table, which Snowflake creates only on a bucket it can reach:
+    # apply the volume alone, the prerequisite this test proves.
+    module = json.loads(tofu_project.emit(contract))
+    tofu_project.apply_resources_ok(
+        {"snowflake_external_volume": module["resource"]["snowflake_external_volume"]}
+    )
 
     expected = iceberg_external_volume_name(contract, binding)
     assert sf_exists(sf_connection, "EXTERNAL VOLUMES", expected)

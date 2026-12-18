@@ -27,6 +27,7 @@ Output formats:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import logging
 import os
@@ -38,7 +39,7 @@ from typing import Any, Dict, List, Optional
 from fluid_build.cli.console import cprint, cprint_literal, literal_text, success, warning
 from fluid_build.cli.console import error as console_error
 
-from ._common import CLIError
+from ._common import CLIError, write_report
 from .core import FluidCLIError
 
 # Rich imports (optional)
@@ -200,18 +201,16 @@ Examples:
         help="Write report to file instead of stdout",
     )
 
-    # --- caching ---
+    # --- caching: a table's schema is read live unless --cache is given ---
     p.add_argument(
-        "--no-cache",
-        dest="cache",
-        action="store_false",
-        default=True,
-        help="Disable schema caching",
+        "--cache",
+        action="store_true",
+        help="Reuse a table schema read in the last --cache-ttl seconds; the report says so",
     )
-    p.add_argument(
-        "--cache-ttl", type=int, default=3600, help="Cache TTL in seconds (default: 3600)"
-    )
+    p.add_argument("--no-cache", dest="cache", action="store_false", help="Read live (the default)")
+    p.add_argument("--cache-ttl", type=int, default=3600, help="With --cache, max age in seconds")
     p.add_argument("--cache-clear", action="store_true", help="Clear cache before running")
+    p.set_defaults(cache=False)
 
     # --- drift ---
     p.add_argument(
@@ -436,7 +435,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         region=getattr(args, "region", None),
         strict=getattr(args, "strict", False),
         check_data=not getattr(args, "no_data", False),
-        use_cache=getattr(args, "cache", True),
+        use_cache=getattr(args, "cache", False),
         cache_ttl=getattr(args, "cache_ttl", 3600),
         cache_clear=getattr(args, "cache_clear", False),
         track_history=True,
@@ -517,7 +516,9 @@ def _output_rich(report, output_file: Optional[str] = None) -> None:
         _output_plain(report, output_file)
         return
 
-    console = Console(file=open(output_file, "w", encoding="utf-8") if output_file else sys.stdout)
+    # A report file is written whole once it is rendered (``write_report``).
+    rendered = io.StringIO()
+    console = Console(file=rendered if output_file else sys.stdout)
 
     # ── header panel ──
     passed = report.is_valid()
@@ -585,6 +586,7 @@ def _output_rich(report, output_file: Optional[str] = None) -> None:
         console.print(f"[dim]Data-quality rules: {rules_passed}/{len(report.checks)} passed[/dim]")
 
     if output_file:
+        write_report(output_file, rendered.getvalue())
         cprint(f"Report saved to: {output_file}")
 
 
@@ -627,6 +629,32 @@ def _schema_fields_detail(infos) -> str:
             shown += f", and {len(noted) - _NOTED_COLUMNS_SHOWN} more"
         parts.append(f"{len(noted)} type note(s): {shown}")
     return f"All contract fields match ({'; '.join(parts)})" if parts else "All fields match"
+
+
+#: The rows a resource's schema answers, so the rows a cached one (``--cache``) answered.
+_SCHEMA_ROWS = ("Resource exists", "Schema fields", "Row count / SLA")
+
+
+def _note_cached_schemas(rows: List[tuple], report) -> List[tuple]:
+    """Say on each row a schema answered that the schema came from the cache, and how old the
+    oldest was: a cached schema can predate a change to the table, so its pass is no live one.
+    A ``schema`` data-quality rule is decided from the same columns, so the Quality tests row
+    says so too when one ran."""
+    cached = [i for i in report.issues if i.category == "cache"]
+    if not cached:
+        return rows
+    noted = set(_SCHEMA_ROWS)
+    if any(getattr(c, "rule_type", None) == "schema" for c in getattr(report, "checks", [])):
+        noted.add("Quality tests")
+    ages = [i.actual for i in cached if isinstance(i.actual, (int, float))]
+    note = f"schema read from the cache for {len(cached)} resource(s)"
+    if ages:
+        note += f", written up to {max(ages):.0f}s ago"
+    note += " (--cache)"
+    return [
+        (status, name, f"{detail}; {note}" if name in noted and status != _SKIP else detail)
+        for status, name, detail in rows
+    ]
 
 
 def _build_check_rows(report) -> List[tuple]:
@@ -683,10 +711,16 @@ def _build_check_rows(report) -> List[tuple]:
     # are reported as skipped instead of asserted to have passed — a
     # green "Resource exists" for a table nobody queried is a false claim.
     missing = [i for i in issues if i.category == "missing_resource"]
+    # The live checks ran, yet no table was reached (an incomplete location, a failed
+    # connection): nothing was compared, so nothing below is green.
+    unreached = getattr(report, "resources_compared", None) == 0
+    not_reached = "not checked (no live table was reached)"
     if missing:
         rows.append((_FAIL, "Resource exists", "; ".join(e.message for e in missing)))
     elif not data_checked:
         rows.append((_SKIP, "Resource exists", "not checked (--no-data)"))
+    elif unreached:
+        rows.append((_SKIP, "Resource exists", not_reached))
     else:
         rows.append(
             (
@@ -727,6 +761,8 @@ def _build_check_rows(report) -> List[tuple]:
         # No table, no columns to compare — "All fields match" here would
         # assert a comparison that never happened.
         rows.append((_SKIP, "Schema fields", "not checked (resource missing)"))
+    elif unreached:
+        rows.append((_SKIP, "Schema fields", not_reached))
     elif field_warns:
         rows.append((_WARN, "Schema fields", f"{len(field_warns)} warning(s)"))
     elif field_infos:
@@ -745,6 +781,8 @@ def _build_check_rows(report) -> List[tuple]:
         rows.append((_SKIP, "Row count / SLA", "not checked (--no-data)"))
     elif missing:
         rows.append((_SKIP, "Row count / SLA", "not checked (resource missing)"))
+    elif unreached:
+        rows.append((_SKIP, "Row count / SLA", not_reached))
     else:
         rows.append((_PASS, "Row count / SLA", "OK"))
 
@@ -793,7 +831,7 @@ def _build_check_rows(report) -> List[tuple]:
     if drift_issues:
         rows.append((_WARN, "Drift detection", "; ".join(e.message for e in drift_issues)))
 
-    return rows
+    return _note_cached_schemas(rows, report)
 
 
 def _output_plain(report, output_file: Optional[str] = None) -> None:
@@ -820,8 +858,7 @@ def _output_plain(report, output_file: Optional[str] = None) -> None:
 
     text = "\n".join(lines)
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as f:
-            f.write(text)
+        write_report(output_file, text)
         cprint(f"Report saved to: {output_file}")
     else:
         # The report quotes contract text; as markup, the console's Rich-less
@@ -884,8 +921,7 @@ def _output_json(report, output_file: Optional[str] = None) -> None:
     }
     text = json.dumps(data, indent=2)
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as f:
-            f.write(text)
+        write_report(output_file, text)
         cprint(f"Report saved to: {output_file}")
     else:
         # Print raw so it's pipe-friendly
@@ -973,6 +1009,10 @@ def _output_junit(report, output_file: Optional[str] = None) -> None:
             # JUnit doesn't have "warning" — emit as system-out
             so = ET.SubElement(tc, "system-out")
             so.text = "\n".join(f"[WARN] {i.message}" for i in warns_in_cat)
+        elif cat == "cache":
+            # A schema --cache supplied answered this run: the case says so, and how old it was.
+            so = ET.SubElement(tc, "system-out")
+            so.text = "\n".join(f"[INFO] {i.message}" for i in issues_in_cat)
 
     ts.set("tests", str(total))
     ts.set("failures", str(failures))
@@ -980,7 +1020,7 @@ def _output_junit(report, output_file: Optional[str] = None) -> None:
     tree = ET.ElementTree(ts)
 
     if output_file:
-        tree.write(output_file, encoding="unicode", xml_declaration=True)
+        write_report(output_file, _xml_document(tree))
         cprint(f"JUnit XML saved to: {output_file}")
     else:
         ET.indent(ts)
@@ -991,6 +1031,15 @@ def _output_junit(report, output_file: Optional[str] = None) -> None:
 # ======================================================================
 # Helpers
 # ======================================================================
+
+
+def _xml_document(tree: ET.ElementTree) -> str:
+    """The document ``tree.write(path, encoding="unicode", xml_declaration=True)`` wrote to a
+    file it opened itself: a character UTF-8 cannot hold, such as a lone surrogate, is kept as a
+    character reference."""
+    out = io.StringIO()
+    tree.write(out, encoding="unicode", xml_declaration=True)
+    return out.getvalue().encode("utf-8", "xmlcharrefreplace").decode("utf-8")
 
 
 def _detect_provider_label(report) -> str:
@@ -1269,8 +1318,7 @@ def _emit_soda_json(result, datasource: str, output_file: Optional[str], renderi
     }
     text = json.dumps(data, indent=2)
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as f:
-            f.write(text + "\n")
+        write_report(output_file, text + "\n")
         cprint(f"Report saved to: {output_file}")
     else:
         sys.stdout.write(text + "\n")
@@ -1345,7 +1393,7 @@ def _emit_soda_junit(result, datasource: str, output_file: Optional[str], render
             fail.text = redact_secret_text(result.raw_stderr.strip(), short_values=False)[:2000]
 
     if output_file:
-        ET.ElementTree(ts).write(output_file, encoding="unicode", xml_declaration=True)
+        write_report(output_file, _xml_document(ET.ElementTree(ts)))
         cprint(f"JUnit XML saved to: {output_file}")
     else:
         ET.indent(ts)

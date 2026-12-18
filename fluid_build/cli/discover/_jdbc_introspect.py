@@ -980,9 +980,15 @@ def introspect_jdbc(
 class AttachedSource:
     """A sandboxed in-memory DuckDB with one JDBC source attached as :attr:`alias`.
 
-    The caller owns :attr:`connection` and closes it. Nothing else is
-    attached and no file or URL is readable: the sandbox locked after the
-    attach (:func:`fluid_build.providers._duckdb_sandbox.secure_duckdb_connect`).
+    The caller owns :attr:`connection` and closes it. Nothing else is attached:
+    the sandbox locked after the attach
+    (:func:`fluid_build.providers._duckdb_sandbox.secure_duckdb_connect`). The
+    scanner that reads the source stays loaded, and through DuckDB 1.5 it opens
+    files and hosts the lock does not hold (``sqlite_scan`` reads any SQLite
+    file), so only the engine's own queries run here, directly:
+    :func:`~fluid_build.providers._duckdb_sandbox.confine_connection_sql`, the
+    check SQL from a contract passes, refuses any SQL on this connection and on
+    a cursor of it.
     """
 
     connection: Any
