@@ -530,3 +530,41 @@ def test_a_link_through_another_name_of_the_working_folder_is_refused(
     with pytest.raises(OwnFileRefused) as raised:
         own_files.check_folder(alias / "linkout" / "beds.json")
     assert raised.value.path == os.path.join(os.path.realpath(root), "linkout")
+
+
+# ── a file a command edits in place ────────────────────────────────────────
+
+
+def test_a_file_edited_in_place_is_reached_through_links_inside_the_project(project) -> None:
+    root, _ = project
+    (root / "products" / "beds").mkdir(parents=True)
+    (root / "products" / "beds" / "contract.yaml").write_text("id: beds\n")
+    (root / "contracts").mkdir()
+    (root / "contracts" / "beds.yaml").symlink_to(root / "products" / "beds" / "contract.yaml")
+
+    found = own_files.resolve_inside("contracts/beds.yaml")
+
+    assert found == os.path.realpath(root / "products" / "beds" / "contract.yaml")
+
+
+@pytest.mark.parametrize("link", ["at-the-name", "on-the-way"])
+def test_a_file_edited_in_place_is_not_reached_through_a_link_leading_outside(
+    project, link: str
+) -> None:
+    root, outside = project
+    if link == "at-the-name":
+        (root / "contract.yaml").symlink_to(outside / "notes.txt")
+        path = "contract.yaml"
+    else:
+        (root / "products").symlink_to(outside)
+        path = "products/notes.txt"
+
+    with pytest.raises(OwnFileRefused, match="leads outside"):
+        own_files.resolve_inside(path)
+
+
+def test_a_file_edited_in_place_outside_the_project_is_the_operators(project) -> None:
+    _, outside = project
+    assert own_files.resolve_inside(outside / "notes.txt") == os.path.realpath(
+        outside / "notes.txt"
+    )

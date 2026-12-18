@@ -245,7 +245,6 @@ def dump_schema_ddl_to_file(
     )
 
     output = Path(output)
-    output.parent.mkdir(parents=True, exist_ok=True)
 
     table_filter = f" (filter: {', '.join(tables)})" if tables else ""
     header = (
@@ -254,7 +253,9 @@ def dump_schema_ddl_to_file(
         f"-- Approximate table count: {result.table_count}\n"
         f"-- NOTE: This file is machine-generated and safe to regenerate.\n\n"
     )
-    output.write_text(header + result.ddl + "\n", encoding="utf-8")
+    from fluid_build.util.own_files import write_text
+
+    write_text(output, header + result.ddl + "\n")  # where it is named, never through a link
     return result
 
 
