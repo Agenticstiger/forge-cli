@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from typing import Any, List, Mapping, Optional, Tuple
 
+from ..util.excerpt import excerpt
 from .base import UnsupportedBindingError
 
 #: What the enforced row-level control is called, and where it holds. Named in the refusal so
@@ -52,7 +53,9 @@ def _declared(value: Any) -> bool:
 
 
 def _expose_id(exposure: Mapping[str, Any], index: int) -> str:
-    return str(exposure.get("exposeId") or index)
+    """The expose's id as a message quotes it: contract text, so each character that is not
+    printable is spelled out and a long one is cut (``fluid_build.util.excerpt``)."""
+    return excerpt(str(exposure.get("exposeId") or index))
 
 
 def _cloud(binding: Any) -> Optional[str]:

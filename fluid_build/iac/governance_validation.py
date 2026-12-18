@@ -23,6 +23,7 @@ from __future__ import annotations
 from typing import Any, List, Mapping, Optional, Tuple
 
 from ..providers._iceberg_catalog import binding_catalog_kind, is_glue_cataloged
+from ..util.excerpt import excerpt
 from .access import grants_covering, normalize_access_grants
 from .base import UnsupportedBindingError
 from .governance_notes import row_level_policy_refusals
@@ -160,10 +161,10 @@ def _access_gap(
     Lake Formation grants, the one place the contract's access intent has nothing to write it."""
     if _lf_grants(binding):
         return None
-    expose_id = str(exposure.get("exposeId") or index)
+    expose_id = excerpt(str(exposure.get("exposeId") or index))
     if is_glue_cataloged(binding):
         return "glue", expose_id
-    return "elsewhere", f"{expose_id} ({binding_catalog_kind(binding)})"
+    return "elsewhere", f"{expose_id} ({excerpt(str(binding_catalog_kind(binding)))})"
 
 
 def _access_warnings(grants: Any, unenforced: List[str], elsewhere: List[str]) -> List[str]:

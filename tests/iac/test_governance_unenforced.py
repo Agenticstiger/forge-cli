@@ -604,3 +604,48 @@ def test_a_contract_the_note_helpers_cannot_read_costs_the_text_and_not_the_plan
 
     monkeypatch.setattr(notes_module, "governance_notes", boom)
     plan_cmd.print_governance_notes(_noted_contract("local"))
+
+
+# ── an exposeId is contract text: no control character reaches a message as written ──
+
+_HOSTILE_ID = "m\x1b[31m\nforged\x07"
+
+
+def _hostile(target: str, **kwargs: Any) -> Dict[str, Any]:
+    contract = _contract(target, **kwargs)
+    contract["exposes"][0]["exposeId"] = _HOSTILE_ID
+    return contract
+
+
+def _clean(text: str) -> bool:
+    return not any(ch in text for ch in ("\x1b", "\x07", "\n", "\r"))
+
+
+@pytest.mark.parametrize("target", CLOUDS)
+def test_the_refusal_spells_a_control_character_in_the_expose_id(target):
+    contract = _hostile(target, policy={"privacy": {"rowLevelPolicy": _ROW_LEVEL}})
+    errors, _warnings = validate_governance(contract)
+    text = " ".join(errors)
+    assert errors and _clean(text) and "\\x1b" in text
+    exposure = contract["exposes"][0]
+    with pytest.raises(UnsupportedBindingError) as caught:
+        refuse_row_level_policy(exposure, 0, "aws" if target == "aws" else "gcp")
+    assert _clean(str(caught.value)) and "\\x1b" in str(caught.value)
+
+
+@pytest.mark.parametrize("target", ["local", "aws", "gcp"])
+def test_the_notes_spell_a_control_character_in_the_expose_id(target):
+    contract = _hostile(
+        target, policy=_LOCAL_ALL if target == "local" else {"authz": {"writers": [_ANALYSTS]}}
+    )
+    found = governance_findings(contract)
+    assert found
+    for note, fix in found:
+        assert _clean(note) and _clean(fix) and "\\x1b" in note
+
+
+def test_the_aws_access_warning_spells_a_control_character_in_the_expose_id():
+    from fluid_build.iac.governance_validation import aws_access_warnings
+
+    warnings = aws_access_warnings(_hostile("aws", grants=True))
+    assert len(warnings) == 1 and _clean(warnings[0]) and "\\x1b" in warnings[0]
