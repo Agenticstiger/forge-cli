@@ -439,6 +439,29 @@ class TestSweep:
         result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
         assert result.left == [stuck] and not result.clean
 
+    @pytest.mark.parametrize("role", ["ACCOUNTADMIN", "ORGADMIN", "securityadmin"])
+    def test_a_session_that_is_an_admin_role_drops_nothing_and_fails_the_sweep(self, role):
+        conn = _Conn(_account(), role=role)
+        result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        assert not [s for s in conn.statements if s.startswith("DROP ")]
+        assert not result.clean and result.dropped == []
+        assert "never runs as an admin role" in result.error
+        assert "nothing was dropped" in result.error and conn.closed
+
+    def test_a_session_that_reaches_an_admin_role_through_a_grant_drops_nothing(self):
+        conn = _Conn(_account())
+        conn.in_session = {"SECURITYADMIN"}
+        result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        assert not [s for s in conn.statements if s.startswith("DROP ")]
+        assert not result.clean and "SECURITYADMIN" in result.error
+
+    def test_a_role_check_that_cannot_run_is_not_a_clean_sweep(self):
+        conn = _Conn(_account())
+        conn.fail_on.add("IS_ROLE_IN_SESSION")
+        result = gate.sweep_family({}, FAMILY, connect=_connect(conn))
+        assert not [s for s in conn.statements if s.startswith("DROP ")]
+        assert not result.clean and "the sweep stopped" in result.error
+
 
 # ---------------------------------------------------------------------------
 # Starting: what stops the gate, said without a value
@@ -808,6 +831,46 @@ class TestTheGate:
         assert report["selected_tiers"] == ["cli"] and report["all_tiers"] == _TIERS
         assert report["pytest_args"] == ["-k", "region"]
         assert report["allow_skips"] is True and report["allow_dirty"] is True
+
+    @pytest.mark.parametrize(
+        "dirty, reason",
+        [(True, "uncommitted changes"), (None, "git state unknown")],
+    )
+    def test_a_dirty_run_that_was_allowed_is_partial_not_passed(
+        self, run, monkeypatch, capsys, dirty, reason
+    ):
+        """The report names a commit: a tree that differs from it proves nothing about it."""
+        monkeypatch.setattr(
+            gate,
+            "preflight",
+            lambda environ, allow_dirty, connect=None: (
+                [],
+                {"commit": "abc123", "dirty": dirty, "role": ROLE},
+            ),
+        )
+        assert _main(run, "--allow-dirty") == 0
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["verdict"] == "partial" and report["dirty"] is dirty
+        assert f"Snowflake live gate {RUN}: partial ({reason})" in capsys.readouterr().out
+
+    def test_the_allow_dirty_flag_on_a_clean_tree_is_still_passed(self, run):
+        assert _main(run, "--allow-dirty") == 0
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["verdict"] == "passed" and report["dirty"] is False
+
+    def test_a_dirty_run_that_fails_is_failed_not_partial(self, run, monkeypatch):
+        monkeypatch.setattr(
+            gate,
+            "preflight",
+            lambda environ, allow_dirty, connect=None: (
+                [],
+                {"commit": "abc123", "dirty": True, "role": ROLE},
+            ),
+        )
+        run["behaviour"]["tier"] = lambda tier: _result(tier.name, ok=False)
+        assert _main(run, "--allow-dirty") == 1
+        report = json.loads((run["dir"] / RUN / "report.json").read_text())
+        assert report["verdict"] == "failed"
 
     def test_a_narrowed_run_that_fails_is_failed_not_partial(self, run):
         run["behaviour"]["tier"] = lambda tier: _result(tier.name, ok=False)

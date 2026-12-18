@@ -93,9 +93,11 @@ refuses to start without it. One file runs alone with
 
 What the gate says about a run:
 
-- `passed` is for the whole gate only. A run narrowed with `--tier`, with arguments after
-  `--`, or with `--allow-skips` ends in `partial` and names why, for example
-  `partial (tiers policy, cli; extra pytest arguments; skips allowed)`. The exit code is still 0
+- `passed` is for the whole gate only, on a clean tree. A run narrowed with `--tier`, with
+  arguments after `--`, or with `--allow-skips`, or one let through with `--allow-dirty` on a
+  tree with uncommitted changes, ends in `partial` and names why, for example
+  `partial (tiers policy, cli; extra pytest arguments; skips allowed)` or
+  `partial (uncommitted changes)`. The exit code is still 0
   when everything that ran passed. A line starting `options:` at the start of the run lists the
   non-default options, which also shows a stray `ARGS` that `make` took from the environment.
   `report.json` records `selected_tiers`, `all_tiers`, `pytest_args`, `allow_skips` and
