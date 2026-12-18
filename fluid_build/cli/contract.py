@@ -129,11 +129,13 @@ def _load_contract(path: Path) -> Dict[str, Any]:
 
 
 def _dump_contract(path: Path, data: Dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """Write the contract where ``path`` names it, never through a link (``util/own_files``)."""
+    from fluid_build.cli._common import write_report
+
     if path.suffix in (".yaml", ".yml"):
-        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        write_report(str(path), yaml.safe_dump(data, sort_keys=False))
     else:
-        path.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+        write_report(str(path), json.dumps(data, indent=2, sort_keys=True))
 
 
 def _run_apply_suggestion(args, logger: logging.Logger) -> int:
@@ -162,10 +164,18 @@ def _run_apply_suggestion(args, logger: logging.Logger) -> int:
         logger.error(str(exc))
         raise CLIError(1, "ai_guardrail_violation", {"reason": str(exc)}) from exc
 
+    if not args.out:
+        # Edited in place: its links are followed while they stay inside the working folder.
+        from fluid_build.cli._common import resolve_edited_file
+
+        target_path = resolve_edited_file(str(target_path))
     out_path = Path(args.out) if args.out else target_path
     if not args.out:
         backup = target_path.with_suffix(target_path.suffix + ".bak")
-        backup.write_bytes(target_path.read_bytes())
+        from fluid_build.util.own_files import write_bytes
+
+        # A name anyone can know in advance: a link planted there is replaced, not followed.
+        write_bytes(backup, target_path.read_bytes())
         logger.info(f"Backup written: {backup}")
     _dump_contract(out_path, merged)
     logger.info(f"Merged {len(suggestion.fields)} field(s) → {out_path}")
@@ -428,7 +438,9 @@ def _run_migrate_product_type(args, logger: logging.Logger) -> int:
                 )
                 return 0
         for path, contract_dict in pending_writes:
-            _dump_contract(path, contract_dict)
+            from fluid_build.cli._common import resolve_edited_file
+
+            _dump_contract(resolve_edited_file(str(path)), contract_dict)  # in place
 
     logger.info(
         f"Scanned {len(paths)} contract(s) under {root}: "

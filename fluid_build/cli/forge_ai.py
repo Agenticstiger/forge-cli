@@ -41,6 +41,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from fluid_build.util.own_files import write_bytes, write_text
+
 LOG = logging.getLogger(__name__)
 
 #: Attempts the one-call path makes before it gives up (Instructor's ``max_retries``).
@@ -277,7 +279,11 @@ def build_request(args: Any) -> AuthoringRequest:
         contract_path = _refine_target(refine, workspace)
     else:
         contract_path = _new_target(_arg(args, "target_dir"), workspace)
-    contract_path = contract_path.resolve()
+    # Its links are followed while they stay inside the working folder; one that leads
+    # outside it is refused before anything is asked or written (``util/own_files``).
+    from fluid_build.cli._common import resolve_edited_file
+
+    contract_path = resolve_edited_file(str(contract_path))
     return AuthoringRequest(
         intent=_read_intent(_arg(args, "context")),
         workspace=workspace,
@@ -668,7 +674,7 @@ def one_call(request: AuthoringRequest, config: Any, *, args: Any, console: Any 
                 errors = [problem]
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(contract_text, encoding="utf-8")
+                write_text(path, contract_text)
                 outcome = _self.validate_contract(path, workspace=request.workspace)
                 if outcome.valid:
                     break
@@ -713,7 +719,7 @@ def _restore(path: Path, original: Optional[bytes]) -> None:
     if original is None:
         path.unlink(missing_ok=True)
     else:
-        path.write_bytes(original)
+        write_bytes(path, original)  # never through a link put at the name meanwhile
 
 
 def _records_root(request: AuthoringRequest, *, kept: bool) -> Path:
@@ -739,9 +745,8 @@ def _save_draft(request: AuthoringRequest, contract_text: str) -> Path:
     from fluid_build.cli._preview_panel import run_dir_for
 
     run_dir = run_dir_for(_records_root(request, kept=False), request.run_id)
-    run_dir.mkdir(parents=True, exist_ok=True)
-    draft = run_dir / "contract.draft.yaml"
-    draft.write_text(contract_text, encoding="utf-8")
+    draft = run_dir / "contract.draft.yaml"  # its folders are made as the write reaches them
+    write_text(draft, contract_text)
     return draft
 
 

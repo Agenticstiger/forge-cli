@@ -310,6 +310,20 @@ def check_output_folders(*paths: Optional[str]) -> None:
             raise output_path_leads_outside(refused, path) from None
 
 
+def resolve_edited_file(path: str) -> Path:
+    """The file a command edits in place, its links followed while they stay inside the
+    working folder; one that leads outside it is refused with ``output_path_leads_outside``
+    (``util/own_files``)."""
+    from fluid_build.util.own_files import OwnFileRefused, resolve_inside
+
+    try:
+        return Path(resolve_inside(path))
+    except OwnFileRefused as refused:
+        from .security import output_path_leads_outside
+
+        raise output_path_leads_outside(refused, path) from None
+
+
 def read_json(path: str) -> Any:
     with open(path, encoding="utf-8") as f:
         return json.load(f)

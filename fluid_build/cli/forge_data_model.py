@@ -34,6 +34,7 @@ from fluid_build.forge_datamodel.from_intent.intent_loader import (
     render_intent_example,
     render_intent_schema_json,
 )
+from fluid_build.util.own_files import write_text
 from fluid_build.util.safe_yaml import quoting_no_secrets
 
 if TYPE_CHECKING:  # resolve annotation names for ruff/type-checkers only
@@ -398,6 +399,7 @@ def run_from_ddl_command(args: Any, logger: logging.Logger) -> int:
     if rc is not None:
         return rc
     output_path = Path(args.output)
+    _check_artifact_folders(args, output_path)  # before the session writes its state there
     try:
         session = _build_session(args, workspace_root=output_path.parent, logger=logger)
     except CopilotGenerationError as exc:
@@ -508,6 +510,7 @@ def run_from_intent_command(args: Any, logger: logging.Logger) -> int:
         return 2
 
     output_path = Path(args.output)
+    _check_artifact_folders(args, output_path)  # before the session writes its state there
     try:
         session = _build_session(args, workspace_root=output_path.parent, logger=logger)
     except CopilotGenerationError as exc:
@@ -644,6 +647,7 @@ def run_from_source_command(args: Any, logger: logging.Logger) -> int:
     from fluid_build.forge_datamodel.from_catalog.pipeline import run_from_catalog
 
     output_path = Path(args.output)
+    _check_artifact_folders(args, output_path)  # before the session writes its state there
     try:
         session = _build_session(args, workspace_root=output_path.parent, logger=logger)
     except CopilotGenerationError as exc:
@@ -921,6 +925,9 @@ def run_dump_ddl_command(args: Any, logger: logging.Logger) -> int:
     )
 
     output = Path(args.output)
+    from fluid_build.cli._common import check_output_folders
+
+    check_output_folders(str(output))  # before signing in to anything
     try:
         result = dump_schema_ddl_to_file(
             database=args.database,
@@ -1289,11 +1296,10 @@ def _write_or_report(
         _print_next_transformation_step(args, output_path=output_path)
         return 0
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    sidecar_path.write_text(
-        logical.model_dump_json(indent=2, by_alias=True),
-        encoding="utf-8",
-    )
+    # Each file is written where it is named (``util/own_files``), and every folder a file
+    # goes in is checked before the first one: a refused one leaves none of them behind.
+    _check_artifact_folders(args, output_path)
+    write_text(sidecar_path, logical.model_dump_json(indent=2, by_alias=True))
     if getattr(args, "review", False):
         reviewed = review_logical_model(sidecar_path, logger, contract_path=output_path)
         if reviewed is not None:
@@ -1310,12 +1316,10 @@ def _write_or_report(
             _print_validation_report(validation)
             if not validation.passes_schema:
                 return 1
-            sidecar_path.write_text(
-                logical.model_dump_json(indent=2, by_alias=True), encoding="utf-8"
-            )
+            write_text(sidecar_path, logical.model_dump_json(indent=2, by_alias=True))
 
     if getattr(args, "emit_model_doc", True):
-        model_doc_path.write_text(emit_model_markdown(logical), encoding="utf-8")
+        write_text(model_doc_path, emit_model_markdown(logical))
     else:
         (contract.get("labels") or {}).pop("modelDoc", None)
 
@@ -1435,35 +1439,45 @@ def _write_auxiliary_artifacts(args: Any, *, output_path: Path, logical: Logical
         osi_format = getattr(args, "osi_sidecar_format", "yaml") or "yaml"
         osi_path = output_path.with_suffix(output_path.suffix + f".semantics.osi.{osi_format}")
         emitter = emit_osi_json if osi_format == "json" else emit_osi_yaml
-        osi_path.write_text(emitter(logical), encoding="utf-8")
+        write_text(osi_path, emitter(logical))
         cprint(f"[green]Wrote OSI sidecar[/green] {osi_path}")
 
     ddl_dir = getattr(args, "emit_ddl_dir", None)
     if ddl_dir:
         ddl_path = Path(ddl_dir)
-        ddl_path.mkdir(parents=True, exist_ok=True)
         used_names: set[str] = set()
         for name, content in emit_ddl_files(logical).items():
-            _safe_child_path(ddl_path, name, used_names=used_names).write_text(
-                content, encoding="utf-8"
-            )
+            write_text(_safe_child_path(ddl_path, name, used_names=used_names), content)
         cprint(f"[green]Wrote DDL files[/green] {ddl_path}")
 
     variants_dir = getattr(args, "emit_dimensional_variants", None)
     if variants_dir:
         variant_path = Path(variants_dir)
-        variant_path.mkdir(parents=True, exist_ok=True)
         used_names: set[str] = set()
         for name, content in emit_dimensional_variants(logical).items():
-            _safe_child_path(variant_path, name, used_names=used_names).write_text(
-                content, encoding="utf-8"
-            )
+            write_text(_safe_child_path(variant_path, name, used_names=used_names), content)
         cprint(f"[green]Wrote dimensional variants[/green] {variant_path}")
 
 
-def _safe_child_path(root: Path, filename: str, *, used_names: set[str]) -> Path:
-    """Return a sanitized artifact path guaranteed to stay under ``root``."""
+def _check_artifact_folders(args: Any, output_path: Path) -> None:
+    """Refuse, before the first file is written, a folder that a link below the working
+    folder takes outside it: the contract's (its sidecars sit beside it), and the
+    ``--emit-ddl-dir`` and ``--emit-dimensional-variants`` folders."""
+    from fluid_build.cli._common import check_output_folders
 
+    folders = (
+        getattr(args, "emit_ddl_dir", None),
+        getattr(args, "emit_dimensional_variants", None),
+    )
+    # A file in each named folder: the check covers that folder and every one above it.
+    check_output_folders(str(output_path), *(os.path.join(f, "_") for f in folders if f))
+
+
+def _safe_child_path(root: Path, filename: str, *, used_names: set[str]) -> Path:
+    """Return a sanitized artifact path guaranteed to stay under ``root``, as named under
+    ``root``: the writer then reaches it without following a link (``util/own_files``)."""
+
+    named_root = Path(root)
     root = Path(root).resolve()
     raw_name = str(filename or "").replace("\\", "/")
     leaf = Path(raw_name).name
@@ -1488,7 +1502,7 @@ def _safe_child_path(root: Path, filename: str, *, used_names: set[str]) -> Path
         raise ValueError(
             f"Unsafe auxiliary artifact filename {filename!r}: resolved outside {root}"
         ) from exc
-    return target
+    return named_root / candidate_name
 
 
 def _print_validation_report(report: Any) -> None:

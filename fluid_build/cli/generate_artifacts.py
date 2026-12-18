@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Optional
 
 from fluid_build.attribution.keys import environment_from_args
-from fluid_build.cli._common import CLIError
+from fluid_build.cli._common import CLIError, check_output_folders
 from fluid_build.cli.console import cprint
 from fluid_build.observability.tracing import traced_stage as _traced_stage
 
@@ -231,6 +231,11 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
 
     if not bundle_path.exists():
         raise CLIError(2, "generate_artifacts_input_missing", {"path": str(bundle_path)})
+    # Before anything is cleared or made: a folder link on the way to --out (or --manifest),
+    # below the working folder, that leads outside it is refused (``util/own_files``).
+    check_output_folders(
+        str(out_dir / "MANIFEST.json"), str(manifest_path) if manifest_path else None
+    )
 
     env = getattr(args, "env", None)
     try:

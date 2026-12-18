@@ -80,6 +80,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, 
 import yaml
 
 from fluid_build.forge.core.bundle import _slug, build_manifest, validate_manifest
+from fluid_build.util.own_files import write_bytes, write_text
 from fluid_build.util.safe_yaml import UnsafeYamlError, load_yaml_safe
 
 if TYPE_CHECKING:
@@ -853,10 +854,7 @@ def _emit_policies(contract_path: Path, out_dir: Path, logger: logging.Logger) -
 
     # Re-write deterministically (sorted keys, trailing newline) so two
     # runs produce byte-identical output for the stage-4 SHA-256 gate.
-    out.write_text(
-        json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    write_text(out, json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
     return [out]
 
 
@@ -892,8 +890,7 @@ def _emit_spark(
     for bid, job in _spark_jobs(source, overlay_env, logger):
         # compile_job_config accepts only an id of letters, digits, _ and -.
         path = out_dir / bid / "job.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(job.text.encode("utf-8"))
+        write_bytes(path, job.text.encode("utf-8"))
         written.append(path)
         deferred = [
             label
@@ -1501,11 +1498,10 @@ def run_fanout(
     # Write MANIFEST.json last. Include MANIFEST.json in the on-disk
     # artifact set but NOT in its own ``files`` map (can't hash itself).
     resolved_manifest_path = manifest_path or (out_dir / "MANIFEST.json")
-    resolved_manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_bytes = (
         json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
     ).encode("utf-8")
-    resolved_manifest_path.write_bytes(manifest_bytes)
+    write_bytes(resolved_manifest_path, manifest_bytes)
 
     return manifest
 

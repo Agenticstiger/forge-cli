@@ -147,7 +147,10 @@ def write_contract(
 
     header = f"# FLUID Data Product Contract\n# Docs: {DOCS_URL}\n"
     body = yaml.dump(doc, default_flow_style=False, sort_keys=False, allow_unicode=True)
-    path.write_text(header + body, encoding="utf-8")
+    # Where it is named, never through a link to another place (``util/own_files``).
+    from fluid_build.util.own_files import write_text
+
+    write_text(path, header + body)
     LOG.debug("Wrote contract to %s", path)
 
 
@@ -169,6 +172,11 @@ def create_and_validate_contract(
     function is a contract-emit pipeline that needs to short-circuit
     cleanly when validation fails post-write.
     """
+    from fluid_build.cli._common import check_output_folders
+
+    # Before the folder is made: one a link below the working folder takes outside it is
+    # refused (``util/own_files``).
+    check_output_folders(str(target_dir / CONTRACT_FILENAME))
     target_dir.mkdir(parents=True, exist_ok=True)
     contract_path = target_dir / CONTRACT_FILENAME
     write_contract(contract, contract_path)

@@ -47,6 +47,7 @@ __all__ = [
     "append_text",
     "check_folder",
     "make_folder",
+    "resolve_inside",
     "write_bytes",
     "write_text",
 ]
@@ -429,6 +430,22 @@ def check_folder(path: PathLike, *, root: Optional[PathLike] = None) -> None:
                 raise _leads_outside(where, base)
         elif not os.path.isdir(where):
             return  # missing, so made by the write, or not a folder, which the write reports
+
+
+def resolve_inside(path: PathLike, *, root: Optional[PathLike] = None) -> str:
+    """The file ``path`` names, for a command that edits it in place: its links followed
+    while they stay inside the root, the link at its name included. A link on the way, or at
+    the name, that leads outside the root raises :class:`OwnFileRefused`, as a write would. A
+    path outside the root is the operator's, and is returned resolved."""
+    base, folders, name, walked = _place(path, root)
+    full = os.path.join(base, *folders, name)
+    if not walked:
+        return os.path.realpath(full)
+    check_folder(path, root=root)
+    target = os.path.realpath(full)
+    if not _inside(target, base):
+        raise _leads_outside(full, base)
+    return target
 
 
 def make_folder(path: PathLike, *, root: Optional[PathLike] = None) -> None:

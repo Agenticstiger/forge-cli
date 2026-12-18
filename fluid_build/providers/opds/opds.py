@@ -1956,12 +1956,10 @@ class OdpsProvider(BaseProvider):
     def _write_opds_file(self, payload: Dict[str, Any], output_path: Path) -> Dict[str, Any]:
         """Write OPDS payload to file."""
         try:
-            # Ensure output directory exists
-            output_path.parent.mkdir(parents=True, exist_ok=True)
+            from fluid_build.util.own_files import write_text
 
-            # Write JSON with pretty formatting
-            with output_path.open("w", encoding="utf-8") as f:
-                json.dump(payload, f, indent=2, ensure_ascii=False)
+            # Where it is named, its folders made, never through a link (``util/own_files``).
+            write_text(output_path, json.dumps(payload, indent=2, ensure_ascii=False))
 
             file_size = output_path.stat().st_size
 

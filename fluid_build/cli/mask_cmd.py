@@ -173,6 +173,11 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         raise _refusal("mask_out_unusable", f"--out {out_dir} is not a directory")
     if out_dir.resolve() == in_dir.resolve():
         raise _refusal("mask_out_is_input", "--out is the --in directory: name another one")
+    from fluid_build.cli._common import check_output_folders
+
+    # Before the folder is made: one a link below the working folder takes outside it is
+    # refused (``util/own_files``), so no masked record lands there.
+    check_output_folders(str(out_dir / "masking.json"))
     record = _mask(contract, in_dir, out_dir, args.exposes)
     if args.json:
         cprint_literal(json.dumps(record, indent=2, sort_keys=True))
@@ -386,9 +391,9 @@ def _mask(
         document = _document(needed, records, counts, held, failing, unmeasured, len(runnable))
         mask_temp = out_dir / f".masking.json.{uuid.uuid4().hex}.tmp"
         temps.append(mask_temp)
-        mask_temp.write_text(
-            json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
+        from fluid_build.util.own_files import write_text
+
+        write_text(mask_temp, json.dumps(document, indent=2, sort_keys=True) + "\n")
         for expose_id, temp in zip(needed, temps, strict=False):
             os.replace(temp, out_dir / f"{expose_id}.parquet")
         os.replace(mask_temp, out_dir / "masking.json")
