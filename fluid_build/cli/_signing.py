@@ -46,9 +46,12 @@ to logs.
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Tuple
 
@@ -248,6 +251,42 @@ def _run_cosign(argv: List[str], *, timeout: int = _DEFAULT_TIMEOUT) -> Dict:
     }
 
 
+#: A cosign 3 signing config that names no service: a signature made with it is written to no
+#: transparency log and asks no timestamp authority. ``cosign signing-config create`` writes the
+#: same document.
+_EMPTY_SIGNING_CONFIG = (
+    '{"mediaType":"application/vnd.dev.sigstore.signingconfig.v0.2+json",'
+    '"rekorTlogConfig":{},"tsaConfig":{}}\n'
+)
+
+
+def _cosign_major(cosign: str) -> int:
+    """The major version of the cosign binary.
+
+    Raises:
+        CLIError: (exit 2) ``signing_cosign_version_unknown`` when it does not say. A key signs
+            with a config of no services (3) or with ``--tlog-upload=false`` (2): guessing wrong
+            could publish, so nothing is signed.
+    """
+    result = _run_cosign([cosign, "version"], timeout=30)
+    found = re.search(r"GitVersion:\s*v?(\d+)", str(result.get("stdout_tail") or ""))
+    if found is None:
+        raise CLIError(2, "signing_cosign_version_unknown", {"binary": _COSIGN_BIN_NAME})
+    return int(found.group(1))
+
+
+def _config_file(raw: str, flag: str) -> str:
+    """The absolute path of a Sigstore config file (``--signing-config``, ``--trusted-root``).
+
+    Raises:
+        CLIError: (exit 2) ``signing_config_not_file``, naming the flag and not the value.
+    """
+    path = Path(raw).resolve()
+    if not raw.strip() or not path.is_file():
+        raise CLIError(2, "signing_config_not_file", {"flag": flag})
+    return str(path)
+
+
 def sign_bundle(
     bundle_path: str,
     *,
@@ -288,11 +327,19 @@ def sign_blob(
     path: str,
     *,
     key_ref: Optional[str] = None,
+    signing_config: Optional[str] = None,
     timeout: int = _DEFAULT_TIMEOUT,
 ) -> Dict:
     """Sign any regular file with cosign (keyless by default, keyed with ``key_ref``) into one
     Sigstore bundle, ``<file>.sigstore.json``: the signature, the certificate and the log proof.
     For a record that is not a bundle, such as a release receipt's in-toto Statement.
+
+    **What is published.** Keyless signing uses the public Sigstore services: the signer's
+    identity and the file's digest go into the public transparency log for good. Signing with a
+    key publishes nothing by default: cosign 3 gets a signing config that names no service
+    (cosign 2, ``--tlog-upload=false``), so the bundle holds the signature and the key's hint
+    only, and ``verify_blob`` checks it with ``--insecure-ignore-tlog``. ``signing_config`` (a
+    file) replaces either default, for a Sigstore of your own.
 
     ``--bundle`` is the one output both cosign 2.x and 3.x write (3.x no longer takes
     ``--output-signature``/``--output-certificate`` for a blob); 2.x writes its own bundle
@@ -310,8 +357,18 @@ def sign_blob(
     if key_ref is not None:
         _validate_key_ref(key_ref)
         argv += ["--key", key_ref]
-    argv += ["--bundle", str(bundle), str(blob)]
-    result = _run_cosign(argv, timeout=timeout)
+    with contextlib.ExitStack() as scratch:
+        if signing_config is not None:
+            argv += ["--signing-config", _config_file(signing_config, "--signing-config")]
+        elif key_ref is not None and _cosign_major(cosign) < 3:
+            argv.append("--tlog-upload=false")
+        elif key_ref is not None:
+            folder = scratch.enter_context(tempfile.TemporaryDirectory(prefix="fluid-signing-"))
+            empty = Path(folder) / "signing-config.json"
+            empty.write_text(_EMPTY_SIGNING_CONFIG, encoding="utf-8")
+            argv += ["--signing-config", str(empty)]
+        argv += ["--bundle", str(bundle), str(blob)]
+        result = _run_cosign(argv, timeout=timeout)
     result["bundle_path"] = str(bundle)
     result["key_mode"] = "keyless" if key_ref is None else "keyed"
     return result
@@ -382,6 +439,7 @@ def verify_blob(
     identity_regexp: Optional[str] = None,
     oidc_issuer_regexp: Optional[str] = None,
     pin_flags: Optional[PinFlags] = None,
+    trusted_root: Optional[str] = None,
     timeout: int = _DEFAULT_TIMEOUT,
 ) -> Dict:
     """Verify a file :func:`sign_blob` signed, from its bundle, with ``cosign verify-blob``:
@@ -389,6 +447,11 @@ def verify_blob(
     (``certificate_identity`` and ``certificate_oidc_issuer``) or, where a caller asks for
     it, by regular expressions (``identity_regexp`` and ``oidc_issuer_regexp``). Keyless
     needs one of the two for both the identity and the issuer.
+
+    A keyed check trusts the key and nothing else: it passes ``--insecure-ignore-tlog``, so it
+    asks no Sigstore service (a bundle signed with a key is written to no log by default, see
+    :func:`sign_blob`). A keyless check reads the public Sigstore's trusted root, or the
+    ``trusted_root`` file of a Sigstore of your own.
 
     Returns the :func:`_run_cosign` dict; ``exit_code`` 0 is a valid signature.
     Raises CLIError on a malformed input or no cosign.
@@ -400,7 +463,7 @@ def verify_blob(
     argv = [cosign, "verify-blob", "--bundle", bundle_path]
     if key_ref is not None:
         _validate_key_ref(key_ref)
-        argv += ["--key", key_ref]
+        argv += ["--key", key_ref, "--insecure-ignore-tlog"]
     else:
         # one argv element each, so a value that starts with "-" is never read as a flag
         argv += [
@@ -409,6 +472,8 @@ def verify_blob(
                 "certificate-oidc-issuer", certificate_oidc_issuer, oidc_issuer_regexp, pin_flags
             ),
         ]
+    if trusted_root is not None:
+        argv += ["--trusted-root", _config_file(trusted_root, "--trusted-root")]
     argv.append(str(blob))
     return _run_cosign(argv, timeout=timeout)
 

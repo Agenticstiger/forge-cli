@@ -296,6 +296,33 @@ def _add_selection_options(g: argparse._ArgumentGroup) -> None:
     )
 
 
+def _add_signing_options(g: argparse._ArgumentGroup) -> None:
+    """``--sign`` and how it signs (``_release_signature``)."""
+    g.add_argument(
+        "--sign",
+        action="store_true",
+        default=False,
+        help=(
+            "Sign release.json with cosign into release.json.sigstore.json beside it (with "
+            "--release-dir); fluid apply --require-signed checks it. With --sign-key nothing is "
+            "published. Keyless signing uses the public Sigstore, which records the signer's "
+            "identity and release.json's digest for good."
+        ),
+    )
+    g.add_argument(
+        "--sign-key",
+        default=None,
+        metavar="REF",
+        help="With --sign: a cosign key (a path or a KMS URI) instead of keyless.",
+    )
+    g.add_argument(
+        "--signing-config",
+        default=None,
+        metavar="FILE",
+        help="With --sign: the signing config of a Sigstore of your own (cosign 3).",
+    )
+
+
 def _add_output_options(g: argparse._ArgumentGroup) -> None:
     """Log grouping and the run report."""
     g.add_argument(
@@ -315,6 +342,7 @@ def _add_output_options(g: argparse._ArgumentGroup) -> None:
         metavar="DIR",
         help="Publish a release in DIR (new) when all stages pass (needs 1-4).",
     )
+    _add_signing_options(g)
     g.add_argument(
         "--artifacts",
         default=None,
@@ -374,6 +402,20 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         return report.EXIT_USAGE
 
 
+def _sign_key(args: argparse.Namespace) -> Optional[str]:
+    """``--sign-key`` as typed, made absolute from where the command was typed (ship moves to
+    the contract's folder first) unless it is a KMS URI; ``None`` when not given. A blank value
+    is kept, so the refusal can name it (an unset variable must not sign keyless)."""
+    key = getattr(args, "sign_key", None)
+    return key if key is None or "://" in key or not key.strip() else os.path.abspath(key)
+
+
+def _signing_config(args: argparse.Namespace) -> Optional[str]:
+    """``--signing-config`` made absolute from where the command was typed; ``None`` if not given."""
+    config = getattr(args, "signing_config", None)
+    return config if config is None or not config.strip() else os.path.abspath(config)
+
+
 def _run(args: argparse.Namespace, logger: logging.Logger) -> int:
     # Taken from where the command was typed, before ship moves to the contract.
     given = getattr(args, "report_dir", None)
@@ -388,6 +430,8 @@ def _run(args: argparse.Namespace, logger: logging.Logger) -> int:
     opts.deploy_targets = _deploy_targets_file(args, release_dir)
     opts.release_to, opts.release_to_require = _release_to(args)
     opts.release_archive = _release_archive(args)
+    opts.sign, opts.sign_key = bool(getattr(args, "sign", False)), _sign_key(args)
+    opts.signing_config = _signing_config(args)
     with _working_directory(project_dir):
         anchor = None  # an explicit --journal-dir is the operator's, links and all
         if journal_dir is None and release_dir is not None:
@@ -1244,6 +1288,7 @@ def _close_release(
             ),
             with_plan=_plan_in_release(ordered),
             external=ctx.external,
+            sign=release.signer(ctx.opts),
         )
     except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - any failure publishes nothing
         interrupted = isinstance(exc, KeyboardInterrupt)

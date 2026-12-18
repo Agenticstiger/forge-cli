@@ -591,6 +591,56 @@ class _RetiredBuildFlagAction(argparse.Action):
         )
 
 
+def _add_signature_arguments(group: argparse._ArgumentGroup) -> None:
+    """``--require-signed`` and the flags that name its signer (``_release_signature``)."""
+    group.add_argument(
+        "--require-signed",
+        action="store_true",
+        default=False,
+        help=(
+            "Apply a sealed release only when its release.json signature verifies for the "
+            "signer named by --verify-key, or by an identity and an issuer. Refuses an unsigned "
+            "release for every --env."
+        ),
+    )
+    group.add_argument(
+        "--verify-key",
+        default=None,
+        metavar="REF",
+        help="With --require-signed: the cosign key (path or KMS URI).",
+    )
+    group.add_argument(
+        "--certificate-identity",
+        default=None,
+        metavar="ID",
+        help="Keyless: the signer's exact identity.",
+    )
+    group.add_argument(
+        "--certificate-oidc-issuer",
+        default=None,
+        metavar="URL",
+        help="Keyless: the signer's exact OIDC issuer.",
+    )
+    group.add_argument(
+        "--identity-regexp",
+        default=None,
+        metavar="RE",
+        help="Keyless: an expression for the identity (anchor it with ^ $).",
+    )
+    group.add_argument(
+        "--oidc-issuer-regexp",
+        default=None,
+        metavar="RE",
+        help="Keyless: an expression for the issuer (anchor it with ^ $).",
+    )
+    group.add_argument(
+        "--trusted-root",
+        default=None,
+        metavar="FILE",
+        help="With --require-signed: the trusted root of a Sigstore of your own.",
+    )
+
+
 def register(subparsers: argparse._SubParsersAction):
     """Register the apply command with comprehensive options"""
     p = subparsers.add_parser(
@@ -700,6 +750,7 @@ def register(subparsers: argparse._SubParsersAction):
         default=False,
         help="Skip plan/bundle digest checks (DR escape hatch; logged at WARNING).",
     )
+    _add_signature_arguments(mode_group)
     mode_group.add_argument(
         "--no-verify-federation",
         action="store_true",
@@ -3038,6 +3089,25 @@ def _restore_state(
         setattr(args, key, value)
 
 
+def _refuse_signer_flags_for_other_input(args: Any) -> None:
+    """``--require-signed`` and the flags that name its signer are for a sealed release folder:
+    on a contract, a plan or a bundle there is no signature to check, so the run is refused
+    before it starts instead of going on unchecked (exit 2, ``apply_require_signed_input``)."""
+    from fluid_build.cli._release_signature import signer_flags_given
+
+    if signer_flags_given(args):
+        raise CLIError(
+            2,
+            "apply_require_signed_input",
+            {
+                "error": "--require-signed checks the signature of a sealed release folder, and "
+                "this input is not one",
+                "hint": "Apply the release folder 'fluid ship --release-dir DIR --sign' wrote, "
+                "or leave out --require-signed and the flags that name its signer.",
+            },
+        )
+
+
 def _is_release_directory(path: str) -> bool:
     """A sealed release folder (it holds a ``release.json``) is an input, not a contract file,
     whatever it is called: a folder named ``r.yaml`` does not move the run next to it."""
@@ -3157,6 +3227,8 @@ def _run_in_project(args, logger: logging.Logger) -> int:
         if placed is None:
             return 0  # a dry run: verified and checked, nothing unpacked, nothing written
         _apply_release.note(placed)
+    else:
+        _refuse_signer_flags_for_other_input(args)
     args.contract = str(validate_cli_path(args.contract, mode="read", file_type="contract"))
     if getattr(args, "bundle", None):
         args.bundle = str(validate_cli_path(args.bundle, mode="read", file_type="bundle"))
