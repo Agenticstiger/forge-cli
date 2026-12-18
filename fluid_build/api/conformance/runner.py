@@ -8,13 +8,23 @@ methods inherited from this class assert capability declarations are
 honest, state round-trips correctly, replay is byte-identical, lineage
 events conform to the OpenLineage shape, and secrets never appear in
 captured logs.
+
+The tests that run the runner take a ``conformance_ctx`` fixture, which this
+class provides: a ``RunContext`` built from the contract that the module named
+by ``fixtures`` returns, with its input and output in a scratch folder. A
+subclass can override ``conformance_contract`` or the fixture itself.
 """
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, Optional
+from pathlib import Path
+from typing import Any, ClassVar, Dict, Optional
+
+import pytest
 
 from fluid_build.api.runner import Runner
+
+from ._context import build_context, contract_from_fixtures
 
 #: Facet keys OpenLineage reserves for its own bookkeeping on custom facets.
 _FACET_META_KEYS = ("_producer", "_schemaURL")
@@ -30,6 +40,24 @@ class RunnerConformance:
 
     runner: ClassVar[Runner]
     fixtures: ClassVar[str] = "fluid_build.api.conformance.fixtures.minimal"
+
+    def conformance_contract(self, workdir: str) -> Dict[str, Any]:
+        """The contract the suite runs, with its files under ``workdir``.
+
+        Read from the module named by ``fixtures``, which must define
+        ``minimal_acquisition_contract(workdir)`` and may define
+        ``write_minimal_input(workdir)`` to put the files the contract reads in place.
+        """
+        return contract_from_fixtures(self.fixtures, workdir)
+
+    def build_conformance_ctx(self, workdir: Path) -> Any:
+        """A ``RunContext`` for the first build of :meth:`conformance_contract`."""
+        contract = self.conformance_contract(str(workdir))
+        return build_context(contract, workdir, source=self.fixtures)
+
+    @pytest.fixture
+    def conformance_ctx(self, tmp_path: Path) -> Any:
+        return self.build_conformance_ctx(tmp_path)
 
     def test_has_required_class_vars(self) -> None:
         assert hasattr(self.runner, "name") and isinstance(self.runner.name, str)
@@ -85,8 +113,6 @@ class RunnerConformance:
         self.runner.run(conformance_ctx)
 
         if not buffered.events:
-            import pytest
-
             pytest.skip(f"{self.runner.name} emits no lineage events")
 
         for event in buffered.events:
