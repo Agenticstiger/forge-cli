@@ -2130,26 +2130,32 @@ def test_b17_the_plan_and_the_actions_carry_the_merged_table_with_no_ref(
     assert not _has_ref_key(plan)
 
 
-def test_b17_every_artifact_carries_the_merged_table_and_no_ref(
+def test_b17_the_bundle_carries_the_merged_table_and_no_document_a_ref(
     tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
     path = _flink_product(tmp_path / "p")
     artifacts, odcs = tmp_path / "artifacts", tmp_path / "x.odcs.yaml"
 
+    bundle = tmp_path / "bundle.yaml"
     rc1, text1 = cli(["generate", "artifacts", path, "--out", artifacts], capsys)
     rc2, text2 = cli(["generate", "standard", path, "--format", "odcs", "--out", odcs], capsys)
+    rc3, text3 = cli(["bundle", path, "--out", bundle], capsys)
 
-    assert (rc1, rc2) == (0, 0), (text1, text2)
+    assert (rc1, rc2, rc3) == (0, 0, 0), (text1, text2, text3)
     documents = _tree_documents(artifacts) + [("x.odcs.yaml", _read(odcs))]
-    assert not any(_has_ref_key(doc) for _, doc in documents), [
+    assert not any(_has_ref_key(doc) for _, doc in documents + [("bundle", _read(bundle))]), [
         name for name, doc in documents if _has_ref_key(doc)
     ]
-    # The shared options are in the places the draft named: ODCS fluidExtras, OPDS x-fluid.builds.
-    carriers = {name: text for name, text in ((n, json.dumps(d)) for n, d in documents)}
-    assert any("orders.raw" in text and "earliest" in text for text in carriers.values())
-    assert any("opds" in name and "orders.raw" in text for name, text in carriers.items())
-    assert any("odcs" in name and "kafka:9092" in text for name, text in carriers.items())
-    assert "latest-offset" not in " ".join(carriers.values())
+    # The bundle keeps the whole build: the merged table, with the sibling's option winning.
+    merged = json.dumps(_read(bundle))
+    assert "orders.raw" in merged and "kafka:9092" in merged and "earliest" in merged
+    assert "latest-offset" not in merged
+    # A published document (ODCS fluidExtras, OPDS x-fluid) carries each build by allow-list,
+    # so the shared table's topic, broker and options reach none of them.
+    for name, doc in documents:
+        text = json.dumps(doc)
+        for value in ("orders.raw", "kafka:9092", "earliest", "latest-offset"):
+            assert value not in text, (name, value)
 
 
 # ── B-18 · siblings on a labels map (draft 23, generate iac) ───────────────
