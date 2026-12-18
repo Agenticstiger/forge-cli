@@ -41,7 +41,7 @@ from fluid_build.iac.adoption import (
     review_tables,
 )
 from fluid_build.iac.importer import ImportBlock, import_section
-from fluid_build.iac.module import render_tofu_json
+from fluid_build.iac.module import render_tofu_json, write_module
 
 from ._logging import warn
 
@@ -217,14 +217,15 @@ def write_import_blocks(module_path: Path, blocks: Sequence[ImportBlock]) -> Non
     Through the module renderer (``iac.module.render_tofu_json``): an import id carries
     contract text (a Glue database or table name), and OpenTofu reads a ``${...}`` or
     ``%{...}`` in a ``.tf.json`` string as a template, so ``file("...")`` there would
-    read the host's files into the plan. Escaped, it is the literal id.
+    read the host's files into the plan. Escaped, it is the literal id. The module is
+    written again where it is named (``iac.module.write_module``).
     """
     if not blocks:
         return
     rendered = json.loads(render_tofu_json(import_section(list(blocks))))
     document = json.loads(module_path.read_text(encoding="utf-8"))
     document.setdefault("import", []).extend(rendered.get("import", []))
-    module_path.write_text(json.dumps(document, indent=2), encoding="utf-8")
+    write_module(module_path, json.dumps(document, indent=2))
 
 
 def check_plan(

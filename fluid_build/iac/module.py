@@ -27,6 +27,9 @@ _LOCKS_DIR = Path(__file__).parent / "providers" / "locks"
 
 #: The file ``tofu init`` reads and verifies provider packages against.
 LOCK_FILE_NAME = ".terraform.lock.hcl"
+
+#: The file a workdir holds its module in, the one ``tofu`` reads there.
+MODULE_FILE_NAME = "main.tf.json"
 from .versions import REQUIRED_TOFU_VERSION
 
 
@@ -209,3 +212,18 @@ def write_dependency_lock(plugin: IacProviderPlugin, directory: Union[str, Path]
         from fluid_build.util.own_files import write_text
 
         write_text(LOCK_FILE_NAME, text, root=directory)
+
+
+def write_module(path: Union[str, Path], content: Union[str, bytes]) -> None:
+    """Write ``content`` as the module at ``path``, a workdir's ``main.tf.json``.
+
+    It goes in the folder its caller made (``fluid apply`` reaches its workdir without
+    following a link out of the project first), reached as that caller reached it, and a
+    symbolic link at the module's own name is replaced, never written through
+    (``util/own_files``), as :func:`write_dependency_lock` writes the lock beside it.
+    """
+    from fluid_build.util.own_files import write_bytes
+
+    where = Path(path)
+    data = content.encode("utf-8") if isinstance(content, str) else content
+    write_bytes(where.name, data, root=where.parent)

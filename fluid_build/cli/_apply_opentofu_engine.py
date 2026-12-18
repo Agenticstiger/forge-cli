@@ -59,7 +59,7 @@ from fluid_build.iac.encryption import (
     explain_state_failure,
     require_supported_tofu,
 )
-from fluid_build.iac.module import write_dependency_lock
+from fluid_build.iac.module import MODULE_FILE_NAME, write_dependency_lock, write_module
 from fluid_build.iac.naming import safe_ident
 from fluid_build.iac.source import contract_source, source_contract_file
 from fluid_build.iac.state_migration import (
@@ -148,9 +148,16 @@ class _Engine:
         return str(self.target.workdir)
 
     def emit(self, logger: logging.Logger) -> None:
-        """Compile the contract for :attr:`target` and write the module."""
+        """Compile the contract for :attr:`target` and write the module in its workdir, made
+        first without following a link out of the project (:func:`make_workdir`)."""
+        from fluid_build.util.own_files import OwnFileRefused
+
         self.module, self.actions = emit_module(self.plugin, self.contract, self.target, logger)
-        self.module_path.write_text(self.module, encoding="utf-8")
+        make_workdir(self.target)
+        try:
+            write_module(self.module_path, self.module)
+        except (OwnFileRefused, IsADirectoryError) as refused:  # not a regular file there
+            raise CLIError(1, "opentofu_module_not_written", {"error": str(refused)}) from None
 
 
 def _apply_via_opentofu(
@@ -196,7 +203,7 @@ def _apply_via_opentofu(
         read = read_target(eng.target, eng.provider, eng.env, logger)
         if read is not eng.target:
             eng.target = read
-            eng.module_path = read.workdir / "main.tf.json"
+            eng.module_path = read.workdir / MODULE_FILE_NAME
             eng.emit(logger)
             init = runner.tofu_init(
                 eng.workdir,
@@ -451,13 +458,12 @@ def _open_engine(
     if bound is not None:
         _check_plan_target(bound, provider, target)
     backend, backend_origin, workdir = target.backend, target.origin, target.workdir
-    workdir.mkdir(parents=True, exist_ok=True)
     eng = _Engine(
         contract=contract,
         provider=provider,
         plugin=plugin,
         target=target,
-        module_path=workdir / "main.tf.json",
+        module_path=workdir / MODULE_FILE_NAME,
         module="",
         actions=(),
         env={},
@@ -2052,6 +2058,9 @@ class StateTarget:
     #: True when the other environments of a remote default key could not be listed, so a
     #: copy among them cannot be looked for (the owner question says so).
     siblings_unlisted: bool = False
+    #: The project folder whose ``.fluid/iac`` holds ``workdir`` (``_iac_root``): the workdir
+    #: is reached below it without following a link out of it (:func:`make_workdir`).
+    project: Path = Path(".")
 
     @property
     def location(self) -> str:
@@ -2235,7 +2244,42 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
         siblings=siblings,
         owner_env=owner,
         siblings_unlisted=unlisted,
+        project=root,
     )
+
+
+#: What to do about a workdir a link leads outside the project, shown with the refusal.
+_WORKDIR_LINK_FIXES = [
+    "Move the folder the link leads to into the project and remove the link: the OpenTofu "
+    + "workdir is kept in the project's .fluid/iac",
+    "Or keep the workdir in another folder with --workspace-dir (fluid apply, diff and verify): "
+    + "its .fluid/iac then holds it",
+]
+
+
+def make_workdir(target: StateTarget) -> None:
+    """Make ``target``'s workdir, reaching it from its project as forge reaches its own folders.
+
+    Each folder below ``target.project`` is opened without following a link (``util/own_files``):
+    a link that leads to another folder inside the project is followed, and one that leads
+    outside it is refused as ``output_path_leads_outside`` before anything is made or written
+    where it leads. A checkout can hold such a link at ``.fluid``.
+    """
+    from fluid_build.util.own_files import OwnFileRefused, make_folder
+
+    from .security import output_path_leads_outside
+
+    # The project is taken as named (a --workspace-dir not made yet is made), and walked from
+    # where it is: ``tofu`` and the module's writes reach the workdir through it the same way.
+    os.makedirs(target.project, exist_ok=True)
+    project = os.path.realpath(target.project)
+    below = os.path.relpath(os.path.abspath(target.workdir), os.path.abspath(target.project))
+    try:
+        make_folder(os.path.join(project, below, MODULE_FILE_NAME), root=project)
+    except OwnFileRefused as refused:
+        raise output_path_leads_outside(
+            refused, target.workdir, suggestions=_WORKDIR_LINK_FIXES
+        ) from None
 
 
 def _owner_answer(args, env: Optional[str]) -> Optional[str]:
@@ -3968,7 +4012,7 @@ def _reconcile_with_state(
                 ],
             },
         )
-    module_path.write_text(json.dumps(module, indent=2), encoding="utf-8")
+    write_module(module_path, json.dumps(module, indent=2))
     if not announce:
         return reports
     for report in reports:

@@ -35,8 +35,9 @@ import json
 import logging
 import os
 import secrets
+import stat
 from pathlib import Path
-from typing import Mapping, NamedTuple, Optional
+from typing import Dict, Mapping, NamedTuple, Optional
 
 LOG = logging.getLogger("fluid.observability.run_id")
 
@@ -95,12 +96,63 @@ def _generate_id() -> str:
     return secrets.token_hex(6)
 
 
-def _runtime_dir(workspace_root: Optional[Path] = None) -> Path:
-    """Resolve ``<workspace>/.fluid``, creating it if missing."""
-    root = workspace_root or Path.cwd()
-    target = root / ".fluid"
-    target.mkdir(parents=True, exist_ok=True)
-    return target
+#: Where the id is kept below the workspace.
+_PERSISTED = os.path.join(".fluid", RUN_ID_FILE)
+
+#: The id of each workspace whose ``.fluid`` keeps none (a link there leads outside it), made
+#: once and kept for the life of the process, so every caller in one command uses the same id.
+_UNKEPT: Dict[str, str] = {}
+
+
+def _workspace(workspace_root: Optional[Path] = None) -> Path:
+    return workspace_root or Path.cwd()
+
+
+def _kept_folder(root: Path) -> Optional[str]:
+    """The folder ``.fluid`` names below ``root``, when it stays inside the workspace: a link
+    there that leads outside it is neither read nor written through (``util/own_files``)."""
+    base = os.path.realpath(root)
+    folder = os.path.realpath(os.path.join(base, ".fluid"))
+    if folder != base and not folder.startswith(base.rstrip(os.sep) + os.sep):
+        return None
+    return folder
+
+
+def _run_id_folder(root: Path) -> Optional[str]:
+    """``<workspace>/.fluid``, made when missing, or ``None`` when a link there leads outside the
+    workspace: no id is then read from it or kept in it. A ``.fluid`` that cannot be made (a
+    file of that name, a read-only checkout) raises, as a caller such as ``fluid ship`` says."""
+    from fluid_build.util.own_files import OwnFileRefused, make_folder
+
+    os.makedirs(root, exist_ok=True)  # the workspace itself, as its caller names it
+    try:
+        make_folder(_PERSISTED, root=root)
+    except OwnFileRefused as refused:
+        LOG.debug("run_id_folder_refused: %s", refused)
+        return None
+    return _kept_folder(root)
+
+
+def _persisted_run_id(folder: str) -> Optional[str]:
+    """The id a prior stage kept in ``folder`` (``.fluid``), or ``None``.
+
+    Read only from a regular file at ``run-id.txt``, opened without following a link there:
+    state is read only from regular files inside the workspace. A file that is not UTF-8 text
+    raises, as it always did.
+    """
+    path = os.path.join(folder, RUN_ID_FILE)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        if os.path.islink(path):  # where there is no O_NOFOLLOW (Windows)
+            return None
+        fd = os.open(path, flags | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return None  # missing, a link at the name (ELOOP), or unreadable
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            return None
+        text = handle.read().decode("utf-8").strip()
+    return text or None
 
 
 def get_or_create_run_id(
@@ -140,22 +192,48 @@ def get_or_create_run_id(
     if scheduled is not None:
         return _scheduled_run_id(scheduled)
 
-    persisted_path = _runtime_dir(workspace_root) / RUN_ID_FILE
-    if persisted_path.is_file():
-        try:
-            existing = persisted_path.read_text(encoding="utf-8").strip()
-            if existing:
-                return existing
-        except OSError as exc:  # pragma: no cover — defensive
-            LOG.debug("run_id_read_failed: path=%s error=%s", persisted_path, exc)
+    root = _workspace(workspace_root)
+    folder = _run_id_folder(root)
+    if folder is None:
+        return _unkept_run_id(root)
+    existing = _persisted_run_id(folder)
+    if existing:
+        return existing
 
     run_id = _generate_id()
     if create_persisted_file:
-        try:
-            persisted_path.write_text(run_id + "\n", encoding="utf-8")
-        except OSError as exc:  # pragma: no cover
-            LOG.debug("run_id_write_failed: path=%s error=%s", persisted_path, exc)
+        _keep(root, folder, run_id)
     return run_id
+
+
+def _unkept_run_id(root: Path) -> str:
+    """The id of a command whose workspace keeps none: one per workspace for this process."""
+    key = os.path.realpath(root)
+    if key not in _UNKEPT:
+        _UNKEPT[key] = _generate_id()
+        LOG.warning(
+            "run_id_not_kept: %s is a symbolic link that leads outside %s, so the run id is "
+            "not kept there; this command uses its own",
+            os.path.join(root, ".fluid"),
+            root,
+        )
+    return _UNKEPT[key]
+
+
+def _keep(root: Path, folder: str, run_id: str) -> None:
+    """Write ``run_id`` to ``.fluid/run-id.txt`` as a regular file of its own: a link at the
+    name, which :func:`_persisted_run_id` never reads, is removed first, so the id is never
+    written to where it leads (``util/own_files`` would write through one that stays in
+    ``.fluid``)."""
+    from fluid_build.util.own_files import write_text
+
+    path = os.path.join(folder, RUN_ID_FILE)
+    try:
+        if os.path.islink(path):
+            os.unlink(path)
+        write_text(_PERSISTED, run_id + "\n", root=root)
+    except OSError as exc:
+        LOG.debug("run_id_write_failed: path=%s error=%s", root / _PERSISTED, exc)
 
 
 def clear_run_id(workspace_root: Optional[Path] = None) -> None:
@@ -166,7 +244,10 @@ def clear_run_id(workspace_root: Optional[Path] = None) -> None:
     accumulating stale ids that would silently cross-correlate
     across logically-distinct deploys.
     """
-    persisted_path = _runtime_dir(workspace_root) / RUN_ID_FILE
+    folder = _kept_folder(_workspace(workspace_root))
+    if folder is None:  # a ``.fluid`` that leads outside the workspace keeps no id of ours
+        return
+    persisted_path = Path(folder) / RUN_ID_FILE
     try:
         persisted_path.unlink(missing_ok=True)
     except OSError as exc:  # pragma: no cover

@@ -299,8 +299,8 @@ def test_a_bundled_contract_replaces_a_link_at_its_name(garden, fmt: str) -> Non
 @pytest.mark.parametrize("module_folder", ["named", "a link outside"])
 def test_the_dependency_lock_replaces_a_link_at_its_name(garden, module_folder: str) -> None:
     """The lock goes in the folder its caller has just written the module to, reached as that
-    write reached it (``fluid apply`` writes ``main.tf.json`` first, through a ``.fluid`` that
-    leads elsewhere too); a link at the lock's own name is replaced, never written through."""
+    write reached it (``fluid generate iac --out`` names a folder a link may lead to); a link at
+    the lock's own name is replaced, never written through."""
     from fluid_build.iac.module import LOCK_FILE_NAME, write_dependency_lock
     from fluid_build.iac.providers.snowflake import SnowflakeIacPlugin
 
