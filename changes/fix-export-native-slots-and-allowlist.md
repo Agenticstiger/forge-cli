@@ -1,5 +1,8 @@
 ### Fixed
 
+- **`fluid generate artifacts` names the product in `MANIFEST.json`.** Its
+  `contractId` was always `""`; it is now the id `fluid bundle` records, for a bundle
+  and for a raw contract alike.
 - **ODCS exports write what ODCS has a field for into that field.** A catalog that
   reads ODCS now sees, without reading FLUID's `fluidExtras` custom property:
   - a column's `sensitivity` as the property's `classification`;
