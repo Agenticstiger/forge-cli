@@ -8,6 +8,8 @@ Order matters:
   and seeds the metadata block.
 - ``team`` — populates ``owner``.
 - ``schema`` — fills ``exposes[]`` from ODCS SchemaObjects (needed before sla).
+- ``roles`` — ``exposes[].policy.authz`` readers and writers as ODCS ``roles``.
+  After ``schema``: on import it reads the exposes that mapper builds.
 - ``servers`` — fills ``expects[]`` from ODCS servers.
 - ``sla`` — attaches qos to ``exposes[0]`` (depends on schema).
 - ``quality`` — contract-level, plus the object/property rules derived from
@@ -29,9 +31,9 @@ export with no error. A docstring is not a guard, so
 after ``schema`` on export and ``extras`` last on both lists.
 """
 
-from . import extras, metadata, quality, schema, servers, sla, team  # noqa: F401
+from . import extras, metadata, quality, roles, schema, servers, sla, team  # noqa: F401
 
-IMPORT_PIPELINE = [metadata, team, schema, servers, sla, quality, extras]
-EXPORT_PIPELINE = [metadata, team, schema, servers, sla, quality, extras]
+IMPORT_PIPELINE = [metadata, team, schema, roles, servers, sla, quality, extras]
+EXPORT_PIPELINE = [metadata, team, schema, roles, servers, sla, quality, extras]
 
 __all__ = ["IMPORT_PIPELINE", "EXPORT_PIPELINE"]

@@ -42,6 +42,14 @@ from .base import PASSTHROUGH_KEY, ExportCtx, ImportCtx, metadata_passthrough
 
 FLUID_EXTRAS_PROPERTY = "fluidExtras"
 
+#: The key inside the extras value that lists the native ODCS fields (``roles``, ``context``) whose
+#: content FLUID itself wrote from its own state, so an import reads them back as that state.
+#: A third party's ``roles`` or ``context`` look the same in the document but are not FLUID's
+#: statement of who may read or what an assistant is told, so they stay inert. Presence of the
+#: ``fluidExtras`` property alone says nothing: a document FLUID re-exports from a third party's
+#: import carries it too.
+NATIVE_FROM_FLUID_KEY = "nativeFromFluid"
+
 #: The key inside the extras value that names the ODCS ``version`` the exporter wrote because the
 #: contract stated none. The import drops a root version that equals it.
 DEFAULTED_VERSION_KEY = "defaultedVersion"
@@ -79,8 +87,8 @@ _ROOT_ALWAYS = frozenset({"fluidVersion"})
 
 # ``metadata`` keys reproduced elsewhere in the ODCS document. ``owner`` is
 # deliberately absent: ODCS ``team`` models {name, members[{username, role}]}
-# and has no slot for ``slack`` or ``oncall``, so the FLUID owner block only
-# survives verbatim.
+# and ``support`` holds ``slack``, but nothing holds ``oncall``, so an owner
+# the round trip does not rebuild in full survives verbatim.
 _METADATA_MAPPED = frozenset(
     {
         PASSTHROUGH_KEY,
@@ -115,6 +123,15 @@ _FIELD_MAPPED = frozenset(
     {PASSTHROUGH_KEY, "businessName", "description", "name", "quality", "required", "tags"}
 )
 
+# Mapping-valued keys whose content ODCS holds in part: a column's ``labels`` (``example``,
+# ``references`` and, from 3.2.0, ``synonyms`` have native slots), an expose's ``policy``
+# (``authz`` readers and writers are ``roles``) and ``semantics`` (from 3.2.0 the
+# ``ai-instructions`` label is the schema object's ``context``). The blob carries only the
+# part an import does not rebuild, and the import merges it back over that part, so a
+# value with a native slot is published once, in its slot.
+_FIELD_MERGED = frozenset({"labels"})
+_EXPOSE_MERGED = frozenset({"labels", "policy", "semantics"})
+
 
 def _enabled() -> bool:
     return os.getenv("ODCS_FLUID_EXTRAS", "true").lower() == "true"
@@ -140,6 +157,9 @@ def to_odcs(ctx: ExportCtx) -> None:
         # reproduces is omitted, anything it does not is preserved.
         baseline = _reimport({k: v for k, v in ctx.odcs.items() if k != "customProperties"}, ctx)
         extras = _publishable(_collect(ctx.fluid, baseline))
+        native = sorted(ctx.options.get("native_from_fluid") or ())
+        if native:
+            extras[NATIVE_FROM_FLUID_KEY] = native
         fallback = _written_fallback_version(ctx)
         if fallback:
             # ODCS requires a version and the contract stated none: say the one written is
@@ -194,7 +214,15 @@ def _reimport(odcs: Mapping[str, Any], ctx: ExportCtx) -> Mapping[str, Any]:
     from . import IMPORT_PIPELINE, normalize
 
     baseline: Dict[str, Any] = {}
-    import_ctx = ImportCtx(odcs=odcs, fluid=baseline, logger=ctx.logger)
+    # The document is the one this export is writing: the native fields it names as FLUID's own
+    # (``native_from_fluid``, set by the mappers that wrote them) come back as FLUID state, as
+    # they do in the import of the finished document, whose ``fluidExtras`` lists them.
+    import_ctx = ImportCtx(
+        odcs=odcs,
+        fluid=baseline,
+        logger=ctx.logger,
+        options={"native_from_fluid": frozenset(ctx.options.get("native_from_fluid") or ())},
+    )
     for mapper in IMPORT_PIPELINE:
         mapper.to_fluid(import_ctx)
     # Rehydrate so the comparison is like-for-like: ``ctx.fluid`` is itself the
@@ -208,14 +236,44 @@ def _delta(
     baseline: Mapping[str, Any],
     mapped: frozenset,
     always: frozenset = frozenset(),
+    merged: frozenset[str] = frozenset(),
 ) -> Dict[str, Any]:
     """Keys of ``source`` the round-trip neither maps nor reproduces, and those in
-    ``always`` whatever the round-trip would reproduce."""
+    ``always`` whatever the round-trip would rebuild. A key in ``merged`` carries only
+    the part of its value the round-trip does not rebuild (:func:`_trimmed`)."""
     return {
-        k: copy.deepcopy(v)
+        k: _trimmed(v, baseline.get(k)) if k in merged else copy.deepcopy(v)
         for k, v in source.items()
         if k not in mapped and not k.startswith("_") and (k in always or baseline.get(k) != v)
     }
+
+
+def _trimmed(value: Any, rebuilt: Any) -> Any:
+    """``value`` without what ``rebuilt`` already holds, for :func:`_merge` to restore.
+
+    Only a mapping that holds every key of ``rebuilt`` is trimmed: merging the trimmed
+    part back over ``rebuilt`` then gives ``value`` exactly. Anything else is carried
+    whole, as every other key is.
+    """
+    if not (isinstance(value, Mapping) and isinstance(rebuilt, Mapping)):
+        return copy.deepcopy(value)
+    if any(key not in value for key in rebuilt):
+        return copy.deepcopy(value)
+    return {
+        key: _trimmed(item, rebuilt.get(key))
+        for key, item in value.items()
+        if key not in rebuilt or rebuilt[key] != item
+    }
+
+
+def _merge(target: Dict[str, Any], key: str, value: Any) -> None:
+    """Put ``value`` at ``target[key]``, merging a mapping into the mapping already there."""
+    current = target.get(key)
+    if isinstance(current, dict) and isinstance(value, Mapping):
+        for inner, item in value.items():
+            _merge(current, inner, item)
+    else:
+        target[key] = copy.deepcopy(value)
 
 
 def _as_mapping(value: Any) -> Mapping[str, Any]:
@@ -248,7 +306,7 @@ def _collect(fluid: Mapping[str, Any], baseline: Mapping[str, Any]) -> Dict[str,
         if not expose_id:
             continue
         base_expose = _as_mapping(baseline_exposes.get(expose_id))
-        entry = _delta(expose, base_expose, _EXPOSE_MAPPED)
+        entry = _delta(expose, base_expose, _EXPOSE_MAPPED, merged=_EXPOSE_MERGED)
 
         contract = _as_mapping(expose.get("contract"))
         base_contract = _as_mapping(base_expose.get("contract"))
@@ -263,7 +321,9 @@ def _collect(fluid: Mapping[str, Any], baseline: Mapping[str, Any]) -> Dict[str,
         for fld in contract.get("schema") or []:
             if not isinstance(fld, Mapping) or not fld.get("name"):
                 continue
-            extra = _delta(fld, _as_mapping(base_fields.get(fld["name"])), _FIELD_MAPPED)
+            extra = _delta(
+                fld, _as_mapping(base_fields.get(fld["name"])), _FIELD_MAPPED, merged=_FIELD_MERGED
+            )
             if extra:
                 fields[fld["name"]] = extra
         if fields:
@@ -374,6 +434,32 @@ def to_fluid(ctx: ImportCtx) -> None:
     from .data_rules import strip_imported
 
     strip_imported(ctx.fluid)
+    _strip_regex_patterns(ctx.fluid)
+
+
+def _strip_regex_patterns(fluid: Mapping[str, Any]) -> None:
+    """Drop a ``logicalTypeOptions.pattern`` the export wrote from a ``validationRules`` regex
+    the blob restored, so a re-export writes it again from the rule as it is then."""
+    from .base import get_field_passthrough
+    from .schema import regex_pattern
+
+    for expose in fluid.get("exposes") or []:
+        contract = expose.get("contract") if isinstance(expose, Mapping) else None
+        for fld in (contract.get("schema") if isinstance(contract, Mapping) else None) or []:
+            if not isinstance(fld, dict):
+                continue
+            pt = get_field_passthrough(fld)
+            if not isinstance(pt, dict):
+                continue
+            options = pt.get("logical_type_options")
+            pattern = regex_pattern(fld)
+            if not (isinstance(options, dict) and pattern and options.get("pattern") == pattern):
+                continue
+            kept = {k: v for k, v in options.items() if k != "pattern"}
+            if kept:
+                pt["logical_type_options"] = kept
+            else:
+                pt.pop("logical_type_options")
 
 
 def _restore(ctx: ImportCtx, extras: Mapping[str, Any]) -> None:
@@ -400,27 +486,49 @@ def _restore(ctx: ImportCtx, extras: Mapping[str, Any]) -> None:
         if not isinstance(expose, dict):
             continue
         entry = exposes_extra.get(expose.get("exposeId") or expose.get("id"))
-        if not isinstance(entry, Mapping):
-            continue
-        fields = entry.get("fields")
-        contract_extra = entry.get("contract")
-        for key, value in entry.items():
-            if key in ("fields", "contract"):
-                continue
-            expose[key] = copy.deepcopy(value)
-        contract = expose.setdefault("contract", {})
-        if isinstance(contract, dict):
-            if isinstance(contract_extra, Mapping):
-                for key, value in contract_extra.items():
-                    contract[key] = copy.deepcopy(value)
-            if isinstance(fields, Mapping):
-                for fld in contract.get("schema") or []:
-                    if not isinstance(fld, dict):
-                        continue
-                    extra = fields.get(fld.get("name"))
-                    if isinstance(extra, Mapping):
-                        for key, value in extra.items():
-                            fld[key] = copy.deepcopy(value)
+        if isinstance(entry, Mapping):
+            _restore_expose(expose, entry)
+
+
+def _assign(target: Dict[str, Any], entries: Mapping[str, Any], merged: frozenset[str]) -> None:
+    """Put each of ``entries`` on ``target``: merged into a mapping already there when its key is
+    in ``merged``, else replacing it."""
+    for key, value in entries.items():
+        if key in merged:
+            _merge(target, key, value)
+        else:
+            target[key] = copy.deepcopy(value)
+
+
+def _restore_expose(expose: Dict[str, Any], entry: Mapping[str, Any]) -> None:
+    """Splice one expose's blob entry (its own keys, ``contract`` and ``fields``) back."""
+    _assign(
+        expose, {k: v for k, v in entry.items() if k not in ("fields", "contract")}, _EXPOSE_MERGED
+    )
+    contract = expose.setdefault("contract", {})
+    if not isinstance(contract, dict):
+        return
+    contract_extra = entry.get("contract")
+    if isinstance(contract_extra, Mapping):
+        _assign(contract, contract_extra, frozenset())
+    fields = entry.get("fields")
+    for fld in (contract.get("schema") or []) if isinstance(fields, Mapping) else []:
+        extra = fields.get(fld.get("name")) if isinstance(fld, dict) else None
+        if isinstance(extra, Mapping):
+            _assign(fld, extra, _FIELD_MERGED)
+
+
+def native_from_fluid(odcs: Mapping[str, Any], options: Mapping[str, Any]) -> frozenset[str]:
+    """The native fields the document names as FLUID's own statement: what the export that is
+    deriving ``fluidExtras`` says (``options``), else what the document's ``fluidExtras`` lists."""
+    named = options.get("native_from_fluid")
+    if isinstance(named, (set, frozenset)):
+        return frozenset(str(n) for n in named)
+    blob = _find(odcs.get("customProperties"))
+    listed = blob.get(NATIVE_FROM_FLUID_KEY) if isinstance(blob, Mapping) else None
+    if not isinstance(listed, list):
+        return frozenset()
+    return frozenset(item for item in listed if isinstance(item, str))
 
 
 def _find(custom_properties: Any) -> Any:
