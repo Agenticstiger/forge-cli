@@ -677,6 +677,26 @@ class TestAwsServiceClock:
         assert read == datetime(2026, 12, 17, 7, 15, tzinfo=timezone.utc)
         assert read.tzinfo is not None
 
+    @pytest.mark.parametrize("value", [1734419700, 1734419700.5])
+    def test_a_date_header_that_is_not_text_is_no_time_and_keeps_the_listing(
+        self, monkeypatch, value
+    ):
+        answer = {"ResponseMetadata": {"HTTPHeaders": {"date": value}}}
+        assert _live_sweep._aws_service_time(answer) is None
+        account = _AccountWithClock({OTHER_RUN_OBJECT: BORN}, {"date": value})
+        report = _sweep_without_now(account, monkeypatch, BORN + timedelta(hours=13))
+        assert report.failed == [] and report.dropped == [OTHER_RUN_OBJECT]
+        assert report.clock == "local"
+
+    def test_a_failed_bucket_listing_reads_every_service_on_the_local_clock(self, monkeypatch):
+        class _NoListing(_FakeAws):
+            def list_buckets(self):
+                raise RuntimeError("buckets not readable")
+
+        report = _sweep_without_now(_NoListing({}), monkeypatch, BORN + timedelta(hours=13))
+        assert ("<list s3>", "RuntimeError") in report.failed
+        assert report.clock == "local" and "machine's clock" in report.line()
+
     def test_the_report_says_whose_clock_the_ages_were_read_on(self, monkeypatch):
         served = _AccountWithClock({OTHER_RUN_OBJECT: BORN}, {"date": _http_date(BORN)})
         report = _sweep_without_now(served, monkeypatch, BORN + timedelta(hours=13))

@@ -67,6 +67,23 @@ def _local_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _start_clock(report: SweepReport, now: Optional[datetime]) -> datetime:
+    """The time to start from: ``now`` when one is given, else this machine's clock.
+
+    The report records which (``explicit`` or ``local``) until a service gives its own.
+    """
+    report.clock = "explicit" if now is not None else "local"
+    return now or _local_now()
+
+
+def _service_clock(report: SweepReport, now: datetime, service_now: Optional[datetime]) -> datetime:
+    """``service_now`` when the cloud gave one and no time was given; else ``now``."""
+    if report.clock == "explicit" or service_now is None:
+        return now
+    report.clock = "service"
+    return service_now
+
+
 def _select(
     names: LiveNames,
     candidates: Iterable[Tuple[str, Optional[datetime]]],
@@ -152,7 +169,7 @@ def _aws_service_time(response: Any) -> Optional[datetime]:
     try:
         header = response["ResponseMetadata"]["HTTPHeaders"]["date"]
         moment = parsedate_to_datetime(header)
-    except (KeyError, TypeError, ValueError, IndexError):
+    except (AttributeError, KeyError, TypeError, ValueError, IndexError):
         return None
     if moment is None:
         return None
@@ -200,13 +217,12 @@ def sweep_aws(
 
     Ages are measured on the service's clock: ``now`` is the ``Date`` header of the first
     S3 ``list_buckets`` response, so a machine whose clock runs fast cannot make another
-    run's fresh objects look stale. An explicit ``now`` wins; the local clock is used
-    only when the header is missing or unreadable.
+    run's fresh objects look stale. An explicit ``now`` wins. The local clock is used only
+    when S3 gives no usable time: its client or listing fails, or the header is missing or
+    unreadable. Every service is then read on the local clock, and the report line says so.
     """
     report = SweepReport("AWS")
-    explicit_now = now
-    now = explicit_now or _local_now()
-    report.clock = "explicit" if explicit_now is not None else "local"
+    now = _start_clock(report, now)
 
     def _listing(label: str, read: Callable[[], List[Tuple[str, Optional[datetime]]]]):
         try:
@@ -228,11 +244,7 @@ def sweep_aws(
     def _buckets():
         nonlocal now
         answer = s3.list_buckets()
-        if explicit_now is None:
-            service_now = _aws_service_time(answer)
-            if service_now is not None:
-                now = service_now
-                report.clock = "service"
+        now = _service_clock(report, now, _aws_service_time(answer))
         return [(b["Name"], b.get("CreationDate")) for b in answer.get("Buckets", [])]
 
     buckets = [] if s3 is None else _listing("s3", _buckets)
@@ -375,12 +387,9 @@ def sweep_gcp(
     the query is unavailable or its answer is not a timezone-aware time.
     """
     report = SweepReport("GCP")
-    if now is not None:
-        report.clock = "explicit"
-    else:
-        now = _gcp_service_time(client)
-        report.clock = "service" if now is not None else "local"
-        now = now or _local_now()
+    now = _start_clock(report, now)
+    if report.clock != "explicit":
+        now = _service_clock(report, now, _gcp_service_time(client))
 
     try:
         bq = client("bigquery")
