@@ -716,6 +716,10 @@ def emit_governance(
     for a referenced one.
     """
     relation = tofu_ref(f"{kind}.{key}.fully_qualified_name")
+    #: The relation's column mask attachments. Its grants wait for them: the apply after a
+    #: build that recreated the table attaches both again, and a mask that fails must leave its
+    #: readers without access, not reading the column unmasked.
+    applications: List[str] = []
     for mask in spec.masks:
         policy_key = safe_ident(f"{cid}_{key}_{mask.policy}")
         _put(
@@ -733,9 +737,11 @@ def emit_governance(
                 "lifecycle": {"create_before_destroy": True},
             },
         )
+        application = unique_ident(f"{cid}_{key}_mask_{mask.column}")
+        applications.append(f"snowflake_table_column_masking_policy_application.{application}")
         _put(
             resources.setdefault("snowflake_table_column_masking_policy_application", {}),
-            unique_ident(f"{cid}_{key}_mask_{mask.column}"),
+            application,
             {
                 "table": relation,
                 "column": mask.column,
@@ -773,15 +779,14 @@ def emit_governance(
     for grant in spec.grants:
         role = grant.role
         grants = resources.setdefault("snowflake_grant_privileges_to_account_role", {})
-        _put(
-            grants,
-            unique_ident(f"{cid}_{key}_access_{role}"),
-            {
-                "account_role_name": role,
-                "privileges": list(grant.privileges),
-                "on_schema_object": {"object_type": object_type, "object_name": relation},
-            },
-        )
+        body: Dict[str, Any] = {
+            "account_role_name": role,
+            "privileges": list(grant.privileges),
+            "on_schema_object": {"object_type": object_type, "object_name": relation},
+        }
+        if applications:
+            body["depends_on"] = list(applications)
+        _put(grants, unique_ident(f"{cid}_{key}_access_{role}"), body)
         # A role reaches the table only through USAGE on its database and schema. Those the
         # product only references belong to the platform team, whose grants they are.
         if db_key is not None:
