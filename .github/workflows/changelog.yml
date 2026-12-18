@@ -1,0 +1,46 @@
+name: Changelog
+
+# A pull request that changes fluid_build/ adds a changelog fragment under changes/,
+# and the release pull request folds every fragment into CHANGELOG.md
+# (scripts/changelog_fragments.py, changes/README.md). Pull requests then never edit
+# the same lines of CHANGELOG.md, so the ones waiting in the merge queue do not
+# conflict over it. The skip-changelog label opts a pull request out when nothing a
+# user sees changes.
+
+on:
+  pull_request:
+    branches: [main]
+    # The label decides the result, so adding or removing one runs the check again.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  # A merge queue waits for the checks it requires on its own ref. The pull request's
+  # run checked the fragment, so a merge group passes at once.
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: changelog-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fragment:
+    name: Changelog fragment
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: A merge group passes
+        if: github.event_name == 'merge_group'
+        run: echo "The pull request's own run checked its changelog fragment."
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          # The merge commit and its parents: HEAD^1 is main as the pull request merges into it.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check the changelog fragment
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/changelog_fragments.py check --base HEAD^1 --event "$GITHUB_EVENT_PATH"

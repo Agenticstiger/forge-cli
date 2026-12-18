@@ -55,6 +55,7 @@ All PRs to `main` must pass these checks before merge:
 | **License Headers** | All maintained `.py` files except `examples/**` must carry the two-line header, `# Copyright 2025 Agentics Transformation Limited` and `# SPDX-License-Identifier: Apache-2.0` |
 | **actionlint** | Validates `.github/workflows/*.yml` and refuses any change that would let fork PRs read cloud secrets |
 | **Docs Reminder** | Soft check — adds `needs-docs` label if no docs reference |
+| **Changelog** | A PR that changes `fluid_build/` adds a changelog fragment under `changes/`, or carries the `skip-changelog` label; no PR adds lines under `## [Unreleased]` in `CHANGELOG.md` |
 
 PRs also require at least **1 approving review** from a [CODEOWNER](https://github.com/Agenticstiger/forge-cli/blob/main/.github/CODEOWNERS).
 
@@ -72,7 +73,8 @@ Import hygiene, License Headers, Build Smoke Test, the DuckDB end-to-end job, Se
 Dependency Review and the private-profile release job) and CodeQL and Semgrep OSS. Before the queue is
 switched on, check on a throwaway branch that CodeQL and Semgrep OSS also report on a merge group
 ref: those two do not come from a job in `ci.yml`. `actionlint` and Docs Reminder in the table
-above are not among the required checks and do not run on a merge group.
+above are not among the required checks and do not run on a merge group. Changelog runs on a merge
+group and passes there at once: the pull request's own run checked its fragment.
 
 ### Cloud-touching changes (Snowflake / BigQuery / AWS)
 
@@ -116,16 +118,22 @@ Local DuckDB integration runs on every PR automatically — no maintainer action
    python scripts/add_license_headers.py
    ```
 
-7. **Commit** with a clear message following [Conventional Commits](https://www.conventionalcommits.org/):
+7. **Add a changelog fragment** when users will see the change: one file under `changes/`
+   holding `### <Section>` headings and their bullets, as they will read in `CHANGELOG.md`
+   ([`changes/README.md`](changes/README.md) shows the format). Do not add lines under
+   `## [Unreleased]` in `CHANGELOG.md`: the release pull request folds the fragments in. A PR
+   that changes `fluid_build/` needs a fragment unless it carries the `skip-changelog` label.
+
+8. **Commit** with a clear message following [Conventional Commits](https://www.conventionalcommits.org/):
    ```
    feat(provider): add Databricks provider skeleton
    fix(cli): handle empty contract in validate
    docs: update quickstart for v0.8
    ```
 
-8. **Address documentation** — see [Documentation Requirements](#documentation-requirements) below.
+9. **Address documentation**: see [Documentation Requirements](#documentation-requirements) below.
 
-9. **Push** and open a Pull Request against `main`.
+10. **Push** and open a Pull Request against `main`.
 
 ## Documentation Requirements
 
