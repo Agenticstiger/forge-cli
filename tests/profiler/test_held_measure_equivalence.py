@@ -29,11 +29,15 @@ duckdb = pytest.importorskip("duckdb")
 
 from fluid_build.cli import main  # noqa: E402
 from fluid_build.profiler import _duck_declared, _duck_measure, sources  # noqa: E402
+from fluid_build.providers import _duckdb_sandbox  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
 def every_read_held(monkeypatch):
     monkeypatch.setattr(sources, "HOLD_FROM_ROWS", 0)
+    # The notice about a DuckDB release's path check is given once per process; each run
+    # below starts from none given, so both print it alike.
+    monkeypatch.setattr(_duckdb_sandbox, "_PATH_CHECK_WARNED", set())
 
 
 COLUMNS = [
@@ -142,6 +146,7 @@ def _write(folder: Path, seed: int, rows: int) -> None:
 
 
 def _profile(folder: Path, out: str, capsys) -> str:
+    _duckdb_sandbox._PATH_CHECK_WARNED.clear()
     rc = main(
         [
             "profile",
