@@ -77,6 +77,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot test. Masking measures these rules before and after distortion like every declared
   rule: a policy that moves a version's start, end or key so that a rule which held now fails is
   refused.
+- **A data profile output port can be declared (0.7.7 preview).** An expose of
+  `kind: data_profile` names another expose of the same contract and says which statistics of it
+  may be published: the columns with their range edges or categories, the statistic families,
+  the window, the minimum cell size and any noise. It never publishes a row, and it has a
+  `profile` block instead of a `contract` block; every other kind still requires `contract`.
+  `fluid validate` checks what the schema cannot (`RFC-data-profile-port.md`, rules 1 to 18):
+  - every column the profile reads is in the source's schema, of the right type for its domain,
+    and readable by every reader of the profile, including grants that only write and principals
+    as `binding.principals` maps them;
+  - an identifying or tokenized column is never a category, a column the source masks is not
+    profiled, and the entity is never published;
+  - a snapshot window needs noise or `differencing: accepted`, and a freshness SLO must outlast
+    the window.
+  A profile's binding is a JSON file location (`format: json` on local, aws or gcp, with a path
+  and on a cloud a bucket), and no build writes it. `fluid plan`, `apply`, `diff` and
+  `generate iac` refuse anything else before any provider sees the contract, so a profile is
+  never planned or created as a table. Statistics are not computed yet: the state format, the
+  profiler and the check in `fluid verify` come later.
 
 ### Changed
 
