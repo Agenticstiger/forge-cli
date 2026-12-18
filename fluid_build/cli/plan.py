@@ -1216,8 +1216,8 @@ def refuse_profile_bindings(contract: Any) -> None:
     where a planner or emitter would make it a table, or a build writes it
     (``data_profile.provider_refusals``).
 
-    Called by :func:`_gate_contract_for_plan_or_apply` and by ``fluid generate iac``: every
-    path that hands a contract to the providers. A contract with no profile passes untouched.
+    Called by :func:`_gate_contract_for_plan_or_apply`, by ``fluid generate iac`` and by the
+    drift mode of ``fluid diff``: every path that hands a contract to the providers. A contract with no profile passes untouched.
     """
     from fluid_build import data_profile
 

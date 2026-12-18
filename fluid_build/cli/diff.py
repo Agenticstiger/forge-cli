@@ -290,6 +290,12 @@ def _run(args, logger: logging.Logger, managed_half: Dict[str, Any]) -> int:
         # refused it ("Invalid GCP project ID") wrapping an embedded-SQL build
         # into ``CREATE OR REPLACE TABLE <project>...``: every silver and gold.
         contract = resolve_env_templates_in_contract(copy.deepcopy(dict(contract)))
+        # A data_profile bound as a table would be planned as one and read as drift.
+        # Refused here as ``fluid plan`` refuses it, before any provider reads the
+        # contract.
+        from fluid_build.cli.plan import refuse_profile_bindings
+
+        refuse_profile_bindings(contract)
 
         from fluid_build.streaming.compiler import (
             has_unmanaged_work,

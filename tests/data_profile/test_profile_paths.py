@@ -218,7 +218,7 @@ def test_validate_refuses_a_profile_bound_as_a_table(platform):
 
 
 @pytest.mark.parametrize("platform", sorted(_TABLE_SHAPED))
-@pytest.mark.parametrize("command", ["plan", "apply", "generate-iac"])
+@pytest.mark.parametrize("command", ["plan", "apply", "diff", "generate-iac"])
 def test_no_command_plans_a_profile_as_a_table(tmp_path, capsys, monkeypatch, platform, command):
     from fluid_build.cli import main
 
@@ -227,6 +227,7 @@ def test_no_command_plans_a_profile_as_a_table(tmp_path, capsys, monkeypatch, pl
     argv = {
         "plan": ["plan", str(path), "--out", str(tmp_path / "plan.json")],
         "apply": ["apply", str(path), "--yes"],
+        "diff": ["diff", str(path), "--no-live"],
         "generate-iac": ["generate", "iac", str(path), "--out", str(tmp_path / "iac")],
     }[command]
     rc = main(argv)
