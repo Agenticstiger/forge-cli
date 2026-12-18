@@ -16,7 +16,18 @@ can't make assumptions about the new shape; the safer default is to flag.
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from ..severity import is_error
 from ..util.contract import column_is_key
@@ -809,6 +820,56 @@ _QUALITY_RULES: Tuple[Tuple[Tuple[str, ...], Tuple[str, ...], str], ...] = (
 )
 
 
+class QualityRuleSet(NamedTuple):
+    """One place an expose keeps quality rules, as each version writes it."""
+
+    old: Any
+    new: Any
+    keys: Tuple[str, ...]  # the keys that name a rule there
+    path_prefix: str
+    owner: str
+    noun: str
+
+
+def quality_rule_sets(
+    baseline_expose: Mapping[str, Any],
+    new_expose: Mapping[str, Any],
+    expose_id: str,
+    expose_idx: int,
+) -> Iterator[QualityRuleSet]:
+    """Every place both versions of an expose keep quality rules.
+
+    Each location of ``_QUALITY_RULES`` and, from 0.7.6, the ``quality`` of
+    every column both versions declare (named by ``id``, ODCS's shape). A
+    column only one version has is reported as added or removed, its rules
+    with it. Every rule that reads quality rules reads them here, so they
+    cannot disagree on where the rules are.
+    """
+    for location, keys, noun in _QUALITY_RULES:
+        yield QualityRuleSet(
+            _dig(baseline_expose, location),
+            _dig(new_expose, location),
+            keys,
+            f"exposes[{expose_idx}].{'.'.join(location)}",
+            f"expose '{expose_id}'",
+            noun,
+        )
+    base_columns = _columns_by_name(_expose_schema(baseline_expose)[0])
+    new_cols, new_at = _expose_schema(new_expose)
+    for col_name, new_col in _columns_by_name(new_cols).items():
+        old_col = base_columns.get(col_name)
+        if old_col is None:
+            continue
+        yield QualityRuleSet(
+            old_col.get("quality"),
+            new_col.get("quality"),
+            ("id", "name"),
+            f"exposes[{expose_idx}].{new_at}.{col_name}.quality",
+            f"column '{col_name}' of expose '{expose_id}'",
+            "quality rule",
+        )
+
+
 def diff_quality_severity(
     baseline_expose: Mapping[str, Any],
     new_expose: Mapping[str, Any],
@@ -817,37 +878,20 @@ def diff_quality_severity(
 ) -> List[Change]:
     """A quality rule whose severity escalates to a failing one breaks downstream gating.
 
-    Reads the rules of every location in ``_QUALITY_RULES`` and, from 0.7.6,
-    each column's own ``quality`` rules (named by ``id``, ODCS's shape).
-    ``critical`` fails a run as ``error`` does (``fluid_build.severity``), so
-    either one is an escalation from ``warn``, and one to the other is not. A
-    rule is matched across versions by name; one without a name is skipped.
+    Reads the rules of every place :func:`quality_rule_sets` names. ``critical``
+    fails a run as ``error`` does (``fluid_build.severity``), so either one is
+    an escalation from ``warn``, and one to the other is not. A rule is matched
+    across versions by name; one without a name is skipped.
     """
     changes: List[Change] = []
-    for location, keys, noun in _QUALITY_RULES:
+    for rules in quality_rule_sets(baseline_expose, new_expose, expose_id, expose_idx):
         changes.extend(
             _severity_escalations(
-                _rules_by_name(_dig(baseline_expose, location), keys),
-                _rules_by_name(_dig(new_expose, location), keys),
-                path_prefix=f"exposes[{expose_idx}].{'.'.join(location)}",
-                owner=f"expose '{expose_id}'",
-                noun=noun,
-            )
-        )
-
-    base_columns = _columns_by_name(_expose_schema(baseline_expose)[0])
-    new_cols, new_at = _expose_schema(new_expose)
-    for col_name, new_col in _columns_by_name(new_cols).items():
-        old_col = base_columns.get(col_name)
-        if old_col is None:
-            continue
-        changes.extend(
-            _severity_escalations(
-                _rules_by_name(old_col.get("quality"), ("id", "name")),
-                _rules_by_name(new_col.get("quality"), ("id", "name")),
-                path_prefix=f"exposes[{expose_idx}].{new_at}.{col_name}.quality",
-                owner=f"column '{col_name}' of expose '{expose_id}'",
-                noun="quality rule",
+                _rules_by_name(rules.old, rules.keys),
+                _rules_by_name(rules.new, rules.keys),
+                path_prefix=rules.path_prefix,
+                owner=rules.owner,
+                noun=rules.noun,
             )
         )
     return changes
@@ -905,15 +949,27 @@ def _most_severe(rules: Sequence[Mapping[str, Any]]) -> str:
     return next((sev for sev in severities if is_error(sev)), severities[0])
 
 
-def _rules_by_name(rules: Any, keys: Sequence[str]) -> dict[str, List[Mapping[str, Any]]]:
+def _rules_by_name(
+    rules: Any,
+    keys: Sequence[str],
+    unnamed: Optional[Callable[[Mapping[str, Any]], str]] = None,
+) -> dict[str, List[Mapping[str, Any]]]:
+    """Rules grouped by name: the first non-empty of ``keys``, when it is text.
+
+    A rule with no such name is skipped, or grouped under ``unnamed(rule)``
+    when that is given.
+    """
     out: dict[str, List[Mapping[str, Any]]] = {}
     if not isinstance(rules, (list, tuple)):
         return out
     for rule in rules:
         if isinstance(rule, Mapping):
             name = next((rule.get(k) for k in keys if rule.get(k)), None)
-            if isinstance(name, str):
-                out.setdefault(name, []).append(rule)
+            if not isinstance(name, str):
+                if unnamed is None:
+                    continue
+                name = unnamed(rule)
+            out.setdefault(name, []).append(rule)
     return out
 
 

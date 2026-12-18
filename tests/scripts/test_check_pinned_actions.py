@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -389,6 +390,141 @@ def test_a_redirect_is_refused_so_no_token_follows_it():
     )
     with pytest.raises(urllib.error.HTTPError):
         handler.redirect_request(req, None, 307, "Temporary Redirect", {}, "https://evil.test/")
+
+
+# ---------------------------------------------------------------------------
+# The latest release: no draft, no pre-release, none under the age hold
+# ---------------------------------------------------------------------------
+
+_NOW = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+
+
+def _release(tag, hours_old, **flags):
+    published = _NOW - timedelta(hours=hours_old)
+    return {
+        "tag_name": tag,
+        "published_at": published.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "draft": False,
+        "prerelease": False,
+        **flags,
+    }
+
+
+def _serve(mod, monkeypatch, releases):
+    """Answer the two calls ``get_latest_release_sha`` makes, from ``releases``."""
+    shas = {r["tag_name"]: format(i + 1, "x").rjust(40, "0") for i, r in enumerate(releases)}
+
+    def fake(url):
+        if "/releases" in url:
+            return releases
+        tag = url.rsplit("/", 1)[1]
+        return {"object": {"type": "commit", "sha": shas[tag]}}
+
+    monkeypatch.setattr(mod, "_github_api_json", fake)
+    return shas
+
+
+def test_the_newest_release_is_not_proposed_while_it_is_under_the_age_hold(monkeypatch):
+    mod = _load_module()
+    shas = _serve(
+        mod,
+        monkeypatch,
+        [_release("v2.8.0", 40), _release("v2.7.1", 24 * 37), _release("v2.7.0", 24 * 67)],
+    )
+    latest = mod.get_latest_release_sha("o", "r", "v2.7.1", now=_NOW)
+    assert latest == {"tag": "v2.7.1", "sha": shas["v2.7.1"]}
+
+
+def test_a_release_is_proposed_once_it_is_72_hours_old_and_not_a_minute_before(monkeypatch):
+    mod = _load_module()
+    shas = _serve(mod, monkeypatch, [_release("v4.1.0", 72), _release("v4.0.0", 24 * 30)])
+    assert mod.get_latest_release_sha("o", "r", "v4.0.0", now=_NOW)["tag"] == "v4.1.0"
+    shas = _serve(
+        mod,
+        monkeypatch,
+        [
+            {**_release("v4.1.0", 72), "published_at": "2026-12-15T12:00:01Z"},
+            _release("v4.0.0", 24 * 30),
+        ],
+    )
+    assert mod.get_latest_release_sha("o", "r", "v4.0.0", now=_NOW) == {
+        "tag": "v4.0.0",
+        "sha": shas["v4.0.0"],
+    }
+
+
+def test_a_pre_release_and_a_draft_are_never_proposed(monkeypatch):
+    mod = _load_module()
+    shas = _serve(
+        mod,
+        monkeypatch,
+        [
+            _release("v3.2.0", 24 * 20, prerelease=True),
+            _release("v3.1.5", 24 * 20, draft=True),
+            _release("v3.1.0", 24 * 20),
+        ],
+    )
+    assert mod.get_latest_release_sha("o", "r", "v3.1.0", now=_NOW) == {
+        "tag": "v3.1.0",
+        "sha": shas["v3.1.0"],
+    }
+
+
+@pytest.mark.parametrize("published_at", [None, "", "yesterday", 20261215])
+def test_a_release_with_no_usable_time_is_not_proposed(monkeypatch, published_at):
+    mod = _load_module()
+    shas = _serve(
+        mod,
+        monkeypatch,
+        [
+            {**_release("v1.3.0", 24 * 30), "published_at": published_at},
+            _release("v1.2.0", 24 * 90),
+        ],
+    )
+    assert mod.get_latest_release_sha("o", "r", "v1.2.0", now=_NOW) == {
+        "tag": "v1.2.0",
+        "sha": shas["v1.2.0"],
+    }
+
+
+def test_an_annotated_tag_is_pinned_at_the_commit_it_points_to(monkeypatch):
+    mod = _load_module()
+    calls = []
+
+    def fake(url):
+        calls.append(url)
+        if "/releases" in url:
+            return [_release("v4.39.7", 24 * 4)]
+        if url.endswith("/git/ref/tags/v4.39.7"):
+            return {"object": {"type": "tag", "sha": "t" * 40, "url": "https://api.github.com/x"}}
+        return {"object": {"type": "commit", "sha": "c" * 40}}
+
+    monkeypatch.setattr(mod, "_github_api_json", fake)
+    assert mod.get_latest_release_sha("o", "r", "v4.39.6", now=_NOW) == {
+        "tag": "v4.39.7",
+        "sha": "c" * 40,
+    }
+
+
+def test_a_pin_inside_the_hold_is_not_called_stale_and_never_moved_back(tmp_path, monkeypatch):
+    """The pinned release is newer than the newest one the hold lets through."""
+    mod = _load_module()
+    monkeypatch.setattr(mod, "WORKFLOWS_DIR", tmp_path / "wf")
+    (tmp_path / "wf").mkdir()
+    monkeypatch.setattr(mod, "TEMPLATES_PATH", tmp_path / "fake_templates.py")
+    (tmp_path / "fake_templates.py").write_text(
+        "PINNED_ACTIONS = {\n" '    "x/y@v4": "x/y@' + "a" * 40 + '",  # v4.3.0\n' "}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        mod,
+        "get_latest_release_sha",
+        lambda owner, repo, tag_prefix: {"tag": "v4.2.0", "sha": "0" * 40},
+    )
+    monkeypatch.setattr(sys, "argv", ["check_pinned_actions.py", "--strict"])
+    assert mod.main() == 0
+    assert mod._release_key("v4.10.0") > mod._release_key("v4.9.9")
+    assert mod._release_key("v4.3.0-rc.1") == (4, 3, 0)
 
 
 if __name__ == "__main__":

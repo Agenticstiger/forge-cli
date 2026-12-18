@@ -33,7 +33,9 @@ from . import _keyless
 
 # SHA-pinned GitHub Actions for supply chain security.
 # Each entry maps action@tag to action@sha with a version comment.
-# SHAs verified via GitHub API (git/ref/tags/<version>).
+# SHAs verified via GitHub API (git/ref/tags/<version>, an annotated tag followed to its commit).
+# Each pin is a release that is not a pre-release and was published at least 72 hours earlier
+# (scripts/check_pinned_actions.py holds the same line, so --strict agrees with this table).
 # Update these when upgrading action versions.
 PINNED_ACTIONS = {
     "actions/checkout@v4": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",  # v4.4.0
@@ -41,9 +43,9 @@ PINNED_ACTIONS = {
     "actions/upload-artifact@v4": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",  # v4.6.2
     "actions/download-artifact@v4": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",  # v4.3.0
     "google/osv-scanner-action/osv-scanner-action@v2": "google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932",  # v2.7.1
-    "github/codeql-action/upload-sarif@v4": "github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3",  # v4.39.6
+    "github/codeql-action/upload-sarif@v4": "github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c",  # v4.39.7
     "google-github-actions/auth@v3": "google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093",  # v3.0.0
-    "aws-actions/configure-aws-credentials@v6": "aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e",  # v6.3.2
+    "aws-actions/configure-aws-credentials@v6": "aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739",  # v6.3.3
     "anchore/sbom-action@v0": "anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56",  # v0.24.4
     "actions/attest-build-provenance@v2": "actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be",  # v2.4.0
 }

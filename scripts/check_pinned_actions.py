@@ -10,6 +10,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -24,6 +25,13 @@ TEMPLATES_PATH = REPO_ROOT / "fluid_build" / "forge" / "core" / "pipeline_system
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
 GITHUB_API_HOST = "api.github.com"
+
+#: A release younger than this is not proposed as the latest one, and a draft or a
+#: pre-release never is. A release that was compromised or pulled is usually caught in its
+#: first days, so a pin waits them out (the idea behind Renovate's ``minimumReleaseAge``
+#: and Dependabot's ``cooldown``). The pin the monthly check asks for is the newest
+#: release past this age.
+MIN_RELEASE_AGE_HOURS = 72
 
 # A `uses:` reference inside a workflow file. Captures the action ref
 # (``owner/repo`` plus optional ``/subpath``) and whatever follows the ``@``.
@@ -157,8 +165,65 @@ def _gh_headers() -> dict:
     return headers
 
 
-def get_latest_release_sha(owner: str, repo: str, tag_prefix: str) -> dict | None:
-    """Query GitHub API for the latest release matching a major version prefix."""
+def _published_at(release: dict) -> datetime | None:
+    """When ``release`` was published (UTC), or None when the API gave no usable time.
+
+    Read with ``strptime``: ``datetime.fromisoformat`` takes the trailing ``Z`` only from
+    Python 3.11, and the script runs on older interpreters too.
+    """
+    value = release.get("published_at")
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _skip_reason(release: dict, now: datetime) -> str | None:
+    """Why ``release`` is not a candidate for a pin, or None when it is one."""
+    if release.get("draft"):
+        return "a draft"
+    if release.get("prerelease"):
+        return "a pre-release"
+    published = _published_at(release)
+    if published is None:
+        return "published at an unknown time"
+    age = now - published
+    if age < timedelta(hours=MIN_RELEASE_AGE_HOURS):
+        return f"{int(age.total_seconds() // 3600)}h old, under the {MIN_RELEASE_AGE_HOURS}h hold"
+    return None
+
+
+def _candidate_tags(releases: list, major: str, now: datetime, label: str):
+    """The tags of ``releases`` in the ``major`` line that may be pinned, in API order.
+
+    A draft, a pre-release and a release younger than ``MIN_RELEASE_AGE_HOURS`` are passed
+    over and named, so a reader sees why the newest tag is not the one proposed.
+    """
+    for release in releases:
+        tag = release.get("tag_name", "")
+        if not (tag.startswith(major + ".") or tag == major):
+            continue
+        reason = _skip_reason(release, now)
+        if reason is not None:
+            print(f"  (passing over {label} {tag}: {reason})")
+            continue
+        yield tag
+
+
+def _release_key(tag: str) -> tuple[int, ...]:
+    """The numbers of a release tag (``v4.39.7`` -> ``(4, 39, 7)``), to tell which is newer."""
+    return tuple(int(part) for part in re.findall(r"\d+", tag.split("-", 1)[0]))
+
+
+def get_latest_release_sha(
+    owner: str, repo: str, tag_prefix: str, now: datetime | None = None
+) -> dict | None:
+    """Query GitHub API for the latest release matching a major version prefix.
+
+    Only a release :func:`_candidate_tags` accepts is proposed.
+    """
     # Strip sub-path from repo (e.g., "codeql-action/upload-sarif" -> "codeql-action")
     base_repo = repo.split("/")[0]
     url = f"https://api.github.com/repos/{owner}/{base_repo}/releases?per_page=30"
@@ -173,23 +238,22 @@ def get_latest_release_sha(owner: str, repo: str, tag_prefix: str) -> dict | Non
     if not major:
         major = tag_prefix
 
-    for release in releases:
-        tag = release.get("tag_name", "")
-        if tag.startswith(major + ".") or tag == major:
-            # Get the commit SHA for this tag
-            tag_url = f"https://api.github.com/repos/{owner}/{base_repo}/git/ref/tags/{tag}"
-            try:
-                tag_data = _github_api_json(tag_url)
-                sha = tag_data["object"]["sha"]
-                # If it's an annotated tag, dereference to commit
-                if tag_data["object"]["type"] == "tag":
-                    deref_url = tag_data["object"]["url"]
-                    deref_data = _github_api_json(deref_url)
-                    sha = deref_data["object"]["sha"]
-                return {"tag": tag, "sha": sha}
-            except Exception as e:
-                print(f"  WARNING: Could not resolve tag {tag} for {owner}/{base_repo}: {e}")
-                return None
+    now = now or datetime.now(timezone.utc)
+    for tag in _candidate_tags(releases, major, now, f"{owner}/{base_repo}"):
+        # Get the commit SHA for this tag
+        tag_url = f"https://api.github.com/repos/{owner}/{base_repo}/git/ref/tags/{tag}"
+        try:
+            tag_data = _github_api_json(tag_url)
+            sha = tag_data["object"]["sha"]
+            # If it's an annotated tag, dereference to commit
+            if tag_data["object"]["type"] == "tag":
+                deref_url = tag_data["object"]["url"]
+                deref_data = _github_api_json(deref_url)
+                sha = deref_data["object"]["sha"]
+            return {"tag": tag, "sha": sha}
+        except Exception as e:
+            print(f"  WARNING: Could not resolve tag {tag} for {owner}/{base_repo}: {e}")
+            return None
 
     return None
 
@@ -270,6 +334,10 @@ def main() -> int:
 
         if latest["sha"].startswith(current_sha) or current_sha.startswith(latest["sha"]):
             print(f"  OK {display:<54} {pinned_version} (current)")
+        elif _release_key(latest["tag"]) < _release_key(pinned_version):
+            # The pinned release is newer than any that may be proposed: it is still inside
+            # its hold, or a pre-release. A pin is never moved back to an older release.
+            print(f"  OK {display:<54} {pinned_version} (newer than the latest eligible)")
         else:
             stale.append((display, pinned_version, latest["tag"], latest["sha"]))
             print(f"  STALE {display:<51} pinned={pinned_version} latest={latest['tag']}")

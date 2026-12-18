@@ -40,7 +40,15 @@
         "provider_reason": "the plan: replace google_bigquery_table.orders"
       }
     ],
-    "policy": [],
+    "policy": [
+      {
+        "path": "exposes[0].binding",
+        "kind": "expose_field_not_compared",
+        "severity": "info",
+        "description": "binding of expose 'orders' changed; not compared (where the expose lands; --impact lists its platform, format, location and partitioning), so review it in the contract",
+        "expose_id": "orders"
+      }
+    ],
     "inputs": []
   },
   "resource_impact": {
