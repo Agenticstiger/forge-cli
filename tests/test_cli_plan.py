@@ -661,7 +661,7 @@ class TestSchedulePlannerInvocation(unittest.TestCase):
     @patch("fluid_build.cli.plan._plan_legacy")
     @patch("fluid_build.cli.plan._should_use_provider_actions")
     @patch("fluid_build.cli.plan.load_contract_with_overlay")
-    def test_path_b_eventbridge_invokes_planner(
+    def test_a_schedule_aws_cannot_run_is_refused_not_dropped(
         self,
         mock_load,
         mock_should_use,
@@ -669,35 +669,29 @@ class TestSchedulePlannerInvocation(unittest.TestCase):
         _mock_display,
         _mock_gate,
     ):
-        """Path-B eventbridge contract must result in schedule actions
-        appearing in plan.json with ``op=eventbridge.ensure_schedule``
-        or ``op=lambda.ensure_function`` (both emitted together)."""
-        contract = _minimal_contract()
-        contract["id"] = "dp-sched"
-        contract["orchestration"] = {
-            "engine": "eventbridge",
-            "schedule": "rate(1 hour)",
-        }
-        mock_load.return_value = contract
-        mock_should_use.return_value = False
-        mock_legacy.return_value = {
-            "format_version": "0.5.7",
-            "actions": [],
-            "total_actions": 0,
-            "contract": {"name": "Test", "version": "0.5.7"},
-        }
+        """A Path-B engine that asks AWS to run the product on a schedule is
+        refused with the typed error; plan.py no longer plans without it."""
+        from fluid_build._errors import AwsScheduleRunsNoBuildError
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            out = os.path.join(tmpdir, "plan.json")
-            run(_make_args(out=out), LOG)
-            with open(out) as f:
-                plan = json.load(f)
+        for engine in ("eventbridge", "step-functions"):
+            contract = _minimal_contract()
+            contract["id"] = "dp-sched"
+            contract["orchestration"] = {"engine": engine, "schedule": "rate(1 hour)"}
+            mock_load.return_value = contract
+            mock_should_use.return_value = False
+            mock_legacy.return_value = {
+                "format_version": "0.5.7",
+                "actions": [],
+                "total_actions": 0,
+                "contract": {"name": "Test", "version": "0.5.7"},
+            }
 
-            # SchedulePlanner emits both a Lambda + an EventBridge rule
-            # for the eventbridge path. Assert presence of both.
-            ops = [a.get("op") for a in plan["actions"]]
-            self.assertIn("lambda.ensure_function", ops)
-            self.assertIn("eventbridge.ensure_schedule", ops)
+            with tempfile.TemporaryDirectory() as tmpdir:
+                out = os.path.join(tmpdir, "plan.json")
+                with self.assertRaises(AwsScheduleRunsNoBuildError) as raised:
+                    run(_make_args(out=out), LOG)
+                self.assertIn(engine, raised.exception.what)
+                self.assertFalse(os.path.exists(out))
 
     @patch("fluid_build.cli.plan._gate_contract_for_plan_or_apply")
     @patch("fluid_build.cli.plan._display_plan_simple")

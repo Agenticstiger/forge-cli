@@ -22,6 +22,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from fluid_build.attribution.keys import environment_scoped
 from fluid_build.cli.console import cprint, cprint_literal, warning
 
+from .._errors import AwsScheduleRunsNoBuildError, FluidUserError
+
 # 11-stage pipeline: stage-6 → stage-7 plan-binding. ``plan.json`` carries
 # ``bundleDigest`` (pins input bundle) + ``planDigest`` (catches an accidental
 # edit of the plan file). Both are unkeyed SHA-256: integrity against accident,
@@ -39,7 +41,7 @@ from ._logging import error, info, warn
 
 # Path-B scheduling engines. When ``orchestration.engine`` matches one of
 # these, plan.py invokes the provider-native scheduler planner so the
-# scheduling resources (EventBridge rules, Snowflake tasks, MWAA env) land
+# scheduling resources (Snowflake tasks, an MWAA environment) land
 # inside ``plan.json`` and get applied alongside DDL in stage 7. Path-A
 # engines (airflow/prefect/dagster) go through ``fluid generate schedule``
 # + ``fluid schedule-sync`` and do not need plan-time action emission.
@@ -523,7 +525,7 @@ def run(args, logger: logging.Logger) -> int:
 
         # --- Path-B scheduling (stage 6 ⇒ stage 7 pipeline) -----------------
         # When ``orchestration.engine`` selects a provider-native scheduler
-        # (EventBridge / Snowflake Tasks / MWAA / Step Functions), merge the
+        # (Snowflake Tasks / MWAA; an AWS schedule nothing runs is refused), merge the
         # schedule actions into ``plan["actions"]`` so stage-7 apply creates
         # them alongside DDL. Path-A engines (airflow/prefect/dagster) emit
         # DAG files via ``fluid generate schedule`` — handled in stage 3, not
@@ -748,6 +750,9 @@ def run(args, logger: logging.Logger) -> int:
         return 0
 
     except CLIError:
+        raise
+    except AwsScheduleRunsNoBuildError:
+        # Typed, with its own why and fix, and the same text `generate iac` and `apply` show.
         raise
     except Exception as e:
         raise CLIError(1, "planner_failed", context={"error": str(e)})
@@ -1511,15 +1516,16 @@ def _gate_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger) 
 
 def _refused_whatever_the_environment(exc: BaseException) -> bool:
     """A refusal no operator list or variable clears, which apply raises too: a Spark policy
-    refusal naming what no list admits, or a plan the provider's own validator rejected
-    (``native_actions`` re-raises it, and ``fluid generate iac`` fails on it)."""
+    refusal naming what no list admits, a plan the provider's own validator rejected, or a
+    schedule or trigger AWS would fire with no build behind it (``native_actions`` re-raises
+    both, and ``fluid generate iac`` fails on them)."""
     from fluid_build.spark.policy import SparkPolicyError
 
-    from .generate_iac import _is_plan_validation_refusal
+    from .generate_iac import _is_plan_validation_refusal, _is_schedule_refusal
 
     if isinstance(exc, SparkPolicyError):
         return not exc.listable
-    return _is_plan_validation_refusal(exc)
+    return _is_plan_validation_refusal(exc) or _is_schedule_refusal(exc)
 
 
 def _quiet_logger() -> logging.Logger:
@@ -1637,9 +1643,21 @@ def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger)
             waiting.append(needs)
         skipped(waiting, f"{kind or exc.event}: {context.get('error') or exc}")
     except Exception as exc:  # noqa: BLE001 - re-raised unless a placeholder may clear it
+        if _schedule_refused_as_written(exc, contract):
+            raise  # no placeholder elsewhere, and no other checkout, changes this verdict
         if not unset or not _refused_whatever_the_environment(exc):
             raise
         skipped(unset, f"{type(exc).__name__}: {exc}")
+
+
+def _schedule_refused_as_written(exc: BaseException, contract: Dict[str, Any]) -> bool:
+    """A schedule or trigger AWS would run no build for, refused from ``orchestration`` as
+    written: only a placeholder in ``orchestration`` itself could change it."""
+    from .generate_iac import _is_schedule_refusal
+
+    if not _is_schedule_refusal(exc):
+        return False
+    return "{{" not in json.dumps(contract.get("orchestration"), default=str)
 
 
 def _templated_platform(contract: Dict[str, Any]) -> bool:
@@ -1729,10 +1747,9 @@ def _plan_schedule_actions(
     (airflow/prefect/dagster — Path A) emit DAG files at stage 3 and get
     synced at stage 11; they return ``[]`` here.
 
-    The helper is defensive by design — any import/runtime failure
-    degrades gracefully to "no schedule actions" with a warning. A
-    plan-time failure should never block apply for a contract whose
-    author didn't need schedule wiring at all.
+    The helper degrades gracefully to "no schedule actions" with a warning on
+    an import or unexpected runtime failure. A typed refusal
+    (``FluidUserError``) is not such a failure and propagates.
     """
     orchestration = contract.get("orchestration") or {}
     engine = str(orchestration.get("engine") or "").strip().lower()
@@ -1798,10 +1815,14 @@ def _plan_schedule_actions(
     try:
         planner = SchedulePlanner(account_id=str(account_id), region=str(region), logger=logger)
         actions = planner.plan_schedule_actions(contract)
+    except FluidUserError:
+        # A typed refusal (a schedule or trigger AWS would fire with no build behind it)
+        # carries its own why and fix, and `generate iac` and `apply` refuse the same
+        # contract: let it reach the user instead of planning without the schedule.
+        raise
     except Exception as exc:
-        # Non-fatal — the contract will still apply, but operators need to
-        # set up schedules manually. Surfacing via warn() (not error()) is
-        # intentional: plan doesn't fail because schedule planning fails.
+        # Non-fatal for an unexpected failure: the contract will still apply, but
+        # operators need to set up schedules manually.
         warn(
             logger,
             "schedule_planner_failed",
