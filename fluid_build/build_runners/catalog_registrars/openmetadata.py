@@ -209,7 +209,10 @@ class OpenMetadataRegistrar(PlannedPublish, CatalogRegistrar):
         1. ``extension.odcs_contract`` on the Table entity, which
            :meth:`_build_payload` wrote verbatim. ``extension`` is a
            free-form JSON object OpenMetadata preserves byte-for-byte, so
-           this round-trips the WHOLE contract.
+           what was written comes back as written. That is the contract as a
+           published document carries it: each build keeps only its allow-listed
+           fields (its connection, SQL and runtime settings stay in the bundle),
+           so a contract read back needs them from the bundle to be run.
         2. ``GET /api/v1/dataContracts/name/{fqn}/odcs/yaml``, the native
            export. Correct to prefer as a concept, but lossy today:
            ``ODCSConverter`` never reads or writes ``servers``,
