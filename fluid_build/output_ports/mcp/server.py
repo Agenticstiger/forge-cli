@@ -80,7 +80,7 @@ from ._expose_utils import (
 )
 from .auth import JURISDICTION_ATTR, MTLS_IDENTITY_ATTRS, PRINCIPAL_ATTR
 from .drivers import EngineDriver, build_driver
-from .policy import OutputPortPolicy
+from .policy import OutputPortPolicy, audit_required
 from .query_compiler import QueryValidationError
 from .tools import check_tool_permission, derive_advertised_tools
 
@@ -561,7 +561,8 @@ class OutputPortMcpServer:
                             "error": "AuditUnavailable",
                             "tool": name,
                             "message": (
-                                "agentPolicy.auditRequired is true and the audit record "
+                                "agentPolicy.auditRequired is true (the schema default when the "
+                                "key is left out) and the audit record "
                                 "could not be written, so nothing was served. See the "
                                 "gateway log (output_port_audit_write_failed)."
                             ),
@@ -1044,9 +1045,8 @@ class OutputPortMcpServer:
         return mask_stored({"exposeId": self.state.expose.get("exposeId")})["exposeId"]
 
     def _audit_required(self) -> bool:
-        """Whether the expose declares ``policy.agentPolicy.auditRequired: true``."""
-        agent_policy = (self.state.expose.get("policy") or {}).get("agentPolicy") or {}
-        return bool(agent_policy.get("auditRequired"))
+        """Whether the expose requires the audit: see :func:`policy.audit_required`."""
+        return audit_required(self.state.expose)
 
     def _write_audit(
         self, payload: Mapping[str, Any], *, identity: Optional[Mapping[str, Any]] = None

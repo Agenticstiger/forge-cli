@@ -428,6 +428,25 @@ class OutputPortPolicy:
         )
 
 
+def audit_required(expose: Mapping[str, Any]) -> bool:
+    """Whether the expose requires an audit record for every call it allows.
+
+    The schema declares ``agentPolicy.auditRequired`` with ``"default": true``, so a block
+    that is present and leaves the key out (or sets it to ``null``) requires the audit.
+    Only an explicit ``false`` turns it off. An expose with no ``agentPolicy`` block has
+    nothing to default and does not require it. Anything else counts as true, so a
+    malformed block or setting fails closed: a block that is not a mapping, and any value
+    of the key other than ``false``.
+    """
+    policy = expose.get("policy")
+    agent_policy = policy.get("agentPolicy") if isinstance(policy, Mapping) else None
+    if agent_policy is None:
+        return False
+    if not isinstance(agent_policy, Mapping):
+        return True
+    return agent_policy.get("auditRequired") is not False
+
+
 def _maybe_tuple(value: Any) -> Optional[Tuple[str, ...]]:
     """Convert a list-or-None to a tuple-or-None, preserving the
     None vs empty distinction (None = no allowlist; () = empty

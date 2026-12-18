@@ -409,6 +409,22 @@ def test_a_target_with_another_agent_policy_is_refused(world: Any) -> None:
     assert w.query(measure="reading_count", dimensions=["station_on_date.sensor_model"])["rows"]
 
 
+def test_a_target_that_requires_the_audit_is_refused_through_an_expose_that_does_not(
+    world: Any,
+) -> None:
+    """The gate a call passes is the served expose's, so the audit it requires must cover the
+    target: an ``agentPolicy`` block that leaves ``auditRequired`` out requires it."""
+    w = world()
+    w.target["policy"] = {"agentPolicy": {}}
+    assert "audit record" in _refused(w)
+    # Both requiring it, or the served one requiring it alone, is read.
+    w.base["policy"] = {"agentPolicy": {}}
+    assert w.query(measure="reading_count", dimensions=["station_on_date.sensor_model"])["rows"]
+    w.target["policy"] = {"agentPolicy": {"auditRequired": False}}
+    w.base["policy"] = {"agentPolicy": {"auditRequired": False}}
+    assert w.query(measure="reading_count", dimensions=["station_on_date.sensor_model"])["rows"]
+
+
 def test_a_target_on_another_platform_is_refused(world: Any) -> None:
     w = world()
     w.target["binding"] = {
