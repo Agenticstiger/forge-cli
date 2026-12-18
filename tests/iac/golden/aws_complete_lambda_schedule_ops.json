@@ -1,0 +1,123 @@
+{
+  "data": {
+    "archive_file": {
+      "analytics_orders_lambda_fn_x": {
+        "output_path": "${path.module}/analytics_orders_lambda_fn_x.zip",
+        "source": [
+          {
+            "content": "def handler(e, c):\n    return 1\n",
+            "filename": "index.py"
+          }
+        ],
+        "type": "zip"
+      }
+    }
+  },
+  "resource": {
+    "aws_cloudwatch_event_rule": {
+      "analytics_orders_r": {
+        "description": "d",
+        "event_pattern": "{\"source\":[\"aws.s3\"]}",
+        "name": "r",
+        "state": "ENABLED",
+        "tags": {
+          "fluid:contract:id": "analytics.orders",
+          "fluid:contract_id": "analytics.orders",
+          "fluid_contract": "analytics_orders",
+          "fluid_product_hash": "99eebed3a19d",
+          "fluid_product_id": "analytics.orders"
+        }
+      }
+    },
+    "aws_cloudwatch_event_target": {
+      "analytics_orders_r_1": {
+        "arn": "${aws_lambda_function.analytics_orders_lambda_fn_x.arn}",
+        "rule": "${aws_cloudwatch_event_rule.analytics_orders_r.name}",
+        "target_id": "1"
+      }
+    },
+    "aws_lambda_event_source_mapping": {
+      "analytics_orders_esm_fn_x": {
+        "batch_size": 10,
+        "event_source_arn": "arn:aws:sqs:us-east-1:1:q",
+        "function_name": "${aws_lambda_function.analytics_orders_lambda_fn_x.arn}",
+        "maximum_batching_window_in_seconds": 5,
+        "parallelization_factor": 2,
+        "starting_position": "LATEST",
+        "tags": {
+          "fluid:contract:id": "analytics.orders",
+          "fluid:contract_id": "analytics.orders",
+          "fluid_contract": "analytics_orders",
+          "fluid_product_hash": "99eebed3a19d",
+          "fluid_product_id": "analytics.orders"
+        }
+      }
+    },
+    "aws_lambda_function": {
+      "analytics_orders_lambda_fn_x": {
+        "environment": {
+          "variables": {
+            "A": "1"
+          }
+        },
+        "filename": "${data.archive_file.analytics_orders_lambda_fn_x.output_path}",
+        "function_name": "fn-x",
+        "handler": "index.handler",
+        "memory_size": 128,
+        "role": "arn:aws:iam::123456789012:role/exec",
+        "runtime": "python3.11",
+        "source_code_hash": "${data.archive_file.analytics_orders_lambda_fn_x.output_base64sha256}",
+        "tags": {
+          "fluid:contract:id": "analytics.orders",
+          "fluid:contract_id": "analytics.orders",
+          "fluid_contract": "analytics_orders",
+          "fluid_product_hash": "99eebed3a19d",
+          "fluid_product_id": "analytics.orders",
+          "k": "v"
+        },
+        "timeout": 30
+      }
+    },
+    "aws_lambda_permission": {
+      "analytics_orders_AllowX": {
+        "action": "lambda:InvokeFunction",
+        "function_name": "${aws_lambda_function.analytics_orders_lambda_fn_x.function_name}",
+        "principal": "events.amazonaws.com",
+        "source_arn": "arn:aws:events:us-east-1:1:rule/r",
+        "statement_id": "AllowX"
+      }
+    },
+    "aws_s3_bucket_notification": {
+      "analytics_orders_b_notification": {
+        "bucket": "b",
+        "lambda_function": [
+          {
+            "events": [
+              "s3:ObjectCreated:*"
+            ],
+            "filter_prefix": "in/",
+            "filter_suffix": ".csv",
+            "lambda_function_arn": "${aws_lambda_function.analytics_orders_lambda_fn_x.arn}"
+          }
+        ]
+      }
+    },
+    "aws_scheduler_schedule": {
+      "analytics_orders_s": {
+        "description": "d",
+        "flexible_time_window": {
+          "mode": "OFF"
+        },
+        "name": "s",
+        "schedule_expression": "rate(1 hour)",
+        "schedule_expression_timezone": "UTC",
+        "state": "ENABLED",
+        "target": {
+          "arn": "${aws_lambda_function.analytics_orders_lambda_fn_x.arn}",
+          "input": "{}",
+          "role_arn": "arn:aws:iam::1:role/r"
+        }
+      }
+    }
+  }
+}

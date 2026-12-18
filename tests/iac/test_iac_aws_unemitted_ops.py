@@ -21,6 +21,7 @@ from typing import Any, Dict
 
 import pytest
 
+from fluid_build._errors import AwsScheduleRunsNoBuildError
 from fluid_build.cli import generate_iac
 from fluid_build.cli._common import CLIError
 from fluid_build.iac import build_module, get_iac_plugin, shadow_compare
@@ -30,6 +31,7 @@ from fluid_build.iac.providers.aws import (
     _MWAA_OP,
     _OPS_NOT_YET_EMITTED,
     _OPS_OWNED_ELSEWHERE,
+    _UNEMITTED_OPS,
 )
 from fluid_build.iac.shadow import native_logical_resources
 from fluid_build.providers.aws.provider import AwsProvider
@@ -70,6 +72,10 @@ class TestMwaaEnvironmentIsRefused:
         # MWAA's schedule-sync dispatch reads --destination, never --environment-name.
         assert "--scheduler mwaa --dags-dir dags --destination s3://" in keep_airflow
         assert "--environment-name" not in keep_airflow
+        (without,) = [step for step in err.remediation if step.startswith("To schedule without")]
+        assert "amend-and-build" in without and "fluid generate schedule" in without
+        assert "'none'" not in without and "EventBridge" not in without
+        assert without.startswith("To schedule without an MWAA environment from forge")
 
     def test_the_printed_keep_airflow_commands_run_as_printed(self, tmp_path):
         """The DAG goes into dags/<contract id>/: schedule-sync's default
@@ -138,12 +144,10 @@ class TestMwaaEnvironmentIsRefused:
             _aws().emit(contract, [])
         assert not any("\x1b" in step for step in excinfo.value.remediation)
 
-    def test_a_schedule_without_airflow_still_emits(self):
+    def test_a_schedule_without_airflow_is_refused_by_the_planner(self):
         contract = _contract(orchestration={"schedule": "rate(1 hour)"})
-        actions = _planned(contract)
-        assert not any(a.get("op") == "mwaa.ensure_environment" for a in actions)
-        module = json.loads(build_module(_aws(), contract, actions=actions))
-        assert "aws_scheduler_schedule" in module["resource"]
+        with pytest.raises(AwsScheduleRunsNoBuildError):
+            _planned(contract)
 
     def test_no_orchestration_is_unaffected(self):
         contract = _contract()
@@ -179,10 +183,10 @@ class TestGenerateIac:
         # Refused before the output directory is even created.
         assert not (tmp_path / "out").exists()
 
-    def test_a_schedule_without_airflow_writes_the_module(self, tmp_path):
-        out = self._run(tmp_path, _contract(orchestration={"schedule": "rate(1 hour)"}))
-        module = json.loads((out / "main.tf.json").read_text(encoding="utf-8"))
-        assert "aws_scheduler_schedule" in module["resource"]
+    def test_a_schedule_without_airflow_is_refused_and_writes_nothing(self, tmp_path):
+        with pytest.raises(AwsScheduleRunsNoBuildError):
+            self._run(tmp_path, _contract(orchestration={"schedule": "rate(1 hour)"}))
+        assert not (tmp_path / "out").exists()
 
 
 class TestEveryOtherOp:
@@ -470,7 +474,7 @@ class TestThePlannerVocabulary:
 
     def test_a_destructive_plan_is_classified(self):
         # mode="replace" adds the phase-3 snapshot ops the default plan skips.
-        contract = _contract(orchestration={"schedule": "rate(1 hour)"})
+        contract = _contract()
         contract["exposes"][0]["binding"]["format"] = "glue_table"
         actions = AwsProvider(
             account_id=ACCOUNT, region="us-east-1", logger=logging.getLogger("t")
@@ -590,19 +594,19 @@ class TestRefusedBeforeApply:
         assert op in excinfo.value.context["error"]
         assert not out.exists()
 
-    def test_the_schedule_remedy_is_a_valid_contract_the_engine_provisions(self):
-        """The refusal's way out for events.ensure_schedule: a schema-valid
-        orchestration that plans an op the emitter writes, and is not refused."""
+    def test_the_schedule_remedy_is_a_valid_contract_that_plans_nothing_on_aws(self):
+        """The refusal's way out for events.ensure_schedule: a schema-valid orchestration
+        whose own scheduler runs the schedule, so AWS plans no schedule resources."""
         from fluid_build.schema_manager import FluidSchemaManager
 
-        contract = _contract(orchestration={"engine": "custom", "schedule": "rate(1 hour)"})
+        contract = _contract(orchestration={"engine": "dagster", "schedule": "0 * * * *"})
         result = FluidSchemaManager().validate_contract(contract)
         assert result.is_valid, result.errors
         ops = {a.get("op") for a in _planned(contract)}
-        assert "eventbridge.ensure_schedule" in ops and "eventbridge.ensure_schedule" in (
-            _ACTION_EMITTERS
-        )
         assert not ops & _OPS_NOT_YET_EMITTED
+        assert not {"eventbridge.ensure_schedule", "lambda.ensure_function"} & ops
+        remedy = _UNEMITTED_OPS["events.ensure_schedule"][1]
+        assert "amend-and-build" in remedy and "fluid generate schedule" in remedy
 
     def test_the_redshift_remedy_does_not_promise_a_schema_or_table(self):
         from fluid_build.iac.providers.aws import _UNEMITTED_OPS
