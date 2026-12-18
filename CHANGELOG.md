@@ -442,6 +442,13 @@ request, until the release pull request folds them into this file.
   no longer share a run id: each command uses one of its own and says so once. `fluid ship`
   still hands its stages one id through `FLUID_RUN_ID`.
 
+- The local provider's Iceberg publish (`fluid apply` on local) stops before it writes when the
+  table's current snapshot holds equality deletes, whichever engine wrote them. Compact the table
+  with an engine that reads them (Spark, Trino, Flink), or publish to another table.
+- If a sink's `debezium.server.sink.config` sets `upsert` or `upsert-keep-deletes` (or, with
+  `sink.changes: apply`, `create-identifier-fields`, `nested-as-variant`, `allow-field-addition`
+  or `upsert-op-field`), remove it when you declare `sink.changes`: the refusal names the setting.
+
 ## [0.50.3] - 2026-12-16
 
 ### Added
