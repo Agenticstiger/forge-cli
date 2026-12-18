@@ -626,6 +626,14 @@ _MASKING_NOTE = (
 )
 _PLAN_BANNER = "\n" + "=" * 60 + "\nFLUID Execution Plan\n"
 
+_GOVERNANCE_NOTED = "validate notes and plan prints governance a target does not apply"
+_WRITERS_NOTE = (
+    "exposes[{expose}]: GCP grants no table access from policy.authz.writers. "
+    "accessPolicy.grants give access."
+)
+_NOTE_B = _WRITERS_NOTE.format(expose="bitcoin_prices_table")
+_NOTE_C = _WRITERS_NOTE.format(expose="bitcoin_prices_enhanced")
+
 
 _DBT_PROJECT_BOUND = "fluid plan binds each dbt build's project files (planDigest covers them)"
 _UNBOUND_WHY = (
@@ -716,9 +724,32 @@ _REGISTERED_DIFFERENCES: Dict[Tuple[str, str, str], Tuple[_Registered, ...]] = {
             f'  "warnings": [],\n  "notes": [\n    {json.dumps(_MASKING_NOTE)}\n  ],\n'
             '  "validation_time"',
         ),
+        # ... and the writers its accessPolicy gives no access to, the note after it
+        _Registered(
+            _GOVERNANCE_NOTED,
+            f"{json.dumps(_MASKING_NOTE)}\n  ],\n",
+            f"{json.dumps(_MASKING_NOTE)},\n    {json.dumps(_NOTE_C)}\n  ],\n",
+        ),
     ),
     ("examples/bitcoin-price-api-declarative-part-c/contract.fluid.yaml", "plan", "stdout"): (
         _Registered(_MASKING_NOTED, _PLAN_BANNER, f"\nNote: {_MASKING_NOTE}\n" + _PLAN_BANNER),
+        _Registered(
+            _GOVERNANCE_NOTED,
+            f"\nNote: {_MASKING_NOTE}\n",
+            f"\nNote: {_MASKING_NOTE}\n\nNote: {_NOTE_C}\n",
+        ),
+    ),
+    # ── a GCP expose whose writers no grant is written from: noted (2) ──
+    ("examples/bitcoin-price-api-declarative-part-b/contract.fluid.yaml", "validate", "stdout"): (
+        _Registered(
+            _GOVERNANCE_NOTED,
+            '  "warnings": [],\n  "validation_time"',
+            f'  "warnings": [],\n  "notes": [\n    {json.dumps(_NOTE_B)}\n  ],\n'
+            '  "validation_time"',
+        ),
+    ),
+    ("examples/bitcoin-price-api-declarative-part-b/contract.fluid.yaml", "plan", "stdout"): (
+        _Registered(_GOVERNANCE_NOTED, _PLAN_BANNER, f"\nNote: {_NOTE_B}\n" + _PLAN_BANNER),
     ),
     # ── the quality rules of an AWS example, which `fluid test` does not run there (5) ──
     (
@@ -1432,6 +1463,11 @@ _INTENTIONAL_CHANGES: Dict[str, Tuple[str, str, str]] = {
     _MASKING_NOTED: (
         r"`fluid validate` notes, and `fluid plan` prints",
         "tests/iac/test_cloud_masking_warning.py",
+        r"^test_validate_json_reports_it_under_notes",
+    ),
+    _GOVERNANCE_NOTED: (
+        r"`fluid validate` adds a note",
+        "tests/iac/test_governance_unenforced.py",
         r"^test_validate_json_reports_it_under_notes",
     ),
     "fluid docs reads a contract whole, and the output changes": (

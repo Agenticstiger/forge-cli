@@ -428,6 +428,7 @@ def run(args, logger: logging.Logger) -> int:
         _warn_unusable_build_ids(contract)
         _note_local_masking(contract)
         _warn_unapplied_masking(contract)
+        print_governance_notes(contract)
 
         # --- --provider gate -------------------------------------------------
         # ``--provider`` reaches ``build_provider`` only on the legacy planner
@@ -1393,6 +1394,28 @@ def _warn_unapplied_masking(contract: Dict[str, Any]) -> None:
     from fluid_build.iac.masking_gate import masking_notes
 
     _print_notes(masking_notes(contract))
+
+
+def print_governance_notes(contract: Dict[str, Any]) -> None:
+    """Print what ``fluid validate`` notes about governance the target does not apply
+    (``iac/governance_notes.py``), and the AWS ``accessPolicy`` warning it gives.
+
+    Printed by ``fluid plan`` and ``fluid apply``, never recorded in ``plan.json``, so no
+    digest moves. Text only: a contract the schema gate let through that these helpers cannot
+    read costs the text, never the plan or the apply. Function-local imports: the emitters
+    stay off the ``fluid --help`` cold path.
+    """
+    try:
+        from fluid_build.iac.governance_notes import governance_notes
+        from fluid_build.iac.governance_validation import aws_access_warnings
+
+        notes = governance_notes(contract)
+        warnings = aws_access_warnings(contract)
+    except Exception:  # noqa: BLE001  # pragma: no cover - defensive
+        return
+    _print_notes(notes)
+    for message in warnings:
+        cprint_literal(f"\nWarning: {message}", highlight=False, soft_wrap=True)
 
 
 def _validate_plan_actions(plan: Dict[str, Any], logger: logging.Logger) -> None:

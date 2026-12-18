@@ -131,19 +131,18 @@ exposes:
             access: deny
             tags:
               - sensitive-financial-data
+
+        # Row-level access control: fluid apply enforces it with a BigQuery row
+        # access policy, so the analysts read only the last 30 days
+        rowFilters:
+          - principal: "group:data-analytics@company.com"
+            where: "ingestion_timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY)"
       
       # Privacy controls
       privacy:
         # Data masking rules (if we had PII)
         masking: []
         
-        # Row-level security (example - not enforced in free tier)
-        rowLevelPolicy:
-          expression: "ingestion_timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY)"
-          tags:
-            - data-retention
-            - gdpr-compliance
-      
       # Policy tags for governance
       tags:
         - gdpr-compliant

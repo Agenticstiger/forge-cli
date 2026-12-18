@@ -948,6 +948,33 @@ def _validate_contract_for_version(
     return validation_result
 
 
+def _add_governance_notes(
+    validation_result: Any, contract: Dict[str, Any], args: Any, logger: Any
+) -> None:
+    """Add, as notes and never warnings, the governance the target does not apply.
+
+    A local file holds no access control, and AWS and GCP read some of ``policy.authz`` only
+    to narrow a restriction. The contract is right as written, so a note: ``--strict``, which
+    ``fluid ship`` passes, does not fail on it.
+    """
+    try:
+        from fluid_build._validation_issues import anchor as _anchor
+        from fluid_build._validation_issues import message_pointer
+        from fluid_build.iac.governance_notes import governance_findings
+
+        default = _anchor(contract, "exposes")
+        for note, fix in governance_findings(contract):
+            validation_result.add_note(
+                note,
+                event="contract_governance",
+                pointer=message_pointer(note, contract, default),
+                fix=fix,
+            )
+    except Exception as exc:  # pragma: no cover - defensive
+        if args.verbose:
+            info(logger, f"Governance note skipped: {exc}")
+
+
 def _run_contract_rules(
     contract: dict,
     target_version: Optional[SchemaVersion],
@@ -1302,6 +1329,8 @@ def _run_contract_rules(
         except Exception as exc:  # pragma: no cover - defensive
             if args.verbose:
                 info(logger, f"Masking note skipped: {exc}")
+
+        _add_governance_notes(validation_result, contract, args, logger)
 
         _check_glue_layout(validation_result, contract, args, logger)
 

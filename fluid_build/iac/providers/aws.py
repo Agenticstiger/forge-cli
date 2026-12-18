@@ -76,6 +76,7 @@ from .. import column_access, column_types
 from ..base import UnsupportedBindingError
 from ..credentials import AWS_ENV_PREFIXES
 from ..governance_labels import governance_labels
+from ..governance_notes import refuse_row_level_policy
 from ..importer import ImportBlock
 from ..naming import TofuExpr, safe_ident, tofu_ref
 from ..packaging import (
@@ -797,6 +798,8 @@ class AwsIacPlugin:
             # Glue table, and there is none (see :func:`_glue_cataloged`).
             refuse_lake_formation_on_external_catalog(exposure, binding, index)
             refuse_unknown_iceberg_catalog(exposure, binding, index)
+            # No emitter reads policy.privacy.rowLevelPolicy: refused, as Databricks does.
+            refuse_row_level_policy(exposure, index, "aws")
             # The contract's column restrictions, as each Lake Formation grant's
             # excluded columns (``iac/column_access.py``), its row filters, each on
             # the read grant of its principal, and the protected views its masked
