@@ -239,6 +239,26 @@ def _check_volume_collisions(contract: Mapping[str, Any], errors: List[str]) -> 
             seen[name] = (eid, storage)
 
 
+def _no_module_table(eid: Any, kind: str, loc: Mapping[str, Any]) -> str:
+    """The warning for an Iceberg expose in a Glue or REST catalog: the module writes no
+    table, and nothing in forge creates the catalog-linked database the build writes
+    through (the provider has no resource for it)."""
+    name = loc.get("glue_database") or loc.get("database")
+    text = (
+        f"expose '{eid}': the module creates no table for an Iceberg table in a {kind} "
+        f"catalog. The build writes it through the catalog-linked database '{name}', "
+        "which forge does not create: create it with LINKED_CATALOG before the build. "
+        "fluid apply sets none of the expose's tags on that table, as its build creates it."
+    )
+    if name and name == loc.get("database"):
+        text += (
+            f" This module creates '{name}' as a regular database, which is not linked to "
+            "the catalog: create the catalog-linked database under another name and set "
+            "binding.location.glue_database to it."
+        )
+    return text
+
+
 def _check_snowflake(contract: Mapping[str, Any], errors: List[str], warnings: List[str]) -> None:
     """Mirror ``snowflake._emit_iceberg_prereqs``'s skip branches.
 
@@ -278,6 +298,7 @@ def _check_snowflake(contract: Mapping[str, Any], errors: List[str], warnings: L
                     "AWS account id holding the Glue catalog). Without them no "
                     "integration is emitted and dbt cannot read the table."
                 )
+            warnings.append(_no_module_table(eid, kind.name, loc))
             continue
 
         if kind.family == FAMILY_UNKNOWN:
@@ -297,6 +318,7 @@ def _check_snowflake(contract: Mapping[str, Any], errors: List[str], warnings: L
                 "integration authenticates with an OAuth secret or bearer token "
                 "and the emitted module is credential-free. Create it out of band."
             )
+            warnings.append(_no_module_table(eid, kind.name, loc))
             continue
 
         if kind.snowflake_catalog_type is None:
@@ -336,17 +358,21 @@ def _check_snowflake(contract: Mapping[str, Any], errors: List[str], warnings: L
             errors.append(
                 f"expose '{eid}': a Snowflake-managed Iceberg table needs "
                 "binding.location.warehouse (s3:// or gs://) or "
-                "binding.location.bucket so FLUID can create the EXTERNAL "
-                "VOLUME dbt's catalogs.yml references. Azure is not supported "
-                "yet: the volume needs an azure_tenant_id the contract schema "
-                "has no slot for."
+                "binding.location.bucket (with binding.location.iam_role_arn for "
+                "S3) so FLUID can create the EXTERNAL VOLUME the table lives on, or "
+                "binding.icebergConfig.properties.external_volume: an existing "
+                "volume's name, or SNOWFLAKE_MANAGED for Snowflake's own storage. "
+                "Azure is not supported yet: the volume needs an azure_tenant_id "
+                "the contract schema has no slot for."
             )
         elif provider == "S3" and not loc.get("iam_role_arn"):
             errors.append(
                 f"expose '{eid}': an S3-backed EXTERNAL VOLUME needs "
                 "binding.location.iam_role_arn. Snowflake rejects an S3 storage "
                 "location without a role at CREATE time, so FLUID emits no "
-                "volume rather than one that fails on apply."
+                "volume rather than one that fails on apply. Or set "
+                "binding.icebergConfig.properties.external_volume: an existing "
+                "volume's name, or SNOWFLAKE_MANAGED for Snowflake's own storage."
             )
 
 

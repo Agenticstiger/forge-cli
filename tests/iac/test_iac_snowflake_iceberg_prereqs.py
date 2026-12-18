@@ -39,6 +39,17 @@ def _iceberg_exposure(**location):
     }
 
 
+def _prereqs(exposure):
+    """What the prerequisites emit alone: the table of such an expose is refused instead
+    (``test_snowflake_iceberg_table_emit``)."""
+    res: dict = {}
+    binding = exposure["binding"]
+    _emit_iceberg_prereqs(
+        res, _contract([exposure]), binding, binding["location"], binding["format"], "silver_demo"
+    )
+    return res
+
+
 class TestExternalVolume:
     """Snowflake-managed (Horizon) catalog: dbt's built_in path."""
 
@@ -115,11 +126,11 @@ class TestExternalVolume:
     def test_s3_without_role_arn_emits_no_volume(self):
         """Snowflake rejects an S3 volume without storage_aws_role_arn, so
         emitting one would just move the failure to apply time."""
-        res = _sf().emit(_contract([_iceberg_exposure(warehouse="s3://lake/p/")]))
+        res = _prereqs(_iceberg_exposure(warehouse="s3://garden/p/"))
         assert "snowflake_external_volume" not in res
 
     def test_no_storage_location_emits_no_volume(self):
-        res = _sf().emit(_contract([_iceberg_exposure()]))
+        res = _prereqs(_iceberg_exposure())
         assert "snowflake_external_volume" not in res
 
     def test_storage_location_name_derives_from_the_volume(self):

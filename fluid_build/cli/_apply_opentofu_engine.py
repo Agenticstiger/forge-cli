@@ -692,6 +692,7 @@ def _review_plan(
             + ", ".join(built)
         )
     _report_plan_notices(eng.plugin, eng.contract, logger)
+    _report_removal_notices(eng.plugin, eng.contract, removals, logger)
     shown = _shown_for_review(eng, changes, shown)
     # In-place updates that delete data — a dropped column — which the destroy
     # count above never sees (``~`` in the summary, not ``-``).
@@ -3946,6 +3947,25 @@ def _report_plan_notices(plugin: Any, contract: Mapping[str, Any], logger: loggi
             cprint_literal(f"  note: {line}")
     except Exception as exc:  # noqa: BLE001 — advisory only, never fails an apply
         logger.debug("plan notices unavailable: %s", type(exc).__name__)
+
+
+def _report_removal_notices(
+    plugin: Any,
+    contract: Mapping[str, Any],
+    removals: List[Tuple[str, str]],
+    logger: logging.Logger,
+) -> None:
+    """Print what the plugin says about the plan's removals (``removal_notices``), such as
+    a plain table the contract now declares another kind of table. Advisory only: the
+    data-loss gate that follows is unchanged."""
+    notices = getattr(plugin, "removal_notices", None)
+    if not callable(notices):
+        return
+    try:
+        for line in notices(contract, list(removals)):
+            cprint_literal(f"  note: {line}")
+    except Exception as exc:  # noqa: BLE001 - advisory only, never fails an apply
+        logger.debug("removal notices unavailable: %s", type(exc).__name__)
 
 
 def _reconcile_with_state(

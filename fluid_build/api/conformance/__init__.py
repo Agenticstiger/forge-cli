@@ -14,6 +14,9 @@ Usage::
     class TestMyRunner(RunnerConformance):
         runner = MyRunner()
         fixtures = "fluid_build.api.conformance.fixtures.minimal"
+
+The suite supplies its own ``conformance_ctx`` fixture, built from the module named by
+``fixtures``, so setting ``runner`` is enough.
 """
 
 from __future__ import annotations

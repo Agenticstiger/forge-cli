@@ -541,6 +541,19 @@ def _listed_plugins(output: str) -> Optional[FrozenSet[str]]:
     return frozenset(name.lower() for name in _PLUGIN_LINE_RE.findall(output[start:]))
 
 
+#: ``  - snowflake: 1.12.6 - Up to date!``: the name, then the version token after the colon.
+_PLUGIN_VERSION_RE = re.compile(r"^\s*-\s*([A-Za-z0-9_]+)\s*:\s*(\S+)", re.MULTILINE)
+
+
+def _plugin_versions(output: str) -> Dict[str, str]:
+    """The version of each plugin dbt-core v1 lists under ``Plugins:``, by lower-cased name;
+    empty when the output has no such section."""
+    start = output.lower().find("plugins:")
+    if start < 0:
+        return {}
+    return {name.lower(): version for name, version in _PLUGIN_VERSION_RE.findall(output[start:])}
+
+
 def _user_configured_forward_env() -> List[str]:
     """Return extra env keys/prefixes declared via ``FLUID_DBT_FORWARD_ENV``.
 
@@ -1420,6 +1433,62 @@ def _unbound_project_error(build_id: str, project_dir: Path) -> Tuple[str, str]:
     )
 
 
+def _refuse_unbuildable_iceberg(build: Dict[str, Any], contract_dir: Path) -> None:
+    """Stop, before dbt runs, a build whose Snowflake Iceberg table the installed dbt-snowflake
+    cannot create (``refuse_unbuildable_iceberg``). Nothing is checked when no contract beside
+    the build declares one, or the dbt that would run is not a host install with a listed
+    version."""
+    contract = _contract_of_build(contract_dir, build)
+    if contract is None:
+        return
+    from fluid_build.engines.dbt.catalogs_yml import catalog_names, refuse_unbuildable_iceberg
+
+    try:
+        if not catalog_names(contract, build):
+            return
+        launch = _dbt_launch(build)
+        output = _dbt_version_output(launch.executable) if launch.how == "host" else None
+        version = _plugin_versions(output).get("snowflake") if output else None
+        refuse_unbuildable_iceberg(contract, build, version)
+    except RuntimeError:
+        raise  # the gate's own refusal
+    except Exception as exc:  # noqa: BLE001 - a contract the gate cannot read is validate's to name
+        LOG.debug("iceberg_gate_skip: build=%s error=%s", build.get("id"), type(exc).__name__)
+        return
+
+
+def _contract_of_build(contract_dir: Path, build: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The one contract in ``contract_dir`` that declares ``build``, composed where a ``$ref``
+    holds its builds or exposes (``load_contract_fields``); ``None`` when there is none or
+    several declare the same build id."""
+    from fluid_build.contract_refs import quiet_ref_warnings
+    from fluid_build.loader import load_contract_fields
+
+    build_id = build.get("id")
+    if not build_id:
+        return None
+    candidates = sorted(contract_dir.glob("*.fluid.yaml")) + sorted(
+        contract_dir.glob("*.fluid.yml")
+    )
+    found: List[Dict[str, Any]] = []
+    for path in candidates:
+        try:
+            # The run composed and reported this contract already; the gate only reads it.
+            with quiet_ref_warnings("the dbt runner read this contract for its builds and exposes"):
+                doc = load_contract_fields(path, "builds", "exposes")
+        except Exception as exc:  # noqa: BLE001 - an unreadable file declares no build
+            LOG.debug("iceberg_gate_skip: path=%s error=%s", path.name, type(exc).__name__)
+            continue
+        builds = doc.get("builds") if isinstance(doc, dict) else None
+        if any(isinstance(b, dict) and b.get("id") == build_id for b in builds or []):
+            found.append(doc)
+    if len(found) > 1:
+        # Which contract is applied is unknown, so the gate stays out of it.
+        LOG.debug("iceberg_gate_ambiguous: build_id=%s contracts=%d", build_id, len(found))
+        return None
+    return found[0] if found else None
+
+
 def execute_dbt_build(
     build: Dict[str, Any],
     project_dir: Path,
@@ -1486,6 +1555,7 @@ def execute_dbt_build(
         return 1
 
     try:
+        _refuse_unbuildable_iceberg(build, contract_dir)
         command = build_dbt_command(
             build,
             project_dir,

@@ -419,6 +419,10 @@ class TestRefusals:
     ) -> None:
         contract = _contract()
         _expose(contract)["binding"]["format"] = fmt
+        # Storage named, so the refusal under test is the only one.
+        _expose(contract)["binding"]["icebergConfig"] = {
+            "properties": {"external_volume": "SNOWFLAKE_MANAGED"}
+        }
         errors, _ = validate_snowflake_governance(contract)
         assert len(errors) == 1 and "view or an Iceberg table" in errors[0]
         with pytest.raises(UnsupportedBindingError, match="view or an Iceberg table"):

@@ -21,7 +21,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.attribution.keys import command_environment, environment_scoped
 from fluid_build.cli.console import cprint, cprint_literal, success, warning
@@ -47,6 +47,19 @@ LOG = logging.getLogger("fluid.cli.verify")
 # the dominant materialization in any staging layer — so rejecting it made
 # `fluid verify` unusable on the importer's own output.
 _SNOWFLAKE_RELATION_FORMATS = frozenset({"snowflake_table", "snowflake_view"})
+
+
+def _is_snowflake_relation(format_type: Any, expose: Mapping[str, Any]) -> bool:
+    """An expose verified as a Snowflake table: a ``snowflake_table`` or ``snowflake_view``, or
+    an Iceberg table in Snowflake's own catalog (read like a table, plus its ``iceberg``
+    dimension). An Iceberg table in a Glue or REST catalog is not checked here: the build writes
+    it into the catalog-linked database, under names this location does not give."""
+    from fluid_build.iac.providers.snowflake_platform import is_snowflake_cataloged
+
+    return format_type in _SNOWFLAKE_RELATION_FORMATS or is_snowflake_cataloged(
+        expose.get("binding") or {}
+    )
+
 
 COMMAND = "verify"
 
@@ -968,6 +981,7 @@ def verify_snowflake_table(
 
     try:
         from fluid_build.cli import _verify_snowflake_governance as _sf_gov
+        from fluid_build.cli import _verify_snowflake_platform as _sf_platform
         from fluid_build.providers.snowflake.connection import SnowflakeConnection
         from fluid_build.providers.snowflake.util.config import get_connection_params
 
@@ -1003,6 +1017,10 @@ def verify_snowflake_table(
 
             # Grants, masking and row access policies and tags, when the expose declares them.
             governance = _sf_gov.for_expose(conn.execute, expose, contract, database, qualified)
+            # Whether an Iceberg expose is an Iceberg table, on the volume the contract names.
+            platform = _sf_platform.for_expose(
+                conn.execute, expose, contract, database, schema, table
+            )
 
         missing_fields = diff["missing"]
         extra_fields = diff["extra"]
@@ -1053,6 +1071,7 @@ def verify_snowflake_table(
             },
         }
         _sf_gov.merge_into(result, governance)
+        _sf_platform.merge_into(result, platform)
         return result
     except Exception as exc:
         LOG.error("Error verifying Snowflake table %s.%s.%s: %s", database, schema, table, exc)
@@ -2530,7 +2549,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             )
 
             results[expose_name] = result
-        elif format_type in _SNOWFLAKE_RELATION_FORMATS:
+        elif _is_snowflake_relation(format_type, expose_config):
             if snowflake_settings is None:
                 snowflake_settings = resolve_snowflake_settings(
                     contract=contract,
@@ -2716,7 +2735,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
         if not properties:
             binding = expose_config.get("binding", {})
             location = binding.get("location", {})
-            if format_type in _SNOWFLAKE_RELATION_FORMATS:
+            if _is_snowflake_relation(format_type, expose_config):
                 target = ".".join(
                     part
                     for part in [

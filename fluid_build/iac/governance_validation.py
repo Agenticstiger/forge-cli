@@ -172,8 +172,8 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     type_errors, type_warnings = validate_aws_column_types(contract)
     errors.extend(type_errors)
     warnings.extend(type_warnings)
-    # A Snowflake decimal whose precision and scale a NUMBER cannot take: refused by the
-    # emitter, which would otherwise write it into the table's DDL.
+    # Snowflake column types the emitter refuses (a decimal a NUMBER cannot take, a type an
+    # Iceberg table has no column for), and the Iceberg columns not written as declared.
     type_errors, type_warnings = validate_snowflake_column_types(contract)
     errors.extend(type_errors)
     warnings.extend(type_warnings)
