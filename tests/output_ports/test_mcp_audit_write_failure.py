@@ -43,7 +43,9 @@ def _is_error(result: Any) -> bool:
     return bool(getattr(result, "is_error", False) if value is None else value)
 
 
-def _server(tmp_path: Path, *, audit_required: Any) -> OutputPortMcpServer:
+def _server(
+    tmp_path: Path, *, audit_required: Any = None, agent_policy: Any = None
+) -> OutputPortMcpServer:
     csv_path = write_customer_csv(tmp_path / "customers.csv")
     expose = make_expose(
         binding={
@@ -54,6 +56,8 @@ def _server(tmp_path: Path, *, audit_required: Any) -> OutputPortMcpServer:
     )
     if audit_required is not None:
         expose["policy"] = {"agentPolicy": {"auditRequired": audit_required}}
+    if agent_policy is not None:
+        expose["policy"] = {"agentPolicy": agent_policy}
     contract = {
         "fluidVersion": "0.7.4",
         "kind": "DataProduct",
@@ -84,13 +88,18 @@ def _text(result: Any) -> str:
     return "".join(getattr(block, "text", "") for block in result.content)
 
 
+# The schema defaults ``auditRequired`` to true, so a block that leaves the key out requires it.
+REQUIRING_BLOCKS = [{"auditRequired": True}, {"canStore": False}, {}, {"auditRequired": None}]
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("agent_policy", REQUIRING_BLOCKS)
 async def test_a_required_audit_that_cannot_be_written_serves_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent_policy: Dict[str, Any]
 ) -> None:
     _unwritable_audit_root(tmp_path, monkeypatch)
 
-    result = await _call(_server(tmp_path, audit_required=True))
+    result = await _call(_server(tmp_path, agent_policy=agent_policy))
 
     assert _is_error(result)
     body = json.loads(_text(result))
@@ -99,12 +108,13 @@ async def test_a_required_audit_that_cannot_be_written_serves_nothing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("agent_policy", REQUIRING_BLOCKS)
 async def test_a_required_audit_that_can_be_written_serves_the_call(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent_policy: Dict[str, Any]
 ) -> None:
     monkeypatch.setenv("FLUID_AUDIT_ROOT", str(tmp_path / "audit"))
 
-    result = await _call(_server(tmp_path, audit_required=True))
+    result = await _call(_server(tmp_path, agent_policy=agent_policy))
 
     assert not _is_error(result)
     assert "customer_id" in _text(result)

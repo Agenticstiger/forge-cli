@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
 
 from ._expose_utils import _jsonable
 from .drivers.base import EngineDriver, UnsupportedBindingError
+from .policy import audit_required
 from .query_compiler import (
     QueryValidationError,
     RelatedTable,
@@ -166,6 +167,24 @@ def _named_relationships(expose: Mapping[str, Any], args: Mapping[str, Any]) -> 
     return found
 
 
+def _agent_policy_mismatch(expose: Mapping[str, Any], target: Mapping[str, Any]) -> Optional[str]:
+    """Why ``target`` cannot be read under the gate the served ``expose`` passed, or ``None``.
+
+    The call passed the served expose's ``agentPolicy`` gate and wrote the audit record that
+    expose requires, so the target needs the same policy and no audit requirement of its own
+    that the served expose lacks (a block that leaves ``auditRequired`` out requires it).
+    """
+    policies = []
+    for one in (expose, target):
+        policy = one.get("policy")
+        policies.append((policy.get("agentPolicy") if isinstance(policy, Mapping) else None) or {})
+    if policies[0] != policies[1]:
+        return "carries another agentPolicy than the expose being queried"
+    if audit_required(target) and not audit_required(expose):
+        return "requires an audit record that the expose being queried does not"
+    return None
+
+
 def _related_tables(
     state: "SessionState", driver: Any, args: Mapping[str, Any]
 ) -> Dict[str, RelatedTable]:
@@ -179,8 +198,6 @@ def _related_tables(
         return {}
     contract = getattr(state, "contract", None)
     exposes = contract.get("exposes") if isinstance(contract, Mapping) else None
-    served = expose.get("policy")
-    served_policy = (served.get("agentPolicy") if isinstance(served, Mapping) else None) or {}
     by_name: Dict[str, Mapping[str, Any]] = {}
     for entry in expose["semantics"]["relationships"]:
         if isinstance(entry, Mapping) and isinstance(entry.get("name"), str):
@@ -204,10 +221,9 @@ def _related_tables(
         )
         if target is None:
             raise refuse("is not an expose of this contract")
-        policy = target.get("policy")
-        target_policy = (policy.get("agentPolicy") if isinstance(policy, Mapping) else None) or {}
-        if target_policy != served_policy:
-            raise refuse("carries another agentPolicy than the expose being queried")
+        mismatch = _agent_policy_mismatch(expose, target)
+        if mismatch is not None:
+            raise refuse(mismatch)
         reader = getattr(driver, "related_table_reference", None)
         try:
             if not callable(reader):

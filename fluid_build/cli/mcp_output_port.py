@@ -398,6 +398,7 @@ def _resolve_contract_path(args) -> Path:
 def _run_serve(args, logger: logging.Logger) -> int:
     from fluid_build._mcp_compat import require_sdk
     from fluid_build.output_ports.mcp import find_expose, run_stdio
+    from fluid_build.output_ports.mcp.policy import audit_required
     from fluid_build.util.masked_values import mask_name, mask_printed
 
     # Before anything is printed or logged: without the SDK the server cannot start.
@@ -446,22 +447,9 @@ def _run_serve(args, logger: logging.Logger) -> int:
         sys.stderr.write(mask_printed(tool_refusal))
         sys.stderr.flush()
         return 2
-    # Boot-time auditRequired enforcement. The contract can declare
-    # ``policy.agentPolicy.auditRequired: true``; the gateway always
-    # writes to ``~/.fluid/store/audit/`` so a local sink is implicit,
-    # but operators on shared infra need the chance to point at a
-    # custom audit root via ``FLUID_AUDIT_ROOT``. When auditRequired
-    # is true and the operator hasn't set FLUID_AUDIT_ROOT, we surface
-    # the implicit location loud rather than silently using $HOME.
-    audit_required = bool(
-        ((expose.get("policy") or {}).get("agentPolicy") or {}).get("auditRequired")
-    )
-    if audit_required and not os.environ.get("FLUID_AUDIT_ROOT"):
-        sys.stderr.write(
-            "fluid mcp output-port: agentPolicy.auditRequired=true; "
-            "writing audit events to ~/.fluid/store/audit/ (set "
-            "FLUID_AUDIT_ROOT to redirect to a SIEM-forwarded path).\n"
-        )
+    audit_notice = _audit_notice(expose)
+    if audit_notice is not None:
+        sys.stderr.write(audit_notice)
         sys.stderr.flush()
     # Audit-log rotation on boot — protects long-running gateways
     # from unbounded disk growth. Tunable via FLUID_AUDIT_MAX_AGE_DAYS
@@ -549,7 +537,7 @@ def _run_serve(args, logger: logging.Logger) -> int:
             "allowFreeFormSql": policy.allow_free_form_sql,
             "maxSampleRows": policy.max_sample_rows,
             "policySource": policy.policy_source,
-            "auditRequired": audit_required,
+            "auditRequired": audit_required(expose),
         },
     )
     _announce_http(http_auth, host=host, port=port, expose_id=expose_id)
@@ -561,6 +549,26 @@ def _run_serve(args, logger: logging.Logger) -> int:
         transport=transport,
         host=host,
         port=port,
+    )
+
+
+def _audit_notice(expose: Mapping[str, Any]) -> Optional[str]:
+    """The start-up line for an expose that requires the audit and has no audit root set.
+
+    The gateway writes to ``~/.fluid/store/audit/`` when ``FLUID_AUDIT_ROOT`` is unset, so a
+    local sink is implicit. An operator on shared infrastructure may want another one, so the
+    implicit location is named instead of silently using ``$HOME``. The expose is read the
+    way the gateway reads it: a block that leaves ``auditRequired`` out requires the audit.
+    """
+    from fluid_build.output_ports.mcp.policy import audit_required
+
+    if not audit_required(expose) or os.environ.get("FLUID_AUDIT_ROOT"):
+        return None
+    return (
+        "fluid mcp output-port: agentPolicy.auditRequired=true (the schema default when "
+        "the key is left out); "
+        "writing audit events to ~/.fluid/store/audit/ (set "
+        "FLUID_AUDIT_ROOT to redirect to a SIEM-forwarded path).\n"
     )
 
 
