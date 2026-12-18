@@ -1117,7 +1117,9 @@ def _gate_contract_for_plan_or_apply(
 
     Two gates, run on the loaded contract dict BEFORE any plan generation
     or DDL (a third refuses a ``kind: data_profile`` expose bound where a provider would
-    make it a table; a fourth, for ``plan`` and ``apply``, refuses an Iceberg table the
+    make it a table; a fourth refuses a change-data-capture sink whose ``sink.changes`` is
+    missing where it must be declared or would not be read; a fifth, for ``plan`` and
+    ``apply``, refuses an Iceberg table the
     local provider cannot publish; ``local_iceberg=False`` skips
     it for an apply mode that writes nothing, ``reconcile`` and ``maintain``;
     ``local_masking=False`` skips the refusal of a masking rule the local apply cannot
@@ -1202,13 +1204,40 @@ def _gate_contract_for_plan_or_apply(
     # one place a kind: data_profile expose is kept from them (``fluid_build.data_profile``).
     refuse_profile_bindings(contract)
 
-    # Gate 5 - an Iceberg table the local provider cannot publish. ``fluid plan`` on a 0.7.x
+    # Gate 5 - a change-data-capture sink whose sink.changes is missing where it must be
+    # declared, or names an ``apply`` nothing would read (``build_runners/_sink_changes``,
+    # which ``fluid validate`` reports too): such a sink would append changes silently.
+    refuse_sink_changes(contract)
+
+    # Gate 6 - an Iceberg table the local provider cannot publish. ``fluid plan`` on a 0.7.x
     # contract never reaches the local planner (it lists abstract actions), and apply would
     # write a plain file and report success, so both stop here, as ``fluid validate`` does.
     if local_iceberg and command in ("plan", "apply"):
         _refuse_local_iceberg(contract)
         if local_masking:
             _refuse_local_masking(contract)
+
+
+def refuse_sink_changes(contract: Any) -> None:
+    """Exit 1 (``sink_changes_refused``) when a build's ``sink.changes`` is missing where it
+    must be declared, names an ``apply`` nothing would read, or meets an override that
+    contradicts it (:func:`fluid_build.build_runners._sink_changes.change_errors`)."""
+    if not isinstance(contract, dict):
+        return
+    from fluid_build.build_runners._sink_changes import change_errors
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    errors = [redact_secret_text(e) for e in change_errors(contract)]
+    if errors:
+        raise CLIError(
+            1,
+            "sink_changes_refused",
+            {
+                "error": "; ".join(errors),
+                "hint": "each message names the build and what to change; run "
+                "`fluid validate` for the full report",
+            },
+        )
 
 
 def refuse_profile_bindings(contract: Any) -> None:
