@@ -1207,7 +1207,10 @@ class TestTheGate:
         assert _main(run, "--sweep-only", bad) == 2
         assert run["sweeps"] == []
 
-    def test_list_prints_every_tier_and_every_exclusion(self, run, capsys):
+    def test_list_prints_every_tier_and_every_exclusion(self, run, capsys, monkeypatch):
+        monkeypatch.setitem(
+            gate.EXCLUDED, "tests/cli/test_b_cannot_run_here.py", "it reads a table nobody holds"
+        )
         assert gate.main(["--list"]) == 0
         out = capsys.readouterr().out
         assert all(name in out for name in _TIERS) and all(path in out for path in _FOUND)
@@ -1811,7 +1814,8 @@ class TestDiscovery:
         assert gate.discover()[0] == ["tests/iac/test_b.py"]
 
     def test_an_excluded_file_is_not_run(self, monkeypatch):
-        excluded = next(iter(gate.EXCLUDED))
+        excluded = "tests/cli/test_b_cannot_run_here.py"
+        monkeypatch.setitem(gate.EXCLUDED, excluded, "it reads a table the account does not hold")
         self._collected(monkeypatch, f"{excluded}::test_1\ntests/cli/test_a.py::test_1\n")
         assert gate.discover()[0] == ["tests/cli/test_a.py"]
 
@@ -1823,6 +1827,17 @@ class TestDiscovery:
     def test_nothing_collected_is_an_empty_list_without_a_problem(self, monkeypatch):
         self._collected(monkeypatch, "", returncode=5)
         assert gate.discover() == ([], [])
+
+    def test_the_output_port_tier_runs_after_the_quick_folders_and_before_iac(self):
+        tiers = gate.group_tiers(
+            [
+                "tests/iac/test_b.py",
+                "tests/output_ports/test_drivers_snowflake.py",
+                "tests/fluid_sql/test_snowflake_oracle.py",
+                "tests/policy/test_p.py",
+            ]
+        )
+        assert [t.name for t in tiers] == ["policy", "fluid_sql", "output_ports", "iac"]
 
     def test_tiers_are_the_folders_under_tests_quick_ones_first(self):
         tiers = gate.group_tiers(
@@ -1852,6 +1867,7 @@ class TestDiscovery:
             "tests/cli/test_doctor_live_snowflake.py",
             "tests/fluid_sql/test_snowflake_oracle.py",
             "tests/providers/test_snowflake_live_happy_path.py",
+            "tests/output_ports/test_drivers_snowflake.py",
         } <= set(files)
 
 
