@@ -31,7 +31,9 @@ from tests._infrastructure.recorded_requests import assert_same_requests, record
 pytestmark = [pytest.mark.integration, pytest.mark.datamesh]
 
 
-def _contract(pid: str, team: str, *, consumes: List[Dict[str, str]] = ()) -> Dict[str, Any]:
+def _contract(
+    pid: str, team: str, *, consumes: List[Dict[str, str]] = (), required: bool = True
+) -> Dict[str, Any]:
     return {
         "fluidVersion": "0.7.3",
         "kind": "DataProduct",
@@ -56,7 +58,7 @@ def _contract(pid: str, team: str, *, consumes: List[Dict[str, str]] = ()) -> Di
                 },
                 "contract": {
                     "schema": [
-                        {"name": "loan_id", "type": "string", "required": True},
+                        {"name": "loan_id", "type": "string", "required": required},
                         {"name": "_loaded_at", "type": "timestamp"},
                     ],
                     "dq": {
@@ -154,7 +156,9 @@ def test_datahub_plan_is_the_push(
 
     monkeypatch.setattr(time, "time", lambda: 1_766_000_000.0)
     run = uuid.uuid4().hex[:8]
-    product = _contract(f"gold.library{run}.loans", f"circulation-{run}")
+    # No required column: DataHub can refuse an individual assertion, and a push then
+    # leaves it out, which no plan can know. Without one the two are the same.
+    product = _contract(f"gold.library{run}.loans", f"circulation-{run}", required=False)
     registrar = DataHubRegistrar(
         base_url=str(_DATAHUB), api_token=os.environ.get("DATAHUB_GMS_TOKEN") or None
     )

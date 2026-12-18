@@ -186,17 +186,11 @@ class RegistrarBackedCatalogProvider(BaseCatalogProvider):
 
         contract = self._contract_from_asset(asset)
         payload = CatalogPublicationPayload.from_contract(contract, {})
-        edges = [
-            {
-                "from_product_id": edge.upstream_product_id,
-                "from_expose_id": edge.upstream_expose_id or None,
-                "to_product_id": payload.product.product_id,
-                "to_expose_id": item.asset_id,
-            }
-            for item in payload.assets
-            for edge in item.upstreams
-        ]
-        lineage = {"declared_in": "consumes" if edges else None, "edges": edges}
+        from fluid_build.providers.catalogs.fluid_cc.provider import derived_lineage_edges
+
+        # One edge per consume, as the Command Center dry run derives them.
+        edges, declared_in = derived_lineage_edges(contract)
+        lineage = {"declared_in": declared_in, "edges": edges}
         planner = getattr(self._registrar, "plan", None)
         if not callable(planner):
             return {

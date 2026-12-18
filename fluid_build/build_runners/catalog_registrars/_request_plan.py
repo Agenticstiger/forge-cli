@@ -89,9 +89,14 @@ class PlannedRequest:
             "path": self.path,
         }
         if self.params:
+            grouped: Dict[str, List[str]] = {}
+            for name, value in self.params:
+                grouped.setdefault(name, []).append(
+                    REDACTED if is_sensitive_key_name(name) else value
+                )
             out["params"] = {
-                name: (REDACTED if is_sensitive_key_name(name) else value)
-                for name, value in self.params
+                name: (values[0] if len(values) == 1 else values)
+                for name, values in grouped.items()
             }
         out["headers"] = dict(self.headers)
         if self.body is not None:
@@ -152,7 +157,8 @@ class RequestRecorder:
         planned = PlannedRequest(
             step=step,
             method=request.method,
-            path=request.url.path,
+            # The path as it goes on the wire (an id with a reserved character is quoted).
+            path=request.url.raw_path.split(b"?", 1)[0].decode("ascii"),
             params=tuple((str(k), str(v)) for k, v in request.url.params.multi_items()),
             headers=mask_headers(
                 {k.decode("latin-1"): v.decode("latin-1") for k, v in request.headers.raw}
@@ -170,6 +176,14 @@ class RequestRecorder:
         no host name is resolved either."""
         import httpx
 
+        from fluid_build.util.safe_http import UnsafeURLError, check_url_shape
+
+        if base_url:
+            # What the real client refuses before any lookup, so a dry run refuses it too.
+            try:
+                check_url_shape(base_url)
+            except UnsafeURLError as exc:
+                raise PlanRefused(str(exc)) from exc
         return httpx.Client(
             base_url=(base_url or "").rstrip("/"),
             timeout=timeout,
@@ -216,10 +230,11 @@ def describe_plan(
     and ``notes``."""
     shown = [request.to_dict() for request in requests]
     writes = sum(1 for request in shown if request["kind"] == "write")
-    headers: Dict[str, str] = {}
-    for request in shown:
-        for name, value in request["headers"].items():
-            headers.setdefault(name, value)
+    # Only a header every request sends, with the same value: a request that differs
+    # (the YAML contract import) shows its own in its entry.
+    headers: Dict[str, str] = dict(shown[0]["headers"]) if shown else {}
+    for request in shown[1:]:
+        headers = {n: v for n, v in headers.items() if request["headers"].get(n) == v}
     return {
         "endpoint": endpoint,
         "headers": headers,
@@ -228,7 +243,8 @@ def describe_plan(
         "notes": notes,
         "lineage": lineage,
         "summary": (
-            f"dry run: {writes} write(s) and {len(shown) - writes} read(s) to {target}; "
+            f"dry run: {writes} write(s) and {len(shown) - writes} read(s) to {target}, reads "
+            f"answered as an empty catalog answers them; "
             f"{len(lineage.get('edges') or [])} upstream lineage edge(s)"
         ),
     }

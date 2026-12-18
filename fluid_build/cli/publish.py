@@ -353,6 +353,7 @@ def _registrar_dry_run(
     endpoint it may send the key to, say) fails the dry run with the same reason.
     """
     from fluid_build.build_runners.catalog_registrars._request_plan import PlanRefused
+    from fluid_build.providers.base import ProviderError
     from fluid_build.providers.catalogs import PublishResult
 
     asset_id = str(getattr(asset, "id", ""))
@@ -367,13 +368,20 @@ def _registrar_dry_run(
         )
     try:
         planned = preview(asset)
-    except PlanRefused as exc:
+    except Exception as exc:  # noqa: BLE001 - as a publish, a contract that cannot go is a result
+        # A refusal the publish makes before sending anything, or an id the publish
+        # cannot form a request for: either way this contract fails and the rest go on.
+        refused = isinstance(exc, (PlanRefused, ProviderError))
         return PublishResult(
             success=False,
             catalog_id=catalog_name,
             asset_id=asset_id,
-            error=f"A publish would refuse: {exc}",
-            details={**details, "refused": True},
+            error=(
+                f"A publish would refuse: {exc}"
+                if refused
+                else f"The dry run could not plan this publish ({type(exc).__name__}): {exc}"
+            ),
+            details={**details, "refused": refused},
         )
     return PublishResult(
         success=bool(details.get("valid")),

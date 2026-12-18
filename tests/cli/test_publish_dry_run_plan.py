@@ -200,7 +200,6 @@ def test_the_dry_run_lists_every_request_and_opens_no_socket(
             "from_product_id": "silver.library.catalogue",
             "from_expose_id": "titles",
             "to_product_id": "gold.library.loans",
-            "to_expose_id": "loans",
         }
     ]
     assert _KEY not in out
@@ -394,3 +393,141 @@ def test_planning_leaves_the_registrar_as_it_was() -> None:
 
     assert registrar._recorder is None
     assert registrar._structured_properties_supported is None
+
+
+# ── A plan shows what is sent, exactly ───────────────────────────────────
+
+
+def _recorded(call: Any) -> List[Any]:
+    from fluid_build.build_runners.catalog_registrars._request_plan import (
+        RequestRecorder,
+        empty_catalog_answer,
+    )
+
+    recorder = RequestRecorder(empty_catalog_answer)
+    with recorder.client(base_url="https://catalog.library.example", timeout=5) as client:
+        call(client)
+    return recorder.requests
+
+
+def test_a_path_is_planned_as_it_is_sent() -> None:
+    from urllib.parse import quote
+
+    [request] = _recorded(
+        lambda c: c.put(f"/api/datacontracts/{quote('urn:loans/a b?c', safe='')}", json={})
+    )
+
+    assert request.path == "/api/datacontracts/urn%3Aloans%2Fa%20b%3Fc"
+
+
+def test_a_repeated_query_key_keeps_every_value() -> None:
+    [request] = _recorded(lambda c: c.get("/api/access", params=[("state", "a"), ("state", "b")]))
+
+    assert request.to_dict()["params"] == {"state": ["a", "b"]}
+
+
+def test_a_single_query_key_stays_a_plain_value() -> None:
+    [request] = _recorded(lambda c: c.get("/api/dataproducts", params={"p": 0}))
+
+    assert request.to_dict()["params"] == {"p": "0"}
+
+
+def test_the_shared_headers_are_the_ones_every_request_sends() -> None:
+    from fluid_build.build_runners.catalog_registrars._request_plan import describe_plan
+
+    def call(client: Any) -> None:
+        client.put("/api/v1/tables", json={})
+        client.put(
+            "/api/v1/dataContracts/odcs/yaml",
+            content=b"a: 1",
+            headers={"Content-Type": "application/yaml"},
+        )
+
+    report = describe_plan(
+        target="openmetadata",
+        endpoint="https://om.library.example",
+        requests=_recorded(call),
+        notes=[],
+        lineage={"declared_in": None, "edges": []},
+    )
+
+    assert "Content-Type" not in report["headers"]
+    assert [r["headers"]["Content-Type"] for r in report["requests"]] == [
+        "application/json",
+        "application/yaml",
+    ]
+
+
+@pytest.mark.parametrize("endpoint", ["ftp://om.library.example", "file:///etc", "http://"])
+def test_a_dry_run_refuses_an_endpoint_a_publish_refuses(
+    endpoint: str,
+    contract_file: Path,
+    no_network: List[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("FLUID_CATALOG_OPENMETADATA_URL", endpoint)
+    monkeypatch.setenv("FLUID_CATALOG_OPENMETADATA_TOKEN", _KEY)
+
+    _publish(str(contract_file), "--target", "openmetadata", "--dry-run")
+    [result] = json.loads(capsys.readouterr().out)
+
+    assert result["success"] is False
+    assert result["error"].startswith("A publish would refuse: ")
+    assert "requests" not in result["details"]
+
+
+def test_a_contract_whose_ids_cannot_be_planned_fails_that_contract_not_the_run(
+    tmp_path: Path,
+    contract_file: Path,
+    no_network: List[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    broken = _contract()
+    broken["id"] = "gold.library.fines"
+    broken["consumes"] = [{"productId": "..", "exposeId": "titles"}]
+    second = tmp_path / "fines.fluid.yaml"
+    second.write_text(yaml.safe_dump(broken, sort_keys=False), encoding="utf-8")
+    for name, value in _TARGETS["datamesh_manager"].items():
+        monkeypatch.setenv(name, value)
+
+    _publish(str(second), str(contract_file), "--target", "datamesh_manager", "--dry-run")
+    results = json.loads(capsys.readouterr().out)
+
+    by_asset = {r["asset_id"]: r for r in results}
+    assert by_asset["gold.library.loans"]["success"] is True
+    assert by_asset["gold.library.fines"]["success"] is False
+    assert "'..'" in by_asset["gold.library.fines"]["error"]
+
+
+def test_the_lineage_of_a_dry_run_has_one_edge_per_consume(
+    contract_file: Path,
+    no_network: List[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """One consume and two exposes is one upstream edge, as the Command Center dry run
+    reports it."""
+    two_ports = _contract()
+    second = json.loads(json.dumps(two_ports["exposes"][0]))
+    second["exposeId"] = "renewals"
+    two_ports["exposes"].append(second)
+    contract_file.write_text(yaml.safe_dump(two_ports, sort_keys=False), encoding="utf-8")
+    for name, value in _TARGETS["openmetadata"].items():
+        monkeypatch.setenv(name, value)
+
+    _publish(str(contract_file), "--target", "openmetadata", "--dry-run")
+    details = json.loads(capsys.readouterr().out)[0]["details"]
+
+    assert details["lineage"] == {
+        "declared_in": "consumes",
+        "edges": [
+            {
+                "from_product_id": "silver.library.catalogue",
+                "from_expose_id": "titles",
+                "to_product_id": "gold.library.loans",
+            }
+        ],
+    }
+    assert "1 upstream lineage edge(s)" in details["summary"]

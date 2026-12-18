@@ -131,13 +131,17 @@ class DataHubRegistrar(PlannedPublish, CatalogRegistrar):
         return self.base_url
 
     def plan_notes(self) -> List[str]:
+        notes = [
+            "The plan assumes the server accepts every assertion; DataHub can refuse one, "
+            "and the publish then leaves it, and its link from the data contract, out."
+        ]
         if self._structured_properties_supported is None:
-            return [
+            notes.append(
                 "The plan assumes the server accepts structured properties; an older "
                 "DataHub refuses their definitions and the publish then sends the "
                 "classification as custom properties instead."
-            ]
-        return []
+            )
+        return notes
 
     # ── Canonical entry point ─────────────────────────────────────────
 
@@ -509,7 +513,10 @@ class DataHubRegistrar(PlannedPublish, CatalogRegistrar):
                     aspect=definition,
                 )
             self._structured_properties_supported = True
-            LOG.info("DataHub structured properties bootstrapped (fluid.layer + fluid.productType)")
+            if self._recorder is None:  # a dry run bootstraps nothing; it only plans the requests
+                LOG.info(
+                    "DataHub structured properties bootstrapped (fluid.layer + fluid.productType)"
+                )
         except Exception as exc:  # noqa: BLE001 — capability detect, non-fatal
             self._structured_properties_supported = False
             LOG.info(
