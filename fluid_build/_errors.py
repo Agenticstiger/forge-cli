@@ -94,6 +94,36 @@ def doc_url(topic: Optional[str] = None) -> str:
 _TITLE_MAX = 90
 
 
+def _shown(value: Any, indent: str) -> str:
+    """``value`` as a renderer shows it: each character that is not printable spelled as
+    ``repr`` writes it (the rule of ``fluid_build.util.excerpt``), never cut.
+
+    A field quotes contract text (an expose id, a region), and ``fluid generate iac`` runs
+    no schema check, so the text may hold an escape sequence, a bidi control or a line
+    break. A line break stays one (a cause chain is written on two lines) and every line
+    after it that holds text starts with ``indent``, so the text cannot start a line at the
+    margin or pose as the next label; ``\\r\\n`` is one line break, and a lone ``\\r`` is
+    spelled. Text with a character to spell is redacted first, in the strict mode log
+    records use: a spelled ``\\x1b`` ends in a word character and would hide the key of
+    ``password=...`` (or a short registered value) from a redactor that reads the text
+    afterwards, as :meth:`FluidUserError.detail`'s callers do (``fluid_build._console``
+    redacts before it spells for the same reason). Printable text, which is nearly all of
+    it, is returned as given, and text whose only such character is a line break is only
+    indented. Function-local imports: this module is a stdlib-only leaf, and the redactor is
+    read only when there is something to spell.
+    """
+    text = str(value).replace("\r\n", "\n")
+    if text.isprintable():
+        return text
+    if not text.replace("\n", "").isprintable():
+        from .observability.secret_redactor import redact_secret_text
+        from .util.excerpt import spelled
+
+        text = "\n".join(spelled(line) for line in redact_secret_text(text).split("\n"))
+    first, *rest = text.split("\n")
+    return "\n".join([first, *(f"{indent}{line}" if line else line for line in rest)])
+
+
 @dataclass
 class FluidUserError(Exception):
     """Base class for typed user-facing errors. Emit via ``render`` / ``as_json``."""
@@ -142,22 +172,27 @@ class FluidUserError(Exception):
         buf = StringIO()
         console = Console(file=buf, force_terminal=color, no_color=not color, width=100)
         body = Text()
-        title = f"✗ {self.what}"
-        if len(title) > _TITLE_MAX or "\n" in self.what:
+        # Every field as :func:`_shown` spells it, a line after a line break indented under
+        # the five columns of the labels.
+        what = _shown(self.what, "     ")
+        title = f"✗ {what}"
+        if len(title) > _TITLE_MAX or "\n" in what:
             # A panel title is cut at the border, not wrapped: a long ``what`` (a refusal that
             # lists every finding) goes in the body, whole, and the title names the error.
-            body.append(f"{self.what}\n", style="bold")
-            title = f"✗ {self.code}"
+            body.append(f"{what}\n", style="bold")
+            title = f"✗ {_shown(self.code, '')}"
         if self.where:
             body.append("in   ", style="dim")
-            body.append(f"{self.where}\n")
+            body.append(f"{_shown(self.where, '     ')}\n")
         body.append("why  ", style="dim")
-        body.append(f"{self.why}\n")
+        body.append(f"{_shown(self.why, '     ')}\n")
         body.append("fix  ", style="dim")
-        body.append(f"{self.fix}\n")
+        body.append(f"{_shown(self.fix, '     ')}\n")
         body.append("doc  ", style="dim")
-        body.append(f"{self.doc}")
-        console.print(Panel(body, title=title, border_style="red"))
+        body.append(f"{_shown(self.doc, '     ')}")
+        # The title as ``Text``, never a string: Rich reads a string title as markup, so a
+        # ``what`` quoting ``[link=...]`` wrote a terminal hyperlink and ``[/]`` raised.
+        console.print(Panel(body, title=Text(title), border_style="red"))
         return buf.getvalue()
 
     def detail(self) -> str:
@@ -166,21 +201,22 @@ class FluidUserError(Exception):
         ``str()`` of the error is the ``what`` alone, so a place that reports ``str(error)`` loses
         the remedy; callers redact what this returns like any other output text.
         """
-        lines = [self.what]
+        lines = [_shown(self.what, "    ")]
         if self.where:
-            lines.append(f"  in: {self.where}")
+            lines.append(f"  in: {_shown(self.where, '    ')}")
         for label, value in (("why", self.why), ("fix", self.fix), ("code", self.code)):
             if value:
-                lines.append(f"  {label}: {value}")
+                lines.append(f"  {label}: {_shown(value, '    ')}")
         return "\n".join(lines)
 
     def _render_plain(self) -> str:
-        out = [f"✗ {self.what}"]
+        indent = " " * 7  # under the value, past "  why  "
+        out = [f"✗ {_shown(self.what, indent)}"]
         if self.where:
-            out.append(f"  in   {self.where}")
-        out.append(f"  why  {self.why}")
-        out.append(f"  fix  {self.fix}")
-        out.append(f"  doc  {self.doc}")
+            out.append(f"  in   {_shown(self.where, indent)}")
+        out.append(f"  why  {_shown(self.why, indent)}")
+        out.append(f"  fix  {_shown(self.fix, indent)}")
+        out.append(f"  doc  {_shown(self.doc, indent)}")
         return "\n".join(out)
 
 
