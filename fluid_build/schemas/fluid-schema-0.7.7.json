@@ -6134,6 +6134,14 @@
       "description": "Destination format for ingested data. binding.platform on the expose remains the source of truth for where; sink.format describes how.",
       "additionalProperties": false,
       "properties": {
+        "changes": {
+          "type": "string",
+          "enum": [
+            "append",
+            "apply"
+          ],
+          "description": "NEW in v0.7.7: what a change-data-capture build's Iceberg sink does with each change event. append: every event becomes a row. apply: inserts, updates and deletes are applied to the table by its key, so the table holds the source's current rows; deleted rows are removed. The key is the source table's primary key, which the sink reads from each change event; apply needs the written expose to mark it in contract.schema (semanticType: primary_key or identifier, or labels.constraint: primary_key), naming the same columns as the source's primary key: forge cannot read the source key before the run, and the sink applies by the source's key whatever the contract names. Read by the embedded Debezium Server sink forge-cli derives. Kafka Connect's Iceberg sink appends every record, so apply is refused there. A derived embedded Debezium Iceberg sink that writes an expose with a key column must declare it."
+        },
         "format": {
           "type": "string",
           "enum": [

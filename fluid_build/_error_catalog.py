@@ -1049,6 +1049,16 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "sink_changes_refused": (
+        [
+            "A change-data-capture Iceberg sink that writes a table with a key column says what "
+            + "it does with each change: sink.changes: apply (applied by the key, deleted rows "
+            + "removed) or sink.changes: append (every change a row)",
+            "sink.changes: apply works only on the embedded Debezium Server sink forge-cli "
+            + "derives; Kafka Connect's Iceberg sink appends every record",
+        ],
+        None,
+    ),
     "product_add_data_profile": (
         [
             "A data_profile expose names its source, columns, statistic families and minimum "

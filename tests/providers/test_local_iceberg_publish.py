@@ -298,6 +298,42 @@ def test_a_partitioned_table_is_refused(tmp_path: Path, catalog, writer: PyIcebe
     assert "partitioned" in refused.value.why
 
 
+@pytest.mark.parametrize("operation", ["preflight", "publish"])
+def test_a_table_holding_equality_deletes_is_refused_before_any_write(
+    tmp_path: Path, catalog, writer: PyIcebergWriter, monkeypatch: pytest.MonkeyPatch, operation
+) -> None:
+    from types import SimpleNamespace
+
+    from pyiceberg.table.snapshots import Summary
+
+    from fluid_build.providers.local import _iceberg_pyiceberg as module
+
+    writer.publish(_target(), _loans(tmp_path, [1, 2]), identity=IDENTITY)
+    before = _table(catalog).current_snapshot().snapshot_id
+    loaded = module._load_table
+
+    def with_equality_deletes(catalog_, identifier):
+        table = loaded(catalog_, identifier)
+        if table is not None:
+            held = Summary(operation="overwrite", **{"total-equality-deletes": "5"})
+            table.current_snapshot = lambda: SimpleNamespace(
+                summary=held, snapshot_id=before, manifest_list=""
+            )
+        return table
+
+    monkeypatch.setattr(module, "_load_table", with_equality_deletes)
+    with pytest.raises(IcebergPublishError) as refused:
+        if operation == "preflight":
+            writer.preflight(_target())
+        else:
+            writer.publish(_target(), _loans(tmp_path, [3], name="more.parquet"), identity=IDENTITY)
+
+    assert "equality deletes" in refused.value.why
+    monkeypatch.undo()
+    assert _table(catalog).current_snapshot().snapshot_id == before
+    assert _ids(_table(catalog)) == [1, 2]
+
+
 def test_create_only_refuses_an_existing_table(
     tmp_path: Path, catalog, writer: PyIcebergWriter
 ) -> None:

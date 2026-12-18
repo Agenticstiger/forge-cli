@@ -410,7 +410,7 @@ _BOTH_SELECTORS = {
             lambda c: c["builds"][0]["properties"]["kafka-connect"].__setitem__(
                 "streamingSink", {"upsertMode": True}
             ),
-            "upsertMode is not supported in v1",
+            "upsertMode is not supported: Apache Iceberg's Kafka Connect sink appends",
         ),
     ],
     ids=["missing-uri", "both-selectors", "upsert"],
