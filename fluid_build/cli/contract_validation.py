@@ -736,6 +736,28 @@ class ContractValidator:
                 "id",
             )
 
+    #: The fields each exposed data product needs, by kind (``None``: every other kind). A
+    #: data_profile has no schema: it serves the profile state format, and ``fluid
+    #: validate`` checks its profile block.
+    _REQUIRED_FIELDS: Dict[Any, List[str]] = {
+        None: ["id", "type", "binding", "schema"],
+        "data_profile": ["id", "type", "binding"],
+    }
+
+    def _profile_not_checked(self, expose: Dict[str, Any], expose_id: str, path: str) -> bool:
+        """Report a data profile as not checked: its location holds profile states, not a
+        table or a file of rows, so the resource probe would misread it either way."""
+        if expose.get("type") != "data_profile":
+            return False
+        self.report.add_issue(
+            "info",
+            "resource",
+            f"Data profile not checked: {expose_id} holds profile states, which the "
+            "resource check does not read",
+            path,
+        )
+        return True
+
     def _validate_single_expose(self, expose: Dict[str, Any], idx: int) -> None:
         """Validate a single exposed data product."""
         # Support FLUID DSL aliases: exposeId -> id, kind -> type, contract.schema -> schema
@@ -755,8 +777,9 @@ class ContractValidator:
 
         LOG.debug(f"Validating expose: {expose_id}")
 
-        # Validate required fields
-        required_fields = ["id", "type", "binding", "schema"]
+        # Validate required fields (a data_profile has no schema: _REQUIRED_FIELDS)
+        kind = expose.get("type")
+        required_fields = self._REQUIRED_FIELDS["data_profile" if kind == "data_profile" else None]
         for field in required_fields:
             if field not in expose:
                 self.report.add_issue(
@@ -800,7 +823,11 @@ class ContractValidator:
             self._run_expose_quality_checks(live, dq_rules + expression_rules, path_prefix)
 
         # Validate against actual resource (if provider available)
-        if self.check_data and self.provider_name:
+        if (
+            self.check_data
+            and self.provider_name
+            and not self._profile_not_checked(expose, expose_id, path_prefix)
+        ):
             first = len(self.report.issues)
             compared = self._validate_against_actual_resource(live, path_prefix)
             if compared and self.report.resources_compared is not None:

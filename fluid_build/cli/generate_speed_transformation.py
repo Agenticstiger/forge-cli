@@ -688,8 +688,12 @@ def _generate_single_build(
 
     _warn_unwired_consumes(contract, engine, engine_name, build_id=build.get("id"))
 
+    # An engine models the rows a build writes; a data profile holds statistics a profile
+    # run writes, so it gets no model, table or schema entry.
+    from fluid_build.data_profile import without_profiles
+
     files = engine.generate(
-        contract,
+        without_profiles(contract),
         build,
         build_index=build_index,
         transformation_intent=transformation_intent,
