@@ -46,7 +46,7 @@ def test_fallback_parser_handles_table_level_primary_key():
 
 def test_fallback_parser_handles_snowflake_get_ddl_create_or_replace():
     ddl = """
-    create or replace TABLE "BIZ_LAB"."SEEDED"."ACCOUNT" (
+    create or replace TABLE "LIBRARY"."SEEDED"."ACCOUNT" (
         "ACCOUNT_ID" VARCHAR(16777216) NOT NULL,
         "ACCOUNT_NAME" VARCHAR(16777216),
         "OPENED_AT" TIMESTAMP_NTZ(9),

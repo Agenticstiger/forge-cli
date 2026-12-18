@@ -99,8 +99,8 @@ cp .env.example .env
 ## Deployment
 
 Refer to the provider-specific deployment documentation:
-- [Local Development](docs/deployment/local.md)
-- [Cloud Deployment](docs/deployment/cloud.md)
+- [Local provider](https://agenticstiger.github.io/forge_docs/providers/local.html)
+- [Cloud providers](https://agenticstiger.github.io/forge_docs/providers/)
 
 ## Contributing
 

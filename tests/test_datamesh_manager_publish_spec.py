@@ -94,7 +94,7 @@ def _sample_odps_binding_platform_contract():
 def _sample_odps_consumes_contract():
     return {
         "fluidVersion": "0.7.1",
-        "id": "bizlab.teleforge.subscriber_health_360_lineage_local",
+        "id": "library.teleforge.subscriber_health_360_lineage_local",
         "name": "TeleForge Subscriber Health 360 Local",
         "description": (
             "Gold subscriber health mart built from the Silver usage and billing daily products."
@@ -102,16 +102,16 @@ def _sample_odps_consumes_contract():
         "domain": "telco",
         "metadata": {
             "status": "active",
-            "owner": {"team": "bizlab", "email": "bizlab@example.com"},
+            "owner": {"team": "library", "email": "library@example.com"},
         },
         "consumes": [
             {
-                "productId": "bizlab.teleforge.subscriber_usage_daily_lineage_local",
+                "productId": "library.teleforge.subscriber_usage_daily_lineage_local",
                 "exposeId": "subscriber_usage_daily",
                 "purpose": "Supply daily subscriber usage features to the health model.",
             },
             {
-                "productId": "bizlab.teleforge.billing_health_daily_lineage_local",
+                "productId": "library.teleforge.billing_health_daily_lineage_local",
                 "exposeId": "billing_health_daily",
                 "purpose": "Supply payment behavior and overdue indicators to the health model.",
             },
@@ -323,10 +323,10 @@ def test_apply_dry_run_odps_maps_product_consumes_to_input_ports_and_access():
     contract_ids = {port["name"]: port["contractId"] for port in result["payload"]["inputPorts"]}
     assert contract_ids == {
         "subscriber_usage_daily": (
-            "bizlab.teleforge.subscriber_usage_daily_lineage_local.subscriber_usage_daily"
+            "library.teleforge.subscriber_usage_daily_lineage_local.subscriber_usage_daily"
         ),
         "billing_health_daily": (
-            "bizlab.teleforge.billing_health_daily_lineage_local.billing_health_daily"
+            "library.teleforge.billing_health_daily_lineage_local.billing_health_daily"
         ),
     }
     assert len(result["access_agreements"]) == 2
@@ -337,58 +337,58 @@ def test_build_access_agreements_maps_consumes_to_entropy_lineage_edges():
 
     payloads = provider._build_access_agreements(
         _sample_odps_consumes_contract(),
-        "bizlab.teleforge.subscriber_health_360_lineage_local",
+        "library.teleforge.subscriber_health_360_lineage_local",
         start_date="2026-04-24",
     )
 
     assert payloads == [
         {
             "id": (
-                "bizlab.teleforge.subscriber_health_360_lineage_local__uses__"
-                "bizlab.teleforge.subscriber_usage_daily_lineage_local__subscriber_usage_daily"
+                "library.teleforge.subscriber_health_360_lineage_local__uses__"
+                "library.teleforge.subscriber_usage_daily_lineage_local__subscriber_usage_daily"
             ),
             "info": {
                 "purpose": "Supply daily subscriber usage features to the health model.",
                 "startDate": "2026-04-24",
             },
             "provider": {
-                "dataProductId": "bizlab.teleforge.subscriber_usage_daily_lineage_local",
+                "dataProductId": "library.teleforge.subscriber_usage_daily_lineage_local",
                 "outputPortId": "subscriber_usage_daily",
             },
             "consumer": {
-                "dataProductId": "bizlab.teleforge.subscriber_health_360_lineage_local",
+                "dataProductId": "library.teleforge.subscriber_health_360_lineage_local",
             },
             "tags": ["fluid", "lineage"],
             "custom": {
                 "managedBy": "forge-cli",
                 "source": "fluid.consumes",
                 "providerContractId": (
-                    "bizlab.teleforge.subscriber_usage_daily_lineage_local.subscriber_usage_daily"
+                    "library.teleforge.subscriber_usage_daily_lineage_local.subscriber_usage_daily"
                 ),
             },
         },
         {
             "id": (
-                "bizlab.teleforge.subscriber_health_360_lineage_local__uses__"
-                "bizlab.teleforge.billing_health_daily_lineage_local__billing_health_daily"
+                "library.teleforge.subscriber_health_360_lineage_local__uses__"
+                "library.teleforge.billing_health_daily_lineage_local__billing_health_daily"
             ),
             "info": {
                 "purpose": "Supply payment behavior and overdue indicators to the health model.",
                 "startDate": "2026-04-24",
             },
             "provider": {
-                "dataProductId": "bizlab.teleforge.billing_health_daily_lineage_local",
+                "dataProductId": "library.teleforge.billing_health_daily_lineage_local",
                 "outputPortId": "billing_health_daily",
             },
             "consumer": {
-                "dataProductId": "bizlab.teleforge.subscriber_health_360_lineage_local",
+                "dataProductId": "library.teleforge.subscriber_health_360_lineage_local",
             },
             "tags": ["fluid", "lineage"],
             "custom": {
                 "managedBy": "forge-cli",
                 "source": "fluid.consumes",
                 "providerContractId": (
-                    "bizlab.teleforge.billing_health_daily_lineage_local.billing_health_daily"
+                    "library.teleforge.billing_health_daily_lineage_local.billing_health_daily"
                 ),
             },
         },
@@ -410,17 +410,17 @@ def test_apply_dry_run_previews_access_agreements_for_consumes():
     assert first["method"] == "PUT"
     assert first["url"].endswith(
         "/api/access/"
-        "bizlab.teleforge.subscriber_health_360_lineage_local__uses__"
-        "bizlab.teleforge.subscriber_usage_daily_lineage_local__subscriber_usage_daily"
+        "library.teleforge.subscriber_health_360_lineage_local__uses__"
+        "library.teleforge.subscriber_usage_daily_lineage_local__subscriber_usage_daily"
     )
     assert first["auto_approve"] is False
     assert "approve_url" not in first
     assert first["payload"]["provider"] == {
-        "dataProductId": "bizlab.teleforge.subscriber_usage_daily_lineage_local",
+        "dataProductId": "library.teleforge.subscriber_usage_daily_lineage_local",
         "outputPortId": "subscriber_usage_daily",
     }
     assert first["payload"]["consumer"] == {
-        "dataProductId": "bizlab.teleforge.subscriber_health_360_lineage_local",
+        "dataProductId": "library.teleforge.subscriber_health_360_lineage_local",
     }
 
 
@@ -438,8 +438,8 @@ def test_apply_publishes_access_agreements_without_approval_by_default():
     paths = [call.args[1] for call in request.call_args_list]
     assert (
         "/api/access/"
-        "bizlab.teleforge.subscriber_health_360_lineage_local__uses__"
-        "bizlab.teleforge.subscriber_usage_daily_lineage_local__subscriber_usage_daily"
+        "library.teleforge.subscriber_health_360_lineage_local__uses__"
+        "library.teleforge.subscriber_usage_daily_lineage_local__subscriber_usage_daily"
     ) in paths
     assert not any(path.endswith("/approve") for path in paths)
     assert result["access_agreements"][0]["success"] is True
@@ -464,8 +464,8 @@ def test_apply_publishes_and_approves_access_agreements_when_explicit():
     paths = [call.args[1] for call in request.call_args_list]
     assert (
         "/api/access/"
-        "bizlab.teleforge.subscriber_health_360_lineage_local__uses__"
-        "bizlab.teleforge.subscriber_usage_daily_lineage_local__subscriber_usage_daily"
+        "library.teleforge.subscriber_health_360_lineage_local__uses__"
+        "library.teleforge.subscriber_usage_daily_lineage_local__subscriber_usage_daily"
         "/approve"
     ) in paths
     assert result["access_agreements"][0]["success"] is True
@@ -512,7 +512,7 @@ def test_apply_odps_default_lineage_mode_does_not_upsert_product_references():
 
     ensure_sources.assert_called_once_with(
         _sample_odps_consumes_contract(),
-        "bizlab",
+        "library",
     )
 
 
@@ -537,7 +537,7 @@ def test_apply_odps_source_system_mode_does_not_upsert_product_references():
 
     ensure_sources.assert_called_once_with(
         _sample_odps_consumes_contract(),
-        "bizlab",
+        "library",
     )
 
 
@@ -567,15 +567,15 @@ def test_apply_dry_run_odps_product_consume_keeps_its_explicit_contract_id():
     contract = _sample_odps_consumes_contract()
     contract["consumes"][0][
         "contractId"
-    ] = "bizlab.teleforge.subscriber_usage_daily_lineage_local.custom_view"
+    ] = "library.teleforge.subscriber_usage_daily_lineage_local.custom_view"
 
     result = provider.apply(contract, dry_run=True, provider_hint="odps")
 
     assert result["payload"]["inputPorts"][0]["contractId"] == (
-        "bizlab.teleforge.subscriber_usage_daily_lineage_local.custom_view"
+        "library.teleforge.subscriber_usage_daily_lineage_local.custom_view"
     )
     assert result["access_agreements"][0]["payload"]["custom"]["providerContractId"] == (
-        "bizlab.teleforge.subscriber_usage_daily_lineage_local.custom_view"
+        "library.teleforge.subscriber_usage_daily_lineage_local.custom_view"
     )
 
 
