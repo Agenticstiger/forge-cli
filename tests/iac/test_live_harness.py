@@ -10,6 +10,7 @@ over fake listings, and read the key pair the way the verification connection do
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -81,6 +82,24 @@ class TestLiveNames:
         assert names.underscored == "fluid_iactest_3f9a1c"
         assert names.snowflake_database("CLI").startswith("FLUID_IACTEST_3F9A1C_CLI_")
         assert names.snowflake_database().startswith("FLUID_IACTEST_3F9A1C_")
+
+    @pytest.mark.parametrize(
+        "prefix, volume",
+        [
+            ("fluid-gate-3f9a1c", "FLUID_GATE_3F9A1C_AB12CD_ICEBERG_VOL"),
+            ("fluid-iactest", "FLUID_IACTEST_AB12CD_ICEBERG_VOL"),
+        ],
+    )
+    def test_the_iceberg_volume_carries_the_runs_family(self, prefix, volume):
+        """The volume is account level, so its name must start with the run's family for a
+        sweep to find it."""
+        from fluid_build.providers._iceberg_catalog import iceberg_external_volume_name
+
+        names = _names("ab12cd", prefix)
+        name = iceberg_external_volume_name({"id": names.iceberg_contract_id()})
+        assert name == volume
+        assert re.fullmatch(r"[A-Z][A-Z0-9_]*", name)
+        assert name.startswith(f"{names.snowflake}_")
 
     def test_the_longest_bucket_name_fits_s3(self):
         # 16 is the longest slug the live tests use (``dbtcli_athena_db``).

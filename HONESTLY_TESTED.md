@@ -25,7 +25,7 @@ count taken off `main` will not match the tag.
 |---|---|---|
 | **Stage 1 — unit** | Pure-function emit + `tofu validate` against generated `.tf.json`. No creds, no docker, no cloud. | Every developer laptop + every PR. |
 | **Stage 2 — emulator** | Docker emulators of the cloud APIs (LocalStack for AWS, goccy/bigquery-emulator + fsouza/fake-gcs-server + gcloud pubsub for GCP). `tofu apply` round-trips where the emulator supports the provider; SDK-verified resource shape where it doesn't. | Local with docker; CI integration job. |
-| **Stage 3 — real cloud** | Real AWS / GCP / Snowflake accounts. Triple-gated (binary on PATH + opt-in env + bootstrap IAM). Per-test resource isolation: every name carries a per-process run token, and each session sweep drops its own run's objects plus other runs' leftovers older than 12 hours (`tests/iac/_live_names.py`), so concurrent runs never drop each other's. | Local with auth; CI nightly with OIDC/WIF. |
+| **Stage 3 — real cloud** | Real AWS / GCP / Snowflake accounts. Triple-gated (binary on PATH + opt-in env + bootstrap IAM). Per-test resource isolation: every name carries a per-process run token, and each session sweep drops its own run's objects plus other runs' leftovers older than 12 hours (`tests/iac/_live_names.py`), so concurrent runs never drop each other's. | Local with auth for Snowflake, through the release gate (`make snowflake-live-gate`); AWS and GCP run in CI with OIDC/WIF. |
 
 Every test stage rolls up to a single pytest invocation —
 `pytest -m unit` / `-m integration` / `-m aws and integration` etc.
@@ -95,7 +95,14 @@ Stage 3, the nightly minilake run and `integration-emulated-heavy.yml` run
 | Stage 3 live | `tests/iac/test_iac_snowflake_live.py` | ✅ pre-existing |
 | Stage 3 CLI matrix | `tests/iac/test_iac_snowflake_real_cli_matrix_e2e.py` | ⚠️ 2/6 — plan-binding tamper-reject + bypass only; validate / plan / dry-run / amend not ported (see "deferred") |
 | Stage 1 catalog enrichment | `tests/iac/test_iac_snowflake.py::TestSnowflakeCatalogEnrichment` (3) | ✅ — Horizon markdown table COMMENT + per-column comments on `snowflake_table`, absorbed from the retired `SnowflakeHorizonRegistrar`. **Zero new schema fields** — reads existing `description`/`metadata.description`/`metadata.layer`/`metadata.productType`/`column.description`. Declarative tag governance deferred (see "deferred" §). |
-| Stage 3 catalog enrichment live | `tests/iac/test_iac_snowflake_live.py::test_live_table_carries_horizon_markdown_comment` | ✅ — apply against real Snowflake (snowflake-biz-lab creds), `SHOW TABLES` exposes the markdown comment, `DESC TABLE` exposes per-column comments. Confirms the Stage 1 emit lands on the live wire. |
+| Stage 3 catalog enrichment live | `tests/iac/test_iac_snowflake_live.py::test_live_table_carries_horizon_markdown_comment` | ✅ — apply against real Snowflake (a test account), `SHOW TABLES` exposes the markdown comment, `DESC TABLE` exposes per-column comments. Confirms the Stage 1 emit lands on the live wire. |
+| Stage 3 governance apply live | `tests/iac/test_iac_snowflake_live.py::test_live_grant`, `::test_live_masking_policy`, `::test_live_row_access_policy` | ⚠️ written; a maintainer runs them through the release gate (`scripts/snowflake_live_gate.py`), never in CI. `tofu apply` of a table grant, a masking policy and a row access policy against a real account; `SHOW GRANTS` finds the grant and `SHOW` finds each policy in its schema. **Proves** the emitted resources are accepted and created. **Does not prove** that a policy is enforced on a query (no test reads masked values or filtered rows as another role), and the two policy tests skip when the account lacks governance policies. |
+| Stage 3 verify against live governance | `tests/cli/test_verify_snowflake_governance_live.py` (2) | ⚠️ written; run through the release gate. The real `fluid verify` reads a table with a grant, a masking policy, a projection policy, a row access policy and the attribution tags, then sees drift after some are removed; a product that declares no governance keeps its exit code under `--strict`. **Not proven**: the table is built with plain SQL, not by `fluid apply`, so apply and verify are not shown to agree on a live account here; one account and edition only. |
+| Stage 3 doctor `--live` | `tests/cli/test_doctor_live_snowflake.py::test_doctor_live_on_a_real_account` | ⚠️ written; run through the release gate. `fluid doctor --live` signs in the way `fluid verify` does and the identity check says ok without naming the account or the user. **Proves the sign-in path and the report text only**: it asks `SELECT CURRENT_USER(), CURRENT_ROLE()`, so privileges and warehouse access are not checked. The rest of the file runs offline against a stand-in connector. |
+| Stage 3 policy compile and region rules | `tests/policy/test_policy_snowflake_live.py` (2) | ⚠️ written; run through the release gate. The account's `CURRENT_REGION()` reads as a region the sovereignty rules know, and an allow list and a deny list act on it; the compiled grants are applied as GRANTs to database roles and each role can run exactly the statements it should and no others. **Not proven**: row-level and column-level policy enforcement; one account in one region. |
+| Stage 3 provider command line lifecycle | `tests/providers/test_snowflake_live_happy_path.py` | ⚠️ written; run through the release gate. The real command line runs `auth status`, `validate`, `plan`, `apply --yes` and `verify --strict` on a contract that builds one table, in a scratch warehouse, database and schema that the test drops. **Proves** the path works on a real account for one small contract. **Not proven**: other table shapes, `amend` or `replace` modes, or `rollback`; the check on the result is that the table exists, not its rows. |
+| Stage 3 SQL date-move oracle | `tests/fluid_sql/test_snowflake_oracle.py` | ⚠️ written; run through the release gate. Every accepted FLUID SQL vector that moves a date (`ADD_DAYS`, `ADD_MONTHS`, `ADD_YEARS`) runs on a real account through the Snowflake rendering, and Snowflake's answer must equal the vector's. Selects only, creates nothing. **Not proven**: vectors that do not move a date. DuckDB's oracle covers every vector on each change. |
+| Release gate for the live tests | `scripts/snowflake_live_gate.py` (offline tests: `tests/test_snowflake_live_gate.py`) | ⚠️ a person runs `make snowflake-live-gate` on a machine that holds the test account's credentials; no workflow runs it and no secret is stored for it. It finds the live tests by their marks, runs them folder by folder, fails on a skipped test or on a file that contributed no passing test, then sweeps the objects of the run (databases, external volumes, roles, warehouses that the session role owns) and writes a report that names the commit. **What the offline tests prove**: the selection, the exit codes, the sweep rules and that nothing printed carries the account. **Not proven**: that any release has passed it; that is shown by a report from a run, not by this table. A live file that does not carry the marks is not run, and one file is excluded with its reason in the script. |
 
 ### Databricks
 
@@ -264,17 +271,19 @@ follow-up scope. None block the current branch from shipping.
 - **Snowflake Horizon declarative tag governance** — scoped OUT
   in the "minimum schema changes" pass. The canonical Horizon flow
   (define tag → bind masking policy to tag → attach tag to column)
-  needs either (a) new contract-schema fields the user explicitly
-  asked us to avoid, OR (b) the `snowflake_tag_masking_policy_association`
-  resource which `snowflakedb/snowflake` v2 dropped (upstream issue
-  drafted at `docs/upstream-issues/snowflake-tag-masking-policy-v2.md`).
+  needs new contract-schema fields the user explicitly asked us to
+  avoid. The upstream gap is closed: `snowflake_tag_masking_policy_association`
+  was dropped from `snowflakedb/snowflake` v2, but the binding moved into
+  the `snowflake_tag` resource as `masking_policies` (see the upstream
+  table below). The contract surface and the emitter for tag-bound
+  masking are not built yet.
   Catalog-style enrichment — table COMMENT + per-column comments
   on `snowflake_table` — IS emitted, using only the existing
   `description` / `metadata.description` / `column.description`
   fields (covered by
   `tests/iac/test_iac_snowflake.py::TestSnowflakeCatalogEnrichment`).
   Tag taxonomy stays a security-team-managed Snowsight setup until
-  the upstream provider gap is closed.
+  that contract surface and emitter exist.
 - **dbt-glue live** — Glue Interactive Sessions cost ~$2-5 per
   cold start and take 3-5 min to provision. The
   `_build_generated_dbt_profile` logic for `platform: glue` /

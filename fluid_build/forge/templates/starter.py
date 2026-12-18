@@ -454,9 +454,9 @@ python scripts/deploy_local.py
 
 Refer to the provider-specific deployment guides:
 
-- [GCP Deployment](docs/deployment/gcp.md)
-- [AWS Deployment](docs/deployment/aws.md)  
-- [Snowflake Deployment](docs/deployment/snowflake.md)
+- [GCP Deployment](https://agenticstiger.github.io/forge_docs/providers/gcp.html)
+- [AWS Deployment](https://agenticstiger.github.io/forge_docs/providers/aws.html)
+- [Snowflake Deployment](https://agenticstiger.github.io/forge_docs/providers/snowflake.html)
 
 ## Monitoring
 

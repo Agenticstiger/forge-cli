@@ -1,4 +1,4 @@
-# Integration tests against real cloud providers (Snowflake, BigQuery, AWS).
+# Integration tests against real cloud providers (BigQuery, AWS).
 #
 # Design principles (Phase-1 single-repo with secret-scoped workflows):
 #
@@ -16,9 +16,9 @@
 #   3. Each provider job is independent (one fail does not block others).
 #      Per-job timeouts + always-run cleanup steps prevent runaway cost.
 #
-#   4. All secrets accessed via OIDC where possible (BigQuery WIF, AWS IAM
-#      role with OIDC trust). Long-lived Snowflake password/PAT is the
-#      one exception until Snowflake supports OIDC for service users.
+#   4. All secrets accessed via OIDC (BigQuery WIF, AWS IAM role with OIDC
+#      trust). Snowflake does not run here: its live tests run on a
+#      maintainer's machine, `make snowflake-live-gate`.
 #
 # See docs/INTEGRATION_TESTING.md for the contributor-facing view and
 # docs/MAINTAINER_HANDBOOK.md for the maintainer workflow.
@@ -67,15 +67,14 @@ on:
         # to exactly the suites this workflow knows how to run.
         options:
           - all
-          - snowflake
           - bigquery
           - aws
-          # Four jobs already guard on `mcp` (the Postgres/Snowflake e2e
-          # pair, the live-LLM check and the client conformance suite), but
-          # the value was missing from this list — so the enumeration this
-          # comment promises to keep in step with the guards was one suite
-          # short, and the MCP jobs could only be reached via `all`, which
-          # also spends real cloud credits on the three provider suites.
+          # Three jobs already guard on `mcp` (the Postgres e2e, the live-LLM
+          # check and the client conformance suite), but the value was
+          # missing from this list — so the enumeration this comment
+          # promises to keep in step with the guards was one suite short,
+          # and the MCP jobs could only be reached via `all`, which also
+          # spends real cloud credits on the two provider suites.
           - mcp
 
 # The FLOOR, not the grant. A job with no `permissions:` block of its own
@@ -85,7 +84,7 @@ on:
 #
 # `id-token: write` mints credentials that federate into GCP and AWS, and
 # `issues: write` can write to the repository. Exactly three jobs need either,
-# and they now ask for it themselves. The other five run tests against a local
+# and they now ask for it themselves. The other three run tests against a local
 # Postgres and have no business holding either one.
 permissions:
   contents: read
@@ -99,91 +98,6 @@ env:
   FORGE_CI_TTL_TAG: "forge-ci-ttl=24h"
 
 jobs:
-  # ──────────────────────────────────────────────────────────────
-  # Snowflake — uses the test_snowflake_live_*.py suite that already
-  # exists, gated behind env vars. Promoted from skip-by-default to
-  # run-when-env-present.
-  # ──────────────────────────────────────────────────────────────
-  snowflake-integration:
-    name: Snowflake integration
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    if: |
-      vars.INTEGRATION_CLOUD_ARMED == 'true' && (
-        github.event_name != 'workflow_dispatch' ||
-        contains(fromJSON('["all", "snowflake"]'), inputs.providers) ||
-        contains(inputs.providers, 'snowflake')
-      )
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-          cache: pip
-      - name: Install with snowflake extras
-        run: |
-          pip install --upgrade pip
-          pip install -e ".[dev,snowflake]"
-
-      - name: Check Snowflake secrets
-        id: gate
-        # Skip-clean: when the Snowflake secrets are not configured the job
-        # ends green (skipped) rather than failing — no false red, and the
-        # nightly notify-on-failure job no longer fires. The redacted
-        # 4-char prefix still proves access when the secrets ARE present.
-        run: |
-          missing=""
-          for var in SNOWFLAKE_ACCOUNT SNOWFLAKE_USER SNOWFLAKE_PASSWORD SNOWFLAKE_WAREHOUSE SNOWFLAKE_ROLE; do
-            value="${!var}"
-            if [ -z "$value" ]; then
-              missing="$missing $var"
-            else
-              echo "$var: ${value:0:4}***"
-            fi
-          done
-          if [ -n "$missing" ]; then
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Snowflake secrets not configured (missing:$missing) — skipping Snowflake integration."
-          else
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          fi
-        env:
-          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
-          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
-          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
-          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
-          SNOWFLAKE_ROLE: ${{ secrets.SNOWFLAKE_ROLE }}
-
-      - name: Run Snowflake integration tests
-        if: steps.gate.outputs.enabled == 'true'
-        timeout-minutes: 12
-        env:
-          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
-          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
-          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
-          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
-          SNOWFLAKE_ROLE: ${{ secrets.SNOWFLAKE_ROLE }}
-          SNOWFLAKE_DATABASE: ${{ secrets.SNOWFLAKE_DATABASE }}
-          SNOWFLAKE_SCHEMA: ${{ secrets.SNOWFLAKE_SCHEMA }}
-          # Run-scoped tag every test object should pick up via
-          # ProviderOptions.tags or contract metadata.tags.
-          FORGE_CI_RUN_TAG: ${{ env.FORGE_CI_RUN_TAG }}
-        run: |
-          pytest -v -m "integration and snowflake" \
-            tests/providers/test_snowflake_live_happy_path.py \
-            tests/providers/test_snowflake_governance_live.py
-
-      - name: Cleanup Snowflake test artifacts
-        if: always() && steps.gate.outputs.enabled == 'true'
-        env:
-          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
-          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
-          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
-          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
-          SNOWFLAKE_ROLE: ${{ secrets.SNOWFLAKE_ROLE }}
-          FORGE_CI_RUN_TAG: ${{ env.FORGE_CI_RUN_TAG }}
-        run: python scripts/cleanup_snowflake_test_artifacts.py
-
   # ──────────────────────────────────────────────────────────────
   # BigQuery — workload-identity OIDC, no static service-account key.
   # ──────────────────────────────────────────────────────────────
@@ -379,8 +293,8 @@ jobs:
 
       # Skip-clean gate: when neither LLM key is configured, the e2e
       # ends green (skipped) rather than failing - same pattern as the
-      # 3 sibling integration jobs above (snowflake-integration /
-      # bigquery-integration / aws-integration). Without this gate the
+      # 2 sibling integration jobs above (bigquery-integration /
+      # aws-integration). Without this gate the
       # nightly notify-on-failure job auto-files a "Nightly integration
       # failure" issue every night at 04:00 UTC, drowning out real
       # regressions. Issue #205 and the four preceding #165/#186/#190
@@ -437,103 +351,6 @@ jobs:
           FLUID_COST_LIMIT_USD_PER_RUN: "0.20"
         run: |
           python examples/mcp-output-port-docker/run_e2e.py
-
-  # ──────────────────────────────────────────────────────────────
-  # MCP output-port Snowflake e2e — runs the same gateway path
-  # against a real Snowflake account + a real LLM. Lab credentials
-  # come from secrets; the test binds to INFORMATION_SCHEMA.TABLES
-  # so the gate is proven without depending on a seeded TELCO_*
-  # table being present.
-  # ──────────────────────────────────────────────────────────────
-  mcp-output-port-snowflake-e2e:
-    name: MCP output-port Snowflake e2e
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    if: |
-      vars.INTEGRATION_CLOUD_ARMED == 'true' && (
-        github.event_name != 'workflow_dispatch' ||
-        contains(fromJSON('["all", "mcp"]'), inputs.providers) ||
-        contains(inputs.providers, 'mcp')
-      )
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-          cache: pip
-      # Skip-clean gate: emits `enabled=true` only when ALL of the
-      # Snowflake creds AND at least one LLM API key are configured.
-      # Mirrors the snowflake-integration / bigquery-integration /
-      # aws-integration jobs' gate pattern. Without this the nightly
-      # notify-on-failure job auto-files a "Nightly integration failure"
-      # issue every night at 04:00 UTC. Issue #205 (and the four
-      # preceding #165/#186/#190/#194) were all this same regression.
-      #
-      # MUST run before the install step below: that step's
-      # `if: steps.gate.outputs.enabled == 'true'` reads this step's
-      # output, so a gated step placed ahead of the gate would evaluate to
-      # an empty string and skip unconditionally (deps never install, then
-      # the e2e crashes when creds ARE present).
-      - name: Check Snowflake + LLM secrets
-        id: gate
-        env:
-          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
-          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
-          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
-          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
-          SNOWFLAKE_DATABASE: ${{ secrets.SNOWFLAKE_DATABASE }}
-          SNOWFLAKE_FLUID_SCHEMA: ${{ secrets.SNOWFLAKE_FLUID_SCHEMA }}
-          SNOWFLAKE_ROLE: ${{ secrets.SNOWFLAKE_ROLE }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: |
-          missing=""
-          for var in SNOWFLAKE_ACCOUNT SNOWFLAKE_USER SNOWFLAKE_PASSWORD SNOWFLAKE_WAREHOUSE SNOWFLAKE_DATABASE SNOWFLAKE_FLUID_SCHEMA SNOWFLAKE_ROLE; do
-            value="${!var}"
-            if [ -z "$value" ]; then
-              missing="$missing $var"
-            else
-              echo "$var: ${value:0:4}***"
-            fi
-          done
-          if [ -n "$missing" ] || { [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$OPENAI_API_KEY" ]; }; then
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            if [ -n "$missing" ]; then
-              echo "::notice::Snowflake secrets not configured (missing:$missing) - skipping Snowflake MCP e2e."
-            fi
-            if [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$OPENAI_API_KEY" ]; then
-              echo "::notice::No LLM API key in env (set ANTHROPIC_API_KEY or OPENAI_API_KEY) - skipping Snowflake MCP e2e."
-            fi
-          else
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install with snowflake + dev extras
-        if: steps.gate.outputs.enabled == 'true'
-        run: |
-          pip install --upgrade pip
-          pip install -e ".[dev,snowflake,litellm,mcp]"
-
-      - name: Run Snowflake e2e
-        if: steps.gate.outputs.enabled == 'true'
-        timeout-minutes: 8
-        env:
-          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
-          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
-          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
-          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
-          SNOWFLAKE_DATABASE: ${{ secrets.SNOWFLAKE_DATABASE }}
-          SNOWFLAKE_FLUID_SCHEMA: ${{ secrets.SNOWFLAKE_FLUID_SCHEMA }}
-          SNOWFLAKE_ROLE: ${{ secrets.SNOWFLAKE_ROLE }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          FLUID_COST_LIMIT_USD_PER_RUN: "0.20"
-        # The validation script lives under /tmp on a developer
-        # laptop; CI checks out into $GITHUB_WORKSPACE so we vendor
-        # an in-tree copy via scripts/ci/run_snowflake_mcp_e2e.py
-        # (added in this PR).
-        run: |
-          python scripts/ci/run_snowflake_mcp_e2e.py
 
   # ──────────────────────────────────────────────────────────────
   # MCP output-port live LLM tests — exercises the gateway end-to-end
@@ -801,12 +618,10 @@ jobs:
   notify-on-cron-failure:
     name: File issue on nightly failure
     needs:
-      - snowflake-integration
       - bigquery-integration
       - aws-integration
       - mcp-output-port-live-llm
       - mcp-output-port-postgres-e2e
-      - mcp-output-port-snowflake-e2e
       - multi-lang-mcp-conformance
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
@@ -831,7 +646,7 @@ jobs:
               `Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
               '',
               'Likely causes:',
-              '- External provider API change (Snowflake / BigQuery / AWS SDK)',
+              '- External provider API change (BigQuery / AWS SDK)',
               '- Test account hit a quota or billing alert',
               '- Cleanup script left orphans that break the next run',
               '',
