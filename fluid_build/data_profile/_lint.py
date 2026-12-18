@@ -335,42 +335,49 @@ class _Expose:
             if not self._known(where + ("name",), name, "column"):
                 continue
             if domain == "range":
-                if self._type(name) not in _NUMBER_TYPES:
-                    self.error(
-                        where + ("domain",),
-                        f"range needs a numeric column, and {name!r} is "
-                        f"{self.source_schema[name].get('type')!r}",
-                        "profile it as a category, or bucket a numeric column",
-                    )
-                self._edges(where, column)
+                self._range_column(where, name, column)
             elif domain == "category":
-                for key in ("edges", "resolution"):
-                    if key in column:
-                        self.error(
-                            where + (key,),
-                            f"a category column has no {key}: its categories are counted "
-                            "as they occur",
-                            f"remove {key}, or make the column a range",
-                        )
-                if self._type(name) not in _TEXT_TYPES:
-                    self.error(
-                        where + ("domain",),
-                        f"category needs a text column, and {name!r} is "
-                        f"{self.source_schema[name].get('type')!r}",
-                        "bucket a numeric column as a range",
-                    )
-                sensitivity = str(self.source_schema[name].get("sensitivity") or "").lower()
-                if sensitivity in _IDENTIFYING:
-                    self.error(
-                        where + ("domain",),
-                        f"{name!r} is marked sensitivity: {sensitivity} on the source, so its "
-                        "labels would be identifiers",
-                        "bucket it as a range, use it as profile.entity, or leave it out",
-                    )
+                self._category_column(where, name, column)
             else:
                 continue
             out[name] = domain
         return out
+
+    def _range_column(self, where: Tuple[Any, ...], name: str, column: Mapping[str, Any]) -> None:
+        if self._type(name) not in _NUMBER_TYPES:
+            self.error(
+                where + ("domain",),
+                f"range needs a numeric column, and {name!r} is "
+                f"{self.source_schema[name].get('type')!r}",
+                "profile it as a category, or bucket a numeric column",
+            )
+        self._edges(where, column)
+
+    def _category_column(
+        self, where: Tuple[Any, ...], name: str, column: Mapping[str, Any]
+    ) -> None:
+        for key in ("edges", "resolution"):
+            if key in column:
+                self.error(
+                    where + (key,),
+                    f"a category column has no {key}: its categories are counted as they occur",
+                    f"remove {key}, or make the column a range",
+                )
+        if self._type(name) not in _TEXT_TYPES:
+            self.error(
+                where + ("domain",),
+                f"category needs a text column, and {name!r} is "
+                f"{self.source_schema[name].get('type')!r}",
+                "bucket a numeric column as a range",
+            )
+        sensitivity = str(self.source_schema[name].get("sensitivity") or "").lower()
+        if sensitivity in _IDENTIFYING:
+            self.error(
+                where + ("domain",),
+                f"{name!r} is marked sensitivity: {sensitivity} on the source, so its "
+                "labels would be identifiers",
+                "bucket it as a range, use it as profile.entity, or leave it out",
+            )
 
     def _edges(self, where: Tuple[Any, ...], column: Mapping[str, Any]) -> None:
         edges = column.get("edges")
@@ -538,25 +545,28 @@ class _Expose:
                 "add dwellEdges, such as [PT0S, PT1H, P1D]",
             )
         if isinstance(edges, list):
-            # A month or a year has no fixed length: each edge must be longer than the one
-            # before it at its shortest against the other at its longest.
-            shortest = [_seconds(edge) for edge in edges]
-            longest = [_seconds(edge, longest=True) for edge in edges]
-            for i, value in enumerate(shortest):
-                if value is None:
-                    self.error(
-                        ("profile", "sequence", "dwellEdges", i),
-                        "is not an ISO 8601 duration",
-                        "write a duration such as PT1H or P1D",
-                    )
-                    return
-                if i and value <= longest[i - 1]:  # type: ignore[operator]
-                    self.error(
-                        ("profile", "sequence", "dwellEdges", i),
-                        "dwellEdges must strictly increase",
-                        "list each duration once, from the shortest to the longest",
-                    )
-                    return
+            self._dwell_edges(edges)
+
+    def _dwell_edges(self, edges: List[Any]) -> None:
+        # A month or a year has no fixed length: each edge must be longer than the one
+        # before it at its shortest against the other at its longest.
+        shortest = [_seconds(edge) for edge in edges]
+        longest = [_seconds(edge, longest=True) for edge in edges]
+        for i, value in enumerate(shortest):
+            if value is None:
+                self.error(
+                    ("profile", "sequence", "dwellEdges", i),
+                    "is not an ISO 8601 duration",
+                    "write a duration such as PT1H or P1D",
+                )
+                return
+            if i and value <= longest[i - 1]:  # type: ignore[operator]
+                self.error(
+                    ("profile", "sequence", "dwellEdges", i),
+                    "dwellEdges must strictly increase",
+                    "list each duration once, from the shortest to the longest",
+                )
+                return
 
     def _window(self) -> None:
         window = _mapping(self.profile.get("window"))
@@ -691,6 +701,26 @@ class _Expose:
             if isinstance(sequence.get(key), str):
                 yield ("profile", "sequence", key), sequence[key]
 
+    def _masked(self, source_policy: Mapping[str, Any]) -> None:
+        """Refuse each column the profile reads (``entity`` aside) that the source masks
+        before it lands (``policy.privacy.masking``)."""
+        masked = {
+            rule.get("column")
+            for rule in _list(_mapping(source_policy.get("privacy")).get("masking"))
+            if isinstance(rule, Mapping) and isinstance(rule.get("column"), str)
+        }
+        reported: Set[str] = set()
+        for where, name in self._read():
+            if name in masked and name not in reported:
+                reported.add(name)
+                self.error(
+                    where,
+                    f"{name!r} is masked on the source before it lands, so its stored values "
+                    "are stand-ins (digests, tokens, distorted values) the profile would "
+                    "publish as labels, buckets or sums",
+                    "leave the column out of the profile, or profile it as the entity",
+                )
+
     def _readers(self) -> Optional[Dict[str, "_Who"]]:
         """Who reads this profile, ``{principal as written: who it is}``: its
         ``policy.authz.readers`` and ``writers``, and the principal of every ``accessPolicy``
@@ -699,7 +729,7 @@ class _Expose:
         rows, never columns). Each is also what the profile's ``binding.principals`` maps it
         to. ``None`` when any of that cannot be read as written, which refuses every
         restricted column."""
-        from fluid_build.providers._access_grants import ReaderRuleError, read_grant_scope
+        from fluid_build.providers._access_grants import ReaderRuleError
 
         try:
             mapping = _principal_map(self.expose)
@@ -724,6 +754,20 @@ class _Expose:
             return found
         if not isinstance(grants, list):
             return None
+        found.update(
+            (written, who)
+            for written, who in self._grant_readers(grants, mapping).items()
+            if written not in found
+        )
+        return found
+
+    def _grant_readers(
+        self, grants: List[Any], mapping: Mapping[str, Tuple[str, ...]]
+    ) -> Dict[str, "_Who"]:
+        """The principal of every ``accessPolicy`` grant that may reach this profile."""
+        from fluid_build.providers._access_grants import read_grant_scope
+
+        grantees: Dict[str, _Who] = {}
         expose_id = self.expose.get("exposeId")
         for grant in grants:
             if not isinstance(grant, Mapping):
@@ -737,8 +781,8 @@ class _Expose:
             scope = read_grant_scope(resources)
             # A grant whose scope cannot be read may reach this expose: count its principal.
             if scope.covers(expose_id) or scope.unevaluable:
-                found.setdefault(principal.strip(), _who(principal, mapping))
-        return found
+                grantees.setdefault(principal.strip(), _who(principal, mapping))
+        return grantees
 
     def _restrictions(self, columns: Mapping[str, str]) -> None:
         """Refuse each column the profile reads (``entity`` aside: it is only counted) that
@@ -752,22 +796,7 @@ class _Expose:
         from fluid_build.providers._access_grants import ReaderRuleError
 
         source_policy = _mapping(self.source.get("policy"))
-        masked = {
-            rule.get("column")
-            for rule in _list(_mapping(source_policy.get("privacy")).get("masking"))
-            if isinstance(rule, Mapping) and isinstance(rule.get("column"), str)
-        }
-        reported: Set[str] = set()
-        for where, name in self._read():
-            if name in masked and name not in reported:
-                reported.add(name)
-                self.error(
-                    where,
-                    f"{name!r} is masked on the source before it lands, so its stored values "
-                    "are stand-ins (digests, tokens, distorted values) the profile would "
-                    "publish as labels, buckets or sums",
-                    "leave the column out of the profile, or profile it as the entity",
-                )
+        self._masked(source_policy)
         authz = _mapping(source_policy.get("authz"))
         raw = authz.get("columnRestrictions")
         if not isinstance(raw, list) or not raw:
@@ -892,6 +921,14 @@ def provider_refusals(contract: Any) -> List[Finding]:
         if isinstance(expose.get("exposeId"), str):
             profiles.setdefault(expose["exposeId"], index)
         found.extend(_binding_refusals(index, _mapping(expose.get("binding"))))
+    found.extend(_build_refusals(contract, profiles))
+    return found
+
+
+def _build_refusals(contract: Mapping[str, Any], profiles: Mapping[str, int]) -> List[Finding]:
+    """A build that names a profile among its outputs or its stages', or, beside a
+    profile, declares no outputs: either would land rows in the profile's location."""
+    found: List[Finding] = []
     for b, build in enumerate(_list(contract.get("builds"))):
         if not isinstance(build, Mapping):
             continue

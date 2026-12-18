@@ -9,7 +9,7 @@ the numbers are written to the port's binding as profile states. :func:`lint_con
 the check ``fluid validate`` runs on the declarations: the rules the JSON Schema cannot
 state, each naming its field, the rule and the fix, and never a data value.
 
-Standard library only, imported by ``fluid validate`` when it runs, never by ``fluid --help``.
+No third-party import; imported by the commands that read a contract, never by ``fluid --help``.
 """
 
 from __future__ import annotations
@@ -27,26 +27,14 @@ from ._lint import (
     provider_refusals,
 )
 
-#: The first schema that carries the kind (a preview: ``PREVIEW_VERSIONS``).
-FIRST_VERSION = (0, 7, 7)
-
-
-def _version(contract: Mapping[str, Any]) -> tuple:
-    parts = str(contract.get("fluidVersion") or "").strip().split(".")
-    if len(parts) != 3 or not all(part.isdigit() for part in parts):
-        return ()
-    return tuple(int(part) for part in parts)
-
 
 def lint_contract(contract: Any) -> List[Finding]:
     """The data profile findings for ``contract``; none below 0.7.7, where the schema
-    refuses the kind and the block and says to declare 0.7.7 as the ``fluidVersion``."""
-    if not isinstance(contract, Mapping):
-        return []
-    version = _version(contract)
-    if not version or version < FIRST_VERSION:
-        return []
-    return lint(contract)
+    refuses the kind and the block and says to declare 0.7.7 as the ``fluidVersion``
+    (the version rule is the data rules', ``fluid_build.data_rules.rules_apply``)."""
+    from fluid_build.data_rules import rules_apply
+
+    return lint(contract) if rules_apply(contract) else []
 
 
 def is_profile(expose: Any) -> bool:
@@ -67,7 +55,6 @@ def without_profiles(contract: Any) -> Any:
 
 
 __all__ = [
-    "FIRST_VERSION",
     "KIND",
     "PROFILE_BINDING_KEYS",
     "PROFILE_LOCATION_KEYS",

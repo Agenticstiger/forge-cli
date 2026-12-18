@@ -475,3 +475,18 @@ def test_no_guess_lands_a_build_in_a_profile():
     doc["exposes"].reverse()
     ctx = SimpleNamespace(contract=doc, build_id="not_listed")
     assert landed_expose(ctx).get("kind") != "data_profile"
+
+
+def test_fluid_test_reads_a_kind_of_any_shape():
+    validator = ContractValidator.__new__(ContractValidator)
+    validator.provider_name = "local"
+    validator.check_data = False
+    validator.report = ValidationReport(
+        contract_path="c.yaml",
+        contract_id="library.circulation.loans",
+        contract_version="1.0.0",
+        validation_time=datetime.now(),
+        duration=0,
+    )
+    expose = dict(_base()["exposes"][0], kind=["table"])
+    validator._validate_single_expose(expose, 0)
