@@ -26,8 +26,9 @@ holds the account's credentials. What it adds to running the live test files by 
 * each file of each tier must contribute a passing test;
 * the sweep runs last, also after a failure or an interrupt, drops what carries the run's
   family and that the session role owns, then lists the whole family again, whoever owns it:
-  anything left fails the gate. ``--sweep-only`` refuses an admin role, like the gate itself,
-  and must run as the role that made the objects;
+  anything left fails the gate. Every sweep, the one that ends a run and ``--sweep-only``,
+  checks its own session first and refuses an admin role, like the gate itself, before it
+  drops anything; it must run as the role that made the objects;
 * a report (commit, versions, per-tier counts, sweep) is written under
   ``build/snowflake-live-gate/<run>/``. It holds no credential and no account id.
 
@@ -39,8 +40,10 @@ and are not meant to be shared.
 
 A run that is not the whole gate is called ``partial``, not ``passed`` (and still exits 0 when
 everything it ran passed): ``--tier`` that leaves a tier out, arguments after ``--``, and
-``--allow-skips``. The report records ``selected_tiers``, ``all_tiers``, ``pytest_args``,
-``allow_skips`` and ``allow_dirty``, and a line starting ``options:`` names them at the start.
+``--allow-skips``, and ``--allow-dirty`` on a tree with uncommitted changes (or one whose git
+state could not be read), since the report names a commit the tree does not match. The report
+records ``selected_tiers``, ``all_tiers``, ``pytest_args``, ``allow_skips`` and ``allow_dirty``,
+and a line starting ``options:`` names them at the start.
 The report directory is private to its owner (mode 0700).
 
 Ctrl-C, SIGTERM and a closed terminal (SIGHUP) stop the running tier with its whole process
@@ -981,7 +984,11 @@ def sweep_family(
         return result
     problems: List[str] = []
     try:
-        role = _session_role(conn)
+        # The sweep drops with this session's authority, whatever the gate checked at its start.
+        role, unsafe = check_session_role(conn)
+        if unsafe:
+            result.error = "; ".join(unsafe) + "; nothing was dropped"
+            return result
         for kind in _KINDS:
             _drop_owned(conn, family, role, kind, result, problems)
         # What is left counts the whole family, whoever owns it: an object this role may not
@@ -1226,6 +1233,7 @@ def _partial_reasons(
     tiers: Sequence[Tier],
     selected: Sequence[Tier],
     pytest_args: Sequence[str],
+    facts: Mapping[str, Any],
 ) -> List[str]:
     """Why this run proves less than the whole gate (empty for a full default run)."""
     reasons = []
@@ -1235,6 +1243,10 @@ def _partial_reasons(
         reasons.append("extra pytest arguments")
     if args.allow_skips:
         reasons.append("skips allowed")
+    # The report names a commit; a tree that differs from it (or whose state could not be read)
+    # proves nothing about that commit, so a run that was let through is never a pass.
+    if facts.get("dirty") is not False and args.allow_dirty:
+        reasons.append("uncommitted changes" if facts.get("dirty") else "git state unknown")
     return reasons
 
 
@@ -1373,7 +1385,7 @@ def _conclude(ctx: _Run, outcome: _Outcome) -> _Verdict:
         and all(r.ok for r in outcome.results)
         and len(outcome.results) == len(ctx.selected)
     )
-    reasons = _partial_reasons(ctx.args, ctx.tiers, ctx.selected, ctx.pytest_args)
+    reasons = _partial_reasons(ctx.args, ctx.tiers, ctx.selected, ctx.pytest_args, ctx.facts)
     if not (tests_ok and sweep.clean):
         verdict = "failed"
     else:

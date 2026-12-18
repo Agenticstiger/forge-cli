@@ -93,9 +93,11 @@ refuses to start without it. One file runs alone with
 
 What the gate says about a run:
 
-- `passed` is for the whole gate only. A run narrowed with `--tier`, with arguments after
-  `--`, or with `--allow-skips` ends in `partial` and names why, for example
-  `partial (tiers policy, cli; extra pytest arguments; skips allowed)`. The exit code is still 0
+- `passed` is for the whole gate only, on a clean tree. A run narrowed with `--tier`, with
+  arguments after `--`, or with `--allow-skips`, or one let through with `--allow-dirty` on a
+  tree with uncommitted changes, ends in `partial` and names why, for example
+  `partial (tiers policy, cli; extra pytest arguments; skips allowed)` or
+  `partial (uncommitted changes)`. The exit code is still 0
   when everything that ran passed. A line starting `options:` at the start of the run lists the
   non-default options, which also shows a stray `ARGS` that `make` took from the environment.
   `report.json` records `selected_tiers`, `all_tiers`, `pytest_args`, `allow_skips` and
@@ -110,7 +112,7 @@ What the gate says about a run:
   run's family, also one that another role owns: that object is reported as not dropped, and
   the gate does not say "nothing left". Run `--sweep-only FLUID_GATE_<run>` as the role that
   made the objects.
-- The gate and `--sweep-only` refuse an admin role, also one that reaches the session through a
+- The gate and every sweep, including the one that ends a run and `--sweep-only`, refuse an admin role, also one that reaches the session through a
   grant or a default secondary role (use a test user that holds none of them, or turn off the
   user's default secondary roles).
 - Exit codes, in the order they win: 2 the gate could not start, 3 the sweep left objects or
