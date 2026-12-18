@@ -287,13 +287,41 @@ def _build_column(col: Mapping[str, Any]) -> ColumnPayload:
     )
 
 
+def _published_contract(contract: Mapping[str, Any]) -> Dict[str, Any]:
+    """The contract as a catalog may hold it: builds by allow-list, every other block without
+    what names or holds a credential or a connection (``providers/_export_safety``).
+
+    A catalog is a metadata store. A build's connection (host, user, password, a URL with
+    userinfo) is how the pipeline reaches its source, not metadata about the product, and the
+    contract may hold a resolved value there.
+    """
+    from fluid_build.providers._export_safety import (
+        DROP,
+        carried_builds,
+        report_left_out,
+        strip_internal,
+    )
+
+    dropped = [0]
+    out: Dict[str, Any] = {}
+    for key, value in dict(contract).items():
+        if key == "builds":
+            kept = carried_builds(value, dropped)
+            if kept:
+                out[key] = kept
+            continue
+        reduced = strip_internal(value, dropped)
+        if reduced is not DROP:
+            out[key] = reduced
+    report_left_out("the FLUID spec a catalog holds", dropped[0])
+    return out
+
+
 def _render_fluid_yaml(contract: Mapping[str, Any]) -> Optional[str]:
     try:
         import yaml as _yaml
 
-        # ``dict(contract)`` defends against ``Mapping`` subclasses that
-        # PyYAML's default representer doesn't know about.
-        return _yaml.safe_dump(dict(contract), sort_keys=False)
+        return _yaml.safe_dump(_published_contract(contract), sort_keys=False)
     except Exception as exc:  # noqa: BLE001
         LOG.warning("Failed to render FLUID YAML for canonical payload: %s", exc)
         return None

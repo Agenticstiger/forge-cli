@@ -24,8 +24,34 @@ from typing import Any, Callable, Dict, List, Mapping
 # Shared with the ODCS mapper pipeline so both spell the product-name
 # ``customProperties`` key identically; see the stamp at the end of
 # ``_build_data_contract_odcs``.
+from fluid_build.providers._export_safety import (
+    DROP,
+    carried_builds,
+    report_left_out,
+    strip_internal,
+)
 from fluid_build.providers.odcs.mappers.metadata import FLUID_PRODUCT_NAME_PROPERTY
 from fluid_build.util.contract import get_contract_version
+
+
+def _published_location(location: Mapping[str, Any]) -> Dict[str, Any]:
+    """The binding location fields a published server may carry.
+
+    A value that is empty or a template is left out, as it always was. So is what the export
+    rule of ``providers/_export_safety`` leaves out of a binding's location: a string that holds
+    a credential (userinfo in a URL, a ``{{ secret.* }}`` placeholder, anything the shared
+    redactor masks), a ``user@host`` entry, a value with an ``@`` in it other than a leading
+    stage, and a key that names a secret. The ODCS export reads a binding by the same rule, so
+    the two documents agree about one binding.
+    """
+    wanted = {
+        key: value for key, value in location.items() if value and not str(value).startswith("{{")
+    }
+    dropped = [0]
+    kept = strip_internal(wanted, dropped, in_location=True)
+    report_left_out("the servers of a Data Mesh Manager contract", dropped[0])
+    return {} if kept is DROP else kept
+
 
 _STATUS_MAP: Dict[str, str] = {
     "draft": "draft",
@@ -160,9 +186,7 @@ def _build_data_contract_odcs(
                 srv["type"] = _PROVIDER_TYPE_MAP.get(provider.lower(), provider.title()).lower()
             location = binding.get("location", {})
             if isinstance(location, dict):
-                for k, v in location.items():
-                    if v and not str(v).startswith("{{"):
-                        srv[k] = v
+                srv.update(_published_location(location))
             _add_databricks_catalog(srv)
             fmt_val = binding.get("format")
             if fmt_val:
@@ -207,9 +231,9 @@ def _build_data_contract_odcs(
     if isinstance(labels, dict):
         for k, v in labels.items():
             custom_props.append({"property": k, "value": v})
-    builds = fluid.get("builds", {})
-    if isinstance(builds, (dict, list)) and builds:
-        custom_props.append({"property": "builds", "value": builds})
+    published_builds = carried_builds(fluid.get("builds"))
+    if published_builds:
+        custom_props.append({"property": "builds", "value": published_builds})
 
     # Name the owning product without ODCS ``dataProduct``, which this builder
     # used to fill with the product id. Bitol deprecated that field in v3.1.0
@@ -378,10 +402,7 @@ def _build_data_contract_dcs(
 
             location = binding.get("location", {})
             if isinstance(location, dict):
-                # Copy location fields, skip template vars
-                for k, v in location.items():
-                    if v and not str(v).startswith("{{"):
-                        server_entry[k] = v
+                server_entry.update(_published_location(location))
 
             fmt_val = binding.get("format")
             if fmt_val:
@@ -434,10 +455,10 @@ def _build_data_contract_dcs(
         dc["quality"] = quality
 
     # Builds metadata (if present)
-    builds = fluid.get("builds", {})
-    if isinstance(builds, dict) and builds:
+    published_builds = carried_builds(fluid.get("builds"))
+    if published_builds:
         dc["custom"] = dc.get("custom", {})
-        dc["custom"]["builds"] = builds
+        dc["custom"]["builds"] = published_builds
 
     # Governance tags & labels as custom metadata
     tags = fluid.get("tags", [])
