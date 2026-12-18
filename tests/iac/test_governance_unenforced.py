@@ -208,7 +208,15 @@ def test_generate_iac_refuses_it_and_writes_no_module(tmp_path, capsys, target):
 
 
 @pytest.mark.parametrize("target", CLOUDS)
-def test_apply_refuses_it_before_anything_is_planned_on_the_cloud(tmp_path, capsys, target):
+def test_apply_refuses_it_before_anything_is_planned_on_the_cloud(
+    tmp_path, capsys, monkeypatch, target
+):
+    from fluid_build.iac import runner
+
+    # The refusal comes from the emitter, which runs after apply has found `tofu`: stand in
+    # for the binary, so the test reads the same on a machine without it. Nothing is run.
+    monkeypatch.setattr(runner, "tofu_path", lambda: "/usr/bin/tofu")
+    monkeypatch.setattr(runner, "require_tofu_version", lambda: None)
     path = _write(tmp_path, _with_row_level(target))
     code = main(["apply", path, "--mode", "dry-run", "--yes"])
     assert code != 0
