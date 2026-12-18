@@ -39,6 +39,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
+from fluid_build.cli._common import CLIError, print_cli_error_to_stderr, write_report
 from fluid_build.cli.console import cprint, cprint_json
 from fluid_build.cli.console import error as console_error
 from fluid_build.cli.console import warning as console_warning
@@ -206,6 +207,8 @@ def _export_bitol(
     provider = BitolOdpsProvider()
     provider.strict_validation = bool(validate_strict)
 
+    from fluid_build.util.own_files import OwnFileRefused
+
     try:
         bundle = provider.render(
             contract,
@@ -213,6 +216,10 @@ def _export_bitol(
             out_dir=out_dir,
             fmt=fmt,
         )
+    except OwnFileRefused as refused:  # a folder link that leads outside the working folder
+        from fluid_build.cli.security import output_path_leads_outside
+
+        raise output_path_leads_outside(refused, out_dir or out) from None
     except Exception as e:
         logger.error("opds_export_failed", extra={"error": str(e), "spec": SPEC_BITOL_1_0_0})
         console_error(f"Error exporting to Bitol ODPS: {e}")
@@ -270,12 +277,11 @@ def _export_odps_v4_1(
             else:
                 cprint_json(json.dumps(result, ensure_ascii=False))
         else:
-            path = Path(out_path)
-            if path.parent and str(path.parent) not in ("", "."):
-                path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump(result, fh, indent=2, ensure_ascii=False)
-                fh.write("\n")
+            text = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
+            try:
+                write_report(out_path, text)
+            except CLIError as refused:  # a folder link that leads outside the working folder
+                return print_cli_error_to_stderr(refused)
             cprint(f"✓ Exported to Open Data Product Specification v4.1: {out_path}")
             cprint(f"  Specification: {ODPS_4_1_SPEC_URL}")
         return 0
@@ -375,15 +381,12 @@ def cmd_opds_import(args: argparse.Namespace, logger: logging.Logger) -> int:
 
     if out and out != "-":
         out_path = Path(out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
         if fmt == "json":
-            out_path.write_text(json.dumps(fluid, indent=2, ensure_ascii=False), encoding="utf-8")
+            write_report(out, json.dumps(fluid, indent=2, ensure_ascii=False))
         else:
             import yaml
 
-            out_path.write_text(
-                yaml.dump(fluid, default_flow_style=False, sort_keys=False), encoding="utf-8"
-            )
+            write_report(out, yaml.dump(fluid, default_flow_style=False, sort_keys=False))
         cprint(f"✓ Imported {in_path} → {out_path}")
     else:
         if fmt == "json":

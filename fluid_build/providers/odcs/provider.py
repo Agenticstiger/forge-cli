@@ -205,7 +205,7 @@ class OdcsProvider(BaseProvider):
         :mod:`~fluid_build.providers._path_safety` gate; a schema-valid
         exposeId is unchanged, so the canonical filenames are preserved.
         """
-        from fluid_build.providers._path_safety import safe_output_path
+        from fluid_build.providers._path_safety import safe_output_name
 
         results: List[Tuple[str, Dict[str, Any]]] = []
         for expose in fluid.get("exposes", []) or []:
@@ -217,7 +217,7 @@ class OdcsProvider(BaseProvider):
                 continue
             out_path = None
             if out_dir is not None:
-                out_path = safe_output_path(
+                out_path = safe_output_name(
                     out_dir, f"product.odcs.{eid}", f".{fmt}", fallback="product.odcs"
                 )
             results.append((eid, self.render(fluid, out=out_path, fmt=fmt, expose_id=eid)))

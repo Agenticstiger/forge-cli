@@ -88,3 +88,20 @@ def safe_output_path(out_dir: Any, stem: Any, suffix: str, *, fallback: str = "p
     is never document-controlled.
     """
     return contained_path(Path(out_dir), f"{safe_filename_stem(stem, fallback)}{suffix}")
+
+
+def contained_name(out_dir: Path, filename: str) -> Path:
+    """``out_dir / filename`` as named, once :func:`contained_path` has proven
+    it resolves inside ``out_dir``.
+
+    For a writer that reaches the file itself without following a link
+    (``util/own_files``): a folder link on the way to ``out_dir`` is then
+    judged by that writer's rule, which the resolved path would hide.
+    """
+    contained_path(out_dir, filename)
+    return Path(out_dir) / filename
+
+
+def safe_output_name(out_dir: Any, stem: Any, suffix: str, *, fallback: str = "product") -> Path:
+    """:func:`safe_output_path`, as named: see :func:`contained_name`."""
+    return contained_name(Path(out_dir), f"{safe_filename_stem(stem, fallback)}{suffix}")

@@ -3241,29 +3241,30 @@ def _run_split(contract: Path, parts: str) -> None:
 def test_i34_an_interrupt_just_as_the_root_is_opened_puts_the_root_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """C1, the open: ``open(root, "wb")`` empties the root before it returns, and
-    the flag that sent the take-back to it was set after that. An interrupt just
-    then left the contract empty. The root is now put back whenever its bytes
-    differ, from the moment the write reaches it."""
-    import builtins
-
-    from fluid_build.cli import split as split_command
+    """C1, the open: the write empties the root before it writes it, and the flag
+    that sent the take-back to it was set after that. An interrupt just then left
+    the contract empty. The root is now put back whenever its bytes differ, from
+    the moment the write reaches it."""
+    from fluid_build.util import own_files
 
     pair = make_pair(tmp_path, SPLIT_ALL_FILES)
     before = digest(tmp_path)
+    real_write = own_files.write_bytes
+    cut: List[Path] = []
 
-    def emptied_then_interrupted(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
-        handle = builtins.open(file, mode, *args, **kwargs)
-        if mode == "wb" and Path(file) == pair.split_contract:
-            handle.close()
+    def emptied_then_interrupted(path: Any, data: bytes, **kwargs: Any) -> None:
+        if not cut and Path(path) == pair.split_contract:
+            cut.append(Path(path))
+            real_write(path, b"", **kwargs)
             raise KeyboardInterrupt
-        return handle
+        real_write(path, data, **kwargs)
 
-    monkeypatch.setattr(split_command, "open", emptied_then_interrupted, raising=False)
+    monkeypatch.setattr(own_files, "write_bytes", emptied_then_interrupted)
 
     with pytest.raises(KeyboardInterrupt):
         _run_split(pair.split_contract, "builds,exposes")
 
+    assert cut == [pair.split_contract]
     assert pair.split_contract.read_bytes() == SPLIT_ALL.encode("utf-8")
     assert digest(tmp_path) == before
 

@@ -271,8 +271,9 @@ def write_json(path: str, obj: Any) -> None:
 
 
 def write_report(path: str, text: str, *, atomic: bool = False) -> None:
-    """Write a report at ``path`` where it is named: a link at the name is replaced, never
-    written through, and an existing report is written in place (``util/own_files``).
+    """Write a report, or another file an operator names, at ``path`` where it is named: a link
+    at the name is replaced, never written through, and an existing file is written in place
+    (``util/own_files``).
     ``atomic`` writes a new file under a name no one can know in advance and renames it over
     the name instead, so a reader never sees half of it.
 
@@ -289,6 +290,24 @@ def write_report(path: str, text: str, *, atomic: bool = False) -> None:
 
         raise output_path_leads_outside(refused, path) from None
     write_text(path, text, atomic=atomic)
+
+
+def check_output_folders(*paths: Optional[str]) -> None:
+    """Refuse, before any file is written, the first of ``paths`` whose folder
+    :func:`write_report` would refuse: a link on the way, below the working folder, that leads
+    outside it. Nothing is made; ``None`` is skipped. For a command that writes several files,
+    so a refusal leaves none of them behind."""
+    from fluid_build.util.own_files import OwnFileRefused, check_folder
+
+    for path in paths:
+        if path is None:
+            continue
+        try:
+            check_folder(path)
+        except OwnFileRefused as refused:
+            from .security import output_path_leads_outside
+
+            raise output_path_leads_outside(refused, path) from None
 
 
 def read_json(path: str) -> Any:

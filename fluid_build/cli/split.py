@@ -29,6 +29,7 @@ import argparse
 import functools
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Any, Callable, Collection, Dict, Iterable, List, Optional, Sequence, Tuple, Union
@@ -113,9 +114,11 @@ def _load_contract(path: str) -> Dict[str, Any]:
 def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     from fluid_build.cli.forge_contract_fragments import fragment_sites, parse_parts
 
-    contract_path = Path(args.contract)
+    # ``..`` is taken as written, as forge's own files take it (``util/own_files``), so the
+    # check, every file split reads and writes, and its take-back name the same place.
+    contract_path = Path(os.path.normpath(args.contract))
     dry_run = args.dry_run
-    out_dir = Path(args.out) if args.out else contract_path.parent
+    out_dir = Path(os.path.normpath(args.out)) if args.out else contract_path.parent
 
     try:
         parts = parse_parts(getattr(args, "parts", None) or "")
@@ -208,13 +211,22 @@ def _print_dry_run(contract: Dict[str, Any], parts: Sequence[str], taken: Collec
 
 def _unsafe_target(out_dir: Path, root_out: Path, rel_paths: Iterable[str]) -> Optional[str]:
     """Why the split cannot be written where it goes, if it cannot: a symlink at
-    the root's name, or a symlinked directory on the way to a fragment, where a
-    file written would land outside the output directory. Checked before the
-    dry run lists anything, and again before the first write."""
+    the root's name, a directory on the way to the output directory, below the
+    folder split runs in, that is a symlink leading outside it (the rule of
+    ``util/own_files``, which writes the root), or a symlinked directory on the
+    way to a fragment, where a file written would land outside the output
+    directory. Checked before the dry run lists anything, and again before the
+    first write."""
+    from fluid_build.util.own_files import OwnFileRefused, check_folder
+
     if root_out.is_symlink():
         # open(..., "w") would write through it, a dangling one included, and the
         # undo could only remove the link, leaving the written file where it points.
         return f"{root_out} is a symlink; split writes no file through one"
+    try:
+        check_folder(root_out)
+    except OwnFileRefused as refused:
+        return str(refused)
     for rel_path in rel_paths:
         link = _symlink_on_the_way(out_dir, rel_path)
         if link is not None:
@@ -347,6 +359,7 @@ def _write_checked(
     back too, and raised again.
     """
     from fluid_build.loader import compose_contract
+    from fluid_build.util.own_files import write_bytes
 
     unsafe = _unsafe_target(out_dir, root_out, fragments)
     if unsafe:
@@ -367,11 +380,11 @@ def _write_checked(
                 written.append(target)
                 handle.write(encoded)
         _make_dirs(root_out.parent, made)
-        # Before the open, not after it: open() truncates the root before it
-        # returns, so an interrupt that comes just then finds it empty.
+        # Before the write, not after it: the root is truncated before it is
+        # written, so an interrupt that comes just then finds it empty. It is
+        # written in place, never through a link put at its name meanwhile.
         root_reached = True
-        with open(root_out, "wb") as handle:
-            handle.write(root_data)
+        write_bytes(root_out, root_data)
         if compose_contract(root_out).document != before:
             raise ValueError("the split contract does not compose to the original one")
     except Exception as exc:  # every failure is taken back
@@ -471,11 +484,14 @@ def _why(exc: BaseException) -> str:
 
 def _put_back(root: Path, original: Optional[bytes]) -> None:
     """``root`` as it was before the split: ``original`` written back when its
-    bytes differ from it, or removed when there was none."""
+    bytes differ from it, or removed when there was none. A link put at its
+    name is replaced, not written through."""
+    from fluid_build.util.own_files import write_bytes
+
     if original is None:
         root.unlink(missing_ok=True)
-    elif not root.is_file() or root.read_bytes() != original:
-        root.write_bytes(original)
+    elif root.is_symlink() or not root.is_file() or root.read_bytes() != original:
+        write_bytes(root, original)
 
 
 def _make_dirs(directory: Path, made: List[Path]) -> None:

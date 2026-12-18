@@ -47,7 +47,7 @@ try:
 except ImportError:
     RICH_AVAILABLE = False
 
-from ._common import CLIError
+from ._common import CLIError, print_cli_error_to_stderr, write_report
 from .console import cprint
 
 # NOTE: ``get_command_center_client`` lives in ``cli._command_center``.
@@ -842,8 +842,10 @@ def instantiate_blueprint(args, logger: logging.Logger, api_url: str) -> int:
     # Save to file if requested
     if args.output:
         output_path = Path(args.output)
-        with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(contract, f, indent=2)
+        try:
+            write_report(args.output, json.dumps(contract, indent=2))
+        except CLIError as refused:  # a folder link that leads outside the working folder
+            return print_cli_error_to_stderr(refused)
         console.print(f"\n[green]💾 Saved to: {output_path}[/green]")
 
     # Submit if requested
