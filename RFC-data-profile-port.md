@@ -2,7 +2,8 @@
 
 | | |
 |---|---|
-| Status | Proposed (2026-11-08) |
+| Status | Accepted, partly built (2026-12-17; proposed 2026-11-08) |
+| Built | Step 1 of the delivery plan: the kind and the `profile` block in schema 0.7.7, and the rules below in `fluid validate` (`fluid_build/data_profile/`). Steps 2 to 4 (the state format and its announcement, the reference profiler, the check in `fluid verify`) are not built. |
 | Target schema | 0.7.7 (the open preview, per `schema_manager.PREVIEW_VERSIONS`) |
 | Scope | `$defs.expose` (one new kind and one kind block), the validator, the ODPS and ODCS exporters, the OpenLineage emitter. User docs go to forge_docs. |
 | Related | Companion FLUX RFC (Agenticstiger/flux) that reads a Playback's source through this port. `RFC-packaging-modes.md` for the preview lifecycle. |
@@ -320,28 +321,32 @@ Cross-mesh consumers pin `upstreamDigest` as today. Because refreshes do not mov
 
 1. `kind: data_profile` without a `profile` block, a `version` or a `profile.window`, or a `profile` block on any other kind.
 2. `profile.source` that is not an exposeId of this contract, names another `data_profile`, or has no `contract.schema`.
-3. A profiled column missing from the source schema.
+3. A column the profile reads (`columns`, `groupBy`, `pairs`, `entity`, `window.column`, `sequence.time`) missing from the source schema, a column profiled twice, a `range` column that is not numeric, a `category` column that is not text, or a window or sequence time column that is not a date or timestamp.
 4. A `range` column without at least two strictly increasing decimal-string `edges`, edges that are not multiples of its `resolution`, or no `resolution` while `moments` is declared.
 5. `moments` or `quantiles` declared with no `range` column, `quantiles` without `profile.quantiles`, or a `pairs` entry that is not two `range` columns.
 6. `transitions` or `dwell` without `entity` and `sequence`, `dwell` without `dwellEdges`, or a `sequence.activity` that is not a `category` column in `columns`.
 7. A `groupBy` column that is not a `category` column of the profile, or more than two of them.
 8. `minCellSize` missing or below 5, or `maxDominance` outside (0, 1).
-9. A `category` domain on a `pii` or `phi` source column, or any column the profile reads, other than `entity`, that the source restricts for a profile reader.
+9. A `category` domain on a `pii` or `phi` source column, or any column the profile reads, other than `entity`, that the source restricts for a profile reader: a `deny` or `mask` restriction that names the reader, or an `allow` restriction that does not. The profile's readers are its `policy.authz.readers` and the principal of every `accessPolicy` read grant that may reach it, with or without conditions; when they cannot be read as written, every restricted column is refused.
 10. `mode: snapshot` with neither `noise` nor `differencing: accepted`.
 11. `noise` with a non-positive `epsilon`, `gaussian` without `delta`, a `budget.epsilon` below `epsilon`, or `entity` set without `maxRowsPerEntity`.
 12. A `contract` block on a `data_profile` expose: the state format is fixed by the spec.
 13. `mode: tumbling` without `window.column` or `window.length`, or with a `qos.freshnessSLO` that is not longer than `window.length`.
 14. `announce: summary` together with `mode: snapshot`, `noise` or `differencing: accepted`.
+15. An `entity` that the profile also publishes, through `columns`, `groupBy`, `pairs` or `sequence.activity`.
+16. Fields one mode or kind does not use: `window.column` or `window.length` on a snapshot, `edges` or `resolution` on a `category` column, `delta` with `laplace`.
 
-It also warns when one contract declares two profiles of the same source, because their published sums can combine like the margins of one larger table (see Limits).
+It also warns when one contract declares two profiles of the same source, because their published sums can combine like the margins of one larger table (see Limits), and when `profile.quantiles` or `sequence` is declared without the family that uses it.
+
+The schema holds the shape (required fields, enums, decimal-string patterns, bounds such as rule 8); the rules it cannot state are checked by `fluid validate`, under the `contract_data_profile` event.
 
 ## Compatibility and rollback
 
-The change is additive and lands only in the 0.7.7 preview: one enum value, one optional block, and an if/then that ties them together. Two existing constraints become conditional on the kind. `contract` is required on every expose today, and `$defs.exposeContract` requires `schema` or `openapiRef` through an `anyOf`. Both move into an if/then on the expose that applies to every kind except `data_profile`, so each existing kind accepts exactly what it accepts today, and a golden test over every fixture contract pins that. Stable 0.7.6 is unchanged, untagged contracts never default to a preview version, and so no existing contract's digest, bundle or plan moves.
+The change is additive and lands only in the 0.7.7 preview: one enum value, one optional block, and an if/then that ties them together. `contract`, required on every expose before, moves into that if/then: every kind except `data_profile` requires it, and `data_profile` requires `profile` and `version` instead. `$defs.exposeContract` keeps its `anyOf` unchanged, since a `data_profile` never has a contract block (rule 12). So each existing kind accepts exactly what it accepts today, and the tests that validate every example and fixture contract pin that. Stable 0.7.6 is unchanged, untagged contracts never default to a preview version, and so no existing contract's digest, bundle or plan moves.
 
-Code that lists expose kinds as a closed set gains one entry: `cli/product_add.py::_EXPOSE_KINDS`, the ODCS physical type map in `providers/odcs/mappers/types.py`, and the ODPS output port writer in `providers/opds/opds.py`, which writes `type: data_profile` and no schema. The ODCS export for a profile expose points at the state schema and carries no columns. Neither export ever carries a state.
+`fluid product-add` refuses `--type data_profile`, since a profile cannot be written as an empty stub. The ODPS 4.1 writer (`providers/opds/opds.py`) writes `type: data_profile` and no fields, and the ODCS export of a profile expose carries no columns and keeps the declaration in `fluidExtras`, so FLUID to ODCS to FLUID loses nothing; it will point at the state schema once step 2 publishes one. Neither export ever carries a state. The ODCS physical type map in `providers/odcs/mappers/types.py` is the import direction and needs no entry.
 
-Two code paths assume every expose has a schema. `fluid validate`'s semantic pass (`cli/contract_validation.py::_validate_single_expose`) reports a missing `schema` as an error today; it learns that a `data_profile` has none and checks the `profile` block instead. `fluid plan` and `fluid apply` would treat a profile's binding like a `file` expose's: they provision the location and the grants, and create no table.
+Two code paths assumed every expose has a schema. `fluid test`'s pass (`cli/contract_validation.py::_validate_single_expose`) reported a missing `schema` as an error; it no longer asks a `data_profile` for one, and `fluid validate` checks the `profile` block. `fluid plan` and `fluid apply` treat a profile's binding like a `file` expose's: the AWS and GCP emitters provision the bucket and the grants and create no table, and the Databricks emitter, which creates tables only, refuses the kind.
 
 Rollback is deleting the expose. Inside the contract only `accessPolicy` grants that point at it by JSONPath refer to it. Outside, its consumers fail validation the way they would for any removed expose, which is the right signal. If review withdraws the kind before 0.7.7 goes stable, only contracts that opted into the preview and used it are affected.
 

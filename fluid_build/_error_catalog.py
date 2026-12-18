@@ -1041,6 +1041,14 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ["Run 'fluid validate' on the contract first; --type must be source|exposure|dq"],
         None,
     ),
+    "product_add_data_profile": (
+        [
+            "A data_profile expose names its source, columns, statistic families and minimum "
+            + "cell size, so product-add cannot write one: add it to exposes[] by hand",
+            "Run 'fluid validate' on the contract after adding it; it names every field to fix",
+        ],
+        None,
+    ),
     "product_add_expose_not_found": (
         [
             "The --expose target does not exist in the contract — list exposes with 'fluid status'",
@@ -1929,6 +1937,14 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_data_profile": (
+        [
+            "Fix the field the message names: a kind data_profile expose has a profile block "
+            + "and no contract, reads only columns its source declares and its readers may "
+            + "read, and declares noise or differencing: accepted for a snapshot window",
+        ],
+        "validate",
+    ),
     "contract_dq_condition": (
         [
             "Fix the dq rule of type condition the message names: check, when and every summary "
@@ -2178,6 +2194,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_packaging": _VERBOSE,
     "contract_semantics": _VERBOSE,
     "contract_data_rules": _VERBOSE,
+    "contract_data_profile": _VERBOSE,
     "contract_dq_condition": _VERBOSE,
     "contract_quality_expression": _VERBOSE,
     "contract_reference_unresolved": _VERBOSE,

@@ -221,6 +221,10 @@ def _add_exposure(contract: Dict[str, Any], args) -> Tuple[int, int]:
     exposes: List[Dict[str, Any]] = contract.setdefault("exposes", [])
     before = len(exposes)
 
+    if args.type == "data_profile":
+        # A profile names its source, columns, families and minimum cell size; an empty
+        # stub would be refused by validate, so it is written by hand.
+        raise CLIError(2, "product_add_data_profile", {"exposeId": args.id})
     platform = args.platform or "local"
     kind = args.type if args.type in _EXPOSE_KINDS else "table"
     expose: Dict[str, Any] = {

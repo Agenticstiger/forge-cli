@@ -1463,6 +1463,7 @@ def _run_contract_rules(
 
         # --- Rules about valid data (RFC-data-rules.md, 0.7.7) ---------------
         _data_rules_check(validation_result, contract)
+        _data_profile_check(validation_result, contract)
         _quality_run_check(validation_result, contract)
         _consumer_check(validation_result, contract)
 
@@ -2034,6 +2035,19 @@ def _data_rules_check(validation_result: ValidationResult, contract: Mapping[str
         "invariants, identifier formats, placeholders and shared attributes",
         produce,
     )
+
+
+def _data_profile_check(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
+    """The data profile lint (:mod:`fluid_build.data_profile`): each ``kind: data_profile``
+    expose's ``profile`` block against its source's schema and access rules, and the
+    combinations ``RFC-data-profile-port.md`` refuses. Nothing below 0.7.7. Fails closed."""
+
+    def produce() -> Sequence[Any]:
+        from fluid_build.data_profile import lint_contract
+
+        return lint_contract(contract)
+
+    _report_findings(validation_result, "Data profile", "data_profile declarations", produce)
 
 
 def _report_findings(

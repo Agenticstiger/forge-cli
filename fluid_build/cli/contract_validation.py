@@ -755,8 +755,11 @@ class ContractValidator:
 
         LOG.debug(f"Validating expose: {expose_id}")
 
-        # Validate required fields
-        required_fields = ["id", "type", "binding", "schema"]
+        # Validate required fields. A data_profile has no schema: what it serves is the
+        # profile state format, and ``fluid validate`` checks its profile block.
+        required_fields = ["id", "type", "binding"]
+        if expose.get("type") != "data_profile":
+            required_fields.append("schema")
         for field in required_fields:
             if field not in expose:
                 self.report.add_issue(
