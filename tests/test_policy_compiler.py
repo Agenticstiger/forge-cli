@@ -10,6 +10,7 @@ from fluid_build.policy.compiler import (
     SAFE_GLUE_PERMS,
     SAFE_S3_PERMS,
     SAFE_SNOWFLAKE_PERMS,
+    SnowflakePermissionError,
     _compile_aws_bindings,
     _compile_gcp_bindings,
     _compile_snowflake_bindings,
@@ -328,7 +329,7 @@ class TestSnowflakeIcebergGrants:
         assert "snowflake.table" not in self._types(bindings)
         (warning,) = [w for w in warnings if "'shelf'" in w]
         assert "names no binding.location.database" in warning
-        assert "no Snowflake grant was compiled for user@example.com ['read']" in warning
+        assert "no Snowflake grant was compiled for user@example.com (SELECT)" in warning
 
     @pytest.mark.parametrize("platform, types", [("aws", []), ("local", [])])
     def test_a_snowflake_managed_table_on_another_platform_gets_no_snowflake_grant(
@@ -391,10 +392,16 @@ class TestAwsBindingsInternal:
 def test_schema_invalid_permissions_compile_to_a_read_or_a_warning(
     permissions, platform, fmt, location
 ):
-    """The schema refuses such permissions; the Snowflake paths still never raise on one."""
+    """The schema refuses such permissions; an expose bound to Snowflake refuses them too, by
+    name, with a database or without one, and a table Snowflake manages elsewhere compiles
+    nothing."""
     grant = {"principal": "role:LIBRARIAN", "permissions": permissions}
+    if platform == "snowflake":
+        with pytest.raises(SnowflakePermissionError):
+            compile_policy(_contract(platform, fmt, location, [grant]))
+        return
     bindings, _ = compile_policy(_contract(platform, fmt, location, [grant]))
-    assert [b["grants"] for b in bindings] in ([], [["SELECT"]])
+    assert [b["grants"] for b in bindings] == []
 
 
 class TestSnowflakeBindingsInternal:
@@ -412,12 +419,12 @@ class TestSnowflakeBindingsInternal:
 
 
 class TestSnowflakePrivileges:
-    """A Snowflake grant carries exactly the data privileges its verbs name.
+    """A Snowflake grant carries exactly the data privileges its verbs need.
 
     Any of insert, update, delete or write used to compile to INSERT, UPDATE, DELETE
     and SELECT, so a grant that asks to read, insert and update could also delete.
-    SELECT stays in every Snowflake grant, as it always was: Snowflake refuses an
-    UPDATE by a role without it.
+    SELECT comes with read, update and delete: Snowflake refuses an UPDATE or a DELETE
+    by a role without it, and runs an INSERT without it.
     """
 
     @pytest.mark.parametrize(
@@ -425,14 +432,11 @@ class TestSnowflakePrivileges:
         [
             (["read"], ["SELECT"]),
             (["read", "select", "insert", "update"], ["INSERT", "UPDATE", "SELECT"]),
-            (["insert"], ["INSERT", "SELECT"]),
+            (["insert"], ["INSERT"]),
             (["update"], ["UPDATE", "SELECT"]),
             (["delete"], ["DELETE", "SELECT"]),
             (["write"], ["INSERT", "UPDATE", "DELETE", "SELECT"]),
             (["update", "insert", "write", "delete"], ["INSERT", "UPDATE", "DELETE", "SELECT"]),
-            (["query", "admin", "manage", "create"], ["SELECT"]),
-            ([], ["SELECT"]),
-            (None, ["SELECT"]),
         ],
         ids=[
             "read",
@@ -442,9 +446,6 @@ class TestSnowflakePrivileges:
             "delete",
             "write",
             "every-write-verb",
-            "verbs-with-no-data-change",
-            "empty",
-            "absent-reads",
         ],
     )
     def test_a_grant_carries_the_privileges_its_verbs_name(self, permissions, privileges):
@@ -455,6 +456,19 @@ class TestSnowflakePrivileges:
         loc = {"database": "DB", "schema": "SCH", "table": "T"}
         bindings, _ = compile_policy(_contract("snowflake", "snowflake_table", loc, [grant]))
         assert [b["grants"] for b in bindings] == [privileges]
+
+    @pytest.mark.parametrize(
+        "permissions",
+        [["query", "admin"], ["manage"], ["create"], [], None],
+        ids=["admin", "manage", "create", "empty", "absent"],
+    )
+    def test_verbs_with_no_table_privilege_are_refused(self, permissions):
+        grant = {"principal": "role:LIBRARIAN"}
+        if permissions is not None:
+            grant["permissions"] = permissions
+        loc = {"database": "DB", "schema": "SCH", "table": "T"}
+        with pytest.raises(SnowflakePermissionError):
+            compile_policy(_contract("snowflake", "snowflake_table", loc, [grant]))
 
 
 _SCOPED_TO_A = "$.exposes[?(@.exposeId=='a')]"

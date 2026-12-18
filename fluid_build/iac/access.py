@@ -81,6 +81,10 @@ class AccessGrant:
     principal_type: str
     permissions: Tuple[str, ...]
     resources: Tuple[str, ...] = ()
+    #: ``resources: []`` as written: a list that names no expose. ``resources`` holds it as
+    #: the text ``"[]"`` (:func:`grant_resources`), which a resource written ``"[]"`` holds too;
+    #: this tells the two apart for the messages that describe them.
+    empty_list: bool = False
 
     @property
     def scope(self) -> GrantScope:
@@ -162,13 +166,15 @@ def _from_access_policy(contract: Mapping[str, Any]) -> Tuple[AccessGrant, ...]:
         # it: a blank entry, a blank string and any value that is not a list of strings are
         # kept, so ``parse_grant_scope`` reports them as unevaluable; dropped, they would
         # read as every expose. A string is one resource.
-        resources = grant_resources(entry.get("resources"))
+        raw = entry.get("resources")
+        resources = grant_resources(raw)
         grants.append(
             AccessGrant(
                 principal=principal,
                 principal_type=principal_type,
                 permissions=_normalize_permissions(entry.get("permissions")),
                 resources=resources,
+                empty_list=isinstance(raw, list) and not raw,
             )
         )
     return tuple(grants)
@@ -230,12 +236,18 @@ def normalize_access_grants(contract: Mapping[str, Any]) -> Tuple[AccessGrant, .
     half its grants. Duplicates — same principal, type, and permission set —
     collapse, and order is stable for deterministic emit.
     """
-    seen: set[Tuple[str, str, Tuple[str, ...], Tuple[str, ...]]] = set()
+    seen: set[Tuple[str, str, Tuple[str, ...], Tuple[str, ...], bool]] = set()
     out: list[AccessGrant] = []
     for grant in _from_access_policy(contract) + _from_legacy_metadata_policies(contract):
         if not grant.permissions:
             continue
-        key = (grant.principal, grant.principal_type, grant.permissions, grant.resources)
+        key = (
+            grant.principal,
+            grant.principal_type,
+            grant.permissions,
+            grant.resources,
+            grant.empty_list,
+        )
         if key in seen:
             continue
         seen.add(key)

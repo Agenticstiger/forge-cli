@@ -161,25 +161,63 @@ def _roles(principal: str, binding: Mapping[str, Any]) -> Tuple[str, ...]:
     )
 
 
+def _apply_key(principal: str) -> str:
+    """The key ``fluid apply`` resolves an ``accessPolicy`` principal by: as written when it
+    says ``role:``, else its declared or inferred type and name (``analysts`` is
+    ``group:analysts`` there), so verify looks the role up where apply found it."""
+    from fluid_build.iac.access import normalize_access_grants
+    from fluid_build.iac.principals import grant_key
+
+    if str(principal).strip().lower().startswith("role:"):
+        return principal
+    grants = normalize_access_grants(
+        {"accessPolicy": {"grants": [{"principal": principal, "permissions": ["read"]}]}}
+    )
+    return grant_key(grants[0]) if grants else principal
+
+
+def _declared_privileges(
+    contract: Mapping[str, Any], expose: Mapping[str, Any]
+) -> List[Tuple[str, str, List[str]]]:
+    """``(principal as written, key apply resolves it by, privileges)`` for each grant on
+    ``expose``: ``accessPolicy`` as ``fluid policy compile`` compiles it, then the expose's
+    ``policy.authz.readers`` (read) and ``writers`` (write)."""
+    from fluid_build.iac.column_access import authz_principals
+    from fluid_build.iac.providers.snowflake_governance import AUTHZ_GRANTS
+    from fluid_build.policy.compiler import compile_policy, snowflake_table_privileges
+
+    bindings, _warnings = compile_policy({**contract, "exposes": [expose]})
+    named = [
+        (str(binding.get("principal") or ""), list(binding.get("grants") or []))
+        for binding in bindings
+        if binding.get("provider") == "snowflake"
+    ]
+    out = [(principal, _apply_key(principal), privileges) for principal, privileges in named]
+    for key, permission in AUTHZ_GRANTS:
+        for principal in authz_principals(expose, key):
+            out.append((principal, principal, snowflake_table_privileges([permission])))
+    return out
+
+
 def expected_grants(
     contract: Mapping[str, Any], expose: Mapping[str, Any]
 ) -> List[Tuple[str, str, str]]:
-    """``(principal, role, privilege)`` for every grant ``accessPolicy`` makes on ``expose``, as
-    ``fluid policy compile`` compiles it: on its table, or on its view, which the compiler scopes
-    to the schema. Raises :class:`UnresolvedPrincipal`."""
-    from fluid_build.policy.compiler import compile_policy
+    """``(principal, role, privilege)`` for every grant ``fluid apply`` makes on ``expose``
+    (:func:`_declared_privileges`): on its table, or ``SELECT`` only on a view or an Iceberg
+    table, as apply grants them. Raises :class:`UnresolvedPrincipal`, and
+    :class:`~fluid_build.policy.compiler.SnowflakePermissionError` for a grant apply refuses."""
+    from fluid_build.iac.providers.snowflake_governance import grants_select_only
 
-    bindings, _warnings = compile_policy({**contract, "exposes": [expose]})
+    binding = expose.get("binding") or {}
+    select_only = grants_select_only(binding)
     expected: List[Tuple[str, str, str]] = []
-    for binding in bindings:
-        if binding.get("provider") != "snowflake":
-            continue
-        principal = str(binding.get("principal") or "")
-        for role in _roles(principal, expose.get("binding") or {}):
-            for privilege in binding.get("grants") or []:
+    for principal, key, privileges in _declared_privileges(contract, expose):
+        for role in _roles(key, binding):
+            for privilege in privileges:
                 row = (principal, role, str(privilege).upper())
-                if row not in expected:
-                    expected.append(row)
+                if (select_only and row[2] != "SELECT") or row in expected:
+                    continue
+                expected.append(row)
     return expected
 
 
@@ -510,13 +548,15 @@ def governance_dimensions(
     Never raises for a Snowflake refusal or a declaration that cannot be resolved: the reason
     is the dimension (``status: error``).
     """
+    from fluid_build.policy.compiler import SnowflakePermissionError
+
     dimensions: Dict[str, Dict[str, Any]] = {}
     domain = "view" if relation == "VIEW" else "table"
 
     def attempt(name: str, check: Callable[[], Optional[Dict[str, Any]]]) -> None:
         try:
             dimension = check()
-        except (GovernanceReadError, UnresolvedPrincipal) as exc:
+        except (GovernanceReadError, UnresolvedPrincipal, SnowflakePermissionError) as exc:
             dimension = {"status": "error", "message": f"{name}: {exc}"}
         except Exception as exc:  # noqa: BLE001 - every failure is a result, never a traceback
             dimension = {"status": "error", "message": f"{name}: {type(exc).__name__}"}

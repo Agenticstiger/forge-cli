@@ -277,6 +277,13 @@ class _Emitted:
     sc_key: Optional[str]
 
 
+#: What the contract's access declarations (``accessPolicy.grants``, ``policy.authz.readers``
+#: and ``writers``) grant, by the object it is on: ``("RELATION", db, schema, name)``,
+#: ``("DATABASE", db)`` or ``("SCHEMA", db, schema)``, to the expose that first declares it and
+#: the privileges each role holds there.
+_Declared = Dict[Tuple[str, ...], Tuple[str, Dict[str, set]]]
+
+
 def _relation_identity(loc: Any) -> Optional[str]:
     """What names the relation an expose writes (its database, schema and table or view), or
     ``None`` when it writes none. Two exposes with one identity share one resource."""
@@ -371,6 +378,10 @@ class SnowflakeIacPlugin:
 
         first_loc: Mapping[str, Any] = {}
         claimed: Dict[str, Tuple[str, bool]] = {}
+        granted: _Declared = {}
+        refusals = snowflake_governance.contract_refusals(contract)
+        if refusals:
+            raise refusals[0]
         for index, exposure in enumerate(contract.get("exposes") or []):
             binding = exposure.get("binding") or {}
             if not is_cloud(binding, "snowflake"):
@@ -393,10 +404,12 @@ class SnowflakeIacPlugin:
                 expose_id=_expose_id(exposure) or "?",
                 binding=binding,
             )
-            _emit_governance(resources, contract, exposure, index, cid, emitted, fmt, claimed)
+            _emit_governance(
+                resources, contract, exposure, index, cid, emitted, fmt, claimed, granted
+            )
             _emit_warehouse(resources, loc, cid, placement=placement)
             _emit_iceberg_prereqs(resources, contract, binding, loc, fmt, cid)
-        _emit_grants(resources, contract, cid)
+        _emit_grants(resources, contract, cid, granted)
         # Streams / tasks / views / procedures / functions — the planner
         # already interpreted the `streams[]`, `views[]`, `build` and
         # `orchestration.tasks[]` sections into structured `sf.*.ensure` ops.
@@ -1482,14 +1495,133 @@ def _build_horizon_table_comment(
 _ACCOUNT_LEVEL_OBJECTS = {"DATABASE", "WAREHOUSE", "INTEGRATION"}
 
 
-def _emit_grants(resources: Dict[str, Any], contract: Mapping[str, Any], cid: str) -> None:
+def _object_parts(object_name: Any) -> Tuple[str, ...]:
+    """The parts of a dotted object name as the provider reads them: split on the dots outside
+    double quotes, each part without its quotes (``""`` inside one is a quote) and otherwise
+    as written, since the provider quotes every part it is given."""
+    parts: List[str] = []
+    current: List[str] = []
+    quoted = False
+    text = str(object_name)
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char == '"':
+            if quoted and text[i + 1 : i + 2] == '"':
+                current.append('"')
+                i += 2
+                continue
+            quoted = not quoted
+        elif char == "." and not quoted:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+        i += 1
+    parts.append("".join(current))
+    return tuple(parts)
+
+
+#: Object types a legacy grant names that are one relation to the contract's declarations.
+_RELATION_TYPES = ("TABLE", "VIEW", "ICEBERG TABLE")
+
+
+def _declared_key(object_type: str, parts: Tuple[str, ...]) -> Optional[Tuple[str, ...]]:
+    """The key :data:`_Declared` holds an object by, for a legacy grant on it."""
+    if object_type in _RELATION_TYPES and len(parts) == 3:
+        return ("RELATION",) + parts
+    if object_type == "DATABASE" and len(parts) == 1:
+        return ("DATABASE",) + parts
+    if object_type == "SCHEMA" and len(parts) == 2:
+        return ("SCHEMA",) + parts
+    return None
+
+
+def _refuse_incomplete_object(at: str, grant: Mapping[str, Any], object_type: str) -> None:
+    """A legacy grant that names an object type without the object, or the object without its
+    type, fell through to a grant on the whole account. ``ACCOUNT`` with no object says that
+    on purpose."""
+    has_name = bool(grant.get("object_name"))
+    if object_type == "ACCOUNT":
+        if not has_name:
+            return
+        problem = "names object_type ACCOUNT and an object_name, and an account has no name"
+        fixes: Tuple[str, ...] = (
+            "For an account privilege, drop object_name; otherwise name the object's type.",
+        )
+    elif bool(object_type) == has_name:
+        return
+    else:
+        named, missing = (
+            ("object_type", "object_name") if object_type else ("object_name", "object_type")
+        )
+        problem = f"names its {named} but no {missing}, so it would be granted on the whole account"
+        fixes = (
+            f"Name the {missing} the privilege is for.",
+            "For an account privilege, write object_type: ACCOUNT with no object_name.",
+        )
+    raise UnsupportedBindingError(
+        "snowflake-grant-object-incomplete",
+        f"{at} grants {grant.get('privilege')} to {grant.get('role')} and {problem}.",
+        fixes,
+    )
+
+
+def _refuse_grant_twice(
+    at: str,
+    grant: Mapping[str, Any],
+    object_type: str,
+    parts: Tuple[str, ...],
+    declared: "_Declared",
+) -> None:
+    """A privilege the contract's declarations already grant the role on the same object: two
+    resources would hold it, and removing either would revoke it. The role is compared as the
+    provider reads it (its quotes off, its case kept)."""
+    key = _declared_key(object_type, parts)
+    held = declared.get(key) if key else None
+    role_parts = _object_parts(grant.get("role"))
+    role = role_parts[0] if len(role_parts) == 1 else str(grant.get("role"))
+    privilege = str(grant.get("privilege")).strip().upper()
+    if held is None or privilege not in held[1].get(role, ()):
+        return
+    raise UnsupportedBindingError(
+        "snowflake-grant-twice",
+        f"{at} grants {grant.get('privilege')} on {grant.get('object_name')} to "
+        f"{grant.get('role')}, which {held[0]} also grants it (accessPolicy.grants or "
+        "policy.authz). Two resources would hold one privilege, and removing either would "
+        "revoke it.",
+        (f"Declare it once: remove it from {at}, or from the contract's access declarations.",),
+    )
+
+
+def _legacy_grant_deps(
+    resources: Dict[str, Any], cid: str, object_type: str, parts: Tuple[str, ...]
+) -> List[str]:
+    """The resources a legacy grant must wait for, when this module also emits its target."""
+    parts = tuple(p for p in parts if p)
+    if object_type in _ACCOUNT_LEVEL_OBJECTS:
+        return _container_deps(resources, cid, parts[0]) if parts else []
+    if len(parts) == 3:
+        return _container_deps(resources, cid, parts[0], parts[1], table=parts[2])
+    return []
+
+
+def _emit_grants(
+    resources: Dict[str, Any],
+    contract: Mapping[str, Any],
+    cid: str,
+    declared: "_Declared" = MappingProxyType({}),  # type: ignore[assignment]
+) -> None:
     """``security.access_control.grants[]`` → ``snowflake_grant_privileges_to_account_role``.
 
-    Mirrors the retired native ``sf.grant.privilege`` op: each grant
-    names an account role, a privilege, and the target object.
+    Mirrors the retired native ``sf.grant.privilege`` op: each grant names an account role, a
+    privilege, and the target object. Refused: a grant that names an object type without the
+    object, or the object without its type (:func:`_refuse_incomplete_object`), and a privilege
+    the contract's access declarations already grant the role on the same object
+    (:func:`_refuse_grant_twice`).
     """
     access = (contract.get("security") or {}).get("access_control") or {}
-    for grant in access.get("grants") or []:
+    for index, grant in enumerate(access.get("grants") or []):
         if not isinstance(grant, Mapping):
             continue
         role = grant.get("role")
@@ -1498,21 +1630,19 @@ def _emit_grants(resources: Dict[str, Any], contract: Mapping[str, Any], cid: st
             continue
         object_type = str(grant.get("object_type") or "").strip().upper()
         object_name = grant.get("object_name")
+        at = f"security.access_control.grants[{index}]"
+        _refuse_incomplete_object(at, grant, object_type)
         body: Dict[str, Any] = {"account_role_name": role, "privileges": [privilege]}
         if object_type and object_name:
             block = (
                 "on_account_object" if object_type in _ACCOUNT_LEVEL_OBJECTS else "on_schema_object"
             )
             body[block] = {"object_type": object_type, "object_name": object_name}
+            parts = _object_parts(object_name)
+            _refuse_grant_twice(at, grant, object_type, parts, declared)
             # Order the grant after the object it targets when this module
             # also emits it — a schema-qualified name is ``db.schema.object``.
-            parts = [p for p in str(object_name).replace('"', "").split(".") if p]
-            if object_type in _ACCOUNT_LEVEL_OBJECTS:
-                deps = _container_deps(resources, cid, parts[0]) if parts else []
-            elif len(parts) == 3:
-                deps = _container_deps(resources, cid, parts[0], parts[1], table=parts[2])
-            else:
-                deps = []
+            deps = _legacy_grant_deps(resources, cid, object_type, parts)
             if deps:
                 body["depends_on"] = deps
         else:
@@ -1525,6 +1655,25 @@ def _emit_grants(resources: Dict[str, Any], contract: Mapping[str, Any], cid: st
         )
 
 
+def _record_declared(
+    declared: "_Declared", where: str, loc: Mapping[str, Any], emitted: "_Emitted", spec: Any
+) -> None:
+    """Add what ``spec`` grants on ``emitted`` (and the ``USAGE`` on the containers this module
+    owns, which ``emit_governance`` grants with it) to ``declared``."""
+    database, schema = loc.get("database"), loc.get("schema")
+    if not (database and schema):
+        return
+    for grant in spec.grants:
+        held = [(("RELATION", str(database), str(schema), str(emitted.name)), grant.privileges)]
+        if emitted.db_key is not None:
+            held.append((("DATABASE", str(database)), ("USAGE",)))
+        if emitted.sc_key is not None:
+            held.append((("SCHEMA", str(database), str(schema)), ("USAGE",)))
+        for key, privileges in held:
+            roles = declared.setdefault(key, (where, {}))[1]
+            roles.setdefault(grant.role, set()).update(privileges)
+
+
 def _emit_governance(
     resources: Dict[str, Any],
     contract: Mapping[str, Any],
@@ -1534,6 +1683,7 @@ def _emit_governance(
     emitted: Optional[_Emitted],
     fmt: Any,
     claimed: Dict[str, Tuple[str, bool]],
+    granted: Optional["_Declared"] = None,
 ) -> None:
     """The expose's grants, column masks and row filter (:mod:`snowflake_governance`).
 
@@ -1564,21 +1714,17 @@ def _emit_governance(
     if emitted is None:
         if spec.grants:
             _logger.warning(
-                "snowflake: the accessPolicy grants of expose %s are not applied: no relation "
-                "is provisioned for it (a view with no body, or no database and schema).",
+                "snowflake: the grants of expose %s are not applied: no relation is "
+                "provisioned for it (a view with no body, or no database and schema).",
                 _expose_id(exposure) or "?",
             )
         return
-    identity = _relation_identity(binding.get("location"))
-    if identity is not None:
-        here = f"exposes[{_expose_id(exposure) or index}]"
-        earlier = claimed.get(identity)
-        if earlier is not None and (not spec.empty or earlier[1]):
-            raise snowflake_governance.shared_table_refusal(here, earlier[0])
-        if earlier is None or not spec.empty:
-            claimed[identity] = (here, not spec.empty)
+    where = f"exposes[{_expose_id(exposure) or index}]"
+    _claim_relation(claimed, binding.get("location"), where, spec.empty)
     if spec.empty:
         return
+    if granted is not None:
+        _record_declared(granted, where, binding.get("location") or {}, emitted, spec)
     snowflake_governance.emit_governance(
         resources,
         spec,
@@ -1590,6 +1736,22 @@ def _emit_governance(
         db_key=emitted.db_key,
         sc_key=emitted.sc_key,
     )
+
+
+def _claim_relation(
+    claimed: Dict[str, Tuple[str, bool]], location: Any, here: str, empty: bool
+) -> None:
+    """Record that ``here`` writes the relation at ``location`` and whether it declares access
+    (``empty`` is false). A second expose on the same relation would replace the first one's
+    policies when either declares access, so it is refused."""
+    identity = _relation_identity(location)
+    if identity is None:
+        return
+    earlier = claimed.get(identity)
+    if earlier is not None and (not empty or earlier[1]):
+        raise snowflake_governance.shared_table_refusal(here, earlier[0])
+    if earlier is None or not empty:
+        claimed[identity] = (here, not empty)
 
 
 def _emit_from_actions(

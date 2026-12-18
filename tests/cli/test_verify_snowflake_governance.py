@@ -224,7 +224,9 @@ def test_an_unmapped_principal_is_an_error_not_a_pass() -> None:
 
 
 def test_a_principal_written_as_a_role_needs_no_mapping() -> None:
-    contract = _with(accessPolicy={"grants": [{"principal": "role:library_reader"}]})
+    contract = _with(
+        accessPolicy={"grants": [{"principal": "role:library_reader", "permissions": ["read"]}]}
+    )
     del contract["exposes"][0]["binding"]["principals"]
     contract["exposes"][0]["policy"] = {}
     assert _dims(FakeSnowflake(), contract)["grants"]["status"] == "pass"

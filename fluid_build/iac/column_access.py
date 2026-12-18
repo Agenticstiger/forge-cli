@@ -256,9 +256,9 @@ def authz_readers(exposure: Mapping[str, Any]) -> Tuple[str, ...]:
     """``exposes[].policy.authz.readers``: the expose's own readers, logical principals.
 
     Readers a column restriction narrows, alongside the ``accessPolicy`` read grants.
-    No IaC emitter grants them anything: their access to the table is managed
-    elsewhere (on a Lakekeeper table, by ``fluid policy apply``), and a restriction
-    must not take a column away from them unless it names them.
+    The Snowflake and Databricks emitters grant them read on the table; elsewhere their
+    access is managed apart (on a Lakekeeper table, by ``fluid policy apply``). A
+    restriction must not take a column away from them unless it names them.
     """
     return authz_principals(exposure, "readers")
 
