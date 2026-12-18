@@ -36,7 +36,7 @@ from fluid_build.providers.snowflake.util.typefamily import (
 )
 from fluid_build.util.masked_values import mask_emitted
 
-from ._common import CLIError, load_contract_with_overlay
+from ._common import CLIError, load_contract_with_overlay, write_report
 
 LOG = logging.getLogger("fluid.cli.verify")
 
@@ -2345,7 +2345,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             )
         unenforced = _attach_rule_findings(evidence, contract)
         if getattr(args, "out", None):
-            Path(args.out).write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+            write_report(args.out, json.dumps(evidence, indent=2) + "\n")
         _print_streaming_evidence(evidence, unenforced)
         return 1 if unenforced and _fails_on_warning(args) else 0
 
@@ -3088,9 +3088,8 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             report["state_drift"] = state_report.to_dict()
 
         output_path = Path(args.out)
-        with open(output_path, "w", encoding="utf-8") as f:
-            # The report quotes the contract's paths and ids: written as a stored record is.
-            json.dump(mask_emitted(report), f, indent=2)
+        # The report quotes the contract's paths and ids: written as a stored record is.
+        write_report(args.out, json.dumps(mask_emitted(report), indent=2))
 
         cprint(f"\n📄 Report saved: {output_path}")
 

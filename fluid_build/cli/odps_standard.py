@@ -300,7 +300,14 @@ def _run_odps_export(args):
         args.output = contract_path.stem + f"-odps.{args.format}"
 
     # Export
-    provider.render(fluid_contract, out=args.output, fmt=args.format)
+    from fluid_build.util.own_files import OwnFileRefused
+
+    try:
+        provider.render(fluid_contract, out=args.output, fmt=args.format)
+    except OwnFileRefused as refused:  # a folder link that leads outside the working folder
+        from fluid_build.cli.security import output_path_leads_outside
+
+        raise output_path_leads_outside(refused, args.output) from None
     cprint(f"✓ Exported to {args.output}")
     return 0
 

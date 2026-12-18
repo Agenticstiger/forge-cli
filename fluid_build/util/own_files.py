@@ -42,7 +42,14 @@ import secrets
 import stat
 from typing import List, Optional, Tuple, Union
 
-__all__ = ["OwnFileRefused", "append_text", "make_folder", "write_bytes", "write_text"]
+__all__ = [
+    "OwnFileRefused",
+    "append_text",
+    "check_folder",
+    "make_folder",
+    "write_bytes",
+    "write_text",
+]
 
 PathLike = Union[str, "os.PathLike[str]"]
 
@@ -127,16 +134,20 @@ def _below_alias(full: str, base: str) -> Optional[str]:
         head = parent
 
 
+def _leads_outside(where: str, base: str) -> OwnFileRefused:
+    return OwnFileRefused(
+        where,
+        f"is a symbolic link that leads outside {base}: forge writes its files only inside "
+        "the folder it runs in",
+    )
+
+
 def _through_link(base: str, walked: List[str]) -> str:
     """The folder a link on the way leads to, when it stays inside ``base``."""
     where = os.path.join(base, *walked)
     target = os.path.realpath(where)
     if not _inside(target, base):
-        raise OwnFileRefused(
-            where,
-            f"is a symbolic link that leads outside {base}: forge writes its files only inside "
-            "the folder it runs in",
-        )
+        raise _leads_outside(where, base)
     return target
 
 
@@ -398,6 +409,26 @@ def _link_kept_in(folder: str, name: str) -> Optional[str]:
     ):
         return None
     return target
+
+
+def check_folder(path: PathLike, *, root: Optional[PathLike] = None) -> None:
+    """Raise the :class:`OwnFileRefused` that :func:`make_folder` and :func:`write_bytes`
+    raise for ``path`` when a folder on the way, below the root, is a link leading outside
+    it. A path outside the root is the operator's.
+
+    Nothing is made, so a command can refuse before it writes its first file, and a dry run
+    can say what the write would refuse. A folder that is not made yet has no link below it.
+    """
+    base, folders, _, walked = _place(path, root)
+    if not walked:
+        return
+    for depth in range(1, len(folders) + 1):
+        where = os.path.join(base, *folders[:depth])
+        if os.path.islink(where) or _is_junction(where):
+            if not _inside(os.path.realpath(where), base):
+                raise _leads_outside(where, base)
+        elif not os.path.isdir(where):
+            return  # missing, so made by the write, or not a folder, which the write reports
 
 
 def make_folder(path: PathLike, *, root: Optional[PathLike] = None) -> None:

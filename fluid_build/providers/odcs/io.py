@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, Union
+from typing import Any, Dict, Optional, Union
 
 LOG = logging.getLogger(__name__)
 
@@ -102,29 +102,32 @@ def write_output(data: Dict[str, Any], path: Union[Path, str], fmt: str) -> None
     ``OpenDataContractStandard`` and call ``to_yaml()`` so the wire-format
     matches what the Bitol-tooling-ecosystem produces. Falls back to
     ``yaml.dump`` for non-ODCS shapes and for explicit JSON output.
-    """
-    output_path = Path(path)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
 
+    The file is written where ``path`` names it (``util/own_files``): a link at
+    the name is replaced, and a folder link below the working folder that leads
+    outside it raises ``OwnFileRefused``.
+    """
+    from fluid_build.util.own_files import write_text
+
+    text: Optional[str] = None
     if fmt == "yaml" and isinstance(data, dict) and _looks_like_odcs(data):
         try:
             from open_data_contract_standard.model import (
                 OpenDataContractStandard,
             )
 
-            dc = OpenDataContractStandard.model_validate(data)
-            output_path.write_text(dc.to_yaml(), encoding="utf-8")
-            return
+            text = OpenDataContractStandard.model_validate(data).to_yaml()
         except Exception as exc:  # noqa: BLE001 — soft-fail to raw dump
-            _warn_fallback_once("write", output_path, exc)
+            _warn_fallback_once("write", Path(path), exc)
 
-    with open(output_path, "w", encoding="utf-8") as f:
+    if text is None:
         if fmt == "yaml":
             import yaml
 
-            yaml.dump(data, f, default_flow_style=False, sort_keys=False)
+            text = yaml.dump(data, default_flow_style=False, sort_keys=False)
         else:
-            json.dump(data, f, indent=2)
+            text = json.dumps(data, indent=2)
+    write_text(path, text)
 
 
 def _raw_load(path: Path) -> Any:

@@ -455,3 +455,78 @@ def test_a_log_with_a_second_name_is_refused(project) -> None:
     with pytest.raises(OwnFileRefused, match="one name"):
         append_text("runtime/out/apply_log.jsonl", "{}\n")
     assert (outside / "notes.txt").read_text() == "seed list\n"
+
+
+# ── what a write would refuse, said before anything is made ────────────────
+
+#: A layout of folders and links below the project, a path to write there, and the folder on
+#: the way that a write refuses, or ``None`` when the write goes ahead.
+_LAYOUTS = {
+    "plain": ({}, "runtime/out/report.html", None),
+    "missing": ({}, "beds/rows/report.html", None),
+    "link-outside": ({"runtime": "@outside"}, "runtime/report.html", "runtime"),
+    "deeper-link-outside": (
+        {"runtime/out": "@outside"},
+        "runtime/out/a/report.html",
+        "runtime/out",
+    ),
+    "link-inside": ({"runtime": "build"}, "runtime/report.html", None),
+    "link-inside-then-outside": (
+        {"runtime": "build", "build/out": "@outside"},
+        "runtime/out/report.html",
+        "runtime/out",
+    ),
+    "link-at-the-name": ({"report.html": "@outside"}, "report.html", None),
+}
+
+
+def _lay_out(root: Path, outside: Path, layout: dict) -> None:
+    (root / "build").mkdir(exist_ok=True)
+    for rel, target in layout.items():
+        place = root / rel
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.symlink_to(outside if target == "@outside" else root / target)
+
+
+@pytest.mark.parametrize("case", sorted(_LAYOUTS))
+def test_the_folder_link_a_write_refuses_is_refused_before_anything_is_made(
+    project, case: str
+) -> None:
+    root, outside = project
+    layout, path, refused = _LAYOUTS[case]
+    _lay_out(root, outside, layout)
+    before = sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+
+    if refused is None:
+        own_files.check_folder(path)
+    else:
+        with pytest.raises(OwnFileRefused, match="leads outside") as raised:
+            own_files.check_folder(path)
+        assert raised.value.path == os.path.join(os.path.realpath(root), refused)
+
+    assert sorted(str(p.relative_to(root)) for p in root.rglob("*")) == before
+    if refused is None:
+        make_folder(path)
+    else:
+        with pytest.raises(OwnFileRefused) as by_the_write:
+            make_folder(path)
+        assert str(by_the_write.value) == str(raised.value)
+    assert sorted(os.listdir(outside)) == ["notes.txt"]
+
+
+def test_a_path_outside_the_project_has_no_link_to_refuse(project, tmp_path: Path) -> None:
+    _, outside = project
+    (tmp_path / "exports").symlink_to(outside)
+    own_files.check_folder(tmp_path / "exports" / "beds.json")
+
+
+def test_a_link_through_another_name_of_the_working_folder_is_refused(
+    project, tmp_path: Path
+) -> None:
+    root, outside = project
+    (root / "linkout").symlink_to(outside)
+    alias = tmp_path / "alias"
+    alias.symlink_to(root)
+    with pytest.raises(OwnFileRefused) as raised:
+        own_files.check_folder(alias / "linkout" / "beds.json")
+    assert raised.value.path == os.path.join(os.path.realpath(root), "linkout")
