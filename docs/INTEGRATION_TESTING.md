@@ -2,14 +2,14 @@
 
 This guide covers the integration-test surface for forge-cli — what runs where, how to run it locally, and how cost and security are managed.
 
-> **TL;DR** — Every PR (including from forks) gets free DuckDB end-to-end coverage automatically. Cloud-provider integration (Snowflake / BigQuery / AWS) runs only on maintainer-approved code: post-merge to `main`, on a maintainer-pushed `staging/PR-N` branch, on a nightly cron, or via manual `workflow_dispatch`.
+> **TL;DR**: Every PR (including from forks) gets free DuckDB end-to-end coverage automatically. Cloud-provider integration (BigQuery / AWS) runs only on maintainer-approved code: post-merge to `main`, on a maintainer-pushed `staging/PR-N` branch, on a nightly cron, or via manual `workflow_dispatch`.
 
 ## The two tiers
 
 | Tier | Provider | Where it runs | Triggered by community PRs? | Cost |
 |---|---|---|---|---|
 | **Tier 1 — Free** | DuckDB / local | `ci.yml::duckdb-integration` | ✅ Yes — every PR including forks | $0 |
-| **Tier 2 — Gated** | Snowflake | `integration.yml::snowflake-integration` | ❌ No | ~$0.50 / run |
+| **Local** | Snowflake | `make snowflake-live-gate` on a maintainer's machine (no workflow, no stored secret) | ❌ No | < $0.10 / run |
 | **Tier 2 — Gated** | BigQuery | `integration.yml::bigquery-integration` | ❌ No | ~$0.30 / run |
 | **Tier 2 — Gated** | AWS Glue | `integration.yml::aws-integration` | ❌ No | ~$0.10 / run |
 
@@ -66,22 +66,17 @@ Contributors can validate provider-touching changes against their own dev cloud 
 
 #### Snowflake
 
+Snowflake live tests need a test account and a key pair, and run only on a person's machine. They are not part of any workflow, and no repository secret holds the account. See "Snowflake live tests and the release gate" in `AGENTS.md` for the variables and the command:
+
 ```bash
 pip install -e ".[dev,snowflake]"
-
-export SNOWFLAKE_ACCOUNT="myorg-myaccount"
-export SNOWFLAKE_USER="forge_ci_test"
-export SNOWFLAKE_PASSWORD="..."
-export SNOWFLAKE_WAREHOUSE="FORGE_CI_WH"
-export SNOWFLAKE_ROLE="FORGE_CI_ROLE"
-export FORGE_CI_RUN_TAG="local-$(date +%s)"
-
-pytest -v -m "integration and snowflake" \
-  tests/providers/test_snowflake_live_happy_path.py \
-  tests/providers/test_snowflake_governance_live.py
+# SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_ROLE, SNOWFLAKE_WAREHOUSE and SNOWFLAKE_PRIVATE_KEY_PATH in the environment
+make snowflake-live-gate
 ```
 
-Use a dedicated Snowflake user/role with minimal privileges (`USAGE` on warehouse, `CREATE DATABASE`/`SCHEMA` only). Never your production credentials.
+Use a dedicated service user and role with minimal privileges, never an admin role and never production credentials. The role needs `CREATE DATABASE`, `CREATE ROLE`, `CREATE WAREHOUSE` and `CREATE EXTERNAL VOLUME ON ACCOUNT` (the live tests create and drop a scratch warehouse, roles and an Iceberg external volume, and the sweep handles all of them) and `USAGE` on the warehouse it signs in with. The account must be Enterprise Edition or higher: the masking-policy and row-access-policy live tests skip on Standard, and a skip fails the gate. OpenTofu (`tofu`) must be on PATH, and the gate refuses to start without it.
+
+The verdict is `passed` for the whole gate only. A run narrowed with `--tier`, with arguments after `--`, or with `--allow-skips` ends in `partial` (exit code 0 when everything that ran passed) and names why; a line starting `options:` at the start of the run lists the non-default options, and `report.json` records them. A tier that runs too long, a process left running in the tier's group after pytest ended (the tier then fails), Ctrl-C, SIGTERM and a closed terminal stop the tier's whole process group (SIGINT, then SIGTERM, then SIGKILL), the gate waits for statements already sent to finish, and the sweep and the report then ignore a second signal. A gate started with `nohup` keeps ignoring SIGHUP and runs on after the terminal closes. Exit codes, in the order they win: 2 could not start (an admin role is refused, also one that reaches the session through a grant or a default secondary role), 3 the sweep left objects or could not run (also after an interrupt), 130 interrupted with a clean sweep, 1 a test failed or skipped, 0 passed or partial. The report directory under `build/snowflake-live-gate/` is created with mode 0700, because the per-tier `.log` and `.xml` files are not scrubbed.
 
 #### BigQuery
 
@@ -120,7 +115,7 @@ The IAM principal needs `glue:CreateTable`, `glue:GetTable`, `glue:DeleteTable`,
 
 Per local run (rough order-of-magnitude):
 
-- Snowflake: < $0.10 (XS warehouse, ~5 minutes)
+- Snowflake: about five minutes on the test account
 - BigQuery: < $0.05 (one CREATE TABLE, no data)
 - AWS Glue: < $0.01 (catalog ops only, no compute)
 
@@ -133,10 +128,12 @@ Each test class uses `try/finally` to drop the resources it created, even if an 
 After a local test run, a manual sweep is still good hygiene:
 
 ```bash
-python scripts/cleanup_snowflake_test_artifacts.py  # uses the same env vars
 python scripts/cleanup_bigquery_test_artifacts.py
 python scripts/cleanup_aws_test_artifacts.py
+python scripts/snowflake_live_gate.py --sweep-only FLUID_GATE_<run>   # Snowflake: the run id is in the gate's output and report
 ```
+
+`--sweep-only` drops what the session role owns, so run it as the role that made the objects. It reports any object of the family that another role owns, and it refuses an admin role.
 
 ## Heavy emulated lane: Lakekeeper + Kafka Connect
 

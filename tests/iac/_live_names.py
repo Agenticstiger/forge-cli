@@ -143,6 +143,17 @@ class LiveNames:
         middle = f"_{label.upper()}" if label else ""
         return f"{self.snowflake}{middle}_{uuid.uuid4().hex[:10].upper()}"
 
+    def iceberg_contract_id(self) -> str:
+        """The contract id whose derived external volume carries this run's family.
+
+        An external volume is account level and is named from the contract id
+        (``FLUID_<ID>_VOL``), so the id must start with the run's family for a sweep to
+        find the volume: ``gate_3f9a1c_ab12cd.iceberg`` gives
+        ``FLUID_GATE_3F9A1C_AB12CD_ICEBERG_VOL``. The ``external_volume`` binding override
+        is not an option here: the emitter skips the CREATE for an override.
+        """
+        return f"{self.snowflake.removeprefix('FLUID_').lower()}.iceberg"
+
     # -- what a sweep may drop -------------------------------------------------
 
     def _family_forms(self) -> tuple:

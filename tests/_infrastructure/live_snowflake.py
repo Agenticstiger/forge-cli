@@ -38,9 +38,14 @@ DEFAULT_PREFIX = "FLUID_LIVETEST_"
 _PREFIX_RE = re.compile(r"[A-Z][A-Z0-9_]{0,40}")
 
 
+def switch_is_on() -> bool:
+    """Whether the operator opted in to live Snowflake tests (``FLUID_IAC_LIVE_SNOWFLAKE``)."""
+    return os.environ.get("FLUID_IAC_LIVE_SNOWFLAKE", "").strip().lower() in _TRUE
+
+
 def skip_reason() -> Optional[str]:
     """Why live Snowflake tests cannot run here, or ``None`` when they can."""
-    if os.environ.get("FLUID_IAC_LIVE_SNOWFLAKE", "").strip().lower() not in _TRUE:
+    if not switch_is_on():
         return "live Snowflake tests are opt-in: set FLUID_IAC_LIVE_SNOWFLAKE=1"
     missing = [name for name in ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER") if not os.environ.get(name)]
     if missing:
@@ -54,15 +59,20 @@ def skip_reason() -> Optional[str]:
     return None
 
 
-def database_name() -> str:
-    """A fresh database name: the prefix and six hex digits."""
+def name_prefix() -> str:
+    """The prefix of every object a live test makes: ``FLUID_LIVETEST_``, or the operator's."""
     prefix = os.environ.get("FLUID_SNOWFLAKE_TEST_PREFIX", "").strip().upper() or DEFAULT_PREFIX
     if not _PREFIX_RE.fullmatch(prefix):
         raise ValueError(
             "FLUID_SNOWFLAKE_TEST_PREFIX must be an upper-case Snowflake name of at most 41 "
             "characters"
         )
-    return f"{prefix}{secrets.token_hex(3).upper()}"
+    return prefix
+
+
+def database_name() -> str:
+    """A fresh database name: the prefix and six hex digits."""
+    return f"{name_prefix()}{secrets.token_hex(3).upper()}"
 
 
 @contextmanager
@@ -88,4 +98,12 @@ def scratch_database() -> Iterator[tuple]:
             conn.execute(f"DROP DATABASE IF EXISTS {database}")
 
 
-__all__ = ["DEFAULT_PREFIX", "connection", "database_name", "scratch_database", "skip_reason"]
+__all__ = [
+    "DEFAULT_PREFIX",
+    "connection",
+    "database_name",
+    "name_prefix",
+    "scratch_database",
+    "skip_reason",
+    "switch_is_on",
+]

@@ -1546,7 +1546,9 @@ class CredentialResolver:
         suggestions = [
             f"Run: fluid ai setup --source {catalog_name} --name {credential_id or '<credential-id>'}  "
             f"(interactive wizard for {catalog_name})",
-            f"Or set the {catalog_name} env vars (see docs/catalogs/{catalog_name}.md).",
+            f"Or set the {catalog_name} env vars (see "
+            f"https://agenticstiger.github.io/forge_docs/cli/catalogs/"
+            f"{catalog_name.replace('_', '-')}.html).",
         ]
         if not self.allow_metadata_service and catalog_name in {
             "bigquery",
