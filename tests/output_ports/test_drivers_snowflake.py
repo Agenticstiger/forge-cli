@@ -24,7 +24,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Mapping
+from typing import Any, Dict, List, Mapping, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -252,11 +252,43 @@ def seeded_database() -> Any:
         yield database
 
 
+def _driver_skip_reason() -> Optional[str]:
+    """Why the live class cannot run here, or ``None`` when it can.
+
+    The live switch and a credential are not enough: the output-port server signs in with a
+    password or a key file only, so another credential would build the scratch database and
+    then fail in the server instead of skipping.
+    """
+    reason = live_snowflake.skip_reason()
+    if reason is None and not (
+        os.environ.get("SNOWFLAKE_PASSWORD") or os.environ.get("SNOWFLAKE_PRIVATE_KEY_PATH")
+    ):
+        reason = "the output port signs in with SNOWFLAKE_PASSWORD or SNOWFLAKE_PRIVATE_KEY_PATH"
+    return reason
+
+
+@pytest.mark.parametrize(
+    "credential",
+    ["SNOWFLAKE_OAUTH_TOKEN", "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER"],
+)
+def test_the_live_class_skips_without_a_credential_the_output_port_takes(credential, monkeypatch):
+    monkeypatch.setenv("FLUID_IAC_LIVE_SNOWFLAKE", "1")
+    monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "acct")
+    monkeypatch.setenv("SNOWFLAKE_USER", "member_desk")
+    monkeypatch.delenv("SNOWFLAKE_PASSWORD", raising=False)
+    monkeypatch.delenv("SNOWFLAKE_PRIVATE_KEY_PATH", raising=False)
+    monkeypatch.setenv(credential, "x")
+    monkeypatch.setattr(live_snowflake, "skip_reason", lambda: None)
+    assert "SNOWFLAKE_PRIVATE_KEY_PATH" in (_driver_skip_reason() or "")
+    monkeypatch.setenv("SNOWFLAKE_PRIVATE_KEY_PATH", "/keys/library.p8")
+    assert _driver_skip_reason() is None
+
+
 @pytest.mark.integration
 @pytest.mark.snowflake
 @pytest.mark.skipif(
-    live_snowflake.skip_reason() is not None,
-    reason=live_snowflake.skip_reason() or "live Snowflake tests are enabled",
+    _driver_skip_reason() is not None,
+    reason=_driver_skip_reason() or "live Snowflake tests are enabled",
 )
 class TestSnowflakeDriverIntegration:
     """Drives the full ``fluid mcp output-port serve`` stack against a real
