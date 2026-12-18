@@ -408,14 +408,90 @@ def test_a_key_template_is_not_a_placeholder(description: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "description", ["Write <domain>.<name> here.", "Owned by <your-team>, (<team>)."]
+    "description",
+    [
+        "Write <domain>.<name> here.",
+        "Owned by <your-team>, here.",
+        "Owned by (<team>).",
+        "Key <site_id>-<yyyymmdd> goes here.",
+    ],
 )
 def test_a_stand_in_beside_punctuation_is_still_a_placeholder(description: str) -> None:
+    """A slot with no literal text next to it leaves only punctuation: a gap, not a template."""
     from fluid_build.cli._authoring_lint import lint_contract
 
     contract = _contract(description=description)
 
     assert [f for f in lint_contract(contract) if f.event == "contract_placeholder_value"]
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Served from https://<your-host>/api.",
+        "Lands in s3://<bucket>/raw.",
+        "Role arn:aws:iam::<account-id>:role/x.",
+        "Contact <team>@example.com.",
+        "Reads projects/<project>/datasets.",
+        "Set key=<value> first.",
+        "Owner:<your-team>",
+        "Written by <first name>.<last name>.",
+    ],
+)
+def test_a_stand_in_in_an_address_or_a_path_is_still_a_placeholder(description: str) -> None:
+    """A slot beside ``:``, ``/``, ``@`` or ``=`` is an address or a path, not a key template."""
+    from fluid_build.cli._authoring_lint import lint_contract
+
+    contract = _contract(description=description)
+
+    assert [f for f in lint_contract(contract) if f.event == "contract_placeholder_value"]
+
+
+@pytest.mark.parametrize(
+    "description",
+    ["Version v<major>.<minor> of the row.", "Key EDG-<site id>-<yyyymm>.", "Id <a>-<b>-x."],
+)
+def test_a_template_whose_slots_hold_spaces_or_dots_is_not_a_placeholder(description: str) -> None:
+    from fluid_build.cli._authoring_lint import lint_contract
+
+    contract = _contract(description=description)
+
+    assert not [f for f in lint_contract(contract) if f.event == "contract_placeholder_value"]
+
+
+@pytest.mark.parametrize(
+    ("shape", "n"),
+    [
+        (lambda n: "<x>" + "a" * n + "!", 5000),
+        (lambda n: "A-<xy>-" * n, 500),
+        (lambda n: "-<x>" * n + "a", 500),
+        (lambda n: "EDG-<id> " * n, 5000),
+    ],
+    ids=["slot-then-letters-then-bang", "template-run", "dense-slots", "many-words"],
+)
+def test_the_placeholder_check_is_linear_in_the_length_of_a_value(shape, n: int) -> None:
+    """A value four times as long must not take sixteen times as long to read.
+
+    The time is this process's CPU time, so other work on the machine does not move it. A linear
+    check takes about four times as long on the longer value, a walk that restarts for every slot
+    about sixteen times, and the bound sits between the two.
+    """
+    import time
+
+    from fluid_build.cli._authoring_lint import _placeholder
+
+    def seconds(count: int) -> float:
+        value = shape(count)
+        best = float("inf")
+        for _ in range(3):
+            started = time.process_time()
+            _placeholder(value, ("description",))
+            best = min(best, time.process_time() - started)
+        return best
+
+    once, four_times = seconds(n), seconds(4 * n)
+
+    assert four_times < 8 * once + 0.05, (once, four_times)
 
 
 def test_a_metavariable_in_a_code_span_is_not_a_placeholder() -> None:
