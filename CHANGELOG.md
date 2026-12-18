@@ -167,11 +167,6 @@ request, until the release pull request folds them into this file.
   product is in, quoted for a shell. A workspace that sets no `products_dir` behaves as before:
   the product goes in the current folder. `--template` now refuses a product folder that is a link,
   as the other modes do, instead of writing wherever the link points.
-- `RunnerConformance`, the mixin a runner author subclasses to run the conformance suite, now
-  provides the `conformance_ctx` fixture its tests take. It stopped at "fixture 'conformance_ctx'
-  not found" for every subclass that did not write one. The context is built from the contract
-  of the module named by `fixtures`, with its input and output in a scratch folder; override
-  `conformance_contract` to use another contract.
 
 ### Security
 
