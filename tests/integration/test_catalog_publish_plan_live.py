@@ -31,8 +31,16 @@ from tests._infrastructure.recorded_requests import assert_same_requests, record
 pytestmark = [pytest.mark.integration, pytest.mark.datamesh]
 
 
+_LAYER = {"SDP": "Bronze", "ADP": "Silver", "CDP": "Gold"}
+
+
 def _contract(
-    pid: str, team: str, *, consumes: List[Dict[str, str]] = (), required: bool = True
+    pid: str,
+    team: str,
+    *,
+    consumes: List[Dict[str, str]] = (),
+    required: bool = True,
+    product_type: str = "CDP",
 ) -> Dict[str, Any]:
     return {
         "fluidVersion": "0.7.3",
@@ -42,8 +50,8 @@ def _contract(
         "description": "Books out on loan, per branch",
         "domain": "library",
         "metadata": {
-            "layer": "Gold",
-            "productType": "CDP",
+            "layer": _LAYER[product_type],
+            "productType": product_type,
             "owner": {"team": team, "email": "desk@library.example"},
         },
         "consumes": list(consumes),
@@ -131,6 +139,76 @@ def test_dmm_plan_is_the_push_and_entropy_accepts_it(recorded_push: List[Any]) -
     finally:
         base = os.environ["DMM_API_URL"].rstrip("/")
         headers = {"x-api-key": os.environ["DMM_API_KEY"]}
+        with httpx.Client(base_url=base, headers=headers, timeout=30) as client:
+            for access in (
+                client.get("/api/access", params={"consumerDataProductId": product["id"]}).json()
+                or []
+            ):
+                client.post(f"/api/access/{access['id']}/cancel", json={})
+                client.delete(f"/api/access/{access['id']}")
+            for pid in (product["id"], upstream["id"]):
+                client.delete(f"/api/dataproducts/{pid}")
+                client.delete(f"/api/datacontracts/{pid}.loans")
+
+
+def _archetype(product: Dict[str, Any]) -> Any:
+    """The archetype Entropy holds for a product: the top-level ``type`` of an ODPS v1.1.0
+    document, else the ``type`` custom property of a v1.0.0 one."""
+    if product.get("type"):
+        return product["type"]
+    return next(
+        (
+            p.get("value")
+            for p in product.get("customProperties") or []
+            if p.get("property") == "type"
+        ),
+        None,
+    )
+
+
+@pytest.mark.skipif(not _DMM, reason="set FLUID_DMM_LIVE=1, DMM_API_URL and DMM_API_KEY")
+def test_dmm_lineage_archetype_and_access_are_what_the_api_returns() -> None:
+    """What Entropy draws its lineage and archetype from, read back through its API: the
+    consuming product's input port names the upstream contract, each product's archetype is
+    the kebab value Entropy reads, and the consume has its access agreement."""
+    import httpx
+
+    from fluid_build.build_runners.catalog_registrars.datamesh_manager import (
+        DataMeshManagerRegistrar,
+    )
+
+    run = uuid.uuid4().hex[:8]
+    upstream = _contract(f"bronze.library{run}.catalogue", f"cataloguing-{run}", product_type="SDP")
+    product = _contract(
+        f"gold.library{run}.loans",
+        f"circulation-{run}",
+        consumes=[{"productId": upstream["id"], "exposeId": "loans"}],
+    )
+    registrar = DataMeshManagerRegistrar(
+        api_url=os.environ["DMM_API_URL"],
+        api_token=os.environ["DMM_API_KEY"],
+        auto_approve_access=True,
+    )
+    base = os.environ["DMM_API_URL"].rstrip("/")
+    headers = {"x-api-key": os.environ["DMM_API_KEY"]}
+    try:
+        for contract in (upstream, product):
+            result = registrar.register_payload(_payload(contract))
+            assert result.succeeded, result.error
+        with httpx.Client(base_url=base, headers=headers, timeout=30) as client:
+            held = client.get(f"/api/dataproducts/{product['id']}").json()
+            upstream_held = client.get(f"/api/dataproducts/{upstream['id']}").json()
+            agreements = client.get(
+                "/api/access", params={"consumerDataProductId": product["id"]}
+            ).json()
+
+        assert [p.get("contractId") for p in held.get("inputPorts") or []] == [
+            f"{upstream['id']}.loans"
+        ]
+        assert _archetype(held) == "consumer-aligned"
+        assert _archetype(upstream_held) == "source-aligned"
+        assert [a["provider"]["dataProductId"] for a in agreements] == [upstream["id"]]
+    finally:
         with httpx.Client(base_url=base, headers=headers, timeout=30) as client:
             for access in (
                 client.get("/api/access", params={"consumerDataProductId": product["id"]}).json()
