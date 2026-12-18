@@ -255,7 +255,7 @@ def _wait_for_log(cwd: Path, text: str, at_least: int, attempts: int = 120) -> N
         if _log_count(cwd, text) >= at_least:
             return
         time.sleep(5)
-    pytest.fail(f"the server never logged {text!r} {at_least} times")
+    raise AssertionError(f"the server never logged {text!r} {at_least} times")
 
 
 def _wait_for_source(cwd: Path, what: str, attempts: int = 60) -> Dict[str, str]:
@@ -266,7 +266,7 @@ def _wait_for_source(cwd: Path, what: str, attempts: int = 60) -> Dict[str, str]
         if seen.get("ROWS") and json.loads(seen["ROWS"]) == expected:
             return seen
         time.sleep(5)
-    pytest.fail(f"{what}: Iceberg never matched the source {expected}: {seen.get('_raw')}")
+    raise AssertionError(f"{what}: Iceberg never matched the source {expected}: {seen.get('_raw')}")
 
 
 def _table_metadata() -> Dict:
