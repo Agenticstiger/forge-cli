@@ -456,3 +456,58 @@ class SupplyChainViolationError(FluidUserError):
             ),
             doc=doc_url("supply-chain"),
         )
+
+
+@dataclass
+class AwsScheduleRunsNoBuildError(FluidUserError):
+    """The contract asks AWS to run the product on a schedule or event, and forge cannot.
+
+    Nothing forge deploys on AWS runs a product's builds, so a schedule or a trigger
+    aimed at AWS would fire and do nothing. ``fluid plan``, ``fluid generate iac`` and
+    ``fluid apply`` share the one planner refusal, so all three show this text.
+    """
+
+    code: str = "AwsScheduleRunsNoBuildError"
+
+    @classmethod
+    def for_orchestration(
+        cls, *, findings: "list[str]", engine: Optional[str]
+    ) -> "AwsScheduleRunsNoBuildError":
+        from fluid_build.util.excerpt import excerpt
+
+        # Contract text: a control character in it is spelled, never sent to the terminal.
+        shown = excerpt(engine) if engine else "unset"
+        asked = list(findings)
+        if not any(finding.startswith("orchestration.engine:") for finding in asked):
+            asked.append(f"orchestration.engine: {shown}")
+        fixes = []
+        if any(not finding.startswith("orchestration.triggers") for finding in findings):
+            fixes.append(
+                "Run the product from a scheduler that runs it: set orchestration.engine to "
+                "dagster or prefect and use `fluid generate schedule`, or run "
+                "`fluid apply --mode amend-and-build` on that cadence from CI. For Airflow, "
+                "`fluid generate schedule --scheduler airflow` writes a DAG for an Airflow you "
+                "run; on AWS, apply the contract without orchestration.schedule (see "
+                "mwaa-environment-not-emitted)."
+            )
+        if "orchestration.triggers" in findings:
+            fixes.append(
+                "Remove orchestration.triggers, which nothing forge deploys or generates acts "
+                "on, and run `fluid apply --mode amend-and-build` from CI or your scheduler "
+                "when the event happens."
+            )
+        return cls(
+            what=(
+                "The contract asks AWS to run this product on a schedule or event "
+                f"({'; '.join(asked)}), and forge deploys nothing on AWS that runs a "
+                "product's builds."
+            ),
+            why=(
+                "A generated AWS schedule would fire and run no build, so a green apply "
+                "would stand for a pipeline that does nothing."
+            ),
+            fix=" ".join(fixes),
+            doc=doc_url(),
+            where="orchestration",
+            extras={"engine": shown, "findings": list(findings)},
+        )

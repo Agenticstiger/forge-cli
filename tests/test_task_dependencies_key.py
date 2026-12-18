@@ -317,19 +317,3 @@ def test_the_aws_planner_records_the_schemas_key_as_the_actions_dependencies() -
     action = planner._task_to_action(_aws_tasks("dependencies")[1], contract)
 
     assert action["orchestration"]["depends_on"] == ["a"]
-
-
-def test_the_aws_workflow_lambda_carries_the_schemas_key_as_its_edges() -> None:
-    import ast
-    import json
-    import re
-
-    from fluid_build.providers.aws.plan.schedule import SchedulePlanner
-
-    planner = SchedulePlanner("123456789012", "us-east-1")
-    orchestration = {"tasks": _aws_tasks("dependencies")}
-    code = planner._generate_workflow_lambda_code({"id": "orders"}, orchestration)["ZipFile"]
-
-    (literal,) = re.findall(r"TASKS = json.loads\((.*)\)\n", code)
-    tasks = json.loads(ast.literal_eval(literal))  # the repr() literal the generator wrote
-    assert [t["dependsOn"] for t in tasks] == [[], ["a"]]

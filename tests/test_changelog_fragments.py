@@ -153,12 +153,20 @@ def test_a_fragment_that_cannot_be_folded_says_why(text: str, says: str) -> None
 
 
 def test_every_fragment_in_this_repository_can_be_folded() -> None:
-    """The real CHANGELOG.md and changes/ fold, so the next release pull request can."""
+    """The real CHANGELOG.md and changes/ fold, so the next release pull request can.
+
+    Right after a release, [Unreleased] is empty and changes/ holds no fragment: the fold
+    then says there is nothing to fold, and that is the expected state.
+    """
     fragments = [
         (path.name, path.read_text(encoding="utf-8")) for path in cf.fragment_paths(REPO_ROOT)
     ]
     changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    text, section = cf.fold_text(changelog, "999.0.0", "2099-01-01", fragments)
+    try:
+        text, section = cf.fold_text(changelog, "999.0.0", "2099-01-01", fragments)
+    except cf.FragmentError as error:
+        assert not fragments and "nothing to fold" in str(error), error
+        return
     assert section.startswith("## [999.0.0] - 2099-01-01\n")
     assert len(re.findall(r"^## \[Unreleased\]", text, re.M)) == 1
 

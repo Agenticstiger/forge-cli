@@ -10,6 +10,8 @@ request, until the release pull request folds them into this file.
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-18
+
 ### Added
 
 - **`fluid apply` sets grants, column masks and row filters on Snowflake.** Until now the
@@ -32,14 +34,14 @@ request, until the release pull request folds them into this file.
   `IS_ROLE_IN_SESSION`: a role that holds a covered role through the role hierarchy (a parent
   such as `SYSADMIN`, when the covered role is granted to it) and is active in the session is
   covered too, and a build that runs as such a role writes the masked or filtered values. The
-  policies are named `FLUID_MASK_<TABLE>_<COLUMN>_<hash>` and `FLUID_RF_<TABLE>_<hash>`. Tags,
-  tag-based masking and restrictions on a view or an Iceberg table are not set by this release.
+  policies are named `FLUID_MASK_<TABLE>_<COLUMN>_<hash>` and `FLUID_RF_<TABLE>_<hash>`.
+  Tag-based masking and restrictions on a view or an Iceberg table are not set by this release.
   Two exposes that write one table are refused when either declares grants, restrictions or
   filters, since each would replace the other's policies.
 - On the DuckDB 2.0 releases (2.0.0 and 2.0.1 so far), a connection that grants local folders
   or files logs `duckdb_path_check_folds_dotdot` once per run. Those releases check a path
   against the allowed folders with `..` folded before the links in the path are followed, so a
-  path through a link can name a file outside them (duckdb/duckdb#29765 changes this; no DuckDB
+  link inside an allowed folder may lead outside it (duckdb/duckdb#29765 changes this; no DuckDB
   release carries it yet). The operator setting `FLUID_DUCKDB_PATH_CHECK=strict` refuses such
   a connection instead; `warn` is the default, any other value refuses such a connection on
   every DuckDB release, and a project `.env` cannot set it. A connection that grants no local
@@ -98,6 +100,42 @@ request, until the release pull request folds them into this file.
   `generate iac` refuse anything else before any provider sees the contract, so a profile is
   never planned or created as a table. Statistics are not computed yet: the state format, the
   profiler and the check in `fluid verify` come later.
+- **A contract's labels, classification and lineage become Snowflake object tags.** `fluid apply`
+  now tags every table, view, task, stream and isolated warehouse it creates with the product's
+  name, layer, type, owner team, FLUID version, contract version and `FLUID_MANAGED_BY`, the
+  contract's labels, classification, jurisdiction, regulation and residency, and its `tags`
+  (`FLUID_TAGS`, sorted). An expose's own labels, classification, version and tags go on its table
+  or view only. The name, layer, type, owner team and version keys match the Unity Catalog tags
+  Databricks gets. The cost-attribution tags keep their addresses; every other tag has one
+  association per object, so a new value is one in-place change.
+- A Snowflake tag that already exists is adopted instead of failing the apply, once its schema is
+  in state, and a tag's allowed values, comment, masking policies and propagation are left as a
+  person set them. An adopted tag is dropped like any other when its label leaves the contract,
+  and that asks for `--allow-data-loss`: dropping a tag also unassigns the masking policies
+  attached to it and removes every assignment of it.
+- `fluid validate` and `fluid apply` refuse two labels that meet at one tag name, a label named like
+  a tag forge sets itself, a label that is not text, a label key that is not ASCII or runs over 63
+  characters, a tag value over 256 characters and more than 50 tags on one object
+  (`snowflake-tag-collision`, `snowflake-tag-value-invalid`, `snowflake-tag-key-invalid`,
+  `snowflake-tag-value-too-long`, `snowflake-tags-too-many`), naming what to change. A product with
+  no schema of its own gets no tags, and `fluid apply` now names the tags it could not apply.
+- `fluid verify` checks every tag apply sets on a table or view, not only the cost-attribution
+  ones, and an expose that declares only labels, a classification or the like now gets a tags row.
+- **A change-data-capture build can apply its changes to an Iceberg table (0.7.7 preview).**
+  `sink.changes: apply` on the embedded Debezium Server sink applies inserts, updates and deletes
+  by the table's key, so the table holds the source's current rows and deleted rows are removed;
+  `sink.changes: append` writes every change event as a row. A replay after a crash leaves the
+  table as it was, since each change is applied by its key: delivery is at least once. The key is
+  the source table's primary key, which the sink reads from each change event; each written expose
+  marks the same columns with `semanticType: primary_key` or `identifier`, or `labels.constraint:
+  primary_key`. forge cannot read the source's key before the run, so it does not check that the
+  two match. The sink commits an equality delete for every key it writes, so a reader of the table
+  must support equality deletes (Spark, Trino, Flink and DuckDB do; PyIceberg does not yet), and
+  compaction folds them into the data files. The local provider's Iceberg publish, which writes
+  through PyIceberg, refuses a table that holds them before it writes anything. `fluid validate`,
+  `plan`, `apply`, `genie` and `generate flink` refuse `sink.changes: apply` when a table it
+  writes has no key column, and on Kafka Connect, a bring-your-own Debezium build or any other
+  engine, each of which would append every change.
 
 ### Changed
 
@@ -111,6 +149,17 @@ request, until the release pull request folds them into this file.
 - `fluid profile` reads and measures a Parquet source of 100,000 records or more in DuckDB
   instead of Python, so profiling it takes much less time and memory. The profile it writes is
   the same.
+- The tags in the Snowflake plan file are the ones apply sets. The older planner-only names
+  (`DATA_CLASSIFICATION`, `AUTHN_METHOD`, `TAG_*`, `POLICY_*`, `SOVEREIGNTY_*` and the like) are
+  gone.
+- **A pull request records its change as a file under `changes/`, not as lines in
+  `CHANGELOG.md`.** Each pull request adds one changelog fragment, and the release pull
+  request folds every fragment into the release's section with
+  `python scripts/changelog_fragments.py fold <version>`. Pull requests waiting in the merge
+  queue no longer conflict over `CHANGELOG.md`. The new `Changelog` check fails a pull request
+  that changes `fluid_build/` without a fragment, unless it carries the `skip-changelog` label,
+  and refuses new lines under `## [Unreleased]`. `CHANGELOG.md` stays the release record, in the
+  same form as before.
 
 ### Fixed
 
@@ -122,11 +171,18 @@ request, until the release pull request folds them into this file.
 - `fluid plan --mode` takes the modes a plan can be applied in (`dry-run`, `create-only`, `amend`,
   `amend-and-build`, `replace`, `replace-and-build`) and exits 2 on any other value, as `fluid apply
   --mode` does. It took any text and stamped it into `plan.json`, a mode no `apply` could match.
-- `fluid mcp output-port` no longer serves a call whose audit record it could not write, when
-  the expose declares `policy.agentPolicy.auditRequired: true`: the call is refused with
-  `AuditUnavailable` and nothing is served. A failed audit write was logged at DEBUG and the rows
-  were served anyway. For an expose that does not require the audit, the call is still served, and
-  the failure is now a WARNING (`output_port_audit_write_failed`, with the tool and the error).
+- **`fluid mcp output-port` no longer serves a call whose audit record it could not write, when the
+  expose requires the audit.** The call is refused with `AuditUnavailable` and nothing is served. A
+  failed audit write was logged at DEBUG and the rows were served anyway. An expose requires the
+  audit when its `policy.agentPolicy` block declares `auditRequired: true` or leaves `auditRequired`
+  out: every schema declares it with a default of `true`, but the gateway read a missing key as
+  `false`, so an expose with `agentPolicy: {canStore: false}` was served all the same. Only an
+  explicit `auditRequired: false` turns the requirement off, and an expose with no `agentPolicy`
+  block is unchanged. The start-up notice that names the audit folder is printed for the same
+  exposes. A relationship that reads a table whose block requires the audit is refused when the
+  expose being queried does not require it. For an expose that does not require the audit, the call
+  is still served, and the failure is now a WARNING (`output_port_audit_write_failed`, with the tool
+  and the error).
 - With `FLUID_AUDIT_ROOT` set, the gateway's audit records are also written to the configured
   Store (`FLUID_STORE_BACKEND`), as they are when it is not set. Setting a root had switched the
   Store copy off.
@@ -160,14 +216,42 @@ request, until the release pull request folds them into this file.
   `plan.json` can recompute them, so they do not show who made a plan. The wording said
   "tamper" and "cryptographic binding". Behaviour and the event names are unchanged.
 - `fluid init --quickstart`, `--blank`, `--template` and `--blueprint`, and `fluid demo`, write the
-  product in the workspace's `products_dir`, as the AI path always did. They wrote `./<name>` in
+  product in the workspace's `products_dir`. They wrote `./<name>` in
   the current folder and ignored the setting. A `products_dir` that leaves the workspace (`..`, an
   absolute path, a link out), is not a usable folder (itself a file, a link loop, a name too long) or
   cannot be read is held to the workspace root, with a warning. The next steps name the folder the
   product is in, quoted for a shell. A workspace that sets no `products_dir` behaves as before:
   the product goes in the current folder. `--template` now refuses a product folder that is a link,
   as the other modes do, instead of writing wherever the link points.
-
+- `RunnerConformance`, the mixin a runner author subclasses to run the conformance suite, now
+  provides the `conformance_ctx` fixture its tests take. It stopped at "fixture 'conformance_ctx'
+  not found" for every subclass that did not write one. The context is built from the contract
+  of the module named by `fixtures`, with its input and output in a scratch folder; override
+  `conformance_contract` to use another contract.
+- **A Snowflake expose bound as `format: iceberg` is an Iceberg table.** It used to be a plain table
+  end to end: the module created a `snowflake_table`, and the generated dbt model did not name its
+  catalog, so dbt built a plain table too. Now:
+  - an Iceberg table in Snowflake's own catalog is a `snowflake_iceberg_table` on the external volume
+    the binding gives: the one the module creates from `location.warehouse` or `location.bucket`, the
+    one named in `binding.icebergConfig.properties.external_volume`, or Snowflake's own storage when
+    that name is `SNOWFLAKE_MANAGED`. What the build changes in its columns, base location, external
+    volume and catalog stays as the build made it, and `fluid verify` reports a table that is not
+    Iceberg, or that sits on another volume or catalog than the contract declares;
+  - the table carries the expose's grants and tags; its grants name the `ICEBERG TABLE` object type,
+    so a second apply changes nothing;
+  - its columns take the types an Iceberg table holds: a string or binary at the one length Snowflake
+    takes for it, a time or timestamp to the microsecond. The table names Snowflake as its catalog,
+    which Snowflake needs for a table on an external volume;
+  - the generated dbt model of such an expose names its `catalogs.yml` catalog (`catalog_name`), and
+    `catalogs.yml` no longer names an external volume that nothing creates;
+  - an Iceberg expose in a Glue or REST catalog gets no table from the module: the build creates it
+    through the catalog-linked database, which forge does not create, and `fluid validate` says so.
+    Such an expose that an `accessPolicy` grant covers is refused, since the grant would apply to
+    nothing;
+  - an embedded-logic dbt build that writes several Snowflake tables with its one model is refused
+    when one of them is Iceberg, since that model would build it as a plain table;
+  - a dbt build of an Iceberg table on Snowflake's own storage is refused before dbt runs when the
+    installed dbt-snowflake is older than 1.13, which sets a base location Snowflake refuses there.
 ### Security
 
 - `fluid verify` reads a run record from the contract folder only if this machine signed it for
@@ -185,9 +269,9 @@ request, until the release pull request folds them into this file.
   is not read.
 - The check that SQL from a contract passes before it runs now refuses any SQL on a connection
   that reads a source database (one with DuckDB's sqlite, postgres or mysql scanner loaded), on
-  every DuckDB version. Through DuckDB 1.5 a loaded scanner reaches files and hosts outside the
-  folders a run grants (`sqlite_scan` and `ATTACH ... (TYPE sqlite)` read any SQLite file the
-  process can read, `postgres_scan` connects to any host). No command runs contract SQL on such
+  every DuckDB version. Through DuckDB 1.5 a loaded scanner is not held to the folders and hosts a
+  run grants (`sqlite_scan` and `ATTACH ... (TYPE sqlite)` open any SQLite file the process can
+  read, `postgres_scan` takes any host). No command runs contract SQL on such
   a connection today: the engine runs only its own queries there.
 - The catalog's Snowflake sign-in (`fluid forge data-model from-source --source snowflake` and the
   MCP `source_catalog` tool) turns the connector's cloud platform probe off as well. A login with
@@ -196,20 +280,32 @@ request, until the release pull request folds them into this file.
   `SNOWFLAKE_DISABLE_PLATFORM_DETECTION` to `false`. A block an MCP caller sent inline signs in
   without the probe whatever that variable says, and the connector's warning that it does not know
   `disable_platform_detection` is no longer shown for it.
-- The `--report` of `fluid validate`, `validate-artifacts` and `schedule-sync`, the `--output`
-  and `--output-file` reports of `fluid test`, `policy-check` and `contract-validation`, the files
+- The `--report` of `fluid validate`, `validate-artifacts` and `schedule-sync`, the report files
+  of `fluid test --output-file`, `policy-check --output` and `contract-validation --output-file`, the files
   `fluid generate schedule` writes and a contract `fluid bundle` writes as YAML or JSON are now
   written where they are named, as forge's own files are. A symbolic link at the name is
   replaced, unless it leads to a file in the same folder or below it. A folder on the way, below
   the folder forge runs in, that is a link leading outside it is refused
   (`output_path_leads_outside` for the reports), and a missing folder is made. `validate
   --report` and `validate-artifacts --report` no longer write first to `<report>.tmp`, a name
-  anyone could know in advance and plant a link at: like the scheduler files, which a scheduler
-  may read at any moment, they are written as a new file under a name no one can know and
+  known in advance: like the scheduler files, which a scheduler
+  may read at any moment, they are written as a new file under a name chosen at random and
   renamed over the name. The other reports are written in place, as before. With `--overwrite`,
   `generate schedule` removes no earlier DAG from a folder it refuses. The `.terraform.lock.hcl`
   written beside an OpenTofu module for a provider whose lock forge ships (`generate iac`,
   `apply`, `diff`) replaces a link at its name instead of writing through it.
+- The OpenTofu module that `fluid apply`, `fluid plan --tofu`, `fluid diff` and `fluid verify
+  --state-drift` write as `main.tf.json` in their workdir (`.fluid/iac/<provider>/<contract>`
+  in the project) is now written where it is named, as forge's own files are. A symbolic link
+  at `main.tf.json` is replaced, unless it leads to a file in the same folder or below it. The
+  state check of `fluid diff` no longer writes through such a link, or reads the file it leads
+  to: it puts the link back as it was after its plan. A folder on the way to the workdir that
+  is a link leading outside the project (the folder whose `.fluid/iac` holds the apply's local
+  state) is refused with `output_path_leads_outside` before anything is written; one that leads
+  to another folder in the project is followed.
+- The run id kept in `.fluid/run-id.txt` between the stages of a pipeline is now read and
+  written only as a regular file inside the workspace: a symbolic link at that name is replaced
+  and never read through, and a `.fluid` that leads outside the workspace keeps no run id.
 
 ### Upgrade notes
 
@@ -230,38 +326,52 @@ request, until the release pull request folds them into this file.
   Iceberg table, and two exposes that write one table when either declares
   grants, restrictions or filters (each builds the table, so one would replace the other's
   policies).
-- **A build that replaces a Snowflake table drops its policies and grants.** `CREATE OR REPLACE
-  TABLE` removes what `fluid apply` attached; the next `fluid apply` puts them back, and until
-  then the table is readable as the build left it. Run `fluid apply` after such a build.
-- **A contract's labels, classification and lineage become Snowflake object tags.** `fluid apply`
-  now tags every table, view, task, stream and isolated warehouse it creates with the product's
-  name, layer, type, owner team, FLUID version, contract version and `FLUID_MANAGED_BY`, the
-  contract's labels, classification, jurisdiction, regulation and residency, and its `tags`
-  (`FLUID_TAGS`, sorted). An expose's own labels, classification, version and tags go on its table
-  or view only. The name, layer, type, owner team and version keys match the Unity Catalog tags
-  Databricks gets. The cost-attribution tags keep their addresses; every other tag has one
-  association per object, so a new value is one in-place change. To get the new tags on a product
-  that is already applied, run `fluid apply` once; `fluid verify` reports them as missing until
-  then, and fails on it only under `--strict`.
-- A Snowflake tag that already exists is adopted instead of failing the apply, once its schema is
-  in state, and a tag's allowed values, comment, masking policies and propagation are left as a
-  person set them. An adopted tag is dropped like any other when its label leaves the contract,
-  and that asks for `--allow-data-loss`: dropping a tag also unassigns the masking policies
-  attached to it and removes every assignment of it.
-- `fluid validate` and `fluid apply` refuse two labels that meet at one tag name, a label named like
-  a tag forge sets itself, a label that is not text, a label key that is not ASCII or runs over 63
-  characters, a tag value over 256 characters and more than 50 tags on one object
-  (`snowflake-tag-collision`, `snowflake-tag-value-invalid`, `snowflake-tag-key-invalid`,
-  `snowflake-tag-value-too-long`, `snowflake-tags-too-many`), naming what to change. A product with
-  no schema of its own gets no tags, and `fluid apply` now names the tags it could not apply.
-- `fluid verify` checks every tag apply sets on a table or view, not only the cost-attribution
-  ones, and an expose that declares only labels, a classification or the like now gets a tags row.
+  On a contract whose `fluidVersion` is older than 0.7.6 (0.7.1 to 0.7.5), the schema has no
+  `binding.principals` and no `access: mask`, so the only fix it accepts is to write each
+  Snowflake principal as `role:<NAME>`. Moving the contract to `fluidVersion: 0.7.6` opens the
+  other fixes: `binding.principals` and `access: mask`. Do not write `role:` into a contract that
+  also binds to GCP or AWS, since that principal reaches their IAM grants too: move such a
+  contract to 0.7.6 and map its principals per cloud.
+- **Known gap: a build that recreates a governed Snowflake table drops its masks, row filter,
+  grants and tags.** A dbt build, or a build that runs embedded SQL, writes a Snowflake table with
+  `CREATE OR REPLACE TABLE`, which removes what `fluid apply` attached to the old table. Until the
+  next `fluid apply`, a role that still reaches the new table, such as its owner or a role with
+  grants on the schema's future tables, reads it without the masks and the row filter. forge does
+  not put them back after a build yet; that is a follow-up. For now, run `fluid apply` again after
+  each build; `fluid verify --strict` reports the lapse.
+- **A Snowflake contract that already declares `columnRestrictions` or `rowFilters` gets them
+  enforced on its next `fluid apply`**: until this release only `fluid verify` checked them. A
+  build role that no mask or row filter exempts, such as a parent of a covered role (often
+  `SYSADMIN`), reads the masked or filtered data and writes it downstream (see Added). Before you
+  apply, exempt the build role, or run builds as a role the policy allows.
+- **A 0.7.7 contract with a validity window gets the new rules without declaring them** (see
+  Added). `fluid test` and the generated dbt and Databricks tests judge them, so a history with a
+  gap between versions fails `validity.chain` until the window declares `chain: none`, and a
+  Databricks job build of a timestamp window with an `openEnd` literal is refused.
+- **`fluid init --quickstart`, `--blank`, `--template`, `--blueprint` and `fluid demo` write into
+  the workspace's `products_dir`.** In a workspace that sets it, the product is now in that folder
+  and no longer in the current one, so a script that runs `cd <name>` after them breaks. Set
+  `products_dir` to `.` to keep the old place, or use the folder the next steps print.
+- An expose that requires the audit, with `policy.agentPolicy.auditRequired: true` or an
+  `agentPolicy` block that leaves `auditRequired` out, is no longer served while its audit record
+  cannot be written: `fluid mcp output-port` answers the call with `AuditUnavailable`. Make the
+  audit folder writable (`FLUID_AUDIT_ROOT`, or `~/.fluid/store/audit/` when it is not set) before
+  you start the gateway, for example in a read-only container, or write `auditRequired: false` in
+  the contract if the audit trail is not wanted.
+- `fluid plan --mode` stops with exit code 2 for a value other than `dry-run`, `create-only`,
+  `amend`, `amend-and-build`, `replace` or `replace-and-build`, `reconcile` and `maintain`
+  included, as they take no plan. Drop the flag for a plan with no mode, or give one of those
+  modes.
+- **`fluid doctor --contract ... --live` fails on a contract with Confluent Cloud resources** when
+  the Cloud API key is unset or refused. It used to skip the check and exit 0. Give the doctor run
+  the key `fluid apply` uses.
 - A Snowflake product whose labels meet at one tag name, are named like a tag forge sets, are not
   text, or whose tags would not fit on one object is now refused; until now its labels were not
   applied at all.
-- The tags in the Snowflake plan file are the ones apply sets. The older planner-only names
-  (`DATA_CLASSIFICATION`, `AUTHN_METHOD`, `TAG_*`, `POLICY_*`, `SOVEREIGNTY_*` and the like) are
-  gone.
+- To get the new Snowflake tags on a product that is already applied, run `fluid apply` once;
+  `fluid verify` reports them as missing until then, and fails on it only under `--strict`. That
+  first apply also updates the table comment of a product whose description ends with a new line,
+  as YAML block text does.
 - With a DuckDB 2.0 release installed (2.0.0 or 2.0.1 so far), a run that reads or writes
   local files through DuckDB logs `duckdb_path_check_folds_dotdot` once. Pin `duckdb<2` until a
   DuckDB release carries duckdb/duckdb#29765, or, to refuse forge's DuckDB connections to local
@@ -276,7 +386,9 @@ request, until the release pull request folds them into this file.
   both, written from a CI secret before both `fluid apply` and `fluid verify`. The key is never
   read from an environment variable, and no setting was added. A record names its product and
   build, not the contract folder: one copied between two folders of the same product and build
-  ids reads as that folder's own.
+  ids reads as that folder's own. If `fluid apply` warns that a run record is written without
+  this machine's check, the `trust` folder under `FLUID_USER_HOME` is a link, belongs to another
+  account or is group-writable: fix it, or `fluid verify` cannot use any record.
 - **A Snowflake contract that applied before can now be refused** (see Fixed). The refusal names
   the expose, the key and the fix. Two exposes whose tables differ only by case, such as `Loans`
   and `LOANS`, are refused: write the name the same way in both, or give each its own table.
@@ -293,6 +405,49 @@ request, until the release pull request folds them into this file.
   of the user who ran the command, its folder must be one that user may write, and a DAG file
   mounted into a container on its own cannot be replaced. On Windows these files now end their
   lines with LF, as on other systems.
+- **A plain table made for a Snowflake Iceberg expose is not replaced in one apply** (see Fixed). For
+  an Iceberg table in Snowflake's own catalog, `fluid plan` and `fluid apply` name the table and the
+  data-loss gate stops the apply; under `--allow-data-loss` the apply refuses it too, because one
+  apply cannot replace a table by an Iceberg table of the same name. Copy its rows if you need them,
+  drop it (`DROP TABLE "<DATABASE>"."<SCHEMA>"."<TABLE>"`, as the note prints it), then apply again;
+  the build fills the new table. For a Glue or REST catalog, the plain table an earlier release made
+  is dropped under `--allow-data-loss`, and the build writes the table through a catalog-linked
+  database you create first (`LINKED_CATALOG`).
+- A dbt build of an Iceberg table on `SNOWFLAKE_MANAGED` storage needs dbt-snowflake 1.13 or later.
+- A Snowflake Iceberg expose in Snowflake's own catalog cannot declare a column `timestamp_tz`,
+  `json`, `variant`, `object`, `struct`, `map`, `array`, `geography` or `geometry`: an Iceberg
+  table has no such column, and `fluid validate` refuses it and names the type to declare instead:
+  `timestamp_ltz` for `timestamp_tz` (it keeps the instant and drops the offset), `string` for `json`,
+  `variant`, `object`, `struct`, `map` and `array`, `string` or `binary` for `geography` and `geometry`. A
+  plain table (`format: snowflake_table`) keeps every type. A declared string or binary length, or a time
+  scale above 6, is written as the Iceberg table holds it, with a warning.
+- On a 0.7.7 contract, an embedded Debezium Server Iceberg sink that forge-cli derives and that
+  writes an expose with a key column must declare `sink.changes`: `apply` (inserts, updates and
+  deletes applied by the key; deleted rows removed) or `append` (every change event a row). `fluid
+  validate`, `plan`, `apply`, `genie` and `generate flink` refuse it without one, since appending
+  changes to a keyed table duplicates every changed row without a word. On 0.7.7 a key no longer
+  turns on, by itself, the upsert that kept deleted rows as soft deletes. A contract older than
+  0.7.7 keeps what it had and gets no new refusal.
+- `streamingSink.upsertMode` on Kafka Connect is still refused, now with the reason: Apache
+  Iceberg's Kafka Connect sink appends every record. Apply change events with the embedded
+  Debezium Server sink and `sink.changes: apply`.
+- `fluid apply` and `fluid plan --tofu` stop with `output_path_leads_outside`, and the state
+  check of `fluid diff` and `fluid verify --state-drift` fails, when `.fluid`, `.fluid/iac` or a
+  folder below it is a symbolic link that leads outside the project. Move the folder the link
+  leads to into the project and remove the link, or keep the workdir in another folder with
+  `--workspace-dir` (`fluid apply`, `diff` and `verify`): its `.fluid/iac` then holds it. A
+  folder, named pipe or other special file at `main.tf.json` stops `fluid apply` with
+  `opentofu_module_not_written`.
+- When `.fluid` leads outside the workspace, the stages of a pipeline run as separate commands
+  no longer share a run id: each command uses one of its own and says so once. `fluid ship`
+  still hands its stages one id through `FLUID_RUN_ID`.
+
+- The local provider's Iceberg publish (`fluid apply` on local) stops before it writes when the
+  table's current snapshot holds equality deletes, whichever engine wrote them. Compact the table
+  with an engine that reads them (Spark, Trino, Flink), or publish to another table.
+- If a sink's `debezium.server.sink.config` sets `upsert` or `upsert-keep-deletes` (or, with
+  `sink.changes: apply`, `create-identifier-fields`, `nested-as-variant`, `allow-field-addition`
+  or `upsert-op-field`), remove it when you declare `sink.changes`: the refusal names the setting.
 
 ## [0.50.3] - 2026-12-16
 
