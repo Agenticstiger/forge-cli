@@ -55,7 +55,7 @@ from ..naming import safe_ident, tofu_ref
 from ..packaging import ContainerDecision, PackagingResolution, resolve_packaging
 from ..provider_match import is_cloud
 from ..versions import required_providers
-from . import snowflake_columns, snowflake_governance, snowflake_tags
+from . import snowflake_columns, snowflake_governance, snowflake_identifiers, snowflake_tags
 from .snowflake_bindings import snowflake_column_name
 from .snowflake_platform import (
     SNOWFLAKE_CATALOG,
@@ -203,7 +203,7 @@ def validate_snowflake_column_types(contract: Mapping[str, Any]) -> Tuple[List[s
         if refusal is not None:
             errors.append(f"{refusal} {' '.join(refusal.remediation)}".strip())
     refusals, warnings = binding_shape_findings(contract)
-    for refusal in refusals:
+    for refusal in refusals + snowflake_identifiers.identifier_findings(contract):
         errors.append(f"{refusal} {' '.join(refusal.remediation)}".strip())
     return errors, lossy + warnings
 
@@ -418,6 +418,8 @@ class SnowflakeIacPlugin:
         from .snowflake_bindings import refuse_binding_shape
 
         refuse_binding_shape(contract)
+        actions = list(actions)
+        snowflake_identifiers.refuse_unquotable_names(contract, actions)
         resources: Dict[str, Dict[str, Any]] = {}
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
         packaging = resolve_packaging(contract)
@@ -611,6 +613,8 @@ class SnowflakeIacPlugin:
         apply engine because the emit and the import list must agree: a
         REFERENCED container has no resource address to import *into*.
         """
+        actions = list(actions)
+        snowflake_identifiers.refuse_unquotable_names(contract, actions)
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
         packaging = resolve_packaging(contract)
         blocks: List[ImportBlock] = []
@@ -674,11 +678,16 @@ class SnowflakeIacPlugin:
 
     def plan_notices(self, contract: Mapping[str, Any]) -> List[str]:
         """What a product with no schema of its own is told: its labels and classification
-        are not applied as Snowflake tags there; and a declared region the region tables do
-        not know (``snowflake_region.region_notices``)."""
+        are not applied as Snowflake tags there; a declared region the region tables do not
+        know (``snowflake_region.region_notices``); and a table, schema or database whose name
+        differs quoted and unquoted (``snowflake_identifiers.lower_case_name_notices``)."""
         from .snowflake_region import region_notices
 
-        return snowflake_tags.notices(contract) + region_notices(contract)
+        return (
+            snowflake_tags.notices(contract)
+            + region_notices(contract)
+            + snowflake_identifiers.lower_case_name_notices(contract)
+        )
 
     def check_host(self, module: str, tofu_platform: Callable[[], Optional[str]]) -> None:
         """Refuse a ``tofu`` built for a 32-bit platform when a row filter binds two or more
