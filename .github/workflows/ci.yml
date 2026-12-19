@@ -178,17 +178,25 @@ jobs:
       - name: mypy --strict on hotspot allowlist (derived from pyproject.toml)
         run: python scripts/mypy_strict.py
 
-  # ── Test matrix — plain suite, every Python version ─────────────────
-  # Every leg (including 3.12) runs the SAME ~5-min non-coverage suite.
-  # The coverage run + coverage gates + Codecov upload used to be
-  # `if: matrix.python-version == '3.12'` steps inside this matrix, which
-  # made the 3.12 leg alone take ~20 min vs ~5 for every other leg — and
-  # that overloaded leg was disproportionately killed by runner-infra
-  # cancellations, costing a full matrix re-run each time. That work now
-  # lives in the parallel `coverage-and-audit` job below, so the matrix
-  # legs are uniform and the heavy coverage work runs concurrently.
+  # ── Test matrix: plain suite, every Python version, two shards each ──
+  # Every Python version runs the SAME non-coverage suite, as two shards
+  # (scripts/ci_test_shard.py): `first` runs a fixed list of test
+  # directories, `rest` runs everything else under tests/. The coverage
+  # run + coverage gates + Codecov upload live in the parallel
+  # `coverage-and-audit` job below, so the legs are uniform and the heavy
+  # coverage work runs concurrently.
+  #
+  # Why two shards: one leg took 25 to 48 minutes on the same suite and the
+  # same four workers, depending only on the runner it landed on (a
+  # uniform ~1.8x slowdown from the first test to the last), so a bad draw
+  # left less than 2 minutes before the limit and a worse one cancelled the leg with
+  # no failing test. Half the tests per job leaves a bad draw room. The
+  # shard jobs carry names of their own; the checks that branch protection
+  # requires, `Test (Python 3.10)` to `Test (Python 3.14)`, are the
+  # `test-result` jobs below, one per version, which fail unless both
+  # shards of that version passed.
   test:
-    name: Test (Python ${{ matrix.python-version }})
+    name: Test shard (Python ${{ matrix.python-version }}, ${{ matrix.shard }})
     runs-on: ubuntu-latest
     # The plain keyless suite runs in ~5 min per leg; 25 bounds a true
     # hang (a leaked server loop / deadlocked async session) to minutes
@@ -199,7 +207,10 @@ jobs:
     # leg then ran 24 of its 25. 50, not 35: the suite is now about 70,000
     # tests, a leg takes 24 to 34 minutes depending on the runner it lands
     # on, and three legs of one run were cancelled at 35 with the tests
-    # still passing; 50 still bounds a hang to under an hour.
+    # still passing; 50 still bounds a hang to under an hour. With two
+    # shards per version a job runs about half the tests (the slowest
+    # runner seen would take about 26 minutes), so 50 is now about twice
+    # the worst case instead of the edge of it.
     timeout-minutes: 50
     env:
       # Cap glibc malloc arenas. On Linux glibc creates up to one ~64MB
@@ -213,6 +224,10 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        # The shard names of scripts/ci_test_shard.py, and of the SHARDS list
+        # of the `test-result` job. tests/test_ci_test_shards.py checks that
+        # the three agree.
+        shard: ["first", "rest"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -257,9 +272,10 @@ jobs:
 
       # tests/fragments/test_compat_gate.py compares this checkout's output with the
       # v0.24.0 release, extracted with `git archive`. The checkout is shallow, so the
-      # tag is not there and the gate used to skip on every leg. One leg fetches the
-      # tag alone (depth 1: its tree, no history) and makes the gate required, so a
-      # missing tag fails the leg instead of skipping it.
+      # tag is not there and the gate used to skip on every leg. One Python version
+      # fetches the tag alone (depth 1: its tree, no history) and makes the gate
+      # required, so a missing tag fails the leg instead of skipping it. Both shards
+      # of that version do it, so the gate does not depend on which shard holds it.
       - name: Fetch the compatibility gate's release tag
         if: matrix.python-version == '3.12'
         run: |
@@ -268,11 +284,27 @@ jobs:
 
       # ── Tests (all Python versions, no coverage) ────────────────
       - name: Run tests
+        env:
+          SHARD: ${{ matrix.shard }}
+          # One job (3.12, `rest`) also checks that the two shards together
+          # collect exactly what the whole tree does
+          # (tests/test_ci_test_shards.py): a collection run takes minutes, and
+          # the answer does not depend on the Python version. It is the `rest`
+          # shard because that test file sits in tests/ itself, which only
+          # `rest` collects; tests/test_ci_test_shards.py checks the two agree.
+          FLUID_SHARD_UNION_CHECK: ${{ matrix.python-version == '3.12' && matrix.shard == 'rest' && '1' || '' }}
         run: |
+          # Not `mapfile < <(...)`: the exit status of a process substitution is
+          # lost, and a failed script would leave no arguments, so pytest would
+          # run all of tests/ in this shard. The assignment stops the step.
+          shard_output="$(python scripts/ci_test_shard.py "$SHARD")"
+          shard_args=()
+          while IFS= read -r shard_arg; do
+            shard_args+=("$shard_arg")
+          done <<< "$shard_output"
           python -m pytest \
             -n auto --dist loadscope \
-            --ignore=tests/perf \
-            --ignore=tests/test_import_cycles.py \
+            "${shard_args[@]}" \
             --junitxml=junit.xml \
             -q
 
@@ -283,21 +315,126 @@ jobs:
       # perf suite serially in its own step so the gate stays accurate
       # and reliable — this is how it passed before the suite went
       # parallel. ``tests/perf`` is excluded from the parallel run above
-      # via ``--ignore=tests/perf``.
+      # (scripts/ci_test_shard.py ignores it in both shards).
+      #
+      # Once per Python version, in the `first` shard (its tests are the
+      # smaller share of the time).
       - name: Perf budgets (serial)
+        if: matrix.shard == 'first'
         run: python -m pytest tests/perf -q -p no:randomly
 
       # ── Artifacts ───────────────────────────────────────────────
-      # Per-version artifact names are load-bearing (downstream tooling
-      # fetches test-results-py<ver>); coverage.xml now ships from the
+      # One artifact per shard (an artifact name is unique in a run):
+      # test-results-py<ver>-<shard>. coverage.xml ships from the
       # `coverage-and-audit` job's own artifact instead.
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: test-results-py${{ matrix.python-version }}
+          name: test-results-py${{ matrix.python-version }}-${{ matrix.shard }}
           path: junit.xml
           retention-days: 14
+
+  # ── Test (Python X): the required check of each Python version ───────
+  # Branch protection and the merge queue require the five names
+  # `Test (Python 3.10)` .. `Test (Python 3.14)`; this job carries each of
+  # them, so the shards can be split, renamed or moved without a change to
+  # the repository's rules. It fails unless every shard of its own version
+  # ended `success`: a failed, cancelled, skipped or missing shard, or one
+  # nobody listed, all fail it.
+  #
+  # `needs.test.result` would be one answer for all ten shard jobs, so a
+  # failure in 3.10 would fail the 3.11 to 3.14 checks as well and hide which
+  # version broke. The job reads the jobs of this run from the API instead
+  # (`actions: read`, nothing else), takes the latest execution of each
+  # shard, so that a re-run of the failed jobs counts and an earlier failure
+  # does not count after a later pass, and `if: always()` keeps it running
+  # when a shard failed: a job whose `needs` did not succeed is otherwise
+  # skipped, and a required check that is skipped counts as passed. For the
+  # same reason a cancelled run shows these checks red, never green.
+  # tests/test_ci_test_shards.py runs this script against a stand-in `gh`
+  # for each of those cases.
+  test-result:
+    name: Test (Python ${{ matrix.python-version }})
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - name: Every shard of this Python version passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PY: ${{ matrix.python-version }}
+          # The shards of the `test` job's matrix, as named in its job name.
+          SHARDS: first rest
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          import os
+          import subprocess
+          import sys
+          import time
+
+          py = os.environ["PY"]
+          shards = os.environ["SHARDS"].split()
+          prefix = f"Test shard (Python {py}, "
+          expected = {f"{prefix}{shard})" for shard in shards}
+          route = (
+              f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
+              f"{os.environ['GITHUB_RUN_ID']}/jobs?filter=all&per_page=100"
+          )
+
+
+          def run_jobs():
+              # Every execution of every job of the run (a re-run adds one per job it
+              # runs again). Retried: a failed listing must not read as a missing
+              # shard, or as a pass.
+              for attempt in (1, 2, 3):
+                  done = subprocess.run(
+                      ["gh", "api", "--paginate", route, "--jq",
+                       ".jobs[] | [.name, .conclusion, .status, .run_attempt] | @json"],
+                      capture_output=True, text=True,
+                  )
+                  if done.returncode == 0:
+                      return [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
+                  print(f"::warning::listing the jobs failed (attempt {attempt}/3): {done.stderr.strip()}")
+                  time.sleep(float(os.environ.get("JOBS_RETRY_PAUSE", "5")))
+              print("::error::could not list the jobs of this run, so no shard was checked")
+              sys.exit(1)
+
+
+          executions = {}
+          for name, conclusion, status, run_attempt in run_jobs():
+              if name.startswith(prefix):
+                  by_attempt = executions.setdefault(name, {})
+                  by_attempt.setdefault(run_attempt, []).append(
+                      conclusion or f"unfinished ({status})"
+                  )
+          # The latest attempt of each shard; two jobs of one name in it would
+          # hide each other, so the list keeps both and fails below.
+          seen = {name: by_attempt[max(by_attempt)] for name, by_attempt in executions.items()}
+
+          bad = []
+          for name in sorted(expected | set(seen)):
+              results = seen.get(name, [])
+              if name not in expected:
+                  bad.append(f"{name}: a shard job this check does not know (SHARDS lists {', '.join(shards)})")
+              elif not results:
+                  bad.append(f"{name}: missing, the job never started")
+              elif results != ["success"]:
+                  bad.append(f"{name}: {', '.join(results)}")
+              else:
+                  print(f"{name}: success")
+          for line in bad:
+              print(f"::error::{line}")
+          sys.exit(1 if bad else 0)
+          PYTHON
 
   # ── Coverage & audit — the heavy leg, run once in parallel ──────────
   # Lift-and-shift of everything that used to be gated on
@@ -452,9 +589,9 @@ jobs:
         run: python -m coverage report || true
 
       # ── Artifacts ───────────────────────────────────────────────
-      # Distinct artifact name — the 3.14 matrix leg above still owns
-      # `test-results-py3.14` (its plain-run junit.xml), and duplicate
-      # artifact names fail under upload-artifact v4+.
+      # Distinct artifact name: the test shards above upload
+      # `test-results-py<ver>-<shard>`, and duplicate artifact names fail
+      # under upload-artifact v4+.
       - name: Upload coverage results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
