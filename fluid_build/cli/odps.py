@@ -507,9 +507,10 @@ def cmd_opds_validate(args: argparse.Namespace, logger: logging.Logger) -> int:
         cprint(f"  Spec: {BITOL_SPEC_URL}")
         return 0
 
-    # ODPS v4.1 (LF/ODPI) — structural validator
+    # ODPS v4.1 and v4.2 (LF/ODPI): structural validator
     try:
         from fluid_build.providers.opds.validator import validate_opds_structure
+        from fluid_build.providers.opds.versions import DEFAULT_VERSION, schema_url, version_of
     except ImportError:
         console_error("ODPS v4.1 validator not available")
         return 1
@@ -555,26 +556,32 @@ def cmd_opds_validate(args: argparse.Namespace, logger: logging.Logger) -> int:
     if "artifacts" in opds_data and isinstance(opds_data["artifacts"], dict):
         opds_data = opds_data["artifacts"]
 
-    # NB: validate_opds_structure() validates against the *vendored* v4.1
-    # schema (fluid_build/providers/opds/odps-schema-v4.1.0.json) and takes no
+    # NB: validate_opds_structure() validates against the *vendored* schema of
+    # the version (fluid_build/providers/opds/opds-schema-v<version>.0.json) and takes no
     # schema URL. Passing one raised TypeError on every single invocation, and
     # the blanket ``except Exception`` that used to wrap this block reported
     # that as "Error validating ODPS v4.1 file" — a signature bug dressed up as
     # a validation result. The load/parse failures above are caught narrowly so
     # a programming error surfaces instead of being laundered into a soft
     # error line.
+    # A document is checked against the schema of the version it declares (4.1 or 4.2, the
+    # versions the exporter writes); one that declares none, or a version no schema is
+    # vendored for, is checked as 4.1.
+    version = version_of(opds_data) or DEFAULT_VERSION
     result = validate_opds_structure(
         opds_data,
-        version="4.1",
+        version=version,
         use_full_schema=getattr(args, "full_schema", True),
     )
     if not result.get("valid"):
-        console_error(f"✗ ODPS v4.1 validation failed ({result.get('validation_type', 'unknown')})")
+        console_error(
+            f"✗ ODPS v{version} validation failed ({result.get('validation_type', 'unknown')})"
+        )
         for err in result.get("errors", []) or []:
             console_error(f"  - {err}")
         return 1
-    cprint(f"✓ ODPS v4.1 file is valid: {path}")
-    cprint(f"  Schema: {ODPS_4_1_SCHEMA_URL}")
+    cprint(f"✓ ODPS v{version} file is valid: {path}")
+    cprint(f"  Schema: {schema_url(version)}")
     return 0
 
 

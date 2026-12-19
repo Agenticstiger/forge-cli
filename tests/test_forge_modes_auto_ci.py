@@ -17,11 +17,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from fluid_build.cli.forge_modes import (
     _CI_PROVIDER_VALUES,
     _resolve_ci_choice,
     _scaffold_ci_pipeline,
 )
+
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
 
 
 def _get_cli_arg(args, name, default=None):

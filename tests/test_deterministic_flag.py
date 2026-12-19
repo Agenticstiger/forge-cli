@@ -109,8 +109,11 @@ class TestDeterministicSessionFlag:
 
 
 class TestDeterministicHeuristicReplay:
-    def test_heuristic_from_intent_is_byte_stable_across_runs(self, tmp_path: Path):
+    def test_heuristic_from_intent_is_byte_stable_across_runs(self, tmp_path: Path, monkeypatch):
         """Two heuristic runs with identical input must produce identical JSON."""
+        # The pipeline checkpoints each stage under the working directory's ``.fluid``.
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("FLUID_RUN_ID", raising=False)
         from fluid_build.copilot.agents.base import StageSession
         from fluid_build.copilot.schemas.intent import BusinessIntent
         from fluid_build.forge_datamodel.from_intent.pipeline import run_from_intent

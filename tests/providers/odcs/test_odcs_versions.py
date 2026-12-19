@@ -122,7 +122,7 @@ def test_a_version_the_exporter_does_not_write_names_the_ones_it_does(value):
         normalize_version(value)
 
     message = str(raised.value)
-    assert "supported: 3.1.0, 3.2.0" in message and "the default is 3.1.0" in message
+    assert "supported: 3.1.0, 3.2.0" in message
     assert len(message) < 200  # a hostile value is not echoed whole
     assert isinstance(raised.value, ProviderError)
 

@@ -138,8 +138,6 @@ _ONE_SLASH_SCHEME = re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*:/(
 _NETWORK_PATH = re.compile(r"(?<![\w.~%/\\:+\-])[/\\]{2}")
 #: What ends an authority: a separator of the path, or the ``@`` that ends its userinfo.
 _AUTHORITY_END = re.compile(r"[/\\@]")
-#: Where the host of a host entry ends: at its first ``/``, ``\``, ``?`` or ``#``.
-_HOST_END = re.compile(r"[/\\?#]")
 #: A query or fragment parameter of a URL: its name. ``?`` is no part of a name, so each run of
 #: letters is read once however many ``?`` a text holds.
 _URL_PARAMETER = re.compile(r"[?&;#]([^=&;#?\s]+)=")

@@ -44,6 +44,8 @@ from fluid_build.output_ports.mcp import auth as auth_mod  # noqa: E402
 from ._fixtures import make_expose, write_customer_csv  # noqa: E402
 from .test_extensibility_and_runtime import _free_port, _running_http_server  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 TOKEN = "test-shared-token-not-a-secret"  # pragma: allowlist secret
 CERT_ATTRS = ("client_cn", "client_fingerprint")
 #: The principal the row filter on ``_cn_expose`` names; a client that states it

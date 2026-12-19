@@ -65,6 +65,7 @@ from .validation import (
     schema_for_document,
     validate,
 )
+from .versions import normalize_api_version
 
 
 class BitolOdpsProvider(BaseProvider):
@@ -93,7 +94,14 @@ class BitolOdpsProvider(BaseProvider):
     invariant — both by refusing an export that would not satisfy it.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self, api_version: Optional[str] = None, odcs_version: Optional[str] = None
+    ) -> None:
+        """``api_version`` is the Bitol ODPS version to write (``v1.0.0`` or ``v1.1.0``): the
+        one asked for (a version the exporter does not write is a
+        :class:`~.versions.BitolVersionError`), else ``ODPS_API_VERSION`` from the environment,
+        else ``v1.0.0``. ``odcs_version`` is the ODCS version of the contract written beside each
+        output port (the ODCS exporter's default when none is given)."""
         super().__init__()
         self.logger = logging.getLogger(f"{__name__}.{self.__class__.__name__}")
         # Emit target. Bitol released v1.1.0 on 2026-09-08, so both supported
@@ -102,7 +110,11 @@ class BitolOdpsProvider(BaseProvider):
         # parses; the default moves with a FLUID schema bump, not silently.
         # Opt in per process via ODPS_API_VERSION=v1.1.0 (or set api_version
         # on the instance) to emit the RFC 0029 top-level ``type``.
-        self.api_version = os.getenv("ODPS_API_VERSION", DEFAULT_API_VERSION)
+        self.api_version = (
+            normalize_api_version(api_version)
+            if api_version is not None
+            else os.getenv("ODPS_API_VERSION", DEFAULT_API_VERSION)
+        )
         if self.api_version not in SUPPORTED_API_VERSIONS:
             self.logger.warning(
                 "ODPS_API_VERSION=%r is not supported (%s); using %s",
@@ -118,7 +130,7 @@ class BitolOdpsProvider(BaseProvider):
         self.strict_validation = os.getenv("ODPS_STRICT", "true").lower() == "true"
         # Default version for synthesized InputPort entries (matches upstream).
         self.default_port_version = os.getenv("ODPS_DEFAULT_PORT_VERSION", "1.0.0")
-        self._odcs = OdcsProvider()
+        self._odcs = OdcsProvider(version=odcs_version)
 
     @property
     def name(self) -> str:

@@ -79,13 +79,22 @@ def _squash(text: str) -> str:
     return "".join(text.split())
 
 
+def _is_odps_contract_ref(ref: Any) -> bool:
+    return isinstance(ref, str) and ref.startswith("#/product/contract/")
+
+
 def _no_ref_key(node: Any) -> bool:
-    """NOREF: no mapping *key* ``$ref`` anywhere (text may mention it)."""
+    """NOREF: no mapping *key* ``$ref`` anywhere (text may mention it).
+
+    An ODPS 4.2 document names the data contract of a data access profile by a ``$ref`` into its
+    own product (``#/product/contract/<profile>``): the specification's own reference, no
+    fragment reference left unresolved.
+    """
     stack = [node]
     while stack:
         item = stack.pop()
         if isinstance(item, dict):
-            if "$ref" in item:
+            if "$ref" in item and not _is_odps_contract_ref(item["$ref"]):
                 return False
             stack.extend(item.values())
         elif isinstance(item, list):

@@ -19,6 +19,8 @@ import fluid_build.cli.apply as _apply_mod
 from fluid_build.cli._release_signature import SIGNER_FLAGS
 from fluid_build.cli.apply import COMMAND, _actions_from_source
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 LOG = logging.getLogger("test_apply_ext")
 
 

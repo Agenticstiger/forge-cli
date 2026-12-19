@@ -64,8 +64,26 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
     # ── ODCS export ────────────────────────────────────────────────────────
     "odcs_version_unsupported": (
         [
-            "Pass one of the versions the message lists: --odcs-version 3.1.0 (the default) or 3.2.0",
-            "3.2.0 adds the Iceberg server type; a catalog that validates v3.1.0 only needs the default",
+            "Pass one of the versions the message lists: --odcs-version 3.1.0 or 3.2.0",
+            "3.2.0 adds the Iceberg server type; the stage 3 commands write 3.2.0 unless told "
+            "otherwise, the other ODCS exports write 3.1.0, which a catalog that validates "
+            "v3.1.0 only needs",
+        ],
+        None,
+    ),
+    # ── ODPS export ────────────────────────────────────────────────────────
+    "odps_lf_version_unsupported": (
+        [
+            "Pass one of the versions the message lists: --odps-lf-version 4.1 or 4.2",
+            "4.2 names the data contract of each data access profile; a consumer that validates "
+            "ODPS 4.1 only needs 4.1",
+        ],
+        None,
+    ),
+    "odps_bitol_version_unsupported": (
+        [
+            "Pass one of the versions the message lists: --odps-bitol-version 1.0.0 or 1.1.0",
+            "v1.1.0 adds the top-level type, written from metadata.productType",
         ],
         None,
     ),
