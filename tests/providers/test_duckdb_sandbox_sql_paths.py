@@ -33,6 +33,7 @@ from fluid_build.providers._duckdb_sandbox import (  # noqa: E402
     secure_duckdb_connect,
 )
 from fluid_build.providers.local.local import LocalProvider  # noqa: E402
+from tests._growth_support import assert_linear_growth  # noqa: E402
 
 _LINKED_NAMES = (
     "lead.csv",
@@ -241,13 +242,15 @@ def test_the_scanner_unquotes_each_form():
 
 
 def test_a_statement_of_100000_literals_is_cheap(tree):
+    # 12,500 literals and then 100,000: the cost may grow with the count, not faster. A ratio,
+    # not a time, so a busy machine that slows both runs alike does not fail it.
     allow = DuckDBAllowlist.none().with_dirs(tree["work"])
-    values = ", ".join(f"'v{i}.5'" for i in range(100_000))
-    sql = f"SELECT {values}"
-    started = time.perf_counter()
-    confine_sql_paths(sql, allow)
-    elapsed = time.perf_counter() - started
-    assert elapsed < 3.0, f"100,000 literals took {elapsed:.2f}s"
+    assert_linear_growth(
+        lambda n: "SELECT " + ", ".join(f"'v{i}.5'" for i in range(n)),
+        lambda sql: confine_sql_paths(sql, allow),
+        small=12_500,
+        rounds=2,
+    )
 
 
 def test_the_check_is_wired_to_the_connection(tree):
@@ -333,14 +336,19 @@ def test_an_existing_file_with_a_bare_name_inside_the_roots_still_reads_and_writ
 
 
 def test_100000_bare_names_are_cheap(tree):
+    # Distinct names and the same two names over and over, 12,500 and then 100,000 of them: the
+    # cost may grow with the count, not faster (a ratio, not a time).
     allow = DuckDBAllowlist.none().with_dirs(tree["work"])
-    names = ", ".join(f"('v{i}')" for i in range(100_000))
-    repeated = ", ".join("('A'), ('B')" for _ in range(50_000))
-    for values in (names, repeated):
-        started = time.perf_counter()
-        confine_sql_paths(f"SELECT * FROM (VALUES {values})", allow)
-        elapsed = time.perf_counter() - started
-        assert elapsed < 3.0, f"100,000 bare names took {elapsed:.2f}s"
+    for values in (
+        lambda n: ", ".join(f"('v{i}')" for i in range(n)),
+        lambda n: ", ".join("('A'), ('B')" for _ in range(n // 2)),
+    ):
+        assert_linear_growth(
+            lambda n, values=values: f"SELECT * FROM (VALUES {values(n)})",
+            lambda sql: confine_sql_paths(sql, allow),
+            small=12_500,
+            rounds=2,
+        )
 
 
 def _refused_and_absent(tree, sql: str, name: str) -> None:
