@@ -760,7 +760,7 @@ class TestSnowflakeTypeMapping:
         assert _sf_type("DECIMAL(8,4)") == "NUMBER(8,4)"
 
     def test_unknown_and_empty_types_fall_back_to_varchar(self):
-        assert _sf_type("blob") == "VARCHAR"
+        assert _sf_type("hll") == "VARCHAR"
         assert _sf_type(None) == "VARCHAR"
         assert _sf_type("") == "VARCHAR"
 

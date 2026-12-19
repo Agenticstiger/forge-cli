@@ -5,9 +5,9 @@
 
 The 0.7.7 schema admits these spellings. Each one either maps to a native type on the
 build's adapter or is refused by fluid validate (it used to fall back silently to
-the adapter's catch-all). Snowflake's mapping is held exactly as it was: the golden
-table below is its output before the dialect aliases existed. BigQuery's types come
-from its emitter, and the few that emitter refuses keep their old mapping too.
+the adapter's catch-all). Snowflake's table follows the aliases too, since its types
+were checked against a Snowflake account; the golden table below is its mapping. BigQuery's
+types come from its emitter, and the few that emitter refuses keep their old mapping.
 """
 
 from __future__ import annotations
@@ -45,6 +45,7 @@ REFUSED = {
         "point",
     },
     "bigquery": {"row"},
+    "snowflake": {"bignumeric", "bit", "hll", "interval"},
 }
 
 _BINDINGS = {
@@ -156,16 +157,17 @@ def test_a_mapped_type_is_not_refused(adapter: str, tmp_path: Path, capsys) -> N
     )
 
 
-def test_a_duckdb_build_with_an_unmapped_type_fails_validate_and_snowflake_does_not(
-    tmp_path: Path, capsys
-) -> None:
+def test_an_unmapped_type_fails_validate_on_duckdb_and_on_snowflake(tmp_path: Path, capsys) -> None:
     duck = _validate(tmp_path, _contract("duckdb", {"name": "shape", "type": "geometry"}), capsys)
     assert duck["_rc"] != 0
     text = " ".join(duck["errors"])
     assert "'shape'" in text and "'geometry'" in text and "'varchar'" in text
     assert "Declare a FLUID type" in text
     snow = _validate(tmp_path, _contract("snowflake", {"name": "shape", "type": "bit"}), capsys)
-    assert not [e for e in snow["errors"] if "does not map" in e]
+    assert snow["_rc"] != 0
+    text = " ".join(e for e in snow["errors"] if "does not map" in e)
+    assert "'shape'" in text and "'bit'" in text and "'varchar'" in text
+    assert "boolean for a true or false value, or binary for a string of bits" in text
     snow = _validate(tmp_path, _contract("snowflake", {"name": "n", "type": "year"}), capsys)
     assert not [e for e in snow["errors"] if "does not map" in e]
 
@@ -214,17 +216,19 @@ def test_generate_transformation_keeps_bigquery_dialect_types(
 
 
 #: sql_type and known_type on Snowflake for every schema type, and three parameterized
-#: forms, as they were before the dialect aliases.
+#: forms. Snowflake's table follows the dialect aliases since its types were checked against
+#: a Snowflake account: each dialect spelling takes the Snowflake type it names, and
+#: bignumeric, bit, interval and hll, which Snowflake has no column type for, stay unmapped.
 _SNOWFLAKE_GOLDEN = {
     "string": ("varchar", True),
     "text": ("varchar", True),
     "varchar": ("varchar", True),
-    "varchar2": ("varchar", False),
+    "varchar2": ("varchar", True),
     "nvarchar": ("varchar", True),
     "char": ("varchar", True),
-    "nchar": ("varchar", False),
+    "nchar": ("varchar", True),
     "character": ("varchar", True),
-    "clob": ("varchar", False),
+    "clob": ("varchar", True),
     "int": ("number", True),
     "integer": ("number", True),
     "int2": ("number", True),
@@ -235,12 +239,12 @@ _SNOWFLAKE_GOLDEN = {
     "int64": ("number", True),
     "tinyint": ("number", True),
     "smallint": ("number", True),
-    "mediumint": ("varchar", False),
+    "mediumint": ("number", True),
     "bigint": ("number", True),
     "long": ("number", True),
-    "longint": ("varchar", False),
+    "longint": ("number", True),
     "serial": ("number", True),
-    "bigserial": ("varchar", False),
+    "bigserial": ("number", True),
     "float": ("float", True),
     "float4": ("float", True),
     "float8": ("float", True),
@@ -260,48 +264,48 @@ _SNOWFLAKE_GOLDEN = {
     "date": ("date", True),
     "time": ("time", True),
     "datetime": ("timestamp_ntz", True),
-    "datetime2": ("varchar", False),
-    "smalldatetime": ("varchar", False),
+    "datetime2": ("timestamp_ntz", True),
+    "smalldatetime": ("timestamp_ntz", True),
     "timestamp": ("timestamp_ntz", True),
     "timestamptz": ("timestamp_tz", True),
     "timestamp_tz": ("timestamp_tz", True),
     "timestamp_ntz": ("timestamp_ntz", True),
     "timestamp_ltz": ("timestamp_ltz", True),
-    "timestampntz": ("varchar", False),
+    "timestampntz": ("timestamp_ntz", True),
     "interval": ("varchar", False),
-    "year": ("varchar", False),
+    "year": ("number", True),
     "variant": ("variant", True),
     "object": ("object", True),
     "array": ("array", True),
     "struct": ("object", True),
     "map": ("object", True),
     "record": ("object", True),
-    "row": ("varchar", False),
+    "row": ("object", True),
     "json": ("variant", True),
     "jsonb": ("variant", True),
-    "super": ("varchar", False),
+    "super": ("variant", True),
     "binary": ("binary", True),
     "varbinary": ("varbinary", True),
     "bytes": ("binary", True),
-    "blob": ("varchar", True),
-    "bytea": ("varchar", False),
-    "raw": ("varchar", False),
+    "blob": ("binary", True),
+    "bytea": ("binary", True),
+    "raw": ("binary", True),
     "geography": ("geography", True),
     "geometry": ("geometry", True),
-    "geom": ("varchar", False),
-    "point": ("varchar", False),
+    "geom": ("geometry", True),
+    "point": ("geometry", True),
     "uuid": ("varchar", True),
-    "uniqueidentifier": ("varchar", False),
-    "guid": ("varchar", False),
-    "enum": ("varchar", False),
+    "uniqueidentifier": ("varchar", True),
+    "guid": ("varchar", True),
+    "enum": ("varchar", True),
     "hll": ("varchar", False),
     "decimal(18,4)": ("decimal(18,4)", True),
-    "varchar2(30)": ("varchar(30)", False),
-    "datetime2(3)": ("varchar", False),
+    "varchar2(30)": ("varchar(30)", True),
+    "datetime2(3)": ("timestamp_ntz(3)", True),
 }
 
 
-def test_snowflake_mapping_is_unchanged() -> None:
+def test_snowflake_maps_every_schema_type_it_has_a_type_for() -> None:
     actual = {
         t: (type_table.sql_type(t, "snowflake"), type_table.known_type(t, "snowflake"))
         for t in _SNOWFLAKE_GOLDEN
