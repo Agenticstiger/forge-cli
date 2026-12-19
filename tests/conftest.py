@@ -9,8 +9,11 @@ Pytest configuration and shared fixtures for FLUID tests.
 import argparse
 import logging
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
 import warnings
 from unittest.mock import MagicMock, Mock, patch
 
@@ -51,8 +54,18 @@ for name in sys.argv[1:]:
 
 
 def pytest_configure(config):
-    """Install the suite's DuckDB extensions in the xdist controller (see above)."""
+    """Install the suite's DuckDB extensions in the xdist controller (see above), and make the
+    folder in which every process of the run notes when each of its tests ran."""
     _install_duckdb_extensions_before_workers(config)
+    if not hasattr(config, "workerinput"):
+        config.stash[_TIMELINE] = tempfile.mkdtemp(prefix="fluid-test-timeline-")
+
+
+def pytest_configure_node(node):
+    """xdist: tell each worker where the controller keeps the timeline."""
+    folder = node.config.stash.get(_TIMELINE, None)
+    if folder:
+        node.workerinput["fluid_test_timeline"] = folder
 
 
 def _install_duckdb_extensions_before_workers(config) -> None:
@@ -701,6 +714,84 @@ def _no_write_into_the_working_directory(request):
     warnings.warn(message, UserWarning, stacklevel=1)
 
 
+#: The folder in which each process of the run (every xdist worker, or the one serial process)
+#: appends a line per test: when it started and ended, in nanoseconds since the epoch, and its
+#: node id. A run that leaves a file behind can then say which tests were running when the file
+#: last changed, with no test named by a per-test check (which xdist workers sharing one
+#: directory cannot make, and which a fixture of a wider scope escapes).
+_TIMELINE = pytest.StashKey[str]()
+
+#: The open timeline file of this process, by worker name.
+_timeline_files: "dict[str, object]" = {}
+
+#: How far either side of a test's run a file's modification time may fall and still count as
+#: written during it: the kernel stamps a file with a clock that lags the real one by a few
+#: milliseconds.
+_TIMELINE_SLACK_NS = 50_000_000
+
+
+def _timeline_folder(config) -> "str | None":
+    workerinput = getattr(config, "workerinput", None)
+    if workerinput is not None:
+        return workerinput.get("fluid_test_timeline")
+    return config.stash.get(_TIMELINE, None)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    """Note when the test ran, in every phase, for ``_who_was_running``."""
+    folder = _timeline_folder(item.config)
+    started = time.time_ns()
+    yield
+    if not folder:
+        return
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
+    try:
+        handle = _timeline_files.get(worker)
+        if handle is None:
+            handle = open(os.path.join(folder, f"{worker}.log"), "a", buffering=1, encoding="utf-8")
+            _timeline_files[worker] = handle
+        handle.write(f"{started} {time.time_ns()} {item.nodeid}\n")  # type: ignore[attr-defined]
+    except OSError:
+        pass  # a report without the names is still a report
+
+
+def _who_was_running(folder: "str | None", paths: "list[str]", root: str) -> "list[str]":
+    """One line per file in ``paths`` (the first ten): the tests that were running when it last changed."""
+    if not folder:
+        return []
+    runs = []
+    try:
+        for name in sorted(os.listdir(folder)):
+            with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                for line in handle:
+                    start, _, rest = line.partition(" ")
+                    end, _, nodeid = rest.partition(" ")
+                    if start.isdigit() and end.isdigit():
+                        runs.append(
+                            (int(start), int(end), nodeid.rstrip("\n"), name[: -len(".log")])
+                        )
+    except OSError:
+        return []
+    lines = []
+    for path in paths[:10]:
+        try:
+            moment = os.lstat(path).st_mtime_ns
+        except OSError:
+            continue  # gone again
+        running = sorted(
+            {
+                f"{nodeid} ({worker})"
+                for start, end, nodeid, worker in runs
+                if start - _TIMELINE_SLACK_NS <= moment <= end + _TIMELINE_SLACK_NS
+            }
+        )
+        lines.append(
+            f"{os.path.relpath(path, root)}: " + (", ".join(running) or "no test was running")
+        )
+    return lines
+
+
 _FLUID_AT_START = pytest.StashKey["dict[str, tuple]"]()
 
 
@@ -716,14 +807,27 @@ def pytest_sessionstart(session):
 def pytest_sessionfinish(session, exitstatus):
     """Report (strictly: fail) a run that left files under the starting directory's ``.fluid``.
 
-    One serial test is named by ``_no_write_into_the_working_directory``. With xdist the
-    workers share the directory, so the run is compared as a whole instead: it reports once
-    and lists the paths, without blaming a test that happened to run at the same time. The
-    whole-run comparison reads every file, so a file rewritten in place below a run folder
-    is reported here, with no test named: the per-test check reads only directories.
+    One serial test is named by ``_no_write_into_the_working_directory``. The run is also
+    compared as a whole, because with xdist the workers share the directory, and a fixture
+    of a wider scope writes before that check starts. The report lists the paths and, from the
+    timeline of the run, the tests that were running when each file last changed (more than
+    one under xdist: say which, from the file). The whole-run comparison reads every file, so
+    a file rewritten in place below a run folder is reported here: the per-test check reads
+    only directories.
     """
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        return
+    folder = session.config.stash.get(_TIMELINE, None)
+    try:
+        _report_what_the_run_left(session, folder)
+    finally:
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def _report_what_the_run_left(session, folder: "str | None") -> None:
     noted = session.config.stash.get(_FLUID_AT_START, None)
-    if noted is None or os.environ.get("PYTEST_XDIST_WORKER"):
+    if noted is None:
         return
     root, before = noted
     after = _fluid_dir_state(root, every_file=True)
@@ -732,9 +836,13 @@ def pytest_sessionfinish(session, exitstatus):
     touched = sorted(
         path for path in set(before) | set(after) if before.get(path) != after.get(path)
     )
+    changed = [path for path in touched if path in after]
+    files = [path for path in changed if os.path.isfile(path)] or changed
+    who = _who_was_running(folder, files, root)
+    last = "\nLast changed while these ran:\n  " + "\n  ".join(who) if who else ""
     sys.stderr.write(
-        f"\nThe run created or changed paths under {root}/.fluid:\n  {_listing(touched, root)}\n"
-        f"{_HOW_TO_STOP_WRITING}\n"
+        f"\nThe run created or changed paths under {root}/.fluid:\n  {_listing(touched, root)}"
+        f"{last}\n{_HOW_TO_STOP_WRITING}\n"
     )
     if _strict_cwd_guard() and session.exitstatus == pytest.ExitCode.OK:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED

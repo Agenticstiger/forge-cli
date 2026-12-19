@@ -44,6 +44,27 @@ def test_bystander():
     assert True
 """
 
+MODULE_FIXTURE_WRITER = """
+import os
+
+import pytest
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _writes_before_any_test_starts():
+    os.makedirs(".fluid", exist_ok=True)
+    with open(".fluid/run-id.txt", "w") as handle:
+        handle.write("x")
+
+
+def test_first():
+    assert True
+
+
+def test_second():
+    assert True
+"""
+
 CLEAN = """
 def test_moves_away_first(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
@@ -128,6 +149,12 @@ def _run(
     )
 
 
+def _who_was_running(report: str) -> str:
+    """The lines the report gives under "Last changed while these ran:"."""
+    _, _, tail = report.partition("Last changed while these ran:")
+    return tail.split("A test must not write", 1)[0]
+
+
 def test_a_serial_run_names_the_test_that_wrote(tmp_path):
     result = _run(tmp_path, WRITER)
     assert result.returncode != 0
@@ -140,12 +167,29 @@ def test_a_run_that_moved_away_first_passes(tmp_path):
     assert result.returncode == 0, result.stdout
 
 
-def test_a_parallel_run_fails_once_and_blames_no_test(tmp_path):
+def test_a_parallel_run_fails_once_without_a_per_test_report(tmp_path):
     result = _run(tmp_path, WRITER, "-n", "2")
     assert result.returncode != 0
     report = result.stdout + result.stderr
     assert "The run created or changed paths under" in report
     assert "created or changed paths under" not in report.replace("The run created", "")
+
+
+def test_a_parallel_run_says_which_tests_were_running_when_a_file_changed(tmp_path):
+    result = _run(tmp_path, WRITER, "-n", "2")
+    report = result.stdout + result.stderr
+    assert "Last changed while these ran:" in report
+    assert "test_probe.py::test_writes_into_the_cwd (gw" in _who_was_running(report)
+
+
+def test_a_fixture_of_a_wider_scope_is_named_by_the_test_it_started_with(tmp_path):
+    # The per-test check starts after a module's fixtures, so it never sees this write; the
+    # end of the run does, and the timeline names the test during which the fixture ran.
+    result = _run(tmp_path, MODULE_FIXTURE_WRITER)
+    assert result.returncode != 0
+    report = result.stdout + result.stderr
+    assert "The run created or changed paths under" in report
+    assert ".fluid/run-id.txt: test_probe.py::test_first (main)" in _who_was_running(report)
 
 
 @pytest.mark.parametrize("off", ["0", "false", "No", "OFF"])
