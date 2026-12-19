@@ -901,6 +901,11 @@ class DataMeshManagerRegistrar(PlannedPublish, CatalogRegistrar):
 
         return urns
 
+    def _did(self, message: str, *args: object) -> None:
+        """Log what a publish did. A dry run did nothing, so it says nothing."""
+        if self._recorder is None:
+            LOG.info(message, *args)
+
     def _upsert_source_system(
         self,
         *,
@@ -960,7 +965,7 @@ class DataMeshManagerRegistrar(PlannedPublish, CatalogRegistrar):
                         (r.text or "")[:256],
                     )
                     return False
-            LOG.info("Upserted SourceSystem %s", sys_id)
+            self._did("Upserted SourceSystem %s", sys_id)
             return True
         except Exception as exc:  # noqa: BLE001 — non-fatal by design
             LOG.warning("Could not upsert SourceSystem %s (non-fatal): %s", sys_id, exc)
@@ -1060,7 +1065,7 @@ class DataMeshManagerRegistrar(PlannedPublish, CatalogRegistrar):
             except Exception as exc:  # noqa: BLE001 — best effort, like the access reconcile
                 LOG.warning("Could not retire stale contract %s: %s", contract_id, exc)
                 continue
-            LOG.info("Retired contract %s: no output port names it any more", contract_id)
+            self._did("Retired contract %s: no output port names it any more", contract_id)
             retired.append(contract_id)
         return retired
 
@@ -1108,7 +1113,7 @@ class DataMeshManagerRegistrar(PlannedPublish, CatalogRegistrar):
                             "DMM POST /access/%s/cancel returned %s", access_id, cr.status_code
                         )
                         continue
-                    LOG.info("Cancelled stale Access lineage %s", access_id)
+                    self._did("Cancelled stale Access lineage %s", access_id)
                     cancelled.append(access_id)
         except Exception as exc:  # noqa: BLE001 — reconcile is best effort
             LOG.warning("Could not cancel stale Access agreements of %s: %s", product_id, exc)

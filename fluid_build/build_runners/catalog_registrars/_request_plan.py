@@ -245,7 +245,8 @@ def describe_plan(
         "summary": (
             f"dry run: {writes} write(s) and {len(shown) - writes} read(s) to {target}, reads "
             f"answered as an empty catalog answers them; "
-            f"{len(lineage.get('edges') or [])} upstream lineage edge(s)"
+            f"{len(lineage.get('edges') or [])} upstream lineage edge(s); "
+            f"--format json lists each request"
         ),
     }
 

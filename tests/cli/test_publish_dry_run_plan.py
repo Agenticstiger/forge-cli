@@ -351,6 +351,53 @@ def test_the_dmm_plan_is_what_a_push_sends(
     ) in [(r.method, r.path) for r in planned]
 
 
+@respx.mock
+def test_a_dry_run_does_not_log_what_only_a_publish_did() -> None:
+    """A plan sends nothing, so it must not say it upserted a source system; a push says so."""
+    from unittest import mock
+
+    from fluid_build.api.catalog_publication import CatalogPublicationPayload
+    from fluid_build.build_runners.catalog_registrars import datamesh_manager
+    from fluid_build.build_runners.catalog_registrars.datamesh_manager import (
+        DataMeshManagerRegistrar,
+    )
+
+    contract = _contract()
+    contract["builds"] = [
+        {
+            "id": "ingest",
+            "pattern": "acquisition",
+            "engine": "dlt",
+            "properties": {
+                "source": {
+                    "kind": "postgres",
+                    "mode": "full_refresh",
+                    "streams": ["loans"],
+                    "connection": {"host": "db.library.example", "database": "branch"},
+                }
+            },
+            "outputs": ["loans"],
+        }
+    ]
+    payload = CatalogPublicationPayload.from_contract(contract, {})
+    respx.route(method="GET").mock(return_value=httpx.Response(404))
+    respx.route(method="PUT").mock(return_value=httpx.Response(200, json={}))
+    respx.route(method="POST").mock(return_value=httpx.Response(200, json={}))
+    registrar = DataMeshManagerRegistrar(api_url="https://catalog.library.example", api_token=_KEY)
+
+    def said(logged: Any) -> List[str]:
+        return [call.args[0] % call.args[1:] for call in logged.call_args_list]
+
+    with mock.patch.object(datamesh_manager.LOG, "info") as logged:
+        planned = registrar.plan(payload)
+    assert any(r.path.startswith("/api/sourcesystems/") for r in planned), "no source system"
+    assert [line for line in said(logged) if "Upserted SourceSystem" in line] == []
+
+    with mock.patch.object(datamesh_manager.LOG, "info") as logged:
+        assert registrar.register_payload(payload).succeeded
+    assert [line for line in said(logged) if "Upserted SourceSystem" in line]
+
+
 def test_the_datahub_plan_is_what_a_push_sends(
     datahub_mock: Any, recorded_push: List[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -531,6 +578,8 @@ def test_the_lineage_of_a_dry_run_has_one_edge_per_consume(
         ],
     }
     assert "1 upstream lineage edge(s)" in details["summary"]
+    # The table a person reads holds the counts only; the line says where the requests are.
+    assert "--format json" in details["summary"]
 
 
 def test_a_registrar_with_its_own_plan_method_is_not_called_by_a_dry_run() -> None:
