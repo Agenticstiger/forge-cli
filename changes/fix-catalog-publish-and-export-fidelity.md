@@ -123,15 +123,20 @@
   ODPS v4.1 data access URL and the Bitol ODPS output ports already wrote none of these; a
   test now holds them to it.
 
-- **A document imported with `fluid odcs import` or `fluid odps import` and published again keeps its
-  own custom properties, roles, servers and other pass-through fields only where they hold no
-  credential.** The exporters wrote what the import had no field for back verbatim, so a connection
-  string, a password or a signed link in one of them reached every export and every catalog push.
-  Each exporter now reads those fields by the rules of the rest of the export: an item of a list that
-  holds a credential (a custom property, a role, a server, a quality check) is left out whole; so is a
-  `{property, value}` pair (or `name`, `key`) whose name is a secret, as `dbPassword: ...` would be; the
-  places of an imported server are read as a binding's `location` is; and what holds no credential is
-  written as it was, in the same place and order.
+- **A document imported with `fluid odcs import` or `fluid odps import` and published again
+  keeps its own custom properties, roles, servers and other pass-through fields only where
+  they hold no credential.** The exporters wrote what the import had no field for back
+  verbatim, so a connection string, a password or a signed link in one of them reached every
+  export and every catalog push. Each exporter now reads those fields by the rules of the
+  rest of the export: an item of a list that holds a credential (a custom property, a role,
+  a server, a quality check) is left out whole; so is a custom property (`{property,
+  value}`, or `name`, `key`) whose name is a secret, as `dbPassword: ...` would be, while a
+  column or a parameter that holds such a name and a value beside other keys loses only
+  its value; the places of an imported server are read as a binding's `location` is; and
+  what holds no credential is written as it was, in the same place and order. The same
+  holds for an imported document's quality checks, its description object and the
+  extensions an import keeps. A key whose name ends in a connection word
+  (`oracleConnection`, `connectString`, `db_dsn`) is left out like `connection`.
 - **A catalog publish carries no credential from a build or a binding.** The FLUID spec DataHub and
   OpenMetadata hold carries only allow-listed build fields and leaves out any key or value in its
   other blocks that names or holds a credential. The Data Mesh Manager registrar and `fluid

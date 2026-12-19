@@ -461,6 +461,18 @@ def to_odcs(ctx: ExportCtx) -> None:
     )
 
 
+#: The expose pass-through keys written as they were read, and the schema object key of each.
+_SCHEMA_OBJECT_PASSTHROUGH = (
+    ("business_name", "businessName"),
+    ("data_granularity", "dataGranularityDescription"),
+    ("tags", "tags"),
+    ("relationships", "relationships"),
+    ("object_quality", "quality"),
+    ("authoritative_definitions", "authoritativeDefinitions"),
+    ("custom_properties", "customProperties"),
+)
+
+
 def _extract_schema(
     fluid: Mapping[str, Any],
     include_quality: bool = True,
@@ -475,77 +487,95 @@ def _extract_schema(
     for expose in fluid.get("exposes") or []:
         if not isinstance(expose, Mapping):
             continue
-
-        # Resolve the field list — FLUID 0.7.1 puts it at expose.contract.schema,
-        # 0.5.7 at expose.schema.fields
-        contract_schema: List[Mapping[str, Any]] = []
-        contract = expose.get("contract")
-        if isinstance(contract, Mapping) and isinstance(contract.get("schema"), list):
-            contract_schema = contract["schema"]
-        else:
-            schema_obj = expose.get("schema")
-            if isinstance(schema_obj, Mapping) and isinstance(schema_obj.get("fields"), list):
-                contract_schema = schema_obj["fields"]
-        if not contract_schema:
+        columns = _expose_columns(expose)
+        if not columns:
             continue
-
-        provider = _expose_provider(expose)
-        dialect = _rule_dialect(expose)
-        properties: List[Dict[str, Any]] = []
-        for fld in contract_schema:
-            if not isinstance(fld, Mapping):
-                continue
-            properties.append(_field_to_property(fld, provider, include_quality, dialect, version))
-        if not properties:
+        schema_object = _schema_object(fluid, expose, columns, include_quality, version)
+        if schema_object is None:
             continue
-
-        expose_id = expose.get("exposeId") or expose.get("id") or "dataset"
-        grain = _add_stream_lineage(fluid, expose_id, contract_schema, properties)
-        pt = get_expose_passthrough(expose)
-
-        physical_type = pt.get("physical_type") or _platform_to_physical_type(provider)
-        schema_object: Dict[str, Any] = {
-            "name": expose_id,
-            "logicalType": "object",
-            "physicalType": physical_type,
-            "properties": properties,
-        }
-        # ODCS ``physicalName`` is the real object name in the source system —
-        # the piece that, with servers[].{account,database,schema}, lets a
-        # consumer address the table. ``name`` is the logical exposeId, which on
-        # Snowflake is not interchangeable with the (case-sensitive) object name.
-        physical_name = pt.get("physical_name") or _binding_object_name(expose)
-        if physical_name:
-            schema_object["physicalName"] = physical_name
-        if expose.get("description"):
-            schema_object["description"] = expose["description"]
-        if grain:
-            schema_object["dataGranularityDescription"] = grain
-
-        # Pass-through extras
-        for src, dst in (
-            ("business_name", "businessName"),
-            ("data_granularity", "dataGranularityDescription"),
-            ("tags", "tags"),
-            ("relationships", "relationships"),
-            ("object_quality", "quality"),
-            ("authoritative_definitions", "authoritativeDefinitions"),
-            ("custom_properties", "customProperties"),
-        ):
-            if src in pt:
-                schema_object[dst] = pt[src]
-        context = _expose_context(expose, pt, version)
-        if context is not None:
-            schema_object["context"] = context
-            if "context" in pt:
+        if "context" in schema_object:
+            if "context" in get_expose_passthrough(expose):
                 foreign_context += 1
             else:
                 derived_context += 1
-
         odcs_schema.append(schema_object)
     if native is not None and derived_context and not foreign_context:
         native.add("context")
     return odcs_schema
+
+
+def _expose_columns(expose: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    """The field list of an expose: FLUID 0.7.1 puts it at ``expose.contract.schema``, 0.5.7 at
+    ``expose.schema.fields``."""
+    contract = expose.get("contract")
+    if isinstance(contract, Mapping) and isinstance(contract.get("schema"), list):
+        return contract["schema"]
+    schema_obj = expose.get("schema")
+    if isinstance(schema_obj, Mapping) and isinstance(schema_obj.get("fields"), list):
+        return schema_obj["fields"]
+    return []
+
+
+def _schema_object(
+    fluid: Mapping[str, Any],
+    expose: Mapping[str, Any],
+    columns: List[Mapping[str, Any]],
+    include_quality: bool,
+    version: str,
+) -> Optional[Dict[str, Any]]:
+    """The ODCS schema object of one expose, or ``None`` when none of its fields is a mapping."""
+    provider = _expose_provider(expose)
+    dialect = _rule_dialect(expose)
+    properties = [
+        _field_to_property(fld, provider, include_quality, dialect, version)
+        for fld in columns
+        if isinstance(fld, Mapping)
+    ]
+    if not properties:
+        return None
+
+    expose_id = expose.get("exposeId") or expose.get("id") or "dataset"
+    grain = _add_stream_lineage(fluid, expose_id, columns, properties)
+    pt = get_expose_passthrough(expose)
+
+    physical_type = pt.get("physical_type") or _platform_to_physical_type(provider)
+    schema_object: Dict[str, Any] = {
+        "name": expose_id,
+        "logicalType": "object",
+        "physicalType": physical_type,
+        "properties": properties,
+    }
+    _describe_schema_object(schema_object, expose, pt, grain, version)
+    return schema_object
+
+
+def _describe_schema_object(
+    schema_object: Dict[str, Any],
+    expose: Mapping[str, Any],
+    pt: Mapping[str, Any],
+    grain: Optional[str],
+    version: str,
+) -> None:
+    """Add what an expose says about its object: the real name, the description, the row grain,
+    the pass-through extras and the ``context``."""
+    # ODCS ``physicalName`` is the real object name in the source system —
+    # the piece that, with servers[].{account,database,schema}, lets a
+    # consumer address the table. ``name`` is the logical exposeId, which on
+    # Snowflake is not interchangeable with the (case-sensitive) object name.
+    physical_name = pt.get("physical_name") or _binding_object_name(expose)
+    if physical_name:
+        schema_object["physicalName"] = physical_name
+    if expose.get("description"):
+        schema_object["description"] = expose["description"]
+    if grain:
+        schema_object["dataGranularityDescription"] = grain
+
+    for src, dst in _SCHEMA_OBJECT_PASSTHROUGH:
+        if src in pt:
+            schema_object[dst] = pt[src]
+    context = _expose_context(expose, pt, version)
+    if context is not None:
+        schema_object["context"] = context
 
 
 def _expose_context(

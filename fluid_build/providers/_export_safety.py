@@ -34,7 +34,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import Mapping
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import unquote
 
 LOG = logging.getLogger(__name__)
@@ -55,6 +55,22 @@ TRIGGER_KEYS = ("type", "schedule", "cron", "timezone")
 _CONNECTION_KEYS = frozenset(
     {"connection", "connections", "connectionstring", "connstring", "connstr", "conninfo", "dsn"}
 )
+#: Endings of a longer folded key name that holds a connection (``oracleConnection``,
+#: ``connectString``, ``db_dsn``). Such a key may also name one (``validationConnection``: the
+#: name of a Glue connection), so it is left out only where its value is no plain name.
+_CONNECTION_ENDINGS = (
+    "connection",
+    "connections",
+    "connectionstring",
+    "connectstring",
+    "connstring",
+    "connstr",
+    "conninfo",
+    "dsn",
+)
+#: What a plain name is made of: the name of a connection kept elsewhere holds no ``@``, ``/``,
+#: ``:``, ``=``, ``;`` or white space.
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9_.\-]*")
 
 _SECRET_PLACEHOLDER = re.compile(r"\{\{\s*secret\.", re.IGNORECASE)
 #: The authority of a URL up to the ``@`` that ends its userinfo, matched at the end of a ``://``.
@@ -64,6 +80,22 @@ _AUTHORITY_AT = re.compile(r"[^/\s?#@]*@")
 #: credential the author put in front of the host. A ``/`` or a backslash ends it: past one the
 #: text is a path.
 _USER_PASSWORD_AT = re.compile(r"[^/\\\s:@]+:[^/\\\s@]*@")
+#: The slashes and backslashes a URL parser skips between a ``://`` and the authority: a URL with
+#: three slashes after its scheme reads as the one with two.
+_SLASHES = re.compile(r"[/\\]*")
+#: What an authority holds up to its first ``/``, backslash, ``?`` or ``#``. White space ends
+#: none: a URL is no place for it, so a reader that drops it reads a password that holds some
+#: as the credential in front of the host.
+_AUTHORITY_RUN = re.compile(r"[^/\\?#]*")
+#: The user and the colon after it, right after a ``://`` (white space may follow the ``://``).
+#: A colon that white space follows ends a word of prose, not a user, and a bracket opens the
+#: address of an IPv6 host (``[::1]:8080``).
+_USER_COLON = re.compile(r"\s*[^\s/\\@:?#\[\]]+:(?!\s)")
+#: ``8080`` after a host's colon, then a path, white space or the end: a port, not a password.
+_PORT = re.compile(r"\d+(?=[\s/\\?#]|$)")
+#: The longest text read between a URL's colon and the ``@`` after it: past it the ``@`` belongs
+#: to prose that follows the URL.
+_MAX_PASSWORD = 256
 #: Where a URL read in text ends for the checks below.
 _URL_END = re.compile(r"[\s?#]")
 #: A scheme's colon followed by what a URL parser for a special scheme skips before it reads the
@@ -115,9 +147,58 @@ def _ends(pattern: "re.Pattern[str]", token: str) -> Iterable[int]:
     return (match.end() for match in pattern.finditer(token))
 
 
+def _password_holds_delimiters(text: str, at: int, at_sign: int) -> bool:
+    """Whether the text between ``at``, just after a ``://``, and the ``@`` at ``at_sign`` is a
+    user and a password that holds white space, a ``/`` or a backslash (``user:pa ss@host``,
+    ``user:pa/ss@host``): a user, a colon, a password that is no port and holds no other URL,
+    and a host after the ``@``."""
+    if at_sign - at > _MAX_PASSWORD:
+        return False
+    found = _USER_COLON.match(text, at, at_sign)
+    if found is None or _PORT.match(text, found.end(), at_sign):
+        return False
+    if text.find("://", found.end(), at_sign) >= 0:
+        return False
+    return (
+        at_sign + 1 < len(text)
+        and not text[at_sign + 1].isspace()
+        and text[at_sign + 1] not in "/\\?#"
+    )
+
+
+def _url_userinfo(text: str) -> bool:
+    """Whether a ``scheme://`` URL anywhere in ``text`` has a user in front of its host.
+
+    Every ``://`` is read, wherever it sits in the text and whatever key holds the text. The
+    authority after it (and after any extra slashes, which a URL parser skips) is read as it
+    would be with every space, tab and line break taken out: it ends at the first ``/``,
+    backslash, ``?`` or ``#``, and an ``@`` in it is a user (``user@host``, ``user:pa ss@host``). A password that holds a ``/`` or a backslash is read as well, from a
+    ``user:`` that opens the authority up to the first ``@``
+    (:func:`_password_holds_delimiters`). Each character is read a bounded number of times however
+    many URLs the text holds: the authority of one ends before the ``://`` of the next."""
+    at_sign = -1
+    start = text.find("://")
+    while start >= 0:
+        at = _SLASHES.match(text, start + 3).end()
+        if at_sign < at:
+            at_sign = text.find("@", at)
+            if at_sign < 0:
+                return False
+        if (
+            at_sign < _AUTHORITY_RUN.match(text, at).end()
+            or _AUTHORITY_AT.match(text, at)
+            or _USER_PASSWORD_AT.match(text, at)
+            or _password_holds_delimiters(text, at, at_sign)
+        ):
+            return True
+        start = text.find("://", at)
+    return False
+
+
 def _holds_userinfo(text: str) -> bool:
-    """Whether ``text`` holds a URL with a ``user:password@`` part, in the plain form after a
-    scheme and two slashes or in one a URL parser reads as userinfo: behind extra
+    """Whether ``text`` holds a URL with a ``user:password@`` part. Every ``scheme://`` in the text
+    is a URL, wherever it sits and whatever white space its password holds
+    (:func:`_url_userinfo`); a URL parser reads userinfo in more shapes: behind extra
     slashes or a backslash, with one slash or none after a special scheme (``https:user@host``),
     with one slash after any scheme, or with no scheme (``//user@host``); and, after a ``://``,
     a password that holds a ``?`` or a ``#``. One pass over the text, however long its runs of
@@ -125,12 +206,8 @@ def _holds_userinfo(text: str) -> bool:
     length."""
     if "@" not in text:
         return False
-    start = text.find("://")
-    while start >= 0:
-        at = start + 3
-        if _AUTHORITY_AT.match(text, at) or _USER_PASSWORD_AT.match(text, at):
-            return True
-        start = text.find("://", at)
+    if _url_userinfo(text):
+        return True
     for token in _URL_END.split(text):
         if "@" in token:
             found = _HIDDEN_SCHEME.search(token)
@@ -265,22 +342,31 @@ def _folded(key: str) -> str:
     return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKC", unquote(key)).lower())
 
 
-def _entry_holds_user(text: str, host_only: bool) -> bool:
-    """Whether the value of a host (``host_only``) or an address or URL entry has a user in it."""
+def _address_holds_user(text: str) -> bool:
+    """Whether ``text``, read as an address, has a user in front of its host: an ``@`` that a
+    colon, a slash or a backslash comes before (``user:password@host``). ``git@host:path``, an
+    e-mail address and an image reference with a digest (``name:1.0@sha256:...``) have none."""
     at = text.find("@")
-    if at < 0 or text.partition(":")[0].lower() in _NO_AUTHORITY_SCHEMES:
-        return False
-    if host_only:
-        return True
-    if _URL_VALUE.match(text):
-        return _holds_userinfo("".join(text.split()))  # a URL, read without its white space
-    if "://" in text or text.startswith(("//", "\\\\")):
-        return False  # the checks of a URL read it
     return (
         at > 0
         and any(mark in text[:at] for mark in ":/\\")
         and not _DIGEST_AFTER_AT.match(text, at + 1)
     )
+
+
+def _entry_holds_user(text: str, host_only: bool) -> bool:
+    """Whether the value of a host (``host_only``) or an address or URL entry has a user in it."""
+    if "@" not in text or text.partition(":")[0].lower() in _NO_AUTHORITY_SCHEMES:
+        return False
+    if host_only:
+        return True
+    if _URL_VALUE.match(text.lstrip()):
+        return _holds_userinfo(text)  # a URL: the checks of a URL read it
+    if "://" in text:
+        # Text that holds a URL, which those checks read wherever it sits; what stands in front
+        # of its first ``://`` is read as an address (``user:password@host https://...``).
+        return _holds_userinfo(text) or _address_holds_user(text.partition("://")[0])
+    return not text.startswith(("//", "\\\\")) and _address_holds_user(text)
 
 
 def holds_host_userinfo(key: Any, value: Any) -> bool:
@@ -315,8 +401,21 @@ def holds_location_userinfo(text: str) -> bool:
     holds one is still the credential in front of the host.
     """
     if _URL_VALUE.match(text):
-        return _holds_userinfo("".join(text.split()))
+        return _holds_userinfo(text)
     return "@" in text[1:]
+
+
+def _is_connection_name(folded: str, value: Any) -> bool:
+    """Whether the key with the folded name ``folded`` holds a connection: one of the exact words
+    does whatever it holds, a longer name that ends in one does when its value is a block, a list
+    or text that is no plain name."""
+    if folded in _CONNECTION_KEYS:
+        return True
+    if not folded.endswith(_CONNECTION_ENDINGS):
+        return False
+    if isinstance(value, str):
+        return _PLAIN_NAME.fullmatch(value) is None
+    return isinstance(value, (Mapping, list, tuple))
 
 
 def _key_is_internal(key: str, value: Any) -> bool:
@@ -338,12 +437,60 @@ def _key_is_internal(key: str, value: Any) -> bool:
     decoded = unquote(key)
     names = {key, decoded, unicodedata.normalize("NFKC", decoded)}
     folded = re.sub(r"[^a-z0-9]", "", key.lower())
-    if folded in _CONNECTION_KEYS or any(_text_is_internal(name) for name in names):
+    if _is_connection_name(folded, value) or any(_text_is_internal(name) for name in names):
         return True
     exception = _NAMES_THAT_ARE_NOT_SECRETS.get(folded)
     if exception and isinstance(value, str) and exception.fullmatch(value):
         return False
     return any(is_secret_key(name) or is_secret_reference_key(name) for name in names)
+
+
+#: The folded keys that hold the name, and those that hold the value, of a ``{name, value}`` pair.
+#: An ODCS custom property is ``{property: dbPassword, value: ...}``: neither of its keys sounds
+#: like a secret, so the pair is read as the entry ``dbPassword: ...`` that every other block is
+#: held to.
+_PAIR_NAMES = frozenset(
+    {"property", "name", "key", "label", "variable", "setting", "option", "attribute", "field"}
+    | {"parameter", "param", "parametername", "parameterkey", "optionname", "propertyname"}
+)
+_PAIR_VALUES = frozenset(
+    {"value", "values", "val", "v", "default", "defaultvalue", "parametervalue"}
+)
+#: The most name-by-value checks a mapping costs. A pair has one name and one value, but many
+#: different keys fold to ``name`` (``n_ame``, ``n-ame``), and checking each name against each
+#: value would cost the product of the two: past this a name is read once, whatever the values.
+_MAX_PAIR_CHECKS = 16
+
+
+def _secret_pair_values(mapping: Mapping[Any, Any]) -> List[Any]:
+    """The keys that hold the value of ``mapping`` when it is a name and a value and the entry it
+    states (``name: value``) is one :func:`_key_is_internal` leaves out: a name that is a secret,
+    or a host with a user. Empty when it is not."""
+    names = []
+    value_keys = []
+    for key, item in mapping.items():
+        if not isinstance(key, str):
+            continue
+        folded = _folded(key)
+        if folded in _PAIR_VALUES:
+            value_keys.append(key)
+        elif folded in _PAIR_NAMES and isinstance(item, str):
+            names.append(item)
+    if not names or not value_keys:
+        return []
+    if len(names) * len(value_keys) > _MAX_PAIR_CHECKS:
+        # Not one pair: each name is read once, and a secret among them takes every value.
+        return value_keys if any(_key_is_internal(name, "") for name in set(names)) else []
+    if any(_key_is_internal(name, mapping[key]) for name in names for key in value_keys):
+        return value_keys
+    return []
+
+
+def _is_custom_property(mapping: Mapping[Any, Any]) -> bool:
+    """Whether ``mapping`` is a custom property of a standard (ODCS, ODPS): a name, a value and at
+    most a description, with no other key."""
+    allowed = _PAIR_NAMES | _PAIR_VALUES | {"description"}
+    return all(isinstance(key, str) and _folded(key) in allowed for key in mapping)
 
 
 #: The keys whose mapping holds the ``location`` of a place data lives: a binding, and the legacy
@@ -374,8 +521,17 @@ def _strip(value: Any, dropped: List[int], in_location: bool, parent: Any) -> An
             return DROP
         return value
     if isinstance(value, Mapping):
+        secret_values = _secret_pair_values(value)
+        if secret_values:
+            dropped[0] += 1
+            # A custom property without its value is no custom property and goes whole; a
+            # definition that holds a name and a value beside other keys keeps them.
+            if _is_custom_property(value):
+                return DROP
         out: Dict[Any, Any] = {}
         for key, item in value.items():
+            if key in secret_values:
+                continue
             if isinstance(key, str) and _key_is_internal(key, item):
                 dropped[0] += 1
                 continue
@@ -514,6 +670,202 @@ def carried_builds(builds: Any, dropped: Optional[List[int]] = None) -> List[Dic
     return kept
 
 
+#: The keys of a server an imported document wrote that hold free text, not a place: the
+#: location rule (an ``@`` is the end of a credential) is not applied to their values.
+_SERVER_FREE_TEXT = frozenset({"description", "roles", "customProperties", "environment"})
+
+
+def _clean_server(server: Any, dropped: List[int]) -> Any:
+    """One imported server without what may not be published: its places are read as a binding's
+    ``location`` is, its free text (a description, a role, a custom property) as any other text."""
+    if not isinstance(server, Mapping):
+        return strip_internal(server, dropped)
+    out: Dict[Any, Any] = {}
+    for name, value in server.items():
+        if isinstance(name, str) and _key_is_internal(name, value):
+            dropped[0] += 1
+            continue
+        kept = strip_internal(value, dropped, in_location=name not in _SERVER_FREE_TEXT)
+        if kept is not DROP:
+            out[name] = kept
+    return out if out or not server else DROP
+
+
+def _clean_entry(name: Any, value: Any, dropped: List[int]) -> Any:
+    """One entry of a bucket without what may not be published, or :data:`DROP`.
+
+    An entry that is a list keeps each of its items that holds no credential as it was and
+    leaves out each item that holds one, whole: a custom property without its value, a
+    definition without its URL or a server without its host would be a different thing, not
+    the same one with a part missing.
+    """
+    if not isinstance(value, (list, tuple)):
+        return strip_internal(value, dropped)
+    kept: List[Any] = []
+    for item in value:
+        before = dropped[0]
+        cleaned = (
+            _clean_server(item, dropped) if name == "servers" else strip_internal(item, dropped)
+        )
+        if dropped[0] == before:
+            kept.append(cleaned)
+    return kept if kept or not value else DROP
+
+
+def _clean_bucket(bucket: Mapping[Any, Any], dropped: List[int]) -> Mapping[Any, Any]:
+    """``bucket`` without what may not be published; ``bucket`` itself when nothing goes."""
+    before = dropped[0]
+    out: Dict[Any, Any] = {}
+    for name, value in bucket.items():
+        if isinstance(name, str) and _key_is_internal(name, value):
+            dropped[0] += 1
+            continue
+        kept = _clean_entry(name, value, dropped)
+        if kept is not DROP:
+            out[name] = kept
+    return bucket if dropped[0] == before else out
+
+
+def _clean_buckets(node: Any, key: str, dropped: List[int]) -> Any:
+    """``node`` with every ``key`` bucket below it cleaned; ``node`` itself when none changes."""
+    if isinstance(node, Mapping):
+        changed = False
+        out: Dict[Any, Any] = {}
+        for name, value in node.items():
+            if name == key and isinstance(value, Mapping):
+                cleaned = _clean_bucket(value, dropped)
+            else:
+                cleaned = _clean_buckets(value, key, dropped)
+            changed = changed or cleaned is not value
+            out[name] = cleaned
+        return out if changed else node
+    if isinstance(node, list):
+        items = [_clean_buckets(item, key, dropped) for item in node]
+        return items if any(a is not b for a, b in zip(items, node, strict=True)) else node
+    return node
+
+
+#: The entries of what an import parks in ``extensions.odcs`` and ``extensions.odps`` that are
+#: pass-through buckets themselves, or that an export merges into the contract as plain keys
+#: (``metadata_extra`` is the ``tenant`` and the ``dataProduct`` of a document).
+_EXTENSION_BUCKETS = frozenset({"metadata", "metadata_extra", "owner_extra", "contract_extra"})
+_EXTENSION_NAMESPACES = ("odcs", "odps")
+
+
+def _clean_expose_entry(entry: Any, dropped: List[int]) -> Any:
+    """What an import parked for one expose: its own bucket and the bucket of each column. The
+    names of the exposes and of the columns are identifiers and are never read as keys."""
+    if not isinstance(entry, Mapping):
+        return strip_internal(entry, dropped)
+    out: Dict[Any, Any] = {}
+    for name, value in entry.items():
+        if name == "expose" and isinstance(value, Mapping):
+            cleaned: Any = _clean_bucket(value, dropped)
+        elif name == "fields" and isinstance(value, Mapping):
+            cleaned = {
+                column: (
+                    _clean_bucket(bucket, dropped)
+                    if isinstance(bucket, Mapping)
+                    else strip_internal(bucket, dropped)
+                )
+                for column, bucket in value.items()
+            }
+        else:
+            cleaned = _clean_entry(name, value, dropped)
+        if cleaned is not DROP:
+            out[name] = cleaned
+    return out if out or not entry else DROP
+
+
+def _clean_namespace(state: Mapping[Any, Any], dropped: List[int]) -> Dict[Any, Any]:
+    """The round-trip state one standard's import parked, with each bucket in it cleaned."""
+    out: Dict[Any, Any] = {}
+    for name, value in state.items():
+        if name in _EXTENSION_BUCKETS and isinstance(value, Mapping):
+            cleaned: Any = _clean_bucket(value, dropped)
+        elif name == "exposes" and isinstance(value, Mapping):
+            cleaned = {
+                expose: _clean_expose_entry(entry, dropped) for expose, entry in value.items()
+            }
+            cleaned = {expose: entry for expose, entry in cleaned.items() if entry is not DROP}
+        else:
+            cleaned = _clean_entry(name, value, dropped)
+        if cleaned is not DROP:
+            out[name] = cleaned
+    return out
+
+
+def carried_extensions(fluid: Mapping[str, Any], *, where: str) -> Mapping[str, Any]:
+    """``fluid`` with the round-trip state an import parked in its root ``extensions``
+    (``extensions.odcs``, ``extensions.odps``) reduced to what a published document may carry,
+    or ``fluid`` itself when nothing goes.
+
+    An export rehydrates that state into the contract (some of it as plain keys, such as a
+    column's ``quality`` or the ``tenant`` of a document) before it reads a pass-through bucket,
+    and the Linux Foundation export copies it whole into ``x-fluid``; so it is reduced first, by
+    the rules :func:`carried_passthrough` applies to the buckets: an item of a list that holds a
+    credential is left out whole and the places of a server are read as a location is.
+    """
+    extensions = fluid.get("extensions") if isinstance(fluid, Mapping) else None
+    if not isinstance(extensions, Mapping):
+        return fluid
+    dropped = [0]
+    cleaned = dict(extensions)
+    for namespace in _EXTENSION_NAMESPACES:
+        state = extensions.get(namespace)
+        if isinstance(state, Mapping):
+            cleaned[namespace] = _clean_namespace(state, dropped)
+    if not dropped[0]:
+        return fluid
+    report_left_out(where, dropped[0])
+    return {**fluid, "extensions": cleaned}
+
+
+def carried_items(items: Sequence[Any], *, where: str) -> List[Any]:
+    """``items``, a list a document replays as it came (a column's quality checks), without each
+    item that holds a credential. An item goes whole: a check without its query, or a custom
+    property without its value, would be a different thing. The others are written as they were,
+    in the same order."""
+    dropped = [0]
+    kept = []
+    for item in items:
+        before = dropped[0]
+        strip_internal(item, dropped)
+        if dropped[0] == before:
+            kept.append(item)
+    report_left_out(where, dropped[0])
+    return kept
+
+
+def carried_bucket(bucket: Mapping[Any, Any], *, where: str) -> Mapping[Any, Any]:
+    """``bucket``, a mapping a document replays as it came (the structured ``description`` of a
+    contract), reduced as a pass-through bucket is: ``bucket`` itself when nothing goes, and an
+    empty mapping when nothing is left."""
+    dropped = [0]
+    cleaned = _clean_bucket(bucket, dropped)
+    report_left_out(where, dropped[0])
+    return cleaned
+
+
+def carried_passthrough(fluid: Mapping[str, Any], key: str, *, where: str) -> Mapping[str, Any]:
+    """``fluid`` with each ``key`` bucket (``odcs_passthrough`` or ``odps_passthrough``: what an
+    import parked on the contract's metadata, exposes, expects and fields) reduced to what a
+    published document may carry, or ``fluid`` itself when nothing goes.
+
+    The exporters write a bucket back verbatim, so the round trip of a third party's document
+    loses nothing, and so would a credential in it. A value that holds one (a connection string
+    in a custom property, userinfo in a URL, a password in a query) is left out by the rules of
+    every other block an export carries (:func:`strip_internal`); the places of an imported
+    ``servers`` list are read as a binding's ``location`` is, and an item of a list that holds a
+    credential is left out whole. A value that holds none is written as it was, in the same
+    place and order. What was left out is logged by count, never by key.
+    """
+    dropped = [0]
+    cleaned = _clean_buckets(fluid, key, dropped)
+    report_left_out(where, dropped[0])
+    return cleaned
+
+
 __all__ = [
     "BUILD_KEYS",
     "DROP",
@@ -521,7 +873,11 @@ __all__ = [
     "TRIGGER_KEYS",
     "carried",
     "carried_build",
+    "carried_bucket",
     "carried_builds",
+    "carried_extensions",
+    "carried_items",
+    "carried_passthrough",
     "holds_host_userinfo",
     "holds_location_userinfo",
     "publishable",

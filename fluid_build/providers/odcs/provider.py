@@ -12,12 +12,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from fluid_build.providers._export_safety import carried_extensions, carried_passthrough
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
 from fluid_build.util.contract import contract_id_collision, expose_contract_id
 
 from .io import read_input, write_output
 from .mappers import EXPORT_PIPELINE, IMPORT_PIPELINE, normalize
-from .mappers.base import ExportCtx, ImportCtx
+from .mappers.base import PASSTHROUGH_KEY, ExportCtx, ImportCtx
 from .validation import load_schema, roundtrip_check, validate, validate_via_vowl
 from .versions import normalize_version, version_of
 
@@ -113,9 +114,14 @@ class OdcsProvider(BaseProvider):
                 "Each contract should be exported separately."
             )
 
+        # What an import parked in ``extensions`` is reduced first: the export moves some of it
+        # into the contract's own keys, where the buckets below no longer hold it.
+        src = carried_extensions(src, where="ODCS export (imported fields)")
         # Push any ``extensions.odcs`` round-trip state back into the inline
         # buckets the mappers read. No-op for hand-written FLUID contracts.
         src = normalize.rehydrate(src)
+        # What an import parked on the contract is written back as it was, minus any credential.
+        src = carried_passthrough(src, PASSTHROUGH_KEY, where="ODCS export (imported fields)")
         if expose_id:
             # Every per-expose ODCS in the tree is rendered here — this method
             # and ``render_all_ports``, which loops over it — so this is the

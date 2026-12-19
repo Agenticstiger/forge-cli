@@ -632,6 +632,87 @@ def test_a_url_with_no_user_under_a_url_like_key_stays(block: dict) -> None:
     assert carried(block, where="test") == block
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        f" https://libuser:Zq9 {_PASSWORD}@minio.library.example/x",
+        f"\nhttps://libuser:Zq9 {_PASSWORD}@minio.library.example/x",
+        f"see https://libuser:Zq9 {_PASSWORD}@minio.library.example/x",
+        f"jdbc:postgresql://libuser:Zq9 {_PASSWORD}@db.library.example/x",
+        f"https://libuser:Zq9 /{_PASSWORD}@minio.library.example/x",
+        f"https://libuser:Zq9\\ {_PASSWORD}@minio.library.example/x",
+        f"https://  libuser:{_PASSWORD}@minio.library.example/x",
+        f"https ://libuser:Zq9{_PASSWORD}@minio.library.example",  # pragma: allowlist secret
+        f"https://a.library.example/x https://libuser:{_PASSWORD}@minio.library.example",
+        f"s3://libuser:Zq9\t{_PASSWORD}@lib-archive/x",  # pragma: allowlist secret
+        "https://lib user@minio.library.example/x",
+        f"https:///libuser:Zq9 {_PASSWORD}@minio.library.example/x",
+        f"https:////libuser:Zq9 {_PASSWORD}@minio.library.example/x",
+        f"postgres:///libuser:Zq9\t{_PASSWORD}@db.library.example/loans",  # pragma: allowlist secret
+        "https:///lib user@minio.library.example/x",
+        f"https://\\libuser:Zq9 {_PASSWORD}@minio.library.example/x",
+    ],
+)
+def test_a_url_anywhere_in_a_text_is_read_without_its_white_space(text: str) -> None:
+    """Every ``scheme://`` in a text is a URL, read without its white space: a password that
+    holds a space, a tab or a slash is the credential in front of the host wherever the URL sits."""
+    from fluid_build.providers._export_safety import publishable
+
+    assert not publishable(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "see https://docs.library.example/guide for details, mail reader@library.example",
+        "Ask reader@library.example, docs: https://docs.library.example/x",
+        "https://example.library:8080/path@x and more",
+        "jdbc:postgresql://h.library.example/db?email=a@b.example",
+        "see https://mastodon.social/@library and https://docs.library.example/x y",
+        "git clone git@github.com:library/loans.git from https://github.com/library/loans",
+        "reader@library.example wrote on https://docs.library.example/a b c",
+        "mailto:reader@library.example or https://docs.library.example",
+    ],
+)
+def test_text_with_urls_that_have_no_user_and_an_address_stays(text: str) -> None:
+    from fluid_build.providers._export_safety import publishable
+
+    assert publishable(text)
+
+
+@pytest.mark.parametrize("key", ["url", "endpointUrl", "address", "uri"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "jdbc:postgresql://h.library.example/db?email=reader@library.example",
+        "see https://docs.library.example/guide, then write to reader@library.example",
+        "git@github.com:library/loans.git (mirror: https://git.library.example/loans)",
+        "https://mastodon.social/@library",
+        "http://[::1]:8080/path@x",
+    ],
+)
+def test_text_that_holds_a_url_with_no_user_stays_under_a_url_like_key(
+    key: str, value: str
+) -> None:
+    assert carried({key: value}, where="test") == {key: value}
+
+
+@pytest.mark.parametrize("key", ["notes", "description", "url", "endpointUrl", "label"])
+def test_a_url_with_a_password_that_holds_white_space_is_left_out_under_any_key(key: str) -> None:
+    block = {
+        key: f"contact the team, then use https://libuser:Zq9 {_PASSWORD}@minio.library.example/x"
+    }
+    assert carried(block, where="test") is DROP
+
+
+@pytest.mark.parametrize("key", ["url", "endpointUrl", "address", "uri"])
+def test_an_address_with_a_password_in_front_of_a_url_is_left_out_under_a_url_like_key(
+    key: str,
+) -> None:
+    value = f"libuser:Zq9/{_PASSWORD}@db.library.example https://x.library.example"
+    assert carried({key: value}, where="test") is DROP
+
+
 def test_a_full_width_key_is_the_key() -> None:
     assert carried({"\uff50\uff41\uff53\uff53\uff57\uff4f\uff52\uff44": "x"}, where="t") is DROP
 
@@ -646,6 +727,10 @@ def test_a_full_width_key_is_the_key() -> None:
         ":///" * 50_000,
         "x:\\" * 50_000 + "@",
         "http:" * 100_000 + "@",
+        "a://" * 200_000 + "@",
+        "https://" + "a " * 300_000 + "@",
+        "https://u:" + "a /" * 200_000 + "@h",
+        "x ://" * 100_000 + "@",
         "https:" * 100_000,
         "//" * 100_000 + "@",
         "https://x.example/" + "?a" * 100_000,
@@ -667,3 +752,181 @@ def test_a_long_run_of_letters_costs_linear_time(text: str) -> None:
     started = time.monotonic()
     publishable(text)
     assert time.monotonic() - started < 5
+
+
+_PAIR_VALUE = "plain-looking-value"
+
+
+@pytest.mark.parametrize("name_key", ["property", "name", "key", "label", "parameterName"])
+@pytest.mark.parametrize("value_key", ["value", "values", "default"])
+@pytest.mark.parametrize("name", ["dbPassword", "api_token", "client_secret", "ｐａｓｓｗｏｒｄ"])
+def test_a_name_and_value_pair_whose_name_is_a_secret_is_left_out_whole(
+    name_key: str, value_key: str, name: str
+) -> None:
+    """An ODCS custom property is ``{property: dbPassword, value: ...}``: neither key sounds
+    like a secret, so the pair is read as the entry ``dbPassword: ...`` that every other block
+    is held to."""
+    pair = {name_key: name, value_key: _PAIR_VALUE, "description": "Where the value comes from"}
+    block = {"customProperties": [pair, {"property": "team", "value": "loans"}]}
+    assert carried(block, where="test") == {
+        "customProperties": [{"property": "team", "value": "loans"}]
+    }
+
+
+def test_a_pair_nested_in_a_list_of_a_block_is_read_as_well() -> None:
+    role = {"role": "reader", "customProperties": [{"property": "token", "value": _PAIR_VALUE}]}
+    assert carried({"roles": [role]}, where="test") == {"roles": [{"role": "reader"}]}
+
+
+@pytest.mark.parametrize(
+    ("mapping", "kept"),
+    [
+        (
+            {"name": "api_key", "logicalType": "string", "default": "n/a"},
+            {"name": "api_key", "logicalType": "string"},
+        ),
+        (
+            {"name": "password_hash", "type": "string", "default": None},
+            {"name": "password_hash", "type": "string"},
+        ),
+        (
+            {"name": "password", "value": _PAIR_VALUE, "type": "string"},
+            {"name": "password", "type": "string"},
+        ),
+        (
+            {"property": "dbPassword", "value": _PAIR_VALUE, "unit": "none"},
+            {"property": "dbPassword", "unit": "none"},
+        ),
+    ],
+)
+def test_a_pair_that_sits_in_a_larger_definition_loses_its_value_and_not_the_definition(
+    mapping: dict, kept: dict
+) -> None:
+    """A custom property is a name, a value and at most a description, and goes whole, as a
+    custom property without a value is no custom property. A column or a parameter that holds
+    the same two keys beside others (a type, a unit) is a definition: only the value goes."""
+    assert carried({"items": [mapping]}, where="test") == {"items": [kept]}
+
+
+@pytest.mark.parametrize(
+    "pair",
+    [
+        {"property": "team", "value": "loans"},
+        {"property": "key", "value": "k1"},
+        {"property": "region", "values": ["eu", "us"]},
+        {"label": "owner", "value": "reader@library.example"},
+        {"name": "password", "description": "the rule the password follows"},
+        {"property": 5, "value": _PAIR_VALUE},
+        {"property": "dbPassword"},
+    ],
+)
+def test_a_name_and_value_pair_that_names_no_secret_stays(pair: dict) -> None:
+    assert carried({"customProperties": [pair]}, where="test") == {"customProperties": [pair]}
+
+
+def test_a_mapping_with_many_name_and_value_keys_is_not_checked_name_by_value(monkeypatch) -> None:
+    """Many different keys fold to ``name`` and ``value`` (``n_ame``, ``n-ame``, ...). A pair has
+    one name and one value, so a mapping that holds many of each is no pair and costs one check
+    per key, not one per name and value."""
+    import fluid_build.providers._export_safety as safety
+
+    calls: list = []
+    real = safety._key_is_internal
+
+    def counting(key, value):
+        calls.append(key)
+        return real(key, value)
+
+    monkeypatch.setattr(safety, "_key_is_internal", counting)
+    mapping = {}
+    for i in range(400):
+        tag = format(i, "09b").replace("0", "_").replace("1", "-")
+        mapping[f"n{tag}ame"] = f"item{i}"
+        mapping[f"v{tag}alue"] = f"text{i}"
+    safety.strip_internal(mapping, [0])
+    assert len(calls) <= 2 * len(mapping) + 64
+
+
+def test_a_mapping_with_more_name_keys_than_a_pair_has_loses_its_values_to_a_secret_name() -> None:
+    mapping = {
+        "property": "password",
+        "name": "a",
+        "key": "b",
+        "label": "c",
+        "variable": "d",
+        "value": _PAIR_VALUE,
+    }
+    assert carried({"entries": [mapping]}, where="test") is DROP
+
+
+@pytest.mark.parametrize("name_key", ["parameter", "param", "field", "attribute", "propertyName"])
+@pytest.mark.parametrize("value_key", ["v", "value", "val"])
+def test_a_pair_is_read_under_the_other_names_a_pair_uses(name_key: str, value_key: str) -> None:
+    pair = {name_key: "dbPassword", value_key: _PAIR_VALUE}
+    block = {"entries": [pair, {name_key: "team", value_key: "loans"}]}
+    assert carried(block, where="test") == {"entries": [{name_key: "team", value_key: "loans"}]}
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "connectString",
+        "connect_string",
+        "oracleConnection",
+        "dbConnection",
+        "jdbc_connection_string",
+        "reportingDsn",
+        "mongoConnStr",
+    ],
+)
+def test_a_key_that_ends_in_a_connection_word_is_left_out(key: str) -> None:
+    block = {key: "scott/zzmarker@orcl", "kept": "library"}  # pragma: allowlist secret
+    assert carried(block, where="test") == {"kept": "library"}
+
+
+@pytest.mark.parametrize(
+    "key", ["connectionTimeout", "connection_pool_size", "reconnectDelay", "connected"]
+)
+def test_a_key_that_only_mentions_a_connection_stays(key: str) -> None:
+    assert carried({key: 30}, where="test") == {key: 30}
+
+
+@pytest.mark.parametrize(
+    "key", ["validationConnection", "sourceConnection", "validation_connection"]
+)
+@pytest.mark.parametrize("name", ["conn-ok", "warehouse_prod", "glue.connection-1", 30, None])
+def test_a_key_that_ends_in_a_connection_word_and_holds_a_plain_name_stays(
+    key: str, name: object
+) -> None:
+    """A Glue connection is named by a key such as ``validationConnection``: the value is the
+    name of a connection kept elsewhere, and no connection."""
+    assert carried({key: name, "kept": "library"}, where="test") == {key: name, "kept": "library"}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{"host": "db.library.example"}, ["db.library.example"], "postgres://db.library.example/loans"],
+)
+def test_a_key_that_ends_in_a_connection_word_and_holds_more_than_a_name_is_left_out(
+    value: object,
+) -> None:
+    assert carried({"jdbcConnection": value, "kept": "library"}, where="test") == {
+        "kept": "library"
+    }
+
+
+@pytest.mark.parametrize("key", ["connection", "dsn", "connectionString"])
+def test_a_connection_key_is_left_out_whatever_it_holds(key: str) -> None:
+    assert carried({key: "plain", "kept": "library"}, where="test") == {"kept": "library"}
+
+
+@pytest.mark.parametrize(
+    "mapping",
+    [
+        {"title": "Password reset guide", "content": "Visit the portal"},
+        {"name": "Password policy", "content": "https://wiki.library.example/policy"},
+        {"id": "password-policy", "data": "8 characters at least"},
+    ],
+)
+def test_a_documentation_entry_that_mentions_a_secret_word_stays(mapping: dict) -> None:
+    assert carried({"entries": [mapping]}, where="test") == {"entries": [mapping]}

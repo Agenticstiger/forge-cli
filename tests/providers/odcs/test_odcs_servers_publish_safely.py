@@ -243,6 +243,13 @@ def test_a_password_with_white_space_in_the_endpoint_of_a_binding_is_not_written
         assert PASSWORD not in json.dumps(doc) and "libreader" not in json.dumps(doc)
 
 
+def test_a_credential_in_front_of_a_url_in_an_endpoint_is_not_written_anywhere() -> None:
+    endpoint = f"libreader:Zq9/{PASSWORD}@db.library.example https://x.library.example"
+    contract = _contract("aws", {"bucket": "lib-archive"}, endpointUrl=endpoint)
+    for doc in (_render(contract), _render_whole(contract)):
+        assert PASSWORD not in json.dumps(doc) and "libreader" not in json.dumps(doc)
+
+
 def test_a_url_with_no_scheme_loses_its_user_and_password() -> None:
     """``//user:password@host`` is cut in the server, and no copy of it stays in ``fluidExtras``."""
     contract = _contract(
