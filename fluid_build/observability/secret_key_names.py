@@ -1,0 +1,72 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""Which dictionary keys name a secret, and which name where one lives.
+
+The ODPS export's sanitiser and the one rule for what a published document may carry
+(``providers/_export_safety``) read keys by these words. They sit in a leaf of their own, so a
+module that only needs the rule does not import the ODPS provider.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import List
+
+#: A key names a secret when one of its words is one of these, a word holds one of
+#: ``_SECRET_IN_WORD``, or two or three of its words are a sequence below. ``key`` alone (a
+#: stream's message key, an object key), ``author`` and ``authentication`` do not.
+_SECRET_IN_WORD = ("password", "passwd", "passphrase", "secret", "credential")
+_SECRET_WORDS = frozenset(
+    {
+        "pwd", "pw", "pass", "token", "apikey", "accesskey", "privatekey", "sas", "auth",
+        "authorization", "bearer", "cookie", "jwt", "sig", "signature", "dsn", "keyfile",
+        "sharedaccesssignature", "connectionstring", "connstr",
+    }
+)  # fmt: skip
+_SECRET_SEQUENCES = frozenset(
+    {
+        ("api", "key"), ("access", "key"), ("private", "key"), ("account", "key"),
+        ("master", "key"), ("storage", "key"), ("ssh", "key"), ("signing", "key"),
+        ("hmac", "key"), ("encryption", "key"), ("routing", "key"), ("integration", "key"),
+        ("shared", "access", "key"), ("shared", "access", "signature"),
+        ("connection", "string"), ("conn", "str"), ("service", "account", "json"),
+        ("service", "account", "key"), ("key", "file"),
+    }
+)  # fmt: skip
+#: A key whose last word is one of these names where a secret lives (``secretRefs``,
+#: ``password_env``, ``secretArn``), not the secret itself: it stays when its value is
+#: a reference, and goes when its value is a literal.
+_REFERENCE_WORDS = frozenset({"ref", "refs", "name", "names", "env", "arn", "id", "ids", "manager"})
+
+
+def _key_words(name: str) -> List[str]:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    return [w for w in re.split(r"[^a-z0-9]+", spaced.lower()) if w]
+
+
+def _words_name_a_secret(words: List[str]) -> bool:
+    if any(part in w for w in words for part in _SECRET_IN_WORD):
+        return True
+    if any(w in _SECRET_WORDS for w in words):
+        return True
+    return any(
+        tuple(words[i : i + n]) in _SECRET_SEQUENCES
+        for n in (2, 3)
+        for i in range(len(words) - n + 1)
+    )
+
+
+def is_secret_key(name: str) -> bool:
+    """True when the dict key ``name`` names a secret value."""
+    words = _key_words(name)
+    return bool(words) and words[-1] not in _REFERENCE_WORDS and _words_name_a_secret(words)
+
+
+def is_secret_reference_key(name: str) -> bool:
+    """True when ``name`` names where a secret lives (``secretRef``, ``password_env``)."""
+    words = _key_words(name)
+    return len(words) > 1 and words[-1] in _REFERENCE_WORDS and _words_name_a_secret(words[:-1])
+
+
+__all__ = ["is_secret_key", "is_secret_reference_key"]

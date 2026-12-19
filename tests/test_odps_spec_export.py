@@ -176,7 +176,7 @@ def test_the_format_checker_refuses_a_path_as_accessurl() -> None:
 
 def test_the_format_checker_refuses_an_empty_email() -> None:
     doc = _export(_fixture_contract())["artifacts"]
-    doc["product"]["dataHolder"]["en"]["email"] = ""
+    doc["product"]["dataHolder"] = {"en": {"legalName": "Retention Analytics Ltd", "email": ""}}
     result = validate_opds_structure(doc, version="4.1", use_full_schema=True)
     assert result["valid"] is False
     assert any("email" in e for e in result["errors"]), result["errors"]
@@ -331,11 +331,23 @@ def test_sla_declarative_is_an_object_of_definitions_with_dimensions() -> None:
 
 
 def test_data_holder_is_per_language_without_empty_strings() -> None:
-    holder = _product()["dataHolder"]
+    """Only an owner that names its organisation names the legal entity ``dataHolder`` is."""
+    contract = _fixture_contract()
+    contract["metadata"]["owner"]["organization"] = "Retention Analytics Ltd"
+    holder = _export(contract)["artifacts"]["product"]["dataHolder"]
     assert list(holder) == ["en"]
-    assert holder["en"]["legalName"] == "retention-analytics"
+    assert holder["en"]["legalName"] == "Retention Analytics Ltd"
     assert holder["en"]["email"] == "retention@example.com"
     assert all(isinstance(v, str) and v for v in holder["en"].values())
+
+
+def test_the_owner_team_is_no_legal_entity() -> None:
+    product = _product()
+    assert "dataHolder" not in product
+    assert product["x-fluid"]["owner"] == {
+        "team": "retention-analytics",
+        "email": "retention@example.com",
+    }
 
 
 def test_data_holder_is_left_out_without_a_legal_name() -> None:
@@ -347,8 +359,8 @@ def test_data_holder_is_left_out_without_a_legal_name() -> None:
 def test_the_rest_of_the_document_is_unchanged() -> None:
     doc = _export(_fixture_contract())["artifacts"]
     assert doc["version"] == "4.1"
-    assert doc["schema"].endswith("/source/schema/odps.json")
-    assert doc["product"]["_legacy"]["dataProductId"] == "demo.churn_signals_v1"
+    assert doc["schema"] == "https://opendataproducts.org/v4.1/schema/odps.json"
+    assert "_legacy" not in doc["product"]
     assert doc["product"]["x-fluid"]["originalId"] == "demo.churn_signals_v1"
 
 
@@ -634,8 +646,9 @@ def test_a_location_dict_keeps_urls_without_secrets_and_drops_secret_keys() -> N
             },
         }
     ]
-    location = _export(contract)["artifacts"]["product"]["_legacy"]["outputPorts"][0]["location"]
-    assert location == {"bucket": "b", "path": "p/", "endpoint": "https://h:9000/x"}
+    document = _export(contract)["artifacts"]
+    assert _SECRET not in json.dumps(document)
+    assert document["product"]["dataAccess"]["default"]["accessURL"] == "s3://b/p/"
 
 
 @pytest.mark.parametrize(
@@ -665,9 +678,10 @@ def test_is_secret_key(name: str, secret: bool) -> None:
     assert is_secret_key(name) is secret
 
 
-def test_secret_named_keys_leave_x_fluid_but_references_and_ordinary_keys_stay() -> None:
-    """A literal secret under a build's properties is left out; a placeholder, a
-    secret's name, a stream's message key and a column named ``key`` stay."""
+def test_x_fluid_carries_a_build_by_allow_list() -> None:
+    """A build keeps only the keys a published document may carry: its connection,
+    credentials, deployment and stream settings stay in the bundle, placeholders and
+    secret names included."""
     contract = _fixture_contract()
     contract["builds"] = [
         {
@@ -676,7 +690,12 @@ def test_secret_named_keys_leave_x_fluid_but_references_and_ordinary_keys_stay()
                 "connection": {"password": _SECRET, "user": "etl"},
                 "client_secret": _SECRET,
                 "apiKey": _SECRET,
-                "source": {"password": "{{ env.PGPASSWORD }}"},
+                "source": {
+                    "kind": "postgres",
+                    "mode": "full_refresh",
+                    "password": "{{ env.PGPASSWORD }}",
+                    "streams": ["public.churn"],
+                },
                 "deployment": {"secretRefs": ["flink-storage"]},
                 "stream": {"key": {"format": "raw"}, "schema": [{"key": {"type": "string"}}]},
                 "author": "data-team",
@@ -684,14 +703,16 @@ def test_secret_named_keys_leave_x_fluid_but_references_and_ordinary_keys_stay()
         }
     ]
     document = _export(contract)["artifacts"]
-    assert _SECRET not in json.dumps(document)
-    props = document["product"]["x-fluid"]["builds"][0]["properties"]
-    assert props["connection"] == {"user": "etl"}
-    assert "client_secret" not in props and "apiKey" not in props
-    assert props["source"] == {"password": "{{ env.PGPASSWORD }}"}
-    assert props["deployment"] == {"secretRefs": ["flink-storage"]}
-    assert props["stream"] == {"key": {"format": "raw"}, "schema": [{"key": {"type": "string"}}]}
-    assert props["author"] == "data-team"
+    text = json.dumps(document)
+    assert _SECRET not in text and "PGPASSWORD" not in text and "flink-storage" not in text
+    assert document["product"]["x-fluid"]["builds"] == [
+        {
+            "id": "b",
+            "properties": {
+                "source": {"kind": "postgres", "mode": "full_refresh", "streams": ["public.churn"]}
+            },
+        }
+    ]
 
 
 @pytest.mark.parametrize(
@@ -756,11 +777,15 @@ def test_an_owner_email_without_an_at_sign_is_left_out(
     from fluid_build.forge.core.artifact_validators import validate_opds
 
     contract = _fixture_contract()
-    contract["metadata"]["owner"] = {"team": "learning-team", "email": "learning-team"}
+    contract["metadata"]["owner"] = {
+        "team": "learning-team",
+        "email": "learning-team",
+        "organization": "Learning Ltd",
+    }
     rendered = _export(contract)
     assert rendered["validation"] == {"valid": True, "errors": []}
     holder = rendered["artifacts"]["product"]["dataHolder"]["en"]
-    assert holder == {"legalName": "learning-team"}
+    assert holder == {"legalName": "Learning Ltd"}
     rc, out = _run_cli(tmp_path, contract)
     assert rc == 0
     assert "\u2713 Wrote" in capsys.readouterr().out.replace("\n", "")
@@ -1110,7 +1135,6 @@ def test_the_northwind_lab_contract_keeps_its_description() -> None:
     expected = _description_text(contract["description"])
     assert expected
     assert document["details"]["en"]["description"] == expected
-    assert document["_legacy"]["dataProductDescription"] == contract["description"]
 
 
 @pytest.mark.parametrize(
@@ -1477,9 +1501,11 @@ def test_a_url_in_details_and_the_data_holder_is_cut_to_scheme_host_port_and_pat
     contract = _fixture_contract()
     contract["metadata"]["value_proposition"] = "docs at https://h:8443/d?x=1."
     contract["metadata"]["owner"]["name"] = "https://h/o?t=1"
+    contract["metadata"]["owner"]["organization"] = "Retention Analytics Ltd"
     product = _export(contract)["artifacts"]["product"]
     assert product["details"]["en"]["valueProposition"] == "docs at https://h:8443/d."
     assert product["dataHolder"]["en"]["contactName"] == "https://h/o"
+    assert product["x-fluid"]["owner"]["name"] == "https://h/o"
 
 
 @pytest.mark.parametrize(
@@ -1621,7 +1647,7 @@ def test_a_numeric_credential_and_a_wrapped_mailto_password_are_still_dropped(te
 def test_a_digest_pinned_image_survives_the_export() -> None:
     image = "ghcr.io/acme/forge-flink:1.4@sha256:" + "ab12" * 16
     contract = _fixture_contract()
-    contract["builds"] = [{"id": "b", "properties": {"image": image}}]
+    contract["labels"] = {"image": image}
     document = _export(contract)["artifacts"]
     assert image in json.dumps(document["product"]["x-fluid"])
 

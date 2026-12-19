@@ -16,8 +16,9 @@ the round-trip is lossless.
 from __future__ import annotations
 
 from collections.abc import Mapping, MutableMapping
-from typing import Any, List
+from typing import Any, Dict, List, Optional
 
+from fluid_build.providers._export_safety import carried_bucket
 from fluid_build.providers.base import ProviderError
 from fluid_build.util.contract import get_contract_version
 
@@ -29,6 +30,7 @@ from .base import (
     metadata_passthrough,
     resolve_status,
 )
+from .team import support_with_owner_slack
 from .types import fluid_to_odcs_status, odcs_to_fluid_status
 
 #: The ``apiVersion`` an export writes when its options name none; the exporter's
@@ -167,14 +169,9 @@ def to_odcs(ctx: ExportCtx) -> None:
     # `{"purpose": {"purpose": ..., "limitations": ..., "usage": ...}}` — an
     # object where ODCS declares a string, and therefore invalid ODCS emitted
     # with no error. Mirror the importer instead of assuming a str.
-    if "description" in pt:
-        odcs["description"] = dict(pt["description"])
-    else:
-        description = metadata.get("description") or fluid.get("description")
-        if isinstance(description, Mapping) and description:
-            odcs["description"] = dict(description)
-        elif isinstance(description, str) and description:
-            odcs["description"] = {"purpose": description}
+    description_object = _description_object(fluid, metadata, pt)
+    if description_object is not None:
+        odcs["description"] = description_object
 
     # The contract root is the canonical tag list (``metadata.tags`` is the
     # secondary one). Reading metadata first made the root list unreachable
@@ -197,7 +194,6 @@ def to_odcs(ctx: ExportCtx) -> None:
     for src, dst in (
         ("custom_properties", "customProperties"),
         ("authoritative_definitions", "authoritativeDefinitions"),
-        ("support", "support"),
         ("price", "price"),
         ("roles", "roles"),
         ("sla_default_element", "slaDefaultElement"),
@@ -205,6 +201,13 @@ def to_odcs(ctx: ExportCtx) -> None:
     ):
         if src in pt:
             odcs[dst] = pt[src]
+
+    # ``support`` holds the owner's Slack channel (``metadata.owner.slack``) as well as
+    # an imported document's own channels; the roles derived from ``policy.authz`` are
+    # added by the ``roles`` mapper, once the schema objects exist.
+    support = support_with_owner_slack(pt.get("support"), fluid)
+    if support is not None:
+        odcs["support"] = support
 
     # The product name is no longer in ``name`` on the per-port path, so keep
     # it somewhere it is not lost. Runs after the pass-through loop above,
@@ -220,6 +223,27 @@ def to_odcs(ctx: ExportCtx) -> None:
     # plumbing, and it is what makes the renamed contract traceable at all.
     if expose_id and product_name:
         _stamp_product_name(odcs, product_name)
+
+
+def _description_object(
+    fluid: Mapping[str, Any], metadata: Mapping[str, Any], pt: Mapping[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """The ``description`` object an ODCS document gets: the object an import parked, else the
+    contract's own object, or its text as the ``purpose``. A credential in the object (a
+    definition URL with a password, a custom property named like a secret) is left out of it, and
+    ``None`` is returned when nothing is left or there is none."""
+    replay_empty = "description" in pt and not pt["description"]
+    if "description" in pt:
+        original = pt["description"]
+    else:
+        original = metadata.get("description") or fluid.get("description")
+        if isinstance(original, str):
+            return {"purpose": original} if original else None
+        if not (isinstance(original, Mapping) and original):
+            return None
+    if isinstance(original, Mapping):
+        original = carried_bucket(original, where="ODCS export (description)")
+    return dict(original) if original or replay_empty else None
 
 
 def _port_contract_name(fluid: Mapping[str, Any], expose_id: str) -> str:

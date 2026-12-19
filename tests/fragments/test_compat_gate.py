@@ -919,7 +919,23 @@ def _plan_without_attribution(text: Optional[str]) -> Optional[str]:
 
 # The parts of the ODPS v4.1 document the move to the official schema changed on purpose: the official schema's shapes for
 # data access, quality, SLA and data holder, and a description object written as its purpose.
-_ODPS41_MOVED = ("dataAccess", "dataQuality", "SLA", "dataHolder")
+# Then the export stopped stating what the contract does not: no ``_legacy`` copy of
+# ``details``, the canonical schema URL, the product version and categories the contract
+# names, and in ``x-fluid`` each build by allow-list with the owner and ``consumes`` beside
+# it (tests/providers/test_opds_export_states_only_the_contract.py checks those parts).
+_ODPS41_MOVED = ("dataAccess", "dataQuality", "SLA", "dataHolder", "_legacy")
+# The contracts whose ODPS v4.1 export failed on v0.24.0 inside the ``_legacy`` block (their
+# columns are names, which that block read as mappings) and export since the block is gone.
+_ODPS41_NOW_EXPORTS = frozenset(
+    {
+        "examples/0.7.1/ai-restricted-data.yaml",
+        "examples/0.7.1/backward-compatible.yaml",
+        "examples/0.7.1/eu-customer-data-gdpr.yaml",
+        "examples/0.7.1/provider-actions-workflow.yaml",
+    }
+)
+_ODPS41_DETAILS_MOVED = ("description", "productVersion", "categories")
+_ODPS41_X_FLUID_MOVED = ("description", "builds", "build", "owner", "consumes")
 _ODPS41_WROTE = (
     "Wrote 1 ODPS v4.1 (LF/ODPI) doc",
     "Wrote 1 Open Data Product Specification v4.1 doc",
@@ -931,13 +947,109 @@ def _odps41_without_moved_parts(text: Optional[str]) -> Optional[str]:
     if text is None:
         return None
     doc = json.loads(text)
+    doc.pop("schema", None)
     product = doc.get("product", {})
     for key in _ODPS41_MOVED:
         product.pop(key, None)
     for details in product.get("details", {}).values():
-        details.pop("description", None)
-    product.get("x-fluid", {}).pop("description", None)
+        for key in _ODPS41_DETAILS_MOVED:
+            details.pop(key, None)
+    for key in _ODPS41_X_FLUID_MOVED:
+        product.get("x-fluid", {}).pop(key, None)
     return json.dumps(doc, indent=2, sort_keys=True)
+
+
+# The parts of an ODCS export the change to native fields moved on purpose. In
+# ``fluidExtras`` each build keeps only the keys ``providers/_export_safety.py`` allow-lists
+# (no connection, SQL or credentials), and a column's ``sensitivity`` and ``labels``, an
+# expose's ``policy``, ``semantics`` and ``labels`` and the owner moved to their ODCS fields:
+# ``classification``, ``examples``, ``relationships``, ``synonyms``,
+# ``logicalTypeOptions.pattern``, ``roles``, ``support`` and ``context``; the ``nativeFromFluid``
+# list in ``fluidExtras`` names which of ``roles`` and ``context`` are the contract's own. Both sides are
+# read without those parts and written canonically; everything else still has to match.
+# tests/providers/odcs/test_odcs_native_slots.py and tests/forge/test_exports_carry_no_secrets.py
+# check the parts themselves.
+_ODCS_MOVED_OUTPUTS = frozenset({"odcs.yaml", "odcs-prod.yaml", "odps.yaml"})
+_ODCS_MOVED_ROOT = ("roles", "support")
+_ODCS_MOVED_PROPERTY = ("classification", "examples", "relationships", "synonyms")
+_EXTRAS_MOVED = {
+    "root": ("builds", "build"),
+    "metadata": ("owner",),
+}
+_EXTRAS_EXPOSE_MOVED = ("policy", "semantics", "labels")
+_EXTRAS_FIELD_MOVED = ("sensitivity", "labels")
+
+
+def _pruned(node: Any) -> Any:
+    """``node`` without the mappings and lists that dropping parts left empty."""
+    if isinstance(node, dict):
+        out = {k: _pruned(v) for k, v in node.items()}
+        return {k: v for k, v in out.items() if v not in ({}, [])}
+    if isinstance(node, list):
+        return [_pruned(item) for item in node]
+    return node
+
+
+def _drop_moved_extras(value: Any) -> None:
+    if not isinstance(value, dict):
+        return
+    value.pop("nativeFromFluid", None)
+    for section, keys in _EXTRAS_MOVED.items():
+        for key in keys:
+            (value.get(section) or {}).pop(key, None)
+    for entry in (value.get("exposes") or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        for key in _EXTRAS_EXPOSE_MOVED:
+            entry.pop(key, None)
+        for field in (entry.get("fields") or {}).values():
+            for key in _EXTRAS_FIELD_MOVED:
+                if isinstance(field, dict):
+                    field.pop(key, None)
+
+
+def _drop_moved_property(prop: Any) -> None:
+    if not isinstance(prop, dict):
+        return
+    for key in _ODCS_MOVED_PROPERTY:
+        prop.pop(key, None)
+    options = prop.get("logicalTypeOptions")
+    if isinstance(options, dict):
+        options.pop("pattern", None)
+    for child in prop.get("properties") or []:
+        _drop_moved_property(child)
+    _drop_moved_property(prop.get("items"))
+
+
+def _drop_moved_odcs(node: Any) -> None:
+    if isinstance(node, list):
+        for item in node:
+            _drop_moved_odcs(item)
+        return
+    if not isinstance(node, dict):
+        return
+    if node.get("property") == "fluidExtras":
+        _drop_moved_extras(node.get("value"))
+    if node.get("kind") == "DataContract":
+        for key in _ODCS_MOVED_ROOT:
+            node.pop(key, None)
+        for schema_object in node.get("schema") or []:
+            if isinstance(schema_object, dict):
+                schema_object.pop("context", None)
+                for prop in schema_object.get("properties") or []:
+                    _drop_moved_property(prop)
+    for value in node.values():
+        _drop_moved_odcs(value)
+
+
+def _odcs_without_moved_parts(text: Optional[str]) -> Optional[str]:
+    """ODCS (or a Bitol ODPS bundle holding ODCS) read without the parts that moved."""
+    if text is None:
+        return None
+    documents = list(yaml.safe_load_all(text))
+    for document in documents:
+        _drop_moved_odcs(document)
+    return yaml.safe_dump_all([_pruned(d) for d in documents], sort_keys=True)
 
 
 def _masked(side: Any, normalise: Any, directory: str, filename: str) -> Optional[str]:
@@ -1031,6 +1143,9 @@ def mismatches(
             old_file = _expose_versions_promoted(old_file)
             old_file, new_file, moved = _recorded_version_moved_with_the_default(old_file, new_file)
             found += [f"{job}: {m}" for m in moved]
+        if filename in _ODCS_MOVED_OUTPUTS:
+            old_file = _odcs_without_moved_parts(old_file)
+            new_file = _odcs_without_moved_parts(new_file)
         if old_file != new_file:
             found.append(
                 f"{job}: {filename} differs\n{_diff(old_file or '<missing>', new_file or '<missing>')}"
@@ -1184,6 +1299,12 @@ def test_m01_a_contract_without_refs_exports_as_v0_24_0_did(
     for index, name in enumerate(differential.corpus):
         prefix = f"{index:03d}"
         job = f"{prefix}.{command}"
+        if command == "odps41" and name in _ODPS41_NOW_EXPORTS:
+            rcs = (differential.old.jobs[job]["rc"], differential.new.jobs[job]["rc"])
+            if rcs != (1, 0):
+                found.append(f"[{name}] {job}: v0.24.0 failed and the checkout exports, not {rcs}")
+            succeeded += rcs[1] == 0
+            continue
         found += [
             f"[{name}] {m}"
             for m in mismatches(differential, job, prefix, _OUTPUT_OF[command], name=name)

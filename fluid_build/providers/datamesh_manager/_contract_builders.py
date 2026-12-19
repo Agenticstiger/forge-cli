@@ -24,8 +24,27 @@ from typing import Any, Callable, Dict, List, Mapping
 # Shared with the ODCS mapper pipeline so both spell the product-name
 # ``customProperties`` key identically; see the stamp at the end of
 # ``_build_data_contract_odcs``.
+from fluid_build.providers._export_safety import carried_builds
+from fluid_build.providers.datamesh_manager._contract_body import published
 from fluid_build.providers.odcs.mappers.metadata import FLUID_PRODUCT_NAME_PROPERTY
-from fluid_build.util.contract import get_contract_version
+from fluid_build.util.contract import description_text, get_contract_version
+
+
+def _published_location(location: Mapping[str, Any]) -> Dict[str, Any]:
+    """The binding location fields a published server may carry.
+
+    A value that is empty or a template is left out, as it always was. So is what the export
+    rule of ``providers/_export_safety`` leaves out of a binding's location: a string that holds
+    a credential (userinfo in a URL, a ``{{ secret.* }}`` placeholder, anything the shared
+    redactor masks), a ``user@host`` entry, a value with an ``@`` in it other than a leading
+    stage, and a key that names a secret. The ODCS export reads a binding by the same rule, so
+    the two documents agree about one binding.
+    """
+    wanted = {
+        key: value for key, value in location.items() if value and not str(value).startswith("{{")
+    }
+    return published(wanted, "the servers of a Data Mesh Manager contract", in_location=True) or {}
+
 
 _STATUS_MAP: Dict[str, str] = {
     "draft": "draft",
@@ -101,9 +120,9 @@ def _build_data_contract_odcs(
         dc["domain"] = str(domain).lower().replace(" ", "-")
 
     # Description — ODCS uses { purpose, usage, limitations }
-    desc_text = meta.get("description") or fluid.get("description", "")
+    desc_text = description_text(meta.get("description") or fluid.get("description"))
     if desc_text:
-        dc["description"] = {"purpose": str(desc_text).strip()}
+        dc["description"] = {"purpose": desc_text.strip()}
 
     # Schema — ODCS uses a top-level array of schema objects
     schema_array: List[Dict[str, Any]] = []
@@ -133,8 +152,9 @@ def _build_data_contract_odcs(
                 "name": f.get("name", f.get("id", "unnamed")),
                 "logicalType": _odcs_logical_type(f.get("type", "string")),
             }
-            if f.get("description"):
-                prop["description"] = f["description"]
+            text = description_text(f.get("description"))
+            if text:
+                prop["description"] = text
             if f.get("required") is not None:
                 prop["required"] = bool(f["required"])
             if f.get("primaryKey") or f.get("primary_key"):
@@ -160,9 +180,7 @@ def _build_data_contract_odcs(
                 srv["type"] = _PROVIDER_TYPE_MAP.get(provider.lower(), provider.title()).lower()
             location = binding.get("location", {})
             if isinstance(location, dict):
-                for k, v in location.items():
-                    if v and not str(v).startswith("{{"):
-                        srv[k] = v
+                srv.update(_published_location(location))
             _add_databricks_catalog(srv)
             fmt_val = binding.get("format")
             if fmt_val:
@@ -203,13 +221,13 @@ def _build_data_contract_odcs(
 
     # Custom properties — ODCS uses a list of {property, value} dicts
     custom_props: List[Dict[str, Any]] = []
-    labels = fluid.get("labels", {})
+    labels = published(fluid.get("labels", {}), "the labels of a Data Mesh Manager contract")
     if isinstance(labels, dict):
         for k, v in labels.items():
             custom_props.append({"property": k, "value": v})
-    builds = fluid.get("builds", {})
-    if isinstance(builds, (dict, list)) and builds:
-        custom_props.append({"property": "builds", "value": builds})
+    published_builds = carried_builds(fluid.get("builds"))
+    if published_builds:
+        custom_props.append({"property": "builds", "value": published_builds})
 
     # Name the owning product without ODCS ``dataProduct``, which this builder
     # used to fill with the product id. Bitol deprecated that field in v3.1.0
@@ -318,7 +336,7 @@ def _build_data_contract_dcs(
         "info": {
             "title": meta.get("name") or fluid.get("name") or product_id,
             "version": get_contract_version(fluid) or "1.0.0",
-            "description": meta.get("description") or fluid.get("description", ""),
+            "description": description_text(meta.get("description") or fluid.get("description")),
             "owner": derive_team_id_fn(fluid),
         },
     }
@@ -354,8 +372,9 @@ def _build_data_contract_dcs(
                 continue
             fname = f.get("name", f.get("id", "unnamed"))
             fdef: Dict[str, Any] = {"type": f.get("type", "string")}
-            if f.get("description"):
-                fdef["description"] = f["description"]
+            text = description_text(f.get("description"))
+            if text:
+                fdef["description"] = text
             if f.get("required") is not None:
                 fdef["required"] = bool(f["required"])
             if f.get("sensitivity"):
@@ -378,10 +397,7 @@ def _build_data_contract_dcs(
 
             location = binding.get("location", {})
             if isinstance(location, dict):
-                # Copy location fields, skip template vars
-                for k, v in location.items():
-                    if v and not str(v).startswith("{{"):
-                        server_entry[k] = v
+                server_entry.update(_published_location(location))
 
             fmt_val = binding.get("format")
             if fmt_val:
@@ -434,16 +450,16 @@ def _build_data_contract_dcs(
         dc["quality"] = quality
 
     # Builds metadata (if present)
-    builds = fluid.get("builds", {})
-    if isinstance(builds, dict) and builds:
+    published_builds = carried_builds(fluid.get("builds"))
+    if published_builds:
         dc["custom"] = dc.get("custom", {})
-        dc["custom"]["builds"] = builds
+        dc["custom"]["builds"] = published_builds
 
     # Governance tags & labels as custom metadata
     tags = fluid.get("tags", [])
     if not tags:
         tags = meta.get("tags", [])
-    labels = fluid.get("labels", {})
+    labels = published(fluid.get("labels", {}), "the labels of a Data Mesh Manager contract")
     if tags or labels:
         dc["custom"] = dc.get("custom", {})
         if tags:
