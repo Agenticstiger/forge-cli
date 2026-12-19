@@ -39,7 +39,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
-from fluid_build.util.contract import description_text
+from fluid_build.util.contract import description_text, without_masked_text
 
 LOG = logging.getLogger(__name__)
 
@@ -193,6 +193,7 @@ class CatalogPublicationPayload:
         """
         classifications = classifications or {}
         versions = versions or StandardVersions()
+        contract = _without_masked_text(contract)
         product = _build_product(contract)
         assets = tuple(
             _build_asset(contract, expose, odcs_version=versions.odcs)
@@ -217,6 +218,18 @@ class CatalogPublicationPayload:
 # ---------------------------------------------------------------------------
 # Builders + renderers (module-private)
 # ---------------------------------------------------------------------------
+
+
+def _without_masked_text(contract: Mapping[str, Any]) -> Mapping[str, Any]:
+    """``contract`` without the strings a dry run would print masked (see
+    :func:`~fluid_build.util.contract.without_masked_text`), so a publish sends what its dry run
+    shows. One warning says how many were left out, never which."""
+    from fluid_build.providers._export_safety import report_left_out
+
+    dropped = [0]
+    kept = without_masked_text(contract, dropped)
+    report_left_out("the contract a catalog is sent (text the redactor masks)", dropped[0])
+    return kept
 
 
 def _build_product(contract: Mapping[str, Any]) -> ProductPayload:

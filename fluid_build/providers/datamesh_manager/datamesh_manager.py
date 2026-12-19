@@ -132,6 +132,7 @@ _PROVIDER_TYPE_MAP: Dict[str, str] = {
 # ---------------------------------------------------------------------------
 
 
+from fluid_build.providers.datamesh_manager._contract_body import sendable
 from fluid_build.providers.datamesh_manager._ids import (
     dmm_product_id,
     needs_existing_ids,
@@ -521,6 +522,7 @@ class DataMeshManagerProvider(_PublishFlowMixin, BaseProvider):
             ``"odcs"`` (default) or ``"dcs"``.
         """
         self._require_api_key()
+        fluid = sendable(fluid)
         pid = product_id or self._extract_id(fluid)
         return self._publish_data_contract_internal(fluid, pid, fmt=fmt)
 
@@ -640,6 +642,7 @@ class DataMeshManagerProvider(_PublishFlowMixin, BaseProvider):
                 f"Invalid product status {status!r}: expected one of "
                 f"{', '.join(PUBLISH_STATUSES)}. A retired product is never sent."
             )
+        fluid = sendable(fluid)
         # One spelling of every product id, this one's and its upstreams' (Entropy ids
         # are case-sensitive): see ``_ids.with_dmm_product_ids``.
         if held_product_ids is None and not dry_run and needs_existing_ids(fluid):

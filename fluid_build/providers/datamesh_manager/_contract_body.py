@@ -37,6 +37,17 @@ def published(value: Any, where: str, *, in_location: bool = False) -> Any:
     return None if kept is DROP else kept
 
 
+def sendable(contract: Mapping[str, Any]) -> Mapping[str, Any]:
+    """``contract`` without the strings a dry run would print masked, so a native publish sends
+    what its preview shows (:func:`~fluid_build.util.contract.without_masked_text`)."""
+    from fluid_build.util.contract import without_masked_text
+
+    dropped = [0]
+    kept = without_masked_text(contract, dropped)
+    report_left_out("the contract a Data Mesh Manager publish sends", dropped[0])
+    return kept
+
+
 def _text_keys(value: Any) -> Any:
     """``value`` with every mapping key as text: YAML allows ``1: a``, and JSON cannot sort a
     mix of numbers and text."""
@@ -77,4 +88,4 @@ def entropy_contract_body(document: Mapping[str, Any]) -> Dict[str, Any]:
     return adapted
 
 
-__all__ = ["entropy_contract_body", "published"]
+__all__ = ["entropy_contract_body", "published", "sendable"]

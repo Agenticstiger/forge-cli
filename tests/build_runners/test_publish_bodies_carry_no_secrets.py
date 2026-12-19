@@ -459,6 +459,64 @@ def _imported_contract() -> Dict[str, Any]:
     return contract
 
 
+_KNOWN = "zz-known-secret-9876"  # pragma: allowlist secret
+
+
+@pytest.fixture
+def registered_secret() -> Any:
+    """A credential this process holds (the environment's ``*_PASSWORD`` values, say): the shared
+    redactor masks it by its value wherever it stands."""
+    from fluid_build.observability import secret_redactor
+
+    assert secret_redactor.register_secret(_KNOWN)
+    yield _KNOWN
+    secret_redactor.forget_known_secrets()
+
+
+def _prose_contract() -> Dict[str, Any]:
+    """Plain prose that holds a credential: a registered value inside a description, and
+    ``password: x`` and ``api_key=x`` in a label, a tag, an expose and a column description."""
+    contract = {
+        "fluidVersion": "0.7.3",
+        "kind": "DataProduct",
+        "id": "bronze.library.desk",
+        "name": "Library desk",
+        "description": f"Desk visits. The sync uses the key {_KNOWN} nightly.",
+        "domain": "library",
+        "tags": ["desk", "password: hunter-desk-17"],
+        "labels": {"note": "api_key=desk-library-9"},
+        "metadata": {
+            "layer": "Bronze",
+            "owner": {"team": "membership", "email": "members@library.example"},
+        },
+        "exposes": [
+            {
+                "exposeId": "visits",
+                "kind": "table",
+                "description": "Visits per day. Use password: hunter-desk-17 to read.",
+                "binding": {
+                    "platform": "local",
+                    "format": "parquet",
+                    "location": {"path": "out/visits.parquet"},
+                },
+                "contract": {
+                    "schema": [
+                        {
+                            "name": "visit_id",
+                            "type": "string",
+                            "description": f"One per visit; {_KNOWN} is no part of it.",
+                        }
+                    ]
+                },
+            }
+        ],
+    }
+    return contract
+
+
+_PROSE_SECRETS = (_KNOWN, "hunter-desk-17", "desk-library-9")
+
+
 @pytest.fixture(params=["odd-shapes", "imported"])
 def odd_contract(request: pytest.FixtureRequest) -> Dict[str, Any]:
     return _odd_contract() if request.param == "odd-shapes" else _imported_contract()
@@ -537,33 +595,49 @@ def test_the_native_data_contract_leaves_out_a_user_and_password_in_every_shape(
 # ── the dry run and the push agree: what the report masks is not in what is sent ─────────────
 
 
-@pytest.fixture(params=["env-resolved", "odd-shapes", "imported"])
+@pytest.fixture(params=["env-resolved", "odd-shapes", "imported", "prose"])
 def a_contract(request: pytest.FixtureRequest, resolved_contract: Dict[str, Any]) -> Dict[str, Any]:
-    """Each contract this module holds a catalog to: the three cases, the odd shapes, and what an
-    import brings along."""
+    """Each contract this module holds a catalog to: the three cases, the odd shapes, what an
+    import brings along, and prose that holds a credential."""
     if request.param == "env-resolved":
         return resolved_contract
+    if request.param == "prose":
+        request.getfixturevalue("registered_secret")
+        return _prose_contract()
     return _odd_contract() if request.param == "odd-shapes" else _imported_contract()
 
 
 def _masked_by_the_dry_run(sent: List[Any]) -> List[str]:
-    """What the dry run would print as masked in the requests ``sent``: a body or a string in it
-    the shared redactor changes, and a query parameter whose name it reads as a secret. The dry
-    run prints that masked and the push sends it as it is, so a masked value is a secret sent."""
-    from fluid_build.observability.secret_redactor import is_sensitive_key_name, redact_value
+    """What the dry run prints masked in the requests ``sent``: a string the shared redactor
+    changes (a registered credential, ``password: x``, userinfo), a key that names a secret, and a
+    query parameter named for one. The dry run masks it and the push sends it as it is, so each
+    is a secret sent. (The printer also masks the value under a few key names that hold no secret,
+    ``authoritativeDefinitions`` among them: that is more careful than a push needs to be, and is
+    not read here.)"""
+    from fluid_build.observability.secret_key_names import is_secret_key
+    from fluid_build.observability.secret_redactor import is_sensitive_key_name, redact_secret_text
 
-    found: List[str] = []
+    def found(value: Any, where: str) -> List[str]:
+        if isinstance(value, str):
+            masked = redact_secret_text(value, short_values=False) != value
+            return [f"{where}: a string the redactor masks"] if masked else []
+        if isinstance(value, dict):
+            out: List[str] = []
+            for key, item in value.items():
+                if isinstance(key, str) and is_secret_key(key):
+                    out.append(f"{where}.{key}: a key that names a secret")
+                out += found(item, f"{where}.{key}")
+            return out
+        if isinstance(value, list):
+            return [hit for i, item in enumerate(value) for hit in found(item, f"{where}[{i}]")]
+        return []
+
+    hits: List[str] = []
     for request in sent:
         where = f"{request.method} {request.path}"
-        if (
-            request.body is not None
-            and redact_value(request.body, short_values=False) != request.body
-        ):
-            found.append(f"{where}: body")
-        found += [
-            f"{where}: query {name}" for name, _ in request.params if is_sensitive_key_name(name)
-        ]
-    return found
+        hits += found(request.body, where)
+        hits += [f"{where}: query {n}" for n, _ in request.params if is_sensitive_key_name(n)]
+    return hits
 
 
 @respx.mock
@@ -614,6 +688,38 @@ def test_nothing_the_dry_run_masks_is_sent_to_openmetadata(
     assert _masked_by_the_dry_run(sent) == []
 
 
+@pytest.mark.parametrize("target", ["datamesh_manager", "datahub", "openmetadata"])
+def test_a_registered_secret_and_prose_that_holds_one_are_not_planned(
+    target: str, registered_secret: str
+) -> None:
+    payload = CatalogPublicationPayload.from_contract(_prose_contract(), {})
+
+    carried = [
+        f"{request.method} {request.path}: {secret}"
+        for request in _registrars()[target].plan(payload)
+        for secret in _PROSE_SECRETS
+        if secret in _text_of(request.path, request.params, request.body)
+    ]
+
+    assert carried == []
+
+
+@pytest.mark.parametrize("specification", ["odps", "dps"])
+def test_the_native_publish_leaves_out_a_registered_secret_and_prose_that_holds_one(
+    specification: str, registered_secret: str
+) -> None:
+    writes = _native_writes(_prose_contract(), data_product_specification=specification)
+
+    assert writes, "the native publish sent nothing"
+    carried = [
+        f"{m} {p}: {secret}"
+        for m, p, body in writes
+        for secret in _PROSE_SECRETS
+        if secret in _text_of(p, [], body)
+    ]
+    assert carried == []
+
+
 def test_the_invariant_sees_a_masked_value_when_one_is_sent() -> None:
     """Fails once on purpose: the check above is not vacuous."""
     from fluid_build.build_runners.catalog_registrars._request_plan import PlannedRequest
@@ -623,7 +729,14 @@ def test_the_invariant_sees_a_masked_value_when_one_is_sent() -> None:
         method="PUT",
         path="/api/x",
         params=(("api_key", "abc"),),
-        body={"password": "zz-library-pw-55"},  # pragma: allowlist secret
+        body={
+            "password": "zz-library-pw-55",  # pragma: allowlist secret
+            "note": "use password: zz-library-pw-55",  # pragma: allowlist secret
+        },
     )
 
-    assert _masked_by_the_dry_run([carrying]) == ["PUT /api/x: body", "PUT /api/x: query api_key"]
+    assert _masked_by_the_dry_run([carrying]) == [
+        "PUT /api/x.password: a key that names a secret",
+        "PUT /api/x.note: a string the redactor masks",
+        "PUT /api/x: query api_key",
+    ]

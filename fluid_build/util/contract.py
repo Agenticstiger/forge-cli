@@ -496,6 +496,48 @@ def get_fluid_version(contract: Mapping[str, Any]) -> Optional[str]:
     return contract.get("fluidVersion")
 
 
+_MASKED: Any = object()
+
+
+def without_masked_text(
+    contract: Mapping[str, Any], dropped: Optional[List[int]] = None
+) -> Dict[str, Any]:
+    """A copy of ``contract`` without any string the shared redactor would mask: a credential
+    this process holds, ``password: x`` or ``api_key=x`` in prose, userinfo in a text.
+
+    A dry run prints every request through that redactor, so what it masks is not what a plain
+    reading of the body shows. A publish that sends none of those strings sends what its dry run
+    prints. A key whose value is such a string loses the key, a list item that is one goes, and a
+    block that held nothing else goes with its key. ``dropped`` (one counter in a list) is
+    increased by how many strings were found.
+    """
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    count = [0]
+
+    def keep(value: Any) -> Any:
+        """``value`` without what is masked, or ``_MASKED`` when nothing of it is left."""
+        if isinstance(value, str):
+            if value and redact_secret_text(value, short_values=False) != value:
+                count[0] += 1
+                return _MASKED
+            return value
+        if isinstance(value, Mapping):
+            out = {key: keep(item) for key, item in value.items()}
+            kept = {key: item for key, item in out.items() if item is not _MASKED}
+            return _MASKED if len(kept) < len(out) and not kept else kept
+        if isinstance(value, (list, tuple)):
+            items = [keep(item) for item in value]
+            kept_items = [item for item in items if item is not _MASKED]
+            return _MASKED if len(kept_items) < len(items) and not kept_items else kept_items
+        return value
+
+    out = keep(contract)
+    if dropped is not None:
+        dropped[0] += count[0]
+    return {} if out is _MASKED else out
+
+
 def description_text(description: Any) -> str:
     """The text of a ``description`` a catalog shows: a string as it is, and, since FLUID 0.7.6,
     the object ``{purpose, usage, limitations, ...}`` as its ``purpose`` (what the ODPS export and
