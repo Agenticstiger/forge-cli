@@ -1437,6 +1437,15 @@ _ACCEPTED: Dict[Tuple[str, str, str], str] = {
     ),
     # Patterns read at run time.
     (
+        "fluid_build/cli/_release_signature.py",
+        "_matches_anyone",
+        "<run time: expression>",
+    ): (
+        "asks whether an operator's signer expression matches a stranger anywhere, as cosign's "
+        "unanchored match would: .search is the strictest reading, so an expression is refused "
+        "when it matches under it, and a final-newline match only refuses one more"
+    ),
+    (
         "fluid_build/build_runners/hooks/quality_gate.py",
         "_check",
         "<run time: pat>",
