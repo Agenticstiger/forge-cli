@@ -53,6 +53,8 @@ from fluid_build.copilot.schemas.stage_outputs import (
 )
 from fluid_build.copilot.store.backends.null import NullBackend
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 # Plan acceptance gate.
 _TARGET_REDUCTION = 0.50
 
