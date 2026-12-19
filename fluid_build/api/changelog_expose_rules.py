@@ -126,10 +126,14 @@ _SEMVER = re.compile(SEMVER_PATTERN, re.ASCII)  # the schema's ECMA ``\d`` is AS
 
 
 def _first_group(pattern: "re.Pattern[str]", convert: Callable[[str], Any]) -> Callable[[Any], Any]:
-    """A reader: ``convert`` of the pattern's first group, or None for text it does not match."""
+    """A reader: ``convert`` of the pattern's first group, or None for text it does not match.
+
+    The whole text must match: the schema's pattern ends in ``$``, which also matches before a
+    final newline, and a block scalar in YAML ends in one.
+    """
 
     def read(value: Any) -> Any:
-        match = pattern.match(value) if isinstance(value, str) else None
+        match = pattern.fullmatch(value) if isinstance(value, str) else None
         return convert(match.group(1)) if match else None
 
     return read

@@ -716,6 +716,14 @@ def test_a_version_with_non_ascii_digits_is_not_a_semantic_version() -> None:
     assert "not compared" in change.description
 
 
+def test_a_version_with_a_final_newline_is_not_a_semantic_version() -> None:
+    # A block scalar in YAML ends in a newline; the schema's pattern ends in ``$``, which
+    # matches before one, so the version must be read as a whole.
+    change = _only(_diff(lambda c: _expose(c).update(version="2.0.0\n"), validate=False))
+    assert change.kind == "expose_version_changed"
+    assert "not compared" in change.description
+
+
 def test_one_and_one_point_zero_are_the_same_service_level() -> None:
     def put(value: Any):
         return lambda c: _expose(c)["qos"].update(completenessTarget=value, dataLossSLO="0 rows")
