@@ -4158,11 +4158,12 @@ def _apply_failure(result: Any, workdir: str, plugin: Any = None) -> CLIError:
         f"{_data_dir_note(workdir)}"
     ]
     plugin_hints = getattr(plugin, "apply_failure_hints", None)
-    # A delete's diagnostic carries no address, so the plugin gets its detail alone. The provider's
-    # own message may sit in the summary (Snowflake's "already exists" does, with no detail), so
-    # the plugin reads the summary and the detail together.
+    # A delete's diagnostic carries no address, and the provider's own message may sit in the
+    # summary with no detail (Snowflake's "already exists" and its refusal to drop a policy that
+    # is in use do), so the plugin reads the summary and the detail together, with or without an
+    # address.
     said = f"{summary}\n{detail}".strip() if summary and summary != "tofu apply failed" else detail
-    if (address or detail) and callable(plugin_hints):
+    if (address or said) and callable(plugin_hints):
         hints = list(plugin_hints(address, said)) + hints
     if locked:
         hints.append(

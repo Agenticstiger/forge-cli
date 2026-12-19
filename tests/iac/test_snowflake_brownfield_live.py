@@ -56,6 +56,7 @@ _CASES = {
     "masking-policy": "masking policy",
     "procedure": "procedure",
     "function": "function",
+    "view": "view",
 }
 
 
@@ -81,6 +82,8 @@ def _contract(case: str, database: str, warehouse: str = "") -> Dict[str, Any]:
                 ]
             }
         }
+    elif case == "view":
+        contract["views"] = [{"name": "RECENT_V", "query": "SELECT 1 AS ONE"}]
     elif case == "procedure":
         contract["build"] = {
             "procedures": [

@@ -9,6 +9,10 @@ provider's ``002002 (42710): ... already exists``.
 :func:`failure_hints` answers that failure for the types forge does not adopt: it names the
 object, says in one sentence why forge leaves the type alone, and gives the way on. Forge
 changes nothing itself.
+
+It also answers ``003531`` on a policy: the provider cannot replace a policy that is attached to
+a table or a view. Each answer is an entry (:data:`_ENTRIES`) that matches one error and
+returns ``[]`` for any other.
 """
 
 from __future__ import annotations
@@ -27,6 +31,12 @@ _NOT_VISIBLE = re.compile(
     r"003041|already\s+exists,?\s+but\s+current\s+role\s+has\s+no\s+privileges", re.IGNORECASE
 )
 _OBJECT = re.compile(r"Object '([^']+)' already exists", re.IGNORECASE)
+#: The provider cannot drop or replace a policy that a table still uses (003531).
+_ATTACHED = re.compile(
+    r"003531|cannot\s+be\s+dropped/replaced\s+as\s+it\s+is\s+associated", re.IGNORECASE
+)
+_ATTACHED_POLICY = re.compile(r'\bPolicy\s+("[^"]+"|\S+)\s+cannot\s+be\s+dropped', re.IGNORECASE)
+_POLICY_TYPE = "snowflake_row_access_policy"
 
 _DROP = "drop or rename the object in Snowflake, then run 'fluid apply' again"
 _REFERENCE = "or, where the contract can declare it as referenced, leave it to whoever owns it"
@@ -71,6 +81,15 @@ _TYPES: Dict[str, Tuple[str, str, str]] = {
         "adopting a warehouse is not supported yet",
         f"once nothing uses it, {_DROP}; {_REFERENCE}",
     ),
+    "snowflake_view": (
+        "view",
+        "the provider re-creates a view after an import, which drops a tag, a row access policy "
+        "or a grant set on it outside forge",
+        "make sure it is not another product's (if it is, give this view another name in the "
+        "contract), check it for those, then drop or rename it in Snowflake and run 'fluid "
+        "apply' again; a view holds no data of its own, and the apply creates it, but a view "
+        "that selects from it fails until then",
+    ),
     "snowflake_table_column_masking_policy_application": (
         "column masking policy application",
         "the provider has no import for it",
@@ -84,10 +103,9 @@ def _resource_type(address: str) -> str:
     return parts[-2] if len(parts) >= 2 else ""
 
 
-def failure_hints(address: str, detail: str = "") -> List[str]:
-    """One hint for a failed apply on ``address`` when ``detail`` says the object exists and
-    forge does not adopt its type, else ``[]`` (an adopted type, an object the applying role
-    cannot see, or any other error)."""
+def _exists_hint(address: str, detail: str) -> List[str]:
+    """The hint for ``002002`` (already exists) on a type forge does not adopt, else ``[]`` (an
+    adopted type, an object the applying role cannot see, or any other error)."""
     entry = _TYPES.get(_resource_type(address))
     if entry is None or not _EXISTS.search(detail or "") or _NOT_VISIBLE.search(detail or ""):
         return []
@@ -100,3 +118,39 @@ def failure_hints(address: str, detail: str = "") -> List[str]:
         f"The {kind} {name} already exists, and forge does not adopt a {kind}: {why}. "
         f"To go on, {way_on}. Forge changes nothing itself."
     ]
+
+
+def _attached_policy_hint(address: str, detail: str) -> List[str]:
+    """The hint for ``003531`` on a policy, else ``[]``: the plan replaces a policy when the
+    contract declares it with another signature than the one that exists, and the provider
+    refuses while a table or a view uses it. Nothing is dropped; the way on changes the contract,
+    never the policy.
+
+    The refusal comes with the drop that starts a replace, and a delete's diagnostic carries no
+    address: the kind of policy is then not known, and the hint says "policy". An address of
+    any other type gets no hint."""
+    kind = _resource_type(address)
+    if kind not in ("", _POLICY_TYPE) or not _ATTACHED.search(detail or ""):
+        return []
+    match = _ATTACHED_POLICY.search(detail or "")
+    if match is None and not address:
+        return []  # nothing to name
+    name = spell(match.group(1) if match else address, indent="    ")
+    word = "row access policy" if kind else "policy"
+    return [
+        f"The {word} {name} cannot be dropped or replaced: a table or a view uses it, "
+        "and forge changes nothing itself. If the contract declares it with another signature "
+        "than the one that exists, declare the existing signature in the contract. An apply "
+        "makes each table match the contract, so check first that the contract declares what "
+        "uses the policy."
+    ]
+
+
+#: The answers, each for one error. They match different errors, so at most one applies.
+_ENTRIES = (_exists_hint, _attached_policy_hint)
+
+
+def failure_hints(address: str, detail: str = "") -> List[str]:
+    """The hints for a failed apply on ``address`` whose error text is ``detail``: the answer of
+    each entry that matches, else ``[]``."""
+    return [hint for entry in _ENTRIES for hint in entry(address, detail)]
