@@ -86,7 +86,10 @@ _LINE_CAP_OVERRIDES: dict[str, int] = {
     # ``--help-detailed`` page and drop these entries. 114 is the apply measure with
     # FLUID_LOG_LEVEL=DEBUG, which prints four lines before the help.
     "apply": 114,
-    "ship": 108,
+    # TODO(release signing, standards versions): `ship` was exactly at 108 with the signer
+    # flags; `--odps-lf-version`, `--odps-bitol-version` and `--odcs-version` add one line each.
+    # Move them with the signer flags to the ``--help-detailed`` page and drop this entry.
+    "ship": 111,
 }
 
 

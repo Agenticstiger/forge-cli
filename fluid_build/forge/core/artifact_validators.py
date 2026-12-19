@@ -9,10 +9,10 @@ against MANIFEST.json, then dispatches per-path-prefix to format-specific
 validators:
 
     MANIFEST.json          → SHA-256 re-verify (tamper gate)
-    odcs/*.odcs.yaml       → JSON Schema (vendored ODCS v3.1.0, Bitol)
-    odps-bitol/*.yaml      → JSON Schema (vendored ODPS-Bitol v1.0.0, Bitol)
-    opds/*.opds.json       → JSON Schema (vendored OPDS v4.1, LF/ODPI)
-    odps/*.opds.json       → (back-compat alias of opds/) same OPDS v4.1 check
+    odcs/*.odcs.yaml       → JSON Schema (vendored ODCS, Bitol, of the apiVersion it declares)
+    odps-bitol/*.yaml      → JSON Schema (vendored ODPS-Bitol, of the apiVersion it declares)
+    opds/*.opds.json       → JSON Schema (vendored OPDS, LF/ODPI, of the version it declares)
+    odps/*.opds.json       → (back-compat alias of opds/) same OPDS check
     schedule/<product-id>/*.py → py_compile (DAGs and flows)
     policy/bindings.json   → key-check + OPA conftest (optional)
     spark/<build-id>/job.json → structural check of the forge Spark job config
@@ -422,12 +422,34 @@ def validate_odcs(path: str, content: bytes) -> List[ValidationIssue]:
     )
 
 
+def _declared_bitol_version(content: bytes) -> str:
+    """The ``apiVersion`` an ODPS-Bitol document declares when a schema is vendored for it,
+    else the default (v1.0.0): a document that declares none, or a version without a vendored
+    schema, is read against v1.0.0, whose ``apiVersion`` enum then names what it allows."""
+    from fluid_build.providers.odps_standard.validation import (
+        DEFAULT_API_VERSION,
+        SUPPORTED_API_VERSIONS,
+    )
+    from fluid_build.util.safe_yaml import UnsafeYamlError, load_yaml_safe
+
+    # The same capped loader the validator itself reads the document with (a parse failure
+    # is reported there, as before).
+    try:
+        document = load_yaml_safe(content)
+    except (yaml.YAMLError, UnsafeYamlError, UnicodeDecodeError):
+        return DEFAULT_API_VERSION
+    declared = document.get("apiVersion") if isinstance(document, dict) else None
+    return declared if declared in SUPPORTED_API_VERSIONS else DEFAULT_API_VERSION
+
+
 def validate_odps_bitol(path: str, content: bytes) -> List[ValidationIssue]:
-    """Validate an ODPS-Bitol YAML artifact against the vendored v1.0.0 schema."""
+    """Validate an ODPS-Bitol YAML artifact against the vendored schema of the ``apiVersion``
+    it declares (v1.0.0 or v1.1.0; v1.0.0 for one that declares none)."""
+    version = _declared_bitol_version(content)
     return _validate_against_schema(
         path,
         content,
-        _load_schema(_ODPS_BITOL_SCHEMA_PATH),
+        _load_schema(_ODPS_BITOL_SCHEMA_PATH.with_name(f"odps-product-{version}.json")),
         validator_name="odps-bitol",
         code_prefix="ODPS",
     )
@@ -436,7 +458,7 @@ def validate_odps_bitol(path: str, content: bytes) -> List[ValidationIssue]:
 def validate_opds(path: str, content: bytes) -> List[ValidationIssue]:
     """Validate an OPDS ``*.opds.json`` artifact against the vendored schema.
 
-    OPDS = the LF/ODPI Open Data Product Specification v4.1 (distinct from
+    OPDS = the LF/ODPI Open Data Product Specification (distinct from
     Bitol's ODPS-Bitol above). Delegates to the OPDS provider's
     ``validate_against_opds_schema`` rather than the generic
     ``_validate_against_schema`` helper so the Draft-2020-12 semantics and the
@@ -473,8 +495,12 @@ def validate_opds(path: str, content: bytes) -> List[ValidationIssue]:
         ]
 
     from fluid_build.providers.opds.validator import validate_against_opds_schema
+    from fluid_build.providers.opds.versions import DEFAULT_VERSION, version_of
 
-    valid, errors, validation_type = validate_against_opds_schema(doc, "4.1")
+    # The schema of the version the document declares; one that declares none is read as the
+    # default version, and a version the exporter does not write has no vendored schema.
+    declared = version_of(doc) or DEFAULT_VERSION
+    valid, errors, validation_type = validate_against_opds_schema(doc, declared)
 
     issues: List[ValidationIssue] = []
     if validation_type != "full_schema":
@@ -487,7 +513,8 @@ def validate_opds(path: str, content: bytes) -> List[ValidationIssue]:
                 severity="info",
                 message=(
                     "OPDS JSON Schema not applied (ran basic structural checks). "
-                    f"Expected vendored schema at {_OPDS_SCHEMA_PATH.name}."
+                    f"Expected vendored schema at "
+                    f"{_OPDS_SCHEMA_PATH.with_name(f'opds-schema-v{declared}.0.json').name}."
                 ),
                 code="OPDS-SCHEMA-MISSING",
             )
