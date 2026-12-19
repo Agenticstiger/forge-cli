@@ -660,8 +660,11 @@ class SnowflakeIacPlugin:
 
     def plan_notices(self, contract: Mapping[str, Any]) -> List[str]:
         """What a product with no schema of its own is told: its labels and classification
-        are not applied as Snowflake tags there."""
-        return snowflake_tags.notices(contract)
+        are not applied as Snowflake tags there; and a declared region the region tables do
+        not know (``snowflake_region.region_notices``)."""
+        from .snowflake_region import region_notices
+
+        return snowflake_tags.notices(contract) + region_notices(contract)
 
     def check_host(self, module: str, tofu_platform: Callable[[], Optional[str]]) -> None:
         """Refuse a ``tofu`` built for a 32-bit platform when a row filter binds two or more
