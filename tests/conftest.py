@@ -632,6 +632,41 @@ def _strict_cwd_guard() -> bool:
     return os.environ.get("FLUID_STRICT_CWD_GUARD", "").lower() not in {"0", "false", "no", "off"}
 
 
+_HOW_TO_STOP_WRITING = (
+    "A test must not write into the working directory. Use the in_a_scratch_directory fixture, "
+    "or call monkeypatch.chdir(tmp_path) and monkeypatch.delenv('FLUID_RUN_ID', raising=False), "
+    "before the code under test runs."
+)
+
+#: The most paths one report names; the rest are counted, so a long list never hides itself.
+_REPORTED_PATHS = 50
+
+
+def _listing(paths: "list[str]", root: str) -> str:
+    """``paths`` relative to ``root``, one per line, with a count of those past the limit."""
+    shown = [os.path.relpath(path, root) for path in paths[:_REPORTED_PATHS]]
+    if len(paths) > _REPORTED_PATHS:
+        shown.append(f"... and {len(paths) - _REPORTED_PATHS} more")
+    return "\n  ".join(shown)
+
+
+@pytest.fixture
+def in_a_scratch_directory(tmp_path_factory, monkeypatch):
+    """Run the test in an empty working directory of its own, with no run id carried in.
+
+    Code that starts a run keeps a run id and checkpoints under ``.fluid`` in the working
+    directory. A test that reaches it without moving away from the checkout would leave them
+    there, and ``_no_write_into_the_working_directory`` fails it. The directory is not
+    ``tmp_path``, so a test that checks what ``tmp_path`` holds still sees only its own files.
+    A module whose tests all do so says ``pytestmark =
+    pytest.mark.usefixtures("in_a_scratch_directory")``.
+    """
+    scratch = tmp_path_factory.mktemp("cwd")
+    monkeypatch.chdir(scratch)
+    monkeypatch.delenv("FLUID_RUN_ID", raising=False)
+    return scratch
+
+
 @pytest.fixture(autouse=True)
 def _no_write_into_the_working_directory(request):
     """A test that creates or changes anything under the ``.fluid`` of its starting directory.
@@ -657,12 +692,9 @@ def _no_write_into_the_working_directory(request):
     touched = sorted(
         path for path in set(before) | set(after) if before.get(path) != after.get(path)
     )
-    listing = "\n  ".join(os.path.relpath(path, started) for path in touched[:10])
     message = (
         f"{request.node.nodeid} created or changed paths under {started}/.fluid while it ran:"
-        f"\n  {listing}\nA test must not write into the working directory. Call "
-        "monkeypatch.chdir(tmp_path) (and monkeypatch.delenv('FLUID_RUN_ID', raising=False)) "
-        "before the code under test runs."
+        f"\n  {_listing(touched, started)}\n{_HOW_TO_STOP_WRITING}"
     )
     if _strict_cwd_guard():
         pytest.fail(message, pytrace=False)
@@ -700,11 +732,9 @@ def pytest_sessionfinish(session, exitstatus):
     touched = sorted(
         path for path in set(before) | set(after) if before.get(path) != after.get(path)
     )
-    listing = "\n  ".join(os.path.relpath(path, root) for path in touched[:10])
     sys.stderr.write(
-        f"\nThe run created or changed paths under {root}/.fluid:\n  {listing}\n"
-        "A test must not write into the working directory. Call monkeypatch.chdir(tmp_path) "
-        "(and monkeypatch.delenv('FLUID_RUN_ID', raising=False)) before the code under test runs.\n"
+        f"\nThe run created or changed paths under {root}/.fluid:\n  {_listing(touched, root)}\n"
+        f"{_HOW_TO_STOP_WRITING}\n"
     )
     if _strict_cwd_guard() and session.exitstatus == pytest.ExitCode.OK:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED

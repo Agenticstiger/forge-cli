@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
 import pytest
 
@@ -51,11 +51,47 @@ def test_moves_away_first(tmp_path, monkeypatch):
     (tmp_path / ".fluid" / "run-id.txt").write_text("x")
 """
 
+SCRATCH = """
+import os
+
+import pytest
+
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
+
+def test_writes_where_a_run_id_goes():
+    assert "FLUID_RUN_ID" not in os.environ
+    assert os.listdir(".") == []
+    os.makedirs(".fluid")
+    with open(".fluid/run-id.txt", "w") as handle:
+        handle.write("x")
+"""
+
+
+def _many_writes(count: int) -> str:
+    return f"""
+import os
+
+
+def test_writes_many_files():
+    os.makedirs(".fluid/agents/run")
+    for number in range({count}):
+        with open(f".fluid/agents/run/c{{number:02d}}.json", "w") as handle:
+            handle.write("{{}}")
+"""
+
 
 def _run(
-    tmp_path: Path, source: str, *extra: str, strict: Optional[str] = None
+    tmp_path: Path,
+    source: str,
+    *extra: str,
+    strict: Optional[str] = None,
+    environ: Optional[Dict[str, str]] = None,
 ) -> subprocess.CompletedProcess:
-    """Run pytest on ``source`` in ``tmp_path``; ``strict`` is the switch's value (unset: ``None``)."""
+    """Run pytest on ``source`` in ``tmp_path``; ``strict`` is the switch's value (unset: ``None``).
+
+    ``environ`` adds variables to the run's environment.
+    """
     # An outer xdist worker's variables would make the inner run think it is one too.
     env = {
         key: value
@@ -66,6 +102,7 @@ def _run(
     env.pop("FLUID_STRICT_CWD_GUARD", None)
     if strict is not None:
         env["FLUID_STRICT_CWD_GUARD"] = strict
+    env.update(environ or {})
     shutil.copy(CONFTEST, tmp_path / "conftest.py")
     (tmp_path / "test_probe.py").write_text(source)
     return subprocess.run(
@@ -170,3 +207,34 @@ def test_a_parallel_run_sees_a_file_rewritten_in_place_too(tmp_path):
     result = _run(tmp_path, REWRITER, "-n", "2")
     assert result.returncode != 0
     assert ".fluid/agents/run/checkpoint.json" in result.stdout + result.stderr
+
+
+def test_a_report_names_every_path_up_to_the_limit(tmp_path):
+    # Twelve files and the three folders above them: more than the ten a report once held.
+    result = _run(tmp_path, _many_writes(12))
+    assert result.returncode != 0
+    report = result.stdout + result.stderr
+    assert ".fluid/agents/run/c11.json" in report
+    assert "... and" not in report
+
+
+def test_a_longer_report_counts_the_paths_it_leaves_out(tmp_path):
+    # Sixty files and the three folders above them: fifty are named, thirteen counted.
+    result = _run(tmp_path, _many_writes(60))
+    assert result.returncode != 0
+    report = result.stdout + result.stderr
+    assert "... and 13 more" in report
+    assert ".fluid/agents/run/c46.json" in report
+    assert ".fluid/agents/run/c47.json" not in report
+
+
+def test_the_report_says_how_to_stop_writing(tmp_path):
+    result = _run(tmp_path, WRITER)
+    assert "in_a_scratch_directory" in result.stdout
+    assert "monkeypatch.delenv('FLUID_RUN_ID', raising=False)" in result.stdout
+
+
+def test_the_scratch_directory_fixture_gives_an_empty_directory_and_no_run_id(tmp_path):
+    result = _run(tmp_path, SCRATCH, environ={"FLUID_RUN_ID": "carried-in"})
+    assert result.returncode == 0, result.stdout
+    assert not (tmp_path / ".fluid").exists()

@@ -23,6 +23,8 @@ from fluid_build.cli.plan import run as plan
 from fluid_build.cli.verify import run as verify
 from fluid_build.streaming.runtime import Kubectl, StreamingError
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 LOG = logging.getLogger("test")
 
 

@@ -26,7 +26,7 @@ from fluid_build.cli import _apply_opentofu_engine as engine
 from fluid_build.cli._common import CLIError
 from fluid_build.iac.state_migration import CURRENT, StateReconciliation
 
-pytestmark = [pytest.mark.unit]
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("in_a_scratch_directory")]
 
 _CONTRACT = """\
 fluidVersion: "0.7.5"

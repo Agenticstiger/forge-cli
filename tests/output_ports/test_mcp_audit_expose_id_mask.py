@@ -27,6 +27,8 @@ from fluid_build.output_ports.mcp import OutputPortMcpServer, OutputPortPolicy  
 
 from ._fixtures import make_expose, write_customer_csv  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 PASSWORD = "Zq7wvNk3pLm9"  # pragma: allowlist secret
 URL_ID = f"postgresql://gym:{PASSWORD}@db.gym.example/members"
 

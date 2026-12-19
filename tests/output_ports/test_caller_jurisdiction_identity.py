@@ -41,6 +41,8 @@ from fluid_build.output_ports.mcp.policy import OutputPortPolicy
 from fluid_build.output_ports.mcp.server import OutputPortMcpServer
 from fluid_build.policy.decision import ReasonCode
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 _EXPOSE: Dict[str, Any] = {"exposeId": "demo", "kind": "table"}
 
 

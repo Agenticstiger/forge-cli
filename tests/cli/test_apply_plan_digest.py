@@ -39,6 +39,8 @@ from fluid_build.cli.apply import _verify_plan_digests
 from fluid_build.cli.apply import register as register_apply
 from fluid_build.forge.core.plan_digest import inject_digests
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
