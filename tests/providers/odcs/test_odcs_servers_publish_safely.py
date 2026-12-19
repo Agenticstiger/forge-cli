@@ -222,6 +222,14 @@ def test_an_iceberg_warehouse_that_starts_with_a_user_and_password_is_not_writte
     assert PASSWORD not in json.dumps(doc) and "libreader" not in json.dumps(doc)
 
 
+def test_a_password_with_a_space_in_a_url_is_not_written_anywhere() -> None:
+    """The server cuts the URL; the copy of the binding in ``fluidExtras`` leaves it out."""
+    endpoint = f"https://libreader:Zq9 {PASSWORD}@minio.library.example"
+    contract = _contract("aws", {"bucket": "lib-archive", "endpointUrl": endpoint})
+    for doc in (_render(contract), _render_whole(contract)):
+        assert PASSWORD not in json.dumps(doc) and "libreader" not in json.dumps(doc)
+
+
 def test_a_url_with_no_scheme_loses_its_user_and_password() -> None:
     """``//user:password@host`` is cut in the server, and no copy of it stays in ``fluidExtras``."""
     contract = _contract(

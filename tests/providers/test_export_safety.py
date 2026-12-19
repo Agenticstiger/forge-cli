@@ -548,6 +548,66 @@ def test_more_signed_link_parameters_are_left_out(text: str) -> None:
     assert not publishable(text)
 
 
+@pytest.mark.parametrize(
+    "block",
+    [
+        {
+            "binding": {
+                "location": {
+                    "endpointUrl": f"https://libuser:Zq9 {_PASSWORD}@minio.library.example"
+                }
+            }
+        },
+        {"binding": {"location": {"uri": f"s3://libuser:Zq9 {_PASSWORD}@lib-archive/x"}}},
+        {
+            "binding": {
+                "location": {
+                    "table": f"libuser:Zq9/{_PASSWORD}@db.library.example https://x.example"
+                }
+            }
+        },
+    ],
+)
+def test_a_url_in_a_location_is_read_without_its_spaces(block: dict) -> None:
+    """A space is no part of a URL, so a password that holds one is still the credential in
+    front of the host; a value that only holds ``://`` somewhere is no URL."""
+    assert carried(block, where="test") is DROP
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {
+            "expects": [
+                {
+                    "id": "src",
+                    "location": {"database": f"libuser:Zq9/{_PASSWORD}@db.library.example"},
+                }
+            ]
+        },
+        {
+            "exposes": [
+                {"id": "src", "location": {"table": f"scott/{_PASSWORD}@db.library.example"}}
+            ]
+        },
+    ],
+)
+def test_the_location_of_a_legacy_expect_or_expose_is_held_to_the_same_rule(block: dict) -> None:
+    result = carried(block, where="test")
+    assert result == {next(iter(block)): [{"id": "src"}]}
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"expects": [{"id": "src", "location": {"table": "orders"}}]},
+        {"binding": {"location": {"endpointUrl": "https://minio.library.example:9000/x y"}}},
+    ],
+)
+def test_a_location_without_an_at_sign_stays(block: dict) -> None:
+    assert carried(block, where="test") == block
+
+
 def test_a_full_width_key_is_the_key() -> None:
     assert carried({"\uff50\uff41\uff53\uff53\uff57\uff4f\uff52\uff44": "x"}, where="t") is DROP
 

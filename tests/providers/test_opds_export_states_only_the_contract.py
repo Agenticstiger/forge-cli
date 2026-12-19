@@ -351,3 +351,26 @@ def test_a_max_age_no_timedelta_holds_states_no_dimension(hours: int) -> None:
     sla = _product(contract)["SLA"]
     assert sla["freshness"] == {"maxAgeHours": hours}
     assert "declarative" not in sla
+
+
+def test_the_location_of_a_legacy_expect_is_held_to_the_rule_of_a_binding_location() -> None:
+    """``expects`` rides in ``x-fluid``; a credential in front of a host in its location, whatever
+    characters the password holds, is left out as it is from a binding's location."""
+    password = "hunter2"  # pragma: allowlist secret
+    contract = {
+        "fluidVersion": "0.7.6",
+        "kind": "DataProduct",
+        "id": "sample.loans_v1",
+        "name": "Sample Loans",
+        "metadata": {"owner": {"team": "library-team"}},
+        "exposes": [],
+        "expects": [
+            {
+                "id": "src",
+                "provider": "postgres",
+                "location": {"database": f"libuser:Zq9/{password}@db.library.example"},
+            }
+        ],
+    }
+    rendered = OdpsProvider().render(contract)
+    assert password not in json.dumps(rendered)

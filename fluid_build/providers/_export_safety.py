@@ -251,6 +251,8 @@ _URL_ENDINGS = (
     "authority",
     "netloc",
 )
+#: A value that is a URL: it starts with a scheme and ``://``.
+_URL_VALUE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://")
 #: Schemes whose text puts an address after the colon with no authority: ``mailto:reader@host``.
 _NO_AUTHORITY_SCHEMES = frozenset({"mailto", "xmpp", "sip", "sips", "acct"})
 #: A content digest after the ``@`` of an image reference (``name:1.0@sha256:...``).
@@ -305,10 +307,14 @@ def holds_location_userinfo(text: str) -> bool:
     A location names where data lives (a bucket, a table, a topic, a host) and holds no ``@`` in
     it: one is the end of ``user:password@`` in front of a host, whichever characters the password
     holds. A path or a table with an ``@`` in its name is left out with it: the published document
-    names no place, and the bundle still holds the whole contract. A value with ``://`` is a URL,
-    which the checks of a URL read: an ``@`` in its query or fragment is no userinfo.
+    names no place, and the bundle still holds the whole contract. A value that starts with
+    ``scheme://`` is a URL, which the checks of a URL read: an ``@`` in its query or fragment is
+    no userinfo. A space is no part of a URL, so it is read without its spaces: a password that
+    holds one is still the credential in front of the host.
     """
-    return "://" not in text and "@" in text[1:]
+    if _URL_VALUE.match(text):
+        return _holds_userinfo("".join(text.split()))
+    return "@" in text[1:]
 
 
 def _key_is_internal(key: str, value: Any) -> bool:
@@ -333,6 +339,11 @@ def _key_is_internal(key: str, value: Any) -> bool:
     if exception and isinstance(value, str) and exception.fullmatch(value):
         return False
     return any(is_secret_key(name) or is_secret_reference_key(name) for name in names)
+
+
+#: The keys whose mapping holds the ``location`` of a place data lives: a binding, and the legacy
+#: ``expects`` and ``exposes`` entries that name a ``location`` of their own.
+_LOCATION_OWNERS = ("binding", "expects", "exposes")
 
 
 def _is_named(key: Any, name: str) -> bool:
@@ -364,7 +375,8 @@ def _strip(value: Any, dropped: List[int], in_location: bool, parent: Any) -> An
                 dropped[0] += 1
                 continue
             place = in_location or (
-                _is_named(key, "location") and (parent is None or _is_named(parent, "binding"))
+                _is_named(key, "location")
+                and (parent is None or any(_is_named(parent, name) for name in _LOCATION_OWNERS))
             )
             kept = _strip(item, dropped, place, key)
             if kept is not DROP:
