@@ -12,7 +12,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from fluid_build.providers._export_safety import carried_passthrough
+from fluid_build.providers._export_safety import carried_extensions, carried_passthrough
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
 from fluid_build.util.contract import contract_id_collision, expose_contract_id
 
@@ -114,6 +114,9 @@ class OdcsProvider(BaseProvider):
                 "Each contract should be exported separately."
             )
 
+        # What an import parked in ``extensions`` is reduced first: the export moves some of it
+        # into the contract's own keys, where the buckets below no longer hold it.
+        src = carried_extensions(src, where="ODCS export (imported fields)")
         # Push any ``extensions.odcs`` round-trip state back into the inline
         # buckets the mappers read. No-op for hand-written FLUID contracts.
         src = normalize.rehydrate(src)

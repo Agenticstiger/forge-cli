@@ -1601,8 +1601,16 @@ class OdpsProvider(BaseProvider):
         here because ODPS v4.1 has no field for either: the owner team is not the legal
         entity ``dataHolder`` names, and v4.1 has no input ports.
         """
-        from fluid_build.providers._export_safety import DROP, report_left_out, strip_internal
+        from fluid_build.providers._export_safety import (
+            DROP,
+            carried_extensions,
+            report_left_out,
+            strip_internal,
+        )
 
+        # What an import parked in ``extensions`` travels in ``customFields`` below: the same
+        # reduction the ODCS export applies to it, with the places of a server read as a location.
+        contract = carried_extensions(contract, where="ODPS v4.1 export (imported fields)")
         dropped = [0]
         extensions: Dict[str, Any] = {
             "fluidVersion": contract.get("fluidVersion"),

@@ -722,6 +722,82 @@ def _clean_buckets(node: Any, key: str, dropped: List[int]) -> Any:
     return node
 
 
+#: The entries of what an import parks in ``extensions.odcs`` and ``extensions.odps`` that are
+#: pass-through buckets themselves, or that an export merges into the contract as plain keys
+#: (``metadata_extra`` is the ``tenant`` and the ``dataProduct`` of a document).
+_EXTENSION_BUCKETS = frozenset({"metadata", "metadata_extra", "owner_extra", "contract_extra"})
+_EXTENSION_NAMESPACES = ("odcs", "odps")
+
+
+def _clean_expose_entry(entry: Any, dropped: List[int]) -> Any:
+    """What an import parked for one expose: its own bucket and the bucket of each column. The
+    names of the exposes and of the columns are identifiers and are never read as keys."""
+    if not isinstance(entry, Mapping):
+        return strip_internal(entry, dropped)
+    out: Dict[Any, Any] = {}
+    for name, value in entry.items():
+        if name == "expose" and isinstance(value, Mapping):
+            cleaned: Any = _clean_bucket(value, dropped)
+        elif name == "fields" and isinstance(value, Mapping):
+            cleaned = {
+                column: (
+                    _clean_bucket(bucket, dropped)
+                    if isinstance(bucket, Mapping)
+                    else strip_internal(bucket, dropped)
+                )
+                for column, bucket in value.items()
+            }
+        else:
+            cleaned = _clean_entry(name, value, dropped)
+        if cleaned is not DROP:
+            out[name] = cleaned
+    return out if out or not entry else DROP
+
+
+def _clean_namespace(state: Mapping[Any, Any], dropped: List[int]) -> Dict[Any, Any]:
+    """The round-trip state one standard's import parked, with each bucket in it cleaned."""
+    out: Dict[Any, Any] = {}
+    for name, value in state.items():
+        if name in _EXTENSION_BUCKETS and isinstance(value, Mapping):
+            cleaned: Any = _clean_bucket(value, dropped)
+        elif name == "exposes" and isinstance(value, Mapping):
+            cleaned = {
+                expose: _clean_expose_entry(entry, dropped) for expose, entry in value.items()
+            }
+            cleaned = {expose: entry for expose, entry in cleaned.items() if entry is not DROP}
+        else:
+            cleaned = _clean_entry(name, value, dropped)
+        if cleaned is not DROP:
+            out[name] = cleaned
+    return out
+
+
+def carried_extensions(fluid: Mapping[str, Any], *, where: str) -> Mapping[str, Any]:
+    """``fluid`` with the round-trip state an import parked in its root ``extensions``
+    (``extensions.odcs``, ``extensions.odps``) reduced to what a published document may carry,
+    or ``fluid`` itself when nothing goes.
+
+    An export rehydrates that state into the contract (some of it as plain keys, such as a
+    column's ``quality`` or the ``tenant`` of a document) before it reads a pass-through bucket,
+    and the Linux Foundation export copies it whole into ``x-fluid``; so it is reduced first, by
+    the rules :func:`carried_passthrough` applies to the buckets: an item of a list that holds a
+    credential is left out whole and the places of a server are read as a location is.
+    """
+    extensions = fluid.get("extensions") if isinstance(fluid, Mapping) else None
+    if not isinstance(extensions, Mapping):
+        return fluid
+    dropped = [0]
+    cleaned = dict(extensions)
+    for namespace in _EXTENSION_NAMESPACES:
+        state = extensions.get(namespace)
+        if isinstance(state, Mapping):
+            cleaned[namespace] = _clean_namespace(state, dropped)
+    if not dropped[0]:
+        return fluid
+    report_left_out(where, dropped[0])
+    return {**fluid, "extensions": cleaned}
+
+
 def carried_passthrough(fluid: Mapping[str, Any], key: str, *, where: str) -> Mapping[str, Any]:
     """``fluid`` with each ``key`` bucket (``odcs_passthrough`` or ``odps_passthrough``: what an
     import parked on the contract's metadata, exposes, expects and fields) reduced to what a
@@ -749,6 +825,7 @@ __all__ = [
     "carried",
     "carried_build",
     "carried_builds",
+    "carried_extensions",
     "carried_passthrough",
     "holds_host_userinfo",
     "holds_location_userinfo",
