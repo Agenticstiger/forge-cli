@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Mapping
 from fluid_build.providers._export_safety import carried_builds
 from fluid_build.providers.datamesh_manager._contract_body import published
 from fluid_build.providers.odcs.mappers.metadata import FLUID_PRODUCT_NAME_PROPERTY
-from fluid_build.util.contract import get_contract_version
+from fluid_build.util.contract import description_text, get_contract_version
 
 
 def _published_location(location: Mapping[str, Any]) -> Dict[str, Any]:
@@ -120,9 +120,9 @@ def _build_data_contract_odcs(
         dc["domain"] = str(domain).lower().replace(" ", "-")
 
     # Description — ODCS uses { purpose, usage, limitations }
-    desc_text = meta.get("description") or fluid.get("description", "")
+    desc_text = description_text(meta.get("description") or fluid.get("description"))
     if desc_text:
-        dc["description"] = {"purpose": str(desc_text).strip()}
+        dc["description"] = {"purpose": desc_text.strip()}
 
     # Schema — ODCS uses a top-level array of schema objects
     schema_array: List[Dict[str, Any]] = []
@@ -335,7 +335,7 @@ def _build_data_contract_dcs(
         "info": {
             "title": meta.get("name") or fluid.get("name") or product_id,
             "version": get_contract_version(fluid) or "1.0.0",
-            "description": meta.get("description") or fluid.get("description", ""),
+            "description": description_text(meta.get("description") or fluid.get("description")),
             "owner": derive_team_id_fn(fluid),
         },
     }

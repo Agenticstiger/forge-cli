@@ -496,6 +496,18 @@ def get_fluid_version(contract: Mapping[str, Any]) -> Optional[str]:
     return contract.get("fluidVersion")
 
 
+def description_text(description: Any) -> str:
+    """The text of a ``description`` a catalog shows: a string as it is, and, since FLUID 0.7.6,
+    the object ``{purpose, usage, limitations, ...}`` as its ``purpose`` (what the ODPS export and
+    the official ODPS SDK read too). The object's other members, ``authoritativeDefinitions`` and
+    ``customProperties`` among them, are metadata of their own and no text to show, and one may
+    hold a credential."""
+    if isinstance(description, Mapping):
+        purpose = description.get("purpose")
+        return purpose if isinstance(purpose, str) else ""
+    return str(description or "")
+
+
 def get_contract_version(contract: Mapping[str, Any]) -> Optional[str]:
     """The version the contract states for itself (its root ``version``, e.g. ``'1.2.0'``).
 

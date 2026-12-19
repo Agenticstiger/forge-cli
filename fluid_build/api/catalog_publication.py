@@ -39,6 +39,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
+from fluid_build.util.contract import description_text
+
 LOG = logging.getLogger(__name__)
 
 
@@ -217,18 +219,6 @@ class CatalogPublicationPayload:
 # ---------------------------------------------------------------------------
 
 
-def _description_text(description: Any) -> str:
-    """The text of a ``description`` a catalog shows: a string as it is, and, since FLUID 0.7.6,
-    the object ``{purpose, usage, limitations, ...}`` as its ``purpose`` (what the ODPS export and
-    the official ODPS SDK read too). The object's other members, ``authoritativeDefinitions`` and
-    ``customProperties`` among them, are metadata of their own and no text to show, and one may
-    hold a credential."""
-    if isinstance(description, Mapping):
-        purpose = description.get("purpose")
-        return purpose if isinstance(purpose, str) else ""
-    return str(description or "")
-
-
 def _build_product(contract: Mapping[str, Any]) -> ProductPayload:
     metadata = contract.get("metadata") or {}
     owner_raw = metadata.get("owner") or {}
@@ -241,7 +231,7 @@ def _build_product(contract: Mapping[str, Any]) -> ProductPayload:
     return ProductPayload(
         product_id=str(contract.get("id") or contract.get("name") or "unknown"),
         name=str(contract.get("name") or contract.get("id") or ""),
-        description=_description_text(contract.get("description")),
+        description=description_text(contract.get("description")),
         domain=str(contract.get("domain") or "").strip(),
         layer=str(metadata.get("layer") or ""),
         product_type=str(metadata.get("productType") or ""),
@@ -294,7 +284,7 @@ def _build_column(col: Mapping[str, Any]) -> ColumnPayload:
     return ColumnPayload(
         name=str(col.get("name") or ""),
         native_type=str(col.get("type") or "string"),
-        description=_description_text(col.get("description")),
+        description=description_text(col.get("description")),
         required=bool(col.get("required") or False),
     )
 

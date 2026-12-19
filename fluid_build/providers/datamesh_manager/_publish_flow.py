@@ -34,6 +34,7 @@ from fluid_build.providers.datamesh_manager._contract_builders import (
 from fluid_build.util.contract import (
     consumes_to_canonical_ports,
     contract_id_collision,
+    description_text,
     expose_contract_id_for_ref,
 )
 
@@ -835,7 +836,7 @@ class _PublishFlowMixin:
         info: Dict[str, Any] = {
             "title": meta.get("name") or fluid.get("name") or product_id,
             "owner": self._derive_team_id(fluid),
-            "description": meta.get("description") or fluid.get("description", ""),
+            "description": description_text(meta.get("description") or fluid.get("description")),
             "status": status,
         }
 

@@ -405,9 +405,60 @@ def _odd_contract() -> Dict[str, Any]:
     }
 
 
+def _imported_contract() -> Dict[str, Any]:
+    """A contract an import wrote: what FLUID has no field for sits in pass-through buckets, in
+    extensions, in a column's quality checks and in a description object, all of them a third
+    party's text, with a user and password in each."""
+    steward = {"property": "steward", "value": "keep-me-library"}
+    dsn = {
+        "property": "warehouse",
+        "value": f"postgresql://reader:{_ODD}@db.library.example/branch",
+    }
+    custom = [steward, dsn]
+    contract = _odd_contract()
+    contract["description"] = {
+        "purpose": "Visits, as the door counters hold them",
+        "authoritativeDefinitions": [
+            {"type": "wiki", "url": f"https://wiki:{_ODD}@docs.library.example/visits"}
+        ],
+        "customProperties": custom,
+    }
+    contract["metadata"]["odcs_passthrough"] = {
+        "custom_properties": custom,
+        "servers": [
+            {"server": "s", "type": "postgres", "host": f"reader:{_ODD}@db.library.example"}
+        ],
+    }
+    contract["metadata"]["odps_passthrough"] = {"custom_properties": custom}
+    contract["extensions"] = {
+        "odcs": {"customProperties": custom},
+        "odps": {"metadata": {"custom_properties": custom}},
+    }
+    expose = contract["exposes"][0]
+    expose["odcs_passthrough"] = {"custom_properties": custom}
+    expose["odps_passthrough"] = {"custom_properties": custom}
+    column = expose["contract"]["schema"][0]
+    column["odcs_passthrough"] = {"custom_properties": custom}
+    column["quality"] = [
+        {
+            "type": "custom",
+            "engine": "soda",
+            "implementation": f"checks link postgresql://reader:{_ODD}@db.library.example/x",
+        }
+    ]
+    return contract
+
+
+@pytest.fixture(params=["odd-shapes", "imported"])
+def odd_contract(request: pytest.FixtureRequest) -> Dict[str, Any]:
+    return _odd_contract() if request.param == "odd-shapes" else _imported_contract()
+
+
 @pytest.mark.parametrize("target", ["datamesh_manager", "datahub", "openmetadata"])
-def test_a_planned_publish_leaves_out_a_user_and_password_in_every_shape(target: str) -> None:
-    payload = CatalogPublicationPayload.from_contract(_odd_contract(), {})
+def test_a_planned_publish_leaves_out_a_user_and_password_in_every_shape(
+    target: str, odd_contract: Dict[str, Any]
+) -> None:
+    payload = CatalogPublicationPayload.from_contract(odd_contract, {})
 
     carried = [
         f"{request.method} {request.path}"
@@ -418,7 +469,7 @@ def test_a_planned_publish_leaves_out_a_user_and_password_in_every_shape(target:
     assert carried == []
 
 
-def _native_writes(**publish: Any) -> List[Tuple[str, str, Any]]:
+def _native_writes(contract: Dict[str, Any], **publish: Any) -> List[Tuple[str, str, Any]]:
     from unittest.mock import MagicMock
 
     from fluid_build.providers.datamesh_manager import DataMeshManagerProvider
@@ -436,15 +487,15 @@ def _native_writes(**publish: Any) -> List[Tuple[str, str, Any]]:
     provider = DataMeshManagerProvider(api_key="k", api_url="https://catalog.library.example")
     provider._request = request  # type: ignore[method-assign]
     provider._ensure_team = lambda *a, **k: None  # type: ignore[method-assign]
-    provider._publish_one(_odd_contract(), publish_contract=True, **publish)
+    provider._publish_one(contract, publish_contract=True, **publish)
     return [call for call in calls if call[0] in ("PUT", "POST")]
 
 
 @pytest.mark.parametrize("specification", ["odps", "dps"])
 def test_the_native_publish_leaves_out_a_user_and_password_in_every_shape(
-    specification: str,
+    specification: str, odd_contract: Dict[str, Any]
 ) -> None:
-    writes = _native_writes(data_product_specification=specification)
+    writes = _native_writes(odd_contract, data_product_specification=specification)
 
     assert writes, "the native publish sent nothing"
     carried = [f"{m} {p}" for m, p, body in writes if _ODD in _text_of(p, [], body)]
@@ -452,7 +503,9 @@ def test_the_native_publish_leaves_out_a_user_and_password_in_every_shape(
 
 
 @pytest.mark.parametrize("fmt", ["odcs", "dcs"])
-def test_the_native_data_contract_leaves_out_a_user_and_password_in_every_shape(fmt: str) -> None:
+def test_the_native_data_contract_leaves_out_a_user_and_password_in_every_shape(
+    fmt: str, odd_contract: Dict[str, Any]
+) -> None:
     from unittest.mock import MagicMock
 
     from fluid_build.providers.datamesh_manager import DataMeshManagerProvider
@@ -465,7 +518,7 @@ def test_the_native_data_contract_leaves_out_a_user_and_password_in_every_shape(
 
     provider = DataMeshManagerProvider(api_key="k", api_url="https://catalog.library.example")
     provider._request = request  # type: ignore[method-assign]
-    provider.publish_data_contract(_odd_contract(), fmt=fmt)
+    provider.publish_data_contract(odd_contract, fmt=fmt)
 
     [(path, body)] = calls
     assert _ODD not in _text_of(path, [], body)
@@ -474,10 +527,13 @@ def test_the_native_data_contract_leaves_out_a_user_and_password_in_every_shape(
 # ── the dry run and the push agree: what the report masks is not in what is sent ─────────────
 
 
-@pytest.fixture(params=["env-resolved", "odd-shapes"])
+@pytest.fixture(params=["env-resolved", "odd-shapes", "imported"])
 def a_contract(request: pytest.FixtureRequest, resolved_contract: Dict[str, Any]) -> Dict[str, Any]:
-    """Each contract this module holds a catalog to: the three cases, and the odd shapes."""
-    return resolved_contract if request.param == "env-resolved" else _odd_contract()
+    """Each contract this module holds a catalog to: the three cases, the odd shapes, and what an
+    import brings along."""
+    if request.param == "env-resolved":
+        return resolved_contract
+    return _odd_contract() if request.param == "odd-shapes" else _imported_contract()
 
 
 def _masked_by_the_dry_run(sent: List[Any]) -> List[str]:
