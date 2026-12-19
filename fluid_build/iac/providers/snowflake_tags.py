@@ -585,23 +585,19 @@ def plan(contract: Mapping[str, Any]) -> TagPlan:
 
 def validate_snowflake_tags(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
     """``(errors, warnings)`` for the tags of the contract's Snowflake objects: the refusals
-    :func:`plan` raises, and a warning for the columns left untagged. ``fluid validate`` runs
-    this, so ``generate iac`` finds nothing new. A product with no schema of its own gets no tag, so nothing to refuse.
+    :func:`plan` raises. ``fluid validate`` runs this, so ``generate iac`` finds nothing new. A
+    product with no schema of its own gets no tag, so nothing to refuse. The columns left
+    untagged (:func:`notices`) are no warning here: strict validation would stop a contract
+    that applies, and the plan names them.
     """
     try:
         if not has_tag_home(contract):
             return [], []
-        planned = plan_all(contract)
-        errors = [f"{f.message} {f.remediation}".strip() for f in planned.findings]
-        warnings = [
-            unapplied_columns_notice(exposure, names)
-            for (exposure, _tags), names in zip(planned.exposes, planned.unapplied, strict=True)
-            if names
-        ]
+        errors = [f"{f.message} {f.remediation}".strip() for f in plan_all(contract).findings]
     except (AttributeError, TypeError, ValueError, RecursionError):
         # A contract that is not the shape the schema asks for: its shape is reported elsewhere.
         return [], []
-    return errors, warnings
+    return errors, []
 
 
 # ---------------------------------------------------------------------------- the tag home

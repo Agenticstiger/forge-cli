@@ -26,9 +26,9 @@
 - A column whose name is a plain identifier with a lower case letter (`loan_id`, `Title`) is
   not tagged. Snowflake reads an unquoted name as upper case, so a build creates `LOAN_ID`,
   and a tag set on the name as written would fail the apply that follows the build. The plan
-  and `fluid validate` name such a column and its upper case spelling; write the column name
-  in upper case in the contract to have it tagged, and until then what such a column declares
-  is not checked. A name that is not a plain identifier (it holds a space or a dot, for
+  names such a column and its upper case spelling (`fluid validate` stays quiet, so a
+  contract that applies still ships); write the column name in upper case in the contract to
+  have it tagged, and until then what such a column declares is not checked. A name that is not a plain identifier (it holds a space or a dot, for
   example) is tagged as written.
 - These now fail `fluid validate` and `fluid apply` where they were ignored before: a column
   label key that is not ASCII or is longer than 63 characters, a label value or the joined

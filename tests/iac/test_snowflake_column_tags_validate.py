@@ -6,9 +6,11 @@ the same words, naming the expose and the column."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict
 
 import pytest
+import yaml
 
 from fluid_build.iac import get_iac_plugin
 from fluid_build.iac.base import UnsupportedBindingError
@@ -199,21 +201,26 @@ _WARNING = (
 )
 
 
-def test_a_lower_case_plain_tagged_column_is_a_warning_and_not_a_refusal() -> None:
+def test_a_lower_case_plain_tagged_column_is_a_plan_notice_and_no_validate_message() -> None:
+    """Strict validation (``fluid ship`` runs it) must not stop a contract that applies: the
+    column is left untagged, and the plan says so."""
     contract = _contract(_column("member_id", sensitivity="pii"))
-    assert validate_snowflake_tags(contract) == ([], [_WARNING])
+    assert validate_snowflake_tags(contract) == ([], [])
     assert snowflake_tags.plan(contract).columns == [{}]
     assert snowflake_tags.plan(contract).unapplied == [["member_id"]]
+    assert get_iac_plugin("snowflake").plan_notices(contract) == [_WARNING]
 
 
-def test_an_upper_case_or_quoted_only_name_gives_no_warning() -> None:
+def test_an_upper_case_or_quoted_only_name_gives_no_notice() -> None:
     for name in ("MEMBER_ID", "A$B", "member id", "member.id"):
-        assert validate_snowflake_tags(_contract(_column(name, sensitivity="pii"))) == ([], [])
+        contract = _contract(_column(name, sensitivity="pii"))
+        assert validate_snowflake_tags(contract) == ([], [])
+        assert get_iac_plugin("snowflake").plan_notices(contract) == []
 
 
 def test_a_lower_case_plain_column_is_not_judged_for_what_it_declares() -> None:
     """Nothing it declares is applied, so a label, a value or a tag count that could not become
-    a tag is not refused: the author only reads the warning."""
+    a tag is not refused: the author only reads the plan's notice."""
     for column in (
         _column("member_id", labels={"x": "v" * 300}),
         _column("member_id", labels={"données": "v"}),
@@ -222,7 +229,8 @@ def test_a_lower_case_plain_column_is_not_judged_for_what_it_declares() -> None:
         _column("member_id", labels={"k" * 64: "x"}),
     ):
         contract = _contract(column)
-        assert validate_snowflake_tags(contract) == ([], [_WARNING]), column
+        assert validate_snowflake_tags(contract) == ([], []), column
+        assert get_iac_plugin("snowflake").plan_notices(contract) == [_WARNING], column
         snowflake_tags.plan(contract)  # no refusal
 
 
@@ -245,3 +253,21 @@ def test_the_refusal_reads_as_a_sentence() -> None:
     assert "the column name contains a double quote, so its tags cannot be set on it by name." in (
         str(refusal)
     )
+
+
+def test_the_bundled_snowflake_example_validates_clean_and_its_plan_names_the_untagged_column() -> (
+    None
+):
+    """The example declares a lower-case column with a sensitivity. ``fluid ship`` validates
+    strictly, so validation says nothing about it (the strict example test runs the whole
+    validation); the plan names it."""
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "examples"
+        / "sovereignty-platform-swap"
+        / "contract.snowflake.yaml"
+    )
+    contract = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert validate_snowflake_tags(contract) == ([], [])
+    notices = get_iac_plugin("snowflake").plan_notices(contract)
+    assert any("customer_id" in notice and "not tagged" in notice for notice in notices), notices
