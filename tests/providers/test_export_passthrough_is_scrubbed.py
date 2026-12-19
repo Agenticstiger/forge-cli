@@ -141,6 +141,24 @@ _ODCS_CASES: Dict[str, Callable[[Dict[str, Any]], None]] = {
 }
 
 
+_SECRET_CP = [
+    {"property": "steward", "value": _KEEP},
+    {"property": "dbPassword", "value": _PW},
+]
+_ODCS_CASES.update(
+    {
+        "metadata named secret": _metadata("custom_properties", "odcs_passthrough", _SECRET_CP),
+        "expose named secret": _expose("custom_properties", "odcs_passthrough", _SECRET_CP),
+        "field named secret": _field("custom_properties", _SECRET_CP),
+        "role named secret": _metadata(
+            "roles",
+            "odcs_passthrough",
+            [{"role": _KEEP, "access": "read"}, {"role": "r", "customProperties": _SECRET_CP}],
+        ),
+    }
+)
+
+
 @pytest.mark.parametrize("case", sorted(_ODCS_CASES))
 @pytest.mark.parametrize("version", ["3.1.0", "3.2.0"])
 def test_a_credential_in_an_odcs_bucket_is_not_exported(case: str, version: str) -> None:
@@ -161,6 +179,10 @@ def test_a_credential_in_an_odcs_bucket_is_not_exported(case: str, version: str)
         "expose relationships",
         "expose object_quality",
         "field custom_properties",
+        "metadata named secret",
+        "expose named secret",
+        "field named secret",
+        "role named secret",
     ],
 )
 def test_what_an_odcs_bucket_holds_beside_the_credential_is_still_exported(case: str) -> None:
@@ -224,6 +246,11 @@ def _odps_cases() -> Dict[str, Callable[[Dict[str, Any]], None]]:
             "description", "odps_passthrough", {"purpose": _KEEP, "usage": _URL}
         ),
         "expose custom_properties": _expose("custom_properties", "odps_passthrough", _CP),
+        "metadata named secret": _metadata("custom_properties", "odps_passthrough", _SECRET_CP),
+        "expose named secret": _expose("custom_properties", "odps_passthrough", _SECRET_CP),
+        "extensions named secret": lambda c: c.__setitem__(
+            "extensions", {"odps": {"metadata": {"custom_properties": _SECRET_CP}}}
+        ),
         "extensions custom_properties": lambda c: c.__setitem__(
             "extensions", {"odps": {"metadata": {"custom_properties": _CP}}}
         ),
@@ -243,7 +270,14 @@ def test_a_credential_in_a_bitol_odps_bucket_is_not_exported(case: str) -> None:
 
 @pytest.mark.parametrize(
     "case",
-    ["metadata custom_properties", "metadata authoritative_definitions", "metadata support"],
+    [
+        "metadata custom_properties",
+        "metadata authoritative_definitions",
+        "metadata support",
+        "metadata named secret",
+        "expose named secret",
+        "extensions named secret",
+    ],
 )
 def test_what_a_bitol_odps_bucket_holds_beside_the_credential_is_still_exported(case: str) -> None:
     contract = _with(_odps_cases()[case])

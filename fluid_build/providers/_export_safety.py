@@ -410,6 +410,33 @@ def _key_is_internal(key: str, value: Any) -> bool:
     return any(is_secret_key(name) or is_secret_reference_key(name) for name in names)
 
 
+#: The folded keys that hold the name, and those that hold the value, of a ``{name, value}`` pair.
+#: An ODCS custom property is ``{property: dbPassword, value: ...}``: neither of its keys sounds
+#: like a secret, so the pair is read as the entry ``dbPassword: ...`` that every other block is
+#: held to.
+_PAIR_NAMES = frozenset(
+    {"property", "name", "key", "label", "variable", "setting", "option"}
+    | {"parametername", "parameterkey", "optionname"}
+)
+_PAIR_VALUES = frozenset({"value", "values", "val", "default", "defaultvalue", "parametervalue"})
+
+
+def _is_secret_pair(mapping: Mapping[Any, Any]) -> bool:
+    """Whether ``mapping`` is a name and a value, and the entry it states (``name: value``) is
+    one :func:`_key_is_internal` leaves out: a name that is a secret, or a host with a user."""
+    names = []
+    values = []
+    for key, item in mapping.items():
+        if not isinstance(key, str):
+            continue
+        folded = _folded(key)
+        if folded in _PAIR_VALUES:
+            values.append(item)
+        elif folded in _PAIR_NAMES and isinstance(item, str):
+            names.append(item)
+    return any(_key_is_internal(name, value) for name in names for value in values)
+
+
 #: The keys whose mapping holds the ``location`` of a place data lives: a binding, and the legacy
 #: ``expects`` and ``exposes`` entries that name a ``location`` of their own.
 _LOCATION_OWNERS = ("binding", "expects", "exposes")
@@ -438,6 +465,9 @@ def _strip(value: Any, dropped: List[int], in_location: bool, parent: Any) -> An
             return DROP
         return value
     if isinstance(value, Mapping):
+        if _is_secret_pair(value):
+            dropped[0] += 1
+            return DROP
         out: Dict[Any, Any] = {}
         for key, item in value.items():
             if isinstance(key, str) and _key_is_internal(key, item):

@@ -747,3 +747,43 @@ def test_a_long_run_of_letters_costs_linear_time(text: str) -> None:
     started = time.monotonic()
     publishable(text)
     assert time.monotonic() - started < 5
+
+
+_PAIR_VALUE = "plain-looking-value"
+
+
+@pytest.mark.parametrize("name_key", ["property", "name", "key", "label", "parameterName"])
+@pytest.mark.parametrize("value_key", ["value", "values", "default"])
+@pytest.mark.parametrize("name", ["dbPassword", "api_token", "client_secret", "ｐａｓｓｗｏｒｄ"])
+def test_a_name_and_value_pair_whose_name_is_a_secret_is_left_out_whole(
+    name_key: str, value_key: str, name: str
+) -> None:
+    """An ODCS custom property is ``{property: dbPassword, value: ...}``: neither key sounds
+    like a secret, so the pair is read as the entry ``dbPassword: ...`` that every other block
+    is held to."""
+    pair = {name_key: name, value_key: _PAIR_VALUE, "description": "Where the value comes from"}
+    block = {"customProperties": [pair, {"property": "team", "value": "loans"}]}
+    assert carried(block, where="test") == {
+        "customProperties": [{"property": "team", "value": "loans"}]
+    }
+
+
+def test_a_pair_nested_in_a_list_of_a_block_is_read_as_well() -> None:
+    role = {"role": "reader", "customProperties": [{"property": "token", "value": _PAIR_VALUE}]}
+    assert carried({"roles": [role]}, where="test") == {"roles": [{"role": "reader"}]}
+
+
+@pytest.mark.parametrize(
+    "pair",
+    [
+        {"property": "team", "value": "loans"},
+        {"property": "key", "value": "k1"},
+        {"property": "region", "values": ["eu", "us"]},
+        {"label": "owner", "value": "reader@library.example"},
+        {"name": "password", "description": "the rule the password follows"},
+        {"property": 5, "value": _PAIR_VALUE},
+        {"property": "dbPassword"},
+    ],
+)
+def test_a_name_and_value_pair_that_names_no_secret_stays(pair: dict) -> None:
+    assert carried({"customProperties": [pair]}, where="test") == {"customProperties": [pair]}
