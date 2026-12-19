@@ -180,6 +180,14 @@ def _no_applier_text(provider_name: str) -> str:
             "that narrow them); accessPolicy grants on a binding with no Lake Formation "
             "grants are applied by neither command."
         )
+    if canonical_cloud(provider_name) == "snowflake":
+        return (
+            "\n⚠️  No policy bindings were enforced: the 'snowflake' provider has no "
+            "standalone policy applier. `fluid apply` (stage 7) writes access on Snowflake: "
+            "accessPolicy grants and policy.authz readers and writers become grants, column "
+            "restrictions become masking policies and row filters a row access policy. Run "
+            "`fluid apply` to apply or change them, and `fluid verify --strict` to check them."
+        )
     return (
         f"\n⚠️  No policy bindings were enforced: the '{provider_name}' provider has no "
         "standalone policy applier. For cloud providers, IAM/GRANT, masking and "
