@@ -428,12 +428,18 @@ class TestRefusals:
         with pytest.raises(UnsupportedBindingError, match="view or an Iceberg table"):
             SnowflakeIacPlugin().emit(contract)
 
-    def test_an_expose_with_no_database_and_a_restriction_is_refused(self) -> None:
+    def test_an_expose_with_no_database_and_a_restriction_is_refused_once(self) -> None:
+        """The binding-shape check names the missing database; governance adds no second
+        refusal for the table that is therefore not provisioned."""
+        from fluid_build.iac.governance_validation import validate_governance
+
         contract = _contract()
         del _expose(contract)["binding"]["location"]["database"]
-        errors, _ = validate_snowflake_governance(contract)
-        assert len(errors) == 1 and "no location.database" in errors[0]
-        with pytest.raises(UnsupportedBindingError, match=r"no (binding\.)?location\.database"):
+        assert validate_snowflake_governance(contract) == ([], [])
+        errors, _ = validate_governance(contract)
+        named = [e for e in errors if "location.database" in e]
+        assert len(named) == 1, errors
+        with pytest.raises(UnsupportedBindingError, match=r"location\.database"):
             SnowflakeIacPlugin().emit(contract)
 
     def test_a_contract_that_declares_nothing_is_valid(self) -> None:

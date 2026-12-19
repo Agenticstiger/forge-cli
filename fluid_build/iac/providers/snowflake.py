@@ -302,10 +302,17 @@ def validate_snowflake_governance(contract: Mapping[str, Any]) -> Tuple[List[str
     finds nothing new."""
     tables: Dict[int, Tuple[str, List[Tuple[str, str]]]] = {}
     relations: Dict[int, str] = {}
+    unplaced: List[int] = []
+    unprovisioned: List[int] = []
     for index, exposure in enumerate(column_types.exposes_of(contract)):
         binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
         if not isinstance(binding, Mapping) or not is_cloud(binding, "snowflake"):
             continue
+        placed, provisioned = _placed_and_provisioned(binding)
+        if not placed:
+            unplaced.append(index)
+        elif not provisioned:
+            unprovisioned.append(index)
         identity = _relation_identity(binding.get("location"))
         if identity is not None:
             relations[index] = identity
@@ -322,7 +329,29 @@ def validate_snowflake_governance(contract: Mapping[str, Any]) -> Tuple[List[str
                 if isinstance(col, Mapping) and col.get("name")
             ],
         )
-    return snowflake_governance.validate_snowflake_governance(contract, tables, relations)
+    return snowflake_governance.validate_snowflake_governance(
+        contract, tables, relations, unplaced=unplaced, unprovisioned=unprovisioned
+    )
+
+
+def _placed_and_provisioned(binding: Mapping[str, Any]) -> Tuple[bool, bool]:
+    """Whether the binding names its object in full (database, schema and table or view, as the
+    binding-shape check reads them; it refuses the binding otherwise), and whether ``fluid
+    apply`` then creates it: a view with no body is its build's (:func:`_emit_snowflake`)."""
+    loc = binding.get("location")
+    if not isinstance(loc, Mapping):
+        return False, False
+
+    def named(key: str) -> bool:
+        value = loc.get(key)
+        return bool(value.strip()) if isinstance(value, str) else value not in (None, [], {}, ())
+
+    placed = named("database") and named("schema") and (named("table") or named("view"))
+    # The emitter writes a relation only for a database and a schema it can name.
+    creates = bool(loc.get("database")) and bool(loc.get("schema"))
+    if binding.get("format") == "snowflake_view":
+        return placed, creates and _expose_view_statement(loc) is not None
+    return placed, creates
 
 
 class SnowflakeIacPlugin:
@@ -1711,15 +1740,11 @@ def _emit_governance(
         table=emitted.name if emitted else str((binding.get("location") or {}).get("table") or ""),
         is_table=is_table,
     )
+    where = f"exposes[{_expose_id(exposure) or index}]"
     if emitted is None:
         if spec.grants:
-            _logger.warning(
-                "snowflake: the grants of expose %s are not applied: no relation is "
-                "provisioned for it (a view with no body, or no database and schema).",
-                _expose_id(exposure) or "?",
-            )
+            raise snowflake_governance.unprovisioned_refusal(exposure, index, spec)
         return
-    where = f"exposes[{_expose_id(exposure) or index}]"
     _claim_relation(claimed, binding.get("location"), where, spec.empty)
     if spec.empty:
         return
