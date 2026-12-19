@@ -305,14 +305,19 @@ def _published_contract(contract: Mapping[str, Any]) -> Dict[str, Any]:
     dropped = [0]
     out: Dict[str, Any] = {}
     for key, value in dict(contract).items():
-        if key == "builds":
-            kept = carried_builds(value, dropped)
-            if kept:
-                out[key] = kept
+        if key in ("builds", "build"):
+            # ``build`` is the singular form older contracts write; it is held to the same list.
+            kept_builds = carried_builds(value, dropped)
+            if kept_builds:
+                out[key] = (
+                    kept_builds[0] if key == "build" and isinstance(value, Mapping) else kept_builds
+                )
             continue
-        reduced = strip_internal(value, dropped)
-        if reduced is not DROP:
-            out[key] = reduced
+        # The block is read under its own key, as a nested one is: a ``location`` in it is no
+        # binding's, and the key itself is held to the rule too.
+        reduced = strip_internal({key: value}, dropped)
+        if reduced is not DROP and key in reduced:
+            out[key] = reduced[key]
     report_left_out("the FLUID spec a catalog holds", dropped[0])
     return out
 

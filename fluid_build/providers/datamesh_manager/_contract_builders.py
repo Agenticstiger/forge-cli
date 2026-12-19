@@ -24,12 +24,8 @@ from typing import Any, Callable, Dict, List, Mapping
 # Shared with the ODCS mapper pipeline so both spell the product-name
 # ``customProperties`` key identically; see the stamp at the end of
 # ``_build_data_contract_odcs``.
-from fluid_build.providers._export_safety import (
-    DROP,
-    carried_builds,
-    report_left_out,
-    strip_internal,
-)
+from fluid_build.providers._export_safety import carried_builds
+from fluid_build.providers.datamesh_manager._contract_body import published
 from fluid_build.providers.odcs.mappers.metadata import FLUID_PRODUCT_NAME_PROPERTY
 from fluid_build.util.contract import get_contract_version
 
@@ -47,10 +43,7 @@ def _published_location(location: Mapping[str, Any]) -> Dict[str, Any]:
     wanted = {
         key: value for key, value in location.items() if value and not str(value).startswith("{{")
     }
-    dropped = [0]
-    kept = strip_internal(wanted, dropped, in_location=True)
-    report_left_out("the servers of a Data Mesh Manager contract", dropped[0])
-    return {} if kept is DROP else kept
+    return published(wanted, "the servers of a Data Mesh Manager contract", in_location=True) or {}
 
 
 _STATUS_MAP: Dict[str, str] = {
@@ -227,7 +220,7 @@ def _build_data_contract_odcs(
 
     # Custom properties — ODCS uses a list of {property, value} dicts
     custom_props: List[Dict[str, Any]] = []
-    labels = fluid.get("labels", {})
+    labels = published(fluid.get("labels", {}), "the labels of a Data Mesh Manager contract")
     if isinstance(labels, dict):
         for k, v in labels.items():
             custom_props.append({"property": k, "value": v})
@@ -464,7 +457,7 @@ def _build_data_contract_dcs(
     tags = fluid.get("tags", [])
     if not tags:
         tags = meta.get("tags", [])
-    labels = fluid.get("labels", {})
+    labels = published(fluid.get("labels", {}), "the labels of a Data Mesh Manager contract")
     if tags or labels:
         dc["custom"] = dc.get("custom", {})
         if tags:

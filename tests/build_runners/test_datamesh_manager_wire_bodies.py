@@ -218,6 +218,16 @@ def test_adapting_a_body_does_not_change_the_document_it_was_given() -> None:
     assert source["quality"][0]["implementation"] == {"a": 1}
 
 
+def test_an_implementation_with_keys_of_two_types_is_text_too() -> None:
+    """YAML allows ``1: a`` beside ``b: c``; JSON cannot sort the two, and the body must still go."""
+    body = entropy_contract_body(
+        {"quality": [{"type": "custom", "implementation": {1: "a", "b": {2: "c", "d": "e"}}}]}
+    )
+
+    text = body["quality"][0]["implementation"]
+    assert json.loads(text) == {"1": "a", "b": {"2": "c", "d": "e"}}
+
+
 @pytest.mark.parametrize("value", [None, "", 0, False])
 def test_an_absent_or_empty_implementation_is_not_invented(value: Any) -> None:
     body = entropy_contract_body({"quality": [{"type": "custom", "implementation": value}]})

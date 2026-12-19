@@ -227,6 +227,66 @@ class TestSpecBundle:
         assert parsed["id"] == "bronze.orders"
         assert parsed["metadata"]["productType"] == "SDP"
 
+    @staticmethod
+    def _spec(**overrides: Any) -> Dict[str, Any]:
+        import yaml
+
+        payload = CatalogPublicationPayload.from_contract(_contract(**overrides))
+        assert payload.specs.fluid_yaml is not None
+        return yaml.safe_load(payload.specs.fluid_yaml)
+
+    _SOURCE = {
+        "kind": "postgres",
+        "mode": "full_refresh",
+        "streams": ["orders"],
+        "host": "db.library.example",
+        "user": "reader",
+        "sql": "select * from orders",
+    }
+
+    def test_the_spec_a_catalog_holds_keeps_a_builds_allow_listed_fields_only(self):
+        build = {"id": "ingest", "engine": "dlt", "properties": {"source": dict(self._SOURCE)}}
+
+        [held] = self._spec(builds=[build])["builds"]
+
+        assert held["id"] == "ingest" and held["engine"] == "dlt"
+        text = repr(held)
+        for left_out in ("db.library.example", "reader", "select * from orders"):
+            assert left_out not in text
+
+    def test_the_singular_build_block_is_held_to_the_same_list(self):
+        build = {"id": "ingest", "properties": {"source": dict(self._SOURCE)}}
+
+        held = self._spec(build=build)["build"]
+
+        assert held["id"] == "ingest"
+        text = repr(held)
+        for left_out in ("db.library.example", "reader", "select * from orders"):
+            assert left_out not in text
+
+    def test_a_location_in_a_block_that_is_no_binding_is_kept(self):
+        spec = self._spec(governance={"location": "team-a@eu"})
+
+        assert spec["governance"]["location"] == "team-a@eu"
+
+    def test_a_top_level_key_that_names_a_secret_is_left_out(self):
+        spec = self._spec(api_key="library-desk-9")
+
+        assert "api_key" not in spec and "library-desk-9" not in repr(spec)
+
+    def test_the_contract_the_caller_holds_is_not_changed(self):
+        import copy
+
+        contract = _contract(
+            builds=[{"id": "ingest", "properties": {"source": dict(self._SOURCE)}}],
+            api_key="library-desk-9",
+        )
+        before = copy.deepcopy(contract)
+
+        CatalogPublicationPayload.from_contract(contract)
+
+        assert contract == before
+
     def test_odps_yaml_includes_data_product_id(self):
         import yaml
 

@@ -340,3 +340,224 @@ def test_a_plain_binding_url_is_still_in_the_native_data_contract(
     provider.publish_data_contract(plain_binding_contract, fmt=fmt)
 
     assert _PLAIN_URL in json.dumps(calls[0])
+
+
+# ── a user and password in any shape, in every copy of a contract a catalog is sent ──────────
+
+_ODD = "zz-odd-pw-77"  # pragma: allowlist secret
+
+
+def _odd_contract() -> Dict[str, Any]:
+    """A contract that writes a user and password in the shapes a plain URL check does not read,
+    in a build's connection, in a binding, in its labels, its links and its custom block. The
+    marker holds none of the words a name check looks for."""
+    return {
+        "fluidVersion": "0.7.3",
+        "kind": "DataProduct",
+        "id": "bronze.library.visits",
+        "name": "Library visits",
+        "description": "Visits, as the door counters hold them",
+        "domain": "library",
+        "labels": {"warehouse": f"postgresql://reader:{_ODD}@db.library.example/branch"},
+        "links": {"wiki": f"https://wiki:{_ODD}@docs.library.example/visits"},
+        "custom": {"dsn": f"reader:{_ODD}@db.library.example:5432/branch"},
+        "metadata": {
+            "layer": "Bronze",
+            "owner": {"team": "membership", "email": "members@library.example"},
+        },
+        "builds": [
+            {
+                "id": "ingest",
+                "pattern": "acquisition",
+                "engine": "dlt",
+                "properties": {
+                    "source": {
+                        "kind": "postgres",
+                        "mode": "full_refresh",
+                        "streams": ["visits"],
+                        "connection": {
+                            "host": f"reader:{_ODD}@db.library.example",
+                            "url": f"postgresql://reader:{_ODD}/x@db.library.example/branch",
+                            "endpoint": f"https://store.library.example/o?sig={_ODD}",
+                            "bootstrap_servers": f"reader:{_ODD}@broker.library.example:9092",
+                            "database": f"reader:{_ODD}@db.library.example",
+                        },
+                    }
+                },
+                "outputs": ["visits"],
+            }
+        ],
+        "exposes": [
+            {
+                "exposeId": "visits",
+                "kind": "table",
+                "binding": {
+                    "platform": "postgres",
+                    "format": "table",
+                    "location": {
+                        "host": f"reader:{_ODD}@db.library.example",
+                        "table": "visits",
+                    },
+                },
+                "contract": {"schema": [{"name": "visit_id", "type": "string"}]},
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("target", ["datamesh_manager", "datahub", "openmetadata"])
+def test_a_planned_publish_leaves_out_a_user_and_password_in_every_shape(target: str) -> None:
+    payload = CatalogPublicationPayload.from_contract(_odd_contract(), {})
+
+    carried = [
+        f"{request.method} {request.path}"
+        for request in _registrars()[target].plan(payload)
+        if _ODD in _text_of(request.path, request.params, request.body)
+    ]
+
+    assert carried == []
+
+
+def _native_writes(**publish: Any) -> List[Tuple[str, str, Any]]:
+    from unittest.mock import MagicMock
+
+    from fluid_build.providers.datamesh_manager import DataMeshManagerProvider
+
+    calls: List[Tuple[str, str, Any]] = []
+
+    def request(method: str, path: str, *, json_body: Any = None, **_: Any) -> Any:
+        calls.append((method, path, json_body))
+        response = MagicMock(status_code=200)
+        response.json.return_value = {}
+        if method == "GET" and (path.startswith("/api/datacontracts/") or "dataproducts" in path):
+            response.status_code = 404
+        return response
+
+    provider = DataMeshManagerProvider(api_key="k", api_url="https://catalog.library.example")
+    provider._request = request  # type: ignore[method-assign]
+    provider._ensure_team = lambda *a, **k: None  # type: ignore[method-assign]
+    provider._publish_one(_odd_contract(), publish_contract=True, **publish)
+    return [call for call in calls if call[0] in ("PUT", "POST")]
+
+
+@pytest.mark.parametrize("specification", ["odps", "dps"])
+def test_the_native_publish_leaves_out_a_user_and_password_in_every_shape(
+    specification: str,
+) -> None:
+    writes = _native_writes(data_product_specification=specification)
+
+    assert writes, "the native publish sent nothing"
+    carried = [f"{m} {p}" for m, p, body in writes if _ODD in _text_of(p, [], body)]
+    assert carried == []
+
+
+@pytest.mark.parametrize("fmt", ["odcs", "dcs"])
+def test_the_native_data_contract_leaves_out_a_user_and_password_in_every_shape(fmt: str) -> None:
+    from unittest.mock import MagicMock
+
+    from fluid_build.providers.datamesh_manager import DataMeshManagerProvider
+
+    calls: List[Any] = []
+
+    def request(method: str, path: str, *, json_body: Any = None, **_: Any) -> Any:
+        calls.append((path, json_body))
+        return MagicMock(status_code=200)
+
+    provider = DataMeshManagerProvider(api_key="k", api_url="https://catalog.library.example")
+    provider._request = request  # type: ignore[method-assign]
+    provider.publish_data_contract(_odd_contract(), fmt=fmt)
+
+    [(path, body)] = calls
+    assert _ODD not in _text_of(path, [], body)
+
+
+# ── the dry run and the push agree: what the report masks is not in what is sent ─────────────
+
+
+@pytest.fixture(params=["env-resolved", "odd-shapes"])
+def a_contract(request: pytest.FixtureRequest, resolved_contract: Dict[str, Any]) -> Dict[str, Any]:
+    """Each contract this module holds a catalog to: the three cases, and the odd shapes."""
+    return resolved_contract if request.param == "env-resolved" else _odd_contract()
+
+
+def _masked_by_the_dry_run(sent: List[Any]) -> List[str]:
+    """What the dry run would print as masked in the requests ``sent``: a body or a string in it
+    the shared redactor changes, and a query parameter whose name it reads as a secret. The dry
+    run prints that masked and the push sends it as it is, so a masked value is a secret sent."""
+    from fluid_build.observability.secret_redactor import is_sensitive_key_name, redact_value
+
+    found: List[str] = []
+    for request in sent:
+        where = f"{request.method} {request.path}"
+        if (
+            request.body is not None
+            and redact_value(request.body, short_values=False) != request.body
+        ):
+            found.append(f"{where}: body")
+        found += [
+            f"{where}: query {name}" for name, _ in request.params if is_sensitive_key_name(name)
+        ]
+    return found
+
+
+@respx.mock
+def test_nothing_the_dry_run_masks_is_sent_to_entropy(
+    a_contract: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = record_push(monkeypatch)
+    respx.route(method="GET").mock(return_value=httpx.Response(404))
+    respx.get("https://catalog.library.example/api/dataproducts").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    respx.route(method="PUT").mock(return_value=httpx.Response(200, json={}))
+
+    result = _registrars()["datamesh_manager"].register_payload(
+        CatalogPublicationPayload.from_contract(a_contract, {})
+    )
+
+    assert result.succeeded, result.error
+    assert sent, "the push sent nothing"
+    assert _masked_by_the_dry_run(sent) == []
+
+
+def test_nothing_the_dry_run_masks_is_sent_to_datahub(
+    datahub_mock: Any, a_contract: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = record_push(monkeypatch)
+
+    result = _registrars()["datahub"].register_payload(
+        CatalogPublicationPayload.from_contract(a_contract, {})
+    )
+
+    assert result.succeeded, result.error
+    assert sent, "the push sent nothing"
+    assert _masked_by_the_dry_run(sent) == []
+
+
+def test_nothing_the_dry_run_masks_is_sent_to_openmetadata(
+    openmetadata_mock: Any, a_contract: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = record_push(monkeypatch)
+
+    result = _registrars()["openmetadata"].register_payload(
+        CatalogPublicationPayload.from_contract(a_contract, {})
+    )
+
+    assert result.succeeded, result.error
+    assert sent, "the push sent nothing"
+    assert _masked_by_the_dry_run(sent) == []
+
+
+def test_the_invariant_sees_a_masked_value_when_one_is_sent() -> None:
+    """Fails once on purpose: the check above is not vacuous."""
+    from fluid_build.build_runners.catalog_registrars._request_plan import PlannedRequest
+
+    leaking = PlannedRequest(
+        step=1,
+        method="PUT",
+        path="/api/x",
+        params=(("api_key", "abc"),),
+        body={"password": "zz-library-pw-55"},  # pragma: allowlist secret
+    )
+
+    assert _masked_by_the_dry_run([leaking]) == ["PUT /api/x: body", "PUT /api/x: query api_key"]

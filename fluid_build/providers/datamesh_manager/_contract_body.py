@@ -21,12 +21,37 @@ import copy
 import json
 from typing import Any, Dict, Mapping
 
+from fluid_build.providers._export_safety import DROP, report_left_out, strip_internal
+
+
+def published(value: Any, where: str, *, in_location: bool = False) -> Any:
+    """``value`` as a document sent to Entropy may carry it, or ``None`` when nothing of it may go.
+
+    It loses what names or holds a credential or a connection, by the rule every export is held
+    to (``providers/_export_safety``); one warning says how many values were left out, never
+    which. ``in_location`` says ``value`` is, or sits in, a binding's ``location``.
+    """
+    dropped = [0]
+    kept = strip_internal(value, dropped, in_location)
+    report_left_out(where, dropped[0])
+    return None if kept is DROP else kept
+
+
+def _text_keys(value: Any) -> Any:
+    """``value`` with every mapping key as text: YAML allows ``1: a``, and JSON cannot sort a
+    mix of numbers and text."""
+    if isinstance(value, dict):
+        return {str(key): _text_keys(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_text_keys(item) for item in value]
+    return value
+
 
 def _stringify_implementation(check: Any) -> None:
     """In place: a quality check's dict or list ``implementation`` becomes JSON text."""
     if isinstance(check, dict) and isinstance(check.get("implementation"), (dict, list)):
         check["implementation"] = json.dumps(
-            check["implementation"], sort_keys=True, ensure_ascii=False, default=str
+            _text_keys(check["implementation"]), sort_keys=True, ensure_ascii=False, default=str
         )
 
 
@@ -52,4 +77,4 @@ def entropy_contract_body(document: Mapping[str, Any]) -> Dict[str, Any]:
     return adapted
 
 
-__all__ = ["entropy_contract_body"]
+__all__ = ["entropy_contract_body", "published"]
