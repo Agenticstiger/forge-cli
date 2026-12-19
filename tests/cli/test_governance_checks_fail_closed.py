@@ -14,7 +14,7 @@ what ``fluid apply`` writes there.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 import pytest
 import yaml
@@ -96,6 +96,42 @@ def test_the_crash_is_reported_as_a_check_that_did_not_run(
     report = json.loads(capsys.readouterr().out)
     (issue,) = [i for i in report["issues"] if "governance check stopped" in i["message"]]
     assert issue["code"] == "ERR_CONTRACT_CHECK_FAILED"
+    assert "WHISPER" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("schema_valid", [True, False], ids=["schema-valid", "schema-invalid"])
+def test_a_crash_is_reported_only_when_the_schema_holds(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    schema_valid: bool,
+) -> None:
+    """A contract with schema errors is not valid already, and the fix of a crash there is
+    to fix those errors first: the crash adds no finding of its own. On a contract the schema
+    accepts, the crash is the finding that keeps it from being reported valid."""
+    import json
+
+    crashed: List[bool] = []
+
+    def _crash(_contract: Any) -> Any:
+        crashed.append(True)
+        raise TypeError(CONTRACT_TEXT)
+
+    monkeypatch.setattr("fluid_build.iac.governance_validation.validate_governance", _crash)
+    contract = _contract()
+    if not schema_valid:
+        contract["name"] = 5
+    path = tmp_path / "loans.fluid.yaml"
+    path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+    assert main(["validate", str(path), "--format", "json"]) != 0
+    assert crashed
+    report = json.loads(capsys.readouterr().out)
+    codes = [issue["code"] for issue in report["issues"] if issue["severity"] == "error"]
+    if schema_valid:
+        assert codes == ["ERR_CONTRACT_CHECK_FAILED"]
+    else:
+        assert codes and all(code.startswith("ERR_CONTRACT_SCHEMA_") for code in codes), codes
+    assert report["valid"] is False
     assert "WHISPER" not in json.dumps(report)
 
 
