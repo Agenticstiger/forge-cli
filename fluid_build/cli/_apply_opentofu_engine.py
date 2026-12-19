@@ -470,6 +470,7 @@ def _open_engine(
         report=report,
     )
     eng.emit(logger)
+    _refuse_unsupported_host(eng)
     # The provider version and checksums `tofu init` must accept, for a plugin
     # that ships a committed lock (iac/module.py::dependency_lock).
     write_dependency_lock(plugin, workdir)
@@ -516,6 +517,25 @@ def _open_engine(
             1, "opentofu_init_failed", {"error": _tail(init.stderr or init.stdout)}
         )
     return eng
+
+
+def _refuse_unsupported_host(eng: _Engine) -> None:
+    """Refuse a ``tofu`` the emitted module cannot be applied correctly with, before ``tofu init``.
+
+    Optional plugin capability ``check_host(module, platform)``: it raises
+    :class:`UnsupportedBindingError` for a module that this machine's ``tofu`` build would
+    apply wrongly (Snowflake: a row filter over several columns under a 32-bit build).
+    ``platform`` reads that binary's platform on demand, so a run whose module does not depend
+    on the build makes no probe. A plan, an apply and an apply of a saved plan all open the
+    engine here.
+    """
+    check = getattr(eng.plugin, "check_host", None)
+    if not callable(check):
+        return
+    try:
+        check(eng.module, runner.tofu_platform)
+    except UnsupportedBindingError as exc:
+        raise _binding_error(exc)
 
 
 def _guard_before_plan(eng: _Engine, args, logger: logging.Logger) -> None:

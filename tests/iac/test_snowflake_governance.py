@@ -291,23 +291,24 @@ class TestRowFilter:
         )
         policy = _compile(contract).row_policy
         assert policy is not None
-        assert policy.columns == ("BRANCH", "LOAN_ID")
+        assert policy.columns == ("LOAN_ID", "BRANCH")
         assert policy.body.count("IS_ROLE_IN_SESSION('\"LIBRARIAN\"')") == 2
         assert policy.body.startswith("NOT (")
         assert " OR ((IS_ROLE_IN_SESSION(" in policy.body
 
-    def test_arguments_follow_column_name_order_whatever_the_predicate_says(self) -> None:
-        """The provider writes the table's ``on`` set in name order, so the arguments are
-        numbered in it, not in the order the predicate names the columns."""
+    def test_arguments_follow_the_providers_order_whatever_the_predicate_says(self) -> None:
+        """The provider writes the table's ``on`` set in the order of ``provider_set_order_key``
+        (``LOAN_ID`` before ``BRANCH``), so the arguments are numbered in it, not in the order
+        the predicate names the columns."""
         contract = _contract()
         _expose(contract)["policy"]["authz"]["rowFilters"][0][
             "where"
         ] = "LOAN_ID > 1 AND BRANCH = 'NORTH'"
         policy = _compile(contract).row_policy
         assert policy is not None
-        assert policy.columns == ("BRANCH", "LOAN_ID")
-        assert policy.arguments == (("COL_1", "VARCHAR"), ("COL_2", "NUMBER(38,0)"))
-        assert "(COL_2 > 1 AND COL_1 = 'NORTH')" in policy.body
+        assert policy.columns == ("LOAN_ID", "BRANCH")
+        assert policy.arguments == (("COL_1", "NUMBER(38,0)"), ("COL_2", "VARCHAR"))
+        assert "(COL_1 > 1 AND COL_2 = 'NORTH')" in policy.body
 
     def test_a_filter_whose_principal_has_no_role_writes_no_policy(self) -> None:
         contract = _contract()
