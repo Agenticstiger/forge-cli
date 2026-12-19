@@ -64,6 +64,9 @@ _AUTHORITY_AT = re.compile(r"[^/\s?#@]*@")
 #: credential the author put in front of the host. A ``/`` or a backslash ends it: past one the
 #: text is a path.
 _USER_PASSWORD_AT = re.compile(r"[^/\\\s:@]+:[^/\\\s@]*@")
+#: The slashes and backslashes a URL parser skips between a ``://`` and the authority: a URL with
+#: three slashes after its scheme reads as the one with two.
+_SLASHES = re.compile(r"[/\\]*")
 #: What an authority holds up to its first ``/``, backslash, ``?`` or ``#``. White space ends
 #: none: a URL is no place for it, so a reader that drops it reads a password that holds some
 #: as the credential in front of the host.
@@ -151,16 +154,16 @@ def _url_userinfo(text: str) -> bool:
     """Whether a ``scheme://`` URL anywhere in ``text`` has a user in front of its host.
 
     Every ``://`` is read, wherever it sits in the text and whatever key holds the text. The
-    authority after it is read as it would be with every space, tab and line break taken out: it
-    ends at the first ``/``, backslash, ``?`` or ``#``, and an ``@`` in it is a user (``user@host``,
-    ``user:pa ss@host``). A password that holds a ``/`` or a backslash is read as well, from a
+    authority after it (and after any extra slashes, which a URL parser skips) is read as it
+    would be with every space, tab and line break taken out: it ends at the first ``/``,
+    backslash, ``?`` or ``#``, and an ``@`` in it is a user (``user@host``, ``user:pa ss@host``). A password that holds a ``/`` or a backslash is read as well, from a
     ``user:`` that opens the authority up to the first ``@``
     (:func:`_password_holds_delimiters`). Each character is read a bounded number of times however
     many URLs the text holds: the authority of one ends before the ``://`` of the next."""
     at_sign = -1
     start = text.find("://")
     while start >= 0:
-        at = start + 3
+        at = _SLASHES.match(text, start + 3).end()
         if at_sign < at:
             at_sign = text.find("@", at)
             if at_sign < 0:
@@ -421,20 +424,30 @@ _PAIR_NAMES = frozenset(
 _PAIR_VALUES = frozenset({"value", "values", "val", "default", "defaultvalue", "parametervalue"})
 
 
-def _is_secret_pair(mapping: Mapping[Any, Any]) -> bool:
-    """Whether ``mapping`` is a name and a value, and the entry it states (``name: value``) is
-    one :func:`_key_is_internal` leaves out: a name that is a secret, or a host with a user."""
+def _secret_pair_values(mapping: Mapping[Any, Any]) -> List[Any]:
+    """The keys that hold the value of ``mapping`` when it is a name and a value and the entry it
+    states (``name: value``) is one :func:`_key_is_internal` leaves out: a name that is a secret,
+    or a host with a user. Empty when it is not."""
     names = []
-    values = []
+    value_keys = []
     for key, item in mapping.items():
         if not isinstance(key, str):
             continue
         folded = _folded(key)
         if folded in _PAIR_VALUES:
-            values.append(item)
+            value_keys.append(key)
         elif folded in _PAIR_NAMES and isinstance(item, str):
             names.append(item)
-    return any(_key_is_internal(name, value) for name in names for value in values)
+    if any(_key_is_internal(name, mapping[key]) for name in names for key in value_keys):
+        return value_keys
+    return []
+
+
+def _is_custom_property(mapping: Mapping[Any, Any]) -> bool:
+    """Whether ``mapping`` is a custom property of a standard (ODCS, ODPS): a name, a value and at
+    most a description, with no other key."""
+    allowed = _PAIR_NAMES | _PAIR_VALUES | {"description"}
+    return all(isinstance(key, str) and _folded(key) in allowed for key in mapping)
 
 
 #: The keys whose mapping holds the ``location`` of a place data lives: a binding, and the legacy
@@ -465,11 +478,17 @@ def _strip(value: Any, dropped: List[int], in_location: bool, parent: Any) -> An
             return DROP
         return value
     if isinstance(value, Mapping):
-        if _is_secret_pair(value):
+        secret_values = _secret_pair_values(value)
+        if secret_values:
             dropped[0] += 1
-            return DROP
+            # A custom property without its value is no custom property and goes whole; a
+            # definition that holds a name and a value beside other keys keeps them.
+            if _is_custom_property(value):
+                return DROP
         out: Dict[Any, Any] = {}
         for key, item in value.items():
+            if key in secret_values:
+                continue
             if isinstance(key, str) and _key_is_internal(key, item):
                 dropped[0] += 1
                 continue

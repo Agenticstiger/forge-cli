@@ -646,6 +646,11 @@ def test_a_url_with_no_user_under_a_url_like_key_stays(block: dict) -> None:
         f"https://a.library.example/x https://libuser:{_PASSWORD}@minio.library.example",
         f"s3://libuser:Zq9\t{_PASSWORD}@lib-archive/x",  # pragma: allowlist secret
         "https://lib user@minio.library.example/x",
+        f"https:///libuser:Zq9 {_PASSWORD}@minio.library.example/x",
+        f"https:////libuser:Zq9 {_PASSWORD}@minio.library.example/x",
+        f"postgres:///libuser:Zq9\t{_PASSWORD}@db.library.example/loans",  # pragma: allowlist secret
+        "https:///lib user@minio.library.example/x",
+        f"https://\\libuser:Zq9 {_PASSWORD}@minio.library.example/x",
     ],
 )
 def test_a_url_anywhere_in_a_text_is_read_without_its_white_space(text: str) -> None:
@@ -771,6 +776,36 @@ def test_a_name_and_value_pair_whose_name_is_a_secret_is_left_out_whole(
 def test_a_pair_nested_in_a_list_of_a_block_is_read_as_well() -> None:
     role = {"role": "reader", "customProperties": [{"property": "token", "value": _PAIR_VALUE}]}
     assert carried({"roles": [role]}, where="test") == {"roles": [{"role": "reader"}]}
+
+
+@pytest.mark.parametrize(
+    ("mapping", "kept"),
+    [
+        (
+            {"name": "api_key", "logicalType": "string", "default": "n/a"},
+            {"name": "api_key", "logicalType": "string"},
+        ),
+        (
+            {"name": "password_hash", "type": "string", "default": None},
+            {"name": "password_hash", "type": "string"},
+        ),
+        (
+            {"name": "password", "value": _PAIR_VALUE, "type": "string"},
+            {"name": "password", "type": "string"},
+        ),
+        (
+            {"property": "dbPassword", "value": _PAIR_VALUE, "unit": "none"},
+            {"property": "dbPassword", "unit": "none"},
+        ),
+    ],
+)
+def test_a_pair_that_sits_in_a_larger_definition_loses_its_value_and_not_the_definition(
+    mapping: dict, kept: dict
+) -> None:
+    """A custom property is a name, a value and at most a description, and goes whole, as a
+    custom property without a value is no custom property. A column or a parameter that holds
+    the same two keys beside others (a type, a unit) is a definition: only the value goes."""
+    assert carried({"items": [mapping]}, where="test") == {"items": [kept]}
 
 
 @pytest.mark.parametrize(
