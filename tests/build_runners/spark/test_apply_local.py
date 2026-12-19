@@ -19,7 +19,10 @@ from fluid_build.cli import _spark_apply as _apply
 from fluid_build.cli._common import CLIError
 from tests.build_runners.spark.test_local import STUB
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="local runs are POSIX only")
+pytestmark = [
+    pytest.mark.skipif(sys.platform == "win32", reason="local runs are POSIX only"),
+    pytest.mark.usefixtures("in_a_scratch_directory"),
+]
 
 LOG = logging.getLogger("test")
 PRODUCT = "platform.events"

@@ -25,7 +25,11 @@ from fluid_build.cli import _apply_opentofu_engine as engine
 from fluid_build.cli._common import CLIError
 from fluid_build.iac import runner
 
-pytestmark = [pytest.mark.unit, pytest.mark.provider]
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.provider,
+    pytest.mark.usefixtures("in_a_scratch_directory"),
+]
 
 _LOG = logging.getLogger("test.iac.catalog_move_wiring")
 

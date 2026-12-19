@@ -38,6 +38,8 @@ from fluid_build.output_ports.mcp._handlers import (  # noqa: E402
 )
 from fluid_build.output_ports.mcp.drivers import build_driver  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 BRANCH = "group:branch-north@library.test"
 READER = "group:readers@library.test"
 GRANTEE = "group:analysts@library.test"

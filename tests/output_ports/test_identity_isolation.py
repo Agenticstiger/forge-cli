@@ -55,6 +55,8 @@ from fluid_build.output_ports.mcp.query_compiler import (  # noqa: E402
 )
 from fluid_build.output_ports.mcp.server import OutputPortMcpServer  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 # ---------------------------------------------------------------------
 # Fixtures — a server whose agentPolicy ALLOWS "good-model" and DENIES
 # "bad-model", plus helpers to fabricate a per-request context.

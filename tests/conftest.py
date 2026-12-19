@@ -9,8 +9,11 @@ Pytest configuration and shared fixtures for FLUID tests.
 import argparse
 import logging
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
 import warnings
 from unittest.mock import MagicMock, Mock, patch
 
@@ -53,6 +56,11 @@ for name in sys.argv[1:]:
 def pytest_configure(config):
     """Install the suite's DuckDB extensions in the xdist controller (see above)."""
     _install_duckdb_extensions_before_workers(config)
+
+
+def pytest_configure_node(node):
+    """xdist: tell each worker where the controller keeps the run's timeline."""
+    node.workerinput["fluid_test_timeline"] = _timeline_for(node.config)
 
 
 def _install_duckdb_extensions_before_workers(config) -> None:
@@ -587,13 +595,17 @@ def pytest_runtest_teardown(item, nextitem):
     return result
 
 
-def _fluid_dir_state(root: str) -> "dict[str, tuple]":
+def _fluid_dir_state(root: str, every_file: bool = False) -> "dict[str, tuple]":
     """Modification times of ``<root>/.fluid``: every directory, and the files directly in it.
 
     A new or changed file changes its parent directory's modification time, so the
     directories show every file written below them. A file rewritten in place changes no
     directory, so the files at the top of ``.fluid`` (``run-id.txt``, ``team-memory.yaml``)
-    are read too. A missing ``.fluid`` is one ``stat``.
+    are read too. That is cheap enough to take twice around every test, and it names the
+    test. With ``every_file`` each file below is read as well, which sees a run's
+    checkpoint rewritten in place under ``.fluid/agents/<run-id>/`` but costs a ``stat`` per
+    file: a checkout whose ``.fluid`` holds thousands of files takes that once per run.
+    A missing ``.fluid`` is one ``stat``.
     """
     top = os.path.join(root, ".fluid")
     try:
@@ -611,7 +623,7 @@ def _fluid_dir_state(root: str) -> "dict[str, tuple]":
                 for entry in entries:
                     if entry.is_dir(follow_symlinks=False):
                         pending.append(entry.path)
-                    elif folder == top:
+                    elif every_file or folder == top:
                         info = entry.stat(follow_symlinks=False)
                         state[entry.path] = (info.st_mtime_ns, info.st_size)
         except OSError:
@@ -620,14 +632,47 @@ def _fluid_dir_state(root: str) -> "dict[str, tuple]":
 
 
 def _strict_cwd_guard() -> bool:
-    """Whether a write into the working directory fails the run (``FLUID_STRICT_CWD_GUARD=1``).
+    """Whether a write into the working directory fails the run.
 
-    Off by default: the guard reports each write as a warning, because tests outside the
-    copilot directory still write checkpoints into the checkout (any test that builds an MCP
-    server or runs a generate command). Turn it on to list them one by one, and when none is
-    left, make it the default.
+    On by default. ``FLUID_STRICT_CWD_GUARD=0`` (or ``false``, ``no``, ``off``) turns it back
+    into a warning for each write, to list the writers of a tree that has some.
     """
-    return os.environ.get("FLUID_STRICT_CWD_GUARD", "").lower() in {"1", "true", "yes"}
+    return os.environ.get("FLUID_STRICT_CWD_GUARD", "").lower() not in {"0", "false", "no", "off"}
+
+
+_HOW_TO_STOP_WRITING = (
+    "A test must not write into the working directory. Use the in_a_scratch_directory fixture, "
+    "or call monkeypatch.chdir(tmp_path) and monkeypatch.delenv('FLUID_RUN_ID', raising=False), "
+    "before the code under test runs."
+)
+
+#: The most paths one report names; the rest are counted, so a long list never hides itself.
+_REPORTED_PATHS = 50
+
+
+def _listing(paths: "list[str]", root: str) -> str:
+    """``paths`` relative to ``root``, one per line, with a count of those past the limit."""
+    shown = [os.path.relpath(path, root) for path in paths[:_REPORTED_PATHS]]
+    if len(paths) > _REPORTED_PATHS:
+        shown.append(f"... and {len(paths) - _REPORTED_PATHS} more")
+    return "\n  ".join(shown)
+
+
+@pytest.fixture
+def in_a_scratch_directory(tmp_path_factory, monkeypatch):
+    """Run the test in an empty working directory of its own, with no run id carried in.
+
+    Code that starts a run keeps a run id and checkpoints under ``.fluid`` in the working
+    directory. A test that reaches it without moving away from the checkout would leave them
+    there, and ``_no_write_into_the_working_directory`` fails it. The directory is not
+    ``tmp_path``, so a test that checks what ``tmp_path`` holds still sees only its own files.
+    A module whose tests all do so says ``pytestmark =
+    pytest.mark.usefixtures("in_a_scratch_directory")``.
+    """
+    scratch = tmp_path_factory.mktemp("cwd")
+    monkeypatch.chdir(scratch)
+    monkeypatch.delenv("FLUID_RUN_ID", raising=False)
+    return scratch
 
 
 @pytest.fixture(autouse=True)
@@ -655,16 +700,102 @@ def _no_write_into_the_working_directory(request):
     touched = sorted(
         path for path in set(before) | set(after) if before.get(path) != after.get(path)
     )
-    listing = "\n  ".join(os.path.relpath(path, started) for path in touched[:10])
     message = (
         f"{request.node.nodeid} created or changed paths under {started}/.fluid while it ran:"
-        f"\n  {listing}\nA test must not write into the working directory. Call "
-        "monkeypatch.chdir(tmp_path) (and monkeypatch.delenv('FLUID_RUN_ID', raising=False)) "
-        "before the code under test runs."
+        f"\n  {_listing(touched, started)}\n{_HOW_TO_STOP_WRITING}"
     )
     if _strict_cwd_guard():
         pytest.fail(message, pytrace=False)
     warnings.warn(message, UserWarning, stacklevel=1)
+
+
+#: The folder in which each process of the run (every xdist worker, or the one serial process)
+#: appends a line per test: when it started and ended, in nanoseconds since the epoch, and its
+#: node id. A run that leaves a file behind can then say which tests were running when the file
+#: last changed, with no test named by a per-test check (which xdist workers sharing one
+#: directory cannot make, and which a fixture of a wider scope escapes).
+_TIMELINE = pytest.StashKey[str]()
+
+#: The open timeline file of this process, by worker name.
+_timeline_files: "dict[str, object]" = {}
+
+#: How far either side of a test's run a file's modification time may fall and still count as
+#: written during it: the kernel stamps a file with a clock that lags the real one by a few
+#: milliseconds.
+_TIMELINE_SLACK_NS = 50_000_000
+
+
+def _timeline_for(config) -> str:
+    """The controller's timeline folder, made on first use (the first worker's start, or the
+    start of a run with no workers)."""
+    folder = config.stash.get(_TIMELINE, None)
+    if folder is None:
+        folder = config.stash[_TIMELINE] = tempfile.mkdtemp(prefix="fluid-test-timeline-")
+    return folder
+
+
+def _timeline_folder(config) -> "str | None":
+    workerinput = getattr(config, "workerinput", None)
+    if workerinput is not None:
+        return workerinput.get("fluid_test_timeline")
+    return config.stash.get(_TIMELINE, None)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    """Note when the test ran, in every phase, for ``_who_was_running``."""
+    folder = _timeline_folder(item.config)
+    started = time.time_ns()
+    yield
+    if not folder:
+        return
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
+    try:
+        handle = _timeline_files.get(worker)
+        if handle is None:
+            handle = open(os.path.join(folder, f"{worker}.log"), "a", buffering=1, encoding="utf-8")
+            _timeline_files[worker] = handle
+        handle.write(f"{started} {time.time_ns()} {item.nodeid}\n")  # type: ignore[attr-defined]
+    except OSError:
+        pass  # a report without the names is still a report
+
+
+def _who_was_running(folder: "str | None", paths: "list[str]", root: str) -> "list[str]":
+    """One line per file in ``paths`` (the first ten): the tests that were running when it last changed."""
+    if not folder:
+        return []
+    runs = []
+    try:
+        for name in sorted(os.listdir(folder)):
+            with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                for line in handle:
+                    start, _, rest = line.partition(" ")
+                    end, _, nodeid = rest.partition(" ")
+                    if start.isdigit() and end.isdigit():
+                        runs.append(
+                            (int(start), int(end), nodeid.rstrip("\n"), name[: -len(".log")])
+                        )
+    except OSError:
+        return []
+    lines = []
+    for path in paths[:10]:
+        try:
+            moment = os.lstat(path).st_mtime_ns
+        except OSError:
+            continue  # gone again
+        # The tests whose run holds the moment; only when none does (the file's clock lags by a
+        # few milliseconds), those that ran just before or after it.
+        inside = [run for run in runs if run[0] <= moment <= run[1]]
+        near = [
+            run
+            for run in runs
+            if run[0] - _TIMELINE_SLACK_NS <= moment <= run[1] + _TIMELINE_SLACK_NS
+        ]
+        running = sorted({f"{nodeid} ({worker})" for _, _, nodeid, worker in inside or near})
+        lines.append(
+            f"{os.path.relpath(path, root)}: " + (", ".join(running) or "no test was running")
+        )
+    return lines
 
 
 _FLUID_AT_START = pytest.StashKey["dict[str, tuple]"]()
@@ -673,31 +804,52 @@ _FLUID_AT_START = pytest.StashKey["dict[str, tuple]"]()
 def pytest_sessionstart(session):
     """Note ``.fluid`` of the directory the run started in, once, in the controlling process."""
     if not os.environ.get("PYTEST_XDIST_WORKER"):
-        session.config.stash[_FLUID_AT_START] = (os.getcwd(), _fluid_dir_state(os.getcwd()))
+        _timeline_for(session.config)
+        session.config.stash[_FLUID_AT_START] = (
+            os.getcwd(),
+            _fluid_dir_state(os.getcwd(), every_file=True),
+        )
 
 
 def pytest_sessionfinish(session, exitstatus):
     """Report (strictly: fail) a run that left files under the starting directory's ``.fluid``.
 
-    One serial test is named by ``_no_write_into_the_working_directory``. With xdist the
-    workers share the directory, so the run is compared as a whole instead: it reports once
-    and lists the paths, without blaming a test that happened to run at the same time.
+    One serial test is named by ``_no_write_into_the_working_directory``. The run is also
+    compared as a whole, because with xdist the workers share the directory, and a fixture
+    of a wider scope writes before that check starts. The report lists the paths and, from the
+    timeline of the run, the tests that were running when each file last changed (more than
+    one under xdist: say which, from the file). The whole-run comparison reads every file, so
+    a file rewritten in place below a run folder is reported here: the per-test check reads
+    only directories.
     """
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        return
+    folder = session.config.stash.get(_TIMELINE, None)
+    try:
+        _report_what_the_run_left(session, folder)
+    finally:
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def _report_what_the_run_left(session, folder: "str | None") -> None:
     noted = session.config.stash.get(_FLUID_AT_START, None)
-    if noted is None or os.environ.get("PYTEST_XDIST_WORKER"):
+    if noted is None:
         return
     root, before = noted
-    after = _fluid_dir_state(root)
+    after = _fluid_dir_state(root, every_file=True)
     if after == before:
         return
     touched = sorted(
         path for path in set(before) | set(after) if before.get(path) != after.get(path)
     )
-    listing = "\n  ".join(os.path.relpath(path, root) for path in touched[:10])
+    changed = [path for path in touched if path in after]
+    files = [path for path in changed if os.path.isfile(path)] or changed
+    who = _who_was_running(folder, files, root)
+    last = "\nLast changed while these ran:\n  " + "\n  ".join(who) if who else ""
     sys.stderr.write(
-        f"\nThe run created or changed paths under {root}/.fluid:\n  {listing}\n"
-        "A test must not write into the working directory. Call monkeypatch.chdir(tmp_path) "
-        "(and monkeypatch.delenv('FLUID_RUN_ID', raising=False)) before the code under test runs.\n"
+        f"\nThe run created or changed paths under {root}/.fluid:\n  {_listing(touched, root)}"
+        f"{last}\n{_HOW_TO_STOP_WRITING}\n"
     )
     if _strict_cwd_guard() and session.exitstatus == pytest.ExitCode.OK:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
