@@ -109,7 +109,7 @@ class TestSignBundle:
     def test_builds_canonical_argv(self, fake_bundle):
         """sign-blob --yes --bundle <bundle>.sigstore.json <bundle>: the one output cosign 3.x
         writes for a blob (no --output-signature / --output-certificate)."""
-        fake_completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+        fake_completed = SimpleNamespace(returncode=0, stdout="GitVersion: v3.1.6", stderr="")
         with (
             patch("fluid_build.cli._signing.shutil.which", return_value="/bin/cosign"),
             patch(
@@ -177,7 +177,7 @@ class TestVerifyBundle:
 
     def test_builds_canonical_argv(self, fake_bundle):
         signed = self._signed(fake_bundle)
-        fake_completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+        fake_completed = SimpleNamespace(returncode=0, stdout="GitVersion: v3.1.6", stderr="")
         with (
             patch("fluid_build.cli._signing.shutil.which", return_value="/bin/cosign"),
             patch(
@@ -214,7 +214,7 @@ class TestVerifyBundle:
     def test_a_named_sigstore_bundle_is_read(self, fake_bundle, tmp_path):
         other = tmp_path / "elsewhere.json"
         other.write_bytes(b"{}")
-        fake_completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+        fake_completed = SimpleNamespace(returncode=0, stdout="GitVersion: v3.1.6", stderr="")
         with (
             patch("fluid_build.cli._signing.shutil.which", return_value="/bin/cosign"),
             patch(
@@ -226,7 +226,7 @@ class TestVerifyBundle:
 
     def test_identity_regexp_flows_into_argv(self, fake_bundle):
         self._signed(fake_bundle)
-        fake_completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+        fake_completed = SimpleNamespace(returncode=0, stdout="GitVersion: v3.1.6", stderr="")
         with (
             patch("fluid_build.cli._signing.shutil.which", return_value="/bin/cosign"),
             patch(
@@ -246,7 +246,7 @@ class TestVerifyBundle:
 
     def test_an_exact_signer_replaces_the_regexps(self, fake_bundle):
         self._signed(fake_bundle)
-        fake_completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+        fake_completed = SimpleNamespace(returncode=0, stdout="GitVersion: v3.1.6", stderr="")
         with (
             patch("fluid_build.cli._signing.shutil.which", return_value="/bin/cosign"),
             patch(
@@ -453,7 +453,7 @@ class TestSignBundleKeyedMode:
         """Keyed mode: ``--key <ref>`` and the same one Sigstore bundle."""
         key = tmp_path / "cosign.key"
         key.write_bytes(b"fake-key")
-        fake_completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+        fake_completed = SimpleNamespace(returncode=0, stdout="GitVersion: v3.1.6", stderr="")
         with (
             patch("fluid_build.cli._signing.shutil.which", return_value="/bin/cosign"),
             patch(
@@ -468,7 +468,9 @@ class TestSignBundleKeyedMode:
         assert "--key" in argv
         key_idx = argv.index("--key")
         assert argv[key_idx + 1] == str(key)
-        assert argv[key_idx + 2 : key_idx + 4] == [
+        # a key signs with a signing config that names no service, so nothing is published
+        assert argv[key_idx + 2] == "--signing-config"
+        assert argv[key_idx + 4 : key_idx + 6] == [
             "--bundle",
             str(fake_bundle.resolve()) + ".sigstore.json",
         ]
@@ -478,7 +480,7 @@ class TestSignBundleKeyedMode:
     def test_keyed_with_kms_uri(self, fake_bundle):
         """awskms:// URIs flow through unchanged — the whitelist
         accepts them and cosign handles the KMS handshake internally."""
-        fake_completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+        fake_completed = SimpleNamespace(returncode=0, stdout="GitVersion: v3.1.6", stderr="")
         with (
             patch("fluid_build.cli._signing.shutil.which", return_value="/bin/cosign"),
             patch(
@@ -495,7 +497,7 @@ class TestVerifyBundleKeyedMode:
         (fake_bundle.parent / (fake_bundle.name + ".sigstore.json")).write_bytes(b"{}")
         key = tmp_path / "pub.key"
         key.write_bytes(b"fake-pub")
-        fake_completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+        fake_completed = SimpleNamespace(returncode=0, stdout="GitVersion: v3.1.6", stderr="")
         with (
             patch("fluid_build.cli._signing.shutil.which", return_value="/bin/cosign"),
             patch(
@@ -522,7 +524,10 @@ def test_blob_signing_uses_one_bundle_and_pins_the_signer(tmp_path, monkeypatch)
     seen = []
     monkeypatch.setattr(_signing, "_resolve_cosign", lambda: "cosign")
     monkeypatch.setattr(
-        _signing, "_run_cosign", lambda argv, timeout=0: seen.append(argv) or {"exit_code": 0}
+        _signing,
+        "_run_cosign",
+        lambda argv, timeout=0: seen.append(argv)
+        or {"exit_code": 0, "stdout_tail": "GitVersion: v3.1.6"},
     )
     done = _signing.sign_blob(str(blob))
     assert seen[-1] == ["cosign", "sign-blob", "--yes", "--bundle", str(bundle), str(blob)]

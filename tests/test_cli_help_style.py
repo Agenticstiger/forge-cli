@@ -80,8 +80,13 @@ _HELP_LINE_CAP = 100
 # to add ``--help-detailed`` or trim further. Each entry MUST carry
 # a TODO comment naming the work item.
 _LINE_CAP_OVERRIDES: dict[str, int] = {
-    # Empty by default — every verb fits the 100-line cap as of this
-    # PR. Future-additions add entries with TODO links.
+    # TODO(release signing): `fluid ship --sign` and `fluid apply --require-signed` each bring
+    # a few flags that say who signs (sealed-release signing). `apply --help` was exactly at the
+    # cap, so no flag fits. Move the signer flags (and the other release flags) to a
+    # ``--help-detailed`` page and drop these entries. 114 is the apply measure with
+    # FLUID_LOG_LEVEL=DEBUG, which prints four lines before the help.
+    "apply": 114,
+    "ship": 108,
 }
 
 

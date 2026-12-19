@@ -93,6 +93,7 @@ def prepare(args: Any, logger: logging.Logger) -> Optional[tree.Placed]:
     release = Path(str(args.contract))
     env = getattr(args, "env", None)
     _refuse_combinations(args)
+    signer = _signer(args)
     mode, dry_run = _resolve_mode(args)
     try:
         arc.require_data_filter()
@@ -103,7 +104,14 @@ def prepare(args: Any, logger: logging.Logger) -> Optional[tree.Placed]:
             {"error": str(exc), "hint": "Nothing was unpacked or applied."},
         ) from None
 
+    # The signature of release.json first: it pins every other file, so what is checked next
+    # (the digests, the plan, the bundle) is checked against a file someone trusted signed.
+    signed = _check_signature(release, signer)
     verified = _verified(release)
+    if signed is not None:
+        from fluid_build.cli._release_signature import require_signed_index
+
+        require_signed_index(release, verified.objects, signed)
     _check_environment(verified.environment, env, release)
     sealed = _read_sealed(release, verified)
     _warn_on_forge_version(sealed.identity, release, logger)
@@ -274,6 +282,28 @@ def _verified(release: Path) -> Any:
             },
         )
     return verified
+
+
+def _signer(args: Any) -> Optional[Any]:
+    """The signer ``--require-signed`` names, or ``None`` when the check is off. The signature
+    module is standard library and small; the cosign wrapper behind it is loaded only when a
+    signature is checked."""
+    from fluid_build.cli import _release_signature as signature
+
+    return signature.signer_from_args(args) if signature.signer_flags_given(args) else None
+
+
+def _check_signature(release: Path, signer: Optional[Any]) -> Optional[str]:
+    """The sha256 of the signed ``release.json`` once its signature verifies for ``signer``;
+    ``None`` when no signature is required."""
+    if signer is None:
+        return None
+    from fluid_build._console import cprint
+    from fluid_build.cli import _release_signature as signature
+
+    signed = signature.verify_signed_index(release, signer)
+    cprint(f"The signature of {signature.INDEX_NAME} in {release} verifies for the signer named.")
+    return signed
 
 
 def _check_environment(sealed: Optional[str], env: Optional[str], release: Path) -> None:

@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import fluid_build.cli.apply as _apply_mod
+from fluid_build.cli._release_signature import SIGNER_FLAGS
 from fluid_build.cli.apply import COMMAND, _actions_from_source
 
 LOG = logging.getLogger("test_apply_ext")
@@ -110,6 +111,11 @@ class TestRun:
         args.project = None
         args.region = None
         args.bundle = None
+        # The release-signature flags, explicit for the same reason: an auto-vivified
+        # attribute is truthy and reads as "--require-signed was given".
+        args.require_signed = False
+        for _flag in SIGNER_FLAGS:
+            setattr(args, _flag, None)
         args.state_file = None
         args.verbose = False
         args.debug = False
@@ -168,6 +174,11 @@ class TestRun:
         args.project = None
         args.region = None
         args.bundle = None
+        # The release-signature flags, explicit for the same reason: an auto-vivified
+        # attribute is truthy and reads as "--require-signed was given".
+        args.require_signed = False
+        for _flag in SIGNER_FLAGS:
+            setattr(args, _flag, None)
         args.state_file = None
         args.verbose = False
         args.debug = False
@@ -234,6 +245,11 @@ class TestRunJsonPlanLoading:
         args.project = None
         args.region = None
         args.bundle = None
+        # The release-signature flags, explicit for the same reason: an auto-vivified
+        # attribute is truthy and reads as "--require-signed was given".
+        args.require_signed = False
+        for _flag in SIGNER_FLAGS:
+            setattr(args, _flag, None)
         args.state_file = None
         args.verbose = False
         args.debug = False
@@ -320,6 +336,11 @@ class TestRunSimpleModeProviderDetection:
         args.project = None
         args.region = None
         args.bundle = None
+        # The release-signature flags, explicit for the same reason: an auto-vivified
+        # attribute is truthy and reads as "--require-signed was given".
+        args.require_signed = False
+        for _flag in SIGNER_FLAGS:
+            setattr(args, _flag, None)
         args.state_file = None
         args.verbose = False
         args.debug = False
@@ -476,6 +497,11 @@ class TestRunSimpleModeDryRunDisplay:
         args.project = None
         args.region = None
         args.bundle = None
+        # The release-signature flags, explicit for the same reason: an auto-vivified
+        # attribute is truthy and reads as "--require-signed was given".
+        args.require_signed = False
+        for _flag in SIGNER_FLAGS:
+            setattr(args, _flag, None)
         args.state_file = None
         args.verbose = False
         args.debug = False
@@ -574,6 +600,11 @@ class TestRunReportGeneration:
         args.project = None
         args.region = None
         args.bundle = None
+        # The release-signature flags, explicit for the same reason: an auto-vivified
+        # attribute is truthy and reads as "--require-signed was given".
+        args.require_signed = False
+        for _flag in SIGNER_FLAGS:
+            setattr(args, _flag, None)
         args.state_file = None
         args.verbose = False
         args.debug = False
