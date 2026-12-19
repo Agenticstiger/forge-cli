@@ -792,6 +792,29 @@ def _cron_of_trigger(trigger: Any) -> Optional[str]:
     return None
 
 
+def _declared_freshness(qos: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The ``freshness`` block of the ``freshnessSLO`` a ``qos`` declares, as written, or ``None``."""
+    if "freshnessSLO" not in qos:
+        return None
+    slo = qos["freshnessSLO"]
+    freshness: Dict[str, Any] = {"slo": slo}
+    if isinstance(slo, str) and _ISO_DURATION_SHAPE.fullmatch(slo.upper()):
+        # Only what is written as an ISO 8601 duration is said to be one.
+        freshness["format"] = "ISO8601"
+    return freshness
+
+
+def _freshness_objective(qos: Mapping[str, Any], schedule: Optional[str]) -> Optional[timedelta]:
+    """The freshness objective: the declared ``freshnessSLO`` when there is one, else the longest
+    wait between two runs of ``schedule``; ``None`` when neither states one."""
+    if "freshnessSLO" in qos:
+        from fluid_build.build_runners._late_arrival import parse_iso_duration
+
+        slo = qos["freshnessSLO"]
+        return parse_iso_duration(slo) if isinstance(slo, str) else None
+    return _schedule_max_wait(schedule)
+
+
 def _schedule_max_wait(expression: Optional[str]) -> Optional[timedelta]:
     """The longest wait between two runs of a five-field cron schedule, where the schedule
     states one: it runs every day (day of month, month and day of week all ``*``), or on
@@ -1390,8 +1413,6 @@ class OdpsProvider(BaseProvider):
           objective exactly. An objective that does not parse is kept as written, and no
           guess replaces it.
         """
-        from fluid_build.build_runners._late_arrival import parse_iso_duration
-
         sla: Dict[str, Any] = {}
         exposes = contract.get("exposes") or []
         first: Mapping[str, Any] = exposes[0] if exposes and isinstance(exposes[0], Mapping) else {}
@@ -1399,29 +1420,9 @@ class OdpsProvider(BaseProvider):
         qos: Mapping[str, Any] = raw_qos if isinstance(raw_qos, Mapping) else {}
         if "availability" in qos:
             sla["availability"] = {"target": qos["availability"]}
-        declared = "freshnessSLO" in qos
-        slo = qos.get("freshnessSLO")
-        if declared:
-            sla["freshness"] = {"slo": slo}
-            if isinstance(slo, str) and _ISO_DURATION_SHAPE.fullmatch(slo.upper()):
-                # Only what is written as an ISO 8601 duration is said to be one.
-                sla["freshness"]["format"] = "ISO8601"
-
-        build = self._producing_build(contract, first)
-        execution = build.get("execution") if isinstance(build, Mapping) else None
-        execution = execution if isinstance(execution, Mapping) else {}
-        schedule = _cron_of_trigger(execution.get("trigger"))
-        if schedule:
-            sla.setdefault("freshness", {})["schedule"] = schedule
-
-        if declared:
-            max_age = parse_iso_duration(slo) if isinstance(slo, str) else None
-        else:
-            max_age = _schedule_max_wait(schedule)
-        if max_age is not None and max_age.total_seconds() % 3600 == 0:
-            sla["freshness"]["maxAgeHours"] = int(max_age.total_seconds() // 3600)
-        # The block as this export built it: ``execution.sla`` or ``metadata.sla`` may replace it.
-        ours = sla.get("freshness")
+        ours, execution, max_age = self._freshness_of(contract, first, qos)
+        if ours is not None:
+            sla["freshness"] = ours
 
         if "sla" in execution:
             sla.update(execution["sla"])
@@ -1445,6 +1446,28 @@ class OdpsProvider(BaseProvider):
             sla["declarative"] = {"default": {"dimensions": dimensions}}
 
         return sla
+
+    def _freshness_of(
+        self, contract: Mapping[str, Any], first: Mapping[str, Any], qos: Mapping[str, Any]
+    ) -> Tuple[Optional[Dict[str, Any]], Mapping[str, Any], Optional[timedelta]]:
+        """The ``freshness`` block this export builds (or ``None``), the ``execution`` of the
+        build that writes the first expose, and the freshness objective the block states.
+
+        ``execution.sla`` or ``metadata.sla`` may replace the block afterwards, which is why the
+        block as built here is returned on its own.
+        """
+        freshness = _declared_freshness(qos)
+        build = self._producing_build(contract, first)
+        execution = build.get("execution") if isinstance(build, Mapping) else None
+        execution = execution if isinstance(execution, Mapping) else {}
+        schedule = _cron_of_trigger(execution.get("trigger"))
+        if schedule:
+            freshness = {**(freshness or {}), "schedule": schedule}
+
+        max_age = _freshness_objective(qos, schedule)
+        if freshness is not None and max_age is not None and max_age.total_seconds() % 3600 == 0:
+            freshness["maxAgeHours"] = int(max_age.total_seconds() // 3600)
+        return freshness, execution, max_age
 
     @staticmethod
     def _producing_build(contract: Mapping[str, Any], expose: Mapping[str, Any]) -> Any:
