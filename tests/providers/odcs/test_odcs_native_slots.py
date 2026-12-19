@@ -477,8 +477,8 @@ def test_a_credential_shaped_value_is_written_into_no_native_field(provider: Odc
     contract["exposes"][0]["semantics"] = {"labels": {"ai-instructions": "use {{ secret.key }}"}}
     doc = _render(provider, V32, contract)
     text = json.dumps(doc)
-    for leaked in ("hooks.slack.com", "secret.reader", "u:p@h", "sk_live_", "secret.key"):
-        assert leaked not in text, leaked
+    for value in ("hooks.slack.com", "secret.reader", "u:p@h", "sk_live_", "secret.key"):
+        assert value not in text, value
     assert doc["roles"] == [{"role": "group:ok@library.example", "access": "read"}]
     assert "support" not in doc
 

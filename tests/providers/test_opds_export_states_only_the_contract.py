@@ -301,8 +301,8 @@ def test_x_fluid_carries_each_build_in_its_published_form() -> None:
     builds = _product()["x-fluid"]["builds"]
     assert builds == carried_builds(CONTRACT["builds"])
     text = json.dumps(_document())
-    for leaked in ("PGHOST", "PGUSER", "SOURCE_PASSWORD", "connection"):
-        assert leaked not in text
+    for value in ("PGHOST", "PGUSER", "SOURCE_PASSWORD", "connection"):
+        assert value not in text
 
 
 # ── the whole document ───────────────────────────────────────────────────

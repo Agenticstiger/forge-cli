@@ -36,7 +36,7 @@ from fluid_build.forge.core.artifact_fanout import EMIT_KEYS, run_fanout
 
 pytestmark = pytest.mark.unit
 
-# Values the contract carries. Each is unique, so a hit names the field it leaked from.
+# Values the contract carries. Each is unique, so a hit names the field it came from.
 _SECRET_VALUES = (
     "LIB-HOST-SENTINEL",
     "LIB-USER-SENTINEL",
@@ -213,7 +213,7 @@ def _nodes(node: Any, path: str = "") -> Iterator[tuple[str, Any]]:
         yield path, node
 
 
-def _leaks(text: str, parsed: Any, *, env_names_allowed: bool = False) -> List[str]:
+def _carried(text: str, parsed: Any, *, env_names_allowed: bool = False) -> List[str]:
     found: List[str] = []
     if match := _PLACEHOLDER.search(text):
         found.append(f"placeholder {match.group(0)!r}")
@@ -258,9 +258,9 @@ def test_an_emit_format_carries_no_connection_detail(key: str, tmp_path: Path) -
     if not files:
         pytest.skip(_CASES[key] or f"{key} wrote nothing for this contract")
 
-    leaks: List[str] = []
+    carried: List[str] = []
     for file in files:
         text = file.read_text(encoding="utf-8", errors="replace")
-        for leak in _leaks(text, _parse(file), env_names_allowed=key in _NAMES_ENV_VARIABLES):
-            leaks.append(f"{file.relative_to(out)}: {leak}")
-    assert not leaks, "export leaks connection detail:\n" + "\n".join(leaks)
+        for found in _carried(text, _parse(file), env_names_allowed=key in _NAMES_ENV_VARIABLES):
+            carried.append(f"{file.relative_to(out)}: {found}")
+    assert not carried, "export carries connection detail:\n" + "\n".join(carried)

@@ -744,14 +744,16 @@ def test_a_full_width_key_is_the_key() -> None:
 )
 def test_a_long_run_of_letters_costs_linear_time(text: str) -> None:
     """A pattern that starts again at every letter of a run is quadratic in its length: a
-    pasted blob of 40 000 letters took ten seconds per string."""
+    pasted blob of 40 000 letters took ten seconds per string, so the same pattern would take
+    minutes here. The bound is far above what a loaded machine adds (the slowest string reads in
+    about three seconds) and far below what a quadratic pattern costs."""
     import time
 
     from fluid_build.providers._export_safety import publishable
 
     started = time.monotonic()
     publishable(text)
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 30
 
 
 _PAIR_VALUE = "plain-looking-value"
