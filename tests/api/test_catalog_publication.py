@@ -78,6 +78,45 @@ class TestProductPayload:
         assert p.product_type == "SDP"
         assert p.tags == ("pii", "bronze")
 
+    def test_a_description_object_is_its_purpose(self):
+        """Since 0.7.6 a description may be ``{purpose, usage, limitations, ...}``. A catalog shows
+        text, so the product's description is the purpose; the object's other members are
+        metadata of their own and may hold a credential, which ``str(object)`` carried along."""
+        description = {
+            "purpose": "Books out on loan",
+            "usage": "Weekly branch reports",
+            "limitations": "Members only",
+            "authoritativeDefinitions": [
+                {
+                    "type": "wiki",
+                    "url": "https://wiki:zz-desk-pw-31@docs.library.example/loans",  # pragma: allowlist secret
+                }
+            ],
+            "customProperties": [
+                {
+                    "property": "warehouse",
+                    "value": "postgresql://reader:zz-desk-pw-31@db/loans",  # pragma: allowlist secret
+                }
+            ],
+        }
+
+        payload = CatalogPublicationPayload.from_contract(_contract(description=description))
+
+        assert payload.product.description == "Books out on loan"
+        assert "zz-desk-pw-31" not in repr(payload.product)
+
+    def test_a_description_object_without_a_purpose_is_empty_text(self):
+        payload = CatalogPublicationPayload.from_contract(
+            _contract(description={"usage": "Weekly branch reports"})
+        )
+
+        assert payload.product.description == ""
+
+    def test_a_description_string_is_kept(self):
+        payload = CatalogPublicationPayload.from_contract(_contract(description="Books on loan"))
+
+        assert payload.product.description == "Books on loan"
+
     def test_owner_normalised(self):
         payload = CatalogPublicationPayload.from_contract(_contract())
         assert payload.product.owner == OwnerPayload(team="data-platform", email="dp@example.test")
