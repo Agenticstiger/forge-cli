@@ -97,6 +97,12 @@ class IacProviderPlugin(Protocol):
       kinds that depend on the environment alone (a warehouse id, an operator allowlist).
       The plan warns, "apply refuses unless <text>", instead of failing: the plan and the
       apply may run with different variables. Optional.
+    * ``check_host(module, platform)``: raises :class:`UnsupportedBindingError` when the
+      ``tofu`` build on this machine would apply ``module`` (the emitted module's text)
+      wrongly. ``platform()`` reads that binary's platform (``linux_amd64``) and costs a
+      subprocess, so a plugin calls it only when its module depends on the build. The engine
+      runs it after the module is written and before ``tofu init``, for a plan, an apply and
+      an apply of a saved plan.
     * ``review_table_adoption(change, declared)``: ``(differences, updates)`` of
       one table the saved plan imports (a ``tofu show -json`` resource change,
       and the table's body in the module); any difference refuses the run.

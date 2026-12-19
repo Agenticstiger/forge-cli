@@ -97,6 +97,71 @@ def test_the_version_probe_names_are_basics_and_the_wrapper(
     assert set(env) <= set(runner.VERSION_PROBE_ENV_NAMES)
 
 
+def test_the_platform_probe_reads_the_platform_with_the_probe_names_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: Dict[str, Any] = {}
+    shown = '{"terraform_version": "1.13.1", "platform": "linux_386", "provider_selections": {}}'
+
+    def fake_run(cmd: List[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        seen.update(kwargs, cmd=cmd)
+        return subprocess.CompletedProcess(cmd, 0, shown, "")
+
+    monkeypatch.setattr(runner, "tofu_path", lambda: "/usr/local/bin/tofu")
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setenv("BAO_TOKEN", "s.not-for-tofu")
+    assert runner.tofu_platform() == "linux_386"
+    assert seen["cmd"] == ["/usr/local/bin/tofu", "version", "-json"]
+    assert "BAO_TOKEN" not in seen["env"]
+    assert set(seen["env"]) <= set(runner.VERSION_PROBE_ENV_NAMES)
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        'setting up tofu\n{"terraform_version": "1.13.1", "platform": "linux_386"}\n',
+        '{"terraform_version": "1.13.1", "platform": "linux_386"}\nall done\n',
+    ],
+)
+def test_the_platform_is_read_from_the_text_when_something_surrounds_the_json(
+    monkeypatch: pytest.MonkeyPatch, stdout: str
+) -> None:
+    monkeypatch.setattr(runner, "tofu_path", lambda: "/usr/local/bin/tofu")
+    monkeypatch.setattr(
+        runner.subprocess, "run", lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, stdout, "")
+    )
+    assert runner.tofu_platform() == "linux_386"
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    ["", "OpenTofu v1.13.1\non linux_amd64\n", "[]", "{}", '{"platform": ""}', '{"platform": 7}'],
+)
+def test_the_platform_probe_answers_none_when_the_output_names_no_platform(
+    monkeypatch: pytest.MonkeyPatch, stdout: str
+) -> None:
+    monkeypatch.setattr(runner, "tofu_path", lambda: "/usr/local/bin/tofu")
+    monkeypatch.setattr(
+        runner.subprocess, "run", lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, stdout, "")
+    )
+    assert runner.tofu_platform() is None
+
+
+def test_the_platform_probe_answers_none_without_tofu_or_when_it_does_not_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(runner, "tofu_path", lambda: None)
+    assert runner.tofu_platform() is None
+    monkeypatch.setattr(runner, "tofu_path", lambda: "/usr/local/bin/tofu")
+    for failure in (subprocess.TimeoutExpired("tofu", 10), OSError("gone")):
+
+        def fails(*_a: Any, _failure: BaseException = failure, **_kw: Any) -> None:
+            raise _failure
+
+        monkeypatch.setattr(runner.subprocess, "run", fails)
+        assert runner.tofu_platform() is None
+
+
 # ── env is required ──────────────────────────────────────────────────────────
 
 
