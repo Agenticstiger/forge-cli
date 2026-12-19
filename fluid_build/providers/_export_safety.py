@@ -83,16 +83,13 @@ _USER_PASSWORD_AT = re.compile(r"[^/\\\s:@]+:[^/\\\s@]*@")
 #: The slashes and backslashes a URL parser skips between a ``://`` and the authority: a URL with
 #: three slashes after its scheme reads as the one with two.
 _SLASHES = re.compile(r"[/\\]*")
-#: What an authority holds up to its first ``/``, backslash, ``?`` or ``#``. White space ends
-#: none: a URL is no place for it, so a reader that drops it reads a password that holds some
-#: as the credential in front of the host.
-_AUTHORITY_RUN = re.compile(r"[^/\\?#]*")
 #: The user and the colon after it, right after a ``://`` (white space may follow the ``://``).
 #: A colon that white space follows ends a word of prose, not a user, and a bracket opens the
 #: address of an IPv6 host (``[::1]:8080``).
 _USER_COLON = re.compile(r"\s*[^\s/\\@:?#\[\]]+:(?!\s)")
-#: ``8080`` after a host's colon, then a path, white space or the end: a port, not a password.
-_PORT = re.compile(r"\d+(?=[\s/\\?#]|$)")
+#: ``8080`` after a host's colon, then a path, white space, a mark of punctuation or the end: a
+#: port, not a password.
+_PORT = re.compile(r"\d{1,5}(?=[\s/\\?#;,.)\]}>\"']|$)")
 #: The longest text read between a URL's colon and the ``@`` after it: past it the ``@`` belongs
 #: to prose that follows the URL.
 _MAX_PASSWORD = 256
@@ -170,12 +167,13 @@ def _url_userinfo(text: str) -> bool:
     """Whether a ``scheme://`` URL anywhere in ``text`` has a user in front of its host.
 
     Every ``://`` is read, wherever it sits in the text and whatever key holds the text. The
-    authority after it (and after any extra slashes, which a URL parser skips) is read as it
-    would be with every space, tab and line break taken out: it ends at the first ``/``,
-    backslash, ``?`` or ``#``, and an ``@`` in it is a user (``user@host``, ``user:pa ss@host``). A password that holds a ``/`` or a backslash is read as well, from a
-    ``user:`` that opens the authority up to the first ``@``
-    (:func:`_password_holds_delimiters`). Each character is read a bounded number of times however
-    many URLs the text holds: the authority of one ends before the ``://`` of the next."""
+    authority after it (and after any extra slashes, which a URL parser skips) ends at white
+    space, ``/``, a backslash, ``?`` or ``#``: what follows a URL after a space is prose, so an
+    ``@`` there is no user (``See https://wiki.example.com for details. Mail a@b.example``).
+    A password may hold white space, a ``/`` or a backslash, but only where a ``user:`` opens the
+    authority: it then runs up to the first ``@`` (:func:`_password_holds_delimiters`). A value
+    that is one URL is read without its white space by its callers. Each character is read a
+    bounded number of times however many URLs the text holds."""
     at_sign = -1
     start = text.find("://")
     while start >= 0:
@@ -185,8 +183,7 @@ def _url_userinfo(text: str) -> bool:
             if at_sign < 0:
                 return False
         if (
-            at_sign < _AUTHORITY_RUN.match(text, at).end()
-            or _AUTHORITY_AT.match(text, at)
+            _AUTHORITY_AT.match(text, at)
             or _USER_PASSWORD_AT.match(text, at)
             or _password_holds_delimiters(text, at, at_sign)
         ):
@@ -361,7 +358,7 @@ def _entry_holds_user(text: str, host_only: bool) -> bool:
     if host_only:
         return True
     if _URL_VALUE.match(text.lstrip()):
-        return _holds_userinfo(text)  # a URL: the checks of a URL read it
+        return _holds_userinfo("".join(text.split()))  # a URL, read without its white space
     if "://" in text:
         # Text that holds a URL, which those checks read wherever it sits; what stands in front
         # of its first ``://`` is read as an address (``user:password@host https://...``).
@@ -401,7 +398,7 @@ def holds_location_userinfo(text: str) -> bool:
     holds one is still the credential in front of the host.
     """
     if _URL_VALUE.match(text):
-        return _holds_userinfo(text)
+        return _holds_userinfo("".join(text.split()))
     return "@" in text[1:]
 
 
