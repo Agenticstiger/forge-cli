@@ -71,6 +71,34 @@ _CONNECTION_ENDINGS = (
 #: What a plain name is made of: the name of a connection kept elsewhere holds no ``@``, ``/``,
 #: ``:``, ``=``, ``;`` or white space.
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9_.\-]*")
+#: A connection id as the schema writes it for an alert route (``alerts.routes[].connection``): the
+#: id of a scheduler connection, which holds the address, the URL or the key the route needs.
+_CONNECTION_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,249}")
+#: Twenty or more hex digits, or a UUID: a key, not a name.
+_KEY_SHAPED = re.compile(
+    r"(?:[0-9a-fA-F]{20,}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"
+    r"-[0-9a-fA-F]{12})"
+)
+#: The shortest random token of letters and digits read as a key (an id uses separators or words).
+_MIN_TOKEN = 24
+#: What an id joins its words with: a vendor key that holds one of these is cut into pieces by it.
+_ID_SEPARATORS = re.compile(r"[._-]")
+#: A name in ``camelCase`` or ``PascalCase``: a word of lower case letters, then each further word
+#: starts with a capital that a lower case letter or a digit follows, and a word may end in digits
+#: (``awsS3Eu1Prod``, ``pagerDutyEventsV2``); a run of capitals may open it (``SMTPAlerts``). Each
+#: capital starts a group, so the groups cannot be cut two ways and matching stays linear.
+_CAMEL_NAME = re.compile(
+    r"(?:[A-Z]{2,}(?=[A-Z][a-z0-9]))?"
+    r"(?:[a-z]+\d*|[A-Z](?=[a-z0-9])[a-z]*\d*)"
+    r"(?:[A-Z](?=[a-z0-9])[a-z]*\d*)*"
+)
+#: In the keys above an entry of :func:`_strip`, the step into an item of a list: a list adds no key
+#: of its own, and the alert route rule needs to tell a route (an item) from a mapping under ``routes``.
+_ITEM: Any = object()
+#: The keys above the ``alerts`` block a route is read at: none (the contract root, an export block
+#: written under its own key), or ``customFields`` (where the Linux Foundation ODPS parks the
+#: root keys it has no field for).
+_ALERTS_ROOTS = ((), ("customfields",))
 
 _SECRET_PLACEHOLDER = re.compile(r"\{\{\s*secret\.", re.IGNORECASE)
 #: The authority of a URL up to the ``@`` that ends its userinfo, matched at the end of a ``://``.
@@ -411,6 +439,89 @@ def holds_location_userinfo(text: str) -> bool:
     return "@" in text[1:]
 
 
+def _key_shaped(value: str) -> bool:
+    """Whether ``value`` looks like a key, not a name: hex, a UUID, or a random token of letters
+    and digits that switches between letters and digits, or between upper and lower case, far
+    more often than words do. The rule of the alert route check (``alerts/routes.py``, whose
+    ``_key_shaped`` a test holds this one equal to): a long id of words is no token."""
+    if _KEY_SHAPED.fullmatch(value):
+        return True
+    if len(value) < _MIN_TOKEN or not value.isascii() or not value.isalnum():
+        return False
+    pairs = list(zip(value, value[1:], strict=False))
+    digit_switches = sum(1 for a, b in pairs if a.isdigit() != b.isdigit())
+    case_switches = sum(
+        1 for a, b in pairs if a.isalpha() and b.isalpha() and a.isupper() != b.isupper()
+    )
+    return digit_switches >= 8 or case_switches >= 0.45 * len(value)
+
+
+def _random_looking(text: str, words: str = "") -> bool:
+    """Whether ``text`` switches between digits and letters, or between upper and lower case,
+    like a random token and unlike words. Twelve characters or more.
+
+    A name in camelCase or PascalCase (:data:`_CAMEL_NAME`) switches case at every word, so it is
+    not counted: ``msTeamsDataOpsProd`` is a name. ``words`` is ``text`` written the way a name is,
+    with a capital at the start of each part a separator cut it into, and is what is read as words
+    when given: ``slackOpsEu1_prod`` runs together as ``slackOpsEu1prod``, which is no name, and
+    reads as ``slackOpsEu1Prod``, which is. Text of one case is never read as words, since a token
+    of lower case letters and digits would pass for them. A random token of mixed case reads as
+    such a name by chance, the more often the shorter it is; from 24 characters
+    :func:`_key_shaped` rules on it as well.
+    """
+    if len(text) < 12:
+        return False
+    if not text.islower() and not text.isupper() and _CAMEL_NAME.fullmatch(words or text):
+        return False
+    pairs = list(zip(text, text[1:], strict=False))
+    switches = sum(
+        1
+        for a, b in pairs
+        if a.isdigit() != b.isdigit()
+        or (a.isalpha() and b.isalpha() and a.isupper() != b.isupper())
+    )
+    return switches >= 0.4 * len(text)
+
+
+def _reads_as_an_id(value: str) -> bool:
+    """Whether ``value``, a plain connection id, reads as the name of a connection and not as a
+    key: not key-shaped (:func:`_key_shaped`) whole, and no piece of it between ``.``, ``_`` and
+    ``-``, nor all the pieces run together, a key or random-looking. A vendor key that has a prefix
+    and separators (``SG.<22>.<43>``, ``key-<hex>``, ``npm_<36>``, ``token_urlsafe``) is cut into
+    pieces by them. A short password of words and digits cannot be told from an id by its shape, and
+    the alert route check cannot either."""
+    if _key_shaped(value):
+        return False
+    pieces = _ID_SEPARATORS.split(value)
+    if any(_key_shaped(piece) or _random_looking(piece) for piece in pieces):
+        return False
+    joined = "".join(pieces)
+    words = pieces[0] + "".join(piece[:1].upper() + piece[1:] for piece in pieces[1:])
+    return not (_key_shaped(joined) or _random_looking(joined, words))
+
+
+def _is_route_connection_id(key: str, value: Any, path: Tuple[Any, ...]) -> bool:
+    """Whether the entry is the ``connection`` of an alert route and holds a plain connection id:
+    the one place the schema says ``connection`` names a connection instead of holding one, so the
+    id is kept. The key is the schema's own, ``connection``, and the route is an item of the list
+    under ``alerts.routes`` at the root of a block (or under ``customFields``). A block, a URL, a
+    host with a port or a path, an address with a user, or a value that reads as a key is not an id,
+    and a ``connection`` anywhere else (a build's source, a binding, another ``alerts``) is not a
+    route's."""
+    if key != "connection" or not isinstance(value, str) or len(path) < 3:
+        return False
+    if (
+        path[-1] is not _ITEM
+        or not _is_named(path[-2], "routes")
+        or not _is_named(path[-3], "alerts")
+    ):
+        return False
+    roots = tuple(str(k).lower() if isinstance(k, str) else k for k in path[:-3])
+    if roots not in _ALERTS_ROOTS:
+        return False
+    return _CONNECTION_ID.fullmatch(value) is not None and _reads_as_an_id(value)
+
+
 def _is_connection_name(folded: str, value: Any) -> bool:
     """Whether the key with the folded name ``folded`` holds a connection: one of the exact words
     does whatever it holds, a longer name that ends in one does when its value is a block, a list
@@ -424,9 +535,10 @@ def _is_connection_name(folded: str, value: Any) -> bool:
     return isinstance(value, (Mapping, list, tuple))
 
 
-def _key_is_internal(key: str, value: Any) -> bool:
-    """Whether the entry ``key: value`` names a secret, where one lives, or a connection block, or
-    is a host with a user in it (:func:`holds_host_userinfo`).
+def _key_is_internal(key: str, value: Any, path: Tuple[Any, ...] = ()) -> bool:
+    """Whether the entry ``key: value``, found under the keys ``path``, names a secret, where one
+    lives, or a connection block, or is a host with a user in it (:func:`holds_host_userinfo`).
+    A plain ``connection`` id of an alert route is none of these (:func:`_is_route_connection_id`).
 
     The key-word rules are the ODPS sanitiser's: ``key`` alone (a stream's message key),
     ``authz`` and ``primaryKey`` name no secret, ``api_key`` and ``password`` do. The entries
@@ -443,7 +555,10 @@ def _key_is_internal(key: str, value: Any) -> bool:
     decoded = unquote(key)
     names = {key, decoded, unicodedata.normalize("NFKC", decoded)}
     folded = re.sub(r"[^a-z0-9]", "", key.lower())
-    if _is_connection_name(folded, value) or any(_text_is_internal(name) for name in names):
+    connection = _is_connection_name(folded, value) and not _is_route_connection_id(
+        key, value, path
+    )
+    if connection or any(_text_is_internal(name) for name in names):
         return True
     exception = _NAMES_THAT_ARE_NOT_SECRETS.get(folded)
     if exception and isinstance(value, str) and exception.fullmatch(value):
@@ -517,10 +632,12 @@ def strip_internal(value: Any, dropped: List[int], in_location: bool = False) ->
     ``binding`` (or at the top of ``value``) sets it, and any other ``location`` (an office) does
     not.
     """
-    return _strip(value, dropped, in_location, None)
+    return _strip(value, dropped, in_location, ())
 
 
-def _strip(value: Any, dropped: List[int], in_location: bool, parent: Any) -> Any:
+def _strip(value: Any, dropped: List[int], in_location: bool, path: Tuple[Any, ...]) -> Any:
+    """``value`` reduced; ``path`` is the keys above it, outermost first (a list adds none)."""
+    parent = next((k for k in reversed(path) if k is not _ITEM), None)
     if isinstance(value, str):
         if _text_is_internal(value) or (in_location and holds_location_userinfo(value)):
             dropped[0] += 1
@@ -538,20 +655,20 @@ def _strip(value: Any, dropped: List[int], in_location: bool, parent: Any) -> An
         for key, item in value.items():
             if key in secret_values:
                 continue
-            if isinstance(key, str) and _key_is_internal(key, item):
+            if isinstance(key, str) and _key_is_internal(key, item, path):
                 dropped[0] += 1
                 continue
             place = in_location or (
                 _is_named(key, "location")
                 and (parent is None or any(_is_named(parent, name) for name in _LOCATION_OWNERS))
             )
-            kept = _strip(item, dropped, place, key)
+            kept = _strip(item, dropped, place, path + (key,))
             if kept is not DROP:
                 out[key] = kept
         # A block that only held internals goes with its key.
         return out if out or not value else DROP
     if isinstance(value, (list, tuple)):
-        items = [_strip(item, dropped, in_location, parent) for item in value]
+        items = [_strip(item, dropped, in_location, path + (_ITEM,)) for item in value]
         kept_items = [item for item in items if item is not DROP]
         return kept_items if kept_items or not value else DROP
     return copy.deepcopy(value)

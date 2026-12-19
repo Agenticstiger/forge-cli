@@ -841,9 +841,9 @@ def test_a_mapping_with_many_name_and_value_keys_is_not_checked_name_by_value(mo
     calls: list = []
     real = safety._key_is_internal
 
-    def counting(key, value):
+    def counting(key, value, *where):
         calls.append(key)
-        return real(key, value)
+        return real(key, value, *where)
 
     monkeypatch.setattr(safety, "_key_is_internal", counting)
     mapping = {}
