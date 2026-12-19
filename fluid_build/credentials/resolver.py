@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional
 
-from fluid_build._errors import FluidUserError, doc_url
+from fluid_build._errors import FluidUserError, doc_url, spell
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +90,7 @@ class ContractLoginSettingError(FluidUserError, ValueError):
     code: str = "ContractLoginSettingError"
 
     def __str__(self) -> str:
-        return f"{self.what}. {self.why} Fix: {self.fix}"
+        return f"{spell(self.what)}. {spell(self.why)} Fix: {spell(self.fix)}"
 
 
 def refuse_contract_login_settings(section: Any, path: str) -> None:
@@ -443,7 +443,8 @@ class BaseCredentialResolver(ABC):
             if exc.extras.get("reason") == "not_found":
                 return None
             raise CredentialError(
-                f"{exc.what}: {exc.why}", suggestions=[exc.fix] if exc.fix else []
+                f"{spell(exc.what)}: {spell(exc.why)}",
+                suggestions=[spell(exc.fix)] if exc.fix else [],
             ) from None
         value: str = secret.get_secret_value()
         return value

@@ -36,6 +36,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from fluid_build._errors import spell
 from fluid_build.build_runners.spark._desired import ACTION, MAINTAIN_ACTION, DesiredRun
 
 #: The plan actions this module lists and checks: a build's run and a table's maintenance.
@@ -68,7 +69,8 @@ def _desired(
         return desired_runs(resolved, **kwargs)
     except FluidUserError as exc:
         raise _cli_error(
-            f"{event}_refused", {"error": f"{exc.what}. {exc.why}", "hint": exc.fix}
+            f"{event}_refused",
+            {"error": f"{spell(exc.what)}. {spell(exc.why)}", "hint": spell(exc.fix)},
         ) from exc
     except (ValueError, KeyError, TypeError) as exc:
         raise _cli_error(f"{event}_invalid", {"error": str(exc)}) from exc

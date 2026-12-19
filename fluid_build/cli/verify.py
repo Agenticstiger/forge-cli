@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from fluid_build._errors import spell
 from fluid_build.attribution.keys import command_environment, environment_scoped
 from fluid_build.cli.console import cprint, cprint_literal, success, warning
 from fluid_build.cli.console import error as console_error
@@ -1474,7 +1475,7 @@ def _declared_not_inside(location: str, within: Sequence[Any]) -> Optional[str]:
                 "may be read from (a home or temp directory itself). Move the contract into a "
                 f"project folder, or set {OPERATOR_DIRS_ENV}."
             )
-        return str(refusal.what)
+        return spell(refusal.what)
     except (OSError, ValueError, RuntimeError):
         return f"The contract declares {location!r}, which cannot be read as a path."
     return None
@@ -2431,7 +2432,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                 "status": "error",
                 "error": (
                     "the expose names {{ env.NAME }} variables that are unset or empty here: "
-                    + ", ".join(exc.extras.get("missing", []))
+                    + ", ".join(spell(name) for name in exc.extras.get("missing", []))
                     + ". Export them where fluid verify runs, as fluid apply needs them"
                 ),
                 "exists": False,

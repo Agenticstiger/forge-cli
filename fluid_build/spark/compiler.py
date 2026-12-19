@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 from urllib.parse import urlsplit
 
+from fluid_build._errors import spell
 from fluid_build.providers._iceberg_catalog import (
     FAMILY_GLUE,
     FAMILY_REST,
@@ -1257,7 +1258,7 @@ def validation_errors(contract: Mapping[str, Any]) -> list[str]:
                     "contract (properties.sql included)"
                 )
         except FluidUserError as exc:
-            errors.append(f"Spark build {build.get('id')}: {exc.what}. {exc.why}")
+            errors.append(f"Spark build {build.get('id')}: {spell(exc.what)}. {spell(exc.why)}")
         except (ValueError, KeyError, TypeError) as exc:
             errors.append(f"Spark: {exc}")
     return errors

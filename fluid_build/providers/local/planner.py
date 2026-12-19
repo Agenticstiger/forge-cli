@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from fluid_build._errors import spell
 from fluid_build.providers._sql_safety import validate_ident
 
 # SDK contract helper (optional)
@@ -1853,7 +1854,7 @@ def local_masking_errors(contract: Mapping[str, Any]) -> List[str]:
         error = local_masking_plan_error([item])
         out.append(
             f"exposes[{item.position}].policy.privacy.masking: "
-            f"{error.what}. {error.why} {error.fix}"
+            f"{spell(error.what)}. {spell(error.why)} {spell(error.fix)}"
         )
     return out
 

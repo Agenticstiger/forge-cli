@@ -11,6 +11,7 @@ import sys
 import time
 from typing import Any, List, Optional
 
+from fluid_build._errors import spell
 from fluid_build.cli.console import cprint, cprint_literal, info, warning
 from fluid_build.cli.console import error as console_error
 from fluid_build.cli.forge_banner import compact_next_line
@@ -525,7 +526,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 extra={
                     "cmd": getattr(args, "cmd", None),
                     "code": e.code,
-                    "what": e.what,
+                    "what": spell(e.what),
                 },
             )
             return 1

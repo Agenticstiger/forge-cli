@@ -83,6 +83,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Union
 from urllib.parse import SplitResult, quote, urlsplit, urlunsplit
 
+from fluid_build._errors import spell
+
 from .lakekeeper import MANAGED_RELATIONS, PROVIDER, Assignment, plan_changes
 
 CREDENTIAL_REF_ENV = "FLUID_LAKEKEEPER_CREDENTIAL_REF"
@@ -442,7 +444,7 @@ def _resolve_ref(ref: str, name: str, host: str, environ: Mapping[str, str]) -> 
         raise LakekeeperError(
             f"{name} names a credential the operator has not allowed to go to {host}, the "
             "Lakekeeper host binding.location.uri names, so it was not read.",
-            f"Fix: {exc.fix}" if getattr(exc, "fix", "") else "",
+            f"Fix: {spell(exc.fix)}" if getattr(exc, "fix", "") else "",
         ) from None
     except SecretError as exc:
         raise LakekeeperError(f"{name} is refused. {exc}") from None

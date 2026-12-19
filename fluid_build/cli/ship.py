@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
+from fluid_build._errors import spell
 from fluid_build.util.project_location import project_location
 
 from ..observability.tracing import traced_stage
@@ -624,7 +625,9 @@ def _store_token_for_stages(selected: Sequence[int]) -> Iterator[Optional[str]]:
         try:
             token = _vault.token_for(None, _vault.load_config(None), state)
         except SecretError as exc:
-            raise st.ShipUsageError(f"no stage ran: {exc.why} Fix: {exc.fix}") from None
+            raise st.ShipUsageError(
+                f"no stage ran: {spell(exc.why)} Fix: {spell(exc.fix)}"
+            ) from None
         if not _ship_token.can_hand(token):
             raise st.ShipUsageError(
                 "no stage ran: the store unwrapped a token that is not printable ASCII of at "

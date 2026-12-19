@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
+from fluid_build._errors import spell
+
 from ._catalogs import CatalogKinds
 from ._conventions import Conventions, load_conventions
 from ._fold import NOT_THE_PROJECT, missing_value
@@ -290,7 +292,7 @@ def topic_schema_reader(options: Mapping[str, Any]) -> Optional[TopicSchema]:
             try:
                 contract, _report = importer.import_to_contract(subject, options=registry_options)
             except FluidUserError as exc:
-                first = first or exc.what
+                first = first or spell(exc.what)
                 continue
             except (
                 Exception
