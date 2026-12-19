@@ -342,6 +342,9 @@ class SovereigntyValidator:
         # Upstream leaves country_tld empty for both GovCloud regions.
         "us-gov-east-1": "US-GOV",
         "us-gov-west-1": "US-GOV",
+        # The upstream table has no row for it. Azure lists it as "Mexico Central"
+        # (Queretaro); Snowflake runs a region there (AZURE_MEXICOCENTRAL).
+        "mexicocentral": "MX",
     }
 
     #: Descriptions that name a jurisdiction directly rather than a place.
@@ -370,6 +373,7 @@ class SovereigntyValidator:
             contract_placements(contract),
             region_placed=region_placed_exposes(contract),
             snowflake_placed=region_placed_exposes(contract, frozenset({"snowflake"})),
+            written=regions_as_written(contract),
         )
 
     def check_placements(
@@ -379,6 +383,7 @@ class SovereigntyValidator:
         *,
         region_placed: AbstractSet[str] = frozenset(),
         snowflake_placed: AbstractSet[str] = frozenset(),
+        written: Optional[Mapping[str, str]] = None,
     ) -> Tuple[bool, List[SovereigntyViolation]]:
         """Evaluate ``sovereignty`` against each ``(where, region)`` placement.
 
@@ -397,8 +402,13 @@ class SovereigntyValidator:
         ``snowflake_placed`` names the placements on a Snowflake binding: there a
         region list entry matches in either spelling (:func:`_region_entries`),
         elsewhere as written, as the provider gates at plan compare them.
+
+        ``written`` maps a placement to its region as the contract writes it, where that
+        differs from the region it is checked as (:func:`regions_as_written`): a finding
+        names both, ``'AWS_EU_CENTRAL_1' (eu-central-1)``, so it names text the contract has.
         """
         violations = []
+        shown = functools.partial(_shown_region, written)
 
         # Defaults MUST mirror the JSON schema's declared ``default`` keys
         # (``$defs.sovereignty`` in fluid-schema-0.7.x.json). They previously
@@ -466,11 +476,18 @@ class SovereigntyValidator:
                 violations.append(
                     SovereigntyViolation(
                         severity="error",
-                        message=f"Region '{region}' is explicitly denied by sovereignty policy",
+                        message=(
+                            f"Region {shown(expose_id, region)} is explicitly denied by "
+                            "sovereignty policy"
+                        ),
                         expose_id=expose_id,
                         region_found=region,
                         region_expected=allowed_regions,
-                        suggestion=f"Use one of the allowed regions: {', '.join(allowed_regions) if allowed_regions else 'none specified'}",
+                        suggestion=(
+                            f"Use one of the allowed regions: {', '.join(allowed_regions)}"
+                            if allowed_regions
+                            else "Use a region the policy does not deny"
+                        ),
                     )
                 )
 
@@ -480,7 +497,7 @@ class SovereigntyValidator:
                 violations.append(
                     SovereigntyViolation(
                         severity=severity,
-                        message=f"Region '{region}' not in allowed regions list",
+                        message=f"Region {shown(expose_id, region)} not in allowed regions list",
                         expose_id=expose_id,
                         region_found=region,
                         region_expected=allowed_regions,
@@ -519,7 +536,8 @@ class SovereigntyValidator:
                                 if unresolvable and not fail_closed
                                 else severity_for(enforcement_mode)
                             ),
-                            message=f"Region '{region}' (jurisdiction: {region_jurisdiction}) "
+                            message=f"Region "
+                            f"{shown(expose_id, region, f'jurisdiction: {region_jurisdiction}')} "
                             f"does not match required jurisdiction: {jurisdiction}",
                             expose_id=expose_id,
                             suggestion=(
@@ -563,7 +581,7 @@ class SovereigntyValidator:
                         SovereigntyViolation(
                             severity="warning",
                             message=(
-                                f"Region '{exp_region}' has no known jurisdiction — "
+                                f"Region {shown(exp_id, exp_region)} has no known jurisdiction, so "
                                 f"cross-border transfer cannot be verified for this expose"
                             ),
                             expose_id=exp_id,
@@ -633,6 +651,9 @@ _SNOWFLAKE_REGION_ID_RE = re.compile(
 
 #: Cloud region codes Snowflake spells its own way in ``SHOW REGIONS``.
 _SNOWFLAKE_REGION_CODES = {"switzerlandn": "switzerlandnorth"}
+
+#: The other way round: a cloud's code, to the code Snowflake's region id spells it with.
+SNOWFLAKE_REGION_SPELLINGS = {cloud: own for own, cloud in _SNOWFLAKE_REGION_CODES.items()}
 
 #: Multi-region locations the vendored region table does not carry. BigQuery
 #: and Cloud Storage both name their multi-regions ``US`` (data centres in the
@@ -728,6 +749,36 @@ def snowflake_region_code(region: Any) -> Any:
     return "-".join(parts)
 
 
+def snowflake_region_parts(region: Any) -> Optional[Tuple[str, str]]:
+    """``(cloud, code)`` of a Snowflake region id, upper case and without its region group
+    (``PUBLIC.aws_eu_central_1`` is ``("AWS", "EU_CENTRAL_1")``); ``None`` for anything
+    else, a cloud's own code included."""
+    if not isinstance(region, str):
+        return None
+    match = _SNOWFLAKE_REGION_ID_RE.fullmatch(region.strip())
+    if not match:
+        return None
+    return match.group(1).upper(), match.group(2).upper()
+
+
+def is_multi_region(name: Any) -> bool:
+    """``name`` is a location over several regions, not one region: a multi-region (``EU``,
+    ``US``, ``ASIA``) or a GCP dual-region (``EUR4``, ``NAM4``), in any case."""
+    if not isinstance(name, str):
+        return False
+    folded = name.lower()
+    return (
+        name.upper() in _MULTI_REGION_JURISDICTIONS
+        or folded == "asia"
+        or (folded in _GCP_LOCATION_COUNTRIES and folded.isalnum())
+    )
+
+
+def is_cloud_region(code: Any) -> bool:
+    """``code`` is a region the region tables know (AWS, GCP or Azure), not a multi-region."""
+    return isinstance(code, str) and code in region_jurisdiction_map() and not is_multi_region(code)
+
+
 def _region_entries(raw: Any) -> Any:
     """``allowedRegions`` / ``deniedRegions`` for a Snowflake placement: each entry as
     written and, for a Snowflake region id, the cloud code it names, so an entry in either
@@ -760,6 +811,11 @@ def binding_region(binding: Mapping[str, Any]) -> Optional[str]:
     platform = str(binding.get("platform") or "").lower()
     if not region and platform == "gcp":
         region = location.get("location")
+    if platform == "snowflake" and isinstance(region, str):
+        # Read as the plan-time region check reads it (``iac/providers/snowflake_region.py``):
+        # without surrounding spaces, so a padded region cannot pass a deny the check would
+        # then confirm, and blank as no region.
+        region = region.strip()
     if region and platform == "snowflake":
         region = snowflake_region_code(region)
     return str(region) if region else None
@@ -783,6 +839,35 @@ def contract_placements(contract: Mapping[str, Any]) -> List[Tuple[str, Optional
         if region or platform in REGION_PLACED_PLATFORMS:
             out.append((str(expose.get("exposeId", "unknown")), region))
     return out
+
+
+def regions_as_written(contract: Mapping[str, Any]) -> Dict[str, str]:
+    """``exposeId -> region as written`` for each Snowflake binding whose region the checks
+    read as another spelling (:func:`binding_region`): ``AWS_EU_CENTRAL_1`` is checked as
+    ``eu-central-1``."""
+    out: Dict[str, str] = {}
+    for expose in iter_exposes(dict(contract)):
+        binding = expose.get("binding") or {}
+        if not isinstance(binding, Mapping):
+            continue
+        if str(binding.get("platform") or "").lower() != "snowflake":
+            continue  # read as written there: nothing to name twice
+        location = binding.get("location")
+        raw = location.get("region") if isinstance(location, Mapping) else None
+        read = binding_region(binding)
+        if isinstance(raw, str) and read and raw.strip() != read:
+            out[str(expose.get("exposeId", "unknown"))] = raw.strip()
+    return out
+
+
+def _shown_region(written: Optional[Mapping[str, str]], where: str, region: str, *more: str) -> str:
+    """The region of the placement ``where`` as a finding names it:
+    ``'<as written>' (<region>, <more>)`` when ``written`` (:func:`regions_as_written`)
+    holds another spelling of it, else ``'<region>' (<more>)``."""
+    text = written.get(where) if written else None
+    if text and text != region:
+        return f"'{text}' ({', '.join((region, *more))})"
+    return f"'{region}'" + (f" ({', '.join(more)})" if more else "")
 
 
 def validate_sovereignty(contract: Dict[str, Any]) -> Tuple[bool, List[str]]:

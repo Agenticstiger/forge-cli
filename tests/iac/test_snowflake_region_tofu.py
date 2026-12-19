@@ -1,0 +1,121 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""The Snowflake region check as OpenTofu reads it.
+
+``tofu console`` evaluates the emitted condition with the account's region written in for
+``self.region``, so the HCL string escaping and the RE2 pattern are proven by the binary that
+runs them; ``tofu validate`` accepts the module with the data source and its postcondition.
+Skipped unless ``tofu`` is on PATH; ``validate`` also needs the provider (from the run's cache
+or the registry).
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any, Dict
+
+import pytest
+
+from fluid_build.iac import build_module, runner
+from fluid_build.iac.module import write_dependency_lock
+from fluid_build.iac.providers.snowflake import SnowflakeIacPlugin
+
+pytestmark = [pytest.mark.integration, pytest.mark.provider]
+
+_TOFU = runner.tofu_path()
+_needs_tofu = pytest.mark.skipif(_TOFU is None, reason="the `tofu` binary is not on PATH")
+
+
+def _contract(region: str) -> Dict[str, Any]:
+    return {
+        "fluidVersion": "0.7.7",
+        "kind": "DataProduct",
+        "id": "library.lending.loans_v1",
+        "name": "Library Loans",
+        "exposes": [
+            {
+                "exposeId": "loans",
+                "kind": "table",
+                "binding": {
+                    "platform": "snowflake",
+                    "format": "snowflake_table",
+                    "location": {
+                        "database": "SHELF_DB",
+                        "schema": "LENDING",
+                        "table": "LOANS",
+                        "region": region,
+                    },
+                },
+                "contract": {"schema": [{"name": "BOOK_ID", "type": "integer"}]},
+            }
+        ],
+    }
+
+
+def _condition(region: str) -> str:
+    """The emitted condition as ``tofu`` reads it from the rendered module (``${...}`` off)."""
+    document = json.loads(build_module(SnowflakeIacPlugin(), _contract(region)))
+    (body,) = document["data"]["snowflake_current_account"].values()
+    (check,) = body["lifecycle"]["postcondition"]
+    expression = check["condition"]
+    assert expression.startswith("${") and expression.endswith("}")
+    return expression[2:-1]
+
+
+@_needs_tofu
+@pytest.mark.parametrize(
+    "declared, live, same",
+    [
+        ("eu-central-2", "AWS_EU_CENTRAL_2", True),
+        ("eu-central-2", "PUBLIC.AWS_EU_CENTRAL_2", True),
+        ("eu-central-2", "SHELF_GROUP.AWS_EU_CENTRAL_2", True),
+        ("eu-central-2", "SHELF_GROUP.AWS_EU_CENTRAL_1", False),
+        ("AWS_EU_CENTRAL_2", "aws_eu_central_2", True),
+        ("eu-central-2", "AWS_EU_CENTRAL_1", False),
+        ("us-gov-west-1", "AWS_US_GOV_WEST_1_FHPLUS", True),
+        ("AWS_US_GOV_WEST_1_FHPLUS", "AWS_US_GOV_WEST_1", False),
+        ("switzerlandnorth", "PUBLIC.AZURE_SWITZERLANDN", True),
+        ("eastus", "AZURE_EASTUS2", False),
+    ],
+)
+def test_the_condition_holds_only_for_the_declared_region(
+    declared: str, live: str, same: bool, tmp_path: Path
+) -> None:
+    expression = _condition(declared).replace("self.region", json.dumps(live))
+    run = subprocess.run(
+        [str(_TOFU), "console"],
+        input=expression + "\n",
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == ("true" if same else "false")
+
+
+@_needs_tofu
+def test_the_module_with_the_region_check_passes_tofu_validate(tmp_path: Path) -> None:
+    plugin = SnowflakeIacPlugin()
+    (tmp_path / "main.tf.json").write_text(build_module(plugin, _contract("eu-central-2")))
+    write_dependency_lock(plugin, str(tmp_path))
+    init = subprocess.run(
+        [str(_TOFU), "init", "-backend=false", "-input=false", "-no-color"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if init.returncode != 0:
+        pytest.skip(f"tofu init could not install the provider: {(init.stderr or '')[:200]}")
+    validate = subprocess.run(
+        [str(_TOFU), "validate", "-no-color"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert validate.returncode == 0, validate.stderr or validate.stdout

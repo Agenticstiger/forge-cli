@@ -12,6 +12,11 @@ Iceberg tables, so a row there is the proof, and its ``external_volume_name`` an
 The result is one ``iceberg`` dimension, merged as the governance dimensions are
 (:func:`merge_into`). ``base_location`` is reported and never judged: dbt and the module do
 not write the same one.
+
+An expose that declares ``binding.location.region`` also gets a ``region`` dimension: the
+account's ``CURRENT_REGION()`` against the declared region, matched as the module's plan-time
+check matches it (:func:`fluid_build.iac.providers.snowflake_region.account_region_ids`), so a
+product moved to an account in another region is reported.
 """
 
 from __future__ import annotations
@@ -23,8 +28,9 @@ LOG = logging.getLogger("fluid.cli.verify.snowflake_platform")
 
 Query = Callable[..., Any]
 
-#: The one dimension this module adds.
+#: The dimensions this module adds.
 ICEBERG_DIMENSION = "iceberg"
+REGION_DIMENSION = "region"
 
 
 def _like_pattern(table: str) -> str:
@@ -88,11 +94,9 @@ def iceberg_dimension(
     try:
         rows = _iceberg_rows(query, database, schema, table)
     except Exception as exc:  # noqa: BLE001 - the refusal is the result, its text is not shown
-        errno = getattr(exc, "errno", None)
-        number = f" (Snowflake error {errno})" if isinstance(errno, int) and errno > 0 else ""
         return {
             "status": "error",
-            "message": f"could not read whether {table} is an Iceberg table{number}",
+            "message": f"could not read whether {table} is an Iceberg table{_error_number(exc)}",
         }
     if not rows:
         return {
@@ -135,6 +139,99 @@ def iceberg_dimension(
     return dimension
 
 
+def _error_number(exc: BaseException) -> str:
+    errno = getattr(exc, "errno", None)
+    return f" (Snowflake error {errno})" if isinstance(errno, int) and errno > 0 else ""
+
+
+def _names_a_secret(text: Any) -> bool:
+    """``text`` holds an ``{{ env.NAME }}`` placeholder whose name reads as a secret's."""
+    from fluid_build.observability.secret_redactor import is_sensitive_key_name
+    from fluid_build.util.env_templates import ENV_TEMPLATE_RE
+
+    if not isinstance(text, str):
+        return False
+    return any(is_sensitive_key_name(m.group(1)) for m in ENV_TEMPLATE_RE.finditer(text))
+
+
+def region_dimension(query: Query, expose: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The ``region`` dimension of a Snowflake expose that declares a region, else ``None``.
+
+    An ``{{ env.NAME }}`` placeholder is filled in from the environment, as verify fills in
+    the database, schema and table. A region that still cannot be compared (an unset
+    variable, or text that is no region name) is an ``error`` dimension, never a silent skip.
+    """
+    import re
+
+    from fluid_build.iac.providers.snowflake_region import (
+        account_region_ids,
+        has_template,
+        region_problem,
+    )
+    from fluid_build.providers.snowflake.util.config import resolve_env_templates
+
+    binding = expose.get("binding")
+    location = binding.get("location") if isinstance(binding, Mapping) else None
+    written = location.get("region") if isinstance(location, Mapping) else None
+    if written is None or (isinstance(written, str) and not written.strip()):
+        return None
+    if _names_a_secret(written):
+        # Never filled in: the value would be shown as the expected region.
+        return {
+            "status": "error",
+            "message": (
+                f"binding.location.region is {written!r}, which names a variable that holds a "
+                "secret"
+            ),
+        }
+    declared = resolve_env_templates(written)
+    if has_template(declared):
+        return {
+            "status": "error",
+            "message": (
+                f"binding.location.region is {written!r}, and a variable it names is not set"
+            ),
+        }
+    problem = region_problem(declared)
+    if problem is not None and has_template(written):
+        # The filled-in value is not echoed: it comes from the environment.
+        return {
+            "status": "error",
+            "message": (
+                f"binding.location.region is {written!r}, which is no region name once its "
+                "variables are filled in"
+            ),
+        }
+    if problem is not None:
+        return {"status": "error", "message": f"binding.location.region is {problem}"}
+    declared = declared.strip()
+    pattern = account_region_ids(declared)
+    try:
+        rows = query("SELECT CURRENT_REGION()")
+    except Exception as exc:  # noqa: BLE001 - the refusal is the result, its text is not shown
+        return {
+            "status": "error",
+            "message": f"could not read the account's region{_error_number(exc)}",
+        }
+    actual = str(rows[0][0]) if rows and rows[0] and rows[0][0] is not None else ""
+    dimension: Dict[str, Any] = {"expected": declared, "actual": actual}
+    if actual and re.fullmatch(pattern, actual.upper().rsplit(".", 1)[-1]):
+        dimension.update(status="pass", message=f"the account is in {actual}")
+        return dimension
+    dimension.update(
+        status="fail",
+        message=(
+            f"the account is in {actual or 'a region it did not report'}, the contract "
+            f"declares binding.location.region {declared}"
+        ),
+        fix=(
+            f"Point the Snowflake settings at an account in {declared}, or correct "
+            "binding.location.region"
+        ),
+    )
+    return dimension
+
+
 def for_expose(
     query: Query,
     expose: Optional[Mapping[str, Any]],
@@ -143,17 +240,24 @@ def for_expose(
     schema: str,
     table: str,
 ) -> Dict[str, Dict[str, Any]]:
-    """``{"iceberg": ...}`` for a Snowflake Iceberg expose; ``{}`` for any other expose, or
-    when the caller gave none (it verifies the table's shape only)."""
+    """``{"iceberg": ...}`` for a Snowflake Iceberg expose and ``{"region": ...}`` for one that
+    declares a region; ``{}`` for any other expose, or when the caller gave none (it verifies
+    the table's shape only)."""
     if not expose:
         return {}
-    dimension = iceberg_dimension(query, expose, contract or {}, database, schema, table)
-    if dimension is None:
-        return {}
-    LOG.info(
-        "verify_snowflake_platform dimension=%s status=%s", ICEBERG_DIMENSION, dimension["status"]
-    )
-    return {ICEBERG_DIMENSION: dimension}
+    found = {
+        ICEBERG_DIMENSION: iceberg_dimension(
+            query, expose, contract or {}, database, schema, table
+        ),
+        REGION_DIMENSION: region_dimension(query, expose),
+    }
+    out: Dict[str, Dict[str, Any]] = {}
+    for name, dimension in found.items():
+        if dimension is None:
+            continue
+        LOG.info("verify_snowflake_platform dimension=%s status=%s", name, dimension["status"])
+        out[name] = dimension
+    return out
 
 
 def merge_into(result: Dict[str, Any], dimensions: Mapping[str, Dict[str, Any]]) -> None:
@@ -178,4 +282,11 @@ def merge_into(result: Dict[str, Any], dimensions: Mapping[str, Dict[str, Any]])
         result["error"] = "; ".join(unchecked)
 
 
-__all__ = ["ICEBERG_DIMENSION", "for_expose", "iceberg_dimension", "merge_into"]
+__all__ = [
+    "ICEBERG_DIMENSION",
+    "REGION_DIMENSION",
+    "for_expose",
+    "iceberg_dimension",
+    "merge_into",
+    "region_dimension",
+]
