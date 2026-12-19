@@ -649,6 +649,13 @@ def test_a_url_with_no_user_under_a_url_like_key_stays(block: dict) -> None:
         f"https:////libuser:Zq9 {_PASSWORD}@minio.library.example/x",
         f"postgres:///libuser:Zq9\t{_PASSWORD}@db.library.example/loans",  # pragma: allowlist secret
         f"https://\\libuser:Zq9 {_PASSWORD}@minio.library.example/x",
+        f"https://libuser:2024 {_PASSWORD}@minio.library.example/x",
+        "https://u:1234 5@h",
+        "https://u:12 pass word@h/db",
+        "https://u:123,x y@h",
+        "https://u:99; zz@h",
+        f"Connect with https://svc:2024 {_PASSWORD}@db.library.example/x please",
+        f"https://libuser\t:{_PASSWORD}@minio.library.example/x",
     ],
 )
 def test_a_url_anywhere_in_a_text_is_read_without_its_white_space(text: str) -> None:
@@ -949,6 +956,9 @@ def test_a_documentation_entry_that_mentions_a_secret_word_stays(mapping: dict) 
         "https://runbook.example.com)",
         "https://wiki.example.com for details, mail alice@example.com",
         "http://localhost is the dev server; write to dev@example.com",
+        "Connect to http://localhost:8080 first, then mail dev@example.com",
+        "Served at https://localhost:8443; ask #data or mail ops@example.com",
+        "Reach https://10.0.0.5:8080, or mail ops@example.com",
         "Mirror: https://git.example.com/org/repo.git, maintainer bob@example.com",
     ],
 )
