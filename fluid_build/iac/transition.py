@@ -297,8 +297,8 @@ def detect_ownership_transitions(
     resource nested inside that very container, or it manages no container
     of that OpenTofu resource type at all (see the module docstring for why
     the disjunction, and why neither half is sufficient alone). That is the
-    shared-pool footprint on providers that emit no ``data`` sub-tree
-    (Snowflake). Ignored when the state is empty: a greenfield first apply
+    shared-pool footprint on providers that emit no ``data`` source for a
+    container (Snowflake). Ignored when the state is empty: a greenfield first apply
     adopts nothing it did not already declare. Ignored when the state owns
     containers of that type and nothing inside this one: that is ordinary
     brownfield growth inside an ownership model that is not changing, and
