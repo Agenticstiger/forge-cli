@@ -84,6 +84,13 @@
   `aggregate`, `consumer-aligned`), and the registrar writes ODCS v3.1.0 and ODPS v1.0.0 whatever
   the exporters' defaults.
 
+- **A description object is shown as its purpose.** Since FLUID 0.7.6 a description may be the object
+  `{purpose, usage, limitations, ...}`. DataHub, OpenMetadata and Entropy Data were sent the text of
+  a Python dict for the product, for a column and for the native contract's `info`, with the
+  object's other members in it. They get the `purpose` now, and so do the ODPS output ports. A
+  description object on a schema object or a property, where ODCS and FLUID want text, is read as
+  its `purpose` by `fluid odcs import` and written as text by the export.
+
 ### Security
 
 - **ODCS and ODPS v4.1 exports no longer carry a build's connection.** The FLUID blocks
@@ -136,7 +143,7 @@
   what holds no credential is written as it was, in the same place and order. The same
   holds for an imported document's quality checks, its description object and the
   extensions an import keeps. A key whose name ends in a connection word
-  (`oracleConnection`, `connectString`, `db_dsn`) is left out like `connection`.
+  (`oracleConnection`, `connectString`, `db_dsn`) is left out like `connection` unless its value is a plain name.
 - **A catalog publish carries no credential from a build or a binding.** The FLUID spec DataHub and
   OpenMetadata hold carries only allow-listed build fields and leaves out any key or value in its
   other blocks that names or holds a credential. The Data Mesh Manager registrar and `fluid
@@ -144,7 +151,10 @@
   like) without a user and password, whatever the shape of the value, and leave out a value that
   holds a signed link. A database written as a DSN names no source system and no contract id. Both
   read the builds, servers, labels, links and custom block of the contract they send by the same
-  rule as the exports above. A publish warns how many values it left out, never which.
+  rule as the exports above. A string the shared redactor would mask (a credential this process
+  holds, `password: x` or `api_key=x` in prose, userinfo in a text) is left out of what a publish
+  sends, so a dry run prints what is sent. A publish warns how many values it left out, never
+  which.
 - **Rotate credentials after an earlier export or publish.** If an export or a publish from an
   earlier version went to a catalog or another shared place, rotate the credentials the contract's
   bindings use.
@@ -176,6 +186,10 @@
 
 ### Known issues
 
+- A URL that holds a user and no password (`ssh://git@host/repo.git`) is left out of published
+  documents, as one that holds a password is, and so is a URL value (under a `url` key or in a
+  location) whose query holds an `@`, such as an e-mail parameter. Each leaves out a value that holds
+  no credential.
 - Publishing to OpenMetadata 2.1.x fails on the first table request (HTTP 400), as it does before
   this change: the table body names no database schema, carries a fully qualified name, and writes
   custom properties the server does not know. The dry run lists these requests as the publish
