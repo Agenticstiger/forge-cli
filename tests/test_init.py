@@ -768,6 +768,13 @@ class TestShowMigrationSummary:
 
 
 class TestRunRouting:
+    @pytest.fixture(autouse=True)
+    def _in_a_scratch_directory(self, tmp_path, monkeypatch):
+        # run() writes fluid.workspace.yaml and .fluid/init-receipt.json under the working
+        # directory, whichever mode the test routes to.
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("FLUID_RUN_ID", raising=False)
+
     @patch("fluid_build.cli.init._ai_mode", return_value=0)
     @patch("fluid_build.cli.init.detect_mode", return_value="ai")
     def test_routes_ai(self, _mock_detect, _mock_ai, logger):

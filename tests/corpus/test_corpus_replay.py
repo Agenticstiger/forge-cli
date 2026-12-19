@@ -16,6 +16,8 @@ import pytest
 
 from . import CORPUS_DIR, _discover_fixtures, run_corpus_fixture
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 
 def pytest_generate_tests(metafunc):
     """Discover fixtures and parametrize the test."""

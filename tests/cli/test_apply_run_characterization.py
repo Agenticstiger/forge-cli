@@ -47,6 +47,8 @@ import pytest
 
 from fluid_build.cli._common import CLIError
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 logger = logging.getLogger("test_apply_run_characterization")
 
 

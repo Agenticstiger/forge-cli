@@ -13,6 +13,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 # ``apply.run()`` routes the positional ``contract`` arg through
 # ``validate_cli_path`` (path-traversal hardening), which rejects a
 # non-existent path before the mocked loader runs. These tests mock the

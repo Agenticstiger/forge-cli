@@ -24,7 +24,7 @@ import yaml
 
 import fluid_build
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("in_a_scratch_directory")]
 
 REPO_ROOT = Path(fluid_build.__file__).resolve().parent.parent
 

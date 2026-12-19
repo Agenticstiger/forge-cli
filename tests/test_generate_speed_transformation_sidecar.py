@@ -9,6 +9,8 @@ import pytest
 from fluid_build.cli.forge_data_model import run_from_ddl_command, run_from_intent_command
 from fluid_build.cli.generate_speed_transformation import run as run_speed_transformation
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 
 @pytest.mark.xfail(
     strict=False,

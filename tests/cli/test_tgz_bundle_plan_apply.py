@@ -44,6 +44,8 @@ import pytest
 from fluid_build.cli._common import CLIError, load_contract_with_overlay
 from fluid_build.forge.core.bundle import build_bundle_tgz
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 LOGGER = logging.getLogger("fluid_build.cli.test.tgz")
 
 
