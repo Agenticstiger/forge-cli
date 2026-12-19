@@ -64,6 +64,19 @@ _AUTHORITY_AT = re.compile(r"[^/\s?#@]*@")
 #: credential the author put in front of the host. A ``/`` or a backslash ends it: past one the
 #: text is a path.
 _USER_PASSWORD_AT = re.compile(r"[^/\\\s:@]+:[^/\\\s@]*@")
+#: What an authority holds up to its first ``/``, backslash, ``?`` or ``#``. White space ends
+#: none: a URL is no place for it, so a reader that drops it reads a password that holds some
+#: as the credential in front of the host.
+_AUTHORITY_RUN = re.compile(r"[^/\\?#]*")
+#: The user and the colon after it, right after a ``://`` (white space may follow the ``://``).
+#: A colon that white space follows ends a word of prose, not a user, and a bracket opens the
+#: address of an IPv6 host (``[::1]:8080``).
+_USER_COLON = re.compile(r"\s*[^\s/\\@:?#\[\]]+:(?!\s)")
+#: ``8080`` after a host's colon, then a path, white space or the end: a port, not a password.
+_PORT = re.compile(r"\d+(?=[\s/\\?#]|$)")
+#: The longest text read between a URL's colon and the ``@`` after it: past it the ``@`` belongs
+#: to prose that follows the URL.
+_MAX_PASSWORD = 256
 #: Where a URL read in text ends for the checks below.
 _URL_END = re.compile(r"[\s?#]")
 #: A scheme's colon followed by what a URL parser for a special scheme skips before it reads the
@@ -115,9 +128,58 @@ def _ends(pattern: "re.Pattern[str]", token: str) -> Iterable[int]:
     return (match.end() for match in pattern.finditer(token))
 
 
+def _password_holds_delimiters(text: str, at: int, at_sign: int) -> bool:
+    """Whether the text between ``at``, just after a ``://``, and the ``@`` at ``at_sign`` is a
+    user and a password that holds white space, a ``/`` or a backslash (``user:pa ss@host``,
+    ``user:pa/ss@host``): a user, a colon, a password that is no port and holds no other URL,
+    and a host after the ``@``."""
+    if at_sign - at > _MAX_PASSWORD:
+        return False
+    found = _USER_COLON.match(text, at, at_sign)
+    if found is None or _PORT.match(text, found.end(), at_sign):
+        return False
+    if text.find("://", found.end(), at_sign) >= 0:
+        return False
+    return (
+        at_sign + 1 < len(text)
+        and not text[at_sign + 1].isspace()
+        and text[at_sign + 1] not in "/\\?#"
+    )
+
+
+def _url_userinfo(text: str) -> bool:
+    """Whether a ``scheme://`` URL anywhere in ``text`` has a user in front of its host.
+
+    Every ``://`` is read, wherever it sits in the text and whatever key holds the text. The
+    authority after it is read as it would be with every space, tab and line break taken out: it
+    ends at the first ``/``, backslash, ``?`` or ``#``, and an ``@`` in it is a user (``user@host``,
+    ``user:pa ss@host``). A password that holds a ``/`` or a backslash is read as well, from a
+    ``user:`` that opens the authority up to the first ``@``
+    (:func:`_password_holds_delimiters`). Each character is read a bounded number of times however
+    many URLs the text holds: the authority of one ends before the ``://`` of the next."""
+    at_sign = -1
+    start = text.find("://")
+    while start >= 0:
+        at = start + 3
+        if at_sign < at:
+            at_sign = text.find("@", at)
+            if at_sign < 0:
+                return False
+        if (
+            at_sign < _AUTHORITY_RUN.match(text, at).end()
+            or _AUTHORITY_AT.match(text, at)
+            or _USER_PASSWORD_AT.match(text, at)
+            or _password_holds_delimiters(text, at, at_sign)
+        ):
+            return True
+        start = text.find("://", at)
+    return False
+
+
 def _holds_userinfo(text: str) -> bool:
-    """Whether ``text`` holds a URL with a ``user:password@`` part, in the plain form after a
-    scheme and two slashes or in one a URL parser reads as userinfo: behind extra
+    """Whether ``text`` holds a URL with a ``user:password@`` part. Every ``scheme://`` in the text
+    is a URL, wherever it sits and whatever white space its password holds
+    (:func:`_url_userinfo`); a URL parser reads userinfo in more shapes: behind extra
     slashes or a backslash, with one slash or none after a special scheme (``https:user@host``),
     with one slash after any scheme, or with no scheme (``//user@host``); and, after a ``://``,
     a password that holds a ``?`` or a ``#``. One pass over the text, however long its runs of
@@ -125,12 +187,8 @@ def _holds_userinfo(text: str) -> bool:
     length."""
     if "@" not in text:
         return False
-    start = text.find("://")
-    while start >= 0:
-        at = start + 3
-        if _AUTHORITY_AT.match(text, at) or _USER_PASSWORD_AT.match(text, at):
-            return True
-        start = text.find("://", at)
+    if _url_userinfo(text):
+        return True
     for token in _URL_END.split(text):
         if "@" in token:
             found = _HIDDEN_SCHEME.search(token)
@@ -265,22 +323,31 @@ def _folded(key: str) -> str:
     return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKC", unquote(key)).lower())
 
 
-def _entry_holds_user(text: str, host_only: bool) -> bool:
-    """Whether the value of a host (``host_only``) or an address or URL entry has a user in it."""
+def _address_holds_user(text: str) -> bool:
+    """Whether ``text``, read as an address, has a user in front of its host: an ``@`` that a
+    colon, a slash or a backslash comes before (``user:password@host``). ``git@host:path``, an
+    e-mail address and an image reference with a digest (``name:1.0@sha256:...``) have none."""
     at = text.find("@")
-    if at < 0 or text.partition(":")[0].lower() in _NO_AUTHORITY_SCHEMES:
-        return False
-    if host_only:
-        return True
-    if _URL_VALUE.match(text):
-        return _holds_userinfo("".join(text.split()))  # a URL, read without its white space
-    if "://" in text or text.startswith(("//", "\\\\")):
-        return False  # the checks of a URL read it
     return (
         at > 0
         and any(mark in text[:at] for mark in ":/\\")
         and not _DIGEST_AFTER_AT.match(text, at + 1)
     )
+
+
+def _entry_holds_user(text: str, host_only: bool) -> bool:
+    """Whether the value of a host (``host_only``) or an address or URL entry has a user in it."""
+    if "@" not in text or text.partition(":")[0].lower() in _NO_AUTHORITY_SCHEMES:
+        return False
+    if host_only:
+        return True
+    if _URL_VALUE.match(text.lstrip()):
+        return _holds_userinfo(text)  # a URL: the checks of a URL read it
+    if "://" in text:
+        # Text that holds a URL, which those checks read wherever it sits; what stands in front
+        # of its first ``://`` is read as an address (``user:password@host https://...``).
+        return _holds_userinfo(text) or _address_holds_user(text.partition("://")[0])
+    return not text.startswith(("//", "\\\\")) and _address_holds_user(text)
 
 
 def holds_host_userinfo(key: Any, value: Any) -> bool:
@@ -315,7 +382,7 @@ def holds_location_userinfo(text: str) -> bool:
     holds one is still the credential in front of the host.
     """
     if _URL_VALUE.match(text):
-        return _holds_userinfo("".join(text.split()))
+        return _holds_userinfo(text)
     return "@" in text[1:]
 
 

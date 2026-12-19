@@ -632,6 +632,82 @@ def test_a_url_with_no_user_under_a_url_like_key_stays(block: dict) -> None:
     assert carried(block, where="test") == block
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        f" https://libuser:Zq9 {_PASSWORD}@minio.library.example/x",
+        f"\nhttps://libuser:Zq9 {_PASSWORD}@minio.library.example/x",
+        f"see https://libuser:Zq9 {_PASSWORD}@minio.library.example/x",
+        f"jdbc:postgresql://libuser:Zq9 {_PASSWORD}@db.library.example/x",
+        f"https://libuser:Zq9 /{_PASSWORD}@minio.library.example/x",
+        f"https://libuser:Zq9\\ {_PASSWORD}@minio.library.example/x",
+        f"https://  libuser:{_PASSWORD}@minio.library.example/x",
+        f"https ://libuser:Zq9{_PASSWORD}@minio.library.example",  # pragma: allowlist secret
+        f"https://a.library.example/x https://libuser:{_PASSWORD}@minio.library.example",
+        f"s3://libuser:Zq9\t{_PASSWORD}@lib-archive/x",  # pragma: allowlist secret
+        "https://lib user@minio.library.example/x",
+    ],
+)
+def test_a_url_anywhere_in_a_text_is_read_without_its_white_space(text: str) -> None:
+    """Every ``scheme://`` in a text is a URL, read without its white space: a password that
+    holds a space, a tab or a slash is the credential in front of the host wherever the URL sits."""
+    from fluid_build.providers._export_safety import publishable
+
+    assert not publishable(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "see https://docs.library.example/guide for details, mail reader@library.example",
+        "Ask reader@library.example, docs: https://docs.library.example/x",
+        "https://example.library:8080/path@x and more",
+        "jdbc:postgresql://h.library.example/db?email=a@b.example",
+        "see https://mastodon.social/@library and https://docs.library.example/x y",
+        "git clone git@github.com:library/loans.git from https://github.com/library/loans",
+        "reader@library.example wrote on https://docs.library.example/a b c",
+        "mailto:reader@library.example or https://docs.library.example",
+    ],
+)
+def test_text_with_urls_that_have_no_user_and_an_address_stays(text: str) -> None:
+    from fluid_build.providers._export_safety import publishable
+
+    assert publishable(text)
+
+
+@pytest.mark.parametrize("key", ["url", "endpointUrl", "address", "uri"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "jdbc:postgresql://h.library.example/db?email=reader@library.example",
+        "see https://docs.library.example/guide, then write to reader@library.example",
+        "git@github.com:library/loans.git (mirror: https://git.library.example/loans)",
+        "https://mastodon.social/@library",
+        "http://[::1]:8080/path@x",
+    ],
+)
+def test_text_that_holds_a_url_with_no_user_stays_under_a_url_like_key(
+    key: str, value: str
+) -> None:
+    assert carried({key: value}, where="test") == {key: value}
+
+
+@pytest.mark.parametrize("key", ["notes", "description", "url", "endpointUrl", "label"])
+def test_a_url_with_a_password_that_holds_white_space_is_left_out_under_any_key(key: str) -> None:
+    block = {
+        key: f"contact the team, then use https://libuser:Zq9 {_PASSWORD}@minio.library.example/x"
+    }
+    assert carried(block, where="test") is DROP
+
+
+@pytest.mark.parametrize("key", ["url", "endpointUrl", "address", "uri"])
+def test_an_address_with_a_password_in_front_of_a_url_is_left_out_under_a_url_like_key(
+    key: str,
+) -> None:
+    value = f"libuser:Zq9/{_PASSWORD}@db.library.example https://x.library.example"
+    assert carried({key: value}, where="test") is DROP
+
+
 def test_a_full_width_key_is_the_key() -> None:
     assert carried({"\uff50\uff41\uff53\uff53\uff57\uff4f\uff52\uff44": "x"}, where="t") is DROP
 
@@ -646,6 +722,10 @@ def test_a_full_width_key_is_the_key() -> None:
         ":///" * 50_000,
         "x:\\" * 50_000 + "@",
         "http:" * 100_000 + "@",
+        "a://" * 200_000 + "@",
+        "https://" + "a " * 300_000 + "@",
+        "https://u:" + "a /" * 200_000 + "@h",
+        "x ://" * 100_000 + "@",
         "https:" * 100_000,
         "//" * 100_000 + "@",
         "https://x.example/" + "?a" * 100_000,
