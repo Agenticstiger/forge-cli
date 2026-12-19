@@ -131,12 +131,12 @@ def test_compatibility_fixtures_export_to_official_opds(fixture_name: str, _expe
 
     rendered = OdpsProvider().render(contract)
     product = rendered["artifacts"]["product"]
-    legacy = product["_legacy"]
 
     assert rendered["opds_version"] == "1.0"
     assert rendered["artifacts"]["version"] == "4.1"
-    assert legacy["dataProductId"] == contract["id"]
-    assert legacy["outputPorts"][0]["id"] == _first_expose_id(contract)
+    assert "_legacy" not in product
+    assert product["details"]["en"]["productID"] == contract["id"]
+    assert product["dataAccess"]["default"]["name"]["en"] == _first_expose_id(contract)
 
 
 @pytest.mark.parametrize(("fixture_name", "_expected_version"), ALL_FIXTURES)
@@ -202,7 +202,7 @@ def test_lineage_fixtures_preserve_input_ports_across_odps_exports(
         api_key="dummy", api_url="https://api.entropy-data.com"
     ).apply(contract, dry_run=True, provider_hint="odps")
     dmm_odps = dmm_result["payload"]
-    official_opds = OdpsProvider().render(contract)["artifacts"]["product"]["_legacy"]
+    official_opds = OdpsProvider().render(contract)["artifacts"]["product"]["x-fluid"]
 
     # ODPS-Bitol v1.0.0 InputPort forbids ``id`` and ``reference``; the
     # identifier travels via ``name`` and the reference is folded into
@@ -227,8 +227,8 @@ def test_lineage_fixtures_preserve_input_ports_across_odps_exports(
         for preview in dmm_result["access_agreements"]
     }
     assert access_edges == set(zip(expected_refs, expected_ids, strict=True))
-    # OdpsProvider (legacy OPDS/Linux Foundation emitter) is a DIFFERENT
-    # provider — keeps its legacy {id, reference} shape. Not part of the
-    # ODPS-Bitol schema contract.
-    assert [port["id"] for port in official_opds["inputPorts"]] == expected_ids
-    assert [port["reference"] for port in official_opds["inputPorts"]] == expected_refs
+    # OdpsProvider (the Linux Foundation emitter) is a DIFFERENT provider: ODPS
+    # v4.1 has no input ports, so the contract's own ``consumes`` entries are
+    # kept whole in ``x-fluid`` and name the same upstream ports and products.
+    assert [consume["exposeId"] for consume in official_opds["consumes"]] == expected_ids
+    assert [consume["productId"] for consume in official_opds["consumes"]] == expected_refs

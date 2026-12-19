@@ -97,7 +97,7 @@ def test_the_odcs_contract_of_a_profile_has_no_columns(tmp_path):
     assert docs["library.circulation.loans.loans"]["schema"]
 
 
-def test_the_odps_port_of_a_profile_is_typed_and_has_no_fields(tmp_path):
+def test_the_odps_port_of_a_profile_is_a_json_file_and_has_no_fields(tmp_path):
     from fluid_build.cli import main
 
     out = tmp_path / "odps.json"
@@ -105,10 +105,11 @@ def test_the_odps_port_of_a_profile_is_typed_and_has_no_fields(tmp_path):
     assert (
         main(["generate", "standard", str(path), "--format", "odps-v4.1", "--out", str(out)]) == 0
     )
-    ports = json.loads(out.read_text(encoding="utf-8"))["product"]["_legacy"]["outputPorts"]
-    port = next(p for p in ports if p["id"] == "loans_profile")
-    assert port["type"] == "data_profile"
-    assert port["schema"]["fields"] == []
+    access = json.loads(out.read_text(encoding="utf-8"))["product"]["dataAccess"]
+    port = access["loans_profile"]
+    assert port["outputPortType"] == "file"
+    assert port["format"] == "JSON"
+    assert "schema" not in port
 
 
 @pytest.mark.parametrize(
