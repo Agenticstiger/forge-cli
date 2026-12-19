@@ -270,7 +270,7 @@ class TestSpecBundle:
         assert spec["governance"]["location"] == "team-a@eu"
 
     def test_a_top_level_key_that_names_a_secret_is_left_out(self):
-        spec = self._spec(api_key="library-desk-9")
+        spec = self._spec(api_key="library-desk-9")  # pragma: allowlist secret
 
         assert "api_key" not in spec and "library-desk-9" not in repr(spec)
 
@@ -279,7 +279,7 @@ class TestSpecBundle:
 
         contract = _contract(
             builds=[{"id": "ingest", "properties": {"source": dict(self._SOURCE)}}],
-            api_key="library-desk-9",
+            api_key="library-desk-9",  # pragma: allowlist secret
         )
         before = copy.deepcopy(contract)
 
