@@ -22,6 +22,7 @@ import json
 from typing import Any, Dict, Mapping
 
 from fluid_build.providers._export_safety import DROP, report_left_out, strip_internal
+from fluid_build.providers.common.codegen_utils import _stringify_keys
 
 
 def published(value: Any, where: str, *, in_location: bool = False) -> Any:
@@ -48,21 +49,14 @@ def sendable(contract: Mapping[str, Any]) -> Mapping[str, Any]:
     return kept
 
 
-def _text_keys(value: Any) -> Any:
-    """``value`` with every mapping key as text: YAML allows ``1: a``, and JSON cannot sort a
-    mix of numbers and text."""
-    if isinstance(value, dict):
-        return {str(key): _text_keys(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_text_keys(item) for item in value]
-    return value
-
-
 def _stringify_implementation(check: Any) -> None:
     """In place: a quality check's dict or list ``implementation`` becomes JSON text."""
     if isinstance(check, dict) and isinstance(check.get("implementation"), (dict, list)):
         check["implementation"] = json.dumps(
-            _text_keys(check["implementation"]), sort_keys=True, ensure_ascii=False, default=str
+            _stringify_keys(check["implementation"]),
+            sort_keys=True,
+            ensure_ascii=False,
+            default=str,
         )
 
 
