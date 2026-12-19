@@ -54,9 +54,11 @@ PYPROJECT = REPO_ROOT / "pyproject.toml"
 #: both real ci.yml sites were deleted.
 _MIN_DIRECT_ASSERTED = 5
 # Four before the Snowflake jobs left integration.yml (they installed the snowflake
-# extra, which brings dbt); the three that remain are ci.yml's credential-pairing job,
-# integration.yml's bigquery-integration and integration-live.yml's live-integration.
-_MIN_EXTRAS_ASSERTED = 3
+# extra, which brings dbt), three until ci.yml's credential-pairing job moved to a
+# hash-locked install (its lock pins dbt-core below 2.0, see
+# tests/test_ci_credential_pairing_lock.py); the two that remain are integration.yml's
+# bigquery-integration and integration-live.yml's live-integration.
+_MIN_EXTRAS_ASSERTED = 2
 
 
 @pytest.fixture(scope="module")
@@ -119,7 +121,7 @@ class TestTheRepoHoldsTheInvariant:
         """The gap no previous attempt could see.
 
         ``pip install -e ".[dev,gcp]"`` pulls dbt-bigquery -- and so
-        dbt-core -- with no dbt token anywhere on the line. Three live
+        dbt-core -- with no dbt token anywhere on the line. Two live
         jobs are spelled that way, so a scanner that only reads the
         command line was never enforcing what this file claims.
         """
