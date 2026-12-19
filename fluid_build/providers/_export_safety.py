@@ -86,9 +86,9 @@ _SLASHES = re.compile(r"[/\\]*")
 #: The user and the colon after it, right after a ``://`` (white space may follow the ``://``).
 #: A colon that white space follows ends a word of prose, not a user, and a bracket opens the
 #: address of an IPv6 host (``[::1]:8080``).
-_USER_COLON = re.compile(r"\s*[^\s/\\@:?#\[\]]+:(?!\s)")
+_USER_COLON = re.compile(r"\s*([^\s/\\@:?#\[\]]+)\s*:(?!\s)")
 #: ``8080`` after a host's colon, then a path, white space, a mark of punctuation or the end: a
-#: port, not a password.
+#: port, not a password, when a host stands before the colon (:func:`_looks_like_host`).
 _PORT = re.compile(r"\d{1,5}(?=[\s/\\?#;,.)\]}>\"']|$)")
 #: The longest text read between a URL's colon and the ``@`` after it: past it the ``@`` belongs
 #: to prose that follows the URL.
@@ -144,6 +144,13 @@ def _ends(pattern: "re.Pattern[str]", token: str) -> Iterable[int]:
     return (match.end() for match in pattern.finditer(token))
 
 
+def _looks_like_host(name: str) -> bool:
+    """Whether ``name``, the word before a colon, is a host: it holds a dot (``api.example.com``,
+    ``10.0.0.5``) or is ``localhost``. Any other name is a user, whatever digits follow its
+    colon: ``libuser:2024 Qx7@host`` is a password that starts with digits, not a port."""
+    return "." in name or name.lower() == "localhost"
+
+
 def _password_holds_delimiters(text: str, at: int, at_sign: int) -> bool:
     """Whether the text between ``at``, just after a ``://``, and the ``@`` at ``at_sign`` is a
     user and a password that holds white space, a ``/`` or a backslash (``user:pa ss@host``,
@@ -152,7 +159,9 @@ def _password_holds_delimiters(text: str, at: int, at_sign: int) -> bool:
     if at_sign - at > _MAX_PASSWORD:
         return False
     found = _USER_COLON.match(text, at, at_sign)
-    if found is None or _PORT.match(text, found.end(), at_sign):
+    if found is None:
+        return False
+    if _looks_like_host(found.group(1)) and _PORT.match(text, found.end(), at_sign):
         return False
     if text.find("://", found.end(), at_sign) >= 0:
         return False
