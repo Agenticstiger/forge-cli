@@ -88,10 +88,14 @@
   verbatim, so a connection string, a password or a signed link in one of them reached every
   export and every catalog push. Each exporter now reads those fields by the rules of the
   rest of the export: an item of a list that holds a credential (a custom property, a role,
-  a server, a quality check) is left out whole; so is a `{property, value}` pair (or
-  `name`, `key`) whose name is a secret, as `dbPassword: ...` would be; the places of an
-  imported server are read as a binding's `location` is; and what holds no credential is
-  written as it was, in the same place and order.
+  a server, a quality check) is left out whole; so is a custom property (`{property,
+  value}`, or `name`, `key`) whose name is a secret, as `dbPassword: ...` would be, while a
+  column or a parameter that holds such a name and a value beside other keys loses only
+  its value; the places of an imported server are read as a binding's `location` is; and
+  what holds no credential is written as it was, in the same place and order. The same
+  holds for an imported document's quality checks, its description object and the
+  extensions an import keeps. A key whose name ends in a connection word
+  (`oracleConnection`, `connectString`, `db_dsn`) is left out like `connection`.
 
 ### Upgrade notes
 
