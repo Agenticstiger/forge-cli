@@ -181,6 +181,8 @@ dimensions:
     validate_args = Namespace(path=str(output_path))
     assert run_validate_command(validate_args, logging.getLogger("test")) == 0
 
+    # The commands below run in the test's own folder: each keeps its run id under its working
+    # directory, and the repository's would be left with one.
     repo_root = Path(__file__).resolve().parents[1]
     env = os.environ.copy()
     env["PYTHONPATH"] = str(repo_root)
@@ -195,7 +197,7 @@ dimensions:
             "--out",
             str(plan_path),
         ],
-        cwd=repo_root,
+        cwd=tmp_path,
         env=env,
         capture_output=True,
         text=True,
@@ -217,7 +219,7 @@ dimensions:
             "--dry-run",
             "--yes",
         ],
-        cwd=repo_root,
+        cwd=tmp_path,
         env=env,
         capture_output=True,
         text=True,

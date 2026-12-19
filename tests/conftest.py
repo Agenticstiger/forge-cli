@@ -54,18 +54,13 @@ for name in sys.argv[1:]:
 
 
 def pytest_configure(config):
-    """Install the suite's DuckDB extensions in the xdist controller (see above), and make the
-    folder in which every process of the run notes when each of its tests ran."""
+    """Install the suite's DuckDB extensions in the xdist controller (see above)."""
     _install_duckdb_extensions_before_workers(config)
-    if not hasattr(config, "workerinput"):
-        config.stash[_TIMELINE] = tempfile.mkdtemp(prefix="fluid-test-timeline-")
 
 
 def pytest_configure_node(node):
-    """xdist: tell each worker where the controller keeps the timeline."""
-    folder = node.config.stash.get(_TIMELINE, None)
-    if folder:
-        node.workerinput["fluid_test_timeline"] = folder
+    """xdist: tell each worker where the controller keeps the run's timeline."""
+    node.workerinput["fluid_test_timeline"] = _timeline_for(node.config)
 
 
 def _install_duckdb_extensions_before_workers(config) -> None:
@@ -730,6 +725,15 @@ _timeline_files: "dict[str, object]" = {}
 _TIMELINE_SLACK_NS = 50_000_000
 
 
+def _timeline_for(config) -> str:
+    """The controller's timeline folder, made on first use (the first worker's start, or the
+    start of a run with no workers)."""
+    folder = config.stash.get(_TIMELINE, None)
+    if folder is None:
+        folder = config.stash[_TIMELINE] = tempfile.mkdtemp(prefix="fluid-test-timeline-")
+    return folder
+
+
 def _timeline_folder(config) -> "str | None":
     workerinput = getattr(config, "workerinput", None)
     if workerinput is not None:
@@ -798,6 +802,7 @@ _FLUID_AT_START = pytest.StashKey["dict[str, tuple]"]()
 def pytest_sessionstart(session):
     """Note ``.fluid`` of the directory the run started in, once, in the controlling process."""
     if not os.environ.get("PYTEST_XDIST_WORKER"):
+        _timeline_for(session.config)
         session.config.stash[_FLUID_AT_START] = (
             os.getcwd(),
             _fluid_dir_state(os.getcwd(), every_file=True),
