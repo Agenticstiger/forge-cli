@@ -456,11 +456,15 @@ class SnowflakeIacPlugin:
         """The data sources the module reads, one part per module, merged by ``merge_data``:
         the account's region, when an expose declares one (``data.snowflake_current_account``
         with a postcondition that fails the plan when the account is in another region,
-        ``snowflake_region.py``). The module looks up no container."""
+        ``snowflake_region.py``), and each role a grant, mask or row filter names
+        (``data.snowflake_account_roles`` with a postcondition that fails the plan when the
+        role does not exist, :func:`snowflake_governance.role_checks`). The module looks up no
+        container."""
         from .snowflake_region import emit_account_data, merge_data
 
         return merge_data(
             emit_account_data(contract),
+            _role_checks(contract),
         )
 
     def credential_env(self, env: Mapping[str, str]) -> Dict[str, str]:
@@ -676,10 +680,12 @@ class SnowflakeIacPlugin:
 
         One explainer per module, each ``(output) -> refusal or None``. Each matches only its
         own check's words, so at most one answers and their order does not matter; the first
-        answer is returned. The region check (``snowflake_region.py``) is the first."""
+        answer is returned. The region check (``snowflake_region.py``) is the first, the role
+        check (:func:`snowflake_governance.missing_role_failure`) the second. Each answers only
+        when its check is the plan's only error, so a plan that failed both is shown whole."""
         from .snowflake_region import explain_region_failure
 
-        explainers = (explain_region_failure,)
+        explainers = (explain_region_failure, snowflake_governance.missing_role_failure)
         for explain in explainers:
             refusal = explain(output or "")
             if refusal is not None:
@@ -1642,6 +1648,13 @@ def _refuse_incomplete_object(at: str, grant: Mapping[str, Any], object_type: st
     )
 
 
+def _legacy_role(role: Any) -> str:
+    """The role a ``security.access_control.grants[]`` entry grants to, as the provider reads
+    its ``account_role_name``: its quotes off, its case kept."""
+    parts = _object_parts(role)
+    return parts[0] if len(parts) == 1 else str(role)
+
+
 def _refuse_grant_twice(
     at: str,
     grant: Mapping[str, Any],
@@ -1654,8 +1667,7 @@ def _refuse_grant_twice(
     provider reads it (its quotes off, its case kept)."""
     key = _declared_key(object_type, parts)
     held = declared.get(key) if key else None
-    role_parts = _object_parts(grant.get("role"))
-    role = role_parts[0] if len(role_parts) == 1 else str(grant.get("role"))
+    role = _legacy_role(grant.get("role"))
     privilege = str(grant.get("privilege")).strip().upper()
     if held is None or privilege not in held[1].get(role, ()):
         return
@@ -1768,7 +1780,6 @@ def _emit_governance(
     same relation would replace the first one's policies, so it is refused.
     """
     binding = exposure.get("binding") or {}
-    schema_cols = (exposure.get("contract") or {}).get("schema") or []
     is_table = (
         emitted is not None
         and emitted.kind == "snowflake_table"
@@ -1778,11 +1789,7 @@ def _emit_governance(
         contract,
         exposure,
         index,
-        columns=[
-            (str(col.get("name")), _sf_type(col.get("type")))
-            for col in schema_cols
-            if isinstance(col, Mapping) and col.get("name")
-        ],
+        columns=_governance_columns(exposure),
         table=emitted.name if emitted else str((binding.get("location") or {}).get("table") or ""),
         is_table=is_table,
     )
@@ -1807,6 +1814,47 @@ def _emit_governance(
         db_key=emitted.db_key,
         sc_key=emitted.sc_key,
     )
+
+
+def _governance_columns(exposure: Mapping[str, Any]) -> List[Tuple[str, str]]:
+    """The expose's ``(column, Snowflake type)`` pairs, in declared order."""
+    schema_cols = (exposure.get("contract") or {}).get("schema") or []
+    return [
+        (str(col.get("name")), _sf_type(col.get("type")))
+        for col in schema_cols
+        if isinstance(col, Mapping) and col.get("name")
+    ]
+
+
+def _role_checks(contract: Mapping[str, Any]) -> Dict[str, Any]:
+    """:func:`snowflake_governance.role_checks` for every role the contract names."""
+    cid = safe_ident(contract.get("id") or contract.get("name") or "product")
+    return snowflake_governance.role_checks(cid, _named_roles(contract))
+
+
+def _named_roles(contract: Mapping[str, Any]) -> set[str]:
+    """Every role the module grants to, or whose reads a mask or row filter covers: the roles
+    of what :func:`_emit_governance` compiles for each Snowflake expose, and of each
+    ``security.access_control.grants[]`` entry :func:`_emit_grants` writes. A contract the
+    emitter refuses is refused by :meth:`SnowflakeIacPlugin.emit` first."""
+    roles: set[str] = set()
+    for index, exposure in enumerate(contract.get("exposes") or []):
+        binding = exposure.get("binding") or {}
+        if not is_cloud(binding, "snowflake"):
+            continue
+        spec = snowflake_governance.compile_governance(
+            contract,
+            exposure,
+            index,
+            columns=_governance_columns(exposure),
+            table=str((binding.get("location") or {}).get("table") or ""),
+        )
+        roles.update(spec.roles)
+    access = (contract.get("security") or {}).get("access_control") or {}
+    for grant in access.get("grants") or []:
+        if isinstance(grant, Mapping) and grant.get("role") and grant.get("privilege"):
+            roles.add(_legacy_role(grant["role"]))
+    return roles
 
 
 def _claim_relation(
