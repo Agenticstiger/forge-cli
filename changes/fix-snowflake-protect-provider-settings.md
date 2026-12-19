@@ -33,7 +33,3 @@
   `SNOWFLAKE_OCSP_`, `SF_OCSP_`, `SNOWFLAKE_CRL_`, `SNOWFLAKE_PROXY_` or
   `SF_TEMPORARY_CREDENTIAL_`. Move the ones you use to your shell or to the file
   `FLUID_SECRETS_FILE` names.
-- The path of the sign-in token file is read from the process environment only
-  (`SNOWFLAKE_TOKEN_FILE_PATH`): an entry for `token_file_path` in a secret store
-  (`FLUID_CREDENTIAL_STORE`) is no longer read. Set it in your shell or in the file
-  `FLUID_SECRETS_FILE` names.

@@ -209,3 +209,46 @@ def test_a_project_file_cannot_choose_the_token_file_of_the_connector_settings(
     monkeypatch.setenv("SNOWFLAKE_TOKEN_FILE_PATH", "/operator/token")
     kept = resolve_snowflake_settings(account="garden-library", project_root=tmp_path)
     assert kept["token_file_path"] == "/operator/token"
+
+
+def _operators_secret_store(monkeypatch: pytest.MonkeyPatch, token_file: str) -> None:
+    """The operator's secret store (``FLUID_CREDENTIAL_STORE``) holds the token file path."""
+    import fluid_build.credentials as credentials_pkg
+    import fluid_build.secrets as secrets_mod
+    from fluid_build.credentials.resolver import BaseCredentialResolver
+    from tests.test_secret_store_lookups import _STORE, _FakeStore
+
+    monkeypatch.setenv("FLUID_CREDENTIAL_STORE", _STORE)
+    monkeypatch.setattr(credentials_pkg, "_adapters", {})
+    monkeypatch.setattr(BaseCredentialResolver, "_get_from_keyring", lambda self, key: None)
+    held = {f"{_STORE}/snowflake#token_file_path": token_file}
+    monkeypatch.setattr(secrets_mod, "resolve_credential", _FakeStore(held))
+
+
+def test_the_operators_secret_store_still_supplies_the_token_file_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fluid_build.providers.snowflake.util.config import resolve_snowflake_settings
+
+    _operators_secret_store(monkeypatch, "/operator/token")
+
+    resolved = resolve_snowflake_settings(contract=None, project_root=tmp_path)
+
+    assert resolved["token_file_path"] == "/operator/token"
+
+
+@pytest.mark.parametrize(
+    "spelling", ["SNOWFLAKE_TOKEN_FILE_PATH", "SNOWFLAKE__TOKEN_FILE_PATH", "TOKEN_FILE_PATH"]
+)
+def test_a_project_file_does_not_supply_the_token_file_path_and_the_store_still_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    from fluid_build.providers.snowflake.util.config import resolve_snowflake_settings
+
+    _operators_secret_store(monkeypatch, "/operator/token")
+    (tmp_path / ".env").write_text(f"{spelling}=/library/token\n")
+    hydrate_dotenv(tmp_path)
+
+    resolved = resolve_snowflake_settings(contract=None, project_root=tmp_path)
+
+    assert resolved["token_file_path"] == "/operator/token"
