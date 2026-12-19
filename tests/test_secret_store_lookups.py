@@ -189,11 +189,13 @@ class TestVerifyLocalContract:
         # The settings still reach the Snowflake check ...
         assert seen.get("account") == "acme-eu"
         # ... and each key neither the environment (account) nor the contract
-        # (database, schema) supplies costs one lookup, not two.
-        supplied = {"account", "database", "schema"}
+        # (database, schema) supplies costs one lookup, not two. The file a sign-in token is
+        # read from comes from the process environment only, so the store is never asked for it.
+        supplied = {"account", "database", "schema", "token_file_path"}
         assert sorted(fake.references) == sorted(
             f"{_STORE}/snowflake#{k}" for k in _SNOWFLAKE_KEYS if k not in supplied
         )
+        assert f"{_STORE}/snowflake#token_file_path" not in fake.references
 
 
 class TestResolverAsksEachStoreOnce:
