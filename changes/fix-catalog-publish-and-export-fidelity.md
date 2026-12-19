@@ -188,8 +188,9 @@
 
 - A URL that holds a user and no password (`ssh://git@host/repo.git`) is left out of published
   documents, as one that holds a password is, and so is a URL value (under a `url` key or in a
-  location) whose query holds an `@`, such as an e-mail parameter. Each leaves out a value that holds
-  no credential.
+  location) whose query holds an `@`, such as an e-mail parameter, and so is free text that holds a URL
+  with a host that has no dot, a port and, later, an `@` (`redis://redis:6379; contact @platform-team`).
+  Each leaves out a value that holds no credential.
 - Publishing to OpenMetadata 2.1.x fails on the first table request (HTTP 400), as it does before
   this change: the table body names no database schema, carries a fully qualified name, and writes
   custom properties the server does not know. The dry run lists these requests as the publish
