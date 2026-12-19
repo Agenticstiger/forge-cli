@@ -9,6 +9,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 
 def _make_init_args(**overrides):
     defaults = dict(

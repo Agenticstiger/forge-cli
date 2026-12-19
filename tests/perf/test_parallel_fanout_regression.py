@@ -59,6 +59,8 @@ from fluid_build.copilot.schemas.stage_outputs import (
 )
 from fluid_build.copilot.store.backends.null import NullBackend
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 # Per-stub sleep. 100 ms is large enough to exceed
 # ThreadPoolExecutor scheduling latency on every CI runner we care
 # about, and small enough that the whole test stays sub-second.

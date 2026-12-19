@@ -49,8 +49,8 @@ def normalize_version(value: Any) -> str:
     if version not in SUPPORTED_VERSIONS:
         supported = ", ".join(v.lstrip("v") for v in SUPPORTED_VERSIONS)
         raise OdcsVersionError(
-            f"ODCS version {str(value)[:40]!r} is not one the exporter writes (supported: {supported}); "
-            f"the default is {DEFAULT_VERSION.lstrip('v')}"
+            f"ODCS version {str(value)[:40]!r} is not one the exporter writes "
+            f"(supported: {supported})"
         )
     return version
 

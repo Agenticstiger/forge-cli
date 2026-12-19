@@ -18,6 +18,8 @@ from fluid_build.streaming.compiler import compile_contract
 from fluid_build.streaming.policy import CONTEXT_ALLOWLIST_ENV, FlinkPolicyError
 from fluid_build.streaming.runtime import Kubectl
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 
 def test_generate_command_registered_and_emits_artifacts(contract, tmp_path):
     source = tmp_path / "contract.fluid.yaml"

@@ -27,6 +27,12 @@ Provenance of the vendored file:
 * sha256: ``7f6a1cb0ad1e22fb24d8cdab94d0aa11113206f76981e016d907ab0bdd00a66e``,
   pinned by ``tests/test_odps_vendored_schema.py``
 
+``opds-schema-v4.2.0.json`` is the schema of ODPS 4.2, vendored the same way:
+
+* URL: https://opendataproducts.org/v4.2/schema/odps.json (fetched 2026-12-18)
+* sha256: ``c34b7f0f6083384c1fd461649b31b7330504cbce97915f5bb820a5ebe37aee19``, pinned by
+  ``tests/test_odps_vendored_schema.py``
+
 Documents are checked with format checking on (``uri``, ``email``, ``date``).
 Vendoring — rather than fetching the schema over the network at validation
 time — keeps validation deterministic, offline-capable, and pinned to a known
@@ -209,9 +215,10 @@ def _basic_validation(opds_data: Dict[str, Any], version: str) -> Tuple[bool, Op
     """
     errors = []
 
-    # Check for required top-level fields based on OPDS v4.1 schema
-    if version == "4.1":
-        # OPDS v4.1 uses nested structure: schema, version, product
+    # Check for required top-level fields based on the OPDS v4.1 schema, whose
+    # ``product.details`` structure 4.2 keeps
+    if version in ("4.1", "4.2"):
+        # OPDS v4.1 and v4.2 use nested structure: schema, version, product
         if "product" in opds_data:
             product = opds_data["product"]
 

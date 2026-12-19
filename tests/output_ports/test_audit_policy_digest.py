@@ -18,8 +18,12 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Mapping
 
+import pytest
+
 from fluid_build.output_ports.mcp.policy import OutputPortPolicy
 from fluid_build.output_ports.mcp.server import OutputPortMcpServer
+
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
 
 _EXPOSE: Dict[str, Any] = {"exposeId": "demo", "kind": "table"}
 

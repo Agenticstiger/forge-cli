@@ -42,7 +42,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from fluid_build.observability.secret_key_names import (  # noqa: F401  (re-exported)
     is_secret_key,
@@ -54,12 +54,15 @@ from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
 # quality mapper: both standards name the same dimensions, so one table serves.
 from fluid_build.providers.odcs.mappers.quality import _DQ_LIBRARY_METRICS
 from fluid_build.util.contract import (
+    expose_contract_id,
     get_contract_version,
     get_expose_binding,
     get_expose_contract,
     get_expose_location,
     get_expose_versions,
 )
+
+from .versions import OpdsVersionError, at_least, normalize_version, schema_url
 
 #: Where the ODPS v4.1 specification publishes its JSON Schema. It serves the vendored
 #: ``opds-schema-v4.1.0.json`` byte for byte (``tests/test_odps_vendored_schema.py`` pins its
@@ -130,6 +133,12 @@ _LF_STATUS_ENUM = (
     "retired",
 )
 _LF_FORMAT_ENUM = ("TOON", "JSON", "XML", "CSV", "Excel", "zip", "plain text", "GraphQL", "MCP")
+#: ODPS 4.2 adds JSONL and Parquet.
+_LF_FORMAT_ENUM_4_2 = (
+    "TOON", "JSON", "JSONL", "XML", "CSV", "Excel", "Parquet", "zip", "plain text", "GraphQL", "MCP",
+)  # fmt: skip
+#: The compression values ODPS 4.2 names for a data access item.
+_LF_COMPRESSIONS = ("none", "gzip", "zstd")
 
 # FLUID status vocabulary → LF status enum. Anything unmapped lands on
 # ``_LF_DEFAULT_STATUS`` (``production`` — the LF v4.1 default for shipped
@@ -188,9 +197,10 @@ _LF_FORMAT_MAP = {
     "mcp": "MCP",
     "toon": "TOON",
 }
-# Parquet, Avro, ORC, Delta, Iceberg and SQL have no ODPS ``format`` value, so
-# the data access item leaves ``format`` out for them. Writing JSON for a
-# Parquet file would be false.
+# Parquet (before ODPS 4.2), Avro, ORC, Delta, Iceberg and SQL have no ODPS ``format`` value,
+# so the data access item leaves ``format`` out for them. Writing JSON for a Parquet file
+# would be false.
+_LF_FORMAT_MAP_4_2 = {**_LF_FORMAT_MAP, "jsonl": "JSONL", "ndjson": "JSONL", "parquet": "Parquet"}
 
 
 def _map_lf_status(value: Optional[str]) -> str:
@@ -200,17 +210,45 @@ def _map_lf_status(value: Optional[str]) -> str:
     return _LF_STATUS_MAP.get(str(value).strip().lower(), _LF_DEFAULT_STATUS)
 
 
-def _map_lf_format(value: Optional[str]) -> Optional[str]:
-    """Map a FLUID/binding format to the ODPS v4.1 ``format`` enum, or ``None``
-    when the enum has no value for it."""
+def _map_lf_format(value: Optional[str], v4_2: bool = False) -> Optional[str]:
+    """Map a FLUID/binding format to the ODPS ``format`` enum (4.2's with ``v4_2``), or
+    ``None`` when the enum has no value for it."""
     if not value:
         return None
     key = str(value).strip().lower()
     # Honour values already inside the enum (case-insensitive).
-    for canonical in _LF_FORMAT_ENUM:
+    for canonical in _LF_FORMAT_ENUM_4_2 if v4_2 else _LF_FORMAT_ENUM:
         if canonical.lower() == key:
             return canonical
-    return _LF_FORMAT_MAP.get(key)
+    return (_LF_FORMAT_MAP_4_2 if v4_2 else _LF_FORMAT_MAP).get(key)
+
+
+def _compression_of(binding: Mapping[str, Any]) -> Optional[str]:
+    """The compression of the data a binding states (``compression`` on the binding or in its
+    ``properties``), when it is one ODPS 4.2 names (none, gzip, zstd); ``None`` otherwise."""
+    properties = binding.get("properties")
+    candidates = (
+        binding.get("compression"),
+        properties.get("compression") if isinstance(properties, Mapping) else None,
+    )
+    for candidate in candidates:
+        if isinstance(candidate, str) and candidate.strip().lower() in _LF_COMPRESSIONS:
+            return candidate.strip().lower()
+    return None
+
+
+def _unique_key(key: str, taken: set) -> str:
+    """``key``, or ``key-2``, ``key-3`` ... when ``taken`` holds it; the result is added to ``taken``."""
+    unique, n = key, 2
+    while unique in taken:
+        unique, n = f"{key}-{n}", n + 1
+    taken.add(unique)
+    return unique
+
+
+def _json_pointer_part(key: str) -> str:
+    """``key`` as one part of a JSON pointer inside a URI reference."""
+    return quote(key.replace("~", "~0").replace("/", "~1"), safe="-._~")
 
 
 # ODPS v4.1 data-quality dimensions (``$defs.DQDimension.dimension``).
@@ -870,9 +908,9 @@ def _env_legacy_opds(canonical_var: str, legacy_var: str, default: str) -> str:
 
 class OdpsProvider(BaseProvider):
     """
-    ODPS v4.1 (Open Data Product Specification) exporter — LF / ODPI.
+    ODPS (Open Data Product Specification) exporter, v4.1 or v4.2 (LF / ODPI).
 
-    This provider converts FLUID contracts into ODPS v4.1 (LF/ODPI) JSON
+    This provider converts FLUID contracts into ODPS (LF/ODPI) JSON
     format, enabling integration with data catalogs, governance platforms,
     and ecosystem tools that support the ODPS standard.
 
@@ -883,7 +921,7 @@ class OdpsProvider(BaseProvider):
     metadata keys, so the legacy string is preserved.
 
     Features:
-    - Full ODPS v4.1 compliance
+    - Full ODPS v4.1 and v4.2 compliance
     - Rich metadata extraction from FLUID contracts
     - Support for batch processing of multiple contracts
     - Comprehensive governance and lineage information
@@ -891,7 +929,14 @@ class OdpsProvider(BaseProvider):
     - Extensible metadata preservation under x-fluid namespace
     """
 
-    def __init__(self):
+    def __init__(self, version: Optional[str] = None, odcs_version: Optional[str] = None):
+        """``version`` is the ODPS version to write (``4.1`` or ``4.2``): the one asked for,
+        else ``ODPS_VERSION`` from the environment, else ``4.1``. A version asked for that the
+        exporter does not write is an :class:`~.versions.OpdsVersionError`; one the
+        environment names is logged and ``4.1`` is written. ``odcs_version`` is the ODCS version
+        a 4.2 document names for the contract of each data access profile (the default of the
+        ODCS exporter when none is given).
+        """
         super().__init__()
         self.logger = logging.getLogger(f"{__name__}.{self.__class__.__name__}")
 
@@ -921,11 +966,21 @@ class OdpsProvider(BaseProvider):
         # named ``opds_version`` for back-compat with external callers /
         # tests / providers that pin it; ``odps_version`` is exposed as an
         # alias property below.
-        self.opds_version = _env_legacy_opds("ODPS_VERSION", "OPDS_VERSION", "4.1")
-        self.opds_spec_url = "https://github.com/Open-Data-Product-Initiative/v4.1"
+        if version is None:
+            from_env = _env_legacy_opds("ODPS_VERSION", "OPDS_VERSION", "")
+            try:
+                version = normalize_version(from_env) if from_env else None
+            except OpdsVersionError as exc:
+                self.logger.warning("ODPS_VERSION ignored: %s", exc)
+        self.opds_version = normalize_version(version)
+        self.opds_spec_url = f"https://github.com/Open-Data-Product-Initiative/v{self.opds_version}"
         # The URL the specification publishes its schema at, which serves the vendored
-        # ``opds-schema-v4.1.0.json`` byte for byte; not a GitHub page on a moving branch.
-        self.opds_schema_url = ODPS_4_1_SCHEMA_URL
+        # ``opds-schema-v<version>.0.json`` byte for byte; not a GitHub page on a moving branch.
+        self.opds_schema_url = schema_url(self.opds_version)
+        from fluid_build.providers.odcs.versions import normalize_version as odcs_normalize
+
+        # ``3.2.0``, not ``v3.2.0``: ODPS names the version of the standard, not an apiVersion.
+        self.odcs_contract_version = odcs_normalize(odcs_version).lstrip("v")
 
     @property
     def odps_version(self) -> str:
@@ -1102,7 +1157,7 @@ class OdpsProvider(BaseProvider):
                     validation_result = self._validate_opds_artifact(opds_artifact)
                     if not validation_result["valid"]:
                         # No contract text in the log: the errors are in the payload.
-                        self.logger.warning("ODPS v4.1 validation failed")
+                        self.logger.warning("ODPS v%s validation failed", self.opds_version)
                         prefix = (
                             f"{contract.get('id', f'contract_{i}')}: " if len(contracts) > 1 else ""
                         )
@@ -1139,7 +1194,7 @@ class OdpsProvider(BaseProvider):
                 f"{e['contract_id']}: {e['error_type']}: {e['error']}" for e in processing_errors
             )
             raise ProviderError(
-                "ODPS v4.1 export produced no document — "
+                f"ODPS v{self.opds_version} export produced no document: "
                 f"all {len(contracts)} contract(s) failed to map. {detail}".strip()
             )
 
@@ -1228,10 +1283,7 @@ class OdpsProvider(BaseProvider):
                 if details.get(field) in (None, []):
                     details.pop(field, None)
 
-        # Data access: an object keyed by profile name (``default`` first).
-        data_access = self._extract_data_access_methods(contract.get("exposes", []))
-        if data_access:
-            opds_artifact["product"]["dataAccess"] = data_access
+        self._add_data_access(contract, opds_artifact["product"])
 
         # Add optional OPDS sections
         sla_info = self._extract_sla_info(contract)
@@ -1620,48 +1672,107 @@ class OdpsProvider(BaseProvider):
 
         return type_mapping.get(kind_lower, "dataset")
 
-    def _extract_data_access_methods(
+    def _writes(self, minimum: str) -> bool:
+        """Whether this exporter writes ODPS ``minimum`` or a newer version."""
+        try:
+            return at_least(normalize_version(self.opds_version), minimum)
+        except OpdsVersionError:
+            return False
+
+    def _add_data_access(self, contract: Mapping[str, Any], product: Dict[str, Any]) -> None:
+        """Write ``dataAccess`` (an object keyed by profile name, ``default`` first) and, from
+        ODPS 4.2, ``contract``, which names the data contract of each profile."""
+        profiles = self._data_access_profiles(contract.get("exposes", []))
+        data_access = {key: item for key, _expose, item in profiles}
+        if data_access:
+            product["dataAccess"] = data_access
+        if self._writes("4.2"):
+            contracts = self._contract_profiles(contract, profiles)
+            if contracts:
+                product["contract"] = contracts
+
+    def _data_access_profiles(
         self, exposes: List[Mapping[str, Any]]
-    ) -> Dict[str, Dict[str, Any]]:
-        """Data access items from exposes, as ODPS v4.1 writes them: an object
-        keyed by profile name whose values are ``DataAccessItem``.
+    ) -> List[Tuple[str, Mapping[str, Any], Dict[str, Any]]]:
+        """The data access profiles of ``exposes``: each profile's name, the expose it comes
+        from and its ``DataAccessItem``.
 
-        The first expose is ``default`` (ODPS 4.2 requires that key, 4.1 takes
-        any); each further expose is keyed by its id, made unique. A key whose
-        value is empty is left out, and so is an ``accessURL`` that is not a
-        URI (a local path).
+        The first expose is ``default`` (ODPS 4.2 requires that key, 4.1 takes any); each
+        further expose is keyed by its id, made unique. A key whose value is empty is left out,
+        and so is an ``accessURL`` that is not a URI (a local path). ODPS 4.2 requires an
+        ``outputPortType`` on every item, so an expose whose location says none of file, SQL or
+        API has no profile there: the contract does not say what to write.
         """
-        access: Dict[str, Dict[str, Any]] = {}
-
+        v4_2 = self._writes("4.2")
+        profiles: List[Tuple[str, Mapping[str, Any], Dict[str, Any]]] = []
+        taken: set = set()
         for index, expose in enumerate(exposes or []):
-            if not isinstance(expose, dict):
+            built = self._data_access_item(expose, v4_2)
+            if built is None:
                 continue
-            binding = get_expose_binding(expose)
-            if not binding:
-                continue
-            location = get_expose_location(expose)
-            expose_id = _expose_key(expose)
-            if expose_id is not None and sanitize(expose_id) != expose_id:
-                expose_id = None  # an id the checks would change is named by position
+            expose_id, item = built
+            key = "default" if not profiles else (expose_id or f"port{index + 1}")
+            profiles.append((_unique_key(key, taken), expose, item))
+        return profiles
 
-            item: Dict[str, Any] = {
-                "name": {"en": expose_id or "data_access"},
-                "description": {
-                    "en": _description_text(expose.get("description")) or "Data access endpoint"
-                },
-                "outputPortType": self._output_port_type(binding, location),
-                "format": _map_lf_format(binding.get("format") or expose.get("format")),
-                "accessURL": self._access_url(binding, location),
-            }
-            item = {k: v for k, v in item.items() if _present(v)}
+    def _data_access_item(
+        self, expose: Any, v4_2: bool
+    ) -> Optional[Tuple[Optional[str], Dict[str, Any]]]:
+        """The ``DataAccessItem`` of one expose and the id it is named by, or ``None`` when the
+        expose has no profile: it is not a mapping, states no binding, or (ODPS 4.2) says none of
+        file, SQL or API."""
+        if not isinstance(expose, dict):
+            return None
+        binding = get_expose_binding(expose)
+        if not binding:
+            return None
+        location = get_expose_location(expose)
+        expose_id = _expose_key(expose)
+        if expose_id is not None and sanitize(expose_id) != expose_id:
+            expose_id = None  # an id the checks would change is named by position
 
-            key = "default" if not access else (expose_id or f"port{index + 1}")
-            unique, n = key, 2
-            while unique in access:
-                unique, n = f"{key}-{n}", n + 1
-            access[unique] = item
+        port_type = self._output_port_type(binding, location)
+        if v4_2 and port_type is None:
+            return None
+        item: Dict[str, Any] = {
+            "name": {"en": expose_id or "data_access"},
+            "description": {
+                "en": _description_text(expose.get("description")) or "Data access endpoint"
+            },
+            "outputPortType": port_type,
+            "format": _map_lf_format(binding.get("format") or expose.get("format"), v4_2),
+            "accessURL": self._access_url(binding, location),
+        }
+        if v4_2:
+            item["compression"] = _compression_of(binding)
+        return expose_id, {k: v for k, v in item.items() if _present(v)}
 
-        return access
+    def _contract_profiles(
+        self,
+        contract: Mapping[str, Any],
+        profiles: List[Tuple[str, Mapping[str, Any], Dict[str, Any]]],
+    ) -> Dict[str, Dict[str, Any]]:
+        """``product.contract`` of an ODPS 4.2 document: for each data access profile the ODCS
+        data contract of its expose, named by the id the ODCS export gives it. Each item points
+        at its profile by ``contract.$ref``.
+
+        ODPS 4.2 requires the ``default`` profile, so an expose with no contract id (the
+        contract names none to derive it from) leaves the whole block out.
+        """
+        ids: Dict[str, str] = {}
+        for key, expose, _item in profiles:
+            contract_id = expose_contract_id(contract, expose)
+            if contract_id:
+                ids[key] = contract_id
+        if "default" not in ids:
+            return {}
+        by_key = {key: item for key, _expose, item in profiles}
+        for key in ids:
+            by_key[key]["contract"] = {"$ref": f"#/product/contract/{_json_pointer_part(key)}"}
+        return {
+            key: {"id": value, "type": "ODCS", "contractVersion": self.odcs_contract_version}
+            for key, value in ids.items()
+        }
 
     @staticmethod
     def _location_fields(location: Any) -> Dict[str, Any]:

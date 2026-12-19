@@ -437,7 +437,7 @@ def test_the_newest_release_is_not_proposed_while_it_is_under_the_age_hold(monke
 
 def test_a_release_is_proposed_once_it_is_72_hours_old_and_not_a_minute_before(monkeypatch):
     mod = _load_module()
-    shas = _serve(mod, monkeypatch, [_release("v4.1.0", 72), _release("v4.0.0", 24 * 30)])
+    _serve(mod, monkeypatch, [_release("v4.1.0", 72), _release("v4.0.0", 24 * 30)])
     assert mod.get_latest_release_sha("o", "r", "v4.0.0", now=_NOW)["tag"] == "v4.1.0"
     shas = _serve(
         mod,

@@ -80,7 +80,7 @@ _BUILTINS: Tuple[Tuple[str, str, str, str, str, Tuple[str, ...], Tuple[str, ...]
         "odps",
         "fluid_build.providers.odps_standard.provider",
         "BitolOdpsProvider",
-        "Bitol Open Data Product Standard v1.0.0",
+        "Bitol Open Data Product Standard v1.0.0 (default) or v1.1.0",
         "https://github.com/bitol-io/open-data-product-standard",
         ("odps", "odps-bitol"),
         (),
