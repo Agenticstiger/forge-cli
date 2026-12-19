@@ -137,15 +137,32 @@ def _checkpoint_in_an_old_run_folder(root: Path) -> None:
     (folder / "checkpoint.json").write_text("{}")
 
 
-def test_a_file_rewritten_in_place_below_a_run_folder_is_seen(tmp_path):
+def test_a_file_rewritten_in_place_below_a_run_folder_fails_the_run_without_naming_a_test(
+    tmp_path,
+):
     # Rewriting a file that exists changes no directory's modification time: only the
-    # file's own is read.
+    # file's own is read, once, when the run ends. The per-test check reads directories.
     _checkpoint_in_an_old_run_folder(tmp_path)
     result = _run(tmp_path, REWRITER)
     assert result.returncode != 0
-    assert "test_rewrites_a_checkpoint_in_place created or changed paths under" in result.stdout
-    assert ".fluid/agents/run/checkpoint.json" in result.stdout
-    assert "test_bystander created or changed" not in result.stdout
+    report = result.stdout + result.stderr
+    assert "The run created or changed paths under" in report
+    assert ".fluid/agents/run/checkpoint.json" in report
+    assert "created or changed paths under" not in report.replace("The run created", "")
+
+
+def test_the_check_around_each_test_reads_directories_not_every_file(tmp_path):
+    # It runs twice for each of tens of thousands of tests: a `.fluid` of thousands of
+    # files must not cost a `stat` apiece each time.
+    from tests.conftest import _fluid_dir_state
+
+    _checkpoint_in_an_old_run_folder(tmp_path)
+    (tmp_path / ".fluid" / "run-id.txt").write_text("run")
+    nested = str(tmp_path / ".fluid" / "agents" / "run" / "checkpoint.json")
+    top = str(tmp_path / ".fluid" / "run-id.txt")
+    cheap = _fluid_dir_state(str(tmp_path))
+    assert top in cheap and nested not in cheap
+    assert nested in _fluid_dir_state(str(tmp_path), every_file=True)
 
 
 def test_a_parallel_run_sees_a_file_rewritten_in_place_too(tmp_path):

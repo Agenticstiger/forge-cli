@@ -587,14 +587,17 @@ def pytest_runtest_teardown(item, nextitem):
     return result
 
 
-def _fluid_dir_state(root: str) -> "dict[str, tuple]":
-    """Modification time and size of everything under ``<root>/.fluid``: each directory and each file.
+def _fluid_dir_state(root: str, every_file: bool = False) -> "dict[str, tuple]":
+    """Modification times of ``<root>/.fluid``: every directory, and the files directly in it.
 
-    A new file changes its parent directory's modification time, but a file rewritten in
-    place changes no directory: a run's checkpoint rewritten in
-    ``.fluid/agents/<run-id>/...`` went unseen while only the directories and the files at
-    the top of ``.fluid`` were read. Every file is read now. A missing ``.fluid`` is one
-    ``stat``.
+    A new or changed file changes its parent directory's modification time, so the
+    directories show every file written below them. A file rewritten in place changes no
+    directory, so the files at the top of ``.fluid`` (``run-id.txt``, ``team-memory.yaml``)
+    are read too. That is cheap enough to take twice around every test, and it names the
+    test. With ``every_file`` each file below is read as well, which sees a run's
+    checkpoint rewritten in place under ``.fluid/agents/<run-id>/`` but costs a ``stat`` per
+    file: a checkout whose ``.fluid`` holds thousands of files takes that once per run.
+    A missing ``.fluid`` is one ``stat``.
     """
     top = os.path.join(root, ".fluid")
     try:
@@ -612,7 +615,7 @@ def _fluid_dir_state(root: str) -> "dict[str, tuple]":
                 for entry in entries:
                     if entry.is_dir(follow_symlinks=False):
                         pending.append(entry.path)
-                    else:
+                    elif every_file or folder == top:
                         info = entry.stat(follow_symlinks=False)
                         state[entry.path] = (info.st_mtime_ns, info.st_size)
         except OSError:
@@ -672,7 +675,10 @@ _FLUID_AT_START = pytest.StashKey["dict[str, tuple]"]()
 def pytest_sessionstart(session):
     """Note ``.fluid`` of the directory the run started in, once, in the controlling process."""
     if not os.environ.get("PYTEST_XDIST_WORKER"):
-        session.config.stash[_FLUID_AT_START] = (os.getcwd(), _fluid_dir_state(os.getcwd()))
+        session.config.stash[_FLUID_AT_START] = (
+            os.getcwd(),
+            _fluid_dir_state(os.getcwd(), every_file=True),
+        )
 
 
 def pytest_sessionfinish(session, exitstatus):
@@ -680,13 +686,15 @@ def pytest_sessionfinish(session, exitstatus):
 
     One serial test is named by ``_no_write_into_the_working_directory``. With xdist the
     workers share the directory, so the run is compared as a whole instead: it reports once
-    and lists the paths, without blaming a test that happened to run at the same time.
+    and lists the paths, without blaming a test that happened to run at the same time. The
+    whole-run comparison reads every file, so a file rewritten in place below a run folder
+    is reported here, with no test named: the per-test check reads only directories.
     """
     noted = session.config.stash.get(_FLUID_AT_START, None)
     if noted is None or os.environ.get("PYTEST_XDIST_WORKER"):
         return
     root, before = noted
-    after = _fluid_dir_state(root)
+    after = _fluid_dir_state(root, every_file=True)
     if after == before:
         return
     touched = sorted(
