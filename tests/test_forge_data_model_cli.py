@@ -121,7 +121,10 @@ def test_from_intent_rejects_wrong_file_type(tmp_path, capsys):
     assert "intent files must be YAML or JSON" in capsys.readouterr().out
 
 
-def test_forge_data_model_from_intent_writes_contract_and_sidecar(tmp_path):
+def test_forge_data_model_from_intent_writes_contract_and_sidecar(tmp_path, monkeypatch):
+    # The command checkpoints each stage under the working directory's ``.fluid``.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("FLUID_RUN_ID", raising=False)
     intent_path = tmp_path / "intent.yaml"
     intent_path.write_text(
         """
@@ -265,7 +268,9 @@ modeling:
     assert not output_path.exists()
 
 
-def test_forge_data_model_no_emit_model_doc_keeps_sidecar(tmp_path):
+def test_forge_data_model_no_emit_model_doc_keeps_sidecar(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("FLUID_RUN_ID", raising=False)
     intent_path = tmp_path / "intent.yaml"
     intent_path.write_text(
         """

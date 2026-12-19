@@ -588,12 +588,13 @@ def pytest_runtest_teardown(item, nextitem):
 
 
 def _fluid_dir_state(root: str) -> "dict[str, tuple]":
-    """Modification times of ``<root>/.fluid``: every directory, and the files directly in it.
+    """Modification time and size of everything under ``<root>/.fluid``: each directory and each file.
 
-    A new or changed file changes its parent directory's modification time, so the
-    directories show every file written below them. A file rewritten in place changes no
-    directory, so the files at the top of ``.fluid`` (``run-id.txt``, ``team-memory.yaml``)
-    are read too. A missing ``.fluid`` is one ``stat``.
+    A new file changes its parent directory's modification time, but a file rewritten in
+    place changes no directory: a run's checkpoint rewritten in
+    ``.fluid/agents/<run-id>/...`` went unseen while only the directories and the files at
+    the top of ``.fluid`` were read. Every file is read now. A missing ``.fluid`` is one
+    ``stat``.
     """
     top = os.path.join(root, ".fluid")
     try:
@@ -611,7 +612,7 @@ def _fluid_dir_state(root: str) -> "dict[str, tuple]":
                 for entry in entries:
                     if entry.is_dir(follow_symlinks=False):
                         pending.append(entry.path)
-                    elif folder == top:
+                    else:
                         info = entry.stat(follow_symlinks=False)
                         state[entry.path] = (info.st_mtime_ns, info.st_size)
         except OSError:
@@ -620,14 +621,12 @@ def _fluid_dir_state(root: str) -> "dict[str, tuple]":
 
 
 def _strict_cwd_guard() -> bool:
-    """Whether a write into the working directory fails the run (``FLUID_STRICT_CWD_GUARD=1``).
+    """Whether a write into the working directory fails the run.
 
-    Off by default: the guard reports each write as a warning, because tests outside the
-    copilot directory still write checkpoints into the checkout (any test that builds an MCP
-    server or runs a generate command). Turn it on to list them one by one, and when none is
-    left, make it the default.
+    On by default. ``FLUID_STRICT_CWD_GUARD=0`` (or ``false``, ``no``, ``off``) turns it back
+    into a warning for each write, to list the writers of a tree that has some.
     """
-    return os.environ.get("FLUID_STRICT_CWD_GUARD", "").lower() in {"1", "true", "yes"}
+    return os.environ.get("FLUID_STRICT_CWD_GUARD", "").lower() not in {"0", "false", "no", "off"}
 
 
 @pytest.fixture(autouse=True)

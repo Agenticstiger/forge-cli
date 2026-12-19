@@ -93,8 +93,12 @@ def test_pii_classifier_tags_in_place() -> None:
     assert email.get("sensitivity") == "pii"
 
 
-def test_enrichment_and_validator_import_and_run() -> None:
+def test_enrichment_and_validator_import_and_run(tmp_path, monkeypatch) -> None:
     import copy
+
+    # Enrichment writes its run folder under the working directory's ``.fluid``.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("FLUID_RUN_ID", raising=False)
 
     from fluid_build.copilot.enrichment import enrich_contract
     from fluid_build.forge_datamodel.emit.validator import FluidContractValidator

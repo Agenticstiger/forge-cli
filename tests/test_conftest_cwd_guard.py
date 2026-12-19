@@ -14,6 +14,9 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Optional
+
+import pytest
 
 CONFTEST = Path(__file__).with_name("conftest.py")
 
@@ -31,6 +34,16 @@ def test_bystander():
     assert True
 """
 
+REWRITER = """
+def test_rewrites_a_checkpoint_in_place():
+    with open(".fluid/agents/run/checkpoint.json", "w") as handle:
+        handle.write('{"step": 2}')
+
+
+def test_bystander():
+    assert True
+"""
+
 CLEAN = """
 def test_moves_away_first(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
@@ -40,8 +53,9 @@ def test_moves_away_first(tmp_path, monkeypatch):
 
 
 def _run(
-    tmp_path: Path, source: str, *extra: str, strict: bool = True
+    tmp_path: Path, source: str, *extra: str, strict: Optional[str] = None
 ) -> subprocess.CompletedProcess:
+    """Run pytest on ``source`` in ``tmp_path``; ``strict`` is the switch's value (unset: ``None``)."""
     # An outer xdist worker's variables would make the inner run think it is one too.
     env = {
         key: value
@@ -49,10 +63,9 @@ def _run(
         if not key.startswith("PYTEST_XDIST")
         and key not in {"PYTEST_ADDOPTS", "PYTEST_CURRENT_TEST"}
     }
-    if strict:
-        env["FLUID_STRICT_CWD_GUARD"] = "1"
-    else:
-        env.pop("FLUID_STRICT_CWD_GUARD", None)
+    env.pop("FLUID_STRICT_CWD_GUARD", None)
+    if strict is not None:
+        env["FLUID_STRICT_CWD_GUARD"] = strict
     shutil.copy(CONFTEST, tmp_path / "conftest.py")
     (tmp_path / "test_probe.py").write_text(source)
     return subprocess.run(
@@ -98,14 +111,45 @@ def test_a_parallel_run_fails_once_and_blames_no_test(tmp_path):
     assert "created or changed paths under" not in report.replace("The run created", "")
 
 
-def test_without_the_strict_switch_a_write_is_reported_and_the_run_passes(tmp_path):
+@pytest.mark.parametrize("off", ["0", "false", "No", "OFF"])
+def test_with_the_switch_off_a_write_is_reported_and_the_run_passes(tmp_path, off):
     serial_dir = tmp_path / "serial"
     serial_dir.mkdir()
-    result = _run(serial_dir, WRITER, strict=False)
+    result = _run(serial_dir, WRITER, strict=off)
     assert result.returncode == 0, result.stdout
     assert "test_writes_into_the_cwd created or changed paths under" in result.stdout
     parallel_dir = tmp_path / "parallel"
     parallel_dir.mkdir()
-    parallel = _run(parallel_dir, WRITER, "-n", "2", strict=False)
+    parallel = _run(parallel_dir, WRITER, "-n", "2", strict=off)
     assert parallel.returncode == 0, parallel.stdout
     assert "The run created or changed paths under" in parallel.stdout + parallel.stderr
+
+
+def test_the_switch_set_to_one_is_still_strict(tmp_path):
+    result = _run(tmp_path, WRITER, strict="1")
+    assert result.returncode != 0
+    assert "test_writes_into_the_cwd created or changed paths under" in result.stdout
+
+
+def _checkpoint_in_an_old_run_folder(root: Path) -> None:
+    folder = root / ".fluid" / "agents" / "run"
+    folder.mkdir(parents=True)
+    (folder / "checkpoint.json").write_text("{}")
+
+
+def test_a_file_rewritten_in_place_below_a_run_folder_is_seen(tmp_path):
+    # Rewriting a file that exists changes no directory's modification time: only the
+    # file's own is read.
+    _checkpoint_in_an_old_run_folder(tmp_path)
+    result = _run(tmp_path, REWRITER)
+    assert result.returncode != 0
+    assert "test_rewrites_a_checkpoint_in_place created or changed paths under" in result.stdout
+    assert ".fluid/agents/run/checkpoint.json" in result.stdout
+    assert "test_bystander created or changed" not in result.stdout
+
+
+def test_a_parallel_run_sees_a_file_rewritten_in_place_too(tmp_path):
+    _checkpoint_in_an_old_run_folder(tmp_path)
+    result = _run(tmp_path, REWRITER, "-n", "2")
+    assert result.returncode != 0
+    assert ".fluid/agents/run/checkpoint.json" in result.stdout + result.stderr
