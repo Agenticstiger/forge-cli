@@ -9,7 +9,11 @@ Phase-1 identity model:
   through ``snowflake.connector.connect`` reading from environment
   variables (``SNOWFLAKE_ACCOUNT``, ``SNOWFLAKE_USER``,
   ``SNOWFLAKE_PASSWORD``, ``SNOWFLAKE_PRIVATE_KEY_PATH``,
-  ``SNOWFLAKE_WAREHOUSE``, ``SNOWFLAKE_ROLE``).
+  ``SNOWFLAKE_PRIVATE_KEY_PASSPHRASE``, ``SNOWFLAKE_WAREHOUSE``,
+  ``SNOWFLAKE_ROLE``). A key that is protected by a passphrase needs
+  ``SNOWFLAKE_PRIVATE_KEY_PASSPHRASE``, the variable the Snowflake provider,
+  the dbt profile and the catalog read; its value is given to the connector
+  and nothing else: it is not logged and not part of the connection identity.
 * Phase-3 will add OAuth-token passthrough so the caller's identity
   is honoured by Snowflake's row-access policies and column masks.
 
@@ -214,6 +218,9 @@ class SnowflakeDriver(EngineDriver):
             kwargs["password"] = password
         elif private_key_path:
             kwargs["private_key_file"] = private_key_path
+            passphrase = os.environ.get("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE")
+            if passphrase:
+                kwargs["private_key_file_pwd"] = passphrase
         else:
             raise UnsupportedBindingError(
                 "SnowflakeDriver requires SNOWFLAKE_PASSWORD or "
@@ -243,6 +250,8 @@ class SnowflakeDriver(EngineDriver):
             self._schema,
             bool(os.environ.get("SNOWFLAKE_PASSWORD")),
             os.environ.get("SNOWFLAKE_PRIVATE_KEY_PATH"),
+            # Whether one is set, never what it is: the identity is compared and may be shown.
+            bool(os.environ.get("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE")),
         )
 
     @staticmethod

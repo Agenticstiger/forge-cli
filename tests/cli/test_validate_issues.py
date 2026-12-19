@@ -389,13 +389,160 @@ def test_operators_types_markup_and_lower_case_words_are_not_placeholders(run) -
     assert code == 0, doc.get("issues")
 
 
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Surrogate key of the site and run row, built as EDG-<site_id>-<yyyymmdd> from the run.",
+        "Key of the asset-month row, CAP-<route_id or edge_facility_id>-<yyyymm>.",
+        "Identifier of one limit row, <country>-<GP|OC>-v<year>.",
+        "GHG Protocol scope: S1, S2 or S3_C<n>.",
+    ],
+)
+def test_a_key_template_is_not_a_placeholder(description: str) -> None:
+    """A slot joined to literal text is a template the column's values follow, not a gap."""
+    assert not _lint(_contract(description=description), "contract_placeholder_value")
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Write <domain>.<name> here.",
+        "Owned by <your-team>, here.",
+        "Owned by (<team>).",
+        "Key <site_id>-<yyyymmdd> goes here.",
+    ],
+)
+def test_a_stand_in_beside_punctuation_is_still_a_placeholder(description: str) -> None:
+    """A slot with no literal text next to it leaves only punctuation: a gap, not a template."""
+    assert _lint(_contract(description=description), "contract_placeholder_value")
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Served from https://<your-host>/api.",
+        "Lands in s3://<bucket>/raw.",
+        "Role arn:aws:iam::<account-id>:role/x.",
+        "Contact <team>@example.com.",
+        "Reads projects/<project>/datasets.",
+        "Set key=<value> first.",
+        "Owner:<your-team>",
+        "Written by <first name>.<last name>.",
+    ],
+)
+def test_a_stand_in_in_an_address_or_a_path_is_still_a_placeholder(description: str) -> None:
+    """A slot beside ``:``, ``/``, ``@`` or ``=`` is an address or a path, not a key template."""
+    assert _lint(_contract(description=description), "contract_placeholder_value")
+
+
+@pytest.mark.parametrize(
+    "description",
+    ["Version v<major>.<minor> of the row.", "Key EDG-<site id>-<yyyymm>.", "Id <a>-<b>-x."],
+)
+def test_a_template_whose_slots_hold_spaces_or_dots_is_not_a_placeholder(description: str) -> None:
+    assert not _lint(_contract(description=description), "contract_placeholder_value")
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Loan key, built as LN-<branch_id>-<yyyymmdd>, from the loan.",
+        "Key of the loan (LN-<branch_id>-<yyyymmdd>).",
+        'Key of the loan, "LN-<branch_id>".',
+        "Key LN-<branch_id>: the branch that lent the book.",
+        "Key LN-<branch_id>; the date comes next.",
+    ],
+)
+def test_a_key_template_in_quotes_brackets_or_before_a_comma_is_not_a_placeholder(
+    description: str,
+) -> None:
+    """Prose puts quotes, brackets and stops around a word: they are not part of the template."""
+    assert not _lint(_contract(description=description), "contract_placeholder_value")
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ("exposes", 0, "contract", "schema", 0, "businessDefinition"),
+        ("description", "usage"),
+        ("orchestration", "tasks", 0, "docMd"),
+    ],
+)
+def test_a_key_template_in_other_prose_is_not_a_placeholder(parts) -> None:
+    from fluid_build.cli._authoring_lint import _placeholder
+
+    assert _placeholder("Built as LN-<branch_id>-<yyyymmdd>.", parts) is None
+
+
+@pytest.mark.parametrize(
+    ("parts", "value"),
+    [
+        (("id",), "library.<your-product>"),
+        (("metadata", "owner", "team"), "<your-team>-data"),
+        (("exposes", 0, "binding", "location", "bucket"), "<your-bucket>-prod"),
+        (("exposes", 0, "binding", "location", "account"), "<your-account>.example.com"),
+        (("exposes", 0, "title"), "LN-<branch_id>"),
+    ],
+)
+def test_a_stand_in_joined_to_text_in_a_value_is_still_a_placeholder(parts, value: str) -> None:
+    """Outside prose a ``<...>`` is part of the value itself, so text next to it makes no template."""
+    from fluid_build.cli._authoring_lint import _placeholder
+
+    assert _placeholder(value, parts) is not None
+
+
+def test_a_stand_in_joined_to_text_in_a_value_is_reported_by_validate() -> None:
+    [finding] = _lint(_contract(id="library.<your-product>"), "contract_placeholder_value")
+    assert finding.pointer == "/id"
+
+
+def test_a_nul_in_a_description_does_not_join_a_stand_in_to_text() -> None:
+    from fluid_build.cli._authoring_lint import _placeholder
+
+    assert _placeholder("Owned by team-\0<your-team> now.", ("description",)) == "<your-team>"
+
+
+@pytest.mark.parametrize(
+    ("shape", "n"),
+    [
+        (lambda n: "<x>" + "a" * n + "!", 5000),
+        (lambda n: "A-<xy>-" * n, 500),
+        (lambda n: "-<x>" * n + "a", 500),
+        (lambda n: "EDG-<id> " * n, 5000),
+    ],
+    ids=["slot-then-letters-then-bang", "template-run", "dense-slots", "many-words"],
+)
+def test_the_placeholder_check_is_linear_in_the_length_of_a_value(shape, n: int) -> None:
+    """A value four times as long must not take sixteen times as long to read.
+
+    The time is this process's CPU time, so other work on the machine does not move it. A linear
+    check takes about four times as long on the longer value, a walk that restarts for every slot
+    about sixteen times, and the bound sits between the two.
+    """
+    import time
+
+    from fluid_build.cli._authoring_lint import _placeholder
+
+    def seconds(count: int) -> float:
+        value = shape(count)
+        best = float("inf")
+        for _ in range(3):
+            started = time.process_time()
+            _placeholder(value, ("description",))
+            best = min(best, time.process_time() - started)
+        return best
+
+    once, four_times = seconds(n), seconds(4 * n)
+
+    assert four_times < 8 * once + 0.05, (once, four_times)
+
+
 def test_a_metavariable_in_a_code_span_is_not_a_placeholder() -> None:
     """From the demo env: a description that shows a command, `fluid <verb> --env x`."""
-    from fluid_build.cli._authoring_lint import lint_contract
-
-    contract = _contract(description="Each overlay applies via `fluid <verb>\n --env aws`.")
-
-    assert not [f for f in lint_contract(contract) if f.event == "contract_placeholder_value"]
+    assert not _lint(
+        _contract(description="Each overlay applies via `fluid <verb>\n --env aws`."),
+        "contract_placeholder_value",
+    )
 
 
 def test_an_sdp_build_that_joins_is_a_warning(run) -> None:

@@ -52,7 +52,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ...policy.compiler import SnowflakePermissionError, snowflake_table_privileges
 from ...providers._access_grants import read_grant_scope
@@ -188,8 +188,48 @@ def _where(exposure: Mapping[str, Any], index: int) -> str:
     return f"exposes[{exposure.get('exposeId') or index}]"
 
 
+def _declared(value: Any) -> bool:
+    """A field the contract really declares (not absent, empty or false)."""
+    return value not in (None, "", [], {}, False)
+
+
+def _unmapped_governance(where: str, exposure: Mapping[str, Any]) -> List[UnsupportedBindingError]:
+    """``policy.privacy.rowLevelPolicy`` and ``binding.governance``: nothing applies either on
+    Snowflake. Worded as the other emitters refuse them (the Databricks one refuses both)."""
+    policy = exposure.get("policy")
+    privacy = policy.get("privacy") if isinstance(policy, Mapping) else None
+    binding = exposure.get("binding")
+    out: List[UnsupportedBindingError] = []
+    if isinstance(privacy, Mapping) and _declared(privacy.get("rowLevelPolicy")):
+        out.append(
+            _refusal(
+                "governance-unmapped",
+                f"{where} declares policy.privacy.rowLevelPolicy, which the Snowflake emitter "
+                "does not map yet. Applied anyway, the table would be readable without the "
+                "row-level restriction the contract promises.",
+                "Remove policy.privacy.rowLevelPolicy from this expose and write the rule as "
+                "policy.authz.rowFilters, which are enforced on Snowflake tables (row access "
+                "policies).",
+            )
+        )
+    if isinstance(binding, Mapping) and _declared(binding.get("governance")):
+        out.append(
+            _refusal(
+                "governance-unmapped",
+                f"{where} declares binding.governance, which the Snowflake emitter does not "
+                "map: its keys (Lake Formation and the like) are another platform's. Applied "
+                "anyway, the table would be readable without the restriction the contract "
+                "promises.",
+                "Remove binding.governance from this Snowflake binding, and enforce access with "
+                "accessPolicy grants and policy.authz (column restrictions and row filters).",
+            )
+        )
+    return out
+
+
 def binding_refusals(exposure: Mapping[str, Any], index: int) -> List[UnsupportedBindingError]:
-    """What a Snowflake binding declares that nothing here applies: a key, and masking."""
+    """What a Snowflake binding declares that nothing here applies: a key, masking, a row-level
+    policy and another platform's governance block."""
     out: List[UnsupportedBindingError] = []
     where = _where(exposure, index)
     binding = exposure.get("binding") or {}
@@ -227,7 +267,7 @@ def binding_refusals(exposure: Mapping[str, Any], index: int) -> List[Unsupporte
                 "writes the table.",
             )
         )
-    return out
+    return out + _unmapped_governance(where, exposure)
 
 
 # ── compile ────────────────────────────────────────────────────────────
@@ -350,6 +390,30 @@ def external_catalog_authz_refusals(
             "Grant on the table after the build, or remove them.",
         )
     ]
+
+
+def unprovisioned_refusal(
+    exposure: Mapping[str, Any], index: int, spec: "ExposeGovernance"
+) -> UnsupportedBindingError:
+    """Grants on an expose ``fluid apply`` creates no relation for: a view with no body is its
+    build's (a dbt model), so the module has nothing to grant on. They used to be skipped with
+    a log line, and ``fluid verify`` then found them missing."""
+    where = _where(exposure, index)
+    roles = ", ".join(grant.role for grant in spec.grants)
+    binding = exposure.get("binding")
+    view = isinstance(binding, Mapping) and binding.get("format") == "snowflake_view"
+    what = (
+        "is a view with no body: fluid apply does not create it (the build that materialises "
+        "it does)"
+        if view
+        else "names no relation fluid apply can create"
+    )
+    return _refusal(
+        "relation-unprovisioned",
+        f"{where} {what}, so the grants that cover it (to {roles}) cannot be applied.",
+        "Scope those grants with resources to the exposes fluid apply creates, and grant on "
+        "this one where it is made (for a dbt model, its grants config).",
+    )
 
 
 def has_snowflake_expose(contract: Mapping[str, Any]) -> bool:
@@ -716,6 +780,10 @@ def emit_governance(
     for a referenced one.
     """
     relation = tofu_ref(f"{kind}.{key}.fully_qualified_name")
+    #: The relation's column mask attachments. Its grants wait for them: the apply after a
+    #: build that recreated the table attaches both again, and a mask that fails must leave its
+    #: readers without access, not reading the column unmasked.
+    applications: List[str] = []
     for mask in spec.masks:
         policy_key = safe_ident(f"{cid}_{key}_{mask.policy}")
         _put(
@@ -733,9 +801,11 @@ def emit_governance(
                 "lifecycle": {"create_before_destroy": True},
             },
         )
+        application = unique_ident(f"{cid}_{key}_mask_{mask.column}")
+        applications.append(f"snowflake_table_column_masking_policy_application.{application}")
         _put(
             resources.setdefault("snowflake_table_column_masking_policy_application", {}),
-            unique_ident(f"{cid}_{key}_mask_{mask.column}"),
+            application,
             {
                 "table": relation,
                 "column": mask.column,
@@ -773,15 +843,14 @@ def emit_governance(
     for grant in spec.grants:
         role = grant.role
         grants = resources.setdefault("snowflake_grant_privileges_to_account_role", {})
-        _put(
-            grants,
-            unique_ident(f"{cid}_{key}_access_{role}"),
-            {
-                "account_role_name": role,
-                "privileges": list(grant.privileges),
-                "on_schema_object": {"object_type": object_type, "object_name": relation},
-            },
-        )
+        body: Dict[str, Any] = {
+            "account_role_name": role,
+            "privileges": list(grant.privileges),
+            "on_schema_object": {"object_type": object_type, "object_name": relation},
+        }
+        if applications:
+            body["depends_on"] = list(applications)
+        _put(grants, unique_ident(f"{cid}_{key}_access_{role}"), body)
         # A role reaches the table only through USAGE on its database and schema. Those the
         # product only references belong to the platform team, whose grants they are.
         if db_key is not None:
@@ -806,16 +875,55 @@ def emit_governance(
 # ── validate ───────────────────────────────────────────────────────────
 
 
+def _expose_findings(
+    contract: Mapping[str, Any],
+    exposure: Mapping[str, Any],
+    index: int,
+    table: Optional[Tuple[str, Sequence[Tuple[str, str]]]],
+    *,
+    placed: bool,
+    provisioned: bool,
+) -> Tuple[List[UnsupportedBindingError], bool]:
+    """``(refusals, declares access)`` of one Snowflake expose, as the emitter would meet them.
+    An expose the binding-shape check refuses for its location (``placed`` false) draws no
+    refusal for having no table: that check names the missing part."""
+    found = binding_refusals(exposure, index)
+    if found:
+        return found, True
+    expose_id = str(exposure.get("exposeId") or exposure.get("id") or "?")
+    try:
+        spec = compile_governance(
+            contract,
+            exposure,
+            index,
+            columns=table[1] if table else (),
+            table=table[0] if table else expose_id,
+            is_table=table is not None,
+        )
+    except UnsupportedBindingError as exc:
+        if not placed and exc.kind == "snowflake-governance-unmapped":
+            return [], True
+        return [exc], True
+    if not provisioned and spec.grants:
+        return [unprovisioned_refusal(exposure, index, spec)], True
+    return [], not spec.empty
+
+
 def validate_snowflake_governance(
     contract: Mapping[str, Any],
     tables: Mapping[int, Tuple[str, Sequence[Tuple[str, str]]]],
     relations: Optional[Mapping[int, str]] = None,
+    *,
+    unplaced: Collection[int] = (),
+    unprovisioned: Collection[int] = (),
 ) -> Tuple[List[str], List[str]]:
     """``(errors, warnings)``: what the emitter would refuse about the contract's Snowflake
     exposes: every refusal of a binding, the first of each expose's compile, and two exposes
     that write one table when either declares access. ``tables`` is
     ``{index in exposes: (table name, columns)}`` for the exposes written as tables;
-    ``relations`` is ``{index: identity of the relation it writes}``."""
+    ``relations`` is ``{index: identity of the relation it writes}``; ``unplaced`` the exposes
+    whose location the binding-shape check refuses, ``unprovisioned`` the views ``fluid apply``
+    does not create (no body)."""
     errors: List[str] = [
         f"{exc} {' '.join(exc.remediation)}".strip() for exc in contract_refusals(contract)
     ]
@@ -824,24 +932,14 @@ def validate_snowflake_governance(
         binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
         if not isinstance(binding, Mapping) or not is_cloud(binding, "snowflake"):
             continue
-        expose_id = str(exposure.get("exposeId") or exposure.get("id") or "?")
-        found = binding_refusals(exposure, index)
-        declared[index] = bool(found)
-        if not found:
-            table = tables.get(index)
-            try:
-                spec = compile_governance(
-                    contract,
-                    exposure,
-                    index,
-                    columns=table[1] if table else (),
-                    table=table[0] if table else expose_id,
-                    is_table=table is not None,
-                )
-                declared[index] = not spec.empty
-            except UnsupportedBindingError as exc:
-                found = [exc]
-                declared[index] = True
+        found, declared[index] = _expose_findings(
+            contract,
+            exposure,
+            index,
+            tables.get(index),
+            placed=index not in unplaced,
+            provisioned=index not in unprovisioned,
+        )
         for exc in found:
             errors.append(f"{exc} {' '.join(exc.remediation)}".strip())
     first: Dict[str, int] = {}
@@ -883,5 +981,6 @@ __all__ = [
     "governed_clash",
     "is_governed",
     "shared_table_refusal",
+    "unprovisioned_refusal",
     "validate_snowflake_governance",
 ]

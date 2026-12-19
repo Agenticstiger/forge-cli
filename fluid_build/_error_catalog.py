@@ -1077,6 +1077,17 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "policy-compile#errors",
     ),
+    "policy_compile_refused": (
+        [
+            (
+                "List in permissions what the role needs (read, insert, update, delete or "
+                + "write); grant ownership, schema privileges and administration in Snowflake "
+                + "itself"
+            ),
+            "Run 'fluid validate <contract>' to see the refusal with the grant's place",
+        ],
+        "policy-compile#errors",
+    ),
     "policy_apply_failed": (
         ["Run 'fluid policy check <contract>' to surface the offending rule before apply"],
         "sovereignty",
