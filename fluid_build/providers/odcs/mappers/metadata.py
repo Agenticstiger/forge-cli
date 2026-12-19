@@ -16,7 +16,7 @@ the round-trip is lossless.
 from __future__ import annotations
 
 from collections.abc import Mapping, MutableMapping
-from typing import Any, List
+from typing import Any, Dict, List, Optional
 
 from fluid_build.providers._export_safety import carried_bucket
 from fluid_build.providers.base import ProviderError
@@ -169,18 +169,9 @@ def to_odcs(ctx: ExportCtx) -> None:
     # `{"purpose": {"purpose": ..., "limitations": ..., "usage": ...}}` — an
     # object where ODCS declares a string, and therefore invalid ODCS emitted
     # with no error. Mirror the importer instead of assuming a str.
-    if "description" in pt:
-        description_object = carried_bucket(pt["description"], where="ODCS export (description)")
-        if description_object:
-            odcs["description"] = dict(description_object)
-    else:
-        description = metadata.get("description") or fluid.get("description")
-        if isinstance(description, Mapping) and description:
-            description_object = carried_bucket(description, where="ODCS export (description)")
-            if description_object:
-                odcs["description"] = dict(description_object)
-        elif isinstance(description, str) and description:
-            odcs["description"] = {"purpose": description}
+    description_object = _description_object(fluid, metadata, pt)
+    if description_object is not None:
+        odcs["description"] = description_object
 
     # The contract root is the canonical tag list (``metadata.tags`` is the
     # secondary one). Reading metadata first made the root list unreachable
@@ -232,6 +223,27 @@ def to_odcs(ctx: ExportCtx) -> None:
     # plumbing, and it is what makes the renamed contract traceable at all.
     if expose_id and product_name:
         _stamp_product_name(odcs, product_name)
+
+
+def _description_object(
+    fluid: Mapping[str, Any], metadata: Mapping[str, Any], pt: Mapping[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """The ``description`` object an ODCS document gets: the object an import parked, else the
+    contract's own object, or its text as the ``purpose``. A credential in the object (a
+    definition URL with a password, a custom property named like a secret) is left out of it, and
+    ``None`` is returned when nothing is left or there is none."""
+    replay_empty = "description" in pt and not pt["description"]
+    if "description" in pt:
+        original = pt["description"]
+    else:
+        original = metadata.get("description") or fluid.get("description")
+        if isinstance(original, str):
+            return {"purpose": original} if original else None
+        if not (isinstance(original, Mapping) and original):
+            return None
+    if isinstance(original, Mapping):
+        original = carried_bucket(original, where="ODCS export (description)")
+    return dict(original) if original or replay_empty else None
 
 
 def _port_contract_name(fluid: Mapping[str, Any], expose_id: str) -> str:

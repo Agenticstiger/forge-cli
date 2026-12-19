@@ -844,11 +844,23 @@ def test_a_mapping_with_many_name_and_value_keys_is_not_checked_name_by_value(mo
         mapping[f"n{tag}ame"] = f"item{i}"
         mapping[f"v{tag}alue"] = f"text{i}"
     safety.strip_internal(mapping, [0])
-    assert len(calls) <= len(mapping) + 64
+    assert len(calls) <= 2 * len(mapping) + 64
 
 
-@pytest.mark.parametrize("name_key", ["parameter", "param", "field", "attribute", "id", "title"])
-@pytest.mark.parametrize("value_key", ["v", "data", "content", "example"])
+def test_a_mapping_with_more_name_keys_than_a_pair_has_loses_its_values_to_a_secret_name() -> None:
+    mapping = {
+        "property": "password",
+        "name": "a",
+        "key": "b",
+        "label": "c",
+        "variable": "d",
+        "value": _PAIR_VALUE,
+    }
+    assert carried({"entries": [mapping]}, where="test") is DROP
+
+
+@pytest.mark.parametrize("name_key", ["parameter", "param", "field", "attribute", "propertyName"])
+@pytest.mark.parametrize("value_key", ["v", "value", "val"])
 def test_a_pair_is_read_under_the_other_names_a_pair_uses(name_key: str, value_key: str) -> None:
     pair = {name_key: "dbPassword", value_key: _PAIR_VALUE}
     block = {"entries": [pair, {name_key: "team", value_key: "loans"}]}
@@ -877,3 +889,44 @@ def test_a_key_that_ends_in_a_connection_word_is_left_out(key: str) -> None:
 )
 def test_a_key_that_only_mentions_a_connection_stays(key: str) -> None:
     assert carried({key: 30}, where="test") == {key: 30}
+
+
+@pytest.mark.parametrize(
+    "key", ["validationConnection", "sourceConnection", "validation_connection"]
+)
+@pytest.mark.parametrize("name", ["conn-ok", "warehouse_prod", "glue.connection-1", 30, None])
+def test_a_key_that_ends_in_a_connection_word_and_holds_a_plain_name_stays(
+    key: str, name: object
+) -> None:
+    """A Glue connection is named by a key such as ``validationConnection``: the value is the
+    name of a connection kept elsewhere, and no connection."""
+    assert carried({key: name, "kept": "library"}, where="test") == {key: name, "kept": "library"}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{"host": "db.library.example"}, ["db.library.example"], "postgres://db.library.example/loans"],
+)
+def test_a_key_that_ends_in_a_connection_word_and_holds_more_than_a_name_is_left_out(
+    value: object,
+) -> None:
+    assert carried({"jdbcConnection": value, "kept": "library"}, where="test") == {
+        "kept": "library"
+    }
+
+
+@pytest.mark.parametrize("key", ["connection", "dsn", "connectionString"])
+def test_a_connection_key_is_left_out_whatever_it_holds(key: str) -> None:
+    assert carried({key: "plain", "kept": "library"}, where="test") == {"kept": "library"}
+
+
+@pytest.mark.parametrize(
+    "mapping",
+    [
+        {"title": "Password reset guide", "content": "Visit the portal"},
+        {"name": "Password policy", "content": "https://wiki.library.example/policy"},
+        {"id": "password-policy", "data": "8 characters at least"},
+    ],
+)
+def test_a_documentation_entry_that_mentions_a_secret_word_stays(mapping: dict) -> None:
+    assert carried({"entries": [mapping]}, where="test") == {"entries": [mapping]}

@@ -107,7 +107,7 @@ def _third_party_document() -> Dict[str, Any]:
     }
 
 
-# F1: a column's quality checks ------------------------------------------------------------
+# A column's quality checks ------------------------------------------------------------------
 
 
 def test_a_credential_in_the_quality_of_an_imported_column_is_not_exported() -> None:
@@ -167,7 +167,7 @@ def test_the_quality_of_a_column_that_holds_no_credential_is_written_as_it_was()
     assert member["quality"] == clean
 
 
-# F2: the extensions an import keeps, in the Linux Foundation export ------------------------
+# The extensions an import keeps, in every export ---------------------------------------------
 
 
 def _servers() -> list:
@@ -208,7 +208,7 @@ def test_a_clean_extension_is_exported_as_it_was() -> None:
     assert exported["servers"][0]["server"] == _KEEP
 
 
-# F3: the structured description of a 0.7.6 contract ----------------------------------------
+# The structured description of a 0.7.6 contract ----------------------------------------------
 
 
 def _description() -> Dict[str, Any]:

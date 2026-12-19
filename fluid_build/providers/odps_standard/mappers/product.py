@@ -12,7 +12,7 @@ Pass-through values written by :func:`to_fluid` (Phase 3) flow through
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Dict, Optional
 
 from fluid_build.forge.product_types import (
     LAYER_TO_PRODUCT_TYPE,
@@ -98,17 +98,9 @@ def to_odps(ctx: ExportCtx) -> None:
     # pass-through bucket, so the ODCS exporter (PR #585) restored all three
     # while an ODPS export of the very same contract kept at most purpose.
     pt = get_metadata_passthrough(fluid)
-    description = fluid.get("description") or metadata.get("description")
-    if "description" in pt:
-        described = carried_bucket(pt["description"], where="ODPS export (description)")
-        if described:
-            odps["description"] = dict(described)
-    elif isinstance(description, Mapping) and description:
-        described = carried_bucket(description, where="ODPS export (description)")
-        if described:
-            odps["description"] = dict(described)
-    elif isinstance(description, str) and description:
-        odps["description"] = {"purpose": description}
+    description_object = _description_object(fluid, metadata, pt)
+    if description_object is not None:
+        odps["description"] = description_object
 
     # ``domain`` is a root FLUID field and a root Bitol ODPS field, but only
     # ``metadata.domain`` was read — a key an ODCS import writes and a
@@ -195,6 +187,26 @@ def to_fluid(ctx: ImportCtx) -> None:
         pt["custom_properties"] = list(odps["customProperties"])
     if odps.get("authoritativeDefinitions"):
         pt["authoritative_definitions"] = list(odps["authoritativeDefinitions"])
+
+
+def _description_object(
+    fluid: Mapping[str, Any], metadata: Mapping[str, Any], pt: Mapping[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """The ``description`` object a Bitol ODPS document gets: the object an import parked, else the
+    contract's own object, or its text as the ``purpose``. A credential in the object is left out
+    of it, and ``None`` is returned when nothing is left or there is none."""
+    replay_empty = "description" in pt and not pt["description"]
+    if "description" in pt:
+        original = pt["description"]
+    else:
+        original = fluid.get("description") or metadata.get("description")
+        if isinstance(original, str):
+            return {"purpose": original} if original else None
+        if not (isinstance(original, Mapping) and original):
+            return None
+    if isinstance(original, Mapping):
+        original = carried_bucket(original, where="ODPS export (description)")
+    return dict(original) if original or replay_empty else None
 
 
 def _odps_type_from_classification(metadata: Mapping[str, Any]) -> str:

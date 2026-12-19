@@ -51,8 +51,13 @@ SOURCE_KEYS = ("kind", "mode", "streams")
 #: (FLUID writes it as ``schedule`` or as ``cron``), with its timezone.
 TRIGGER_KEYS = ("type", "schedule", "cron", "timezone")
 
-#: Endings of the folded name of a key that holds a connection rather than names one: left out
-#: with its whole value (``connection``, ``oracleConnection``, ``connectString``, ``db_dsn``).
+#: Keys that hold a connection rather than name one: left out with their whole value.
+_CONNECTION_KEYS = frozenset(
+    {"connection", "connections", "connectionstring", "connstring", "connstr", "conninfo", "dsn"}
+)
+#: Endings of a longer folded key name that holds a connection (``oracleConnection``,
+#: ``connectString``, ``db_dsn``). Such a key may also name one (``validationConnection``: the
+#: name of a Glue connection), so it is left out only where its value is no plain name.
 _CONNECTION_ENDINGS = (
     "connection",
     "connections",
@@ -63,6 +68,9 @@ _CONNECTION_ENDINGS = (
     "conninfo",
     "dsn",
 )
+#: What a plain name is made of: the name of a connection kept elsewhere holds no ``@``, ``/``,
+#: ``:``, ``=``, ``;`` or white space.
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9_.\-]*")
 
 _SECRET_PLACEHOLDER = re.compile(r"\{\{\s*secret\.", re.IGNORECASE)
 #: The authority of a URL up to the ``@`` that ends its userinfo, matched at the end of a ``://``.
@@ -397,6 +405,19 @@ def holds_location_userinfo(text: str) -> bool:
     return "@" in text[1:]
 
 
+def _is_connection_name(folded: str, value: Any) -> bool:
+    """Whether the key with the folded name ``folded`` holds a connection: one of the exact words
+    does whatever it holds, a longer name that ends in one does when its value is a block, a list
+    or text that is no plain name."""
+    if folded in _CONNECTION_KEYS:
+        return True
+    if not folded.endswith(_CONNECTION_ENDINGS):
+        return False
+    if isinstance(value, str):
+        return _PLAIN_NAME.fullmatch(value) is None
+    return isinstance(value, (Mapping, list, tuple))
+
+
 def _key_is_internal(key: str, value: Any) -> bool:
     """Whether the entry ``key: value`` names a secret, where one lives, or a connection block, or
     is a host with a user in it (:func:`holds_host_userinfo`).
@@ -413,7 +434,7 @@ def _key_is_internal(key: str, value: Any) -> bool:
     decoded = unquote(key)
     names = {key, decoded, unicodedata.normalize("NFKC", decoded)}
     folded = re.sub(r"[^a-z0-9]", "", key.lower())
-    if folded.endswith(_CONNECTION_ENDINGS) or any(_text_is_internal(name) for name in names):
+    if _is_connection_name(folded, value) or any(_text_is_internal(name) for name in names):
         return True
     exception = _NAMES_THAT_ARE_NOT_SECRETS.get(folded)
     if exception and isinstance(value, str) and exception.fullmatch(value):
@@ -427,17 +448,15 @@ def _key_is_internal(key: str, value: Any) -> bool:
 #: held to.
 _PAIR_NAMES = frozenset(
     {"property", "name", "key", "label", "variable", "setting", "option", "attribute", "field"}
-    | {"parameter", "param", "id", "title", "parametername", "parameterkey", "optionname"}
-    | {"propertyname"}
+    | {"parameter", "param", "parametername", "parameterkey", "optionname", "propertyname"}
 )
 _PAIR_VALUES = frozenset(
-    {"value", "values", "val", "v", "default", "defaultvalue", "parametervalue", "data"}
-    | {"content", "example", "examples"}
+    {"value", "values", "val", "v", "default", "defaultvalue", "parametervalue"}
 )
-#: The most name keys, and the most value keys, a mapping may hold and still be read as one pair.
-#: Many different keys fold to ``name`` (``n_ame``, ``n-ame``), and checking each name against
-#: each value would cost the product of the two.
-_MAX_PAIR_KEYS = 4
+#: The most name-by-value checks a mapping costs. A pair has one name and one value, but many
+#: different keys fold to ``name`` (``n_ame``, ``n-ame``), and checking each name against each
+#: value would cost the product of the two: past this a name is read once, whatever the values.
+_MAX_PAIR_CHECKS = 16
 
 
 def _secret_pair_values(mapping: Mapping[Any, Any]) -> List[Any]:
@@ -456,8 +475,9 @@ def _secret_pair_values(mapping: Mapping[Any, Any]) -> List[Any]:
             names.append(item)
     if not names or not value_keys:
         return []
-    if len(names) > _MAX_PAIR_KEYS or len(value_keys) > _MAX_PAIR_KEYS:
-        return []  # a pair has one name and one value
+    if len(names) * len(value_keys) > _MAX_PAIR_CHECKS:
+        # Not one pair: each name is read once, and a secret among them takes every value.
+        return value_keys if any(_key_is_internal(name, "") for name in set(names)) else []
     if any(_key_is_internal(name, mapping[key]) for name in names for key in value_keys):
         return value_keys
     return []
