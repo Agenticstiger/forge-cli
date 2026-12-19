@@ -192,16 +192,33 @@ def test_the_condition_finds_only_the_exact_name(
     expression = condition.replace("self.account_roles", table).replace(
         "self.like", _hcl_string(body["like"])
     )
-    result = subprocess.run(
-        [_TOFU, "console", "-no-color"],
+    assert _evaluate(expression, tmp_path) is found
+
+
+def _tofu(tmp_path: Path, *args: str) -> "subprocess.CompletedProcess[str]":
+    """``tofu <args>`` in ``tmp_path``, with nothing on stdin."""
+    run = subprocess.run(
+        [str(_TOFU), *args],
         cwd=tmp_path,
-        input=expression + "\n",
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
     )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == ("true" if found else "false")
+    assert run.returncode == 0, run.stderr or run.stdout
+    return run
+
+
+def _evaluate(expression: str, tmp_path: Path) -> Any:
+    """``expression`` as OpenTofu evaluates it: the output of a module with no provider,
+    applied to a local state. ``tofu console`` would read it from stdin, which the
+    setup-opentofu wrapper that is ``tofu`` on CI's PATH never passes on, so it would wait."""
+    (tmp_path / "main.tf").write_text(
+        f'output "value" {{\n  value = {expression}\n}}\n', encoding="utf-8"
+    )
+    _tofu(tmp_path, "init", "-input=false", "-no-color")
+    _tofu(tmp_path, "apply", "-auto-approve", "-input=false", "-no-color")
+    return json.loads(_tofu(tmp_path, "output", "-json", "value").stdout)
 
 
 def _diagnostic(context: str, detail: str, severity: str = "error") -> str:
