@@ -280,11 +280,11 @@ def _signed_url(text: str) -> bool:
     """
     if not any(mark in text for mark in "?&;#") or not _looks_like_url(text):
         return False
-    from fluid_build.observability.secret_key_names import is_secret_key
+    from fluid_build.observability.secret_key_names import is_secret_key, plain_key
 
     for name in _URL_PARAMETER.findall(text):
         decoded = unquote(name)
-        for form in {name, decoded, unicodedata.normalize("NFKC", decoded)}:
+        for form in {name, decoded, unicodedata.normalize("NFKC", decoded), plain_key(decoded)}:
             if form.lower() in _SIGNED_PARAMETERS or is_secret_key(form):
                 return True
     return False
@@ -373,7 +373,9 @@ _DIGEST_AFTER_AT = re.compile(r"(?:sha256|sha384|sha512):[0-9A-Fa-f]{32,}")
 def _folded(key: str) -> str:
     """``key`` as the rules above read it: percent-escapes decoded, compatibility forms folded,
     lower case, letters and digits only."""
-    return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKC", unquote(key)).lower())
+    from fluid_build.observability.secret_key_names import plain_key
+
+    return re.sub(r"[^a-z0-9]", "", plain_key(unquote(key)).lower())
 
 
 def _address_holds_user(text: str) -> bool:
@@ -548,14 +550,15 @@ def _key_is_internal(key: str, value: Any, path: Tuple[Any, ...] = ()) -> bool:
         describes_a_secret,
         is_secret_key,
         is_secret_reference_key,
+        plain_key,
     )
 
     if holds_host_userinfo(key, value):
         return True
     # Compatibility forms count as the plain one: a full-width ``ｐａｓｓｗｏｒｄ`` is a password.
     decoded = unquote(key)
-    names = {key, decoded, unicodedata.normalize("NFKC", decoded)}
-    folded = re.sub(r"[^a-z0-9]", "", key.lower())
+    names = {key, decoded, unicodedata.normalize("NFKC", decoded), plain_key(decoded)}
+    folded = _folded(key)
     connection = _is_connection_name(folded, value) and not _is_route_connection_id(
         key, value, path
     )
@@ -624,8 +627,18 @@ def _is_custom_property(mapping: Mapping[Any, Any]) -> bool:
 _LOCATION_OWNERS = ("binding", "expects", "exposes")
 
 
-def _is_named(key: Any, name: str) -> bool:
-    return isinstance(key, str) and unicodedata.normalize("NFKC", key).lower() == name
+def _is_named(key: Any, name: str, plain: bool = False) -> bool:
+    """Whether ``key`` is ``name`` in lower case once its compatibility forms are folded. With
+    ``plain``, an accent and what shows nothing in it are gone too (:func:`plain_key`): a rule that
+    keeps something out of a document reads the key that way, a rule that keeps something in does
+    not."""
+    if not isinstance(key, str):
+        return False
+    if plain:
+        from fluid_build.observability.secret_key_names import plain_key
+
+        return plain_key(key).lower() == name
+    return unicodedata.normalize("NFKC", key).lower() == name
 
 
 def strip_internal(value: Any, dropped: List[int], in_location: bool = False) -> Any:
@@ -664,8 +677,11 @@ def _strip(value: Any, dropped: List[int], in_location: bool, path: Tuple[Any, .
                 dropped[0] += 1
                 continue
             place = in_location or (
-                _is_named(key, "location")
-                and (parent is None or any(_is_named(parent, name) for name in _LOCATION_OWNERS))
+                _is_named(key, "location", plain=True)
+                and (
+                    parent is None
+                    or any(_is_named(parent, name, plain=True) for name in _LOCATION_OWNERS)
+                )
             )
             kept = _strip(item, dropped, place, path + (key,))
             if kept is not DROP:

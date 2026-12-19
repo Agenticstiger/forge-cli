@@ -27,3 +27,10 @@
   a key is left out as before. The rules for values still apply to what it holds, a signed link is
   still told by its signature parameter, and every key that names a secret (`password`, `token`,
   `token_value`, `password_hash`, `api_key`) is left out as before.
+- **A key that names a secret is recognised however it is spelled.** The rules that read a key
+  by its words, the rules for a connection block and a location, and the Linux Foundation ODPS
+  sanitiser now read a key in a plain form: full-width letters and other compatibility forms are
+  their plain letters, an accent is its letter, and an invisible character (a zero width space,
+  a soft hyphen) or a combining mark inside a word is not there. The key itself is never
+  changed, so an ordinary key that is not ASCII (`café_total`, a Japanese column name) is
+  written as it was, and a key in plain ASCII reads as before.

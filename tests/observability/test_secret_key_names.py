@@ -23,6 +23,7 @@ from fluid_build.observability.secret_key_names import (
     is_secret_reference_key,
 )
 from fluid_build.providers._export_safety import DROP, publishable, strip_internal
+from fluid_build.providers.opds.opds import sanitize
 
 pytestmark = pytest.mark.unit
 
@@ -232,3 +233,190 @@ def test_describes_a_secret_is_a_secret_word_and_a_describing_last_word(
 )
 def test_a_link_is_signed_by_its_signature_not_by_a_label_beside_it(url: str, keeps: bool) -> None:
     assert publishable(url) is keeps
+
+
+def _fullwidth(text: str) -> str:
+    """``text`` with its ASCII letters, digits and underscores in the full-width forms that a
+    compatibility fold (NFKC) turns back into them."""
+    return "".join(
+        chr(ord(c) + 0xFEE0) if c.isascii() and (c.isalnum() or c == "_") else c for c in text
+    )
+
+
+@pytest.mark.parametrize(
+    "name", [*_PLAIN_LABELS, *_SECRETS, "secretRef", "password_env", "secretArn", "host", "name"]
+)
+def test_a_key_in_full_width_letters_is_read_as_the_plain_key(name: str) -> None:
+    wide = _fullwidth(name)
+    assert wide != name or not name.isalnum()
+    assert is_secret_key(wide) is is_secret_key(name)
+    assert is_secret_reference_key(wide) is is_secret_reference_key(name)
+    assert describes_a_secret(wide) is describes_a_secret(name)
+
+
+#: Entries of a block, whatever way the key is spelled: a block, a secret, a reference, a label.
+_ENTRIES = [
+    ("connection", {"host": "db.library.example", "port": 5432}),
+    ("password", "Zq9PwTokX"),
+    ("api_key", "Zq9PwTokX"),
+    ("secretRef", "vault://kv/path#field"),
+    ("auth_type", "basic"),
+    ("auth_type", {"kind": "basic"}),
+    ("pass_rate", 0.97),
+    ("auth_required", True),
+    ("token_count_source", "audit"),
+    ("description", "Books out on loan"),
+    ("owner", "circulation"),
+]
+
+
+def _export_keeps(key: str, value: Any) -> bool:
+    out = strip_internal({"block": {key: value, "name": "loans"}}, [0])
+    return isinstance(out, dict) and key in out.get("block", {})
+
+
+def _sanitiser_keeps(key: str, value: Any) -> bool:
+    out = sanitize({key: value, "name": "loans"})
+    return isinstance(out, dict) and key in out
+
+
+@pytest.mark.parametrize(("key", "value"), _ENTRIES)
+def test_an_export_treats_a_key_in_full_width_letters_as_the_plain_key(
+    key: str, value: Any
+) -> None:
+    assert _export_keeps(_fullwidth(key), value) is _export_keeps(key, value)
+
+
+@pytest.mark.parametrize(("key", "value"), _ENTRIES)
+def test_the_odps_sanitiser_treats_a_key_in_full_width_letters_as_the_plain_key(
+    key: str, value: Any
+) -> None:
+    assert _sanitiser_keeps(_fullwidth(key), value) is _sanitiser_keeps(key, value)
+
+
+def test_a_connection_block_under_a_full_width_key_is_left_out() -> None:
+    block = {"host": "db.library.example", "port": 5432}
+    assert not _export_keeps(_fullwidth("connection"), block)
+    assert not _export_keeps("Connection", block)
+    assert _export_keeps("description", "Books out on loan")
+
+
+_PAIRS = [
+    {"name": "DB_PASSWORD", "value": "Zq9PwTokX"},
+    {_fullwidth("name"): "DB_PASSWORD", _fullwidth("value"): "Zq9PwTokX"},
+    {"name": _fullwidth("DB_PASSWORD"), "value": "Zq9PwTokX"},
+    {_fullwidth("Name"): _fullwidth("DB_PASSWORD"), _fullwidth("Value"): "Zq9PwTokX"},
+]
+
+
+@pytest.mark.parametrize("pair", _PAIRS)
+def test_a_name_and_value_pair_that_names_a_secret_goes_however_it_is_spelled(
+    pair: dict,
+) -> None:
+    assert "Zq9PwTokX" not in repr(strip_internal({"props": [dict(pair)]}, [0]))
+    assert "Zq9PwTokX" not in repr(sanitize({"props": [dict(pair)]}))
+
+
+#: Characters that show nothing when a reader sees a key: they can sit inside a word of it.
+_SHOWS_NOTHING = {
+    "zero width space": "\u200b",
+    "zero width joiner": "\u200d",
+    "word joiner": "\u2060",
+    "soft hyphen": "\u00ad",
+    "byte order mark": "\ufeff",
+    "right to left override": "\u202e",
+    "combining acute accent": "\u0301",
+    "combining enclosing circle": "\u20dd",
+    "variation selector": "\ufe0f",
+}
+_NAMES_TO_HIDE = ["password", "api_key", "client_secret", "accessToken", "auth_type", "secretRef"]
+
+
+def _hiding(name: str, char: str) -> str:
+    middle = len(name) // 2
+    return name[:middle] + char + name[middle:]
+
+
+@pytest.mark.parametrize("char", list(_SHOWS_NOTHING.values()), ids=list(_SHOWS_NOTHING))
+@pytest.mark.parametrize("name", _NAMES_TO_HIDE)
+def test_a_key_with_a_character_that_shows_nothing_inside_it_is_read_as_the_plain_key(
+    name: str, char: str
+) -> None:
+    hidden = _hiding(name, char)
+    assert hidden != name
+    assert is_secret_key(hidden) is is_secret_key(name)
+    assert is_secret_reference_key(hidden) is is_secret_reference_key(name)
+    assert describes_a_secret(hidden) is describes_a_secret(name)
+
+
+@pytest.mark.parametrize("char", list(_SHOWS_NOTHING.values()), ids=list(_SHOWS_NOTHING))
+@pytest.mark.parametrize(("key", "value"), _ENTRIES)
+def test_an_export_reads_a_key_with_a_character_that_shows_nothing_as_the_plain_key(
+    key: str, value: Any, char: str
+) -> None:
+    hidden = _hiding(key, char)
+    assert _export_keeps(hidden, value) is _export_keeps(key, value)
+    assert _sanitiser_keeps(hidden, value) is _sanitiser_keeps(key, value)
+
+
+@pytest.mark.parametrize(
+    "pair",
+    [
+        {"na\u200bme": "DB_PASSWORD", "va\u200blue": "Zq9PwTokX"},
+        {"name": "DB_PASS\u200bWORD", "value": "Zq9PwTokX"},
+        {"name": "DB_PASSWO\u0301RD", "value": "Zq9PwTokX"},
+        {"nam\u0301e": "DB_PASSWORD", "valu\u0301e": "Zq9PwTokX"},
+    ],
+)
+def test_a_name_and_value_pair_that_names_a_secret_goes_whatever_it_holds_that_shows_nothing(
+    pair: dict,
+) -> None:
+    assert "Zq9PwTokX" not in repr(strip_internal({"props": [dict(pair)]}, [0]))
+    assert "Zq9PwTokX" not in repr(sanitize({"props": [dict(pair)]}))
+
+
+#: Ordinary keys that are not ASCII: read for matching in a plain form, written as they were.
+_ORDINARY_KEYS = [
+    "caf\u00e9_total",
+    "gr\u00f6\u00dfe",
+    "na\u00efve_label",
+    "se\u00f1al_count",
+    "\u9867\u5ba2\u540d",
+    "\u91d1\u984d",
+    "\u0627\u0633\u0645",
+    "\u0928\u093e\u092e",
+]
+
+
+@pytest.mark.parametrize("key", _ORDINARY_KEYS)
+def test_an_ordinary_key_that_is_not_ascii_keeps_its_spelling(key: str) -> None:
+    block = {key: "Books out on loan", "name": "loans"}
+    assert strip_internal({"block": dict(block)}, [0]) == {"block": block}
+    assert sanitize(dict(block)) == block
+    assert not is_secret_key(key)
+    assert not is_secret_reference_key(key)
+
+
+_USER_AND_PASSWORD = "svc:Zq9PwTokX@dbhost/loans"  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize("char", list(_SHOWS_NOTHING.values()), ids=list(_SHOWS_NOTHING))
+@pytest.mark.parametrize("owner", ["binding", "expects", "exposes"])
+def test_a_location_is_read_as_one_whatever_its_key_holds_that_shows_nothing(
+    owner: str, char: str
+) -> None:
+    plain = {owner: {"location": _USER_AND_PASSWORD}}
+    assert "Zq9PwTokX" not in repr(strip_internal(plain, [0]))
+    hidden_key = {owner: {_hiding("location", char): _USER_AND_PASSWORD}}
+    assert "Zq9PwTokX" not in repr(strip_internal(hidden_key, [0]))
+    hidden_owner = {_hiding(owner, char): {"location": _USER_AND_PASSWORD}}
+    assert "Zq9PwTokX" not in repr(strip_internal(hidden_owner, [0]))
+
+
+@pytest.mark.parametrize("char", list(_SHOWS_NOTHING.values()), ids=list(_SHOWS_NOTHING))
+def test_a_signed_link_is_told_by_a_parameter_name_that_holds_what_shows_nothing(
+    char: str,
+) -> None:
+    name = _hiding("X-Amz-Signature", char)
+    assert not publishable(f"https://h.example/p?{name}=" + "ab12" * 8)
+    assert publishable(f"https://h.example/p?{_hiding('page', char)}=2")

@@ -48,6 +48,7 @@ from fluid_build.observability.secret_key_names import (  # noqa: F401  (re-expo
     describes_a_secret,
     is_secret_key,
     is_secret_reference_key,
+    plain_key,
 )
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
 
@@ -610,7 +611,8 @@ def _left_out(path: str, what: str) -> Any:
 
 
 def _lowered(mapping: Mapping[Any, Any]) -> Dict[str, Any]:
-    return {k.lower(): v for k, v in mapping.items() if isinstance(k, str)}
+    """The string keys of ``mapping`` in plain lower case: a full-width ``ｎａｍｅ`` is ``name``."""
+    return {plain_key(k).lower(): v for k, v in mapping.items() if isinstance(k, str)}
 
 
 def sanitize(value: Any, path: str = "") -> Any:
