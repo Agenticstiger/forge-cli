@@ -32,7 +32,7 @@ def _build_server_object(section: Mapping[str, Any], provider: str) -> Dict[str,
 
     The DPS schema expects keys like ``account``, ``database``,
     ``schema``, ``table``, ``topic``, ``location`` etc. inside a
-    server object — NOT a flat location string. What a binding's location holds that names or
+    server object, NOT a flat location string. What a binding's location holds that names or
     holds a credential is left out, as in every export.
     """
     server = published(
