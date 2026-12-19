@@ -814,6 +814,16 @@ def carried_items(items: Sequence[Any], *, where: str) -> List[Any]:
     return kept
 
 
+def carried_bucket(bucket: Mapping[Any, Any], *, where: str) -> Mapping[Any, Any]:
+    """``bucket``, a mapping a document replays as it came (the structured ``description`` of a
+    contract), reduced as a pass-through bucket is: ``bucket`` itself when nothing goes, and an
+    empty mapping when nothing is left."""
+    dropped = [0]
+    cleaned = _clean_bucket(bucket, dropped)
+    report_left_out(where, dropped[0])
+    return cleaned
+
+
 def carried_passthrough(fluid: Mapping[str, Any], key: str, *, where: str) -> Mapping[str, Any]:
     """``fluid`` with each ``key`` bucket (``odcs_passthrough`` or ``odps_passthrough``: what an
     import parked on the contract's metadata, exposes, expects and fields) reduced to what a
@@ -840,6 +850,7 @@ __all__ = [
     "TRIGGER_KEYS",
     "carried",
     "carried_build",
+    "carried_bucket",
     "carried_builds",
     "carried_extensions",
     "carried_items",

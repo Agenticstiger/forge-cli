@@ -19,6 +19,7 @@ from fluid_build.forge.product_types import (
     ODPS_TYPE_TO_PRODUCT_TYPE,
     PRODUCT_TYPE_TO_ODPS_TYPE,
 )
+from fluid_build.providers._export_safety import carried_bucket
 from fluid_build.providers.base import ProviderError
 from fluid_build.util.contract import get_contract_version
 
@@ -99,9 +100,13 @@ def to_odps(ctx: ExportCtx) -> None:
     pt = get_metadata_passthrough(fluid)
     description = fluid.get("description") or metadata.get("description")
     if "description" in pt:
-        odps["description"] = dict(pt["description"])
+        described = carried_bucket(pt["description"], where="ODPS export (description)")
+        if described:
+            odps["description"] = dict(described)
     elif isinstance(description, Mapping) and description:
-        odps["description"] = dict(description)
+        described = carried_bucket(description, where="ODPS export (description)")
+        if described:
+            odps["description"] = dict(described)
     elif isinstance(description, str) and description:
         odps["description"] = {"purpose": description}
 

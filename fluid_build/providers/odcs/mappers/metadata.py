@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Mapping, MutableMapping
 from typing import Any, List
 
+from fluid_build.providers._export_safety import carried_bucket
 from fluid_build.providers.base import ProviderError
 from fluid_build.util.contract import get_contract_version
 
@@ -169,11 +170,15 @@ def to_odcs(ctx: ExportCtx) -> None:
     # object where ODCS declares a string, and therefore invalid ODCS emitted
     # with no error. Mirror the importer instead of assuming a str.
     if "description" in pt:
-        odcs["description"] = dict(pt["description"])
+        description_object = carried_bucket(pt["description"], where="ODCS export (description)")
+        if description_object:
+            odcs["description"] = dict(description_object)
     else:
         description = metadata.get("description") or fluid.get("description")
         if isinstance(description, Mapping) and description:
-            odcs["description"] = dict(description)
+            description_object = carried_bucket(description, where="ODCS export (description)")
+            if description_object:
+                odcs["description"] = dict(description_object)
         elif isinstance(description, str) and description:
             odcs["description"] = {"purpose": description}
 

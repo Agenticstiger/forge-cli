@@ -107,6 +107,66 @@ def _third_party_document() -> Dict[str, Any]:
     }
 
 
+# F1: a column's quality checks ------------------------------------------------------------
+
+
+def test_a_credential_in_the_quality_of_an_imported_column_is_not_exported() -> None:
+    provider = OdcsProvider()
+    contract = provider.import_contract(_third_party_document())
+    for version in ("3.1.0", "3.2.0"):
+        exported = provider.render(copy.deepcopy(contract), version=version)
+        assert _PW not in json.dumps(exported)
+        member = exported["schema"][0]["properties"][0]
+        assert member["quality"] == [_QUALITY[0]]
+
+
+def test_a_credential_in_the_quality_parked_in_extensions_is_not_exported() -> None:
+    """A contract that declares an older FLUID version keeps a column's quality in the
+    extensions an import wrote, and the export moves it back into the column."""
+    contract = _contract()
+    contract["extensions"] = {
+        "odcs": {
+            "exposes": {"members": {"fields": {"member_id": {"quality": copy.deepcopy(_QUALITY)}}}}
+        }
+    }
+    for name, published in _renders(contract).items():
+        assert _PW not in published, name
+    member = OdcsProvider().render(contract)["schema"][0]["properties"][0]
+    assert member["quality"] == [_QUALITY[0]]
+
+
+def test_a_credential_in_the_inline_quality_of_a_column_is_not_exported() -> None:
+    contract = _contract("0.7.6")
+    contract["exposes"][0]["contract"]["schema"][0]["quality"] = copy.deepcopy(_QUALITY)
+    for name, published in _renders(contract).items():
+        assert _PW not in published, name
+    member = OdcsProvider().render(contract)["schema"][0]["properties"][0]
+    assert member["quality"] == [_QUALITY[0]]
+
+
+def test_a_strict_bitol_export_does_not_quote_a_credential_of_a_quality_check() -> None:
+    """The check has no comparator, so the strict validation of the port would name it in its
+    message; the check is left out first, so there is nothing to quote."""
+    contract = _contract("0.7.6")
+    contract["exposes"][0]["contract"]["schema"][0]["quality"] = [
+        {"type": "sql", "query": f"select 1 from dblink('{_URL}')"}
+    ]
+    try:
+        published = json.dumps(_bitol(contract, strict=True))
+    except Exception as error:  # noqa: BLE001 - what the message holds is the point
+        assert _PW not in str(error)
+    else:
+        assert _PW not in published
+
+
+def test_the_quality_of_a_column_that_holds_no_credential_is_written_as_it_was() -> None:
+    contract = _contract("0.7.6")
+    clean = [_QUALITY[0], {"type": "text", "description": "No two members share a card"}]
+    contract["exposes"][0]["contract"]["schema"][0]["quality"] = copy.deepcopy(clean)
+    member = OdcsProvider().render(contract)["schema"][0]["properties"][0]
+    assert member["quality"] == clean
+
+
 # F2: the extensions an import keeps, in the Linux Foundation export ------------------------
 
 
@@ -148,61 +208,55 @@ def test_a_clean_extension_is_exported_as_it_was() -> None:
     assert exported["servers"][0]["server"] == _KEEP
 
 
-def test_a_credential_in_the_quality_parked_in_extensions_is_not_exported() -> None:
-    """A contract that declares an older FLUID version keeps a column's quality in the
-    extensions an import wrote, and the export moves it back into the column."""
-    contract = _contract()
-    contract["extensions"] = {
-        "odcs": {
-            "exposes": {"members": {"fields": {"member_id": {"quality": copy.deepcopy(_QUALITY)}}}}
-        }
+# F3: the structured description of a 0.7.6 contract ----------------------------------------
+
+
+def _description() -> Dict[str, Any]:
+    return {
+        "purpose": "Members of the library.",
+        "usage": _KEEP,
+        "authoritativeDefinitions": [
+            {"type": "doc", "url": f"https://wiki.library.example/{_KEEP}"},
+            {"type": "doc", "url": _URL},
+        ],
+        "customProperties": [
+            {"property": "steward", "value": _KEEP},
+            {"property": "password", "value": _PW},
+        ],
     }
+
+
+def test_a_credential_in_the_description_object_is_not_exported() -> None:
+    contract = _contract("0.7.6")
+    contract["description"] = _description()
     for name, published in _renders(contract).items():
         assert _PW not in published, name
-    member = OdcsProvider().render(contract)["schema"][0]["properties"][0]
-    assert member["quality"] == [_QUALITY[0]]
-
-
-# F1: a column's quality checks ------------------------------------------------------------
-
-
-def test_a_credential_in_the_quality_of_an_imported_column_is_not_exported() -> None:
-    provider = OdcsProvider()
-    contract = provider.import_contract(_third_party_document())
-    for version in ("3.1.0", "3.2.0"):
-        exported = provider.render(copy.deepcopy(contract), version=version)
-        assert _PW not in json.dumps(exported)
-        member = exported["schema"][0]["properties"][0]
-        assert member["quality"] == [_QUALITY[0]]
-
-
-def test_a_credential_in_the_inline_quality_of_a_column_is_not_exported() -> None:
-    contract = _contract("0.7.6")
-    contract["exposes"][0]["contract"]["schema"][0]["quality"] = copy.deepcopy(_QUALITY)
-    for name, published in _renders(contract).items():
-        assert _PW not in published, name
-    member = OdcsProvider().render(contract)["schema"][0]["properties"][0]
-    assert member["quality"] == [_QUALITY[0]]
-
-
-def test_a_strict_bitol_export_does_not_quote_a_credential_of_a_quality_check() -> None:
-    """The check has no comparator, so the strict validation of the port would name it in its
-    message; the check is left out first, so there is nothing to quote."""
-    contract = _contract("0.7.6")
-    contract["exposes"][0]["contract"]["schema"][0]["quality"] = [
-        {"type": "sql", "query": f"select 1 from dblink('{_URL}')"}
+    odcs = OdcsProvider().render(contract)
+    assert odcs["description"]["purpose"] == "Members of the library."
+    assert odcs["description"]["usage"] == _KEEP
+    assert odcs["description"]["authoritativeDefinitions"] == [
+        {"type": "doc", "url": f"https://wiki.library.example/{_KEEP}"}
     ]
-    try:
-        published = json.dumps(_bitol(contract, strict=True))
-    except Exception as error:  # noqa: BLE001 - what the message holds is the point
-        assert _PW not in str(error)
-    else:
-        assert _PW not in published
+    assert odcs["description"]["customProperties"] == [{"property": "steward", "value": _KEEP}]
 
 
-def test_the_quality_of_a_column_that_holds_no_credential_is_written_as_it_was() -> None:
+def test_a_description_object_that_holds_no_credential_is_exported_as_it_was() -> None:
     contract = _contract("0.7.6")
-    clean = [_QUALITY[0], {"type": "text", "description": "No two members share a card"}]
-    contract["exposes"][0]["contract"]["schema"][0]["quality"] = copy.deepcopy(clean)
-    member = OdcsProvider().render(contract)["schema"][0]["properties"][0]
-    assert member["quality"] == clean
+    contract["description"] = {
+        "purpose": "Members.",
+        "usage": _KEEP,
+        "limitations": "None",
+        "authoritativeDefinitions": [{"type": "doc", "url": "https://wiki.library.example/a"}],
+        "customProperties": [{"property": "steward", "value": _KEEP}],
+    }
+    expected = copy.deepcopy(contract["description"])
+    assert OdcsProvider().render(contract)["description"] == expected
+
+
+def test_an_import_of_a_description_object_with_a_credential_is_not_exported() -> None:
+    provider = OdcsProvider()
+    document = _third_party_document()
+    document["description"] = _description()
+    exported = provider.render(provider.import_contract(document))
+    assert _PW not in json.dumps(exported)
+    assert exported["description"]["usage"] == _KEEP

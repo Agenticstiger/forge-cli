@@ -1309,7 +1309,13 @@ class OdpsProvider(BaseProvider):
         # ({purpose, usage, limitations}) is written as its purpose above; the
         # whole object stays here so usage and limitations are not lost.
         if isinstance(contract.get("description"), Mapping):
-            opds_artifact["product"]["x-fluid"]["description"] = dict(contract["description"])
+            from fluid_build.providers._export_safety import carried_bucket
+
+            described = carried_bucket(
+                contract["description"], where="ODPS v4.1 export (description)"
+            )
+            if described:
+                opds_artifact["product"]["x-fluid"]["description"] = dict(described)
 
         # Every string of the product is written as a URL reduced to scheme, host, port
         # and path, and is left out where it is a secret (see :func:`sanitize`). A
