@@ -272,8 +272,10 @@ def _entry_holds_user(text: str, host_only: bool) -> bool:
         return False
     if host_only:
         return True
+    if _URL_VALUE.match(text):
+        return _holds_userinfo("".join(text.split()))  # a URL, read without its white space
     if "://" in text or text.startswith(("//", "\\\\")):
-        return False  # a URL: the checks of a URL read it
+        return False  # the checks of a URL read it
     return (
         at > 0
         and any(mark in text[:at] for mark in ":/\\")

@@ -230,6 +230,19 @@ def test_a_password_with_a_space_in_a_url_is_not_written_anywhere() -> None:
         assert PASSWORD not in json.dumps(doc) and "libreader" not in json.dumps(doc)
 
 
+@pytest.mark.parametrize("gap", [" ", "\t"])
+def test_a_password_with_white_space_in_the_endpoint_of_a_binding_is_not_written(gap: str) -> None:
+    """``endpointUrl`` sits at the binding's own level, beside ``location``: the server cuts it
+    and the copy of the binding in ``fluidExtras`` leaves it out."""
+    contract = _contract(
+        "aws",
+        {"bucket": "lib-archive"},
+        endpointUrl=f"https://libreader:Zq9{gap}{PASSWORD}@minio.library.example:9000/x",  # pragma: allowlist secret
+    )
+    for doc in (_render(contract), _render_whole(contract)):
+        assert PASSWORD not in json.dumps(doc) and "libreader" not in json.dumps(doc)
+
+
 def test_a_url_with_no_scheme_loses_its_user_and_password() -> None:
     """``//user:password@host`` is cut in the server, and no copy of it stays in ``fluidExtras``."""
     contract = _contract(

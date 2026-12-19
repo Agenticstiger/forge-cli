@@ -608,6 +608,30 @@ def test_a_location_without_an_at_sign_stays(block: dict) -> None:
     assert carried(block, where="test") == block
 
 
+@pytest.mark.parametrize("gap", [" ", "\t", "\n"])
+@pytest.mark.parametrize("key", ["endpointUrl", "url", "uri", "address", "catalog_endpoint"])
+def test_a_url_under_a_url_like_key_is_read_without_its_white_space(key: str, gap: str) -> None:
+    """The same rule as a location's: a space, a tab or a line break is no part of a URL, so a
+    password that holds one is still the credential in front of the host."""
+    block = {
+        key: f"https://libuser:Zq9{gap}{_PASSWORD}@minio.library.example/x"  # pragma: allowlist secret
+    }  # pragma: allowlist secret
+    assert carried(block, where="test") is DROP
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"endpointUrl": "https://minio.library.example:9000/x y"},
+        {"url": "https://lk.library.example/catalog?owner=a@b c"},
+        {"uri": "s3://lib-archive/my folder/a@b"},
+        {"address": "https://docs.library.example/@library"},
+    ],
+)
+def test_a_url_with_no_user_under_a_url_like_key_stays(block: dict) -> None:
+    assert carried(block, where="test") == block
+
+
 def test_a_full_width_key_is_the_key() -> None:
     assert carried({"\uff50\uff41\uff53\uff53\uff57\uff4f\uff52\uff44": "x"}, where="t") is DROP
 
