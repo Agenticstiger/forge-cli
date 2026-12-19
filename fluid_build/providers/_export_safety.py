@@ -511,6 +511,100 @@ def carried_builds(builds: Any, dropped: Optional[List[int]] = None) -> List[Dic
     return kept
 
 
+#: The keys of a server an imported document wrote that hold free text, not a place: the
+#: location rule (an ``@`` is the end of a credential) is not applied to their values.
+_SERVER_FREE_TEXT = frozenset({"description", "roles", "customProperties", "environment"})
+
+
+def _clean_server(server: Any, dropped: List[int]) -> Any:
+    """One imported server without what may not be published: its places are read as a binding's
+    ``location`` is, its free text (a description, a role, a custom property) as any other text."""
+    if not isinstance(server, Mapping):
+        return strip_internal(server, dropped)
+    out: Dict[Any, Any] = {}
+    for name, value in server.items():
+        if isinstance(name, str) and _key_is_internal(name, value):
+            dropped[0] += 1
+            continue
+        kept = strip_internal(value, dropped, in_location=name not in _SERVER_FREE_TEXT)
+        if kept is not DROP:
+            out[name] = kept
+    return out if out or not server else DROP
+
+
+def _clean_entry(name: Any, value: Any, dropped: List[int]) -> Any:
+    """One entry of a bucket without what may not be published, or :data:`DROP`.
+
+    An entry that is a list keeps each of its items that holds no credential as it was and
+    leaves out each item that holds one, whole: a custom property without its value, a
+    definition without its URL or a server without its host would be a different thing, not
+    the same one with a part missing.
+    """
+    if not isinstance(value, (list, tuple)):
+        return strip_internal(value, dropped)
+    kept: List[Any] = []
+    for item in value:
+        before = dropped[0]
+        cleaned = (
+            _clean_server(item, dropped) if name == "servers" else strip_internal(item, dropped)
+        )
+        if dropped[0] == before:
+            kept.append(cleaned)
+    return kept if kept or not value else DROP
+
+
+def _clean_bucket(bucket: Mapping[Any, Any], dropped: List[int]) -> Mapping[Any, Any]:
+    """``bucket`` without what may not be published; ``bucket`` itself when nothing goes."""
+    before = dropped[0]
+    out: Dict[Any, Any] = {}
+    for name, value in bucket.items():
+        if isinstance(name, str) and _key_is_internal(name, value):
+            dropped[0] += 1
+            continue
+        kept = _clean_entry(name, value, dropped)
+        if kept is not DROP:
+            out[name] = kept
+    return bucket if dropped[0] == before else out
+
+
+def _clean_buckets(node: Any, key: str, dropped: List[int]) -> Any:
+    """``node`` with every ``key`` bucket below it cleaned; ``node`` itself when none changes."""
+    if isinstance(node, Mapping):
+        changed = False
+        out: Dict[Any, Any] = {}
+        for name, value in node.items():
+            if name == key and isinstance(value, Mapping):
+                cleaned = _clean_bucket(value, dropped)
+            else:
+                cleaned = _clean_buckets(value, key, dropped)
+            changed = changed or cleaned is not value
+            out[name] = cleaned
+        return out if changed else node
+    if isinstance(node, list):
+        items = [_clean_buckets(item, key, dropped) for item in node]
+        return items if any(a is not b for a, b in zip(items, node, strict=True)) else node
+    return node
+
+
+def carried_passthrough(fluid: Mapping[str, Any], key: str, *, where: str) -> Mapping[str, Any]:
+    """``fluid`` with each ``key`` bucket (``odcs_passthrough`` or ``odps_passthrough``: what an
+    import parked on the contract's metadata, exposes, expects and fields) reduced to what a
+    published document may carry, or ``fluid`` itself when nothing goes.
+
+    The exporters write a bucket back verbatim, so the round trip of a third party's document
+    loses nothing, and so would a credential in it. A value that holds one (a connection string
+    in a custom property, userinfo in a URL, a password in a query) is left out by the rules of
+    every other block an export carries (:func:`strip_internal`); the places of an imported
+    ``servers`` list are read as a binding's ``location`` is, and an item of a list that holds a
+    credential is left out whole. A value that holds none is written as it was, in the same
+    place and order. What was left out is logged by count, never by key.
+    """
+    dropped = [0]
+    cleaned = _clean_buckets(fluid, key, dropped)
+    report_left_out(where, dropped[0])
+    return cleaned
+
+
 __all__ = [
     "BUILD_KEYS",
     "DROP",
@@ -519,6 +613,7 @@ __all__ = [
     "carried",
     "carried_build",
     "carried_builds",
+    "carried_passthrough",
     "holds_host_userinfo",
     "holds_location_userinfo",
     "publishable",
