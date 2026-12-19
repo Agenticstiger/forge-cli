@@ -119,11 +119,8 @@ Examples:
   # Publish multiple contracts
   fluid publish customer-*.fluid.yaml --target fluid-command-center
 
-  # Dry run: the request bodies and lineage edges, no network call
+  # Dry run (any target): every request, body and lineage edge, no network call
   fluid publish contract.fluid.yaml --target fluid-command-center --dry-run --format json
-
-  # Dry run to a catalog: every request the publish sends, in order, keys masked
-  fluid publish contract.fluid.yaml --target datamesh_manager --dry-run --format json
 
   # Verify publication without publishing again
   fluid publish contract.fluid.yaml --target fluid-command-center --verify-only
@@ -210,10 +207,7 @@ The publish command enables the full data product lifecycle: develop → deploy 
     mode_group.add_argument(
         "--dry-run",
         action="store_true",
-        help=(
-            "Show what would be sent (every request in order, with its body and masked "
-            "headers; lineage edges); no network call"
-        ),
+        help="Show what would be sent (each request, lineage edges); no network call",
     )
     mode_group.add_argument(
         "--verify-only",
