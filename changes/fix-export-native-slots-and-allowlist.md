@@ -74,11 +74,24 @@
   host entry (a key that ends in `host`, `server` or `broker`, among others) that holds an
   `@`, an address or URL entry (`url`, `uri`, `endpoint`, `address`) with `user:password@` in
   front of its host, or any value of a binding's `location` that holds an `@` other than a
-  leading one (`@stage/path`), whatever characters the password holds (`/`, `?`, `#`); the
-  copy of the binding in `fluidExtras` leaves the same values out. A file or table whose name
+  leading one (`@stage/path`), whatever characters the password holds (white space, `/`,
+  `?`, `#`); the copy of the binding in `fluidExtras` leaves the same values out. A URL is
+  read wherever it sits in a value, under any key: after other words, after a leading space
+  or line break, and with white space in its user or password. A file or table whose name
   holds an `@` is therefore left out of the published document, and the bundle keeps it. The
   ODPS v4.1 data access URL and the Bitol ODPS output ports already wrote none of these; a
   test now holds them to it.
+
+- **A document imported with `fluid odcs import` or `fluid odps import` and published again
+  keeps its own custom properties, roles, servers and other pass-through fields only where
+  they hold no credential.** The exporters wrote what the import had no field for back
+  verbatim, so a connection string, a password or a signed link in one of them reached every
+  export and every catalog push. Each exporter now reads those fields by the rules of the
+  rest of the export: an item of a list that holds a credential (a custom property, a role,
+  a server, a quality check) is left out whole; so is a `{property, value}` pair (or
+  `name`, `key`) whose name is a secret, as `dbPassword: ...` would be; the places of an
+  imported server are read as a binding's `location` is; and what holds no credential is
+  written as it was, in the same place and order.
 
 ### Upgrade notes
 
