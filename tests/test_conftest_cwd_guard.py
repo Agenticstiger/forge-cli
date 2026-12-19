@@ -282,3 +282,27 @@ def test_the_scratch_directory_fixture_gives_an_empty_directory_and_no_run_id(tm
     result = _run(tmp_path, SCRATCH, environ={"FLUID_RUN_ID": "carried-in"})
     assert result.returncode == 0, result.stdout
     assert not (tmp_path / ".fluid").exists()
+
+
+def test_the_report_prefers_the_tests_whose_run_holds_the_moment(tmp_path):
+    # Adjacent fast tests all fall within the clock's slack of a file's time; the one that was
+    # running at that moment is named alone, and the neighbours only when none was.
+    from tests.conftest import _who_was_running as _who_was_running_lines
+
+    timeline = tmp_path / "timeline"
+    timeline.mkdir()
+    (timeline / "main.log").write_text(
+        "1000000000 1010000000 t.py::before\n"
+        "1010000000 1020000000 t.py::writer\n"
+        "1020000000 1030000000 t.py::after\n"
+        "9000000000 9010000000 t.py::far\n"
+    )
+    inside = tmp_path / "inside.txt"
+    inside.write_text("x")
+    os.utime(inside, ns=(1015000000, 1015000000))
+    gap = tmp_path / "gap.txt"
+    gap.write_text("x")
+    os.utime(gap, ns=(1031000000, 1031000000))
+    lines = _who_was_running_lines(str(timeline), [str(inside), str(gap)], str(tmp_path))
+    assert lines[0] == "inside.txt: t.py::writer (main)"
+    assert "t.py::after (main)" in lines[1] and "t.py::far" not in lines[1]

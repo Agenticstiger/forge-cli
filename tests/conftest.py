@@ -783,13 +783,15 @@ def _who_was_running(folder: "str | None", paths: "list[str]", root: str) -> "li
             moment = os.lstat(path).st_mtime_ns
         except OSError:
             continue  # gone again
-        running = sorted(
-            {
-                f"{nodeid} ({worker})"
-                for start, end, nodeid, worker in runs
-                if start - _TIMELINE_SLACK_NS <= moment <= end + _TIMELINE_SLACK_NS
-            }
-        )
+        # The tests whose run holds the moment; only when none does (the file's clock lags by a
+        # few milliseconds), those that ran just before or after it.
+        inside = [run for run in runs if run[0] <= moment <= run[1]]
+        near = [
+            run
+            for run in runs
+            if run[0] - _TIMELINE_SLACK_NS <= moment <= run[1] + _TIMELINE_SLACK_NS
+        ]
+        running = sorted({f"{nodeid} ({worker})" for _, _, nodeid, worker in inside or near})
         lines.append(
             f"{os.path.relpath(path, root)}: " + (", ".join(running) or "no test was running")
         )
