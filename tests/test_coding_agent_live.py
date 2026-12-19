@@ -4,10 +4,12 @@
 """Part C — live cross-agent smoke (gated, self-skipping; NOT run in CI).
 
 These spawn the *real* agent CLI and make a billed LLM call, so they are
-``@pytest.mark.integration`` and self-skip unless the binary is on PATH. Run
-deliberately during the pre-PR live gate, e.g.::
+``@pytest.mark.integration`` and self-skip unless ``FLUID_LIVE_AGENT_TESTS=1`` is
+set and the binary is on PATH (a developer who has the CLI installed must not
+spend a call on every full run of the suite). Run deliberately during the pre-PR
+live gate, e.g.::
 
-    .venv/bin/python -m pytest tests/test_coding_agent_live.py -m integration -v
+    FLUID_LIVE_AGENT_TESTS=1 .venv/bin/python -m pytest tests/test_coding_agent_live.py -m integration -v
 
 The truly-keyless assertion (Claude Code with no ANTHROPIC_API_KEY) is the
 headline: it proves forge authored a contract using only the user's
@@ -26,7 +28,13 @@ import pytest
 from fluid_build.cli.forge_copilot_coding_agent import get_coding_agent_provider
 from fluid_build.cli.forge_copilot_llm_providers import resolve_llm_config
 
-pytestmark = pytest.mark.integration
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        os.environ.get("FLUID_LIVE_AGENT_TESTS") != "1",
+        reason="a billed call to a real agent CLI; set FLUID_LIVE_AGENT_TESTS=1 to run it",
+    ),
+]
 
 _SYSTEM = (
     "You generate FLUID DataProduct contracts. Respond with ONLY a JSON object "
