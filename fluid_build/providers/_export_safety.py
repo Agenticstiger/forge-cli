@@ -545,6 +545,7 @@ def _key_is_internal(key: str, value: Any, path: Tuple[Any, ...] = ()) -> bool:
     of :data:`_NAMES_THAT_ARE_NOT_SECRETS` are the exceptions.
     """
     from fluid_build.observability.secret_key_names import (
+        describes_a_secret,
         is_secret_key,
         is_secret_reference_key,
     )
@@ -563,6 +564,10 @@ def _key_is_internal(key: str, value: Any, path: Tuple[Any, ...] = ()) -> bool:
     exception = _NAMES_THAT_ARE_NOT_SECRETS.get(folded)
     if exception and isinstance(value, str) and exception.fullmatch(value):
         return False
+    if isinstance(value, (Mapping, list, tuple)) and any(describes_a_secret(n) for n in names):
+        # A key that describes a secret holds a flag, a count or a label: a block under one is
+        # left out whole, as before, since its keys may name a secret in a way no rule knows.
+        return True
     return any(is_secret_key(name) or is_secret_reference_key(name) for name in names)
 
 
