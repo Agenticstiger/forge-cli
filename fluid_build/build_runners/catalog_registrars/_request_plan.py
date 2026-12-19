@@ -21,7 +21,7 @@ id) shows as ``<id from step N>``.
 
 The pattern is a recording transport over the real client, as
 ``httpx.MockTransport`` (BSD-3-Clause) offers it, and the client-side dry run
-of ``kubectl --dry-run=client``: the request is built and printed, never sent.
+of ``kubectl --dry-run=client``: each request is built and printed, never sent.
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ class PlannedRequest:
         return tuple(sorted({int(n) for n in _FROM_STEP.findall(text)}))
 
     def to_dict(self) -> Dict[str, Any]:
-        """The request as a dry run prints it: secrets in the body and the query masked
+        """A request as a dry run prints it: secrets in the body and the query masked
         by the shared redactor, as every printed report is."""
         from fluid_build.observability.secret_redactor import (
             is_sensitive_key_name,
