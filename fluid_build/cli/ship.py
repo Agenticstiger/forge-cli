@@ -41,7 +41,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set,
 from fluid_build.util.project_location import project_location
 
 from ..observability.tracing import traced_stage
-from . import _ci_output
+from . import _ci_output, _standards_versions
 from . import _ship_journal as journal
 from . import _ship_release as release
 from . import _ship_report as report
@@ -188,6 +188,7 @@ def _add_artifact_options(g: argparse._ArgumentGroup) -> None:
         metavar="LIST",
         help="Stage 3 --emit list (default: $GENERATE_EMIT, else stage 3's own).",
     )
+    _standards_versions.add_arguments(g, brief=True)
     g.add_argument(
         "--require-artifacts",
         action="append",
@@ -961,6 +962,9 @@ def _prepare(
             st.check_required_artifacts(selected, not_selected, opts)
             raise _NothingToRun(flagged)
         raise st.ShipUsageError("no stage left to run (check --stage, --until and --skip-stage)")
+    # A version pin no exporter writes stops the run here, as a bad option does, when stage 3
+    # runs and writes that standard.
+    st.refuse_unwritable_pins(args, opts, selected)
     if 10 in selected and not st.dry_run_applied_nothing(opts):  # stage 10 will publish
         st.check_targets(opts.targets)
     return opts, selected, not_selected, project_dir

@@ -5,8 +5,8 @@
 
 Reads the directory produced by stage 3 (``fluid generate artifacts``),
 re-verifies every file's SHA-256 against MANIFEST.json, then dispatches
-per-format validators (ODCS v3.1.0, ODPS-Bitol v1.0.0, py_compile for
-DAGs, key-check for bindings). Optional hooks: OPA conftest on the
+per-format validators (ODCS and ODPS-Bitol each against the schema of the version it
+declares, py_compile for DAGs, key-check for bindings). Optional hooks: OPA conftest on the
 bindings, ``dbt parse`` on any emitted dbt project.
 
 Registered as a top-level command (not a subcommand of ``validate``) to
@@ -40,8 +40,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "Stage-4 of the 11-stage pipeline. Reads the directory produced by "
             "``fluid generate artifacts``, re-verifies every file's SHA-256 "
             "against MANIFEST.json (tamper gate), then dispatches per-format "
-            "validators: ODCS against vendored v3.1.0 schema, ODPS-Bitol "
-            "against vendored v1.0.0 schema, ``python -m py_compile`` for DAG "
+            "validators: ODCS, ODPS-Bitol and the Linux Foundation ODPS each "
+            "against the vendored schema of the version the document declares, "
+            "``python -m py_compile`` for DAG "
             "files, key-check for policy bindings. Optional: OPA conftest "
             "against ``tests/policies/*.rego`` (if present) and ``dbt parse`` "
             "against ``<artifacts>/dbt/`` (if present)."

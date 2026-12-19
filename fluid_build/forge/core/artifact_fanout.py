@@ -10,17 +10,20 @@ Dispatches to existing emitters (``generate standard``, ``policy-compile``,
 
 Three data-product standards, kept unambiguous (see below)::
 
-    OPDS        LF/ODPI Open Data Product SPECIFICATION v4.1   → opds/*.opds.json
-    ODPS-Bitol  Bitol Open Data Product STANDARD v1.0.0        → odps-bitol/*.odps.yaml
-    ODCS        Bitol Open Data CONTRACT Standard v3.1.0       → odcs/*.odcs.yaml
+    OPDS        LF/ODPI Open Data Product SPECIFICATION 4.1, 4.2       → opds/*.opds.json
+    ODPS-Bitol  Bitol Open Data Product STANDARD v1.0.0, v1.1.0        → odps-bitol/*.odps.yaml
+    ODCS        Bitol Open Data CONTRACT Standard v3.1.0, v3.2.0       → odcs/*.odcs.yaml
+
+Each is written at its newest version unless ``--odps-lf-version``, ``--odps-bitol-version`` or
+``--odcs-version`` names another (see :mod:`fluid_build.forge.core.standards_versions`).
 
 Output layout (full default emit set)::
 
     <out>/
     ├── MANIFEST.json                       # SHA-256 per file + merkle root
-    ├── odcs/product.odcs.<exposeId>.yaml   # ODCS v3.1.0 (bitol-io) — one per exposed port
-    ├── odps-bitol/<product>.odps.yaml      # ODPS-Bitol v1.0.0 (bitol-io)
-    ├── opds/<product>.opds.json            # OPDS v4.1 (LF/ODPI) — schema-validated
+    ├── odcs/product.odcs.<exposeId>.yaml   # ODCS (bitol-io), one per exposed port
+    ├── odps-bitol/<product>.odps.yaml      # ODPS-Bitol (bitol-io)
+    ├── opds/<product>.opds.json            # OPDS (LF/ODPI), schema-validated
     ├── schedule/<product-id>[__<env>]/    # one directory per product, so
     │   └── <build-id>_dag.py               #   schedule-sync never deletes
     │                                       #   another product's DAGs (Path A)
@@ -30,15 +33,15 @@ Output layout (full default emit set)::
     └── custom-scaffold/...                 # extensions.customScaffold, through its engine
 
 Note on terminology: **OPDS** is fluid's name for the Linux Foundation / ODPI
-Open Data Product *Specification* v4.1. Upstream abbreviates it *ODPS*, but that
+Open Data Product *Specification*. Upstream abbreviates it *ODPS*, but that
 collides with Bitol's Open Data Product *Standard* (emitted here as
 ``odps-bitol``); fluid uses **OPDS** (subdir ``opds/``, emit key ``opds``,
 files ``*.opds.json``) so the two never blur. The bare ``odps`` emit key is a
 deprecated alias of ``opds`` — it warns and resolves to ``opds`` — kept only so
 pre-rename ``--emit odps`` callers keep working. The OPDS emitter now produces
-conformant ``{schema, version, product}`` v4.1 documents that validate against
-the vendored ``providers/opds/opds-schema-v4.1.0.json`` (stage-4
-``validate artifacts`` runs the check), so ``opds`` is back in the default set.
+conformant ``{schema, version, product}`` documents that validate against
+the vendored ``providers/opds/opds-schema-v<version>.0.json`` of the version they declare
+(stage-4 ``validate artifacts`` runs the check), so ``opds`` is back in the default set.
 
 dbt is NOT emitted here. Per plan decision D4, dbt project files are
 execution artifacts, not catalog artifacts — they stay in the product's
@@ -58,9 +61,9 @@ per build that runs ``fluid apply --mode amend-and-build --build-id <id>``
 
 Upstream specs:
 
-- ODCS v3.1.0:               bitol-io/open-data-contract-standard
-- ODPS-Bitol v1.0.0:         bitol-io/open-data-product-standard
-- OPDS v4.1 (LF/ODPI):       Open-Data-Product-Initiative/v4.1 (schema-validated)
+- ODCS v3.1.0, v3.2.0:       bitol-io/open-data-contract-standard
+- ODPS-Bitol v1.0.0, v1.1.0: bitol-io/open-data-product-standard
+- OPDS 4.1, 4.2 (LF/ODPI):   Open-Data-Product-Initiative/v4.1 and v4.2 (schema-validated)
 """
 
 from __future__ import annotations
@@ -80,6 +83,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, 
 import yaml
 
 from fluid_build.forge.core.bundle import _slug, build_manifest, validate_manifest
+from fluid_build.forge.core.standards_versions import StandardsVersions
 from fluid_build.util.own_files import write_bytes, write_text
 from fluid_build.util.safe_yaml import UnsafeYamlError, load_yaml_safe
 
@@ -110,12 +114,12 @@ EMIT_KEYS: Tuple[str, ...] = (
 # Default emit set. Every schema-pinned emitter validates against its vendored
 # upstream schema; the schema-free emitters (schedule/policies) are structural.
 #
-# - odcs         → bitol-io/open-data-contract-standard v3.1.0 — conformant ✅
-# - odps-bitol   → bitol-io/open-data-product-standard v1.0.0 — conformant ✅
-# - opds         → Open-Data-Product-Initiative/v4.1 (LF/ODPI OPDS v4.1). The
+# - odcs         → bitol-io/open-data-contract-standard v3.1.0 or v3.2.0, conformant ✅
+# - odps-bitol   → bitol-io/open-data-product-standard v1.0.0 or v1.1.0, conformant ✅
+# - opds         → Open-Data-Product-Initiative/v4.1 or v4.2 (LF/ODPI OPDS). The
 #                  emitter produces the conformant ``{schema, version, product}``
-#                  v4.1 shape and validates against the vendored
-#                  ``providers/opds/opds-schema-v4.1.0.json`` — restored to the
+#                  shape of the version and validates against the vendored
+#                  ``providers/opds/opds-schema-v<version>.0.json``, restored to the
 #                  default set once that validation went green.
 # - schedule     → DAG/flow files; shape is scheduler-specific not schema-pinned
 # - policies     → compiled IAM bindings; shape is internal
@@ -535,26 +539,42 @@ def _load_contract(contract_path: Path) -> Dict[str, Any]:
         ) from exc
 
 
-def _emit_opds(contract_path: Path, out_dir: Path, logger: logging.Logger) -> List[Path]:
-    """Emit the LF/ODPI OPDS v4.1 document (``opds/<slug>.opds.json``).
+def _emit_opds(
+    contract_path: Path,
+    out_dir: Path,
+    logger: logging.Logger,
+    version: Optional[str] = None,
+    odcs_version: Optional[str] = None,
+) -> List[Path]:
+    """Emit the LF/ODPI OPDS document (``opds/<slug>.opds.json``), ``version`` 4.1 or 4.2.
 
-    Routes through ``generate_standard._export_opds`` (the LF/ODPI Open Data
+    Routes through ``generate_standard._write_odps_document`` (the LF/ODPI Open Data
     Product Specification exporter). The on-disk file is the bare
-    ``{schema, version, product}`` v4.1 document, which stage-4
-    ``validate artifacts`` checks against the vendored OPDS schema.
+    ``{schema, version, product}`` document, which stage-4 ``validate artifacts``
+    checks against the vendored OPDS schema of the version it declares. A 4.2 document
+    names the ODCS version (``odcs_version``) of the contract of each data access profile.
     """
-    from fluid_build.cli.generate_standard import _export_opds
+    from fluid_build.cli.generate_standard import _write_odps_document
+    from fluid_build.providers.opds.opds import OdpsProvider
 
     contract = _load_contract(contract_path)
     slug = _slug_from_contract(contract)
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"{slug}.opds.json"
-    _export_opds(str(contract_path), None, str(out), logger)
+    provider = OdpsProvider(version=version, odcs_version=odcs_version)
+    _write_odps_document(provider, str(contract_path), None, str(out), logger)
     return [out]
 
 
-def _emit_odps_bitol(contract_path: Path, out_dir: Path, logger: logging.Logger) -> List[Path]:
-    """Emit a complete Bitol ODPS v1.0.0 bundle: 1 product + N sibling ODCS.
+def _emit_odps_bitol(
+    contract_path: Path,
+    out_dir: Path,
+    logger: logging.Logger,
+    api_version: Optional[str] = None,
+    odcs_version: Optional[str] = None,
+) -> List[Path]:
+    """Emit a complete Bitol ODPS bundle (``api_version`` v1.0.0 or v1.1.0): 1 product + N
+    sibling ODCS, written at ``odcs_version``.
 
     Uses ``BitolOdpsProvider.render(out_dir=...)`` directly so the bundle
     is self-contained inside ``odps-bitol/`` — every ``contractId`` in the
@@ -577,7 +597,7 @@ def _emit_odps_bitol(contract_path: Path, out_dir: Path, logger: logging.Logger)
     # leaves nothing at all, and the two should agree on what a refused export
     # looks like on disk. Cleaning up afterwards would have to tell an empty
     # directory we made from one the caller already had.
-    provider = BitolOdpsProvider()
+    provider = BitolOdpsProvider(api_version=api_version, odcs_version=odcs_version)
     bundle = provider.render(contract, out_dir=out_dir, fmt="yaml")
 
     # Filenames must be derived through the SAME helper the provider writes
@@ -599,9 +619,14 @@ def _emit_odps_bitol(contract_path: Path, out_dir: Path, logger: logging.Logger)
     return written
 
 
-def _emit_odcs(contract_path: Path, out_dir: Path, logger: logging.Logger) -> List[Path]:
-    """ODCS is per-port — one file per ``exposes[]`` entry. Use the provider
-    directly rather than the CLI shim so we control output paths exactly."""
+def _emit_odcs(
+    contract_path: Path,
+    out_dir: Path,
+    logger: logging.Logger,
+    odcs_version: Optional[str] = None,
+) -> List[Path]:
+    """ODCS is per-port: one file per ``exposes[]`` entry, written at ``odcs_version``. Use
+    the provider directly rather than the CLI shim so we control output paths exactly."""
     from fluid_build.providers.odcs.odcs import OdcsProvider
 
     contract = _load_contract(contract_path)
@@ -613,7 +638,7 @@ def _emit_odcs(contract_path: Path, out_dir: Path, logger: logging.Logger) -> Li
     # would later fail to hash.
     from fluid_build.providers._path_safety import safe_filename_stem
 
-    provider = OdcsProvider()
+    provider = OdcsProvider(version=odcs_version)
     results = provider.render_all_ports(contract, out_dir=out_dir, fmt="yaml")
     return [
         out_dir / f"{safe_filename_stem(f'product.odcs.{eid}', 'product.odcs')}.yaml"
@@ -1216,6 +1241,8 @@ class _Inputs:
     #: schedule DAGs' tasks that run in an image.
     task_flags: Optional[Any] = None
     task_plan: Optional[Any] = None
+    #: The version of each standard the catalog emitters write (:class:`StandardsVersions`).
+    standards: Any = None
 
 
 def _clear_outputs(out_dir: Path) -> None:
@@ -1261,6 +1288,27 @@ def _emit_key(key: str, subdir: Path, run: _Inputs, logger: logging.Logger) -> L
         return _emit_pyspark_schema(run.source, subdir, logger)
     if key == "custom-scaffold":
         return _emit_custom_scaffold(run, subdir, logger)
+    standards = run.standards or StandardsVersions()
+    if key == "opds":
+        return _emit_opds(
+            run.resolved_contract,
+            subdir,
+            logger,
+            version=standards.lf_version(),
+            odcs_version=standards.odcs_version(),
+        )
+    if key == "odps-bitol":
+        return _emit_odps_bitol(
+            run.resolved_contract,
+            subdir,
+            logger,
+            api_version=standards.bitol_version(),
+            odcs_version=standards.odcs_version(),
+        )
+    if key == "odcs":
+        return _emit_odcs(
+            run.resolved_contract, subdir, logger, odcs_version=standards.odcs_version()
+        )
     emit: Any = _DISPATCH[key][1]
     files: List[Path] = emit(run.resolved_contract, subdir, logger)
     return files
@@ -1330,8 +1378,12 @@ def run_fanout(
     source_path: Optional[Path] = None,
     allow_scaffold_on_change_request: bool = False,
     task_flags: Optional[Any] = None,
+    standards: Optional[StandardsVersions] = None,
 ) -> Dict[str, Any]:
     """Top-level orchestrator called from the ``generate-artifacts`` CLI.
+
+    ``standards`` names the version of each standard the catalog emitters write; a version it
+    leaves out is the newest this stage writes (see :class:`StandardsVersions`).
 
     Accepts either a bundle (.tgz) or a raw resolved contract (.yaml/.yml).
     Bundle input is extracted to a tmp dir + MANIFEST re-verified; raw-
@@ -1434,6 +1486,10 @@ def run_fanout(
             # removed or written, so an earlier run's artifacts and MANIFEST stay as they
             # were (emit() checks again).
             custom_scaffold_artifacts.refuse_on_change_request(_load_contract(resolved_contract))
+        # A version no exporter writes, named by an option or an environment pin, is refused
+        # here as well (the CLI refuses it earlier, as a typed error), so an earlier run's
+        # artifacts stay as they were.
+        (standards or StandardsVersions()).check(emits)
         # The checks that need no engine are behind us: from here on, out_dir changes (a
         # refusal by the engine itself, or a failure while it runs, comes after the clear).
         _clear_outputs(out_dir)
@@ -1450,6 +1506,7 @@ def run_fanout(
             allow_scaffold_on_change_request=allow_scaffold_on_change_request,
             task_flags=task_flags,
             task_plan=task_plan,
+            standards=standards,
         )
         written: List[Path] = []
         for key in emits:
