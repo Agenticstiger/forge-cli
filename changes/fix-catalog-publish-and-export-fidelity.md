@@ -3,12 +3,14 @@
 - **`fluid publish --dry-run` lists every request a catalog publish sends.** For the Data Mesh
   Manager (Entropy Data), DataHub and OpenMetadata targets the dry run printed only
   `{"dry_run": true, "valid": true}`. It now prints each request in order: read or write, method,
-  path, query, headers (credentials shown as `<redacted>`) and body, plus `assumes`, `notes` and
+  path, query, headers (credentials shown as `***REDACTED***`) and body, plus `assumes`, `notes` and
   the lineage edges, in the shape the dry run of the `fluid-command-center` target already prints.
   The dry run is the publish itself run against a recording client, so what it prints is what a
   publish sends, and it opens no connection. A value a request takes from an earlier response
   shows as `<id from step N>`. Reads are answered as an empty catalog answers them, which `assumes`
-  says. A publish that would refuse for its endpoint fails the dry run with the same reason.
+  says. A publish that would refuse for its endpoint fails the dry run with the same reason, and one
+  that cannot be planned fails it with the error. The table `fluid publish --dry-run` prints by default
+  shows the counts and says that `--format json` lists each request.
 - **`fluid diff --baseline` and `--impact` compare an expose's version, service levels and quality
   rules.** A rising major version is flagged. A weaker service level (`qos`) is breaking, a stronger
   one is not; a removed quality rule is breaking and an added one is not. Every other expose field
@@ -16,6 +18,15 @@
 
 ### Changed
 
+- **`fluid diff --impact` places an expose field it does not compare.** A changed `binding`,
+  `policy`, `tags` or `labels` is governance, a changed `title`, `description` or `docs` is
+  documentation, and any other is the interface. A contract whose expose changed only in its
+  `title` or `docs` is a documentation change.
+- **`fluid odps` lists the ODPS v4.1 schema at the URL the specification publishes it at,**
+  `https://opendataproducts.org/v4.1/schema/odps.json`, where it listed a moving branch of the
+  specification's repository.
+- **The native Data Mesh Manager contract in the DCS format carries a contract's builds,** in the
+  reduced form the ODCS format carries them in. It carried them only for the older mapping shape.
 - **Generated CI templates pin `github/codeql-action/upload-sarif` v4.39.7 and
   `aws-actions/configure-aws-credentials` v6.3.3.** The pin check holds a release for 72 hours and
   skips pre-releases.
@@ -110,12 +121,14 @@
   ODPS v4.1 data access URL and the Bitol ODPS output ports already wrote none of these; a
   test now holds them to it.
 
-- **A catalog publish carries no source connection's user and password, and no other build
-  connection detail.** The FLUID spec DataHub and OpenMetadata hold carries only allow-listed build
-  fields and leaves out any key or value in its other blocks that names or holds a credential. The
-  Data Mesh Manager registrar and `fluid datamesh-manager publish` send a source URL without its
-  user and password, and read the builds and servers of the contract they send by the same rule as
-  the exports above.
+- **A catalog publish carries no credential from a build or a binding.** The FLUID spec DataHub and
+  OpenMetadata hold carries only allow-listed build fields and leaves out any key or value in its
+  other blocks that names or holds a credential. The Data Mesh Manager registrar and `fluid
+  datamesh-manager publish` send a source system's connection (host, port, database, URL and the
+  like) without a user and password, whatever the shape of the value, and leave out a value that
+  holds a signed link. A database written as a DSN names no source system and no contract id. Both
+  read the builds, servers, labels, links and custom block of the contract they send by the same
+  rule as the exports above. A publish warns how many values it left out, never which.
 - **Rotate credentials after an earlier export or publish.** If an export or a publish from an
   earlier version went to a catalog or another shared place, rotate the credentials the contract's
   bindings use.
