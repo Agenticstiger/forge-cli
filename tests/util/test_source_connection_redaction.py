@@ -21,11 +21,14 @@ pytestmark = pytest.mark.unit
     "written, sent",
     [
         (
-            "postgresql://reader:hunter2-library@db.library.example:5432/branch",
+            "postgresql://reader:hunter2-library@db.library.example:5432/branch",  # pragma: allowlist secret
             "postgresql://db.library.example:5432/branch",
         ),
         ("postgresql://reader@db.library.example/branch", "postgresql://db.library.example/branch"),
-        ("https://svc:s3cr3t-garden@api.garden.example/v2", "https://api.garden.example/v2"),
+        (
+            "https://svc:s3cr3t-garden@api.garden.example/v2",  # pragma: allowlist secret
+            "https://api.garden.example/v2",
+        ),
         (
             "postgresql://db.library.example:5432/branch",
             "postgresql://db.library.example:5432/branch",
@@ -70,7 +73,7 @@ def test_the_input_ports_of_a_build_carry_the_url_without_userinfo() -> None:
                         "streams": ["members"],
                         "connection": {
                             "database": "branch",
-                            "url": "postgresql://reader:hunter2-library@db.library.example/branch",
+                            "url": "postgresql://reader:hunter2-library@db.library.example/branch",  # pragma: allowlist secret
                         },
                     }
                 },

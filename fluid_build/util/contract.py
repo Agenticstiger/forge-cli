@@ -1171,8 +1171,8 @@ def redact_source_connection(connection: Mapping[str, Any]) -> Dict[str, Any]:
     we never resolve them client-side. The catalog records "host comes
     from env var X" as the connection metadata, not the resolved value.
 
-    A URL is sent without its user and password: ``postgresql://reader:pw@db/branch`` is
-    ``postgresql://db/branch``. A placeholder resolved to such a URL is held to the same rule.
+    A URL is sent without the user and password in front of its host. A placeholder resolved
+    to such a URL is held to the same rule.
     """
     safe: Dict[str, Any] = {}
     for key, value in connection.items():
