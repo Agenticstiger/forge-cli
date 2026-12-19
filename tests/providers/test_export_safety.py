@@ -822,3 +822,58 @@ def test_a_pair_that_sits_in_a_larger_definition_loses_its_value_and_not_the_def
 )
 def test_a_name_and_value_pair_that_names_no_secret_stays(pair: dict) -> None:
     assert carried({"customProperties": [pair]}, where="test") == {"customProperties": [pair]}
+
+
+def test_a_mapping_with_many_name_and_value_keys_is_not_checked_name_by_value(monkeypatch) -> None:
+    """Many different keys fold to ``name`` and ``value`` (``n_ame``, ``n-ame``, ...). A pair has
+    one name and one value, so a mapping that holds many of each is no pair and costs one check
+    per key, not one per name and value."""
+    import fluid_build.providers._export_safety as safety
+
+    calls: list = []
+    real = safety._key_is_internal
+
+    def counting(key, value):
+        calls.append(key)
+        return real(key, value)
+
+    monkeypatch.setattr(safety, "_key_is_internal", counting)
+    mapping = {}
+    for i in range(400):
+        tag = format(i, "09b").replace("0", "_").replace("1", "-")
+        mapping[f"n{tag}ame"] = f"item{i}"
+        mapping[f"v{tag}alue"] = f"text{i}"
+    safety.strip_internal(mapping, [0])
+    assert len(calls) <= len(mapping) + 64
+
+
+@pytest.mark.parametrize("name_key", ["parameter", "param", "field", "attribute", "id", "title"])
+@pytest.mark.parametrize("value_key", ["v", "data", "content", "example"])
+def test_a_pair_is_read_under_the_other_names_a_pair_uses(name_key: str, value_key: str) -> None:
+    pair = {name_key: "dbPassword", value_key: _PAIR_VALUE}
+    block = {"entries": [pair, {name_key: "team", value_key: "loans"}]}
+    assert carried(block, where="test") == {"entries": [{name_key: "team", value_key: "loans"}]}
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "connectString",
+        "connect_string",
+        "oracleConnection",
+        "dbConnection",
+        "jdbc_connection_string",
+        "reportingDsn",
+        "mongoConnStr",
+    ],
+)
+def test_a_key_that_ends_in_a_connection_word_is_left_out(key: str) -> None:
+    block = {key: "scott/zzmarker@orcl", "kept": "library"}  # pragma: allowlist secret
+    assert carried(block, where="test") == {"kept": "library"}
+
+
+@pytest.mark.parametrize(
+    "key", ["connectionTimeout", "connection_pool_size", "reconnectDelay", "connected"]
+)
+def test_a_key_that_only_mentions_a_connection_stays(key: str) -> None:
+    assert carried({key: 30}, where="test") == {key: 30}

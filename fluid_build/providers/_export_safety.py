@@ -51,9 +51,17 @@ SOURCE_KEYS = ("kind", "mode", "streams")
 #: (FLUID writes it as ``schedule`` or as ``cron``), with its timezone.
 TRIGGER_KEYS = ("type", "schedule", "cron", "timezone")
 
-#: Keys that hold a connection rather than name one: left out with their whole value.
-_CONNECTION_KEYS = frozenset(
-    {"connection", "connections", "connectionstring", "connstring", "connstr", "conninfo", "dsn"}
+#: Endings of the folded name of a key that holds a connection rather than names one: left out
+#: with its whole value (``connection``, ``oracleConnection``, ``connectString``, ``db_dsn``).
+_CONNECTION_ENDINGS = (
+    "connection",
+    "connections",
+    "connectionstring",
+    "connectstring",
+    "connstring",
+    "connstr",
+    "conninfo",
+    "dsn",
 )
 
 _SECRET_PLACEHOLDER = re.compile(r"\{\{\s*secret\.", re.IGNORECASE)
@@ -405,7 +413,7 @@ def _key_is_internal(key: str, value: Any) -> bool:
     decoded = unquote(key)
     names = {key, decoded, unicodedata.normalize("NFKC", decoded)}
     folded = re.sub(r"[^a-z0-9]", "", key.lower())
-    if folded in _CONNECTION_KEYS or any(_text_is_internal(name) for name in names):
+    if folded.endswith(_CONNECTION_ENDINGS) or any(_text_is_internal(name) for name in names):
         return True
     exception = _NAMES_THAT_ARE_NOT_SECRETS.get(folded)
     if exception and isinstance(value, str) and exception.fullmatch(value):
@@ -418,10 +426,18 @@ def _key_is_internal(key: str, value: Any) -> bool:
 #: like a secret, so the pair is read as the entry ``dbPassword: ...`` that every other block is
 #: held to.
 _PAIR_NAMES = frozenset(
-    {"property", "name", "key", "label", "variable", "setting", "option"}
-    | {"parametername", "parameterkey", "optionname"}
+    {"property", "name", "key", "label", "variable", "setting", "option", "attribute", "field"}
+    | {"parameter", "param", "id", "title", "parametername", "parameterkey", "optionname"}
+    | {"propertyname"}
 )
-_PAIR_VALUES = frozenset({"value", "values", "val", "default", "defaultvalue", "parametervalue"})
+_PAIR_VALUES = frozenset(
+    {"value", "values", "val", "v", "default", "defaultvalue", "parametervalue", "data"}
+    | {"content", "example", "examples"}
+)
+#: The most name keys, and the most value keys, a mapping may hold and still be read as one pair.
+#: Many different keys fold to ``name`` (``n_ame``, ``n-ame``), and checking each name against
+#: each value would cost the product of the two.
+_MAX_PAIR_KEYS = 4
 
 
 def _secret_pair_values(mapping: Mapping[Any, Any]) -> List[Any]:
@@ -438,6 +454,10 @@ def _secret_pair_values(mapping: Mapping[Any, Any]) -> List[Any]:
             value_keys.append(key)
         elif folded in _PAIR_NAMES and isinstance(item, str):
             names.append(item)
+    if not names or not value_keys:
+        return []
+    if len(names) > _MAX_PAIR_KEYS or len(value_keys) > _MAX_PAIR_KEYS:
+        return []  # a pair has one name and one value
     if any(_key_is_internal(name, mapping[key]) for name in names for key in value_keys):
         return value_keys
     return []
