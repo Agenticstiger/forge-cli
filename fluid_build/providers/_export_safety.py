@@ -34,7 +34,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import Mapping
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import unquote
 
 LOG = logging.getLogger(__name__)
@@ -798,6 +798,22 @@ def carried_extensions(fluid: Mapping[str, Any], *, where: str) -> Mapping[str, 
     return {**fluid, "extensions": cleaned}
 
 
+def carried_items(items: Sequence[Any], *, where: str) -> List[Any]:
+    """``items``, a list a document replays as it came (a column's quality checks), without each
+    item that holds a credential. An item goes whole: a check without its query, or a custom
+    property without its value, would be a different thing. The others are written as they were,
+    in the same order."""
+    dropped = [0]
+    kept = []
+    for item in items:
+        before = dropped[0]
+        strip_internal(item, dropped)
+        if dropped[0] == before:
+            kept.append(item)
+    report_left_out(where, dropped[0])
+    return kept
+
+
 def carried_passthrough(fluid: Mapping[str, Any], key: str, *, where: str) -> Mapping[str, Any]:
     """``fluid`` with each ``key`` bucket (``odcs_passthrough`` or ``odps_passthrough``: what an
     import parked on the contract's metadata, exposes, expects and fields) reduced to what a
@@ -826,6 +842,7 @@ __all__ = [
     "carried_build",
     "carried_builds",
     "carried_extensions",
+    "carried_items",
     "carried_passthrough",
     "holds_host_userinfo",
     "holds_location_userinfo",
