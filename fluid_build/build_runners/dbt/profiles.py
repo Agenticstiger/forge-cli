@@ -154,7 +154,7 @@ def _is_credential_name(name: str) -> bool:
     codebase keeps: the redactor's (``is_sensitive_key_name``) and the dotenv
     policy's suffixes (``credentials/protected_env.py::CREDENTIAL_NAME_SUFFIXES``:
     ``_KEY``, ``_PAT``, ``_PASS`` ...), which catch names the first misses, such
-    as ``DATABRICKS_PAT`` and ``FLUID_ENCRYPTION_KEY``, and the variables the profile reads as a
+    as ``FLUID_ENCRYPTION_KEY`` and ``APP_PWD``, and the variables the profile reads as a
     credential whatever their name (:data:`_KEY_VARIABLES`)."""
     from fluid_build.credentials.protected_env import CREDENTIAL_NAME_SUFFIXES
     from fluid_build.observability.secret_redactor import is_sensitive_key_name

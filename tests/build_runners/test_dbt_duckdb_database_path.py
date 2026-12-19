@@ -393,7 +393,8 @@ _TOKEN = "md-token-value-0123456789"
     [
         ("MOTHERDUCK_TOKEN", "md:{{ env.MOTHERDUCK_TOKEN }}"),
         ("GARDEN_PASSWORD", "{{ env.GARDEN_PASSWORD }}/beds.duckdb"),
-        ("GARDEN_PAT", "warehouse/{{ env.GARDEN_PAT }}.duckdb"),  # the dotenv suffix rule only
+        ("GARDEN_PAT", "warehouse/{{ env.GARDEN_PAT }}.duckdb"),
+        ("GARDEN_KEY", "warehouse/{{ env.GARDEN_KEY }}.duckdb"),  # the dotenv suffix rule only
         # The resolver takes any run of non-space characters as a name; so do the names read here.
         ("MD-TOKEN", "md:{{ env.MD-TOKEN }}"),
         ("spring.datasource.password", "{{ env.spring.datasource.password }}/beds.duckdb"),
@@ -419,11 +420,11 @@ def test_a_credential_shaped_variable_is_not_filled_into_the_path(
 def test_a_path_that_already_holds_a_credentials_value_is_refused(layout, monkeypatch):
     """A plan resolves the contract's ``{{ env.* }}`` first, all but the names the redactor
     flags: a name only the suffix rule knows arrives resolved, with no name left to read."""
-    monkeypatch.setenv("GARDEN_PAT", _TOKEN)
+    monkeypatch.setenv("GARDEN_KEY", _TOKEN)
     with pytest.raises(DbtProfileError) as caught:
         layout.path_of(_build(f"warehouse/{_TOKEN}.duckdb"), layout.site())
     error = caught.value
-    assert "holds the value of GARDEN_PAT, which looks like a credential" in error.what
+    assert "holds the value of GARDEN_KEY, which looks like a credential" in error.what
     assert _TOKEN not in error.as_json() and _TOKEN not in str(error)
     assert sorted(p.name for p in layout.contract_dir.iterdir()) == ["dbt"], "nothing was made"
 

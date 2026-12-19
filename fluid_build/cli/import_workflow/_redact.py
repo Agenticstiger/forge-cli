@@ -106,7 +106,7 @@ _MAX_DEPTH = 5
 #: ``token`` and the like inside a name; these are the spellings it does not (``--passwd``,
 #: ``--pw``, ``--dbpass``), as whole words, and the compound ones, anywhere in the name.
 _SECRET_WORDS = frozenset(
-    {"pass", "passwd", "pswd", "pwd", "pw", "dbpass", "dbpwd", "cred", "creds", "sas", "sig"}
+    {"pass", "passwd", "pswd", "pwd", "pw", "pat", "dbpass", "dbpwd", "cred", "creds", "sas", "sig"}
     | {"signature", "cookie", "cookies"}
 )
 #: In a URL's query string these are credentials, although ``key`` and ``code`` alone are only

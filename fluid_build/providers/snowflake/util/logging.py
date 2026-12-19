@@ -149,8 +149,9 @@ SENSITIVE_KEYS = {
     "key",
     "sig",
     # The whole words of the global layer (``secret_redactor._SENSITIVE_KEY_WORDS``), as exact
-    # names here: a short password name and a salt.
+    # names here: a short password name, a personal access token and a salt.
     "pass",
+    "pat",
     "pw",
     "salt",
     "signing_key",
