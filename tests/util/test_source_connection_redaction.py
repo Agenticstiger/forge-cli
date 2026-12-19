@@ -88,3 +88,103 @@ def test_the_input_ports_of_a_build_carry_the_url_without_userinfo() -> None:
         "url": "postgresql://db.library.example/branch",
     }
     assert "hunter2-library" not in repr(port)
+
+
+# A marker for a user and password: it holds none of the words a name check looks for, so only
+# the shape of the value can say it is a credential.
+_ODD = "zz-library-pw-55"  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize(
+    "field, written",
+    [
+        ("host", f"reader:{_ODD}@db.library.example"),
+        ("host", f"{_ODD}@db.library.example"),
+        ("url", f"postgresql://reader:{_ODD}/x@db.library.example/branch"),
+        ("url", f"postgresql://reader:{_ODD}?x@db.library.example/branch"),
+        ("url", f"postgresql://reader:{_ODD}#x@db.library.example/branch"),
+        ("url", f"postgresql://reader:{_ODD} x@db.library.example/branch"),
+        ("url", f"postgresql:/reader:{_ODD}@db.library.example/branch"),
+        ("url", f"//reader:{_ODD}@db.library.example/branch"),
+        ("url", f"https:reader:{_ODD}@db.library.example/branch"),
+        ("url", "https:\\\\reader:" + _ODD + "@db.library.example/branch"),
+        ("url", f"https:///reader:{_ODD}@db.library.example/branch"),
+        ("url", f"reader:{_ODD}@db.library.example:5432/branch"),
+        ("bootstrap_servers", f"reader:{_ODD}@broker.library.example:9092"),
+        ("database", f"reader:{_ODD}@db.library.example"),
+        ("url", f"https://store.library.example/o?sig={_ODD}"),
+        ("url", f"https://store.library.example/o?X-Amz-Signature={_ODD}"),
+        ("endpoint", f"https://store.library.example/o?X-Goog-Signature={_ODD}"),
+    ],
+)
+def test_a_user_and_password_is_not_sent_whatever_the_shape_of_the_value(
+    field: str, written: str
+) -> None:
+    assert _ODD not in repr(redact_source_connection({field: written}))
+
+
+def test_a_list_keeps_what_may_be_sent_and_leaves_out_the_rest() -> None:
+    sent = redact_source_connection(
+        {
+            "bootstrap_servers": [
+                f"reader:{_ODD}@broker1.library.example:9092",
+                "broker2.library.example:9092",
+            ]
+        }
+    )
+
+    assert sent == {"bootstrap_servers": ["broker2.library.example:9092"]}
+
+
+@pytest.mark.parametrize(
+    "database",
+    [
+        f"reader:{_ODD}@db.library.example",
+        f"postgresql://reader:{_ODD}@db.library.example/branch",
+    ],
+)
+def test_a_database_that_holds_a_user_and_password_is_named_in_no_id(database: str) -> None:
+    contract = {
+        "builds": [
+            {
+                "id": "ingest",
+                "properties": {
+                    "source": {
+                        "kind": "postgres",
+                        "mode": "full_refresh",
+                        "streams": ["members"],
+                        "connection": {"database": database},
+                    }
+                },
+            }
+        ]
+    }
+
+    [port] = builds_to_canonical_input_ports(contract)
+
+    assert _ODD not in repr(port)
+    assert port["source_system_id"] == "postgres"
+    assert port["contract_id"] == "postgres://default/members"
+
+
+def test_a_plain_database_still_names_the_source_system_and_the_contract_id() -> None:
+    contract = {
+        "builds": [
+            {
+                "id": "ingest",
+                "properties": {
+                    "source": {
+                        "kind": "postgres",
+                        "mode": "full_refresh",
+                        "streams": ["members"],
+                        "connection": {"database": "branch"},
+                    }
+                },
+            }
+        ]
+    }
+
+    [port] = builds_to_canonical_input_ports(contract)
+
+    assert port["source_system_id"] == "postgres-branch"
+    assert port["contract_id"] == "postgres://branch/members"

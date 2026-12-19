@@ -1098,6 +1098,59 @@ _SECRET_VALUE_RE = re.compile(r"(?i)(password|secret|token|key|credential|bearer
 # and which none of the words above names.
 _URL_USERINFO_RE = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.\-]*://)[^/\s?#@]*@")
 
+#: Marks a connection value that nothing of may be sent.
+_OMIT: Any = object()
+
+
+def _may_publish(key: str, value: str) -> bool:
+    """Whether a connection value may go to a catalog: it holds no credential, by the rule every
+    published document is held to (``providers/_export_safety``)."""
+    from fluid_build.providers._export_safety import (
+        holds_host_userinfo,
+        holds_location_userinfo,
+        publishable,
+    )
+
+    return (
+        publishable(value)
+        and not holds_host_userinfo(key, value)
+        and not holds_location_userinfo(value)
+    )
+
+
+def _publishable_connection_value(key: str, value: Any) -> Any:
+    """``value`` as a catalog may hold it, or :data:`_OMIT` when nothing of it may be held.
+
+    A URL loses the ``user:password@`` in front of its host; what that cut does not reach
+    (a password that holds ``/``, ``?``, ``#`` or a space, a host with a user and no scheme,
+    a signed link) is left out whole. A list is read item by item.
+    """
+    if isinstance(value, str):
+        if _SECRET_VALUE_RE.search(value):
+            return _OMIT
+        value = _URL_USERINFO_RE.sub(r"\g<scheme>", value)
+        return value if _may_publish(key, value) else _OMIT
+    if isinstance(value, (list, tuple)):
+        kept = [
+            item
+            for item in (_publishable_connection_value(key, i) for i in value)
+            if item is not _OMIT
+        ]
+        return kept if kept or not value else _OMIT
+    return value
+
+
+def _database_of(connection: Mapping[str, Any]) -> Optional[str]:
+    """The database, project or dataset a source names, to build an id from, or ``None`` when
+    it holds a credential (a DSN written where a name belongs): the id then falls back to the
+    source kind."""
+    for key in ("database", "project", "dataset"):
+        value = connection.get(key)
+        if value:
+            text = str(value)
+            return text if _may_publish(key, text.strip()) else None
+    return None
+
 
 # FLUID source ``kind`` (lowercase, snake_case per FLUID schema) →
 # DMM SourceSystem / InputPort ``type`` (TitleCase per DMM enum).
@@ -1178,11 +1231,9 @@ def redact_source_connection(connection: Mapping[str, Any]) -> Dict[str, Any]:
     for key, value in connection.items():
         if key not in _SAFE_CONNECTION_KEYS:
             continue
-        if isinstance(value, str):
-            if _SECRET_VALUE_RE.search(value):
-                continue
-            value = _URL_USERINFO_RE.sub(r"\g<scheme>", value)
-        safe[key] = value
+        value = _publishable_connection_value(key, value)
+        if value is not _OMIT:
+            safe[key] = value
     return safe
 
 
@@ -1202,8 +1253,8 @@ def _source_system_id_for_build(source: Mapping[str, Any]) -> Optional[str]:
     if not kind:
         return None
     conn = source.get("connection") or {}
-    db = conn.get("database") or conn.get("project") or conn.get("dataset")
-    parts = [kind, str(db).strip()] if db else [kind]
+    db = _database_of(conn)
+    parts = [kind, db.strip()] if db else [kind]
     return _slugify_core("-".join(p for p in parts if p)) or kind
 
 
@@ -1269,12 +1320,7 @@ def builds_to_canonical_input_ports(
         if not isinstance(connection, Mapping):
             connection = {}
         safe_connection = redact_source_connection(connection)
-        database = (
-            connection.get("database")
-            or connection.get("project")
-            or connection.get("dataset")
-            or "default"
-        )
+        database = _database_of(connection) or "default"
 
         streams = source.get("streams") or []
         if not isinstance(streams, list) or not streams:
