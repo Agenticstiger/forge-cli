@@ -121,6 +121,25 @@ VERSION_PROBE_ENV_NAMES: Tuple[str, ...] = (
 )
 
 _VERSION_RE = re.compile(r"OpenTofu\s+v?(\d+)\.(\d+)\.(\d+)", re.IGNORECASE)
+_PLATFORM_RE = re.compile(r'"platform"\s*:\s*"([A-Za-z0-9_]+)"')
+
+
+def _probe(*args: str) -> Optional["subprocess.CompletedProcess[str]"]:
+    """``tofu <args>`` run for a quick answer with :data:`VERSION_PROBE_ENV_NAMES` only, never
+    this process's whole environment, or ``None`` without ``tofu`` or when it does not answer."""
+    path = tofu_path()
+    if path is None:
+        return None
+    try:
+        return subprocess.run(
+            [path, *args],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env={n: os.environ[n] for n in VERSION_PROBE_ENV_NAMES if n in os.environ},
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
 
 
 def tofu_version() -> Optional[tuple]:
@@ -131,23 +150,32 @@ def tofu_version() -> Optional[tuple]:
     for hot-path use. It runs with :data:`VERSION_PROBE_ENV_NAMES` only, never
     this process's whole environment.
     """
-    path = tofu_path()
-    if path is None:
-        return None
-    try:
-        proc = subprocess.run(
-            [path, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            env={n: os.environ[n] for n in VERSION_PROBE_ENV_NAMES if n in os.environ},
-        )
-    except (subprocess.TimeoutExpired, OSError):
+    proc = _probe("--version")
+    if proc is None:
         return None
     match = _VERSION_RE.search(proc.stdout) or _VERSION_RE.search(proc.stderr)
     if not match:
         return None
     return tuple(int(p) for p in match.groups())
+
+
+def tofu_platform() -> Optional[str]:
+    """The platform the installed ``tofu`` is built for (``linux_amd64``), or ``None``.
+
+    Read from ``tofu version -json``, as :func:`tofu_version` reads the version. A provider is
+    installed for this platform, so it is the build the provider runs as. A plugin asks only
+    when its module depends on the build.
+    """
+    proc = _probe("version", "-json")
+    if proc is None:
+        return None
+    try:
+        platform = json.loads(proc.stdout).get("platform")
+    except (ValueError, AttributeError):
+        # A wrapper or a banner around the JSON: read the field from the text.
+        found = _PLATFORM_RE.search(proc.stdout)
+        platform = found.group(1) if found else None
+    return platform if isinstance(platform, str) and platform else None
 
 
 def require_tofu_version() -> None:

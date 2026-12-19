@@ -647,6 +647,11 @@ class SnowflakeIacPlugin:
         are not applied as Snowflake tags there."""
         return snowflake_tags.notices(contract)
 
+    def check_host(self, module: str, tofu_platform: Callable[[], Optional[str]]) -> None:
+        """Refuse a ``tofu`` built for a 32-bit platform when a row filter binds two or more
+        columns: the provider lists them in an order that holds for a 64-bit build only."""
+        snowflake_governance.check_row_filter_host(module, tofu_platform)
+
     def provider_block(self) -> Dict[str, Any]:
         """Enable the v2 provider's preview resources the emitter relies on.
 

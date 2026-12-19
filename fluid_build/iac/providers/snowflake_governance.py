@@ -57,9 +57,24 @@ from __future__ import annotations
 
 import hashlib
 import json
+import platform as py_platform
 import re
+import struct
+import unicodedata
+import zlib
 from dataclasses import dataclass
-from typing import Any, Collection, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from ...policy.compiler import SnowflakePermissionError, snowflake_table_privileges
 from ...providers._access_grants import read_grant_scope
@@ -725,6 +740,104 @@ def _compile_masks(
     return tuple(out)
 
 
+def provider_set_order_key(name: str) -> str:
+    """The sort key that gives the order the provider lists a set of names in.
+
+    The provider reads a table's ``row_access_policy.on`` as a set of strings of its plugin SDK
+    and writes it in the order that SDK lists the set in. The SDK hashes a string element as
+    ``crc32`` of the value followed by ``;`` (read as a non-negative ``int``), turns each hash
+    into decimal text and sorts the texts as text, not as numbers. OpenTofu hands the provider
+    every string in Unicode normal form C, so the name is normalised the same way here. The
+    rule was measured on a live account and checked against the SDK source of the pinned
+    provider release.
+
+    Two assumptions: the provider is a 64-bit build (on a 32-bit build the hash can wrap
+    and the order differs), and ``snowflake_table`` stays on the plugin SDK. The provider pin and
+    its committed lock are tied to this rule by a test.
+    """
+    return str(zlib.crc32(f"{unicodedata.normalize('NFC', name)};".encode("utf-8")))
+
+
+#: The architectures (Go's ``GOARCH``) whose ``int`` is 32 bits wide. The plugin SDK's hash code
+#: wraps there, so the provider lists a set in another order than :func:`provider_set_order_key`.
+_NARROW_ARCHITECTURES = frozenset({"386", "arm", "mips", "mipsle"})
+
+#: ``platform.machine()`` values of the 64-bit machines forge knows: all that a ``tofu`` whose
+#: platform cannot be read is taken to be built for.
+_KNOWN_64_BIT_MACHINES = frozenset({"x86_64", "amd64", "arm64", "aarch64", "ppc64le", "s390x"})
+
+
+def _host_machine() -> str:
+    return py_platform.machine().lower()
+
+
+def _host_pointer_bytes() -> int:
+    return struct.calcsize("P")
+
+
+def _host_is_64_bit() -> bool:
+    """Whether this machine is a known 64-bit one and this process uses 64-bit pointers."""
+    return _host_machine() in _KNOWN_64_BIT_MACHINES and _host_pointer_bytes() == 8
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _widest_row_filter(module: Mapping[str, Any]) -> int:
+    """The most columns one ``row_access_policy`` block of the module lists in its ``on`` set."""
+    widest = 0
+    for bodies in _mapping(module.get("resource")).values():
+        for body in _mapping(bodies).values():
+            attached = _mapping(body).get("row_access_policy")
+            for block in attached if isinstance(attached, list) else (attached,):
+                on = _mapping(block).get("on")
+                widest = max(widest, len(on) if isinstance(on, list) else 0)
+    return widest
+
+
+def check_row_filter_host(module: str, tofu_platform: Callable[[], Optional[str]]) -> None:
+    """Refuse a ``tofu`` built for a 32-bit platform when the module has a row filter over two
+    or more columns.
+
+    The columns are bound to the policy's arguments by position, in the order
+    :func:`provider_set_order_key` gives, and that order holds for a 64-bit provider build only.
+    ``module`` is the emitted module's text. ``tofu_platform`` reads the platform of ``tofu``
+    (``linux_386``) and is called only when the module needs it. When the platform cannot be
+    read, the machine this runs on decides: a known 64-bit one is let through, any other
+    (32-bit or unrecognised) is refused. A module applied by hand, with no forge run, is not
+    checked.
+    """
+    try:
+        document = json.loads(module)
+    except ValueError:
+        return
+    if _widest_row_filter(_mapping(document)) < 2:
+        return
+    found = tofu_platform()
+    if found is not None:
+        if found.rsplit("_", 1)[-1] not in _NARROW_ARCHITECTURES:
+            return
+        detail = f"This tofu is built for {found}."
+    elif _host_is_64_bit():
+        return
+    else:
+        detail = (
+            "The OpenTofu platform could not be read, and this machine is not a known 64-bit "
+            f"one ({_host_machine() or 'unknown'}, {_host_pointer_bytes() * 8}-bit pointers)."
+        )
+    raise UnsupportedBindingError(
+        "snowflake-row-filter-narrow-host",
+        "A row filter over two or more columns needs a 64-bit OpenTofu and provider build: the "
+        "provider lists the filter's columns in an order that depends on the build, and the "
+        f"policy binds its arguments to them by position. {detail}",
+        (
+            "Run forge with a 64-bit OpenTofu (`tofu version -json` names the platform).",
+            "Or write the row filter over one column.",
+        ),
+    )
+
+
 def _compile_row_filter(
     where: str,
     table: str,
@@ -749,11 +862,14 @@ def _compile_row_filter(
             )
     if not active:
         return None
-    # The table's ``row_access_policy.on`` is a set, which the provider writes in column-name
-    # order whatever order it is given. The arguments must follow that order, so they are
-    # numbered in it.
+    # The table's ``row_access_policy.on`` is a set, which the provider writes in the order of
+    # ``provider_set_order_key`` whatever order it is given. The arguments must follow that
+    # order, so they are numbered in it.
     columns = tuple(
-        sorted({lower[c.lower()] for entry, _at, _roles in active for c in entry.columns})
+        sorted(
+            {lower[c.lower()] for entry, _at, _roles in active for c in entry.columns},
+            key=provider_set_order_key,
+        )
     )
     argument_of: Dict[str, str] = {c: f"{_COLUMN_ARG}{i}" for i, c in enumerate(columns, 1)}
     parts: List[Tuple[str, str]] = []
