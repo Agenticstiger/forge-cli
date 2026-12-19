@@ -645,11 +645,9 @@ def test_a_url_with_no_user_under_a_url_like_key_stays(block: dict) -> None:
         f"https ://libuser:Zq9{_PASSWORD}@minio.library.example",  # pragma: allowlist secret
         f"https://a.library.example/x https://libuser:{_PASSWORD}@minio.library.example",
         f"s3://libuser:Zq9\t{_PASSWORD}@lib-archive/x",  # pragma: allowlist secret
-        "https://lib user@minio.library.example/x",
         f"https:///libuser:Zq9 {_PASSWORD}@minio.library.example/x",
         f"https:////libuser:Zq9 {_PASSWORD}@minio.library.example/x",
         f"postgres:///libuser:Zq9\t{_PASSWORD}@db.library.example/loans",  # pragma: allowlist secret
-        "https:///lib user@minio.library.example/x",
         f"https://\\libuser:Zq9 {_PASSWORD}@minio.library.example/x",
     ],
 )
@@ -749,9 +747,9 @@ def test_a_long_run_of_letters_costs_linear_time(text: str) -> None:
 
     from fluid_build.providers._export_safety import publishable
 
-    started = time.monotonic()
+    started = time.process_time()  # CPU time: a loaded machine slows the wall clock, not this
     publishable(text)
-    assert time.monotonic() - started < 5
+    assert time.process_time() - started < 5
 
 
 _PAIR_VALUE = "plain-looking-value"
@@ -930,3 +928,44 @@ def test_a_connection_key_is_left_out_whatever_it_holds(key: str) -> None:
 )
 def test_a_documentation_entry_that_mentions_a_secret_word_stays(mapping: dict) -> None:
     assert carried({"entries": [mapping]}, where="test") == {"entries": [mapping]}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "See https://wiki.example.com for details. Contact: data-team@example.com",
+        "Orders.\nDocs: https://wiki.example.com\nOwner: alice@example.com",
+        "Loaded nightly from https://api.example.com; ping @data-team on Slack",
+        "Docs at https://wiki.example.com:8443 and mail alice@example.com",
+        "Loaded nightly from https://api.example.com:8443; ping data-team@example.com",
+        "Served on https://api.example.com:8443, mail alice@example.com",
+        "(https://api.example.com:8443) is the endpoint. Ask alice@example.com",
+        "Docs: https://wiki.example.com:8443. Owner alice@example.com",
+        "Docs: https://wiki.example.com, owner alice@example.com",
+        "Docs https://wiki.example.com. Ask #data or mail ops@example.com (runbook "
+        "https://runbook.example.com)",
+        "https://wiki.example.com for details, mail alice@example.com",
+        "http://localhost is the dev server; write to dev@example.com",
+        "Mirror: https://git.example.com/org/repo.git, maintainer bob@example.com",
+    ],
+)
+def test_prose_with_a_url_that_has_no_user_and_an_address_after_it_stays(text: str) -> None:
+    """A URL with no path, white space and a later ``@`` is not one authority: the text between
+    them is prose. Only a ``user:`` that opens the authority lets a password hold white space."""
+    from fluid_build.providers._export_safety import publishable
+
+    assert publishable(text)
+    for key in ("description", "notes", "docs"):
+        assert carried({key: text}, where="test") == {key: text}
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["https://lib user@minio.library.example/x", "https:///lib user@minio.library.example/x"],
+)
+def test_a_url_value_is_read_without_its_white_space_under_a_url_key_and_in_a_location(
+    value: str,
+) -> None:
+    """A value that is a URL holds none of its own white space, so one in it is the user's."""
+    assert carried({"url": value}, where="test") is DROP
+    assert carried({"binding": {"location": {"path": value}}}, where="test") is DROP
