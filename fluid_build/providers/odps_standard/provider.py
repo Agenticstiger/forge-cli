@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import yaml
 
+from fluid_build.providers._export_safety import carried_extensions, carried_passthrough
 from fluid_build.providers._path_safety import contained_name, safe_filename_stem
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
 
@@ -177,8 +178,12 @@ class BitolOdpsProvider(BaseProvider):
         # accepts it. Push it back down into the inline buckets the export
         # mappers read, so they stay unchanged and the product doc still
         # round-trips byte-for-byte. A hand-written contract has no bucket and
-        # goes through untouched.
+        # goes through untouched. What an import parked is reduced first: the
+        # export moves some of it into the contract's own keys.
+        src = carried_extensions(src, where="ODPS export (imported fields)")
         src = _rehydrate_document(src)
+        # What an import parked on the contract is written back as it was, minus any credential.
+        src = carried_passthrough(src, PASSTHROUGH_KEY, where="ODPS export (imported fields)")
 
         # Refuse a contract-id collision before a single mapper runs, so a
         # refused export writes nothing and leaves nothing behind. Detection

@@ -96,9 +96,9 @@ class TestOpdsRoundTripFidelity:
         detail survives under ``product.x-fluid`` for a consumer to recover."""
         contract = load_contract(str(_HELLO_WORLD_CONTRACT))
         doc = _opds_doc(contract)
-        assert "x-fluid" in doc["product"]
-        # _legacy carries the flat identity mirror used by v4.0 readers.
-        assert doc["product"]["_legacy"]["dataProductId"] == contract["id"]
+        assert doc["product"]["x-fluid"]["originalId"] == contract["id"]
+        # No pre-4.x mirror of ``details`` is written.
+        assert "_legacy" not in doc["product"]
 
 
 # ---------------------------------------------------------------------------

@@ -168,6 +168,15 @@ class RegistrarBackedCatalogProvider(BaseCatalogProvider):
             details={"urn": result.urn, "target": result.target, **result.metadata},
         )
 
+    def preview(self, asset: CatalogAsset) -> Dict[str, Any]:
+        """What :meth:`publish` would send for ``asset``, with no network call (``fluid
+        publish --dry-run``): the registrar's own plan, described in the Command Center
+        dry run's shape. See :func:`~fluid_build.build_runners.catalog_registrars._request_plan.preview_publish`.
+        Raises ``PlanRefused`` when the publish would refuse before sending anything."""
+        from fluid_build.build_runners.catalog_registrars._request_plan import preview_publish
+
+        return preview_publish(self._registrar, self.name, self._contract_from_asset(asset))
+
     async def update(self, asset: CatalogAsset) -> PublishResult:
         return await self.publish(asset)
 

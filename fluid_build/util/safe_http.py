@@ -117,12 +117,11 @@ def resolve_and_validate(hostname: str, *, allow_private: bool = False) -> str:
     return addrs[0]
 
 
-def assert_safe_url(url: str, *, allow_private: bool = False) -> Tuple[str, str]:
-    """Validate ``url`` for SSRF and return ``(hostname, pinned_ip)``.
+def check_url_shape(url: str) -> str:
+    """The hostname of ``url``, refusing a scheme other than http(s) and a missing host.
 
-    The returned IP is used to force the TCP connect call to the
-    validated address so the actual connection cannot end up at a
-    different (private) host even if DNS flips meanwhile.
+    The part of :func:`assert_safe_url` that needs no name lookup, for a caller that must
+    refuse what a request would refuse without resolving anything (a dry run).
     """
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
@@ -130,6 +129,17 @@ def assert_safe_url(url: str, *, allow_private: bool = False) -> Tuple[str, str]
     hostname = parsed.hostname
     if not hostname:
         raise UnsafeURLError("URL has no hostname")
+    return hostname
+
+
+def assert_safe_url(url: str, *, allow_private: bool = False) -> Tuple[str, str]:
+    """Validate ``url`` for SSRF and return ``(hostname, pinned_ip)``.
+
+    The returned IP is used to force the TCP connect call to the
+    validated address so the actual connection cannot end up at a
+    different (private) host even if DNS flips meanwhile.
+    """
+    hostname = check_url_shape(url)
     pinned_ip = resolve_and_validate(hostname, allow_private=allow_private)
     return hostname, pinned_ip
 

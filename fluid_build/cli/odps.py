@@ -73,10 +73,11 @@ BITOL_SPEC_URL = "https://github.com/bitol-io/open-data-product-standard"
 # "Open Data Product Initiative"). The variable names use ODPS_4_1 to match
 # the canonical spec acronym; ODPI_4_1_* aliases remain for back-compat.
 ODPS_4_1_SPEC_URL = "https://github.com/Open-Data-Product-Initiative/v4.1"
-ODPS_4_1_SCHEMA_URL = (
-    "https://github.com/Open-Data-Product-Initiative/v4.1/blob/main/source/schema/odps.json"
-)
-ODPS_4_1_SCHEMA_URL_RAW = "https://raw.githubusercontent.com/Open-Data-Product-Initiative/v4.1/main/source/schema/odps.json"
+# Where the specification publishes its schema: it serves the vendored file byte for byte,
+# as JSON, so it is the raw URL as well (a GitHub page of a moving branch was neither).
+# ``providers/opds/opds.py`` writes the same URL into every document.
+ODPS_4_1_SCHEMA_URL = "https://opendataproducts.org/v4.1/schema/odps.json"
+ODPS_4_1_SCHEMA_URL_RAW = ODPS_4_1_SCHEMA_URL
 
 # Back-compat aliases for the URL constants — kept so external scripts and
 # tests that imported ``ODPI_4_1_SPEC_URL`` continue to resolve.

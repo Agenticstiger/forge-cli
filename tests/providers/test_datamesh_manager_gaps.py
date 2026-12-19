@@ -260,10 +260,15 @@ class TestPublishDataContractInternal:
                 "availability": "99.9%",
                 "completeness": "99%",
             },
-            "builds": {
-                "runtime": "python3.11",
-                "schedule": "*/5 * * * *",
-            },
+            "builds": [
+                {
+                    "id": "load_prices",
+                    "pattern": "embedded-logic",
+                    "engine": "python",
+                    "properties": {"runtime": "python3.11"},
+                    "execution": {"trigger": {"type": "schedule", "schedule": "*/5 * * * *"}},
+                }
+            ],
             "exposes": [
                 {
                     "exposeId": "btc_prices",
@@ -373,7 +378,16 @@ class TestPublishDataContractInternal:
         provider = _make_provider()
         provider._publish_data_contract_internal(self._fluid_contract(), "test-product", fmt="dcs")
         payload = mock_req.call_args[1]["json_body"]
-        assert payload["custom"]["builds"]["runtime"] == "python3.11"
+        # A published contract carries a build's id, pattern, engine and trigger, and nothing
+        # else of it (its runtime settings and connection stay in the bundle).
+        assert payload["custom"]["builds"] == [
+            {
+                "id": "load_prices",
+                "pattern": "embedded-logic",
+                "engine": "python",
+                "execution": {"trigger": {"type": "schedule", "schedule": "*/5 * * * *"}},
+            }
+        ]
 
     @patch.object(DataMeshManagerProvider, "_request")
     def test_includes_tags_and_labels(self, mock_req):

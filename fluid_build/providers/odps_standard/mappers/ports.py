@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fluid_build.util.contract import (
     builds_to_canonical_input_ports,
     consumes_to_canonical_ports,
+    description_text,
 )
 
 from .base import (
@@ -388,8 +389,9 @@ def _expose_to_output_port(
         "version": str(expose.get("version", 1)),
         "contractId": contract_id_for_expose(expose, product_id, name),
     }
-    if expose.get("description"):
-        port["description"] = expose["description"]
+    text = description_text(expose.get("description"))
+    if text:
+        port["description"] = text
 
     pt = get_expose_passthrough(expose)
     port_type = pt.get("port_type") or _port_type_from_expose(expose)
@@ -499,8 +501,9 @@ def _output_port_to_expose_stub(port: Mapping[str, Any]) -> Dict[str, Any]:
         "exposeId": name,
         "version": str(port.get("version", 1)),
     }
-    if port.get("description"):
-        stub["description"] = port["description"]
+    text = description_text(port.get("description"))
+    if text:
+        stub["description"] = text
     if port.get("tags"):
         stub["tags"] = list(port["tags"])
 

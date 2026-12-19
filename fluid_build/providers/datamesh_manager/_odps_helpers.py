@@ -452,7 +452,14 @@ def ensure_odps_archetype_custom_property(
     ``metadata.type`` (``analytical`` / ``operational``), which Entropy would read as the
     archetype. An existing ``type`` that is an archetype is kept, spelled Entropy's way;
     one that is not is renamed ``fluidType`` when there is an archetype to send.
+
+    A v1.1.0 document's top-level ``type`` is spelled Entropy's way too: Bitol's own
+    examples are camelCase (``sourceAligned``), which Entropy shows as a plain data
+    product. A custom organisation type (RFC 0029 allows them) is left as written.
     """
+    top_level = odps_payload.get("type")
+    if isinstance(top_level, str) and _kebab(top_level) in _ARCHETYPES:
+        odps_payload["type"] = _kebab(top_level)
     props = odps_payload.get("customProperties")
     if not isinstance(props, list):
         props = []

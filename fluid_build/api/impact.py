@@ -34,6 +34,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from fluid_build.api.changelog_expose_rules import KIND_NOT_COMPARED
 from fluid_build.api.changelog_types import Change, ChangelogReport
 from fluid_build.policy._common import mapping_at
 
@@ -53,6 +54,11 @@ _DOCUMENTATION_KINDS = frozenset(
     {"column_description_changed", "metadata_description_changed", "metadata_name_changed"}
 )
 _INPUT_KINDS = frozenset({"consume_added", "consume_removed"})
+#: An expose field the changelog does not compare, but reports as changed: where it lands
+#: and who may read it are governance, prose is documentation, the rest is the interface.
+_NOT_COMPARED_GOVERNANCE = frozenset({"binding", "policy", "tags", "labels"})
+_NOT_COMPARED_PROSE = frozenset({"title", "description", "docs"})
+_EXPOSE_FIELD = re.compile(r"^exposes\[\d+\]\.([^.]+)")
 
 #: A principal any caller, or any account of a domain, is.
 _PUBLIC_PRINCIPALS = frozenset({"allusers", "allauthenticatedusers", "*", "public", "everyone"})
@@ -110,6 +116,18 @@ def _all_changes(report: ChangelogReport) -> List[Change]:
 def _section_of(change: Change) -> str:
     if change.kind in _INPUT_KINDS:
         return "inputs"
+    if change.kind == KIND_NOT_COMPARED:
+        match = _EXPOSE_FIELD.match(change.path)
+        field = match.group(1) if match else ""
+        # A tag or label at any depth (``qos.tags``) is an annotation, as the product's are.
+        if field in _NOT_COMPARED_GOVERNANCE or change.path.rsplit(".", 1)[-1] in (
+            "tags",
+            "labels",
+        ):
+            return "governance"
+        if field in _NOT_COMPARED_PROSE:
+            return "documentation"
+        return "interface"
     if _GOVERNANCE_KINDS.match(change.kind):
         return "governance"
     if change.kind in _DOCUMENTATION_KINDS:
@@ -567,20 +585,32 @@ def build_impact(
 
 #: The keys that hold prose only, at any depth, and the product's display name.
 _PROSE_KEYS = frozenset({"description"})
+#: Prose of an expose only: ``title`` and ``docs`` mean other things deeper in a contract.
+_EXPOSE_PROSE_KEYS = frozenset({"title", "docs"})
 
 
 def _without_prose(node: Any, top: bool = True) -> Any:
     """``node`` without its descriptions (and, at the top, its name).
 
-    The changelog does not compare every field (a version, a kind, a layer), so
+    The changelog does not compare every field (a kind, a binding, a layer), so
     a change is documentation only when nothing but prose differs at all.
     """
     if isinstance(node, Mapping):
-        return {
+        out = {
             key: _without_prose(value, False)
             for key, value in node.items()
             if key not in _PROSE_KEYS and not (top and key == "name")
         }
+        if top and isinstance(out.get("exposes"), list):
+            out["exposes"] = [
+                (
+                    {k: v for k, v in item.items() if k not in _EXPOSE_PROSE_KEYS}
+                    if isinstance(item, Mapping)
+                    else item
+                )
+                for item in out["exposes"]
+            ]
+        return out
     if isinstance(node, list):
         return [_without_prose(item, False) for item in node]
     return node

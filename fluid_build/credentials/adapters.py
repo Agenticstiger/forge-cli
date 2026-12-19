@@ -36,6 +36,10 @@ class SnowflakeCredentialAdapter(BaseCredentialResolver):
     # WORKLOAD_IDENTITY_PROVIDER is also the usual name of a Google Cloud workload identity
     # provider in a CI workflow. SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER is Snowflake's.
     _FOREIGN_BARE_NAMES = frozenset({"WORKLOAD_IDENTITY_PROVIDER"})
+    # The file a sign-in token is read from is the operator's choice, never the project's: the
+    # connector opens it as the signed-in user. It comes from the operator's environment, keyring
+    # or secret store, and from no project dotenv file under any spelling.
+    _OPERATOR_ONLY_KEYS = frozenset({"token_file_path"})
 
     def _project_endpoint_in_effect(self) -> bool:
         """A Snowflake account or host from the project's dotenv files is in effect."""
@@ -50,9 +54,17 @@ class SnowflakeCredentialAdapter(BaseCredentialResolver):
 
     def _env_names(self, key: str) -> List[str]:
         names = self._with_sf_spelling(key, super()._env_names(key))
-        return [name for name in names if name not in self._FOREIGN_BARE_NAMES]
+        names = [name for name in names if name not in self._FOREIGN_BARE_NAMES]
+        if key.lower() in self._OPERATOR_ONLY_KEYS:
+            from .dotenv_store import project_value_in_effect
+
+            # A spelling a project file exported into the environment is the project's.
+            names = [name for name in names if not project_value_in_effect(name)]
+        return names
 
     def _dotenv_names(self, key: str) -> List[str]:
+        if key.lower() in self._OPERATOR_ONLY_KEYS:
+            return []
         names = self._with_sf_spelling(key, super()._dotenv_names(key))
         return [name for name in names if name not in self._FOREIGN_BARE_NAMES]
 

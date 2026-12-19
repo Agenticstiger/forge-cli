@@ -102,8 +102,8 @@ def test_every_entry_is_one_readable_line_pinned_to_a_commit(key: str) -> None:
 _FLOORS: Dict[str, Tuple[int, int, int]] = {
     "actions/checkout@v4": (4, 4, 0),
     "google/osv-scanner-action/osv-scanner-action@v2": (2, 7, 1),
-    "github/codeql-action/upload-sarif@v4": (4, 39, 6),
-    "aws-actions/configure-aws-credentials@v6": (6, 3, 2),
+    "github/codeql-action/upload-sarif@v4": (4, 39, 7),
+    "aws-actions/configure-aws-credentials@v6": (6, 3, 3),
     "anchore/sbom-action@v0": (0, 24, 4),
 }
 
@@ -163,8 +163,7 @@ def test_no_generator_writes_uses_around_the_pin() -> None:
 
 # ── the security add-on ──────────────────────────────────────────────────────
 
-#: github/codeql-action v4.39.6, the commit its tag points to.
-_CODEQL_V4_39_6 = "819595899d1cfe1cc8699600736abce75d59edb3"  # pragma: allowlist secret
+_CODEQL_V4 = "github/codeql-action/upload-sarif@v4"
 
 
 def _security_add_on() -> str:
@@ -177,7 +176,9 @@ def _security_add_on() -> str:
 def test_the_security_add_on_uploads_with_the_current_codeql_major() -> None:
     steps = yaml.safe_load(_security_add_on())["jobs"]["security"]["steps"]
     uploads = [s["uses"] for s in steps if "upload-sarif" in str(s.get("uses", ""))]
-    assert uploads == [f"github/codeql-action/upload-sarif@{_CODEQL_V4_39_6}"]
+    # The v4 line of the table, whichever release of it is pinned now: a refresh of the pin
+    # (the monthly check files one) changes the table and nothing here.
+    assert uploads == [PINNED_ACTIONS[_CODEQL_V4]]
 
 
 def test_the_security_add_on_says_what_the_codeql_major_needs() -> None:

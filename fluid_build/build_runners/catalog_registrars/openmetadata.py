@@ -54,11 +54,19 @@ from fluid_build.api.catalog_publication import (
     CatalogPublicationPayload,
 )
 
+from ._request_plan import (
+    PlannedPublish,
+    PlannedRequest,
+    RequestRecorder,
+    empty_catalog_answer,
+    from_step,
+)
+
 LOG = logging.getLogger("fluid.acquire.catalog.openmetadata")
 
 
 @dataclass
-class OpenMetadataRegistrar(CatalogRegistrar):
+class OpenMetadataRegistrar(PlannedPublish, CatalogRegistrar):
     # Required, and first in the field order so it can have no default.
     # It used to default to ``https://openmetadata.test`` — a hostname
     # that exists only in this module's respx-mocked tests, because RFC
@@ -75,6 +83,18 @@ class OpenMetadataRegistrar(CatalogRegistrar):
     target: str = "openmetadata"
     api_token: Optional[str] = field(default=None, repr=False)
     timeout_seconds: int = 30
+    # Set only on the copy a dry run plans with (``PlannedPublish.plan``).
+    _recorder: Optional[RequestRecorder] = field(default=None, repr=False, compare=False)
+
+    def _plan_base_url(self) -> str:
+        return self.base_url
+
+    def _plan_answer(self, request: PlannedRequest, step: int) -> tuple:
+        """An empty OpenMetadata, except that the table the plan just wrote has an id,
+        which the contract import takes from the read that asks for it."""
+        if request.method == "GET" and request.path.startswith("/api/v1/tables/name/"):
+            return 200, {"id": from_step(step)}
+        return empty_catalog_answer(request, step)
 
     def register_payload(self, payload: CatalogPublicationPayload) -> RegistrationResult:
         product_urn = f"forge://{payload.product.product_id}"
@@ -150,15 +170,10 @@ class OpenMetadataRegistrar(CatalogRegistrar):
         return RegistrationResult(target="openmetadata", urn=urn, succeeded=True, metadata=metadata)
 
     def unregister(self, product_id: str, expose_id: str) -> RegistrationResult:
-        from fluid_build.util.safe_http import safe_httpx_client
 
         urn = f"forge://{product_id}/{expose_id}"
         try:
-            with safe_httpx_client(
-                base_url=self.base_url,
-                timeout=float(self.timeout_seconds),
-                allow_private=True,
-            ) as c:
+            with self._http_client() as c:
                 r = c.delete(f"/api/v1/tables/name/{product_id}.{expose_id}")
                 r.raise_for_status()
             return RegistrationResult(target="openmetadata", urn=urn, succeeded=True)
@@ -176,13 +191,8 @@ class OpenMetadataRegistrar(CatalogRegistrar):
         return headers
 
     def _put(self, body: Dict[str, Any]) -> None:
-        from fluid_build.util.safe_http import safe_httpx_client
 
-        with safe_httpx_client(
-            base_url=self.base_url,
-            timeout=float(self.timeout_seconds),
-            allow_private=True,
-        ) as c:
+        with self._http_client() as c:
             r = c.put("/api/v1/tables", json=body, headers=self._headers())
             r.raise_for_status()
 
@@ -199,7 +209,10 @@ class OpenMetadataRegistrar(CatalogRegistrar):
         1. ``extension.odcs_contract`` on the Table entity, which
            :meth:`_build_payload` wrote verbatim. ``extension`` is a
            free-form JSON object OpenMetadata preserves byte-for-byte, so
-           this round-trips the WHOLE contract.
+           what was written comes back as written. That is the contract as a
+           published document carries it: each build keeps only its allow-listed
+           fields (its connection, SQL and runtime settings stay in the bundle),
+           so a contract read back needs them from the bundle to be run.
         2. ``GET /api/v1/dataContracts/name/{fqn}/odcs/yaml``, the native
            export. Correct to prefer as a concept, but lossy today:
            ``ODCSConverter`` never reads or writes ``servers``,
@@ -219,14 +232,9 @@ class OpenMetadataRegistrar(CatalogRegistrar):
 
     def _fetch_extension_contract(self, fqn: str) -> Optional[str]:
         """``extension.odcs_contract`` from the Table entity, if present."""
-        from fluid_build.util.safe_http import safe_httpx_client
 
         try:
-            with safe_httpx_client(
-                base_url=self.base_url,
-                timeout=float(self.timeout_seconds),
-                allow_private=True,
-            ) as c:
+            with self._http_client() as c:
                 r = c.get(
                     f"/api/v1/tables/name/{fqn}",
                     params={"fields": "extension"},
@@ -243,14 +251,9 @@ class OpenMetadataRegistrar(CatalogRegistrar):
 
     def _fetch_native_odcs(self, fqn: str) -> Optional[str]:
         """OpenMetadata's own ODCS export. Lossy; see :meth:`fetch_odcs_contract`."""
-        from fluid_build.util.safe_http import safe_httpx_client
 
         try:
-            with safe_httpx_client(
-                base_url=self.base_url,
-                timeout=float(self.timeout_seconds),
-                allow_private=True,
-            ) as c:
+            with self._http_client() as c:
                 r = c.get(
                     f"/api/v1/dataContracts/name/{fqn}/odcs/yaml",
                     headers=self._headers(),
@@ -270,13 +273,8 @@ class OpenMetadataRegistrar(CatalogRegistrar):
         the table cannot be resolved, which the caller treats as "skip the
         contract publish" rather than as a failure.
         """
-        from fluid_build.util.safe_http import safe_httpx_client
 
-        with safe_httpx_client(
-            base_url=self.base_url,
-            timeout=float(self.timeout_seconds),
-            allow_private=True,
-        ) as c:
+        with self._http_client() as c:
             r = c.get(f"/api/v1/tables/name/{fqn}", headers=self._headers())
             r.raise_for_status()
             entity_id = r.json().get("id")
@@ -339,15 +337,10 @@ class OpenMetadataRegistrar(CatalogRegistrar):
         the right semantics for a registrar that owns only part of the
         contract surface.
         """
-        from fluid_build.util.safe_http import safe_httpx_client
 
         headers = dict(self._headers())
         headers["Content-Type"] = "application/yaml"
-        with safe_httpx_client(
-            base_url=self.base_url,
-            timeout=float(self.timeout_seconds),
-            allow_private=True,
-        ) as c:
+        with self._http_client() as c:
             r = c.put(
                 "/api/v1/dataContracts/odcs/yaml",
                 params={"entityId": entity_id, "entityType": "table", "mode": "merge"},

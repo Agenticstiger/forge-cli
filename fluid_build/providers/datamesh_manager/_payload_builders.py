@@ -24,14 +24,26 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping
 
+from fluid_build.providers.datamesh_manager._contract_body import published
+
 
 def _build_server_object(section: Mapping[str, Any], provider: str) -> Dict[str, Any]:
     """Build a structured ``server`` object for an output port.
 
     The DPS schema expects keys like ``account``, ``database``,
     ``schema``, ``table``, ``topic``, ``location`` etc. inside a
-    server object — NOT a flat location string.
+    server object, NOT a flat location string. What a binding's location holds that names or
+    holds a credential is left out, as in every export.
     """
+    server = published(
+        _server_object(section, provider),
+        "the server of a Data Mesh Manager data product",
+        in_location=True,
+    )
+    return server or {}
+
+
+def _server_object(section: Mapping[str, Any], provider: str) -> Dict[str, Any]:
     server: Dict[str, Any] = {}
     provider_lower = provider.lower() if provider else ""
 
@@ -289,7 +301,7 @@ def _extract_links(fluid: Mapping[str, Any]) -> Dict[str, str]:
     top = fluid.get("links", {})
     if isinstance(top, dict):
         links.update({k: str(v) for k, v in top.items()})
-    return links
+    return published(links, "the links of a Data Mesh Manager data product") or {}
 
 
 def _extract_custom(fluid: Mapping[str, Any]) -> Dict[str, Any]:
@@ -305,4 +317,4 @@ def _extract_custom(fluid: Mapping[str, Any]) -> Dict[str, Any]:
         explicit = meta.get("custom", {}) if isinstance(meta, dict) else {}
     if isinstance(explicit, dict):
         custom.update(explicit)
-    return custom
+    return published(custom, "the custom block of a Data Mesh Manager data product") or {}

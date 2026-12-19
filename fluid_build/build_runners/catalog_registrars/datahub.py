@@ -65,6 +65,7 @@ from fluid_build.api.catalog_publication import (
 )
 
 from ._http_retry import RetryPolicy, run_with_retry
+from ._request_plan import PlannedPublish, RequestRecorder
 
 LOG = logging.getLogger("fluid.acquire.catalog.datahub")
 
@@ -85,7 +86,7 @@ def _env_int(name: str, default: int) -> int:
 
 
 @dataclass
-class DataHubRegistrar(CatalogRegistrar):
+class DataHubRegistrar(PlannedPublish, CatalogRegistrar):
     # Required, and first in the field order so it can have no default —
     # same reasoning as ``OpenMetadataRegistrar.base_url``: the old
     # ``https://datahub.test`` placeholder is an RFC 2606 reserved name
@@ -123,6 +124,24 @@ class DataHubRegistrar(CatalogRegistrar):
     # at bootstrap; ``False`` means the server is too old and we should
     # fall back to customProperties for FLUID classification.
     _structured_properties_supported: Optional[bool] = None
+    # Set only on the copy a dry run plans with (``PlannedPublish.plan``).
+    _recorder: Optional[RequestRecorder] = field(default=None, repr=False, compare=False)
+
+    def _plan_base_url(self) -> str:
+        return self.base_url
+
+    def plan_notes(self) -> List[str]:
+        notes = [
+            "The plan assumes the server accepts every assertion; DataHub can refuse one, "
+            "and the publish then leaves it, and its link from the data contract, out."
+        ]
+        if self._structured_properties_supported is None:
+            notes.append(
+                "The plan assumes the server accepts structured properties; an older "
+                "DataHub refuses their definitions and the publish then sends the "
+                "classification as custom properties instead."
+            )
+        return notes
 
     # ── Canonical entry point ─────────────────────────────────────────
 
@@ -494,7 +513,10 @@ class DataHubRegistrar(CatalogRegistrar):
                     aspect=definition,
                 )
             self._structured_properties_supported = True
-            LOG.info("DataHub structured properties bootstrapped (fluid.layer + fluid.productType)")
+            if self._recorder is None:  # a dry run bootstraps nothing; it only plans the requests
+                LOG.info(
+                    "DataHub structured properties bootstrapped (fluid.layer + fluid.productType)"
+                )
         except Exception as exc:  # noqa: BLE001 — capability detect, non-fatal
             self._structured_properties_supported = False
             LOG.info(
@@ -633,14 +655,9 @@ class DataHubRegistrar(CatalogRegistrar):
         Used for Dataset entities — DataHub still accepts the snapshot
         shape on this endpoint but rejects DataProduct / Domain there
         (they have no DataProductSnapshot / DomainSnapshot models)."""
-        from fluid_build.util.safe_http import safe_httpx_client
 
         def _op() -> None:
-            with safe_httpx_client(
-                base_url=self.base_url,
-                timeout=float(self.timeout_seconds),
-                allow_private=True,
-            ) as c:
+            with self._http_client() as c:
                 r = c.post("/entities?action=ingest", json=envelope, headers=self._headers())
                 r.raise_for_status()
 
@@ -662,7 +679,6 @@ class DataHubRegistrar(CatalogRegistrar):
         ``GenericAspect``; this is DataHub's own envelope shape, not
         an artefact of this client.
         """
-        from fluid_build.util.safe_http import safe_httpx_client
 
         payload = {
             "proposal": {
@@ -678,25 +694,16 @@ class DataHubRegistrar(CatalogRegistrar):
         }
 
         def _op() -> None:
-            with safe_httpx_client(
-                base_url=self.base_url,
-                timeout=float(self.timeout_seconds),
-                allow_private=True,
-            ) as c:
+            with self._http_client() as c:
                 r = c.post("/aspects?action=ingestProposal", json=payload, headers=self._headers())
                 r.raise_for_status()
 
         self._with_retry(_op, description=f"mcp {entity_type}/{aspect_name}")
 
     def _post_delete(self, urn: str) -> None:
-        from fluid_build.util.safe_http import safe_httpx_client
 
         def _op() -> None:
-            with safe_httpx_client(
-                base_url=self.base_url,
-                timeout=float(self.timeout_seconds),
-                allow_private=True,
-            ) as c:
+            with self._http_client() as c:
                 r = c.post("/entities?action=delete", json={"urn": urn}, headers=self._headers())
                 r.raise_for_status()
 

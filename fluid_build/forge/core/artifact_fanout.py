@@ -1459,10 +1459,15 @@ def run_fanout(
         # exit. Function-local import: the block builds from the IaC emitters.
         from fluid_build.attribution.block import build_attribution_block
         from fluid_build.cli._common import contract_for_attribution
+        from fluid_build.cli.bundle import bundle_contract_id
 
+        resolved = _load_contract(resolved_contract)
+        # The id ``fluid bundle`` records, read from the contract every emitter exported, so
+        # a bundle's stage-3 manifest names the product its own stage-1 manifest names.
+        contract_id = bundle_contract_id(resolved)
         attribution_notes: List[str] = []
         attribution = build_attribution_block(
-            contract_for_attribution(_load_contract(resolved_contract), stage="generate artifacts"),
+            contract_for_attribution(resolved, stage="generate artifacts"),
             env=env or overlay_env or _bundle_env(source_path or bundle_or_contract),
             source=source_path or bundle_or_contract,
             notes=attribution_notes,
@@ -1476,17 +1481,6 @@ def run_fanout(
     for fp in written:
         rel = fp.relative_to(out_dir).as_posix()
         manifest_files[rel] = fp.read_bytes()
-
-    contract_id = ""
-    if written:
-        # Re-read the resolved contract for contract_id in the manifest header.
-        try:
-            # Prefer the bundle's own contract.resolved.yaml if we still have it,
-            # but cheaper to just read one of the emitted artifacts if available.
-            # The simpler route: re-extract the bundle if needed.
-            pass
-        except Exception:
-            pass
 
     manifest = build_manifest(
         manifest_files,

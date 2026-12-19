@@ -151,6 +151,12 @@ class ShipOptions:
     #: ``--release-archive``: the sealed release also as one ``.tgz`` at this path.
     release_archive: str = ""
     release_to_require: Tuple[str, ...] = ()
+    #: ``--sign`` (and ``--sign-key``): ``release.json`` is signed with cosign before the
+    #: release is renamed into place (``_release_signature``).
+    sign: bool = False
+    sign_key: Optional[str] = None
+    #: ``--signing-config``: the signing config of a Sigstore of the operator's own.
+    signing_config: Optional[str] = None
 
 
 @dataclass

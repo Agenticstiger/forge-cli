@@ -78,6 +78,45 @@ class TestProductPayload:
         assert p.product_type == "SDP"
         assert p.tags == ("pii", "bronze")
 
+    def test_a_description_object_is_its_purpose(self):
+        """Since 0.7.6 a description may be ``{purpose, usage, limitations, ...}``. A catalog shows
+        text, so the product's description is the purpose; the object's other members are
+        metadata of their own and may hold a credential, which ``str(object)`` carried along."""
+        description = {
+            "purpose": "Books out on loan",
+            "usage": "Weekly branch reports",
+            "limitations": "Members only",
+            "authoritativeDefinitions": [
+                {
+                    "type": "wiki",
+                    "url": "https://wiki:zz-desk-pw-31@docs.library.example/loans",  # pragma: allowlist secret
+                }
+            ],
+            "customProperties": [
+                {
+                    "property": "warehouse",
+                    "value": "postgresql://reader:zz-desk-pw-31@db/loans",  # pragma: allowlist secret
+                }
+            ],
+        }
+
+        payload = CatalogPublicationPayload.from_contract(_contract(description=description))
+
+        assert payload.product.description == "Books out on loan"
+        assert "zz-desk-pw-31" not in repr(payload.product)
+
+    def test_a_description_object_without_a_purpose_is_empty_text(self):
+        payload = CatalogPublicationPayload.from_contract(
+            _contract(description={"usage": "Weekly branch reports"})
+        )
+
+        assert payload.product.description == ""
+
+    def test_a_description_string_is_kept(self):
+        payload = CatalogPublicationPayload.from_contract(_contract(description="Books on loan"))
+
+        assert payload.product.description == "Books on loan"
+
     def test_owner_normalised(self):
         payload = CatalogPublicationPayload.from_contract(_contract())
         assert payload.product.owner == OwnerPayload(team="data-platform", email="dp@example.test")
@@ -226,6 +265,66 @@ class TestSpecBundle:
         # the provenance hook every backend keys off.
         assert parsed["id"] == "bronze.orders"
         assert parsed["metadata"]["productType"] == "SDP"
+
+    @staticmethod
+    def _spec(**overrides: Any) -> Dict[str, Any]:
+        import yaml
+
+        payload = CatalogPublicationPayload.from_contract(_contract(**overrides))
+        assert payload.specs.fluid_yaml is not None
+        return yaml.safe_load(payload.specs.fluid_yaml)
+
+    _SOURCE = {
+        "kind": "postgres",
+        "mode": "full_refresh",
+        "streams": ["orders"],
+        "host": "db.library.example",
+        "user": "reader",
+        "sql": "select * from orders",
+    }
+
+    def test_the_spec_a_catalog_holds_keeps_a_builds_allow_listed_fields_only(self):
+        build = {"id": "ingest", "engine": "dlt", "properties": {"source": dict(self._SOURCE)}}
+
+        [held] = self._spec(builds=[build])["builds"]
+
+        assert held["id"] == "ingest" and held["engine"] == "dlt"
+        text = repr(held)
+        for left_out in ("db.library.example", "reader", "select * from orders"):
+            assert left_out not in text
+
+    def test_the_singular_build_block_is_held_to_the_same_list(self):
+        build = {"id": "ingest", "properties": {"source": dict(self._SOURCE)}}
+
+        held = self._spec(build=build)["build"]
+
+        assert held["id"] == "ingest"
+        text = repr(held)
+        for left_out in ("db.library.example", "reader", "select * from orders"):
+            assert left_out not in text
+
+    def test_a_location_in_a_block_that_is_no_binding_is_kept(self):
+        spec = self._spec(governance={"location": "team-a@eu"})
+
+        assert spec["governance"]["location"] == "team-a@eu"
+
+    def test_a_top_level_key_that_names_a_secret_is_left_out(self):
+        spec = self._spec(api_key="library-desk-9")  # pragma: allowlist secret
+
+        assert "api_key" not in spec and "library-desk-9" not in repr(spec)
+
+    def test_the_contract_the_caller_holds_is_not_changed(self):
+        import copy
+
+        contract = _contract(
+            builds=[{"id": "ingest", "properties": {"source": dict(self._SOURCE)}}],
+            api_key="library-desk-9",  # pragma: allowlist secret
+        )
+        before = copy.deepcopy(contract)
+
+        CatalogPublicationPayload.from_contract(contract)
+
+        assert contract == before
 
     def test_odps_yaml_includes_data_product_id(self):
         import yaml

@@ -20,12 +20,14 @@ These tests pin the FLUID leg:
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 from typing import Any, Dict, Iterator, Tuple
 
 import pytest
 import yaml
 
+from fluid_build.providers._export_safety import carried_builds
 from fluid_build.providers.odcs import OdcsProvider
 from fluid_build.providers.odcs.mappers.normalize import (
     _MIN_EXTENSIONS_VERSION as MIN_EXTENSIONS_VERSION,
@@ -103,6 +105,16 @@ SNOWFLAKE_CONTRACT: Dict[str, Any] = {
         }
     ],
 }
+
+
+def _as_published(contract: Dict[str, Any]) -> Dict[str, Any]:
+    """``contract`` as the round trip may bring it back: each build holds only the keys a
+    published document carries (``providers/_export_safety.py``). The rest of a build, its
+    connection and SQL included, stays in the bundle and does not travel through ODCS."""
+    published = copy.deepcopy(contract)
+    if "builds" in published:
+        published["builds"] = carried_builds(published["builds"])
+    return published
 
 
 def _leaves(obj: Any, path: str = "") -> Iterator[Tuple[str, Any]]:
@@ -304,7 +316,7 @@ def test_lifecycle_state_drives_odcs_status(
 
 def test_no_leaf_is_lost_or_mutated(reimported: Dict[str, Any]) -> None:
     """FLUID → ODCS → FLUID used to lose 88 of 114 leaves and mutate 7 more."""
-    source = dict(_leaves(SNOWFLAKE_CONTRACT))
+    source = dict(_leaves(_as_published(SNOWFLAKE_CONTRACT)))
     result = dict(_leaves(reimported))
     lost = sorted(set(source) - set(result))
     mutated = sorted(k for k in set(source) & set(result) if source[k] != result[k])
@@ -341,7 +353,7 @@ def test_shipped_examples_round_trip_without_loss(provider: OdcsProvider, rel_pa
         contract = yaml.safe_load(handle)
 
     result = provider.import_contract(provider.render(contract))
-    source = dict(_leaves(contract))
+    source = dict(_leaves(_as_published(contract)))
     landed = dict(_leaves(result))
     lost = sorted(k for k in source if k not in landed)
     mutated = sorted(

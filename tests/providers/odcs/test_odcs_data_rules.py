@@ -419,3 +419,24 @@ def test_every_port_of_a_contract_compiles_its_rules_once(
     for expose_id in ("invoices", "contracts"):
         _render(contract, expose_id)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        "libreader:hunter2@acct.snowflakecomputing.com",
+        "libreader/hunter2@acct",
+        "{{ env.API_TOKEN }}",
+    ],
+)
+def test_a_table_name_is_not_taken_from_a_location_that_holds_a_credential(part: str) -> None:
+    """The query a quality rule runs names the linked expose by its binding's location, and
+    the query is published: a credential in a part of that location gives no table name."""
+    from fluid_build.providers.odcs.mappers.data_rules import _location_name
+
+    expose = {
+        "binding": {"location": {"database": part, "schema": "CDP", "table": "INVOICES"}},
+    }
+    assert _location_name("snowflake", expose) is None
+    clean = {"binding": {"location": {"database": "BILLING", "schema": "CDP", "table": "INVOICES"}}}
+    assert _location_name("snowflake", clean) == '"BILLING"."CDP"."INVOICES"'

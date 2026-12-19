@@ -259,17 +259,25 @@ class TestExports:
         provider = OpdsProvider()
         assert provider._extract_version_info(_library()) == "1.2.0"
 
-    def test_opds_falls_back_to_the_id_then_to_a_default(self):
+    def test_opds_states_no_version_the_contract_does_not_state(self):
+        """Not the major an id suffix names, and not a default: ``memberships`` states no
+        version, so the exposes state none together either."""
         provider = OpdsProvider()
         contract = _library(version=None)
         contract["id"] = "gold.library.members_v4.1"
-        assert provider._extract_version_info(contract) == "4.1"
-        assert provider._extract_version_info(_library(version=None)) == "1.0.0"
+        assert provider._extract_version_info(contract) is None
+        assert provider._extract_version_info(_library(version=None)) is None
+
+    def test_opds_states_the_version_every_expose_states(self):
+        contract = _library(version=None)
+        for expose in contract["exposes"]:
+            expose["version"] = "3.0.0"
+        assert OpdsProvider()._extract_version_info(contract) == "3.0.0"
 
     def test_opds_does_not_read_metadata_version(self):
         contract = _library(version=None)
         contract["metadata"]["version"] = "9.9.9"
-        assert OpdsProvider()._extract_version_info(contract) == "1.0.0"
+        assert OpdsProvider()._extract_version_info(contract) is None
 
 
 class TestRootDeclares:

@@ -350,3 +350,62 @@ def test_the_registrar_does_not_link_to_a_retired_contract(monkeypatch):
     store = {f"{PID}.kpis": _contract(f"{PID}.kpis", status="retired")}
     _, _, product = _registrar_publish(_product(), None, store)
     assert "contractId" not in product["outputPorts"][0]
+
+
+class TestNativeFreshnessRuleIsSentAsEntropyReadsIt:
+    """The registrar and the native provider send one document to one server, so a
+    freshness rule's ``implementation`` goes out as the same JSON text from both."""
+
+    def _with_freshness(self) -> Dict[str, Any]:
+        contract = _product()
+        contract["exposes"][0]["contract"]["dq"] = {
+            "rules": [
+                {
+                    "id": "kpis_fresh",
+                    "type": "freshness",
+                    "selector": "refreshed_at",
+                    "window": "PT26H",
+                    "operator": "<=",
+                }
+            ]
+        }
+        contract["exposes"][0]["contract"]["schema"].append(
+            {"name": "refreshed_at", "type": "TIMESTAMP"}
+        )
+        return contract
+
+    @staticmethod
+    def _implementations(body: Dict[str, Any]) -> List[Any]:
+        found: List[Any] = []
+
+        def walk(node: Any) -> None:
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    if key == "quality" and isinstance(value, list):
+                        found.extend(q.get("implementation") for q in value if isinstance(q, dict))
+                    walk(value)
+            elif isinstance(node, list):
+                for item in node:
+                    walk(item)
+
+        walk(body)
+        return [v for v in found if v is not None]
+
+    def test_the_put_body_carries_the_rule_as_text(self):
+        _, contracts, _, _ = _native_publish(self._with_freshness())
+
+        [body] = contracts.values()
+        implementations = self._implementations(body)
+        assert implementations and all(isinstance(v, str) for v in implementations)
+        assert json.loads(implementations[0]) == {
+            "operator": "<=",
+            "selector": "refreshed_at",
+            "window": "PT26H",
+        }
+
+    def test_the_preview_shows_the_body_that_is_sent(self):
+        provider = DataMeshManagerProvider(api_key="k", api_url=API)
+        previews = provider._preview_odcs_per_expose(self._with_freshness(), product_id=PID)
+
+        implementations = self._implementations(previews[0]["payload"])
+        assert implementations and all(isinstance(v, str) for v in implementations)

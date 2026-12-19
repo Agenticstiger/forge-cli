@@ -702,7 +702,11 @@ def to_odcs_property(
     # Pass-through wins
     custom_quality = fld.get("quality")
     if isinstance(custom_quality, list):
-        return list(custom_quality)
+        from fluid_build.providers._export_safety import carried_items
+
+        # Replayed as it came, minus each check that holds a credential (a query that connects
+        # with a password, a custom property named like a secret).
+        return carried_items(custom_quality, where="ODCS export (column quality)")
 
     quality_checks: List[Dict[str, Any]] = []
     name = fld.get("name", "unknown")
