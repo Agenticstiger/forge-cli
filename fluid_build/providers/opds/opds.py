@@ -44,6 +44,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import unquote
 
+from fluid_build.observability.secret_key_names import (  # noqa: F401  (re-exported)
+    is_secret_key,
+    is_secret_reference_key,
+)
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
 
 # The FLUID rule type -> ODPS data-quality dimension table lives with the ODCS
@@ -248,31 +252,6 @@ _URL_START = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*)://(.*)", re.DOTALL)
 _URL_IN_TEXT = re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]{0,63}://\S+")
 _TRAILING_PUNCTUATION = ".,;:!)]}>'\""
 
-#: A key names a secret when one of its words is one of these, a word holds one of
-#: ``_SECRET_IN_WORD``, or two or three of its words are a sequence below. ``key`` alone (a
-#: stream's message key, an object key), ``author`` and ``authentication`` do not.
-_SECRET_IN_WORD = ("password", "passwd", "passphrase", "secret", "credential")
-_SECRET_WORDS = frozenset(
-    {
-        "pwd", "pw", "pass", "token", "apikey", "accesskey", "privatekey", "sas", "auth",
-        "authorization", "bearer", "cookie", "jwt", "sig", "signature", "dsn", "keyfile",
-        "sharedaccesssignature", "connectionstring", "connstr",
-    }
-)  # fmt: skip
-_SECRET_SEQUENCES = frozenset(
-    {
-        ("api", "key"), ("access", "key"), ("private", "key"), ("account", "key"),
-        ("master", "key"), ("storage", "key"), ("ssh", "key"), ("signing", "key"),
-        ("hmac", "key"), ("encryption", "key"), ("routing", "key"), ("integration", "key"),
-        ("shared", "access", "key"), ("shared", "access", "signature"),
-        ("connection", "string"), ("conn", "str"), ("service", "account", "json"),
-        ("service", "account", "key"), ("key", "file"),
-    }
-)  # fmt: skip
-#: A key whose last word is one of these names where a secret lives (``secretRefs``,
-#: ``password_env``, ``secretArn``), not the secret itself: it stays when its value is
-#: a reference, and goes when its value is a literal.
-_REFERENCE_WORDS = frozenset({"ref", "refs", "name", "names", "env", "arn", "id", "ids", "manager"})
 #: A value that only points at an environment variable is not a secret either.
 _ENV_PLACEHOLDER = re.compile(
     r"\s*(?:\{\{\s*env\.[A-Za-z_][A-Za-z0-9_]*\s*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})\s*"
@@ -282,35 +261,6 @@ _K8S_NAME = re.compile(r"[a-z0-9][-a-z0-9.]*[a-z0-9]")
 _URI_REFERENCE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s@]*")
 _FIELD_SELECTOR = re.compile(r"[A-Za-z0-9_.\-]+")
 _FILE_REFERENCE = re.compile(r"file://[^\s?#;@]*")
-
-
-def _key_words(name: str) -> List[str]:
-    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
-    return [w for w in re.split(r"[^a-z0-9]+", spaced.lower()) if w]
-
-
-def _words_name_a_secret(words: List[str]) -> bool:
-    if any(part in w for w in words for part in _SECRET_IN_WORD):
-        return True
-    if any(w in _SECRET_WORDS for w in words):
-        return True
-    return any(
-        tuple(words[i : i + n]) in _SECRET_SEQUENCES
-        for n in (2, 3)
-        for i in range(len(words) - n + 1)
-    )
-
-
-def is_secret_key(name: str) -> bool:
-    """True when the dict key ``name`` names a secret value."""
-    words = _key_words(name)
-    return bool(words) and words[-1] not in _REFERENCE_WORDS and _words_name_a_secret(words)
-
-
-def is_secret_reference_key(name: str) -> bool:
-    """True when ``name`` names where a secret lives (``secretRef``, ``password_env``)."""
-    words = _key_words(name)
-    return len(words) > 1 and words[-1] in _REFERENCE_WORDS and _words_name_a_secret(words[:-1])
 
 
 def _is_uri_reference(text: str) -> bool:

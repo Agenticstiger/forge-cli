@@ -169,7 +169,7 @@ def _signed_url(text: str) -> bool:
     """
     if not any(mark in text for mark in "?&;#") or not _looks_like_url(text):
         return False
-    from fluid_build.providers.opds.opds import is_secret_key
+    from fluid_build.observability.secret_key_names import is_secret_key
 
     for name in _URL_PARAMETER.findall(text):
         decoded = unquote(name)
@@ -327,7 +327,10 @@ def _key_is_internal(key: str, value: Any) -> bool:
     ``authz`` and ``primaryKey`` name no secret, ``api_key`` and ``password`` do. The entries
     of :data:`_NAMES_THAT_ARE_NOT_SECRETS` are the exceptions.
     """
-    from fluid_build.providers.opds.opds import is_secret_key, is_secret_reference_key
+    from fluid_build.observability.secret_key_names import (
+        is_secret_key,
+        is_secret_reference_key,
+    )
 
     if holds_host_userinfo(key, value):
         return True
