@@ -10,6 +10,612 @@ request, until the release pull request folds them into this file.
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-19
+
+### Added
+
+- **A contract column's sensitivity, labels and tags become Snowflake column tags.** For
+  a Snowflake table or a Snowflake-cataloged Iceberg table, `fluid apply` sets the
+  `sensitivity` of each column as the tag `FLUID_SENSITIVITY`, its `labels` as tags of
+  their own, and its `tags` as the tag `FLUID_TAGS`. A column carries only what it
+  declares: nothing is copied from its table or the contract. `fluid verify` reads the
+  column tags back and names each column whose tag is missing or has another value. A
+  column name that holds a double quote, a control character or more than 255 characters
+  is refused when the column carries a tag, as are a column label that cannot become a tag
+  name, a value that is not text and a value longer than 256 characters, each with what to
+  change. A view, or an Iceberg table in a Glue or REST catalog, belongs to its build, so
+  its columns are not tagged and the plan says so.
+- **`fluid ship --release-dir DIR --sign` signs the sealed release, and `fluid apply DIR
+  --require-signed` requires the signature.** `release.json` pins the plan, the bundle and the
+  identity by digest, so a verified release proves it is self-consistent, and it does not show who
+  made it: anyone who can write the folder can seal a different release that is just as
+  consistent. `--sign` signs `release.json` with cosign (keyless, or `--sign-key REF`) into one
+  Sigstore bundle, `release.json.sigstore.json`, beside it, before the folder is put in place; a
+  run that cannot sign publishes nothing. `fluid apply DIR --require-signed` then checks that
+  signature for the signer it is given, a key (`--verify-key REF`) or a keyless signer named by
+  its identity and its issuer together (`--certificate-identity` or `--identity-regexp`, with
+  `--certificate-oidc-issuer` or `--oidc-issuer-regexp`; one of the two alone is refused, and so
+  is an expression that matches any text), before it reads anything else of the release. The plan,
+  the bundle and every other file are then checked against the signed `release.json` as before,
+  and a digest that does not match after a good signature is still a refusal. There is no
+  exemption by environment. Both flags are off by default, and a release written or applied
+  without them is unchanged. `--signing-config FILE` (ship) and `--trusted-root FILE` (apply)
+  name a Sigstore of your own. Sign and verify with the same cosign major version.
+- **`fluid ship --sign` with `--release-to` is refused**, because `--release-to` does not upload
+  `release.json.sigstore.json` and the release it published would be unsigned.
+- **`fluid publish --dry-run` lists every request a catalog publish sends.** For the Data Mesh
+  Manager (Entropy Data), DataHub and OpenMetadata targets the dry run printed only
+  `{"dry_run": true, "valid": true}`. It now prints each request in order: read or write, method,
+  path, query, headers (credentials shown as `<redacted>`) and body, plus `assumes`, `notes` and
+  the lineage edges, in the shape the dry run of the `fluid-command-center` target already prints.
+  The dry run is the publish itself run against a recording client, so what it prints is what a
+  publish sends, and it opens no connection. A value a request takes from an earlier response
+  shows as `<id from step N>`. Reads are answered as an empty catalog answers them, which `assumes`
+  says. A publish that would refuse for its endpoint fails the dry run with the same reason, and one
+  that cannot be planned fails it with the error. The table `fluid publish --dry-run` prints by default
+  shows the counts and says that `--format json` lists each request.
+- **`fluid diff --baseline` and `--impact` compare an expose's version, service levels and quality
+  rules.** A rising major version is flagged. A weaker service level (`qos`) is breaking, a stronger
+  one is not; a removed quality rule is breaking and an added one is not. Every other expose field
+  that changed is reported as changed and not compared, never as "no changes".
+
+### Changed
+
+- **Snowflake grants give each permission what it needs, and no more.** `insert` grants `INSERT`
+  only: Snowflake runs an insert without `SELECT`, so a role that only loads rows no longer reads
+  the table. `update` and `delete` keep `SELECT`, without which Snowflake refuses them.
+  `policy.authz.readers` and `writers` of a Snowflake expose are granted now, as on Databricks: a
+  reader gets `SELECT`, a writer `INSERT`, `UPDATE`, `DELETE` and `SELECT` (on a view, `SELECT`),
+  each principal mapped through `binding.principals` like an `accessPolicy` grant, and
+  `fluid verify` checks them. Until now nothing granted them on Snowflake.
+- `fluid policy compile` explains two Snowflake grants it compiles nothing for: an expose with no
+  `location.database`, and a Snowflake-managed Iceberg table bound to another platform (no grant
+  on its bucket either). `fluid diff --impact` shows `resources: []` as `[]`, and Lakekeeper keeps
+  its empty-list wording for it alone; a resource written `"[]"` is reported as written.
+- **`fluid diff --impact` places an expose field it does not compare.** A changed `binding`,
+  `policy`, `tags` or `labels` is governance, a changed `title`, `description` or `docs` is
+  documentation, and any other is the interface. A contract whose expose changed only in its
+  `title` or `docs` is a documentation change.
+- **`fluid odps` lists the ODPS v4.1 schema at the URL the specification publishes it at,**
+  `https://opendataproducts.org/v4.1/schema/odps.json`, where it listed a moving branch of the
+  specification's repository.
+- **The native Data Mesh Manager contract in the DCS format carries a contract's builds,** in the
+  reduced form the ODCS format carries them in. It carried them only for the older mapping shape.
+- **Generated CI templates pin `github/codeql-action/upload-sarif` v4.39.7 and
+  `aws-actions/configure-aws-credentials` v6.3.3.** The pin check holds a release for 72 hours and
+  skips pre-releases.
+- **A project `.env` no longer sets the Snowflake settings that choose where sign-in
+  settings and tokens are read from or written to, how the server's certificate is
+  checked, or where traffic and a browser sign-in go.** Set them in the shell or in
+  your own secrets file.
+
+### Removed
+
+- The generated AWS workflow Lambda, its trigger Lambdas, the Step Functions state
+  machine and the `fluid-workflow-execution`, `EventBridgeSchedulerRole` and
+  `StepFunctionsExecutionRole` names, and the `schedule_placeholder_lambda` warning.
+- `orchestration.triggers` from `examples/contracts/financial_analytics.json`, which
+  declares engine `airflow`: nothing on AWS ran it.
+
+### Fixed
+
+- **An AWS schedule no longer deploys a Lambda that runs nothing.** For an AWS contract,
+  `orchestration.schedule` and `orchestration.triggers` used to become a generated Lambda
+  that only logged each task, an EventBridge Scheduler schedule and permissions, under
+  IAM roles named in the plan that nothing created. `fluid apply` reported success for a
+  schedule that fired and did nothing. Forge deploys nothing on AWS that runs a product's
+  builds, so the contract is now refused, with the same `AwsScheduleRunsNoBuildError`
+  from `fluid plan`, `fluid generate iac`, `fluid diff` and `fluid apply`. The error names the
+  field, the engine as written (or `unset`) and the fix for what it refused. A contract
+  with no engine, or with `step-functions`, which the schema does not accept, stops at the
+  schema check in `fluid plan` and `fluid apply` first.
+- **`fluid plan` no longer passes a schedule `fluid apply` refuses.** A refusal from the
+  AWS schedule planner used to end as a warning (`plan_emitter_check_skipped` or
+  `schedule_planner_failed`) and the plan was written, while `fluid generate iac` and
+  `fluid apply` refused. All three refuse now.
+- **The AWS emitters name a planned op that lacks a field.** `lambda.ensure_function`,
+  `lambda.add_permission`, `lambda.create_event_source_mapping`,
+  `eventbridge.ensure_schedule`, `eventbridge.ensure_rule` and `s3.ensure_notification`
+  raised nothing and wrote no resource when a required field was missing. Each now
+  refuses with the op and the missing fields. A plan that sets every field emits the same
+  module as before.
+- **The MWAA refusal no longer points at a schedule that is refused.** Its way out told
+  you to set `orchestration.engine` to `none` and keep `orchestration.schedule`. It now
+  names a scheduler you run (`fluid generate schedule` writes it for Airflow, Dagster or
+  Prefect), or a CI cadence with `fluid apply --mode amend-and-build`.
+- **A schedule another engine runs needs no AWS account to plan.** With `dagster`,
+  `prefect`, `kubeflow` or `custom`, AWS plans nothing for the schedule, so a plan without a
+  resolvable account no longer stops on it.
+- **The README of a generated project links its deployment section to pages that exist.** It
+  pointed at two files inside the project (`docs/deployment/local.md` and
+  `docs/deployment/cloud.md`) that no project contains. It now links the local provider and the
+  cloud provider pages of the documentation site.
+- **A contract that declares `policy.privacy.rowLevelPolicy` on an AWS or GCP expose is refused.**
+  No AWS or GCP emitter reads the field, so the module was applied with exit 0 and the table was
+  readable without the row-level restriction the contract promised. `fluid validate`,
+  `fluid plan`, `fluid generate iac` and `fluid apply` now refuse it, as they already do on
+  Databricks, and the message names `policy.authz.rowFilters`, which BigQuery (row access
+  policies) and AWS Glue tables (Lake Formation data cells filters) enforce. On a local file the
+  field gets a note instead.
+- **Governance a target does not apply is now said, not skipped.** `fluid validate` adds a note
+  (never a warning, so `fluid validate --strict` and `fluid ship` pass as before), and
+  `fluid plan` and `fluid apply` print it, when a local expose declares `accessPolicy`,
+  `policy.authz` or `lifecycle.expire` (a local file has no principals and nothing deletes it),
+  or when an AWS or GCP expose declares `policy.authz.readers` or `writers` that no grant is
+  written from. `fluid plan` and `fluid apply` also print, as a warning, the existing
+  `accessPolicy.grants` finding for an AWS binding with no Lake Formation grants. Nothing is
+  written to `plan.json`, so no plan digest moves.
+- **`fluid policy-apply` says what it did not apply.** On GCP it prints that IAM is provisioned
+  by `fluid apply`, and on AWS it says access is written only as the binding's
+  `governance.lakeFormation` grants. The exit code is unchanged.
+- **A build that recreates a Snowflake table leaves it governed.** `fluid apply --mode
+  amend-and-build` and `replace-and-build` apply the Snowflake module again after a build that
+  ran on Snowflake: a dbt model (a `table`, or an `incremental` one under a full refresh) or
+  inline SQL that runs `CREATE OR REPLACE TABLE`. Snowflake drops a replaced table's grants,
+  column masking policies, row access policy and tags; the second apply attaches them again,
+  and a table nothing replaced plans `+0 ~0 -0`. The data-loss gate stays on for this apply: a
+  table the build recreated in a shape the module would replace is refused with the fix, and
+  `--allow-data-loss` does not apply to it. Between the build and the second apply the table is
+  readable without them, since Snowflake commits each DDL statement on its own.
+- **The Snowflake output port signs in with a passphrase-protected key.** `fluid mcp output-port
+  serve` read `SNOWFLAKE_PRIVATE_KEY_PATH` and gave the connector the key file alone, so a key
+  protected by a passphrase, the usual way to keep a key, could not sign in: the connector stopped
+  with "Private key is encrypted but no passphrase was provided". The driver now also reads
+  `SNOWFLAKE_PRIVATE_KEY_PASSPHRASE`, the variable the Snowflake provider, the dbt profile and
+  the catalog already read, and gives it to the connector. The value is not logged, and the cached
+  connection records only whether a passphrase is set. A key with no passphrase signs in as before,
+  and so does a password.
+- **`fluid validate` no longer reads a key template in a description as a placeholder.** In
+  `EDG-<site_id>-<yyyymmdd>` the slots sit against literal text, so they describe how the column's
+  values are built, and `--strict` no longer fails such a contract with
+  `contract_placeholder_value`. A template needs literal text next to a slot, joined by letters,
+  digits, `-`, `_` or `.`; quotes, brackets and stops around it do not count. Only prose is read
+  this way: a `description`, `businessDefinition`, `doc` or `docMd`. A bare
+  `<site_id>-<yyyymmdd>`, `<your-team>`, `https://<your-host>/api` and `key=<value>` are still
+  reported, and so is a slot joined to text in any other field, such as `<your-bucket>-prod`.
+- **`fluid validate` fails when its governance check cannot run.** The check that refuses
+  grants, masks and row filters a target cannot apply swallowed its own crash and logged it only
+  with `--verbose`, so the contract was reported valid with none of that checked. It is an error
+  now (`ERR_CONTRACT_CHECK_FAILED`, a check that did not run), naming the exception's class; its
+  message is not shown, since it could quote the contract. A contract with schema errors gets
+  no such error: it is not valid already, and its schema errors are the fix.
+- `fluid policy compile` reports a grant it refuses under its own event,
+  `policy_compile_refused`, with the fix, not as `policy_compiler_crashed` with advice to read a
+  traceback.
+- `fluid policy-apply` on a Snowflake contract says what `fluid apply` writes there (grants,
+  masking policies and a row access policy) instead of the generic cloud text.
+- **A Snowflake binding's `location.region` is checked against the account.** It names the
+  region the Snowflake account is in, and the sovereignty policy is evaluated on it, but
+  nothing compared it with the account `fluid apply` signed in to. The module now reads the
+  account's region (`data.snowflake_current_account`, which is `CURRENT_REGION()`), and the
+  plan stops before any change when the account is in another region, with one line naming
+  both. The region may be written as Snowflake's region id (`AWS_EU_CENTRAL_1`, with or
+  without its region group) or as the cloud's code (`eu-central-1`). `fluid verify` reports a
+  `region` dimension for the same comparison.
+- **`fluid validate` refuses a Snowflake region the check cannot compare, and two Snowflake
+  exposes that declare different regions.** One account is in one region. A region the AWS,
+  Azure and GCP region tables do not know is a warning, not a refusal. A blank region declares
+  none, as before, and spaces around a region are dropped, by the region check and by the
+  sovereignty policy alike.
+- **Sovereignty findings name a Snowflake region as the contract writes it.** A finding for
+  `AWS_EU_CENTRAL_1` reads `'AWS_EU_CENTRAL_1' (eu-central-1)`, and a denied region with no
+  `allowedRegions` no longer suggests "one of the allowed regions: none specified".
+  `mexicocentral` (Azure, Mexico Central) resolves to the `MX` jurisdiction.
+- **`fluid generate artifacts` names the product in `MANIFEST.json`.** Its
+  `contractId` was always `""`; it is now the id `fluid bundle` records, for a bundle
+  and for a raw contract alike.
+- **ODCS exports write what ODCS has a field for into that field.** A catalog that
+  reads ODCS now sees, without reading FLUID's `fluidExtras` custom property:
+  - a column's `sensitivity` as the property's `classification`;
+  - its `labels.example` as `examples`, its `labels.references` as a `foreignKey`
+    entry of `relationships` (where the reference has a shape the version written
+    accepts: `table.column` at 3.1.0, more parts at 3.2.0) and, at 3.2.0, its
+    `labels.synonyms` as `synonyms`;
+  - a string column's one `regex` validation rule as `logicalTypeOptions.pattern`
+    (its quality rule is written as before);
+  - an expose's `policy.authz` readers and writers as `roles` (`access: read` or
+    `write`; with several exposes in one document each entry's `description` names
+    the expose);
+  - `metadata.owner.slack` as a `support` entry with `tool: slack`;
+  - at 3.2.0, an expose's `ai-instructions` semantics label as the schema object's
+    `context.instructions`.
+
+  `fluid odcs import` reads each back, so `fluidExtras` keeps only what ODCS cannot
+  state, and FLUID to ODCS to FLUID stays lossless at both versions, the lineage of a
+  nested column included. A value in any other shape stays where it was, and a value
+  that holds a credential (a webhook URL as the channel, a `{{ secret.* }}` reader) is
+  written into no native field, as it is not written into `fluidExtras`.
+- **The ODPS v4.1 (Linux Foundation) export states one freshness objective, the declared
+  one.** `SLA.freshness.maxAgeHours` and the `updateFrequency` dimension come from
+  `qos.freshnessSLO` (`PT26H` is 26 hours); only when none is declared do they come from
+  the longest wait between two runs of the schedule of the build that writes the port,
+  which is now read where FLUID writes it (`trigger.schedule`), and only for a schedule
+  that states one wait (a daily or weekly one). No `measurementWindow` is written, an
+  objective the export cannot read is kept as written rather than replaced by a guess,
+  and only an ISO 8601 duration is labelled as one. A `metadata.sla` that replaces the
+  freshness block is the objective the `updateFrequency` dimension states.
+- **The ODPS v4.1 export header states the contract's own values.** `productVersion` is
+  the contract's version, or the one version all its exposes state (`1.0.0`, not the `1`
+  an id suffix gives), and is left out when neither names one. `categories` is the
+  contract's domain. `schema` is the URL the specification publishes its schema at,
+  `https://opendataproducts.org/v4.1/schema/odps.json`. The `_legacy` block is gone, and
+  with it the crash it caused on contracts whose columns are names: four shipped 0.7.1
+  examples export now. `dataHolder` is written only for an owner that names its
+  organisation; the owner team, which is not the legal entity that holds the data, is
+  kept in `x-fluid.owner`, and `consumes` in `x-fluid.consumes`.
+- **A quality check's `implementation` is sent to Entropy Data as JSON text.** The Data Mesh Manager
+  registrar and `fluid datamesh-manager publish` send an `implementation` that is an object or a
+  list (a freshness rule's, for one) as JSON text with sorted keys, which a server that models the
+  field as a string accepts, and the same rule is the same bytes on every publish. The ODCS export
+  is unchanged. A v1.1.0 ODPS `type` is sent in the form Entropy reads (`source-aligned`,
+  `aggregate`, `consumer-aligned`), and the registrar writes ODCS v3.1.0 and ODPS v1.0.0 whatever
+  the exporters' defaults.
+- **A description object is shown as its purpose.** Since FLUID 0.7.6 a description may be the object
+  `{purpose, usage, limitations, ...}`. DataHub, OpenMetadata and Entropy Data were sent the text of
+  a Python dict for the product, for a column and for the native contract's `info`, with the
+  object's other members in it. They get the `purpose` now, and so do the ODPS output ports. A
+  description object on a schema object or a property, where ODCS and FLUID want text, is read as
+  its `purpose` by `fluid odcs import` and written as text by the export.
+- **A Snowflake account written as a locator with a region and a cloud
+  (`xy12345.eu-central-2.aws`) keeps its cloud suffix, so the provider reaches the
+  right host, and a private-link host form keeps its private-link label.** Before, the suffix was dropped and the sign-in failed on the
+  certificate.
+
+### Security
+
+- More files a command writes at a path you name are now written where they are named, as
+  forge's own files are: the `--output` of `fluid market` and of a blueprint it instantiates, the
+  contract `fluid odcs import` writes, the document `odcs export` writes, the `--report` of `odcs
+  validate`, the documents `fluid odps export` (`--out` and `--out-dir`) and `fluid odps-bitol
+  export` write, the contract `odps import` writes, the `--out` of `fluid verify`, the files
+  `fluid generate dbt-tests` writes (the tests at `--out`, the `fluid_rule` and
+  `fluid_unique_combination` macros, `packages.yml` and the `--coverage-out` report), and the
+  contract `fluid split` rewrites. The ODCS and ODPS files `fluid generate artifacts` writes go
+  through the same writer. A symbolic link at the name is replaced, unless it leads to a file in
+  the same folder or below it. A folder on the way, below the folder forge runs in, that is a link
+  leading outside it is refused (`output_path_leads_outside`), and a missing folder is made. An
+  existing file is written in place, as before. `generate dbt-tests` checks each folder before it
+  writes the tests, so a refused one leaves no tests behind without their macros. `split` refuses
+  such a folder before it writes anything, in a dry run too, and writes the contract, or puts it
+  back after a failed split, without following a link put at its name meanwhile.
+- More files a command writes at a path you name are now written where they are named, as forge's
+  own files are: the `--out` folder and `MANIFEST.json` of `fluid generate artifacts` (with its
+  policy bindings and Spark job files), the contract `fluid forge data-model` writes with its
+  `.model.json`, `.model.md` and OSI sidecars, its `--emit-ddl-dir` and
+  `--emit-dimensional-variants` files and the file `forge data-model dump-ddl` writes, the contract
+  `fluid forge`, `fluid forge ai` and `fluid init` write or put back, the contract `fluid contract
+  apply-suggestion` writes and its `.bak` backup, and the ODPS v4.1 provider's file. A symbolic
+  link at a new file's name is replaced, unless it leads to a file in the same folder or below it
+  (a DDL or variant file's name that leads out of its folder is refused, as before). A folder on
+  the way, below the folder forge runs in, that is a link leading outside it is refused
+  (`output_path_leads_outside`) before anything is made, cleared or written: `generate artifacts`
+  no longer makes its `--out` folder, or clears an earlier run's output from it, through such a
+  link, `forge data-model` no longer starts its session in that folder, and `mask` no longer makes
+  its `--out` folder there. A contract a command edits in place (`forge ai --refine`, `contract
+  apply-suggestion` without `--out`, `contract migrate-product-type --write`) is still reached
+  through links that stay inside the project; a link that takes it outside is refused.
+- **Error text from the contract is shown with its control characters spelled.** A typed error
+  (a sovereignty or residency refusal, say) quotes contract text such as an expose id or a region,
+  and `fluid generate iac` runs no schema check, so an escape sequence or a bidi control in that
+  text reached the terminal as written. The error panel, its plain-text form and the one-line
+  detail now spell each character that is not printable (`\x1b`, `‮`), and a line break inside
+  a field is kept with the lines after it indented under their label. Text with such a character
+  is masked for secrets before it is spelled. The panel title is shown as text and never read as
+  markup, so a title quoting `[link=...]` no longer writes a terminal hyperlink and one quoting `[/]`
+  no longer stops the error from printing. Plain text prints as before, and `--json` output keeps
+  every value as data.
+- **A grant on a governed Snowflake table waits for its masks.** On every apply, the first
+  included, a table's grants are attached after its column masking policies and removed before
+  them. A mask that fails to attach now leaves the grant unapplied: a failed mask no longer
+  leaves readers on an unmasked column.
+- **Signing with a key no longer writes to the public Sigstore transparency log.** `--sign-key` of
+  `fluid ship`, `fluid bundle --sign`, `fluid runs receipt record --sign` and `fluid runs deploy
+  --sign` signed with cosign's
+  default services, which put the signature, the key's hint and the file's digest in the public
+  log and asked its timestamp authority, for good. Signing with a key now passes cosign 3 a
+  signing config that names no service (cosign 2: `--tlog-upload=false`), and checking a
+  key-signed file passes `--insecure-ignore-tlog`, so a keyed run asks no Sigstore service. Keyless
+  signing is the public Sigstore by design, which records the signer's identity and the file's
+  digest, and the help text now says so.
+- **ODCS and ODPS v4.1 exports no longer carry a build's connection.** The FLUID blocks
+  an ODCS contract carries in its `fluidExtras` custom property, and an ODPS v4.1
+  document in `x-fluid` (`fluid generate artifacts`, `fluid generate standard`, the
+  per-port contracts of `--emit odps-bitol` and every publish that sends either), now
+  keep only what a published document may: each build keeps its `id`, `description`,
+  `pattern`, `engine`, `outputs`, `dependencies`, the `kind`, `mode` and `streams` of its
+  source and the `type`, `schedule` and `timezone` of its trigger. Its connection, SQL,
+  credentials and runtime settings stay in the bundle. Any other block carried verbatim
+  (a binding, governance) loses a key that names a secret, where one lives or a
+  connection, and a string that holds a `{{ secret.* }}` placeholder, a `{{ env.* }}`
+  placeholder of a credential-shaped variable, URL userinfo or a credential. The export
+  warns how many values it left out, never which. A signed link (a signature, token or key
+  in its query or fragment) is left out like any other credential, and a key spelled with
+  full-width letters is read as the plain one. A contract's `schemaSignature` digest
+  and the `secretEnv` and `secretKeyring` names a masking policy reads its key from (the
+  schema allows only `FLUID_DISTORTION_*` variables and `distortion.*` entries there) stay.
+- **ODCS servers and object names no longer copy a credential from a binding.** What
+  `servers[]` takes from `binding.location` (the endpoint, host, path, bucket, catalog
+  URI, warehouse and the rest) and the schema object's `physicalName` are held to the same
+  rule as every other value an export carries: a URL loses its `user:password@`, and a
+  value that holds a `{{ secret.* }}` or credential-named `{{ env.* }}` placeholder,
+  userinfo a URL parser reads in any shape (extra slashes or a backslash after the scheme,
+  one slash or none after `https:`, or `//user:password@host` with no scheme), a link whose
+  token parameter has a percent-encoded name, or anything the shared redactor masks is not
+  written (a required server field then takes its usual deploy-time placeholder). Nor is a
+  host entry (a key that ends in `host`, `server` or `broker`, among others) that holds an
+  `@`, an address or URL entry (`url`, `uri`, `endpoint`, `address`) with `user:password@` in
+  front of its host, or any value of a binding's `location` that holds an `@` other than a
+  leading one (`@stage/path`), whatever characters the password holds (white space, `/`, `?`, `#`); the
+  copy of the binding in `fluidExtras` leaves the same values out. A URL is read wherever it sits in
+  a value, under any key: after other words, after a leading space or line break, and with white
+  space in its user or password. A file or table whose name
+  holds an `@` is therefore left out of the published document, and the bundle keeps it. The
+  ODPS v4.1 data access URL and the Bitol ODPS output ports already wrote none of these; a
+  test now holds them to it.
+- **A document imported with `fluid odcs import` or `fluid odps import` and published again
+  keeps its own custom properties, roles, servers and other pass-through fields only where
+  they hold no credential.** The exporters wrote what the import had no field for back
+  verbatim, so a connection string, a password or a signed link in one of them reached every
+  export and every catalog push. Each exporter now reads those fields by the rules of the
+  rest of the export: an item of a list that holds a credential (a custom property, a role,
+  a server, a quality check) is left out whole; so is a custom property (`{property,
+  value}`, or `name`, `key`) whose name is a secret, as `dbPassword: ...` would be, while a
+  column or a parameter that holds such a name and a value beside other keys loses only
+  its value; the places of an imported server are read as a binding's `location` is; and
+  what holds no credential is written as it was, in the same place and order. The same
+  holds for an imported document's quality checks, its description object and the
+  extensions an import keeps. A key whose name ends in a connection word
+  (`oracleConnection`, `connectString`, `db_dsn`) is left out like `connection` unless its value is a plain name.
+- **A catalog publish carries no credential from a build or a binding.** The FLUID spec DataHub and
+  OpenMetadata hold carries only allow-listed build fields and leaves out any key or value in its
+  other blocks that names or holds a credential. The Data Mesh Manager registrar and `fluid
+  datamesh-manager publish` send a source system's connection (host, port, database, URL and the
+  like) without a user and password, whatever the shape of the value, and leave out a value that
+  holds a signed link. A database written as a DSN names no source system and no contract id. Both
+  read the builds, servers, labels, links and custom block of the contract they send by the same
+  rule as the exports above. A string the shared redactor would mask (a credential this process
+  holds, `password: x` or `api_key=x` in prose, userinfo in a text) is left out of what a publish
+  sends, so a dry run prints what is sent. A publish warns how many values it left out, never
+  which.
+- **Rotate credentials after an earlier export or publish.** If an export or a publish from an
+  earlier version went to a catalog or another shared place, rotate the credentials the contract's
+  bindings use.
+- **A Snowflake row filter over two or more columns tests each condition against the right
+  column.** A row filter over two or more columns could test a condition against the other
+  column: the provider lists the filter's columns in its own order, and the module numbered the
+  policy's arguments in another. The filter could then show rows it should hide, and hide rows
+  it should show, when the two columns shared a type, and the apply failed when they did not.
+  The module now numbers the arguments in the provider's order.
+
+### Upgrade notes
+
+- `orchestration.schedule` with `orchestration.engine` set to `none`, or not set, is now
+  refused on AWS. Name an engine that runs the product (`dagster` or `prefect`, through
+  `fluid generate schedule`), or run `fluid apply --mode amend-and-build` on that cadence
+  from CI. For Airflow, `fluid generate schedule --scheduler airflow` writes a DAG for an
+  Airflow you run, and the contract is applied without `orchestration.schedule` (see
+  `mwaa-environment-not-emitted`).
+- `orchestration.triggers` with any engine is now refused on AWS. Run the product from
+  your scheduler or from CI on the event, and remove `orchestration.triggers`.
+- `orchestration.engine: step-functions` is now refused on AWS, with or without a
+  schedule. Use `dagster` or `prefect`, Airflow as above, or a CI cadence.
+- The next `fluid apply` of a contract that once got the generated Lambda removes what
+  forge made for it: the Lambda functions, the EventBridge Scheduler schedule, the
+  permissions, S3 notifications and event source mappings that called them, and the Step
+  Functions state machine. None of them holds data, so the data-loss gate does not stop
+  for them.
+- `orchestration.schedule` with `dagster`, `prefect`, `kubeflow` or `custom` plans no AWS
+  schedule resources: that engine's own scheduler runs it. `airflow` and `mwaa` are
+  unchanged, and the MWAA environment is still refused by `fluid generate iac`.
+- A planned `lambda.ensure_function`, `lambda.add_permission`,
+  `lambda.create_event_source_mapping`, `eventbridge.ensure_schedule`,
+  `eventbridge.ensure_rule` or `s3.ensure_notification` with a missing required field is
+  now refused with the op and the field names instead of being left out of the module.
+- A file one of these commands writes at a name that is a symbolic link is replaced by the file
+  instead of being written where the link leads, unless the link leads to a file in the same
+  folder or below it. A folder link below the working folder that leads outside it now stops
+  `market --output`, `odcs import`, `odcs export`, `odcs validate --report`, `odps export`,
+  `odps-bitol export`, `odps import`, `generate dbt-tests`, `split`, and `generate artifacts` for
+  its ODCS and ODPS files (`--emit odcs`, `--emit odps-bitol`), with an error that names it
+  (`verify --out` already stopped there): point the output flag at the folder you want, name the
+  folder the link leads to directly as an absolute path, or make the link lead inside the project.
+  For `split`, that includes a contract in a folder reached through such a link: name the contract
+  by its real path, or run `split` in that folder. `split` takes `..` in its paths as written:
+  `--out lnk/../dist` is `dist` in the working folder, wherever `lnk` leads. A named pipe inside
+  the project is no longer taken as an output path; one outside it, or `/dev/fd/N`, still is. On
+  Windows these files now end their lines with LF, as on other systems.
+- A contract that validates today is refused when an AWS or GCP expose declares
+  `policy.privacy.rowLevelPolicy`. Remove it and write the rule as `policy.authz.rowFilters`
+  (BigQuery tables, and AWS Glue tables with `governance.lakeFormation` grants).
+- **Snowflake: grants that would apply wider than written, or not at all, are refused.**
+  `fluid validate`, `fluid plan`, `fluid generate iac` and `fluid apply` stop with the fix:
+  - Permissions no Snowflake table privilege expresses: `admin`, `manage` and `create` (they
+    compiled to `SELECT`), a word the schema does not know, and a grant that lists no permissions
+    (policy compile read it as `read`; apply granted nothing). `fluid policy compile` exits 1 on
+    these too. List the permissions the role needs, and grant ownership, schema privileges and
+    administration in Snowflake itself.
+  - `conditions` on a grant that covers a Snowflake expose: a Snowflake grant has none, so the
+    grant was unconditional.
+  - A grant scoped to an `exposeId` the contract does not have.
+  - A principal of `policy.authz.readers` or `writers` that the binding does not map to a role
+    (they are granted now): add it to `binding.principals`, or write it `role:<NAME>`.
+  - `policy.authz.readers` or `writers` on an Iceberg expose in a Glue or REST catalog, as its
+    `accessPolicy` grants already are: the module creates no table for it to grant on.
+  - An `insert`-only grant on a Snowflake view or Iceberg table, which take `SELECT` only here:
+    it would grant nothing. Scope it to the table exposes, or add `read`.
+  - In `security.access_control.grants`, which only `fluid generate iac` reads (the schema has no
+    `security` block, so validate, plan and apply refuse it): a grant that names an object type
+    without the object, or the object without its type (it became a grant on the whole account;
+    write `object_type: ACCOUNT` for an account privilege), and a privilege the contract's access
+    declarations already grant the role on the same table, view, schema or database (two
+    resources would hold it, and removing either would revoke it).
+- A file one of these commands writes at a name that is a symbolic link is replaced by the file
+  instead of being written where the link leads, unless the link leads to a file in the same folder
+  or below it. A folder link below the working folder that leads outside it, or a link that takes a
+  contract edited in place outside it, now stops `generate artifacts`, `forge`, `init`, `forge
+  data-model`, `forge ai`, `mask` and `contract apply-suggestion` / `migrate-product-type` with an
+  error that names it: point the flag at the folder you want, name the folder or file the link
+  leads to directly as an absolute path, or make the link lead inside the project. A named pipe
+  inside the project is no longer taken as an output path; one outside it, or `/dev/fd/N`, still
+  is. On Windows these files now end their lines with LF, as on other systems.
+- The 0.51.0 note to run `fluid apply` again after a build that replaces a Snowflake table no
+  longer applies to `fluid apply --mode amend-and-build` or `replace-and-build`, which now do it
+  themselves. A build run another way (a dbt job your scheduler runs) still needs a
+  `fluid apply` after it, and a module written by `fluid generate iac` a `tofu apply`.
+- With snowflake-connector-python 4.x, a `SNOWFLAKE_PRIVATE_KEY_PASSPHRASE` that is set next to a
+  key file with no passphrase now stops the output port's sign-in ("Password was given but private
+  key is not encrypted"), as it already does in the Snowflake provider. Unset the variable for
+  that key. The connector 5.x accepts it.
+- **Snowflake: more declarations that nothing applies are refused.** `fluid validate`,
+  `fluid plan`, `fluid generate iac` and `fluid apply` stop with the fix:
+  - `policy.privacy.rowLevelPolicy` on a Snowflake expose: declare the filter as
+    `policy.authz.rowFilters`, which becomes a Snowflake row access policy.
+  - `binding.governance` on a Snowflake binding: its keys (Lake Formation and the like) are
+    another platform's.
+  - A grant, a reader or a writer that covers a Snowflake view with no body, such as the views
+    `fluid import` writes for dbt models. `fluid apply` does not create such a view (the build
+    that materialises it does), and the grant used to be skipped with a log line while
+    `fluid verify` expected it. Scope the grant with `resources` to the exposes `fluid apply`
+    creates, and grant on the view where it is made (for a dbt model, its `grants` config).
+- A Snowflake expose with no `location.database` is reported once, by the binding check, not a
+  second time for the table it leaves unprovisioned.
+- The next `fluid apply` creates the tag objects the columns need (`FLUID_SENSITIVITY` and
+  the tags named by column labels) in the product's schema.
+- A table label or expose label that becomes the tag `FLUID_SENSITIVITY` (for example
+  `fluid-sensitivity`) is now refused, because forge writes that tag itself. Rename the
+  label.
+- Setting a column tag needs the same APPLY privilege on the tag that the table tags
+  need.
+- A build that recreates the table (`CREATE OR REPLACE`) drops its column tags, as it drops
+  the table tags, until the next `fluid apply`.
+- A column whose name is a plain identifier with a lower case letter (`loan_id`, `Title`) is
+  not tagged. Snowflake reads an unquoted name as upper case, so a build creates `LOAN_ID`,
+  and a tag set on the name as written would fail the apply that follows the build. The plan
+  names such a column and its upper case spelling (`fluid validate` stays quiet, so a
+  contract that applies still ships); write the column name in upper case in the contract to
+  have it tagged, and until then what such a column declares is not checked. A name that is not a plain identifier (it holds a space or a dot, for
+  example) is tagged as written.
+- These now fail `fluid validate` and `fluid apply` where they were ignored before: a column
+  label key that is not ASCII or is longer than 63 characters, a label value or the joined
+  `tags` of a column over 256 characters, and a tagged column name that holds a double quote.
+- `fluid verify` now checks column tags, so a product that declares them shows the tags row
+  failing until the next `fluid apply` has set them.
+- A Snowflake contract with `binding.location.region` now needs an account in that region.
+  `fluid apply`, `fluid apply --dry-run` and a `fluid generate iac` module run with `tofu`
+  stop at the plan, before any change, when the account is in another region. Set the region to the
+  account's region (`SELECT CURRENT_REGION()` shows it), remove it, or point
+  `SNOWFLAKE_ACCOUNT` at an account in that region.
+- `fluid validate`, `generate iac` and `apply` refuse these Snowflake `binding.location.region`
+  values, which applied before without being checked:
+  - a multi-region or dual-region (`EU`, `US`, `ASIA`, `EUR4`, `NAM4`): no account is in one.
+    Write the account's own region. A sovereignty policy that requires the EU jurisdiction is
+    still met by any region in the EU.
+  - a Snowflake region id written with `-` for `_` (`AWS-EU-CENTRAL-1`): write
+    `AWS_EU_CENTRAL_1`, or the cloud's code `eu-central-1`.
+  - text with a dot that is not a region group before a region id (`PUBLIC.eu-central-1`,
+    `eu.central`, `AWS_EU_CENTRAL_1.`): write `PUBLIC.AWS_EU_CENTRAL_1`, `AWS_EU_CENTRAL_1` or
+    `eu-central-1`.
+  - anything else that is neither a region id nor a cloud code, and a value that is not text.
+  Write the region as `SELECT CURRENT_REGION()` shows it, or as its cloud code. A region the
+  region tables do not know is only a warning: the plan still compares it with the account's.
+- A bundle or receipt signed with a key from now on carries no transparency-log entry or
+  timestamp, and is checked by the key alone: forge checks a key with `--insecure-ignore-tlog`, so
+  a keyed signature made offline verifies everywhere and leaves no log record to monitor. A plain
+  `cosign verify-blob --key` (which requires a log entry) and an older forge refuse such a bundle:
+  pass `--insecure-ignore-tlog`. Files signed before keep their entries and still verify. To keep
+  a log entry for a keyed signature, pass `--signing-config` with a config that names one
+  (`fluid ship`).
+- `fluid odcs import` of a contract exported by this version restores each build in that
+  reduced form, not whole. Keep the bundle or the source contract for the full builds.
+- `fluid odcs import` now reads an ODCS document's own native fields into FLUID: a
+  `classification` in FLUID's sensitivity vocabulary becomes the column's `sensitivity`,
+  a single string example, foreign key or synonym becomes a column label, and a plain
+  `{channel, tool: slack}` support entry becomes `metadata.owner.slack`. Only a document
+  `fluid` wrote (it carries the `fluidExtras` property) has its one schema object's plain
+  `{role, access: read|write}` entries of `roles` read back as the readers and writers of
+  `policy.authz`; the `roles` of a third party's document stay inert, as before, so
+  importing one grants nothing, and a `context.instructions` becomes an expose's
+  `ai-instructions` only under the same rule. What FLUID wrote is named in the
+  `nativeFromFluid` list of `fluidExtras`; a document that is only republished from a third
+  party's import never lists them, whatever else it carries.
+- A reader of the ODPS v4.1 export that used `product._legacy` reads `product.details`
+  instead; the columns of each output port are in the ODCS contract written beside it.
+  A reader of `SLA.freshness.maxAgeHours` now gets the declared objective.
+- `fluid diff --fail-on-breaking` now exits 1 for a weakened service level or a removed quality rule,
+  which it used to pass. Counts of changes rise for contracts whose `qos`, version, rules or
+  not-compared fields changed.
+- A contract read back from an OpenMetadata table (`extension.odcs_contract`) holds each build in the
+  reduced form too, so rebuild from the bundle or the source contract, not from the table.
+- These names are no longer read from a project `.env`: `SNOWFLAKE_CONFIG_PATH`,
+  `SNOWFLAKE_PROFILE`, `SNOWFLAKE_USE_LEGACY_TOML_FILE`,
+  `SNOWFLAKE_SKIP_TOML_FILE_PERMISSION_VERIFICATION`, `SNOWFLAKE_HOME`,
+  `SNOWFLAKE_CONNECTIONS`, `SNOWFLAKE_DEFAULT_CONNECTION_NAME`,
+  `SNOWFLAKE_CONNECTION_NAME`, `SNOWFLAKE_DISABLE_OCSP_CHECKS`,
+  `SNOWFLAKE_INSECURE_MODE`, `SNOWFLAKE_CERT_REVOCATION_CHECK_MODE`,
+  `SNOWFLAKE_MIN_TLS_VERSION`, `SNOWFLAKE_DISABLE_SAML_URL_CHECK`,
+  `SNOWFLAKE_NO_PROXY`, `SNOWFLAKE_TMP_DIRECTORY_PATH`,
+  `SNOWFLAKE_OAUTH_AUTHORIZATION_URL`, `SNOWFLAKE_OAUTH_REDIRECT_URI`,
+  `SNOWFLAKE_OKTA_URL`, `SNOWFLAKE_TOKEN_ACCESSOR_TOKEN_ENDPOINT`,
+  `SNOWFLAKE_TOKEN_ACCESSOR_REDIRECT_URI`, `SNOWFLAKE_TOKEN_ACCESSOR_MIN_TLS_VERSION`,
+  `SNOWFLAKE_TOKEN_FILE_PATH`, `SNOWFLAKE_WIF_ALLOWED_HOST_SUFFIXES`,
+  `SNOWFLAKE_TLS_CIPHERS`, `SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN`,
+  `SNOWFLAKE_RUNNING_INSIDE_XP`, `SNOWFLAKE_RUNNING_INSIDE_SPCS`,
+  `SF_TEST_BROWSER_OPENER`, `SF_SKIP_WARNING_FOR_READ_PERMISSIONS_ON_CONFIG_FILE`,
+  `SNOWFLAKE_TROUBLESHOOTING_REPORT_PATH`, `SNOWFLAKE_TROUBLESHOOTING_ENABLED`, and every name starting with
+  `SNOWFLAKE_OCSP_`, `SF_OCSP_`, `SNOWFLAKE_CRL_`, `SNOWFLAKE_PROXY_` or
+  `SF_TEMPORARY_CREDENTIAL_`. Move the ones you use to your shell or to the file
+  `FLUID_SECRETS_FILE` names.
+- A filter whose columns were bound the wrong way round has its policy replaced once at the
+  next apply: the new policy is created before the old one is dropped. From then on the filter
+  reads the right columns, so the rows it shows can change. Check such a filter after the
+  upgrade. Masking policies are not affected.
+- A row filter over two or more columns is refused, before `tofu init`, when `tofu` is built for
+  a 32-bit platform (`386`, `arm` or `mips`): the provider lists the columns in an order that
+  holds for 64-bit builds only. Run a 64-bit OpenTofu. When the platform of `tofu` cannot be
+  read, the machine forge runs on decides: a known 64-bit machine is let through, any other is
+  refused. A module applied by hand, without forge, is not checked.
+- A Snowflake `binding.location.region` that the AWS, Azure and GCP region tables do not know
+  (`AZURE_USGOVVIRGINIA`, `AZURE_USGOVARIZONA`, `AZURE_QATARCENTRAL`, `AZURE_ITALYNORTH`,
+  `AZURE_POLANDCENTRAL`, `AZURE_SPAINCENTRAL` among them) gives a warning, so `fluid validate
+  --strict` and `fluid ship`, which validates strictly, fail on it. Pass `--no-strict`, or leave
+  the region out, until the tables know it.
+- On `fluidVersion` 0.7.5 or older, write a Snowflake reader or writer the provider cannot map as
+  `role:<NAME>`: `binding.principals` needs 0.7.6 or newer.
+- The ODPS v4.1 export no longer writes `SLA.availability.measurementWindow` either.
+- `fluid diff` matches quality rules by where they are declared and by id: a rule moved from
+  `contract.dq.rules` to a column's `quality` reads as one rule removed, which is breaking, and one
+  added.
+- `fluid validate --format json` and SARIF output carry governance notes (severity `note`,
+  `ERR_CONTRACT_GOVERNANCE`) for local and GCP contracts that declare governance a target does not
+  apply. GitHub code scanning shows them as notes.
+- Every command that writes where a file is named now reads `..` after a linked folder as written,
+  not only `fluid split`, and replaces an existing output that has a second hard link instead of
+  writing through it; the new file takes the default mode.
+- Snowflake column tags also refuse a column label named `fluid_tags`, two labels that differ only
+  in case, and a `fluid-sensitivity` label on a column or on the contract.
+
+### Known issues
+
+- A URL that holds a user and no password (`ssh://git@host/repo.git`) is left out of published
+  documents, as one that holds a password is, and so is a URL value (under a `url` key or in a
+  location) whose query holds an `@`, such as an e-mail parameter, and so is free text that holds a URL
+  with a host that has no dot, a port and, later, an `@` (`redis://redis:6379; contact @platform-team`).
+  Each leaves out a value that holds no credential.
+- Publishing to OpenMetadata 2.1.x fails on the first table request (HTTP 400), as it does before
+  this change: the table body names no database schema, carries a fully qualified name, and writes
+  custom properties the server does not know. The dry run lists these requests as the publish
+  sends them.
+- An alert route's `connection` (`alerts.routes[].connection`) is left out of exported and
+  published documents, so a webhook or Slack route re-imported from ODCS needs it added back.
+- A label or metadata key whose name holds a word such as `auth`, `pass`, `token` or `sig` is read
+  as naming a secret and is left out of exported and published documents: `auth_type`,
+  `pass_rate` or `token_count_source` do not reach a catalog. The bundle keeps them.
+- A path segment that reads as a credential assignment, such as `token=web` in a partition path,
+  makes the ODCS server location fall back to its bucket.
+- `fluid contract migrate-product-type --write` checks each file as it writes it, so a file it
+  refuses (one that leads outside the project) stops the run after the files before it were
+  rewritten. Move the link and run it again.
+
 ## [0.51.0] - 2026-12-18
 
 ### Added
