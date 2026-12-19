@@ -369,8 +369,9 @@ def _snowflake_contract(packaging: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # What `tofu state list` really holds after a shared-mode Snowflake apply:
-# the leaf table and NOTHING else. `SnowflakeIacPlugin.emit_data` returns {},
-# so the REFERENCED pool leaves no `data.` address behind.
+# the leaf table and no container. `SnowflakeIacPlugin.emit_data` emits only
+# check data sources, never one for a container, so the REFERENCED pool leaves
+# no `data.` address behind.
 SF_SHARED_STATE = ["snowflake_table.silver_misc_tenant_v1_FLUID_MISC_POOL_MPOOL_MISC_TENANT_TABLE"]
 
 # What `discover_imports` yields once the block flips to `isolated` — the exact

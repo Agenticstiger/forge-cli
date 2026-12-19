@@ -35,7 +35,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 import yaml
 
@@ -453,8 +453,15 @@ class SnowflakeIacPlugin:
     def emit_data(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
     ) -> Dict[str, Any]:
-        """Snowflake emits only ``resource`` blocks — no ``data`` sub-tree."""
-        return {}
+        """The data sources the module reads, one part per module, merged by ``merge_data``:
+        the account's region, when an expose declares one (``data.snowflake_current_account``
+        with a postcondition that fails the plan when the account is in another region,
+        ``snowflake_region.py``). The module looks up no container."""
+        from .snowflake_region import emit_account_data, merge_data
+
+        return merge_data(
+            emit_account_data(contract),
+        )
 
     def credential_env(self, env: Mapping[str, str]) -> Dict[str, str]:
         """Bridge forge-cli's ``SNOWFLAKE_ACCOUNT`` to the v2 provider env.
@@ -640,7 +647,8 @@ class SnowflakeIacPlugin:
         """Enable the v2 provider's preview resources the emitter relies on.
 
         ``snowflake_table``, ``snowflake_iceberg_table``, the column masking policy
-        application and the SQL ``procedure`` / ``function`` resources are still
+        application, the SQL ``procedure`` / ``function`` resources and the
+        ``snowflake_current_account`` data source (the region check) are still
         preview-gated in the ``snowflakedb/snowflake`` v2 provider;
         ``tofu`` rejects them unless the feature is named in
         ``preview_features_enabled``. Feature flags only — no credentials, so
@@ -648,6 +656,7 @@ class SnowflakeIacPlugin:
         """
         return {
             "preview_features_enabled": [
+                "snowflake_current_account_datasource",
                 "snowflake_function_sql_resource",
                 "snowflake_iceberg_table_resource",
                 "snowflake_procedure_sql_resource",
@@ -655,6 +664,27 @@ class SnowflakeIacPlugin:
                 "snowflake_table_resource",
             ]
         }
+
+    def explain_plan_failure(
+        self,
+        output: str,
+        contract: Mapping[str, Any],
+        state: Sequence[Mapping[str, Any]],
+    ) -> Optional[UnsupportedBindingError]:
+        """One clean line for a plan that failed one of the module's own checks, else ``None``
+        and the plan's own output is shown.
+
+        One explainer per module, each ``(output) -> refusal or None``. Each matches only its
+        own check's words, so at most one answers and their order does not matter; the first
+        answer is returned. The region check (``snowflake_region.py``) is the first."""
+        from .snowflake_region import explain_region_failure
+
+        explainers = (explain_region_failure,)
+        for explain in explainers:
+            refusal = explain(output or "")
+            if refusal is not None:
+                return refusal
+        return None
 
     def removal_notices(
         self, contract: Mapping[str, Any], removals: Iterable[Tuple[str, str]]

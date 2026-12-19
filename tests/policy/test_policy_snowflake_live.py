@@ -201,7 +201,7 @@ def test_the_account_region_resolves_and_the_region_lists_read_it(session):
     ok, violations = SovereigntyValidator().validate(denied)
     assert ok is False
     assert {v.message for v in violations} == {
-        f"Region '{code}' is explicitly denied by sovereignty policy"
+        f"Region '{region}' ({code}) is explicitly denied by sovereignty policy"
     }
 
 
