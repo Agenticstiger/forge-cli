@@ -46,7 +46,7 @@ request, until the release pull request folds them into this file.
 - **`fluid publish --dry-run` lists every request a catalog publish sends.** For the Data Mesh
   Manager (Entropy Data), DataHub and OpenMetadata targets the dry run printed only
   `{"dry_run": true, "valid": true}`. It now prints each request in order: read or write, method,
-  path, query, headers (credentials shown as `***REDACTED***`) and body, plus `assumes`, `notes` and
+  path, query, headers (credentials shown as `<redacted>`) and body, plus `assumes`, `notes` and
   the lineage edges, in the shape the dry run of the `fluid-command-center` target already prints.
   The dry run is the publish itself run against a recording client, so what it prints is what a
   publish sends, and it opens no connection. A value a request takes from an earlier response
@@ -574,6 +574,25 @@ request, until the release pull request folds them into this file.
   holds for 64-bit builds only. Run a 64-bit OpenTofu. When the platform of `tofu` cannot be
   read, the machine forge runs on decides: a known 64-bit machine is let through, any other is
   refused. A module applied by hand, without forge, is not checked.
+- A Snowflake `binding.location.region` that the AWS, Azure and GCP region tables do not know
+  (`AZURE_USGOVVIRGINIA`, `AZURE_USGOVARIZONA`, `AZURE_QATARCENTRAL`, `AZURE_ITALYNORTH`,
+  `AZURE_POLANDCENTRAL`, `AZURE_SPAINCENTRAL` among them) gives a warning, so `fluid validate
+  --strict` and `fluid ship`, which validates strictly, fail on it. Pass `--no-strict`, or leave
+  the region out, until the tables know it.
+- On `fluidVersion` 0.7.5 or older, write a Snowflake reader or writer the provider cannot map as
+  `role:<NAME>`: `binding.principals` needs 0.7.6 or newer.
+- The ODPS v4.1 export no longer writes `SLA.availability.measurementWindow` either.
+- `fluid diff` matches quality rules by where they are declared and by id: a rule moved from
+  `contract.dq.rules` to a column's `quality` reads as one rule removed, which is breaking, and one
+  added.
+- `fluid validate --format json` and SARIF output carry governance notes (severity `note`,
+  `ERR_CONTRACT_GOVERNANCE`) for local and GCP contracts that declare governance a target does not
+  apply. GitHub code scanning shows them as notes.
+- Every command that writes where a file is named now reads `..` after a linked folder as written,
+  not only `fluid split`, and replaces an existing output that has a second hard link instead of
+  writing through it; the new file takes the default mode.
+- Snowflake column tags also refuse a column label named `fluid_tags`, two labels that differ only
+  in case, and a `fluid-sensitivity` label on a column or on the contract.
 
 ### Known issues
 
@@ -586,6 +605,16 @@ request, until the release pull request folds them into this file.
   this change: the table body names no database schema, carries a fully qualified name, and writes
   custom properties the server does not know. The dry run lists these requests as the publish
   sends them.
+- An alert route's `connection` (`alerts.routes[].connection`) is left out of exported and
+  published documents, so a webhook or Slack route re-imported from ODCS needs it added back.
+- A label or metadata key whose name holds a word such as `auth`, `pass`, `token` or `sig` is read
+  as naming a secret and is left out of exported and published documents: `auth_type`,
+  `pass_rate` or `token_count_source` do not reach a catalog. The bundle keeps them.
+- A path segment that reads as a credential assignment, such as `token=web` in a partition path,
+  makes the ODCS server location fall back to its bucket.
+- `fluid contract migrate-product-type --write` checks each file as it writes it, so a file it
+  refuses (one that leads outside the project) stops the run after the files before it were
+  rewritten. Move the link and run it again.
 
 ## [0.51.0] - 2026-12-18
 
