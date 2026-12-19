@@ -565,3 +565,13 @@ def unquoted_name_problem(name: str) -> Optional[str]:
     if not ENV_TEMPLATE_RE.match(name) and not re.match(r"[A-Z_]", rest):
         return "it does not start with a letter or _"
     return None
+
+
+_PLAIN_COLUMN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+
+
+def snowflake_column_name(name: str) -> str:
+    """The name the module writes for a column: a plain identifier in upper case, as a build
+    that does not quote its names creates it; any other name (a space, a dot, a symbol or a
+    letter outside ASCII, which can only exist quoted) as it is."""
+    return name.upper() if _PLAIN_COLUMN_NAME.fullmatch(name) else name

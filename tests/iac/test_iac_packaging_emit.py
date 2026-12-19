@@ -458,8 +458,8 @@ class TestSnowflakePackagingEmit:
         assert "snowflake_schema" in resources
         assert "snowflake_warehouse" in resources
         # v1 emits no data block for the pool DB — Snowflake data sources
-        # are thin (RFC file 5).
-        assert plugin.emit_data(contract) == {}
+        # are thin (RFC file 5). The only data source is a column guard.
+        assert set(plugin.emit_data(contract)) <= {"snowflake_tables"}
 
     def test_referenced_database_is_inlined_as_a_literal_everywhere(self):
         # The load-bearing correctness fix: dropping the resource without
@@ -577,7 +577,10 @@ def _referenced_addresses(obj: Any, found: set) -> set:
         for body in _interpolations(obj):
             found.update(_REF_RE.findall(body))
     elif isinstance(obj, Mapping):
-        for value in obj.values():
+        for key, value in obj.items():
+            if key == "depends_on" and isinstance(value, (list, tuple)):
+                # A ``depends_on`` entry is a bare address, which reaches a data source too.
+                found.update(v for v in value if isinstance(v, str) and v.startswith("data."))
             _referenced_addresses(value, found)
     elif isinstance(obj, (list, tuple)):
         for value in obj:

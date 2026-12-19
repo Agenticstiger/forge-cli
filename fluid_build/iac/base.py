@@ -176,6 +176,20 @@ class IacProviderPlugin(Protocol):
         """
         ...
 
+    def emit_removed(
+        self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
+    ) -> List[str]:
+        """Optional. The resource addresses (``<type>.<name>``) a state from an earlier version
+        of this plugin may hold and the module no longer declares, for the module to forget
+        without destroying anything (a ``removed`` block with ``destroy = false``).
+
+        A plugin without it forgets none. Derive the list from the contract alone, by the
+        rules :meth:`emit` uses, and never list an address :meth:`emit` writes: OpenTofu
+        rejects a ``removed`` block for an address still in the configuration. The module
+        omits the section when the list is empty.
+        """
+        ...
+
     def credential_env(self, env: Mapping[str, str]) -> Dict[str, str]:
         """Return extra environment variables to overlay onto the ``tofu``
         child process so this cloud's provider self-configures.

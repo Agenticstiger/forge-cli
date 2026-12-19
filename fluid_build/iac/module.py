@@ -43,6 +43,7 @@ def assemble_tofu_document(
     provider: Optional[Dict[str, Any]] = None,
     encryption: Optional[Dict[str, Any]] = None,
     variables: Optional[Dict[str, Any]] = None,
+    removed: Optional[Iterable[str]] = None,
 ) -> Dict[str, Any]:
     """Assemble a full ``.tf.json`` document from a plugin's sub-trees.
 
@@ -54,7 +55,10 @@ def assemble_tofu_document(
     static, non-secret settings keyed by provider local name (see
     ``IacProviderPlugin.provider_block``); ``encryption`` is the optional
     ``terraform.encryption`` block and ``variables`` the ``variable`` blocks it
-    reads (see ``iac.encryption``).
+    reads (see ``iac.encryption``). ``removed`` are resource addresses the module forgets
+    without destroying (``removed { from = <address> lifecycle { destroy = false } }``; see
+    ``IacProviderPlugin.emit_removed``): written sorted, and the key is left out when there
+    are none.
     """
     terraform_block: Dict[str, Any] = {
         "required_version": REQUIRED_TOFU_VERSION,
@@ -78,6 +82,10 @@ def assemble_tofu_document(
         document["data"] = data
     if imports:
         document.update(import_section(imports))
+    if removed:
+        document["removed"] = [
+            {"from": address, "lifecycle": {"destroy": False}} for address in sorted(set(removed))
+        ]
     return document
 
 
@@ -147,6 +155,15 @@ def required_providers_for(
     return plugin.required_providers
 
 
+def plugin_removed(
+    plugin: IacProviderPlugin, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]]
+) -> List[str]:
+    """The addresses ``plugin`` asks the module to forget (its optional ``emit_removed``), ``[]``
+    for a plugin without the hook."""
+    hook = getattr(plugin, "emit_removed", None)
+    return list(hook(contract, actions)) if callable(hook) else []
+
+
 def build_module(
     plugin: IacProviderPlugin,
     contract: Mapping[str, Any],
@@ -170,6 +187,7 @@ def build_module(
         required_providers=required_providers_for(plugin, contract),
         resources=plugin.emit(contract, actions),
         data=plugin.emit_data(contract, actions),
+        removed=plugin_removed(plugin, contract, actions),
         backend=backend,
         imports=imports,
         # `.tf.json` keys the provider block by the provider's local name.

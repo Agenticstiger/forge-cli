@@ -46,7 +46,7 @@ def _columns() -> List[Dict[str, Any]]:
         },
         {"name": "BRANCH", "type": "string", "sensitivity": "internal"},
         {"name": "due date", "type": "date", "labels": {"pii-kind": "date"}},
-        # A plain name with a lower case letter is left untagged: a build would create it in upper case.
+        # A plain name with a lower case letter is written, and tagged, in upper case (PLAIN).
         {"name": "plain", "type": "string", "sensitivity": "internal"},
     ]
 
@@ -153,13 +153,58 @@ def test_live_a_tagged_table_carries_the_column_tags_the_emitter_wrote(
     _apply(tofu_project, contract)
     with keys.use_environment("prod"):
         expected = _expected(contract)
-    assert set(expected) == {"LOAN_ID", "BRANCH", "due date"}
+    assert set(expected) == {"LOAN_ID", "BRANCH", "due date", "PLAIN"}
     assert _live_column_tags(sf_connection, live_db) == expected
     assert expected["LOAN_ID"]["FLUID_SENSITIVITY"] == "pii"
     assert expected["BRANCH"]["FLUID_SENSITIVITY"] == "internal"
-    assert "plain" not in expected
-    assert "plain" not in _live_column_tags(sf_connection, live_db)
+    assert expected["PLAIN"] == {"FLUID_SENSITIVITY": "internal"}
     assert expected["due date"] == {"PII_KIND": "date"}
+
+
+_AWKWARD = {
+    "curator": "O'Brien",
+    "windows": "C:\\library\\",
+    "speech": 'He said "hi"',
+    "mixed": "it's a \\' mix",
+}
+
+
+def _live_table_tags(conn: Any, database: str) -> Dict[str, str]:
+    """``{TAG: value}`` of the tags set directly on the loans table."""
+    rows = sf_rows(
+        conn,
+        "SELECT TAG_NAME, TAG_VALUE, LEVEL FROM TABLE("
+        f"\"{database}\".INFORMATION_SCHEMA.TAG_REFERENCES('{_qualified(database)}', 'table'))",
+    )
+    return {
+        str(name).upper(): value for name, value, level in rows if str(level).upper() == "TABLE"
+    }
+
+
+def test_live_a_tag_value_with_quotes_and_backslashes_is_stored_and_read_back_as_written(
+    tofu_project, live_db, sf_connection
+):
+    """One value per kind of character the provider has to escape when it writes the value
+    inside single quotes, on the table and on a column; the next plan is clean."""
+    contract = _contract(live_db)
+    contract["labels"] = dict(_AWKWARD)
+    contract["exposes"][0]["contract"]["schema"][0]["labels"] = {
+        "pii-kind": "id",
+        "note": "D'Arcy\\",
+        "speech": 'say "x"',
+    }
+    _apply(tofu_project, contract)
+    table = _live_table_tags(sf_connection, live_db)
+    for key, value in _AWKWARD.items():
+        assert table.get(key.upper()) == value, (key, table.get(key.upper()))
+    column = _live_column_tags(sf_connection, live_db)["LOAN_ID"]
+    assert column["NOTE"] == "D'Arcy\\" and column["SPEECH"] == 'say "x"'
+    with keys.use_environment("prod"):
+        assert _live_column_tags(sf_connection, live_db) == _expected(contract)
+    replan = tofu_project.plan()
+    assert replan.ok, _why(replan)
+    changes = _summary(replan)
+    assert (changes["add"], changes["change"], changes["remove"]) == (0, 0, 0), changes
 
 
 def test_live_a_changed_value_is_one_in_place_change_and_the_tag_is_never_absent(
@@ -194,7 +239,7 @@ def test_live_a_column_that_stops_declaring_a_tag_loses_only_that_tag(
     live = _live_column_tags(sf_connection, live_db)
     assert live["LOAN_ID"] == {"FLUID_SENSITIVITY": "pii", "PII_KIND": "id"}
     assert live["BRANCH"] == {"FLUID_SENSITIVITY": "internal"}
-    assert "plain" not in live
+    assert live["PLAIN"] == {"FLUID_SENSITIVITY": "internal"}
     assert live["due date"] == {"PII_KIND": "date"}
 
 
@@ -206,7 +251,7 @@ def test_live_a_replaced_table_loses_its_column_tags_and_the_next_apply_restores
     sf_rows(
         sf_connection,
         f'CREATE OR REPLACE TABLE {_qualified(live_db)} ("LOAN_ID" NUMBER, "BRANCH" VARCHAR, '
-        '"due date" DATE, "plain" VARCHAR)',
+        '"due date" DATE, "PLAIN" VARCHAR)',
     )
     assert _live_column_tags(sf_connection, live_db) == {}
     _reapply(tofu_project, contract)

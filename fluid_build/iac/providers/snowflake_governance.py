@@ -87,6 +87,7 @@ from ..principals import SNOWFLAKE, grant_key, principal_map, resolve_principal
 from ..provider_match import is_cloud
 from ..row_access import row_filters_for
 from .databricks_access import MASK_STRICTNESS, render_predicate
+from .snowflake_bindings import snowflake_column_name
 
 #: Text a mask leaves in front of (or after) the last (or first) four characters.
 _MASK_TEXT = "XXXXX"
@@ -863,12 +864,13 @@ def _compile_row_filter(
     if not active:
         return None
     # The table's ``row_access_policy.on`` is a set, which the provider writes in the order of
-    # ``provider_set_order_key`` whatever order it is given. The arguments must follow that
-    # order, so they are numbered in it.
+    # ``provider_set_order_key`` of the names as the module writes them (a plain name in upper
+    # case, ``snowflake_column_name``) whatever order it is given. The arguments must follow
+    # that order, so they are numbered in it.
     columns = tuple(
         sorted(
             {lower[c.lower()] for entry, _at, _roles in active for c in entry.columns},
-            key=provider_set_order_key,
+            key=lambda c: provider_set_order_key(snowflake_column_name(c)),
         )
     )
     argument_of: Dict[str, str] = {c: f"{_COLUMN_ARG}{i}" for i, c in enumerate(columns, 1)}
@@ -940,14 +942,15 @@ def emit_governance(
                 "lifecycle": {"create_before_destroy": True},
             },
         )
-        application = unique_ident(f"{cid}_{key}_mask_{mask.column}")
+        column = snowflake_column_name(mask.column)
+        application = unique_ident(f"{cid}_{key}_mask_{column}")
         applications.append(f"snowflake_table_column_masking_policy_application.{application}")
         _put(
             resources.setdefault("snowflake_table_column_masking_policy_application", {}),
             application,
             {
                 "table": relation,
-                "column": mask.column,
+                "column": column,
                 "masking_policy": tofu_ref(
                     f"snowflake_masking_policy.{policy_key}.fully_qualified_name"
                 ),
@@ -973,7 +976,7 @@ def emit_governance(
                 "policy_name": tofu_ref(
                     f"snowflake_row_access_policy.{policy_key}.fully_qualified_name"
                 ),
-                "on": list(row.columns),
+                "on": [snowflake_column_name(name) for name in row.columns],
             }
         ]
     object_type = {"snowflake_view": "VIEW", "snowflake_iceberg_table": "ICEBERG TABLE"}.get(

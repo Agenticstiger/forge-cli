@@ -55,7 +55,8 @@ from ..naming import safe_ident, tofu_ref
 from ..packaging import ContainerDecision, PackagingResolution, resolve_packaging
 from ..provider_match import is_cloud
 from ..versions import required_providers
-from . import snowflake_governance, snowflake_tags
+from . import snowflake_columns, snowflake_governance, snowflake_tags
+from .snowflake_bindings import snowflake_column_name
 from .snowflake_platform import (
     SNOWFLAKE_CATALOG,
     dbt_base_location,
@@ -415,6 +416,9 @@ class SnowflakeIacPlugin:
             binding = exposure.get("binding") or {}
             if not is_cloud(binding, "snowflake"):
                 continue
+            collision = snowflake_columns.collision_refusal(exposure)
+            if collision is not None:
+                raise collision
             loc = binding.get("location") or {}
             if not first_loc:
                 first_loc = loc
@@ -448,7 +452,15 @@ class SnowflakeIacPlugin:
         _emit_policies(resources, contract, cid, first_loc)
         # The cost-attribution tags go last: they name every object emitted above.
         _emit_attribution(resources, contract, cid)
+        snowflake_columns.attach_guards(resources, contract)
         return resources
+
+    def emit_removed(
+        self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
+    ) -> List[str]:
+        """Mask attachments a state from before columns were named in upper case may hold
+        (:func:`snowflake_columns.forgotten_applications`), for a module to forget."""
+        return snowflake_columns.forgotten_applications(contract)
 
     def emit_data(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
@@ -456,15 +468,17 @@ class SnowflakeIacPlugin:
         """The data sources the module reads, one part per module, merged by ``merge_data``:
         the account's region, when an expose declares one (``data.snowflake_current_account``
         with a postcondition that fails the plan when the account is in another region,
-        ``snowflake_region.py``), and each role a grant, mask or row filter names
+        ``snowflake_region.py``), each role a grant, mask or row filter names
         (``data.snowflake_account_roles`` with a postcondition that fails the plan when the
-        role does not exist, :func:`snowflake_governance.role_checks`). The module looks up no
-        container."""
+        role does not exist, :func:`snowflake_governance.role_checks`), and the plan-time
+        guards of tables created with plain lower case columns (``snowflake_columns.py``).
+        The module looks up no container."""
         from .snowflake_region import emit_account_data, merge_data
 
         return merge_data(
             emit_account_data(contract),
             _role_checks(contract),
+            snowflake_columns.guards(contract),
         )
 
     def credential_env(self, env: Mapping[str, str]) -> Dict[str, str]:
@@ -657,8 +671,9 @@ class SnowflakeIacPlugin:
 
         ``snowflake_table``, ``snowflake_iceberg_table``, the column masking policy
         application, the SQL ``procedure`` / ``function`` resources and the
-        ``snowflake_current_account`` data source (the region check) are still
-        preview-gated in the ``snowflakedb/snowflake`` v2 provider;
+        ``snowflake_current_account`` and ``snowflake_tables`` data sources (the region check
+        and the column guard) are still preview-gated in the ``snowflakedb/snowflake`` v2
+        provider;
         ``tofu`` rejects them unless the feature is named in
         ``preview_features_enabled``. Feature flags only — no credentials, so
         the emitted ``provider {}`` block stays commit-safe.
@@ -671,6 +686,7 @@ class SnowflakeIacPlugin:
                 "snowflake_procedure_sql_resource",
                 "snowflake_table_column_masking_policy_application_resource",
                 "snowflake_table_resource",
+                "snowflake_tables_datasource",
             ]
         }
 
@@ -686,11 +702,16 @@ class SnowflakeIacPlugin:
         One explainer per module, each ``(output) -> refusal or None``. Each matches only its
         own check's words, so at most one answers and their order does not matter; the first
         answer is returned. The region check (``snowflake_region.py``) is the first, the role
-        check (:func:`snowflake_governance.missing_role_failure`) the second. Each answers only
-        when its check is the plan's only error, so a plan that failed both is shown whole."""
+        check (:func:`snowflake_governance.missing_role_failure`) the second and the column
+        guard (``snowflake_columns.py``) the third. Each answers only when its check is the
+        plan's only error, so a plan that failed two of them is shown whole."""
         from .snowflake_region import explain_region_failure
 
-        explainers = (explain_region_failure, snowflake_governance.missing_role_failure)
+        explainers = (
+            explain_region_failure,
+            snowflake_governance.missing_role_failure,
+            snowflake_columns.explain_guard_failure,
+        )
         for explain in explainers:
             refusal = explain(output or "")
             if refusal is not None:
@@ -1062,7 +1083,12 @@ def _emit_snowflake(
 
     columns = [
         {
-            "name": col.get("name"),
+            # The name a build that does not quote its names creates (``snowflake_columns``).
+            "name": (
+                snowflake_column_name(col["name"])
+                if isinstance(col.get("name"), str)
+                else col.get("name")
+            ),
             "type": (
                 iceberg_outcome(_sf_outcome(col.get("type"))).target
                 if iceberg_columns

@@ -248,6 +248,13 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     tag_errors, tag_warnings = validate_snowflake_tags(contract)
     errors.extend(tag_errors)
     warnings.extend(tag_warnings)
+    # Two columns the module would write under one name (``loan_id`` and ``LOAN_ID``): refused
+    # by the emitter too.
+    from .providers.snowflake_columns import validate_snowflake_columns
+
+    column_errors, column_warnings = validate_snowflake_columns(contract)
+    errors.extend(column_errors)
+    warnings.extend(column_warnings)
     grants = normalize_access_grants(contract)
     unenforced: List[str] = []
     # AWS Iceberg tables in another catalog: Lake Formation cannot reach them,

@@ -265,21 +265,18 @@ def test_an_iceberg_table_in_a_glue_catalog_is_skipped_without_a_read() -> None:
     assert snowflake_tags.expose_column_tags(contract, contract["exposes"][0]) == {}
 
 
-def test_a_lower_case_plain_column_is_not_expected_and_costs_no_query() -> None:
+def test_a_lower_case_plain_column_is_expected_by_the_upper_case_name_the_module_writes() -> None:
     contract = copy.deepcopy(CONTRACT)
     schema = contract["exposes"][0]["contract"]["schema"]
-    schema[0].update({"sensitivity": "pii"})  # loan_id: a build would create LOAN_ID
-    assert snowflake_tags.expose_column_tags(contract, contract["exposes"][0]) == {}
-    fake = _FakeWithColumns(tags=_table_rows(contract))
-    dims = gov.governance_dimensions(
-        fake,
-        expose=contract["exposes"][0],
-        contract=contract,
-        database="LIBRARY",
-        qualified=QUALIFIED,
-    )
-    assert dims["tags"]["status"] == "pass"
-    assert fake.column_reads() == []
+    schema[0].update({"sensitivity": "pii"})  # loan_id: the module writes and tags LOAN_ID
+    assert snowflake_tags.expose_column_tags(contract, contract["exposes"][0]) == {
+        "LOAN_ID": {"FLUID_SENSITIVITY": "pii"}
+    }
+    rows = _rows(_expected(contract))
+    assert _tags_row(_fake(contract, rows), contract)["status"] == "pass"
+    missing = _tags_row(_fake(contract, []), contract)
+    assert missing["status"] == "fail"
+    assert any(f["message"].startswith("column LOAN_ID:") for f in missing["findings"])
 
 
 def test_a_column_name_with_a_format_character_is_not_printed_raw() -> None:

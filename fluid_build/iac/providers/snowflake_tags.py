@@ -25,7 +25,8 @@ team and version keys are the same. ``fluid_contract_version``, ``fluid_managed_
 A column of a table or a Snowflake-cataloged Iceberg table carries its own tags, and nothing from
 the table or the contract: ``fluid_sensitivity`` (the column's ``sensitivity``), its ``labels``
 (by the same rules as the contract's) and ``fluid_tags`` (its ``tags``). They are set on the column
-by name, so a column that holds a double quote, a control character or more than 255 characters
+by the name the module writes for it (a plain name in upper case, any other as written:
+``snowflake_bindings.snowflake_column_name``), so a column that holds a double quote, a control character or more than 255 characters
 is refused when it carries a tag. A column holds no fixed number of tags, so none is counted.
 
 An expose's own labels, ``policy.classification``, ``version`` (``fluid_product_version``) and
@@ -59,6 +60,7 @@ from ..importer import ImportBlock
 from ..naming import TofuExpr, safe_ident, tofu_ref, unique_ident
 from ..packaging import ContainerDecision, PackagingError, resolve_packaging
 from ..provider_match import is_cloud
+from .snowflake_bindings import snowflake_column_name
 from .snowflake_platform import is_snowflake_cataloged, is_snowflake_iceberg
 
 _LOG = logging.getLogger(__name__)
@@ -86,7 +88,6 @@ MAX_COLUMN_NAME = 255
 #: The relations whose columns the module writes (and so tags).
 _COLUMN_RELATIONS = frozenset({"snowflake_table", "snowflake_iceberg_table"})
 #: A name Snowflake reads the same quoted or unquoted, but for its case.
-_PLAIN_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 #: The tags ``governance_labels`` writes besides the contract's own labels.
 _GOVERNANCE_KEYS = (
     "fluid_classification",
@@ -387,31 +388,6 @@ def shown_name(name: Any) -> str:
     return text if text.isprintable() else repr(text)
 
 
-def _tagged_by_name(name: str) -> bool:
-    """Whether a column's tags can be set by its name as written. A name that is not a plain
-    identifier exists only quoted; a plain upper case one means the same quoted or not. A plain
-    one with a lower case letter does not: a build that does not quote it creates the upper case
-    column, and a tag set on the name as written would fail the apply that follows."""
-    return _PLAIN_IDENTIFIER.fullmatch(name) is None or name == name.upper()
-
-
-def unapplied_columns_notice(exposure: Mapping[str, Any], names: Sequence[str]) -> str:
-    """What an expose is told about the columns it declares tags for and the module leaves
-    untagged (:func:`_tagged_by_name`)."""
-
-    def listed(items: Sequence[str]) -> str:
-        shown = ", ".join(shown_name(item) for item in items[:5])
-        return shown + (f" and {len(items) - 5} more" if len(items) > 5 else "")
-
-    return (
-        f"{_expose_label(exposure)}: the columns {listed(list(names))} declare a sensitivity, "
-        "labels or tags and are not tagged. Snowflake reads an unquoted name as upper case, so a "
-        f"build creates {listed([name.upper() for name in names])} and a tag set on the name as "
-        "written would fail the apply that follows the build. Write the column names in upper "
-        "case in the contract to have them tagged."
-    )
-
-
 def _column_name_problem(name: Any, where: str) -> Optional[_Finding]:
     """Why a column cannot be named in a tag association, or ``None``."""
     if not isinstance(name, str) or not name:
@@ -445,13 +421,11 @@ def _column_scope(
     exposure: Mapping[str, Any],
     where: str,
     findings: Optional[List[_Finding]],
-    unapplied: Optional[List[str]] = None,
 ) -> Dict[str, Dict[str, str]]:
     """``{column name: {tag: value}}`` of the columns of ``exposure`` that state a sensitivity,
-    labels or tags and that apply tags, in contract order, the name as written. A column inherits
-    nothing from its table or the contract. Problems go to ``findings`` when it is given, and the
-    name of a column that declares tags and is left untagged to ``unapplied`` (its declarations are
-    not judged: nothing about them is applied)."""
+    labels or tags, in contract order, by the name the module writes for it
+    (:func:`snowflake_column_name`). A column inherits nothing from its table or the contract.
+    Problems go to ``findings`` when it is given."""
     found: List[_Finding] = [] if findings is None else findings
     out: Dict[str, Dict[str, str]] = {}
     for column in _schema_columns(exposure):
@@ -476,11 +450,6 @@ def _column_scope(
             tags[_name(_KEY_TAGS)] = joined
         if not tags and not mine:
             continue
-        if isinstance(name, str) and not _tagged_by_name(name):
-            # Left untagged, so nothing it declares is refused: the plan says it is not applied.
-            if unapplied is not None:
-                unapplied.append(name)
-            continue
         problem = _column_name_problem(name, here)
         if problem is not None:
             mine.append(problem)
@@ -488,7 +457,7 @@ def _column_scope(
         # One column's problem is its own: the same label on two columns is two findings.
         found.extend(replace(f, identity=(here, *f.identity)) for f in mine)
         if tags and isinstance(name, str):
-            out[name] = tags
+            out[snowflake_column_name(name)] = tags
     return out
 
 
@@ -519,8 +488,8 @@ def declares_tags(contract: Mapping[str, Any], exposure: Mapping[str, Any]) -> b
 def expose_column_tags(
     contract: Mapping[str, Any], exposure: Mapping[str, Any]
 ) -> Dict[str, Dict[str, str]]:
-    """Every tag ``fluid apply`` sets on the columns of the expose's table, as written:
-    ``{column name: {TAG: value}}``, in contract order. Empty for a relation whose columns the
+    """Every tag ``fluid apply`` sets on the columns of the expose's table:
+    ``{column name as the module writes it: {TAG: value}}``, in contract order. Empty for a relation whose columns the
     module does not write (a view, a Glue or REST Iceberg table). Nothing is refused here."""
     if _relation_type(exposure) not in _COLUMN_RELATIONS:
         return {}
@@ -538,8 +507,6 @@ class TagPlan:
     #: ``{column: tags}`` of each expose in ``exposes`` (same order); empty for a relation whose
     #: columns the module does not write.
     columns: List[Dict[str, Dict[str, str]]] = field(default_factory=list)
-    #: The columns of each expose in ``exposes`` that declare tags and are left untagged.
-    unapplied: List[List[str]] = field(default_factory=list)
     findings: List[_Finding] = field(default_factory=list)
 
 
@@ -564,11 +531,7 @@ def plan_all(contract: Mapping[str, Any]) -> TagPlan:
         where = _expose_label(exposure)
         plan.exposes.append((exposure, _scope(contract, exposure, where, findings)))
         writes_columns = _relation_type(exposure) in _COLUMN_RELATIONS
-        left: List[str] = []
-        plan.columns.append(
-            _column_scope(exposure, where, findings, left) if writes_columns else {}
-        )
-        plan.unapplied.append(left)
+        plan.columns.append(_column_scope(exposure, where, findings) if writes_columns else {})
     plan.findings = _once(findings)
     return plan
 
@@ -586,14 +549,13 @@ def plan(contract: Mapping[str, Any]) -> TagPlan:
 def validate_snowflake_tags(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
     """``(errors, warnings)`` for the tags of the contract's Snowflake objects: the refusals
     :func:`plan` raises. ``fluid validate`` runs this, so ``generate iac`` finds nothing new. A
-    product with no schema of its own gets no tag, so nothing to refuse. The columns left
-    untagged (:func:`notices`) are no warning here: strict validation would stop a contract
-    that applies, and the plan names them.
+    product with no schema of its own gets no tag, so nothing to refuse.
     """
     try:
         if not has_tag_home(contract):
             return [], []
-        errors = [f"{f.message} {f.remediation}".strip() for f in plan_all(contract).findings]
+        planned = plan_all(contract)
+        errors = [f"{f.message} {f.remediation}".strip() for f in planned.findings]
     except (AttributeError, TypeError, ValueError, RecursionError):
         # A contract that is not the shape the schema asks for: its shape is reported elsewhere.
         return [], []
@@ -639,8 +601,7 @@ def has_tag_home(contract: Mapping[str, Any]) -> bool:
 def notices(contract: Mapping[str, Any]) -> List[str]:
     """What a product is told about tags it declares and the module does not apply: with no
     schema of its own, its labels and the like are not tags; with one, the columns of a relation
-    the module does not write (a view, a Glue or REST Iceberg table) are not tagged, nor are
-    the columns of a table whose names a build would create in upper case.
+    the module does not write (a view, a Glue or REST Iceberg table) are not tagged.
 
     Empty when every tag it declares is applied, or it declares none beyond the
     cost-attribution keys and ``fluid_managed_by``.
@@ -655,17 +616,13 @@ def notices(contract: Mapping[str, Any]) -> List[str]:
         planned = plan_all(contract)
         raw = []
         for exposure in _snowflake_exposes(contract):
-            left: List[str] = []
-            raw.append((exposure, _column_scope(exposure, "", None, left), left))
+            raw.append((exposure, _column_scope(exposure, "", None)))
     except (AttributeError, TypeError, ValueError, RecursionError):
         return []  # a contract that is not the shape the schema asks for
     if has_tag_home(contract):
         out: List[str] = []
-        for exposure, columns, left in raw:
-            if _relation_type(exposure) in _COLUMN_RELATIONS:
-                if left:
-                    out.append(unapplied_columns_notice(exposure, left))
-            elif columns or left:
+        for exposure, columns in raw:
+            if _relation_type(exposure) not in _COLUMN_RELATIONS and columns:
                 out.append(
                     f"{_expose_label(exposure)}: its columns belong to its build, so the "
                     "sensitivity, labels and tags its columns declare are not applied"
@@ -674,7 +631,7 @@ def notices(contract: Mapping[str, Any]) -> List[str]:
     declared = set(planned.product)
     for _exposure, tags in planned.exposes:
         declared.update(tags)
-    for _exposure, columns, _left in raw:
+    for _exposure, columns in raw:
         for tags in columns.values():
             declared.update(tags)
     declared -= set(tags_for("snowflake", contract))
