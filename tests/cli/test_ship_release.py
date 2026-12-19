@@ -872,3 +872,210 @@ def test_the_code_digest_is_the_same_in_every_environment() -> None:
     assert release.code_digest(dev) == release.code_digest(prod)
     changed = {**prod, "source": {"digest": {"gitCommit": "b" * 40}}}
     assert release.code_digest(changed) != release.code_digest(prod)
+
+
+# ---------------------------------------------------------------------------
+# --sign: release.json signed with cosign, the signature beside it
+# ---------------------------------------------------------------------------
+
+_SIGNATURE = "release.json.sigstore.json"
+
+
+@pytest.fixture
+def cosign(monkeypatch: pytest.MonkeyPatch) -> Dict[str, object]:
+    """A stand-in for cosign's ``sign-blob`` (which needs the Sigstore services): it writes the
+    file's sha256 as the bundle, or fails when ``state["fail"]`` is set."""
+    from fluid_build.cli import _signing
+
+    state: Dict[str, object] = {"signed": [], "fail": False, "available": True}
+
+    def sign(path: str, *, key_ref: Optional[str] = None, **_kw: object) -> Dict[str, object]:
+        state["signed"].append((path, key_ref))  # type: ignore[attr-defined]
+        if state["fail"]:
+            return {"exit_code": 1, "stderr_tail": "no identity token\n"}
+        digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        Path(path + ".sigstore.json").write_text(json.dumps({"sha256": digest}))
+        return {"exit_code": 0, "bundle_path": path + ".sigstore.json"}
+
+    monkeypatch.setattr(_signing, "cosign_available", lambda: state["available"])
+    monkeypatch.setattr(_signing, "sign_blob", sign)
+    return state
+
+
+def test_sign_leaves_the_signature_of_release_json_beside_it(
+    work: Path, bundled: Path, monkeypatch: pytest.MonkeyPatch, cosign: Dict[str, object]
+) -> None:
+    from fluid_build.api.release import verify_release
+
+    _install(monkeypatch, bundled)
+    assert _ship([*_UNTIL_4, "--release-dir", "../rel", "--sign"]) == 0
+    rel = work.parent / "rel"
+    ((path, key_ref),) = cosign["signed"]  # type: ignore[misc]
+    assert Path(path).name == "release.json" and key_ref is None
+    assert ".partial-" in path, "signed in the staging folder, before it was renamed"
+    signed = json.loads((rel / _SIGNATURE).read_text())
+    assert signed["sha256"] == hashlib.sha256((rel / "release.json").read_bytes()).hexdigest()
+    index = json.loads((rel / "release.json").read_text())
+    assert _SIGNATURE not in index["files"], "the signature is not part of what it signs"
+    assert verify_release(rel).intact
+    assert not list(work.parent.glob("rel.partial-*"))
+
+
+def test_sign_key_names_the_cosign_key(
+    work: Path, bundled: Path, monkeypatch: pytest.MonkeyPatch, cosign: Dict[str, object]
+) -> None:
+    _install(monkeypatch, bundled)
+    (work / "k.key").write_text("key")
+    assert _ship([*_UNTIL_4, "--release-dir", "../rel", "--sign", "--sign-key", "k.key"]) == 0
+    # a relative key is the one beside where the command was typed, wherever ship then works
+    assert cosign["signed"][0][1] == str(work / "k.key")  # type: ignore[index]
+
+
+def test_a_sign_key_cosign_cannot_take_is_refused_before_a_stage_runs(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cosign: Dict[str, object],
+) -> None:
+    fake = FakeStages()
+    monkeypatch.setattr(ship.subprocess, "run", fake)
+    assert _ship([*_UNTIL_4, "--release-dir", "../rel", "--sign", "--sign-key", "no.key"]) == 2
+    assert fake.calls == [] and "--sign-key" in caplog.text
+
+
+def test_without_sign_nothing_is_signed_and_no_signature_is_written(
+    work: Path, bundled: Path, monkeypatch: pytest.MonkeyPatch, cosign: Dict[str, object]
+) -> None:
+    _install(monkeypatch, bundled)
+    assert _ship([*_UNTIL_4, "--release-dir", "../rel"]) == 0
+    assert cosign["signed"] == [] and not (work.parent / "rel" / _SIGNATURE).exists()
+
+
+def test_a_signing_failure_publishes_nothing_and_names_the_file_not_the_key(
+    work: Path,
+    bundled: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cosign: Dict[str, object],
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cosign["fail"] = True
+    _install(monkeypatch, bundled)
+    key = work / "team-signing.key"
+    key.write_text("key")
+    with caplog.at_level(logging.INFO):
+        code = _ship([*_UNTIL_4, "--release-dir", "../rel", "--sign", "--sign-key", str(key)])
+    assert code != 0 and not (work.parent / "rel").exists()
+    seen = capsys.readouterr().out + caplog.text
+    assert "cosign could not sign release.json" in seen and "team-signing" not in seen
+    assert not list(work.parent.glob("rel.partial-*/release.json"))
+
+
+@pytest.mark.parametrize(
+    "argv, why",
+    [
+        (["--sign"], "--sign signs the release"),
+        (["--sign-key", "k.key", "--release-dir", "../rel"], "--sign-key needs --sign"),
+    ],
+)
+def test_sign_options_that_make_no_sense_are_refused_before_a_stage_runs(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cosign: Dict[str, object],
+    argv: List[str],
+    why: str,
+) -> None:
+    fake = FakeStages()
+    monkeypatch.setattr(ship.subprocess, "run", fake)
+    assert _ship([*_UNTIL_4, *argv]) == 2
+    assert fake.calls == [] and why in caplog.text
+
+
+def test_sign_without_cosign_is_refused_before_a_stage_runs(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cosign: Dict[str, object],
+) -> None:
+    cosign["available"] = False
+    fake = FakeStages()
+    monkeypatch.setattr(ship.subprocess, "run", fake)
+    assert _ship([*_UNTIL_4, "--release-dir", "../rel", "--sign"]) == 2
+    assert fake.calls == [] and "cosign" in caplog.text
+    assert not (work.parent / "rel").exists()
+
+
+def test_a_blank_sign_key_is_refused_not_taken_for_keyless(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cosign: Dict[str, object],
+) -> None:
+    """An unset CI variable must not sign under whatever identity the runner holds."""
+    fake = FakeStages()
+    monkeypatch.setattr(ship.subprocess, "run", fake)
+    assert _ship([*_UNTIL_4, "--release-dir", "../rel", "--sign", "--sign-key", ""]) == 2
+    assert fake.calls == [] and "--sign-key is empty" in caplog.text
+    assert cosign["signed"] == []
+
+
+def test_sign_with_release_to_is_refused_because_the_signature_is_not_uploaded(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cosign: Dict[str, object],
+) -> None:
+    fake = FakeStages()
+    monkeypatch.setattr(ship.subprocess, "run", fake)
+    argv = [
+        *_UNTIL_4,
+        "--release-dir",
+        "../rel",
+        "--sign",
+        "--release-to",
+        "s3://library/releases/",
+    ]
+    assert _ship(argv) == 2
+    assert fake.calls == [] and "--release-to does not upload" in caplog.text
+
+
+def test_a_signing_config_goes_to_cosign_and_must_be_a_file(
+    work: Path,
+    bundled: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cosign: Dict[str, object],
+) -> None:
+    from fluid_build.cli import _signing
+
+    seen: List[object] = []
+    real_sign = _signing.sign_blob
+
+    def sign(path: str, **kw: object) -> Dict[str, object]:
+        seen.append(kw.get("signing_config"))
+        return real_sign(path, **kw)
+
+    monkeypatch.setattr(_signing, "sign_blob", sign)
+    _install(monkeypatch, bundled)
+    (work / "sc.json").write_text("{}")
+    flags = [*_UNTIL_4, "--release-dir", "../rel", "--sign", "--signing-config", "sc.json"]
+    assert _ship(flags) == 0 and seen == [str(work / "sc.json")]
+    assert (
+        _ship([*_UNTIL_4, "--release-dir", "../rel2", "--sign", "--signing-config", "no.json"]) == 2
+    )
+    assert "--signing-config is not a file" in caplog.text
+    assert _ship([*_UNTIL_4, "--release-dir", "../rel3", "--signing-config", "sc.json"]) == 2
+    assert "--signing-config needs --sign" in caplog.text
+
+
+def test_a_release_that_will_not_be_renamed_keeps_neither_index_nor_signature(
+    tmp_path: Path,
+) -> None:
+    staging = tmp_path / "rel.partial-x"
+    staging.mkdir()
+    (staging / "release.json").write_text("{}")
+    (staging / _SIGNATURE).write_text("{}")
+    (staging / "bundle.tgz").write_text("x")
+    release.unpublish(staging)
+    assert sorted(path.name for path in staging.iterdir()) == ["bundle.tgz"]

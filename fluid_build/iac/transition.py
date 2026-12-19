@@ -39,9 +39,9 @@ REFERENCED container does not always leave a footprint in state:
    otherwise non-empty prior state, where that state carries a **footprint**
    of the missing container (see below).
 
-Signal 2 exists because ``SnowflakeIacPlugin.emit_data`` returns ``{}`` —
-Snowflake emits resources only — so a shared Snowflake pool leaves *no*
-trace at all. With signal 1 alone the guard was a silent no-op on every
+Signal 2 exists because ``SnowflakeIacPlugin.emit_data`` emits only check
+data sources, never one for a container, so a shared Snowflake pool leaves
+*no* trace at all. With signal 1 alone the guard was a silent no-op on every
 Snowflake contract: the flip re-owned the platform pool, wiped its
 attributes to the tenant contract's values, and never asked. The candidate
 list for signal 2 is the provider plugin's own ``discover_imports`` output

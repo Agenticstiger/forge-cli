@@ -343,10 +343,11 @@ def test_apply_help_still_fits_its_cap_with_debug_logging(monkeypatch: pytest.Mo
     registration lines before the help; a worker that inherits it measures
     ``fluid apply --help`` four lines longer. The longer --state-backend help
     must not push it over the cap there."""
-    from tests.test_cli_help_style import _HELP_LINE_CAP, _help_output
+    from tests.test_cli_help_style import _HELP_LINE_CAP, _LINE_CAP_OVERRIDES, _help_output
 
     monkeypatch.setenv("FLUID_LOG_LEVEL", "DEBUG")
-    assert len(_help_output("apply").splitlines()) <= _HELP_LINE_CAP
+    cap = _LINE_CAP_OVERRIDES.get("apply", _HELP_LINE_CAP)
+    assert len(_help_output("apply").splitlines()) <= cap
 
 
 # ── The generated pipelines leave the state backend to the variable ──────

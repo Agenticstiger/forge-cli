@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from fluid_build.cli._common import CLIError
+from fluid_build.cli._release_signature import SIGNER_FLAGS
 from fluid_build.cli.apply import _actions_from_source, register, run
 
 logger = logging.getLogger("test_apply")
@@ -52,6 +53,10 @@ def _make_args(**kwargs):
         # truthy Mock — ``apply.run()`` routes ``--bundle`` through
         # ``validate_cli_path`` and a stray Mock would crash it.
         "bundle": None,
+        # The release-signature flags, explicit for the same reason: a stray Mock is
+        # truthy and reads as "--require-signed was given".
+        "require_signed": False,
+        **{flag: None for flag in SIGNER_FLAGS},
     }
     defaults.update(kwargs)
     args = Mock()

@@ -898,7 +898,15 @@ def test_moving_columns_from_schema_to_contract_schema_is_not_a_change():
     old = _contract_flat([{"name": "id", "type": "STRING", "nullable": False}])
     new = _contract_076([{"name": "id", "type": "string", "required": True}])
 
-    assert compare_contracts(old, new, validate=False).total == 0
+    report = compare_contracts(old, new, validate=False)
+
+    # No column changed. The rewrite adds the 0.7 ``kind`` and ``binding``, which the
+    # diff does not compare and reports as changed.
+    assert not report.breaking and not report.non_breaking
+    assert [(c.kind, c.path) for c in report.info] == [
+        ("expose_field_not_compared", "exposes[0].kind"),
+        ("expose_field_not_compared", "exposes[0].binding"),
+    ]
 
 
 def test_a_column_dropped_while_moving_to_contract_schema_is_still_found():
@@ -907,7 +915,8 @@ def test_a_column_dropped_while_moving_to_contract_schema_is_still_found():
 
     report = compare_contracts(old, new, validate=False)
 
-    assert report.total == 1
+    assert not report.non_breaking
+    assert {c.kind for c in report.info} == {"expose_field_not_compared"}
     assert [(c.kind, c.path) for c in report.breaking] == [
         ("column_removed", "exposes[0].contract.schema.note")
     ]

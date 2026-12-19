@@ -1305,9 +1305,25 @@ def _run_contract_rules(
                 gov_warnings,
                 anchor="exposes",
             )
-        except Exception as exc:  # pragma: no cover — defensive
-            if args.verbose:
-                info(logger, f"Governance binding check skipped: {exc}")
+        except Exception as exc:  # noqa: BLE001 - reported below, never skipped
+            # A check that could not run checked nothing: the contract is not reported valid.
+            # A contract with schema errors is not valid already, and the check reads shapes
+            # the schema has not accepted: those errors are the fix, so the crash adds none.
+            # Only the exception's class is shown; its message could quote the contract.
+            if not _has_schema_errors(validation_result):
+                _add_findings(
+                    validation_result,
+                    contract,
+                    "contract_check_failed",
+                    [
+                        "The governance check stopped with "
+                        f"{type(exc).__name__}, so the grants, masks, row filters and other "
+                        "governance this contract declares were not checked, and the contract "
+                        "is not reported valid."
+                    ],
+                    anchor="exposes",
+                    fix="Report it as a forge-cli bug, with the contract if you can share it.",
+                )
 
         # --- Masking no build applies: a note, never a warning ---------------
         # AWS, GCP and Snowflake accept `policy.privacy.masking`; only a DuckDB acquisition
@@ -2647,6 +2663,14 @@ def _check_alert_plugins(
     for message in errors:
         _drop_schema_errors_under(validation_result, message_pointer(message, contract))
     _add_findings(validation_result, contract, "contract_alert_plugins", errors, warnings)
+
+
+def _has_schema_errors(validation_result: ValidationResult) -> bool:
+    """Whether JSON Schema found an error in the contract (``contract_schema_*``)."""
+    return any(
+        validation_result.issue_meta.get(message, ("", "", ""))[0].startswith("contract_schema_")
+        for message in validation_result.errors
+    )
 
 
 def _drop_schema_errors_under(validation_result: ValidationResult, pointer: str) -> None:

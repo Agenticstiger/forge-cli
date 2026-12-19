@@ -469,17 +469,30 @@ def test_a_snowflake_account_where_the_policy_allows_it_passes(
 
 
 _MISMATCH = "Region '{}' (jurisdiction: {}) does not match required jurisdiction: EU"
-_DENIED = "Region 'us-west-2' is explicitly denied by sovereignty policy"
+# A Snowflake region id is named as written, with the cloud code it is checked as.
+_MISMATCH_AS_WRITTEN = "Region '{}' ({}, jurisdiction: {}) does not match required jurisdiction: EU"
+_DENIED = "Region {} is explicitly denied by sovereignty policy"
+_SHOWN = {"us-west-2": "'us-west-2'", "AWS_US_WEST_2": "'AWS_US_WEST_2' (us-west-2)"}
 
 
 @pytest.mark.parametrize(
     "platform, region, sovereignty, message",
     [
         # Zurich is not in the EU: AWS_EU_CENTRAL_2 is eu-central-2, jurisdiction CH.
-        ("snowflake", "AWS_EU_CENTRAL_2", {}, _MISMATCH.format("eu-central-2", "CH")),
+        (
+            "snowflake",
+            "AWS_EU_CENTRAL_2",
+            {},
+            _MISMATCH_AS_WRITTEN.format("AWS_EU_CENTRAL_2", "eu-central-2", "CH"),
+        ),
         # Snowflake is a cloud now: a jurisdiction the policy cannot show is one it
         # cannot allow under strict.
-        ("snowflake", "AWS_MARS_CENTRAL_1", {}, _MISMATCH.format("mars-central-1", "Unknown")),
+        (
+            "snowflake",
+            "AWS_MARS_CENTRAL_1",
+            {},
+            _MISMATCH_AS_WRITTEN.format("AWS_MARS_CENTRAL_1", "mars-central-1", "Unknown"),
+        ),
         # An AWS binding's region is where its emitter deploys, so a Snowflake id there
         # is not read as the AWS region it would name: policy and deployment would part.
         ("aws", "AWS_EU_CENTRAL_1", {}, _MISMATCH.format("AWS_EU_CENTRAL_1", "Unknown")),
@@ -490,7 +503,7 @@ _DENIED = "Region 'us-west-2' is explicitly denied by sovereignty policy"
             "snowflake",
             region,
             {"jurisdiction": "US", "enforcementMode": "audit", "deniedRegions": [denied]},
-            _DENIED,
+            _DENIED.format(_SHOWN[region]),
         )
         for region in ("us-west-2", "AWS_US_WEST_2")
         for denied in ("us-west-2", "AWS_US_WEST_2", "PUBLIC.AWS_US_WEST_2")
@@ -505,7 +518,8 @@ _DENIED = "Region 'us-west-2' is explicitly denied by sovereignty policy"
                 "enforcementMode": "audit",
                 "deniedRegions": ["us-gov-west-1"],
             },
-            "Region 'us-gov-west-1' is explicitly denied by sovereignty policy",
+            "Region 'AWS_US_GOV_WEST_1_DOD' (us-gov-west-1) is explicitly denied by sovereignty "
+            "policy",
         ),
         # Off Snowflake, region list entries compare as written, as the plan gates do.
         (

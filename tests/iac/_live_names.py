@@ -58,14 +58,36 @@ _MIN_STALE_PREFIX = 8
 #: The shortest stale period an operator may set: a live session runs for minutes.
 _MIN_SWEEP_AFTER_HOURS = 1.0
 
-#: The shapes this suite generates after the prefix: the run token right after it, or, from
-#: before names carried a run, a 10-digit id at the end (``<slug>-<id>``, a bare database
-#: id) or the capability probe's 8-digit one. A name somebody chose
-#: (``fluid-iactest-shared``, ``fluid-iactest-backup-20261201``) has none of them and is
-#: never swept for another run.
-_GENERATED = re.compile(
-    r"^(?:[0-9a-f]{6}[-_]|[0-9a-f]{10}$|capprobe_[0-9a-f]{8}$)|[-_][0-9a-f]{10}$"
-)
+#: A run token: six hex digits, then a separator, right after the family prefix.
+_RUN_TOKEN = re.compile(r"^[0-9a-f]{6}[-_]")
+
+#: A bare id of ten hex digits, or the capability probe's ``capprobe_`` plus eight.
+_BARE_LEGACY = re.compile(r"^(?:[0-9a-f]{10}|capprobe_[0-9a-f]{8})$")
+
+#: A token of six hex digits between separators looks like another run's token.
+_HEX6 = re.compile(r"^[0-9a-f]{6}$")
+
+#: A ten-digit id at the end.
+_HEX10 = re.compile(r"^[0-9a-f]{10}$")
+
+
+def _generated_rest(rest: str) -> bool:
+    """Whether ``rest``, the part of a name after the family prefix, is a suite shape.
+
+    It is one of: the run token right after the prefix (any rest); the shapes written
+    before names carried a run token, a bare 10-digit id or the probe's
+    ``capprobe_<8 digits>``; or one slug and a 10-digit id at the end
+    (``<slug>-<id>``), where the slug holds no token of its own that looks like a run
+    (``lane-x-3f9a1c-state-<id>`` belongs to a run whose prefix is ``<family>-lane-x``).
+    A name somebody chose (``fluid-iactest-shared``, ``fluid-iactest-backup-20261201``)
+    has none of them and is never swept for another run.
+    """
+    if _RUN_TOKEN.match(rest) or _BARE_LEGACY.match(rest):
+        return True
+    parts = re.split(r"[-_]", rest)
+    if len(parts) < 2 or not _HEX10.match(parts[-1]):
+        return False
+    return not any(_HEX6.match(part) for part in parts[:-1])
 
 
 def live_prefix(environ: Mapping[str, str] = os.environ) -> str:
@@ -175,7 +197,7 @@ class LiveNames:
         folded = name.lower()
         for form in self._family_forms():
             if folded.startswith(form):
-                return bool(_GENERATED.search(folded[len(form) :]))
+                return _generated_rest(folded[len(form) :])
         return False
 
     def sweepable(

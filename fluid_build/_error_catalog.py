@@ -466,6 +466,75 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "signing_config_not_file": (
+        [
+            "--signing-config (fluid ship) and --trusted-root (fluid apply) take the path of a "
+            + "file: the signing config or the trusted root of a Sigstore of your own",
+            "Check the path, or leave the flag out to use the public Sigstore (keyless) or no "
+            + "service at all (a key)",
+        ],
+        None,
+    ),
+    "signing_cosign_version_unknown": (
+        [
+            "Signing with a key tells cosign 2 and cosign 3 to publish nothing in different "
+            + "ways, and 'cosign version' did not say which this is, so nothing was signed",
+            "Check that 'cosign version' prints a GitVersion line, or install cosign 3",
+        ],
+        None,
+    ),
+    "apply_release_unsigned": (
+        [
+            "--require-signed wants release.json.sigstore.json beside release.json, a regular "
+            + "file; this release has none that can be read",
+            "Seal the release with 'fluid ship --release-dir <dir> --sign', or apply without "
+            + "--require-signed",
+        ],
+        None,
+    ),
+    "apply_release_signature_invalid": (
+        [
+            "release.json does not verify for the signer named: it changed after it was signed, "
+            + "another signer signed it, or another cosign major version wrote the bundle",
+            "Run 'cosign verify-blob' on release.json with its bundle for cosign's own reason",
+        ],
+        None,
+    ),
+    "apply_release_signature_undecided": (
+        [
+            "cosign is not on PATH, did not answer in time, or cannot read the signer's key, so "
+            + "the signature could not be checked and nothing was applied",
+            "Install cosign (https://docs.sigstore.dev), check the signer flags and run again",
+        ],
+        None,
+    ),
+    "apply_release_signature_changed": (
+        [
+            "release.json changed between the check of its signature and the check of the "
+            + "release, so the file that was signed is not the file that was verified",
+            "Run again on a release nobody is writing to",
+        ],
+        None,
+    ),
+    "apply_require_signed_signer": (
+        [
+            "A keyless signer is named by its identity and its issuer together, each exact "
+            + "(--certificate-identity, --certificate-oidc-issuer) or an expression "
+            + "(--identity-regexp, --oidc-issuer-regexp); a key is named by --verify-key",
+            "The signer flags need --require-signed, and a key and a keyless signer cannot be "
+            + "named together",
+        ],
+        None,
+    ),
+    "apply_require_signed_input": (
+        [
+            "--require-signed checks the signature of a sealed release folder; a contract, a "
+            + "plan or a bundle carries none",
+            "Apply the release folder 'fluid ship --release-dir <dir> --sign' wrote, or leave "
+            + "out --require-signed and the flags that name its signer",
+        ],
+        None,
+    ),
     "apply_release_archive_refused": (
         [
             "The release's bundle holds something fluid apply does not unpack (a link, a "
@@ -1005,6 +1074,17 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
                 "If the contract validates, re-run with 'fluid --log-level DEBUG policy compile "
                 + "<contract>' to see the compiler's traceback"
             ),
+        ],
+        "policy-compile#errors",
+    ),
+    "policy_compile_refused": (
+        [
+            (
+                "List in permissions what the role needs (read, insert, update, delete or "
+                + "write); grant ownership, schema privileges and administration in Snowflake "
+                + "itself"
+            ),
+            "Run 'fluid validate <contract>' to see the refusal with the grant's place",
         ],
         "policy-compile#errors",
     ),

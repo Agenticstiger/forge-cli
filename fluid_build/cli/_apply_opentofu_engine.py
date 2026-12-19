@@ -33,7 +33,7 @@ import time
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.iac import build_module, data_dir, get_iac_plugin, runner, target_identity
@@ -1628,7 +1628,9 @@ def build_after_apply(
     args, logger: logging.Logger, contract: Mapping[str, Any], build_kwargs: Mapping[str, Any]
 ) -> int:
     """The build phase of a build-augmented mode, after a ``tofu apply`` that succeeded, then
-    the plugin's ``post_build`` hook (:func:`after_builds`), whatever the builds returned: one
+    the plugin's ``post_build`` hook (:func:`after_builds`) and a second apply of the module
+    where a build can drop what it declared (:func:`bigquery_governance_after_dbt`,
+    ``_snowflake_after_build``), whatever the builds returned: one
     that failed part way may already have rebuilt a table. A dry run changes nothing, so it
     runs no hook (its plan already printed what the apply would declare)."""
     from fluid_build.build_runners import run_builds_from_args
@@ -1639,6 +1641,9 @@ def build_after_apply(
         after_builds(args, logger, contract)
         # After a failed build too: one that failed part way may already have rebuilt a table.
         governed = bigquery_governance_after_dbt(args, logger, contract, built_since=started)
+        from fluid_build.cli._snowflake_after_build import snowflake_governance_after_build
+
+        governed = governed or snowflake_governance_after_build(args, logger, contract)
         rc = rc or governed
     return rc
 
@@ -1790,11 +1795,7 @@ def bigquery_governance_after_dbt(
     """
     from fluid_build.build_runners._databricks_job_run import selected_builds
 
-    try:
-        resolved = _load_contract(args, logger, contract)
-        provider = _resolve_provider(resolved, getattr(args, "provider", None) or "auto")
-    except Exception:  # noqa: BLE001 - the apply resolved it already; when unsure, declare
-        resolved, provider = dict(contract), "gcp"
+    resolved, provider = resolved_with_provider(args, logger, contract, assumed="gcp")
     build_id = getattr(args, "build_id", None)
     # The runner reads a contract's builds as written and a plan's resolved: either may run dbt.
     ran_dbt = any(selected_builds(c, build_id, _runs_dbt_here) for c in (contract, resolved))
@@ -1807,6 +1808,38 @@ def bigquery_governance_after_dbt(
     )
     if built_since is not None:
         _print_dbt_model_notes(args, logger, contract, resolved, built_since)
+    return apply_again_after_build(
+        args,
+        logger,
+        contract,
+        lambda losses: "applying the module again after the dbt build, to declare the row "
+        "access policies and policy tags a rebuilt BigQuery table loses, was refused "
+        f"({losses}), so a governed table the build rebuilt stays without them. "
+        "--allow-data-loss does not apply to this step. Make the dbt model build the "
+        "contract's schema (the same column types and modes; a required column is NOT "
+        "NULL), then run fluid apply again",
+    )
+
+
+def resolved_with_provider(
+    args, logger: logging.Logger, contract: Mapping[str, Any], *, assumed: str
+) -> Tuple[Dict[str, Any], str]:
+    """The contract as the apply resolved it (:func:`_load_contract`) and its provider; when
+    either cannot be read again, the contract as given and ``assumed``, so the caller declares
+    rather than skips."""
+    try:
+        resolved = _load_contract(args, logger, contract)
+        return resolved, _resolve_provider(resolved, getattr(args, "provider", None) or "auto")
+    except Exception:  # noqa: BLE001 - the apply resolved it already; when unsure, declare
+        return dict(contract), assumed
+
+
+def apply_again_after_build(
+    args, logger: logging.Logger, contract: Mapping[str, Any], refused: Callable[[str], str]
+) -> int:
+    """Apply the module a second time after the build phase, planned afresh (``redeclare``),
+    with the data-loss gate on whatever the run passed. A replacement the gate refuses is
+    raised as ``apply_governance_after_build_refused``, its error ``refused(losses)``."""
     again = replace_namespace(args, allow_data_loss=False)
     try:
         return apply_via_opentofu(again, logger, contract=contract, redeclare=True)
@@ -1815,16 +1848,7 @@ def bigquery_governance_after_dbt(
             raise
         losses = str(exc.context.get("error", "")).split("; `tofu`", 1)[0]
         raise CLIError(
-            1,
-            "apply_governance_after_build_refused",
-            {
-                "error": "applying the module again after the dbt build, to declare the row "
-                "access policies and policy tags a rebuilt BigQuery table loses, was refused "
-                f"({losses}), so a governed table the build rebuilt stays without them. "
-                "--allow-data-loss does not apply to this step. Make the dbt model build the "
-                "contract's schema (the same column types and modes; a required column is NOT "
-                "NULL), then run fluid apply again"
-            },
+            1, "apply_governance_after_build_refused", {"error": refused(losses)}
         ) from exc
 
 

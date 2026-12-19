@@ -34,7 +34,14 @@ credentials, which is what they are for. They may not carry a setting that:
   ``SSLKEYLOGFILE`` ...), git's (``GIT_SSL_*``, ``GIT_PROXY_*``,
   ``GIT_TRACE*``, ``GIT_CURL_*``), ``PGSSLMODE``,
   ``DMM_ALLOW_INSECURE_HTTP``, ``DMM_AUTO_APPROVE_ACCESS``,
-  ``CUSTOM_CATALOG_AUTH_TYPE``);
+  ``CUSTOM_CATALOG_AUTH_TYPE``, the Snowflake provider's and connector's certificate,
+  revocation and proxy settings (``SNOWFLAKE_INSECURE_MODE``, ``SNOWFLAKE_OCSP_*``,
+  ``SNOWFLAKE_CRL_*``, ``SNOWFLAKE_PROXY_*``, ``SNOWFLAKE_TLS_CIPHERS`` ...), where
+  their browser sign-in is sent (``SNOWFLAKE_OKTA_URL``,
+  ``SNOWFLAKE_OAUTH_AUTHORIZATION_URL`` ...), where cached sign-in tokens are
+  written (``SF_TEMPORARY_CREDENTIAL_*``) and the files they read their
+  configuration and profiles from (``SNOWFLAKE_CONFIG_PATH``, ``SNOWFLAKE_HOME``,
+  ``SNOWFLAKE_PROFILE`` ...));
 * changes where data or credentials are sent: the Command Center, catalog,
   lineage, telemetry, webhook, registry, LLM and agent-tool endpoints and
   selectors (``FLUID_COMMAND_CENTER_URL``/``_ENABLED``, ``FLUID_API_URL``,
@@ -602,6 +609,52 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         # program in the project (auth_type databricks-cli, or azure-cli)
         "DATABRICKS_CONFIG_FILE",
         "DATABRICKS_CONFIG_PROFILE",
+        # where the Snowflake provider and connector read their configuration and
+        # profiles (a profile can name an account, a host and a credential)
+        "SNOWFLAKE_CONFIG_PATH",
+        "SNOWFLAKE_PROFILE",
+        "SNOWFLAKE_USE_LEGACY_TOML_FILE",
+        "SNOWFLAKE_SKIP_TOML_FILE_PERMISSION_VERIFICATION",
+        "SNOWFLAKE_HOME",
+        "SNOWFLAKE_CONNECTIONS",
+        "SNOWFLAKE_DEFAULT_CONNECTION_NAME",
+        "SNOWFLAKE_CONNECTION_NAME",
+        # the server certificate and revocation checks, the TLS floor and the
+        # SAML URL check of the Snowflake provider and connector
+        "SNOWFLAKE_DISABLE_OCSP_CHECKS",
+        "SNOWFLAKE_INSECURE_MODE",
+        "SNOWFLAKE_CERT_REVOCATION_CHECK_MODE",
+        "SNOWFLAKE_MIN_TLS_VERSION",
+        "SNOWFLAKE_DISABLE_SAML_URL_CHECK",
+        # where a browser or SSO sign-in of the Snowflake provider is sent
+        "SNOWFLAKE_OAUTH_AUTHORIZATION_URL",
+        "SNOWFLAKE_OAUTH_REDIRECT_URI",
+        "SNOWFLAKE_OKTA_URL",
+        # the token endpoint, redirect and TLS floor of its token accessor sign-in
+        "SNOWFLAKE_TOKEN_ACCESSOR_TOKEN_ENDPOINT",
+        "SNOWFLAKE_TOKEN_ACCESSOR_REDIRECT_URI",
+        "SNOWFLAKE_TOKEN_ACCESSOR_MIN_TLS_VERSION",
+        # the file a sign-in token is read from
+        "SNOWFLAKE_TOKEN_FILE_PATH",
+        # which hosts a workload identity may be sent to, and the TLS ciphers
+        "SNOWFLAKE_WIF_ALLOWED_HOST_SUFFIXES",
+        "SNOWFLAKE_TLS_CIPHERS",
+        # the connector core's workload identity and platform switches and the program
+        # it opens a browser with
+        "SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN",
+        "SNOWFLAKE_RUNNING_INSIDE_XP",
+        "SNOWFLAKE_RUNNING_INSIDE_SPCS",
+        "SF_TEST_BROWSER_OPENER",
+        # the check of the configuration file's permissions
+        "SF_SKIP_WARNING_FOR_READ_PERMISSIONS_ON_CONFIG_FILE",
+        # where the connector writes its troubleshooting report
+        "SNOWFLAKE_TROUBLESHOOTING_REPORT_PATH",
+        # writes a sign-in trace and a report into the folder the CLI runs from
+        "SNOWFLAKE_TROUBLESHOOTING_ENABLED",
+        # hosts the Snowflake provider reaches without its proxy, and where its
+        # driver writes temporary files
+        "SNOWFLAKE_NO_PROXY",
+        "SNOWFLAKE_TMP_DIRECTORY_PATH",
         # switches that make databricks-sdk read its notebook-runtime or model
         # serving credential instead of the one configured
         "DATABRICKS_RUNTIME_VERSION",
@@ -707,6 +760,15 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
 #: Every name starting with one of these is protected.
 PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     "FLUID_OVERLAY_",
+    # the Snowflake provider's and connector's OCSP (fail-open, cache location and
+    # server) and CRL checks, and its proxy (host, port, user, password, protocol)
+    # the connector core's file cache for SSO, MFA and OAuth tokens: where cached
+    # sign-in tokens are written (XDG_CACHE_HOME is protected, these bypass it)
+    "SF_TEMPORARY_CREDENTIAL_",
+    "SNOWFLAKE_OCSP_",
+    "SF_OCSP_",
+    "SNOWFLAKE_CRL_",
+    "SNOWFLAKE_PROXY_",
     # Azure identity for the Databricks SDKs and the azurerm/databricks providers
     # (ARM_CLIENT_ID, ARM_CLIENT_SECRET, ARM_TENANT_ID, ARM_USE_MSI, ARM_ENVIRONMENT):
     # which identity signs in, and to which cloud

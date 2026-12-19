@@ -407,6 +407,11 @@ def _literal_connection(contract: str = DEMO_CONTRACT) -> str:
 
 #: Variables the ``fluid apply`` code path reads that a scheduled run does not
 #: need, so the worker environment does not pass them.
+_SIGN_IN_ONLY = (
+    "read by the sign-in code of `fluid auth` and `fluid ship --sign`, which the apply path only "
+    "imports (to check a release signature it never asks for a token); a scheduled run is not CI"
+)
+
 NOT_PASSED = {
     "_ARGCOMPLETE": "set by the shell's tab completion, which a scheduled DAG task never is",
     "AIRFLOW_CTX_DAG_ID": (
@@ -421,6 +426,13 @@ NOT_PASSED = {
         "federation reads it only to append its own git config entries after any the "
         "caller already set; with none set its entries are the whole value"
     ),
+    "ACTIONS_ID_TOKEN_REQUEST_URL": _SIGN_IN_ONLY,
+    "BITBUCKET_PIPELINE_UUID": _SIGN_IN_ONLY,
+    "CI": _SIGN_IN_ONLY,
+    "CIRCLECI": _SIGN_IN_ONLY,
+    "CI_JOB_JWT_V2": _SIGN_IN_ONLY,
+    "GITHUB_ACTIONS": _SIGN_IN_ONLY,
+    "GITLAB_CI": _SIGN_IN_ONLY,
     "JENKINS_URL": (
         "only tags a Command Center run report as a Jenkins run; a scheduled run is not one"
     ),

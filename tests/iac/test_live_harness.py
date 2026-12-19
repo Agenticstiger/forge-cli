@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from typing import Any, Dict, List, Optional
 
 import pytest
 
+from . import _live_sweep
 from ._live_names import DEFAULT_SWEEP_AFTER, LiveNames, live_prefix, sweep_after
 from ._live_snowflake import (
     LiveSnowflakeKeyError,
@@ -177,6 +179,42 @@ class TestLiveNames:
     def test_a_name_somebody_chose_is_never_swept_for_another_run(self, name):
         names = _names("3f9a1c")
         assert not names.sweepable(name, STALE, now=NOW, after=DEFAULT_SWEEP_AFTER)
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            # An object of a run whose prefix is ``fluid-iactest-lane-x``.
+            "fluid-iactest-lane-x-3f9a1c-state-0123456789",
+            "fluid_iactest_lane_x_3f9a1c_db_0123456789",
+            "FLUID_IACTEST_LANE_X_3F9A1C_0123456789",
+            "fluid-iactest-lane-x-3f9a1c-0123456789",
+        ],
+    )
+    def test_an_object_of_a_nested_lane_prefix_is_not_another_runs_stale_object(self, name):
+        names = _names("77aa00")
+        assert names.in_family(name)
+        assert not names.generated(name)
+        assert not names.sweepable(name, STALE, now=NOW, after=DEFAULT_SWEEP_AFTER)
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            # The shape written before names carried a run token.
+            "fluid-iactest-glue-0123456789",
+            "fluid-iactest-iceberg-bucket-0123456789",
+            "fluid_iactest_dbtcli_mesh_ext_0123456789",
+            "FLUID_IACTEST_CLI_0123456789",
+            "FLUID_IACTEST_CAPPROBE_01234567",
+            # The current shape of another run.
+            "fluid-iactest-3f9a1c-state-0123456789",
+            "fluid_iactest_3f9a1c_db_0123456789",
+            "FLUID_IACTEST_3F9A1C_0123456789",
+        ],
+    )
+    def test_legacy_and_current_names_of_the_family_are_still_swept_when_stale(self, name):
+        names = _names("77aa00")
+        assert names.generated(name)
+        assert names.sweepable(name, STALE, now=NOW, after=DEFAULT_SWEEP_AFTER)
 
     def test_a_short_prefix_sweeps_only_its_own_run(self):
         names = _names("3f9a1c", "fluid")
@@ -551,3 +589,544 @@ class TestSnowflakeSignIn:
         kwargs = connect_kwargs({**_BASE, "SNOWFLAKE_PASSWORD": "pw"})  # pragma: allowlist secret
         assert kwargs["password"] == "pw"  # pragma: allowlist secret
         assert "authenticator" not in kwargs and "private_key" not in kwargs
+
+
+# ---------------------------------------------------------------------------
+# Ages are read on the service's clock, not the machine's
+# ---------------------------------------------------------------------------
+
+BORN = datetime(2026, 12, 17, 6, 0, tzinfo=timezone.utc)
+OTHER_RUN_OBJECT = "fluid-iactest-77aa00-state-0123456789"
+
+
+def _http_date(moment: datetime) -> str:
+    return format_datetime(moment, usegmt=True)
+
+
+class _AccountWithClock(_FakeAws):
+    """S3 that stamps its ``list_buckets`` answer the way botocore does."""
+
+    def __init__(self, buckets: Dict[str, datetime], headers: Optional[Dict[str, str]]) -> None:
+        super().__init__(buckets)
+        self.headers = headers
+
+    def list_buckets(self):
+        answer = super().list_buckets()
+        if self.headers is not None:
+            answer["ResponseMetadata"] = {"HTTPHeaders": self.headers}
+        return answer
+
+
+def _sweep_without_now(account: _FakeAws, monkeypatch, local_now: datetime):
+    monkeypatch.setattr(_live_sweep, "_local_now", lambda: local_now)
+    return sweep_aws(
+        lambda _service: account,
+        lambda _service: account,
+        _names("3f9a1c"),
+        after=DEFAULT_SWEEP_AFTER,
+    )
+
+
+class TestAwsServiceClock:
+    def test_a_fast_machine_clock_does_not_make_another_runs_bucket_stale(self, monkeypatch):
+        service_time = BORN + timedelta(minutes=20)
+        account = _AccountWithClock({OTHER_RUN_OBJECT: BORN}, {"date": _http_date(service_time)})
+        report = _sweep_without_now(account, monkeypatch, BORN + timedelta(hours=13))
+        assert report.dropped == []
+        assert report.kept == [OTHER_RUN_OBJECT]
+        assert set(account.buckets) == {OTHER_RUN_OBJECT}
+
+    def test_a_bucket_older_than_the_stale_period_on_the_service_clock_is_dropped(
+        self, monkeypatch
+    ):
+        account = _AccountWithClock(
+            {OTHER_RUN_OBJECT: BORN}, {"date": _http_date(BORN + timedelta(hours=13))}
+        )
+        report = _sweep_without_now(account, monkeypatch, BORN + timedelta(minutes=20))
+        assert report.dropped == [OTHER_RUN_OBJECT]
+        assert account.buckets == {}
+
+    @pytest.mark.parametrize("headers", [None, {}, {"server": "AmazonS3"}])
+    def test_a_response_without_a_date_header_falls_back_to_the_local_clock(
+        self, monkeypatch, headers
+    ):
+        stale_locally = _AccountWithClock({OTHER_RUN_OBJECT: BORN}, headers)
+        report = _sweep_without_now(stale_locally, monkeypatch, BORN + timedelta(hours=13))
+        assert report.dropped == [OTHER_RUN_OBJECT]
+        fresh_locally = _AccountWithClock({OTHER_RUN_OBJECT: BORN}, headers)
+        report = _sweep_without_now(fresh_locally, monkeypatch, BORN + timedelta(minutes=20))
+        assert report.dropped == []
+
+    @pytest.mark.parametrize("value", ["not a date", "", "Thu, 99 Dec 2026 07:15:00 GMT"])
+    def test_an_unparsable_date_header_falls_back_to_the_local_clock(self, monkeypatch, value):
+        account = _AccountWithClock({OTHER_RUN_OBJECT: BORN}, {"date": value})
+        report = _sweep_without_now(account, monkeypatch, BORN + timedelta(hours=13))
+        assert report.dropped == [OTHER_RUN_OBJECT]
+
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "Thu, 17 Dec 2026 07:15:00 GMT",
+            "Thu, 17 Dec 2026 09:15:00 +0200",
+            "Thu, 17 Dec 2026 07:15:00 -0000",
+        ],
+    )
+    def test_a_date_header_in_any_zone_is_read_as_one_utc_time(self, header):
+        answer = {"ResponseMetadata": {"HTTPHeaders": {"date": header}}}
+        read = _live_sweep._aws_service_time(answer)
+        assert read == datetime(2026, 12, 17, 7, 15, tzinfo=timezone.utc)
+        assert read.tzinfo is not None
+
+    @pytest.mark.parametrize("value", [1734419700, 1734419700.5])
+    def test_a_date_header_that_is_not_text_is_no_time_and_keeps_the_listing(
+        self, monkeypatch, value
+    ):
+        answer = {"ResponseMetadata": {"HTTPHeaders": {"date": value}}}
+        assert _live_sweep._aws_service_time(answer) is None
+        account = _AccountWithClock({OTHER_RUN_OBJECT: BORN}, {"date": value})
+        report = _sweep_without_now(account, monkeypatch, BORN + timedelta(hours=13))
+        assert report.failed == [] and report.dropped == [OTHER_RUN_OBJECT]
+        assert report.clock == "local"
+
+    def test_a_failed_bucket_listing_reads_every_service_on_the_local_clock(self, monkeypatch):
+        class _NoListing(_FakeAws):
+            def list_buckets(self):
+                raise RuntimeError("buckets not readable")
+
+        report = _sweep_without_now(_NoListing({}), monkeypatch, BORN + timedelta(hours=13))
+        assert ("<list s3>", "RuntimeError") in report.failed
+        assert report.clock == "local" and "machine's clock" in report.line()
+
+    def test_the_report_says_whose_clock_the_ages_were_read_on(self, monkeypatch):
+        served = _AccountWithClock({OTHER_RUN_OBJECT: BORN}, {"date": _http_date(BORN)})
+        report = _sweep_without_now(served, monkeypatch, BORN + timedelta(hours=13))
+        assert report.clock == "service" and "machine's clock" not in report.line()
+        silent = _AccountWithClock({OTHER_RUN_OBJECT: BORN}, {})
+        report = _sweep_without_now(silent, monkeypatch, BORN + timedelta(hours=13))
+        assert report.clock == "local" and "machine's clock" in report.line()
+
+    def test_an_explicit_now_wins_over_the_service_clock(self, monkeypatch):
+        account = _AccountWithClock(
+            {OTHER_RUN_OBJECT: BORN}, {"date": _http_date(BORN + timedelta(hours=13))}
+        )
+        monkeypatch.setattr(_live_sweep, "_local_now", lambda: BORN + timedelta(hours=13))
+        report = sweep_aws(
+            lambda _s: account,
+            lambda _s: account,
+            _names("3f9a1c"),
+            after=DEFAULT_SWEEP_AFTER,
+            now=BORN + timedelta(minutes=20),
+        )
+        assert report.dropped == []
+
+
+class _BigQueryClock:
+    """``client("bigquery").query(...).result()`` over fixed rows."""
+
+    def __init__(self, rows: Any = None, error: Optional[Exception] = None) -> None:
+        self.rows = rows
+        self.error = error
+        self.sql: List[str] = []
+        self.timeouts: List[Any] = []
+
+    def query(self, sql: str):
+        self.sql.append(sql)
+        if self.error is not None:
+            raise self.error
+        rows = self.rows
+
+        def result(timeout=None):
+            self.timeouts.append(timeout)
+            return rows
+
+        return type("Job", (), {"result": staticmethod(result)})()
+
+
+class _DatasetRef:
+    def __init__(self, dataset_id: str) -> None:
+        self.dataset_id = dataset_id
+        self.reference = dataset_id
+
+
+class _GcpWithClock(_FakeGcp):
+    def __init__(self, clock: _BigQueryClock, datasets: Dict[str, datetime]) -> None:
+        super().__init__([])
+        self.clock = clock
+        self.datasets = dict(datasets)
+        self.dropped_datasets: List[str] = []
+
+    def query(self, sql: str):
+        return self.clock.query(sql)
+
+    def list_datasets(self):
+        return [_DatasetRef(name) for name in self.datasets]
+
+    def get_dataset(self, reference: str):
+        return type("Dataset", (), {"created": self.datasets[reference]})()
+
+    def delete_dataset(self, name: str, delete_contents: bool, not_found_ok: bool):
+        self.dropped_datasets.append(name)
+
+
+GCP_OTHER_RUN_DATASET = "fluid_iactest_77aa00_state_0123456789"
+
+
+def _gcp_sweep_without_now(gcp: _GcpWithClock, monkeypatch, local_now: datetime):
+    monkeypatch.setattr(_live_sweep, "_local_now", lambda: local_now)
+    return sweep_gcp(lambda _s: gcp, "p", _names("3f9a1c"), after=DEFAULT_SWEEP_AFTER)
+
+
+class TestGcpServiceClock:
+    def test_a_fast_machine_clock_does_not_make_another_runs_dataset_stale(self, monkeypatch):
+        clock = _BigQueryClock([(BORN + timedelta(minutes=20),)])
+        gcp = _GcpWithClock(clock, {GCP_OTHER_RUN_DATASET: BORN})
+        report = _gcp_sweep_without_now(gcp, monkeypatch, BORN + timedelta(hours=13))
+        assert gcp.dropped_datasets == []
+        assert report.kept == [GCP_OTHER_RUN_DATASET]
+        assert clock.sql == ["SELECT CURRENT_TIMESTAMP() AS now"]
+
+    def test_a_dataset_older_than_the_stale_period_on_the_service_clock_is_dropped(
+        self, monkeypatch
+    ):
+        clock = _BigQueryClock([(BORN + timedelta(hours=13),)])
+        gcp = _GcpWithClock(clock, {GCP_OTHER_RUN_DATASET: BORN})
+        _gcp_sweep_without_now(gcp, monkeypatch, BORN + timedelta(minutes=20))
+        assert gcp.dropped_datasets == [GCP_OTHER_RUN_DATASET]
+
+    @pytest.mark.parametrize(
+        "clock",
+        [
+            _BigQueryClock([]),
+            _BigQueryClock(None),
+            _BigQueryClock(error=RuntimeError("no query permission")),
+        ],
+    )
+    def test_a_missing_or_failed_query_falls_back_to_the_local_clock(self, monkeypatch, clock):
+        gcp = _GcpWithClock(clock, {GCP_OTHER_RUN_DATASET: BORN})
+        _gcp_sweep_without_now(gcp, monkeypatch, BORN + timedelta(hours=13))
+        assert gcp.dropped_datasets == [GCP_OTHER_RUN_DATASET]
+        gcp = _GcpWithClock(clock, {GCP_OTHER_RUN_DATASET: BORN})
+        _gcp_sweep_without_now(gcp, monkeypatch, BORN + timedelta(minutes=20))
+        assert gcp.dropped_datasets == []
+
+    @pytest.mark.parametrize(
+        "value", ["2026-12-17 19:00:00", None, 42, datetime(2026, 12, 17, 19, 0, 0)]
+    )
+    def test_a_malformed_answer_falls_back_to_the_local_clock(self, monkeypatch, value):
+        gcp = _GcpWithClock(_BigQueryClock([(value,)]), {GCP_OTHER_RUN_DATASET: BORN})
+        _gcp_sweep_without_now(gcp, monkeypatch, BORN + timedelta(hours=13))
+        assert gcp.dropped_datasets == [GCP_OTHER_RUN_DATASET]
+
+    def test_the_clock_query_is_given_a_timeout(self, monkeypatch):
+        clock = _BigQueryClock([(BORN + timedelta(minutes=20),)])
+        gcp = _GcpWithClock(clock, {GCP_OTHER_RUN_DATASET: BORN})
+        _gcp_sweep_without_now(gcp, monkeypatch, BORN + timedelta(hours=13))
+        assert clock.timeouts == [_live_sweep._CLOCK_TIMEOUT]
+        assert 0 < _live_sweep._CLOCK_TIMEOUT <= 120
+
+    def test_the_report_says_whose_clock_the_ages_were_read_on(self, monkeypatch):
+        served = _BigQueryClock([(BORN + timedelta(minutes=20),)])
+        report = _gcp_sweep_without_now(
+            _GcpWithClock(served, {GCP_OTHER_RUN_DATASET: BORN}), monkeypatch, BORN
+        )
+        assert report.clock == "service" and "machine's clock" not in report.line()
+        refused = _BigQueryClock(error=RuntimeError("no query permission"))
+        report = _gcp_sweep_without_now(
+            _GcpWithClock(refused, {GCP_OTHER_RUN_DATASET: BORN}), monkeypatch, BORN
+        )
+        assert report.clock == "local" and "machine's clock" in report.line()
+        report = sweep_gcp(
+            lambda _s: _GcpWithClock(served, {}),
+            "p",
+            _names("3f9a1c"),
+            after=DEFAULT_SWEEP_AFTER,
+            now=BORN,
+        )
+        assert report.clock == "explicit" and "machine's clock" not in report.line()
+
+    def test_an_explicit_now_wins_over_the_service_clock(self, monkeypatch):
+        clock = _BigQueryClock([(BORN + timedelta(hours=13),)])
+        gcp = _GcpWithClock(clock, {GCP_OTHER_RUN_DATASET: BORN})
+        monkeypatch.setattr(_live_sweep, "_local_now", lambda: BORN + timedelta(hours=13))
+        sweep_gcp(
+            lambda _s: gcp,
+            "p",
+            _names("3f9a1c"),
+            after=DEFAULT_SWEEP_AFTER,
+            now=BORN + timedelta(minutes=20),
+        )
+        assert gcp.dropped_datasets == []
+
+
+# ---------------------------------------------------------------------------
+# Every service a sweep reaches: the stale object goes, the fresh one stays
+# ---------------------------------------------------------------------------
+
+STALE_RUN, FRESH_RUN = "cccccc", "dddddd"
+
+
+def _pair(slug: str, *, underscored: bool = False) -> tuple:
+    """A stale and a fresh object of two other runs, in one service's name form."""
+    stale = f"fluid-iactest-{STALE_RUN}-{slug}-0123456789"
+    fresh = f"fluid-iactest-{FRESH_RUN}-{slug}-0123456789"
+    if underscored:
+        return stale.replace("-", "_"), fresh.replace("-", "_")
+    return stale, fresh
+
+
+class _Calls:
+    """An account that lists what it is given and records each delete."""
+
+    def __init__(self) -> None:
+        self.calls: List[tuple] = []
+        self.listing: Dict[str, List[Dict[str, Any]]] = {}
+        self.tables: Dict[str, List[str]] = {}
+
+    def get_paginator(self, operation: str):
+        if operation == "get_tables":
+            parent = self
+
+            class _Tables:
+                def paginate(self, DatabaseName: str):  # noqa: N803 - boto3 keyword
+                    return iter([{"TableList": [{"Name": t} for t in parent.tables[DatabaseName]]}])
+
+            return _Tables()
+        key = {
+            "get_databases": "DatabaseList",
+            "list_streams": "StreamSummaries",
+            "list_functions": "Functions",
+            "list_state_machines": "stateMachines",
+        }[operation]
+        return _Paginator([{key: self.listing.get(key, [])}])
+
+    def list_buckets(self):
+        return {"Buckets": []}
+
+    def list_workgroups(self):
+        return {"workgroups": self.listing.get("workgroups", [])}
+
+    def list_namespaces(self):
+        return {"namespaces": self.listing.get("namespaces", [])}
+
+    def delete_table(self, DatabaseName: str, Name: str):  # noqa: N803
+        self.calls.append(("delete_table", DatabaseName, Name))
+
+    def delete_database(self, Name: str):  # noqa: N803
+        self.calls.append(("delete_database", Name))
+
+    def delete_stream(self, StreamName: str, EnforceConsumerDeletion: bool):  # noqa: N803
+        self.calls.append(("delete_stream", StreamName, EnforceConsumerDeletion))
+
+    def delete_function(self, FunctionName: str):  # noqa: N803
+        self.calls.append(("delete_function", FunctionName))
+
+    def delete_state_machine(self, stateMachineArn: str):  # noqa: N803
+        self.calls.append(("delete_state_machine", stateMachineArn))
+
+    def delete_workgroup(self, workgroupName: str):  # noqa: N803
+        self.calls.append(("delete_workgroup", workgroupName))
+
+    def delete_namespace(self, namespaceName: str):  # noqa: N803
+        self.calls.append(("delete_namespace", namespaceName))
+
+
+def _sweep_calls(account: _Calls):
+    return sweep_aws(
+        lambda _service: account,
+        lambda _service: account,
+        _names("3f9a1c"),
+        after=DEFAULT_SWEEP_AFTER,
+        now=NOW,
+    )
+
+
+class TestAwsDeletePaths:
+    def test_glue_drops_the_tables_of_the_stale_database_and_then_the_database(self):
+        stale, fresh = _pair("db", underscored=True)
+        account = _Calls()
+        account.listing["DatabaseList"] = [
+            {"Name": stale, "CreateTime": STALE},
+            {"Name": fresh, "CreateTime": FRESH},
+        ]
+        account.tables = {stale: ["t1", "t2"], fresh: ["keep"]}
+        report = _sweep_calls(account)
+        assert account.calls == [
+            ("delete_table", stale, "t1"),
+            ("delete_table", stale, "t2"),
+            ("delete_database", stale),
+        ]
+        assert report.dropped == [stale] and report.kept == [fresh]
+
+    def test_kinesis_drops_the_stale_stream_only(self):
+        stale, fresh = _pair("kinesis")
+        account = _Calls()
+        account.listing["StreamSummaries"] = [
+            {"StreamName": stale, "StreamCreationTimestamp": STALE},
+            {"StreamName": fresh, "StreamCreationTimestamp": FRESH},
+        ]
+        report = _sweep_calls(account)
+        assert account.calls == [("delete_stream", stale, True)]
+        assert report.kept == [fresh]
+
+    def test_lambda_reads_its_iso_text_age_and_drops_the_stale_function_only(self):
+        def _iso(moment: datetime) -> str:
+            return moment.strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+
+        stale, fresh = _pair("lambda")
+        account = _Calls()
+        account.listing["Functions"] = [
+            {"FunctionName": stale, "LastModified": _iso(STALE)},
+            {"FunctionName": fresh, "LastModified": _iso(FRESH)},
+            {"FunctionName": _pair("unknown")[0], "LastModified": "yesterday"},
+        ]
+        report = _sweep_calls(account)
+        assert account.calls == [("delete_function", stale)]
+        assert fresh in report.kept
+
+    def test_step_functions_drops_the_stale_state_machine_by_arn(self):
+        stale, fresh = _pair("sfn")
+        account = _Calls()
+        account.listing["stateMachines"] = [
+            {
+                "name": stale,
+                "stateMachineArn": f"arn:aws:states:r:1:stateMachine:{stale}",
+                "creationDate": STALE,
+            },
+            {
+                "name": fresh,
+                "stateMachineArn": f"arn:aws:states:r:1:stateMachine:{fresh}",
+                "creationDate": FRESH,
+            },
+        ]
+        report = _sweep_calls(account)
+        assert account.calls == [
+            ("delete_state_machine", f"arn:aws:states:r:1:stateMachine:{stale}")
+        ]
+        assert report.kept == [fresh]
+
+    def test_redshift_serverless_drops_stale_workgroups_before_stale_namespaces(self):
+        wg_stale, wg_fresh = _pair("rswg")
+        ns_stale, ns_fresh = _pair("rsns")
+        account = _Calls()
+        account.listing["workgroups"] = [
+            {"workgroupName": wg_stale, "creationDate": STALE},
+            {"workgroupName": wg_fresh, "creationDate": FRESH},
+        ]
+        account.listing["namespaces"] = [
+            {"namespaceName": ns_stale, "creationDate": STALE},
+            {"namespaceName": ns_fresh, "creationDate": FRESH},
+        ]
+        report = _sweep_calls(account)
+        assert account.calls == [
+            ("delete_workgroup", wg_stale),
+            ("delete_namespace", ns_stale),
+        ]
+        assert sorted(report.kept) == sorted([wg_fresh, ns_fresh])
+
+
+class _Blob:
+    def __init__(self, bucket: str, name: str, log: List[tuple]) -> None:
+        self.bucket, self.name, self.log = bucket, name, log
+
+    def delete(self):
+        self.log.append(("delete_blob", self.bucket, self.name))
+
+
+class _GcsBucket:
+    def __init__(self, name: str, blobs: List[str], log: List[tuple]) -> None:
+        self.name, self.blobs, self.log = name, blobs, log
+
+    def list_blobs(self):
+        return [_Blob(self.name, b, self.log) for b in self.blobs]
+
+    def delete(self, force: bool):
+        self.log.append(("delete_bucket", self.name, force))
+
+
+class _Named:
+    def __init__(self, name: str, kind: str) -> None:
+        self.name = f"projects/p/{kind}/{name}"
+
+
+class _GcpServices:
+    """BigQuery, GCS and Pub/Sub over fixed listings, recording each delete."""
+
+    def __init__(self) -> None:
+        self.calls: List[tuple] = []
+        self.datasets: Dict[str, datetime] = {}
+        self.buckets: Dict[str, tuple] = {}
+        self.topics: List[str] = []
+        self.subscriptions: List[str] = []
+
+    # BigQuery (no clock query: the sweeps below pass ``now``)
+    def list_datasets(self):
+        return [_DatasetRef(name) for name in self.datasets]
+
+    def get_dataset(self, reference: str):
+        return type("Dataset", (), {"created": self.datasets[reference]})()
+
+    def delete_dataset(self, name: str, delete_contents: bool, not_found_ok: bool):
+        self.calls.append(("delete_dataset", name, delete_contents, not_found_ok))
+
+    # GCS
+    def list_buckets(self, prefix: str):
+        return [
+            type("B", (), {"name": name, "time_created": created})()
+            for name, (created, _blobs) in self.buckets.items()
+        ]
+
+    def bucket(self, name: str):
+        return _GcsBucket(name, self.buckets[name][1], self.calls)
+
+    # Pub/Sub
+    def list_topics(self, request):
+        return [_Named(t, "topics") for t in self.topics]
+
+    def list_subscriptions(self, request):
+        return [_Named(s, "subscriptions") for s in self.subscriptions]
+
+    def delete_subscription(self, request):
+        self.calls.append(("delete_subscription", request["subscription"]))
+
+    def delete_topic(self, request):
+        self.calls.append(("delete_topic", request["topic"]))
+
+
+def _gcp_sweep_calls(account: _GcpServices):
+    return sweep_gcp(lambda _s: account, "p", _names("3f9a1c"), after=DEFAULT_SWEEP_AFTER, now=NOW)
+
+
+class TestGcpDeletePaths:
+    def test_bigquery_drops_the_stale_dataset_with_its_tables_only(self):
+        stale, fresh = _pair("bq", underscored=True)
+        account = _GcpServices()
+        account.datasets = {stale: STALE, fresh: FRESH}
+        report = _gcp_sweep_calls(account)
+        assert account.calls == [("delete_dataset", stale, True, True)]
+        assert report.kept == [fresh]
+
+    def test_gcs_empties_the_stale_bucket_and_then_deletes_it(self):
+        stale, fresh = _pair("gcs")
+        account = _GcpServices()
+        account.buckets = {stale: (STALE, ["a.txt", "b.txt"]), fresh: (FRESH, ["keep.txt"])}
+        report = _gcp_sweep_calls(account)
+        assert account.calls == [
+            ("delete_blob", stale, "a.txt"),
+            ("delete_blob", stale, "b.txt"),
+            ("delete_bucket", stale, True),
+        ]
+        assert report.kept == [fresh]
+
+    def test_pubsub_subscriptions_go_before_topics_and_only_this_runs_own_go(self):
+        own = _names("3f9a1c")
+        sub_own, topic_own = own.name("ps-sub", "1"), own.name("ps", "2")
+        sub_other, topic_other = _pair("ps-sub")[0], _pair("ps")[0]  # stale, but no age is known
+        account = _GcpServices()
+        account.subscriptions = [sub_own, sub_other]
+        account.topics = [topic_own, topic_other]
+        report = _gcp_sweep_calls(account)
+        assert account.calls == [
+            ("delete_subscription", f"projects/p/subscriptions/{sub_own}"),
+            ("delete_topic", f"projects/p/topics/{topic_own}"),
+        ]
+        assert sorted(report.kept) == sorted([sub_other, topic_other])

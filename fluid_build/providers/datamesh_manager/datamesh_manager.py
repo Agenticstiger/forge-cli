@@ -38,6 +38,7 @@ from fluid_build.util.contract import (
     builds_to_canonical_input_ports,
     consumes_to_canonical_ports,
     contract_id_collision,
+    description_text,
     expose_contract_id,
     expose_contract_id_for_ref,
     kind_to_dmm_type,
@@ -131,6 +132,7 @@ _PROVIDER_TYPE_MAP: Dict[str, str] = {
 # ---------------------------------------------------------------------------
 
 
+from fluid_build.providers.datamesh_manager._contract_body import sendable
 from fluid_build.providers.datamesh_manager._ids import (
     dmm_product_id,
     needs_existing_ids,
@@ -520,6 +522,7 @@ class DataMeshManagerProvider(_PublishFlowMixin, BaseProvider):
             ``"odcs"`` (default) or ``"dcs"``.
         """
         self._require_api_key()
+        fluid = sendable(fluid)
         pid = product_id or self._extract_id(fluid)
         return self._publish_data_contract_internal(fluid, pid, fmt=fmt)
 
@@ -639,6 +642,7 @@ class DataMeshManagerProvider(_PublishFlowMixin, BaseProvider):
                 f"Invalid product status {status!r}: expected one of "
                 f"{', '.join(PUBLISH_STATUSES)}. A retired product is never sent."
             )
+        fluid = sendable(fluid)
         # One spelling of every product id, this one's and its upstreams' (Entropy ids
         # are case-sensitive): see ``_ids.with_dmm_product_ids``.
         if held_product_ids is None and not dry_run and needs_existing_ids(fluid):
@@ -1007,7 +1011,7 @@ class DataMeshManagerProvider(_PublishFlowMixin, BaseProvider):
             port: Dict[str, Any] = {
                 "id": expect.get("id", str(uuid.uuid4())),
                 "name": expect.get("name") or expect.get("id", "input"),
-                "description": expect.get("description", ""),
+                "description": description_text(expect.get("description")),
             }
             provider = self._extract_provider(expect)
             if provider:
@@ -1042,7 +1046,7 @@ class DataMeshManagerProvider(_PublishFlowMixin, BaseProvider):
             port: Dict[str, Any] = {
                 "id": expose_id,
                 "name": expose.get("name") or expose.get("title") or expose_id,
-                "description": expose.get("description", ""),
+                "description": description_text(expose.get("description")),
             }
 
             # Lifecycle status from expose (default to "active")

@@ -496,6 +496,60 @@ def get_fluid_version(contract: Mapping[str, Any]) -> Optional[str]:
     return contract.get("fluidVersion")
 
 
+_MASKED: Any = object()
+
+
+def without_masked_text(
+    contract: Mapping[str, Any], dropped: Optional[List[int]] = None
+) -> Dict[str, Any]:
+    """A copy of ``contract`` without any string the shared redactor would mask: a credential
+    this process holds, ``password: x`` or ``api_key=x`` in prose, userinfo in a text.
+
+    A dry run prints every request through that redactor, so what it masks is not what a plain
+    reading of the body shows. A publish that sends none of those strings sends what its dry run
+    prints. A key whose value is such a string loses the key, a list item that is one goes, and a
+    block that held nothing else goes with its key. ``dropped`` (one counter in a list) is
+    increased by how many strings were found.
+    """
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    count = [0]
+
+    def keep(value: Any) -> Any:
+        """``value`` without what is masked, or ``_MASKED`` when nothing of it is left."""
+        if isinstance(value, str):
+            if value and redact_secret_text(value, short_values=False) != value:
+                count[0] += 1
+                return _MASKED
+            return value
+        if isinstance(value, Mapping):
+            out = {key: keep(item) for key, item in value.items()}
+            kept = {key: item for key, item in out.items() if item is not _MASKED}
+            return _MASKED if len(kept) < len(out) and not kept else kept
+        if isinstance(value, (list, tuple)):
+            items = [keep(item) for item in value]
+            kept_items = [item for item in items if item is not _MASKED]
+            return _MASKED if len(kept_items) < len(items) and not kept_items else kept_items
+        return value
+
+    out = keep(contract)
+    if dropped is not None:
+        dropped[0] += count[0]
+    return {} if out is _MASKED else out
+
+
+def description_text(description: Any) -> str:
+    """The text of a ``description`` a catalog shows: a string as it is, and, since FLUID 0.7.6,
+    the object ``{purpose, usage, limitations, ...}`` as its ``purpose`` (what the ODPS export and
+    the official ODPS SDK read too). The object's other members, ``authoritativeDefinitions`` and
+    ``customProperties`` among them, are metadata of their own and no text to show, and one may
+    hold a credential."""
+    if isinstance(description, Mapping):
+        purpose = description.get("purpose")
+        return purpose if isinstance(purpose, str) else ""
+    return str(description or "")
+
+
 def get_contract_version(contract: Mapping[str, Any]) -> Optional[str]:
     """The version the contract states for itself (its root ``version``, e.g. ``'1.2.0'``).
 
@@ -1094,6 +1148,63 @@ _SAFE_CONNECTION_KEYS: frozenset = frozenset(
 # in depth — catches operators who put a token into ``host`` by accident).
 _SECRET_VALUE_RE = re.compile(r"(?i)(password|secret|token|key|credential|bearer)")
 
+# The ``user:password@`` of a URL, which a connection's ``url`` or ``endpoint`` may carry
+# and which none of the words above names.
+_URL_USERINFO_RE = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.\-]*://)[^/\s?#@]*@")
+
+#: Marks a connection value that nothing of may be sent.
+_OMIT: Any = object()
+
+
+def _may_publish(key: str, value: str) -> bool:
+    """Whether a connection value may go to a catalog: it holds no credential, by the rule every
+    published document is held to (``providers/_export_safety``)."""
+    from fluid_build.providers._export_safety import (
+        holds_host_userinfo,
+        holds_location_userinfo,
+        publishable,
+    )
+
+    return (
+        publishable(value)
+        and not holds_host_userinfo(key, value)
+        and not holds_location_userinfo(value)
+    )
+
+
+def _publishable_connection_value(key: str, value: Any) -> Any:
+    """``value`` as a catalog may hold it, or :data:`_OMIT` when nothing of it may be held.
+
+    A URL loses the ``user:password@`` in front of its host; what that cut does not reach
+    (a password that holds ``/``, ``?``, ``#`` or a space, a host with a user and no scheme,
+    a signed link) is left out whole. A list is read item by item.
+    """
+    if isinstance(value, str):
+        if _SECRET_VALUE_RE.search(value):
+            return _OMIT
+        value = _URL_USERINFO_RE.sub(r"\g<scheme>", value)
+        return value if _may_publish(key, value) else _OMIT
+    if isinstance(value, (list, tuple)):
+        kept = [
+            item
+            for item in (_publishable_connection_value(key, i) for i in value)
+            if item is not _OMIT
+        ]
+        return kept if kept or not value else _OMIT
+    return value
+
+
+def _database_of(connection: Mapping[str, Any]) -> Optional[str]:
+    """The database, project or dataset a source names, to build an id from, or ``None`` when
+    it holds a credential (a DSN written where a name belongs): the id then falls back to the
+    source kind."""
+    for key in ("database", "project", "dataset"):
+        value = connection.get(key)
+        if value:
+            text = str(value)
+            return text if _may_publish(key, text.strip()) else None
+    return None
+
 
 # FLUID source ``kind`` (lowercase, snake_case per FLUID schema) →
 # DMM SourceSystem / InputPort ``type`` (TitleCase per DMM enum).
@@ -1166,14 +1277,17 @@ def redact_source_connection(connection: Mapping[str, Any]) -> Dict[str, Any]:
     FLUID's ``{{ env.X }}`` placeholders are passed through verbatim;
     we never resolve them client-side. The catalog records "host comes
     from env var X" as the connection metadata, not the resolved value.
+
+    A URL is sent without the user and password in front of its host. A placeholder resolved
+    to such a URL is held to the same rule.
     """
     safe: Dict[str, Any] = {}
     for key, value in connection.items():
         if key not in _SAFE_CONNECTION_KEYS:
             continue
-        if isinstance(value, str) and _SECRET_VALUE_RE.search(value):
-            continue
-        safe[key] = value
+        value = _publishable_connection_value(key, value)
+        if value is not _OMIT:
+            safe[key] = value
     return safe
 
 
@@ -1193,8 +1307,8 @@ def _source_system_id_for_build(source: Mapping[str, Any]) -> Optional[str]:
     if not kind:
         return None
     conn = source.get("connection") or {}
-    db = conn.get("database") or conn.get("project") or conn.get("dataset")
-    parts = [kind, str(db).strip()] if db else [kind]
+    db = _database_of(conn)
+    parts = [kind, db.strip()] if db else [kind]
     return _slugify_core("-".join(p for p in parts if p)) or kind
 
 
@@ -1260,12 +1374,7 @@ def builds_to_canonical_input_ports(
         if not isinstance(connection, Mapping):
             connection = {}
         safe_connection = redact_source_connection(connection)
-        database = (
-            connection.get("database")
-            or connection.get("project")
-            or connection.get("dataset")
-            or "default"
-        )
+        database = _database_of(connection) or "default"
 
         streams = source.get("streams") or []
         if not isinstance(streams, list) or not streams:

@@ -35,7 +35,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 import yaml
 
@@ -302,10 +302,17 @@ def validate_snowflake_governance(contract: Mapping[str, Any]) -> Tuple[List[str
     finds nothing new."""
     tables: Dict[int, Tuple[str, List[Tuple[str, str]]]] = {}
     relations: Dict[int, str] = {}
+    unplaced: List[int] = []
+    unprovisioned: List[int] = []
     for index, exposure in enumerate(column_types.exposes_of(contract)):
         binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
         if not isinstance(binding, Mapping) or not is_cloud(binding, "snowflake"):
             continue
+        placed, provisioned = _placed_and_provisioned(binding)
+        if not placed:
+            unplaced.append(index)
+        elif not provisioned:
+            unprovisioned.append(index)
         identity = _relation_identity(binding.get("location"))
         if identity is not None:
             relations[index] = identity
@@ -322,7 +329,29 @@ def validate_snowflake_governance(contract: Mapping[str, Any]) -> Tuple[List[str
                 if isinstance(col, Mapping) and col.get("name")
             ],
         )
-    return snowflake_governance.validate_snowflake_governance(contract, tables, relations)
+    return snowflake_governance.validate_snowflake_governance(
+        contract, tables, relations, unplaced=unplaced, unprovisioned=unprovisioned
+    )
+
+
+def _placed_and_provisioned(binding: Mapping[str, Any]) -> Tuple[bool, bool]:
+    """Whether the binding names its object in full (database, schema and table or view, as the
+    binding-shape check reads them; it refuses the binding otherwise), and whether ``fluid
+    apply`` then creates it: a view with no body is its build's (:func:`_emit_snowflake`)."""
+    loc = binding.get("location")
+    if not isinstance(loc, Mapping):
+        return False, False
+
+    def named(key: str) -> bool:
+        value = loc.get(key)
+        return bool(value.strip()) if isinstance(value, str) else value not in (None, [], {}, ())
+
+    placed = named("database") and named("schema") and (named("table") or named("view"))
+    # The emitter writes a relation only for a database and a schema it can name.
+    creates = bool(loc.get("database")) and bool(loc.get("schema"))
+    if binding.get("format") == "snowflake_view":
+        return placed, creates and _expose_view_statement(loc) is not None
+    return placed, creates
 
 
 class SnowflakeIacPlugin:
@@ -424,8 +453,15 @@ class SnowflakeIacPlugin:
     def emit_data(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
     ) -> Dict[str, Any]:
-        """Snowflake emits only ``resource`` blocks — no ``data`` sub-tree."""
-        return {}
+        """The data sources the module reads, one part per module, merged by ``merge_data``:
+        the account's region, when an expose declares one (``data.snowflake_current_account``
+        with a postcondition that fails the plan when the account is in another region,
+        ``snowflake_region.py``). The module looks up no container."""
+        from .snowflake_region import emit_account_data, merge_data
+
+        return merge_data(
+            emit_account_data(contract),
+        )
 
     def credential_env(self, env: Mapping[str, str]) -> Dict[str, str]:
         """Bridge forge-cli's ``SNOWFLAKE_ACCOUNT`` to the v2 provider env.
@@ -442,6 +478,19 @@ class SnowflakeIacPlugin:
         legacy bare account locator with no org (e.g. ``xy12345``) cannot be
         split — the overlay stays empty and the provider surfaces its own
         error.
+
+        **The split must be lossless.** The provider joins the organisation
+        and the account name back with ``-``, so ``org`` + ``name`` must
+        rebuild the account as typed, minus any host part. A legacy locator
+        with its region and cloud (``xy12345.eu-central-2.aws``) therefore
+        becomes organisation ``xy12345.eu`` and name ``central-2.aws``, which
+        the provider joins back into the same account. An earlier version cut
+        the name at its first ``.`` to drop a ``.snowflakecomputing.com``
+        host; that also dropped the cloud suffix, and against a live account
+        the provider then reached the wrong host (a certificate mismatch).
+        Keeping the suffix connects. Only the ``.snowflakecomputing.`` host is cut,
+        so a private-link host form keeps its ``.privatelink`` label like the bare
+        form does.
 
         **The legacy variable must also be cleared, not merely supplemented.**
         Adding the v2 vars while leaving ``SNOWFLAKE_ACCOUNT`` set is not a
@@ -469,8 +518,11 @@ class SnowflakeIacPlugin:
         as unset to the provider, verified as the third row above.
         """
         account = str(env.get("SNOWFLAKE_ACCOUNT") or "").strip()
-        org, sep, account_name = account.partition("-")
-        account_name = account_name.split(".")[0]  # drop any *.snowflakecomputing.com host suffix
+        # Cut a host form (``<account>.snowflakecomputing.com``) at the host, keeping
+        # whatever precedes it, cloud suffix and private-link label included.
+        host = re.search(r"\.snowflakecomputing\.", account, re.IGNORECASE)
+        rest = account[: host.start()] if host else account
+        org, sep, account_name = rest.partition("-")
         overlay: Dict[str, str] = {}
         if sep and org and account_name:
             if not env.get("SNOWFLAKE_ORGANIZATION_NAME"):
@@ -595,7 +647,8 @@ class SnowflakeIacPlugin:
         """Enable the v2 provider's preview resources the emitter relies on.
 
         ``snowflake_table``, ``snowflake_iceberg_table``, the column masking policy
-        application and the SQL ``procedure`` / ``function`` resources are still
+        application, the SQL ``procedure`` / ``function`` resources and the
+        ``snowflake_current_account`` data source (the region check) are still
         preview-gated in the ``snowflakedb/snowflake`` v2 provider;
         ``tofu`` rejects them unless the feature is named in
         ``preview_features_enabled``. Feature flags only — no credentials, so
@@ -603,6 +656,7 @@ class SnowflakeIacPlugin:
         """
         return {
             "preview_features_enabled": [
+                "snowflake_current_account_datasource",
                 "snowflake_function_sql_resource",
                 "snowflake_iceberg_table_resource",
                 "snowflake_procedure_sql_resource",
@@ -610,6 +664,27 @@ class SnowflakeIacPlugin:
                 "snowflake_table_resource",
             ]
         }
+
+    def explain_plan_failure(
+        self,
+        output: str,
+        contract: Mapping[str, Any],
+        state: Sequence[Mapping[str, Any]],
+    ) -> Optional[UnsupportedBindingError]:
+        """One clean line for a plan that failed one of the module's own checks, else ``None``
+        and the plan's own output is shown.
+
+        One explainer per module, each ``(output) -> refusal or None``. Each matches only its
+        own check's words, so at most one answers and their order does not matter; the first
+        answer is returned. The region check (``snowflake_region.py``) is the first."""
+        from .snowflake_region import explain_region_failure
+
+        explainers = (explain_region_failure,)
+        for explain in explainers:
+            refusal = explain(output or "")
+            if refusal is not None:
+                return refusal
+        return None
 
     def removal_notices(
         self, contract: Mapping[str, Any], removals: Iterable[Tuple[str, str]]
@@ -1711,15 +1786,11 @@ def _emit_governance(
         table=emitted.name if emitted else str((binding.get("location") or {}).get("table") or ""),
         is_table=is_table,
     )
+    where = f"exposes[{_expose_id(exposure) or index}]"
     if emitted is None:
         if spec.grants:
-            _logger.warning(
-                "snowflake: the grants of expose %s are not applied: no relation is "
-                "provisioned for it (a view with no body, or no database and schema).",
-                _expose_id(exposure) or "?",
-            )
+            raise snowflake_governance.unprovisioned_refusal(exposure, index, spec)
         return
-    where = f"exposes[{_expose_id(exposure) or index}]"
     _claim_relation(claimed, binding.get("location"), where, spec.empty)
     if spec.empty:
         return

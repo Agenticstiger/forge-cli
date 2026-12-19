@@ -37,7 +37,9 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
+
+from fluid_build.util.contract import description_text, without_masked_text
 
 LOG = logging.getLogger(__name__)
 
@@ -45,6 +47,14 @@ LOG = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Leaf payloads
 # ---------------------------------------------------------------------------
+
+
+class StandardVersions(NamedTuple):
+    """The standard versions a payload's documents are written in; ``None`` is the
+    exporter's default for that standard."""
+
+    odcs: Optional[str] = None
+    odps: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -166,21 +176,32 @@ class CatalogPublicationPayload:
         cls,
         contract: Mapping[str, Any],
         classifications: Optional[Mapping[str, List[str]]] = None,
+        *,
+        versions: Optional[StandardVersions] = None,
     ) -> "CatalogPublicationPayload":
         """Build the canonical payload from a raw FLUID contract dict.
 
-        Renders the FLUID YAML, the ODPS v1.0.0 spec, and one ODCS
-        v3.1 contract per expose — all best-effort: if a renderer
-        explodes (typically because the contract is malformed enough
-        that conversion fails), we log a warning and leave that spec
-        as ``None`` rather than aborting.
+        Renders the FLUID YAML, the Bitol ODPS spec, and one ODCS contract
+        per expose, all best-effort: if a renderer explodes (typically
+        because the contract is malformed enough that conversion fails), we
+        log a warning and leave that spec as ``None`` rather than aborting.
+
+        The standards are written in the exporters' default versions unless
+        ``versions`` names others: a registrar whose catalog reads only some
+        versions asks for one of those, so a change of default cannot change
+        what it sends.
         """
         classifications = classifications or {}
+        versions = versions or StandardVersions()
+        contract = _without_masked_text(contract)
         product = _build_product(contract)
-        assets = tuple(_build_asset(contract, expose) for expose in contract.get("exposes") or [])
+        assets = tuple(
+            _build_asset(contract, expose, odcs_version=versions.odcs)
+            for expose in contract.get("exposes") or []
+        )
         specs = SpecBundle(
             fluid_yaml=_render_fluid_yaml(contract),
-            odps_yaml=_render_odps_yaml(contract),
+            odps_yaml=_render_odps_yaml(contract, api_version=versions.odps),
         )
         # Normalise classifications to immutable tuples so the payload
         # stays hashable / shareable across threads.
@@ -199,6 +220,18 @@ class CatalogPublicationPayload:
 # ---------------------------------------------------------------------------
 
 
+def _without_masked_text(contract: Mapping[str, Any]) -> Mapping[str, Any]:
+    """``contract`` without the strings a dry run would print masked (see
+    :func:`~fluid_build.util.contract.without_masked_text`), so a publish sends what its dry run
+    shows. One warning says how many were left out, never which."""
+    from fluid_build.providers._export_safety import report_left_out
+
+    dropped = [0]
+    kept = without_masked_text(contract, dropped)
+    report_left_out("the contract a catalog is sent (text the redactor masks)", dropped[0])
+    return kept
+
+
 def _build_product(contract: Mapping[str, Any]) -> ProductPayload:
     metadata = contract.get("metadata") or {}
     owner_raw = metadata.get("owner") or {}
@@ -211,7 +244,7 @@ def _build_product(contract: Mapping[str, Any]) -> ProductPayload:
     return ProductPayload(
         product_id=str(contract.get("id") or contract.get("name") or "unknown"),
         name=str(contract.get("name") or contract.get("id") or ""),
-        description=str(contract.get("description") or ""),
+        description=description_text(contract.get("description")),
         domain=str(contract.get("domain") or "").strip(),
         layer=str(metadata.get("layer") or ""),
         product_type=str(metadata.get("productType") or ""),
@@ -221,7 +254,12 @@ def _build_product(contract: Mapping[str, Any]) -> ProductPayload:
     )
 
 
-def _build_asset(contract: Mapping[str, Any], expose: Mapping[str, Any]) -> AssetPayload:
+def _build_asset(
+    contract: Mapping[str, Any],
+    expose: Mapping[str, Any],
+    *,
+    odcs_version: Optional[str] = None,
+) -> AssetPayload:
     if not isinstance(expose, Mapping):
         # Defensive — schema validation should catch this earlier, but
         # the canonical layer must never raise on bad input. Return a
@@ -250,7 +288,7 @@ def _build_asset(contract: Mapping[str, Any], expose: Mapping[str, Any]) -> Asse
         platform=platform,
         location=location,
         schema=schema,
-        odcs_yaml=_render_odcs_yaml(contract, expose_id),
+        odcs_yaml=_render_odcs_yaml(contract, expose_id, version=odcs_version),
         upstreams=upstreams,
     )
 
@@ -259,30 +297,72 @@ def _build_column(col: Mapping[str, Any]) -> ColumnPayload:
     return ColumnPayload(
         name=str(col.get("name") or ""),
         native_type=str(col.get("type") or "string"),
-        description=str(col.get("description") or ""),
+        description=description_text(col.get("description")),
         required=bool(col.get("required") or False),
     )
+
+
+def _published_contract(contract: Mapping[str, Any]) -> Dict[str, Any]:
+    """The contract as a catalog may hold it: builds by allow-list, every other block without
+    what names or holds a credential or a connection (``providers/_export_safety``).
+
+    A catalog is a metadata store. A build's connection (host, user, password, a URL with
+    userinfo) is how the pipeline reaches its source, not metadata about the product, and the
+    contract may hold a resolved value there.
+    """
+    from fluid_build.providers._export_safety import (
+        DROP,
+        carried_builds,
+        report_left_out,
+        strip_internal,
+    )
+
+    dropped = [0]
+    out: Dict[str, Any] = {}
+    for key, value in dict(contract).items():
+        if key in ("builds", "build"):
+            # ``build`` is the singular form older contracts write; it is held to the same list.
+            kept_builds = carried_builds(value, dropped)
+            if kept_builds:
+                out[key] = (
+                    kept_builds[0] if key == "build" and isinstance(value, Mapping) else kept_builds
+                )
+            continue
+        # The block is read under its own key, as a nested one is: a ``location`` in it is no
+        # binding's, and the key itself is held to the rule too.
+        reduced = strip_internal({key: value}, dropped)
+        if reduced is not DROP and key in reduced:
+            out[key] = reduced[key]
+    report_left_out("the FLUID spec a catalog holds", dropped[0])
+    return out
 
 
 def _render_fluid_yaml(contract: Mapping[str, Any]) -> Optional[str]:
     try:
         import yaml as _yaml
 
-        # ``dict(contract)`` defends against ``Mapping`` subclasses that
-        # PyYAML's default representer doesn't know about.
-        return _yaml.safe_dump(dict(contract), sort_keys=False)
+        return _yaml.safe_dump(_published_contract(contract), sort_keys=False)
     except Exception as exc:  # noqa: BLE001
         LOG.warning("Failed to render FLUID YAML for canonical payload: %s", exc)
         return None
 
 
-def _render_odps_yaml(contract: Mapping[str, Any]) -> Optional[str]:
+def _render_odps_yaml(
+    contract: Mapping[str, Any], *, api_version: Optional[str] = None
+) -> Optional[str]:
     try:
         import yaml as _yaml
 
         from fluid_build.providers.odps_standard import OdpsStandardProvider
 
-        odps_dict = OdpsStandardProvider().render(dict(contract))
+        provider = OdpsStandardProvider()
+        if api_version and api_version != provider.api_version:
+            from fluid_build.providers.odps_standard.validation import load_schema
+
+            # The provider's documented per-instance override of its version.
+            provider.api_version = api_version
+            provider.schema = load_schema(api_version)
+        odps_dict = provider.render(dict(contract))
         return _yaml.safe_dump(odps_dict, sort_keys=False)
     except Exception as exc:  # noqa: BLE001
         LOG.warning(
@@ -292,7 +372,9 @@ def _render_odps_yaml(contract: Mapping[str, Any]) -> Optional[str]:
         return None
 
 
-def _render_odcs_yaml(contract: Mapping[str, Any], expose_id: str) -> Optional[str]:
+def _render_odcs_yaml(
+    contract: Mapping[str, Any], expose_id: str, *, version: Optional[str] = None
+) -> Optional[str]:
     if not expose_id:
         return None
 
@@ -318,7 +400,7 @@ def _render_odcs_yaml(contract: Mapping[str, Any], expose_id: str) -> Optional[s
 
         from fluid_build.providers.odcs import OdcsProvider
 
-        odcs_dict = OdcsProvider().render(dict(contract), expose_id=expose_id)
+        odcs_dict = OdcsProvider(version=version).render(dict(contract), expose_id=expose_id)
         return _yaml.safe_dump(odcs_dict, sort_keys=False)
     except Exception as exc:  # noqa: BLE001
         LOG.warning(
@@ -346,6 +428,7 @@ def payload_from_single_asset(
 
 
 __all__ = [
+    "StandardVersions",
     "OwnerPayload",
     "ColumnPayload",
     "LineageEdge",

@@ -38,7 +38,7 @@ import shutil
 import stat
 import tarfile
 from pathlib import Path
-from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.util.release_record import (  # the record's names, which callers read here too
     RELEASE_INDEX,
@@ -194,6 +194,9 @@ def refusal(
     could not seal it. ``--release-to`` is checked too (``_release_publish.refusal``)."""
     from . import _release_publish
 
+    unsigned = _sign_refusal(release_dir, opts)
+    if unsigned:
+        return unsigned
     remote = _release_publish.refusal(opts.release_to, release_dir, opts.release_to_require)
     if remote:
         return remote
@@ -249,6 +252,38 @@ def refusal(
                 _deploy_targets.load(opts.deploy_targets, external)
         except ReleaseError as exc:
             return str(exc)
+    return None
+
+
+def _sign_refusal(release_dir: Optional[Path], opts: st.ShipOptions) -> Optional[str]:
+    """Why ``--sign`` cannot sign this run's release, or ``None``: asked before any stage runs
+    (the options, cosign on PATH, a key cosign takes), so a refusal never follows a run that
+    could have been refused. What only cosign can say at signing time (its version, the
+    Sigstore services) fails the run at the seal, and publishes nothing."""
+    named = {"--sign-key": opts.sign_key, "--signing-config": opts.signing_config}
+    for flag, value in named.items():
+        if value is not None and not opts.sign:
+            return f"{flag} needs --sign: it says how --sign signs the release"
+        if value is not None and not value.strip():
+            return f"{flag} is empty, so it names nothing (an unset variable?)"
+    if not opts.sign:
+        return None
+    if release_dir is None:
+        return "--sign signs the release this run seals, and it seals none: add --release-dir DIR"
+    if opts.release_to:
+        return (
+            "--sign and --release-to cannot be combined yet: --release-to does not upload "
+            "release.json.sigstore.json, so the release it publishes would be unsigned. "
+            "Leave out --release-to and publish the folder yourself, or leave out --sign"
+        )
+    from . import _release_receipt
+
+    try:
+        _release_receipt.sign_ready(opts.sign_key)
+    except _release_receipt.ReceiptError as exc:
+        return str(exc)
+    if opts.signing_config is not None and not Path(opts.signing_config).is_file():
+        return "--signing-config is not a file"
     return None
 
 
@@ -671,10 +706,13 @@ def publish(
     provenance: Mapping[str, Any],
     with_plan: bool,
     external: Sequence[Any] = (),
+    sign: Optional[Callable[[Path], None]] = None,
 ) -> None:
     """Fill ``staging`` (its reports are already there), write the index last and
     rename it to ``release_dir``. On any error nothing is renamed. ``external``: the
-    files ``identity`` names under ``external`` (``_release_lock.ExternalArtifact``)."""
+    files ``identity`` names under ``external`` (``_release_lock.ExternalArtifact``).
+    ``sign`` (:func:`signer`): also sign the index, into the bundle beside it, before the
+    rename; a signing failure publishes nothing."""
     try:
         _copy(root / st.BUNDLE_PATH, staging / "bundle.tgz")
         _write_bundle_provenance(root, staging, release_dir, identity["bundle"]["manifest_digest"])
@@ -696,15 +734,37 @@ def publish(
         )
         if os.path.lexists(release_dir):  # appeared while the run ran
             raise ReleaseError(f"{release_dir} appeared while the run ran")
+        if sign is not None:
+            sign(staging / RELEASE_INDEX)
         os.rename(staging, release_dir)
     except OSError as exc:
         raise ReleaseError(f"cannot publish {release_dir}: {exc.strerror or exc}") from None
 
 
+def signer(opts: st.ShipOptions) -> Optional[Callable[[Path], None]]:
+    """What ``--sign`` does to the index before the release is renamed into place, or ``None``:
+    signs ``release.json`` with cosign (``opts.sign_key``, else keyless; ``opts.signing_config``
+    names another Sigstore) and turns a refusal into a :class:`ReleaseError`."""
+    if not opts.sign:
+        return None
+
+    def sign(index: Path) -> None:
+        from . import _release_signature
+
+        try:
+            _release_signature.sign_release(index, opts.sign_key, opts.signing_config)
+        except _release_signature.SigningRefused as exc:
+            raise ReleaseError(str(exc)) from None
+
+    return sign
+
+
 def unpublish(staging: Path) -> None:
-    """A staging directory that will not be renamed holds no release index."""
-    with contextlib.suppress(OSError):
-        (staging / RELEASE_INDEX).unlink()
+    """A staging directory that will not be renamed holds no release index, and no signature of
+    one."""
+    for name in (RELEASE_INDEX, f"{RELEASE_INDEX}.sigstore.json"):
+        with contextlib.suppress(OSError):
+            (staging / name).unlink()
 
 
 def gates(records: Sequence[report.StageRecord]) -> List[Dict[str, Any]]:
