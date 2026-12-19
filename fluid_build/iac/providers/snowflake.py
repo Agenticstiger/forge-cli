@@ -1494,6 +1494,16 @@ def _cluster_by(properties: Mapping[str, Any]) -> List[str]:
     return [validate_ident(str(col)) for col in raw]
 
 
+def _warehouse_type() -> str:
+    """The type of the warehouse :func:`_emit_warehouse` writes: STANDARD, whose size and
+    auto-suspend apply. Written, not left to the provider: a warehouse created without a
+    type takes the account's default, and where that is ADAPTIVE the size and the
+    auto-suspend are not kept (measured: no size, no auto-suspend, and the warehouse
+    running). Provider 2.25 sends STANDARD itself today. One place, so a later choice of
+    type per warehouse changes it here."""
+    return "STANDARD"
+
+
 def _emit_warehouse(
     resources: Dict[str, Any],
     loc: Mapping[str, Any],
@@ -1514,7 +1524,8 @@ def _emit_warehouse(
     Sizing knobs are deliberately absent: ``bindingLocation`` has no size
     field (``additionalProperties: false``), and the RFC schedules warehouse
     sizing for v2. The defaults suspend aggressively so a dedicated warehouse
-    does not bill while idle.
+    does not bill while idle. The type is written too (:func:`_warehouse_type`),
+    since the size and the auto-suspend apply only to the type that has them.
     """
     if not placement.warehouse_owned:
         return
@@ -1525,6 +1536,7 @@ def _emit_warehouse(
         safe_ident(f"{cid}_wh_{warehouse}"),
         {
             "name": warehouse,
+            "warehouse_type": _warehouse_type(),
             "warehouse_size": "XSMALL",
             "auto_suspend": 60,
             # The v2 provider models tri-state booleans as strings.
