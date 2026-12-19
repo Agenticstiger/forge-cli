@@ -8,7 +8,7 @@ The type table itself, FLUID column type to SQL type per dbt adapter, is
 too. This module holds what the dbt engine judges with it: the adapter a build's project
 targets (:func:`adapter_for_build`, :func:`build_platform`), the issues ``fluid validate``
 and ``fluid generate transformation`` raise for a build (:func:`engine_issues`), the
-decimals a model cannot type as declared (:func:`refuse_decimal_arguments`), and the
+arguments a model cannot type as declared (:func:`refuse_type_arguments`), and the
 columns whose declared type truncates decimals (:func:`precision_warnings`).
 
 Call sites reach these functions, and the table's, through module attribute access
@@ -101,20 +101,20 @@ def precision_warnings(contract: Mapping[str, Any], build: Mapping[str, Any]) ->
     return out
 
 
-def refuse_decimal_arguments(
-    expose_id: Any, columns: Iterable[Any], adapter: Optional[str]
-) -> None:
-    """Raise ``ValueError`` naming each of an expose's columns that is a decimal whose
-    arguments ``adapter`` cannot take (:func:`~fluid_build.util.type_table.decimal_argument_problem`). The dbt engine
-    calls this where it writes the columns' types into the SQL (a skeleton model's
-    casts, a model contract's ``data_type``), so a build that writes none is not held
-    to it."""
+def refuse_type_arguments(expose_id: Any, columns: Iterable[Any], adapter: Optional[str]) -> None:
+    """Raise ``ValueError`` naming each of an expose's columns that declares arguments
+    ``adapter``'s type cannot take (:func:`~fluid_build.util.type_table.argument_problem`):
+    a decimal's on every adapter, a length or a time's fractional-second digits where the
+    adapter's limits are known (Snowflake's), so a model types a column as the table the
+    Snowflake emitter writes does. The dbt engine calls this where it writes the columns'
+    types into the SQL (a skeleton model's casts, a model contract's ``data_type``), so a
+    build that writes none is not held to it."""
     problems: List[str] = []
     for col in columns:
         if not isinstance(col, Mapping) or not col.get("name"):
             continue
         declared = str(col.get("type", "string"))
-        problem = type_table.decimal_argument_problem(declared, adapter)
+        problem = type_table.argument_problem(declared, adapter)
         if problem is not None:
             problems.append(
                 f"column {col['name']!r} is declared {declared!r}, {problem[0]}. {problem[1]}"
@@ -312,10 +312,9 @@ def unmapped_column_types(
     Judged only where the project types columns (:func:`writes_column_types`, and a governed
     BigQuery table's model, which a contract types by default), and only
     for the exposes the build writes (:func:`_written_exposes`), less those bound to a
-    warehouse other than the adapter's. Not judged: Snowflake (its mapping is held as it
-    is), and an engine naming an adapter forge writes no profile for (``dbt-postgres``,
-    ``dbt-glue``): its project is typed with the platform's table, and :func:`engine_issues`
-    warns about that instead. BigQuery's types come from its IaC emitter, so only a spelling that emitter
+    warehouse other than the adapter's. Not judged: an engine naming an adapter forge writes
+    no profile for (``dbt-postgres``, ``dbt-glue``): its project is typed with the platform's
+    table, and :func:`engine_issues` warns about that instead. BigQuery's types come from its IaC emitter, so only a spelling that emitter
     refuses and its table lacks counts. The messages name the expose, the column, the
     declared type and the adapter, and nothing else of the contract.
     """
@@ -323,7 +322,7 @@ def unmapped_column_types(
     if named and named not in PROFILE_TARGET_ADAPTERS:
         return []
     adapter = adapter_for_build(build, contract)
-    if adapter == "snowflake" or adapter not in type_table.ADAPTERS:
+    if adapter not in type_table.ADAPTERS:
         return []
     typed = writes_column_types(build, model_contracts=model_contracts)
     messages: List[str] = []
@@ -367,11 +366,13 @@ def _unmapped_columns(expose: Mapping[str, Any], adapter: str) -> List[str]:
             continue
         if adapter == "bigquery" and type_table.bigquery_type(declared) is not None:
             continue
+        hint = type_table.unmapped_hint(declared, adapter)
         messages.append(
             f"exposes[{_shown(expose_id)}] column '{_shown(col['name'])}' has type "
             f"'{_shown(declared)}', which dbt on {adapter} does not map: it would become "
             f"{type_table.fallback_type(adapter)!r}. Declare a FLUID type with the same meaning "
-            "(string, integer, float, decimal(p,s), boolean, date, timestamp) instead."
+            "(string, integer, float, decimal(p,s), boolean, date, timestamp) instead"
+            + (f": {hint}." if hint else ".")
         )
     return messages
 
