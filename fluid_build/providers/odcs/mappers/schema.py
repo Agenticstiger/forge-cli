@@ -38,6 +38,8 @@ import re
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from fluid_build.util.contract import description_text
+
 from ..versions import DEFAULT_VERSION, at_least
 from .base import (
     ExportCtx,
@@ -88,8 +90,9 @@ def _schema_object_to_expose(
         "exposeId": expose_id,
         "version": odcs.get("version", "1.0.0"),
     }
-    if schema_object.get("description"):
-        expose["description"] = schema_object["description"]
+    text = description_text(schema_object.get("description"))
+    if text:
+        expose["description"] = text
 
     # The binding is *not* built here. ``physicalType`` alone says only what
     # kind of object this is — a "table" exists on every warehouse there is —
@@ -178,8 +181,9 @@ def _property_to_field(prop: Mapping[str, Any]) -> Dict[str, Any]:
                 }
             )
         )
-    if prop.get("description"):
-        fld["description"] = prop["description"]
+    text = description_text(prop.get("description"))
+    if text:
+        fld["description"] = text
     consumed = _read_native_slots(prop, fld)
     # ``businessName`` is first-class on BOTH sides — ODCS v3.1.0
     # SchemaProperty.businessName and FLUID $defs/column.businessName — so map
@@ -565,8 +569,9 @@ def _describe_schema_object(
     physical_name = pt.get("physical_name") or _binding_object_name(expose)
     if physical_name:
         schema_object["physicalName"] = physical_name
-    if expose.get("description"):
-        schema_object["description"] = expose["description"]
+    text = description_text(expose.get("description"))
+    if text:
+        schema_object["description"] = text
     if grain:
         schema_object["dataGranularityDescription"] = grain
 
@@ -766,8 +771,9 @@ def _field_to_property(
         if options:
             prop["logicalTypeOptions"] = options
 
-    if fld.get("description"):
-        prop["description"] = fld["description"]
+    text = description_text(fld.get("description"))
+    if text:
+        prop["description"] = text
 
     # required: ODCS default is False. Emit True whenever the field is
     # required. Otherwise emit an explicit ``required: false`` in two cases so

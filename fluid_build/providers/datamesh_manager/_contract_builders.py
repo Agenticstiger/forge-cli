@@ -152,8 +152,9 @@ def _build_data_contract_odcs(
                 "name": f.get("name", f.get("id", "unnamed")),
                 "logicalType": _odcs_logical_type(f.get("type", "string")),
             }
-            if f.get("description"):
-                prop["description"] = f["description"]
+            text = description_text(f.get("description"))
+            if text:
+                prop["description"] = text
             if f.get("required") is not None:
                 prop["required"] = bool(f["required"])
             if f.get("primaryKey") or f.get("primary_key"):
@@ -371,8 +372,9 @@ def _build_data_contract_dcs(
                 continue
             fname = f.get("name", f.get("id", "unnamed"))
             fdef: Dict[str, Any] = {"type": f.get("type", "string")}
-            if f.get("description"):
-                fdef["description"] = f["description"]
+            text = description_text(f.get("description"))
+            if text:
+                fdef["description"] = text
             if f.get("required") is not None:
                 fdef["required"] = bool(f["required"])
             if f.get("sensitivity"):

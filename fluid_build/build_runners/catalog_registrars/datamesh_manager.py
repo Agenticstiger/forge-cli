@@ -46,6 +46,7 @@ from fluid_build.api.catalog_publication import (
     StandardVersions,
 )
 from fluid_build.providers.datamesh_manager._contract_body import entropy_contract_body
+from fluid_build.util.contract import description_text
 
 from ._request_plan import PlannedPublish, PlannedRequest, RequestRecorder, empty_catalog_answer
 from ._standard_versions import at_versions
@@ -678,9 +679,9 @@ class DataMeshManagerRegistrar(PlannedPublish, CatalogRegistrar):
             asset_id = expose.get("exposeId") or expose.get("name") or expose.get("id")
             if not asset_id:
                 continue
-            desc = expose.get("description") or ""
+            desc = description_text(expose.get("description"))
             if desc:
-                description_by_asset[str(asset_id)] = str(desc)
+                description_by_asset[str(asset_id)] = desc
             title = expose.get("title") or expose.get("name") or ""
             if title:
                 display_by_asset[str(asset_id)] = str(title)

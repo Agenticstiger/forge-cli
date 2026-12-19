@@ -38,6 +38,7 @@ from fluid_build.util.contract import (
     builds_to_canonical_input_ports,
     consumes_to_canonical_ports,
     contract_id_collision,
+    description_text,
     expose_contract_id,
     expose_contract_id_for_ref,
     kind_to_dmm_type,
@@ -1007,7 +1008,7 @@ class DataMeshManagerProvider(_PublishFlowMixin, BaseProvider):
             port: Dict[str, Any] = {
                 "id": expect.get("id", str(uuid.uuid4())),
                 "name": expect.get("name") or expect.get("id", "input"),
-                "description": expect.get("description", ""),
+                "description": description_text(expect.get("description")),
             }
             provider = self._extract_provider(expect)
             if provider:
@@ -1042,7 +1043,7 @@ class DataMeshManagerProvider(_PublishFlowMixin, BaseProvider):
             port: Dict[str, Any] = {
                 "id": expose_id,
                 "name": expose.get("name") or expose.get("title") or expose_id,
-                "description": expose.get("description", ""),
+                "description": description_text(expose.get("description")),
             }
 
             # Lifecycle status from expose (default to "active")

@@ -437,7 +437,17 @@ def _imported_contract() -> Dict[str, Any]:
     expose = contract["exposes"][0]
     expose["odcs_passthrough"] = {"custom_properties": custom}
     expose["odps_passthrough"] = {"custom_properties": custom}
+    expose["description"] = {
+        "purpose": "Visits at the door",
+        "customProperties": [{"property": "dbPassword", "value": _ODD}],
+    }
     column = expose["contract"]["schema"][0]
+    column["description"] = {
+        "purpose": "Visit number",
+        "authoritativeDefinitions": [
+            {"type": "wiki", "url": f"postgresql://reader:{_ODD}@db.library.example/branch"}
+        ],
+    }
     column["odcs_passthrough"] = {"custom_properties": custom}
     column["quality"] = [
         {
@@ -608,7 +618,7 @@ def test_the_invariant_sees_a_masked_value_when_one_is_sent() -> None:
     """Fails once on purpose: the check above is not vacuous."""
     from fluid_build.build_runners.catalog_registrars._request_plan import PlannedRequest
 
-    leaking = PlannedRequest(
+    carrying = PlannedRequest(
         step=1,
         method="PUT",
         path="/api/x",
@@ -616,4 +626,4 @@ def test_the_invariant_sees_a_masked_value_when_one_is_sent() -> None:
         body={"password": "zz-library-pw-55"},  # pragma: allowlist secret
     )
 
-    assert _masked_by_the_dry_run([leaking]) == ["PUT /api/x: body", "PUT /api/x: query api_key"]
+    assert _masked_by_the_dry_run([carrying]) == ["PUT /api/x: body", "PUT /api/x: query api_key"]
