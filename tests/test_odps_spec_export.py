@@ -1136,15 +1136,22 @@ def test_a_dropped_string_is_logged_with_its_path_and_not_its_value(
     assert _SECRET not in messages and "note" not in messages and "postgres" not in messages
 
 
-def test_a_large_string_is_scrubbed_quickly() -> None:
+def test_a_large_string_is_scrubbed_in_time_that_grows_with_its_length() -> None:
     import time
 
     from fluid_build.providers.opds.opds import sanitize
 
-    text = "a:" * 40000
-    started = time.monotonic()
-    sanitize({"note": text})
-    assert time.monotonic() - started < 1.0
+    def cpu_seconds(text: str) -> float:
+        # CPU time: a loaded machine slows the wall clock, not this
+        started = time.process_time()
+        sanitize({"note": text})
+        return time.process_time() - started
+
+    small = cpu_seconds("a:" * 10_000)
+    large = cpu_seconds("a:" * 40_000)
+    # Four times the text takes about four times as long when the work is linear and about sixteen
+    # times as long when it is quadratic. The floor keeps timer noise on a fast machine out of it.
+    assert large < 8 * max(small, 0.05), (small, large)
 
 
 def test_the_northwind_lab_contract_keeps_its_description() -> None:
