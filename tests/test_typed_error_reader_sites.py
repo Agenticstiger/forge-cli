@@ -796,7 +796,7 @@ def test_a_secrets_row_prints_a_line_break_in_a_field_indented_under_its_label(c
 def test_a_registered_secret_with_a_crlf_is_masked_before_the_line_endings_change():
     from fluid_build.observability.secret_redactor import redact_secret_text, register_secret
 
-    secret = "s3cr3tLINE1\r\nLINE2tail9"
+    secret = "s3cr3tLINE1\r\nLINE2tail9"  # pragma: allowlist secret
     register_secret(secret)
     err = FluidUserError(what=f"bad value {secret}\x1b]0;t\x07", why="w", fix="f", doc="d")
     for text in (str(err), err.detail(), err._render_plain()):
