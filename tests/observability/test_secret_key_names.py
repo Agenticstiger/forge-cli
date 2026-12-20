@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from fluid_build.observability.secret_key_names import (
+    describes_a_flag,
     describes_a_secret,
     is_secret_key,
     is_secret_reference_key,
@@ -420,3 +421,24 @@ def test_a_signed_link_is_told_by_a_parameter_name_that_holds_what_shows_nothing
     name = _hiding("X-Amz-Signature", char)
     assert not publishable(f"https://h.example/p?{name}=" + "ab12" * 8)
     assert publishable(f"https://h.example/p?{_hiding('page', char)}=2")
+
+
+@pytest.mark.parametrize(
+    ("name", "flag"),
+    [
+        ("auth_required", True),
+        ("token_enabled", True),
+        ("tls-auth-enabled", True),
+        ("AUTH_OPTIONAL", True),
+        ("auth_type", False),
+        ("token_ttl", False),
+        ("password", False),
+        ("required", False),
+        ("", False),
+    ],
+)
+def test_describes_a_flag_is_a_secret_word_and_a_flag_word(name: str, flag: bool) -> None:
+    """A command-line flag that says a setting is on or off takes no value of its own."""
+    assert describes_a_flag(name) is flag
+    if flag:
+        assert describes_a_secret(name)

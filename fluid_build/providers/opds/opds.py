@@ -42,13 +42,20 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, unquote_plus
 
 from fluid_build.observability.secret_key_names import (  # noqa: F401  (re-exported)
+    describes_a_flag,
     describes_a_secret,
     is_secret_key,
     is_secret_reference_key,
     plain_key,
+)
+from fluid_build.providers._export_safety import (
+    is_custom_property,
+    is_plain_value,
+    name_forms,
+    pair_parts,
 )
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
 
@@ -482,8 +489,23 @@ _QUERY_PAIR = re.compile(r"(?:^|[?&])([A-Za-z0-9_.\-]{1,64})=")
 
 def _query_names_a_secret(text: str) -> bool:
     """Whether ``text`` is query-string shaped and one of its parameters names a
-    secret (``sv=1&sig=...``): the redactor knows only a long ``sig=`` value."""
-    return " " not in text and any(is_secret_key(n) for n in _QUERY_PAIR.findall(text))
+    secret (``sv=1&sig=...``): the redactor knows only a long ``sig=`` value. A parameter that
+    only describes a secret (``token_type=Bearer``) holds a plain value, or it carries one. Its
+    value runs up to the next parameter, so a credential that holds a ``&`` is read whole."""
+    if " " in text:
+        return False
+    found = list(_QUERY_PAIR.finditer(text))
+    for index, parameter in enumerate(found):
+        name = parameter.group(1)
+        if is_secret_key(name):
+            return True
+        if describes_a_secret(name):
+            stop = found[index + 1].start() if index + 1 < len(found) else len(text)
+            if not is_plain_value(
+                unquote_plus(text[parameter.end() : stop].rstrip(_TRAILING_PUNCTUATION))
+            ):
+                return True
+    return False
 
 
 _ODBC_PASSWORD = re.compile(r"(?i)(?:^|[;\s])(?:pwd|pw|pass)\s*=")
@@ -527,8 +549,6 @@ def _clean_word(word: str) -> str:
 
 #: shlex is quadratic on quote-dense text; above this the word split alone is read.
 _SHLEX_LIMIT = 64 * 1024
-_LABEL_KEYS = ("name", "key", "parametername", "parameterkey", "optionname", "variable", "label")
-_VALUE_KEYS = ("value", "val", "default", "parametervalue")
 
 log = logging.getLogger(__name__)
 
@@ -556,6 +576,38 @@ def _is_secret_flag(arg: Any) -> bool:
     )
 
 
+def _opens_a_flag(item: Any) -> bool:
+    """Whether ``item`` is a flag (``-v``, ``--dry-run``, ``--mode=fast``) and not a value that
+    starts with a dash: what follows the dashes up to an ``=`` reads as a plain label."""
+    if not (isinstance(item, str) and item[:1] == "-"):
+        return False
+    name = item.lstrip("-").split("=", 1)[0]
+    return bool(name) and is_plain_value(name)
+
+
+def _describing_flag_span(items: List[Any], i: int) -> int:
+    """How many items from ``i`` go with a flag that only describes a secret (``--auth-type``,
+    ``--secrets-policy``) and is given a value that is no plain value: its own text when the value
+    is inline (``--secret-source=x``, ``/secret-source:x``), the flag and the item after it
+    otherwise. ``0`` for any other item, and for a flag that holds a plain value or none."""
+    arg = items[i]
+    if not (isinstance(arg, str) and len(arg) > 1 and arg[0] in "-/"):
+        return 0
+    body = arg.lstrip("-/")
+    bare = body.split("=")[0].split(":")[0]
+    if not bare or (arg[0] == "/" and "/" in bare) or not describes_a_secret(bare):
+        return 0
+    if "=" in arg or ":" in arg[1:]:
+        value = body[len(bare) + 1 :]
+        return 0 if is_plain_value(value) else 1
+    following = items[i + 1] if i + 1 < len(items) else None
+    if following is None or describes_a_flag(bare):  # a switch takes no value of its own
+        return 0
+    if is_plain_value(following) or _opens_a_flag(following):
+        return 0
+    return 2
+
+
 def _carries_a_credential_inline(arg: Any) -> bool:
     """``-pSECRET`` (mysql's attached password) and ``-uuser:secret`` / ``--user=u:secret``
     (curl's credential), which have no separate value token."""
@@ -572,7 +624,8 @@ def _argv_without_secrets(items: List[Any]) -> List[Any]:
     """``items`` without a secret flag and its value (``--password X`` and ``--token=X``
     go whole). Only an item that starts with ``-`` or ``/`` is read as a flag; every other
     item stays, whatever its type. A ``-u`` or ``--user`` value holding ``:`` is a
-    credential (``curl -u user:secret``)."""
+    credential (``curl -u user:secret``). A flag that only describes a secret
+    (``--auth-type oauth``) keeps a plain value and goes with any other."""
     out: List[Any] = []
     i = 0
     while i < len(items):
@@ -588,6 +641,10 @@ def _argv_without_secrets(items: List[Any]) -> List[Any]:
         if _is_secret_flag(item):
             inline = "=" in item or ":" in item[1:]
             i += 1 if inline else 2
+            continue
+        span = _describing_flag_span(items, i)
+        if span:
+            i += span
             continue
         out.append(item)
         i += 1
@@ -648,9 +705,30 @@ def _left_out(path: str, what: str) -> Any:
     return _DROP
 
 
-def _lowered(mapping: Mapping[Any, Any]) -> Dict[str, Any]:
-    """The string keys of ``mapping`` in plain lower case: a full-width ``ｎａｍｅ`` is ``name``."""
-    return {plain_key(k).lower(): v for k, v in mapping.items() if isinstance(k, str)}
+def _pair_values_to_drop(mapping: Mapping[Any, Any]) -> List[Any]:
+    """The keys that hold the values of ``mapping`` when it is a ``{name, value}`` pair that names a
+    secret, or describes one and holds a value that is no plain value, and its values are not
+    environment placeholders alone. Empty when it is no such pair."""
+    names, value_keys = pair_parts(mapping)
+    values = [mapping[key] for key in value_keys]
+    if not (names and values):
+        return []
+    forms = [form for name in names for form in name_forms(name)]
+    holds_a_secret = any(is_secret_key(form) for form in forms) or (
+        any(describes_a_secret(form) for form in forms)
+        and not all(is_plain_value(v) for v in values)
+    )
+    only_placeholders = all(isinstance(v, str) and _ENV_PLACEHOLDER.fullmatch(v) for v in values)
+    return value_keys if holds_a_secret and not only_placeholders else []
+
+
+def _key_is_a_secret(forms: Iterable[str], item: Any) -> bool:
+    """Whether a dict key, read in each of its ``forms``, names a secret, or describes one and holds
+    a value that is no plain value (``auth_type: oauth`` is kept, ``token_provider: <token>`` is
+    not): the shared rule of ``_export_safety``."""
+    return any(is_secret_key(form) for form in forms) or (
+        any(describes_a_secret(form) for form in forms) and not is_plain_value(item)
+    )
 
 
 def sanitize(value: Any, path: str = "") -> Any:
@@ -672,12 +750,13 @@ def sanitize(value: Any, path: str = "") -> Any:
             return _left_out(path, "a string")
         return text
     if isinstance(value, Mapping):
-        lowered = _lowered(value)
-        label = next((lowered[k] for k in _LABEL_KEYS if isinstance(lowered.get(k), str)), None)
-        paired = next((lowered[k] for k in _VALUE_KEYS if k in lowered), None)
-        if label is not None and any(k in lowered for k in _VALUE_KEYS) and is_secret_key(label):
-            if not (isinstance(paired, str) and _ENV_PLACEHOLDER.fullmatch(paired)):
-                return _left_out(path, "a name and value pair")
+        secret_values = _pair_values_to_drop(value)
+        if secret_values:
+            _left_out(path, "a name and value pair")
+            if is_custom_property(value):
+                return _DROP  # a name without its value is no pair
+            # A definition that holds a pair beside other keys keeps them and loses the values.
+            value = {k: v for k, v in value.items() if k not in secret_values}
         out: Dict[Any, Any] = {}
         for key, item in value.items():
             here = f"{path}.{key}" if path else str(key)
@@ -686,15 +765,16 @@ def sanitize(value: Any, path: str = "") -> Any:
                 if _scrub_text(key) != key or _text_is_a_secret(key):
                     _left_out(here, "a key")
                     continue
-                # A key that describes a secret (``auth_type``) holds a label: a block or a list
-                # under one is left out, as the shared rule leaves it (``_export_safety``).
-                if is_secret_key(key) or (
-                    isinstance(item, (Mapping, list, tuple)) and describes_a_secret(key)
-                ):
+                # A key that describes a secret (``auth_type``) holds a plain value (a flag, a number,
+                # a date or a label): anything else is left out, as the shared rule leaves it
+                # (``_export_safety``). The key is read in every form the shared rule reads it in
+                # (percent-escapes decoded, compatibility forms folded).
+                forms = name_forms(key)
+                if _key_is_a_secret(forms, item):
                     if not (isinstance(item, str) and _ENV_PLACEHOLDER.fullmatch(item)):
                         _left_out(here, "a secret key")
                         continue
-                elif is_secret_reference_key(key):
+                elif any(is_secret_reference_key(form) for form in forms):
                     if _looks_like_reference(item):
                         out[key] = item
                     else:

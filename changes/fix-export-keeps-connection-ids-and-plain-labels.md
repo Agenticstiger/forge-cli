@@ -23,14 +23,28 @@
   something comes from (`required`, `optional`, `enabled`, `count`, `rate`, `total`, `limit`,
   `ttl`, `type`, `kind`, `mode`, `method`, `scheme`, `algorithm`, `format`, `provider`, `level`,
   `policy`, `source`, `strategy` and a few like them) says something about a secret and holds
-  none, so it stays when its value is a flag, a number or a label; a block or a list under such
-  a key is left out as before. The rules for values still apply to what it holds, a signed link is
-  still told by its signature parameter, and every key that names a secret (`password`, `token`,
-  `token_value`, `password_hash`, `api_key`) is left out as before.
+  none, so it stays when its value is a flag, a number, a date or a plain label: up to 64
+  characters of words of letters and digits joined by `-`, `_`, `.`, `/` or a space (`oauth`,
+  `HS256`, `rotate-90d`, `AWS Secrets Manager`). A word of letters ends in at most three digits
+  (`oauth2`, `x509`) and a word may open with digits (`90d`, `2fa`), but no word holds digits
+  inside its letters (`s3cr3t`), and three words of digits in a row (`1234-5678-9012-3456`) are
+  no label; the standard names that hold digits inside (`k8s`, `argon2id`, `A256GCM`,
+  `secp256k1`) are listed. A number written as text (`-1`, `0.95`, `95%`), a duration (`PT26H`,
+  `1h30m`) and a date or a moment (`2026-12-31`, `2026-12-31T23:59:59Z`) stay too. A random
+  token, a run of hex, an encoded credential, a password with a symbol in it (`Hunter2!Summer`),
+  a URL, a placeholder or a sentence under such a key is left out, as is a block or a list. A
+  label and value pair and a URL parameter of such a name are held to the same rule in every
+  export, and the Linux Foundation ODPS export reads a command-line flag and a query written as
+  text the same way: `--auth-type oauth` stays, `--secret-source s3cr3tP4ss` goes with its
+  value. A secret of letters alone, or of one word and up to three digits (`hunter2`), cannot be
+  told from a label by its shape and stays. The rules for values still apply to what it holds, a
+  signed link is still told by its signature parameter, and every key that names a secret
+  (`password`, `token`, `token_value`, `password_hash`, `api_key`) is left out as before.
 - **A key that names a secret is recognised however it is spelled.** The rules that read a key
   by its words, the rules for a connection block and a location, and the Linux Foundation ODPS
   sanitiser now read a key in a plain form: full-width letters and other compatibility forms are
   their plain letters, an accent is its letter, and an invisible character (a zero width space,
-  a soft hyphen) or a combining mark inside a word is not there. The key itself is never
+  a soft hyphen) or a combining mark inside a word is not there. The sanitiser also decodes a
+  percent-escape in a key (`%70assword`), as the other rules did. The key itself is never
   changed, so an ordinary key that is not ASCII (`café_total`, a Japanese column name) is
   written as it was, and a key in plain ASCII reads as before.
