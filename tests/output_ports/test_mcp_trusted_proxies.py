@@ -37,6 +37,8 @@ from ._fixtures import make_expose, write_customer_csv  # noqa: E402
 from .test_cli_list_and_doctor import _make_demo  # noqa: E402
 from .test_extensibility_and_runtime import _free_port, _running_http_server  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 TOKEN = "test-shared-token-not-a-secret"
 CERT_HEADERS = {"X-Client-CN": "C0001", "X-Client-Fingerprint": "ab12cd34"}
 

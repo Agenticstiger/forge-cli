@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict
 
@@ -623,6 +624,17 @@ def _topics(document: Dict[str, Any]) -> Dict[str, str]:
     return {e["exposeId"]: e["binding"]["location"]["topic"] for e in document["exposes"]}
 
 
+#: An ODPS 4.2 document names the data contract of each data access profile by a ``$ref``
+#: into its own product (``#/product/contract/<profile>``): the specification's own reference,
+#: no fragment reference left unresolved.
+_ODPS_CONTRACT_REF = re.compile(r'"\$ref":\s*"#/product/contract/[^"]*"')
+
+
+def _holds_fragment_ref(written: str) -> bool:
+    """Whether ``written`` still holds a ``$ref`` once the ODPS 4.2 contract references are out."""
+    return "$ref" in _ODPS_CONTRACT_REF.sub("", written)
+
+
 _OVERLAYS = {
     # The overlay takes one field from a fragment.
     "binding": (
@@ -676,7 +688,7 @@ def test_every_entry_point_applies_an_overlay_composed_from_fragments(
     assert main(["generate", "artifacts", str(path), "--env", "prod", "--out", str(out)]) == 0
     written = "\n".join(p.read_text("utf-8") for p in out.rglob("*") if p.is_file())
     assert "orders.prod.events" in written and "orders.dev.events" not in written
-    assert "$ref" not in written
+    assert not _holds_fragment_ref(written)
 
 
 def test_validate_checks_what_an_overlay_fragment_holds(
@@ -792,7 +804,7 @@ def test_generate_artifacts_reads_a_split_contract_whole_without_an_env(
     out = tmp_path / "artifacts"
     assert main(["generate", "artifacts", str(path), "--out", str(out)]) == 0
     written = "\n".join(p.read_text("utf-8") for p in out.rglob("*") if p.is_file())
-    assert "orders.dev.events" in written and "$ref" not in written
+    assert "orders.dev.events" in written and not _holds_fragment_ref(written)
 
 
 # ── where a value was written (draft 25) ───────────────────────────────

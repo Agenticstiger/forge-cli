@@ -33,6 +33,8 @@ from unittest.mock import patch
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 
 def _make_args(contract_path: str, *, mode: str = "dry-run", dry_run_flag: bool = False):
     """Build a minimal argparse Namespace that drives apply.run to the

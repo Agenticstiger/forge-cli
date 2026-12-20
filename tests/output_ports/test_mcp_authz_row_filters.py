@@ -45,6 +45,8 @@ from fluid_build.output_ports.mcp._handlers import (  # noqa: E402
 
 from .test_identity_isolation import _client_info, _request_context  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 EU = "group:eu-analysts@northwind.example"
 T1 = "group:tenant-t1@northwind.example"
 EVERYONE = "group:all-staff@northwind.example"

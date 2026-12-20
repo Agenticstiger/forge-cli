@@ -1,7 +1,7 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""The vendored ODPS v4.1 schema is the upstream file, byte for byte.
+"""The vendored ODPS v4.1 and v4.2 schemas are the upstream files, byte for byte.
 
 ``opds-schema-v4.1.0.json`` is a copy of ``source/schema/odps.json`` from
 github.com/Open-Data-Product-Initiative/v4.1 at commit
@@ -9,6 +9,9 @@ github.com/Open-Data-Product-Initiative/v4.1 at commit
 representations"). A hand edit, or a copy of another revision, changes the hash
 and fails here; re-vendor the file and update the hash and the provenance in
 ``validator.py`` together.
+
+``opds-schema-v4.2.0.json`` is the file the specification publishes at
+https://opendataproducts.org/v4.2/schema/odps.json, fetched on 2026-12-18.
 """
 
 from __future__ import annotations
@@ -48,3 +51,39 @@ def test_provenance_names_the_upstream_commit() -> None:
 
     assert _UPSTREAM_COMMIT in (validator.__doc__ or "")
     assert _UPSTREAM_SHA256 in (validator.__doc__ or "")
+
+
+_SCHEMA_4_2 = Path(fluid_build.__file__).parent / "providers" / "opds" / "opds-schema-v4.2.0.json"
+_UPSTREAM_4_2_URL = "https://opendataproducts.org/v4.2/schema/odps.json"
+_UPSTREAM_4_2_SHA256 = (
+    "c34b7f0f6083384c1fd461649b31b7330504cbce97915f5bb820a5ebe37aee19"  # pragma: allowlist secret
+)
+
+
+def test_vendored_4_2_schema_is_the_upstream_file() -> None:
+    assert hashlib.sha256(_SCHEMA_4_2.read_bytes()).hexdigest() == _UPSTREAM_4_2_SHA256
+
+
+def test_vendored_4_2_schema_has_the_shapes_the_exporter_writes() -> None:
+    defs = json.loads(_SCHEMA_4_2.read_text(encoding="utf-8"))["$defs"]
+    assert defs["DataAccess"]["required"] == ["default"]
+    assert defs["DataAccessItem"]["required"] == ["outputPortType"]
+    assert defs["ContractProfileCollection"]["required"] == ["default"]
+    assert {"JSONL", "Parquet"} <= set(defs["DataAccessItem"]["properties"]["format"]["enum"])
+    assert defs["DataAccessItem"]["properties"]["compression"]["enum"] == ["none", "gzip", "zstd"]
+    assert defs["Contract"]["properties"]["type"]["enum"] == ["ODCS", "DCS"]
+
+
+def test_provenance_names_the_4_2_url_and_hash() -> None:
+    from fluid_build.providers.opds import validator
+
+    assert _UPSTREAM_4_2_URL in (validator.__doc__ or "")
+    assert _UPSTREAM_4_2_SHA256 in (validator.__doc__ or "")
+
+
+def test_the_exporter_writes_the_url_the_specification_publishes_each_schema_at() -> None:
+    from fluid_build.providers.opds.opds import ODPS_4_1_SCHEMA_URL
+    from fluid_build.providers.opds.versions import schema_url
+
+    assert schema_url("4.1") == ODPS_4_1_SCHEMA_URL
+    assert schema_url("4.2") == _UPSTREAM_4_2_URL

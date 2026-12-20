@@ -4,11 +4,13 @@
 """``fluid generate artifacts`` — pipeline stage 3.
 
 Fanout wrapper that takes a stage-1 bundle (.tgz) and emits catalog-ready
-artifacts (ODCS, ODPS-Bitol, ODPS v4.1 (Linux Foundation), schedule DAGs, policy
+artifacts (ODCS, ODPS-Bitol, ODPS (Linux Foundation), schedule DAGs, policy
 bindings, Spark job configs, PySpark schema modules, the contract's custom
 scaffold) into a single directory with a unified MANIFEST.json. ``opds`` is
-the Open Data Product Specification v4.1 key; the bare ``odps``
-emit key is a deprecated alias that resolves to ``opds``. Delegates all
+the Open Data Product Specification (Linux Foundation) key; the bare ``odps``
+emit key is a deprecated alias that resolves to ``opds``. Each standard is written at its
+newest version unless ``--odps-lf-version``, ``--odps-bitol-version`` or
+``--odcs-version`` says another. Delegates all
 emission to existing per-format commands; orchestration lives in
 ``fluid_build.forge.core.artifact_fanout``.
 
@@ -27,6 +29,7 @@ from pathlib import Path
 from typing import Optional
 
 from fluid_build.attribution.keys import environment_from_args
+from fluid_build.cli import _standards_versions
 from fluid_build.cli._common import CLIError, check_output_folders
 from fluid_build.cli.console import cprint
 from fluid_build.observability.tracing import traced_stage as _traced_stage
@@ -64,18 +67,20 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "artifacts",
         help=(
-            "Fanout bundle → catalog artifacts (ODCS, ODPS v4.1 as opds, ODPS-Bitol, schedule, "
+            "Fanout bundle → catalog artifacts (ODCS, ODPS as opds, ODPS-Bitol, schedule, "
             "policies, Spark job configs, PySpark schemas, custom scaffold)"
         ),
         description=(
             "Stage-3 of the 11-stage pipeline. Reads a Phase-2 bundle and emits "
-            "ODCS per-port, ODPS-Bitol, ODPS v4.1 (Linux Foundation), schedule DAGs, "
+            "ODCS per-port, ODPS-Bitol, ODPS (Linux Foundation), schedule DAGs, "
             "compiled policy bindings, each forge Spark build's job.json (the "
             "bytes OpenTofu uploads) and the files the contract's "
             "extensions.customScaffold block generates into <out>/, with a unified "
             "MANIFEST.json hashed over every emitted file. ``opds`` is the "
-            "Open Data Product Specification v4.1 (Linux Foundation) key; the bare ``odps`` emit key is a "
-            "deprecated alias that resolves to ``opds``."
+            "Open Data Product Specification (Linux Foundation) key; the bare ``odps`` emit key is a "
+            "deprecated alias that resolves to ``opds``. Each standard is written at its newest "
+            "version unless --odps-lf-version, --odps-bitol-version or --odcs-version says "
+            "another."
         ),
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -113,7 +118,7 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
             "extensions.customScaffold block generates (needs "
             "data-product-forge[custom-scaffold]; it runs the bundles' templates, so name "
             "it where they are trusted). ``odps`` is accepted as a deprecated "
-            "alias of ``opds`` (the Open Data Product Specification v4.1 target). "
+            "alias of ``opds`` (the Open Data Product Specification target). "
             "Default: every key but pyspark-schema and custom-scaffold. "
             "``dbt`` is NOT a valid emit key — dbt projects are execution artifacts "
             "(see `fluid generate speed-transformation`)."
@@ -155,6 +160,7 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     from fluid_build.util.airflow_task_flags import add_task_flags
 
     add_task_flags(p)
+    _standards_versions.add_arguments(p)
     p.add_argument(
         "--allow-scaffold-on-change-request",
         action="store_true",
@@ -228,6 +234,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     bundle_path = Path(args.bundle)
     out_dir = Path(args.out)
     manifest_path = Path(args.manifest) if args.manifest else None
+    # A version no exporter writes is refused before anything is read, cleared or written.
+    standards = _standards_versions.requested(args)
 
     if not bundle_path.exists():
         raise CLIError(2, "generate_artifacts_input_missing", {"path": str(bundle_path)})
@@ -252,6 +260,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 # The fanout plans the --task-* flags with the contract's taskRunner blocks, as
                 # ``generate schedule`` does, before it writes or clears anything.
                 task_flags=args,
+                standards=standards,
                 # A temporary --env bundle records no location; the DAGs still
                 # run the contract that was given.
                 source_path=None if fanout_input == bundle_path else bundle_path,

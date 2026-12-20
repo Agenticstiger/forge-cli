@@ -22,7 +22,10 @@ from fluid_build.cli._common import CLIError
 from fluid_build.forge.core.apply_modes import ApplyMode, is_maintain, parse_mode
 from tests.build_runners.spark.test_local import STUB, local_contract, wait_for
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="local runs are POSIX only")
+pytestmark = [
+    pytest.mark.skipif(sys.platform == "win32", reason="local runs are POSIX only"),
+    pytest.mark.usefixtures("in_a_scratch_directory"),
+]
 
 LOG = logging.getLogger("test")
 PRODUCT = "commerce.orders-stream"

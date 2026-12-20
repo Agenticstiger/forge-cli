@@ -19,6 +19,8 @@ from fluid_build.cli import build_parser
 from fluid_build.cli.apply import run as apply
 from fluid_build.cli.plan import run as plan
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 LOG = logging.getLogger("test")
 DIGEST = (
     "2760a0773de8c4efe5fa50cfad792eaf77fcfae74586947187d84a038a346eed"  # pragma: allowlist secret
