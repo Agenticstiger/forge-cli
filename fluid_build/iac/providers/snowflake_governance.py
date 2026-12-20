@@ -28,6 +28,12 @@ The rules are the ones the other clouds follow (:mod:`fluid_build.iac.column_acc
 role that owns the table and the build that writes it keep reading what they wrote (unless
 they hold a covered role), and a restriction never grants access.
 
+Every role a grant, mask or row filter names must exist: the module reads it with
+``data.snowflake_account_roles`` (:func:`role_checks`), and the plan fails, before any change,
+when ``SHOW ROLES`` does not return that exact name. A grant to a missing role would fail half
+way through an apply, and a mask or filter naming one would cover nobody, so the column or the
+rows would stay readable to the readers the contract meant to restrict.
+
 Principals are logical and resolve to roles through ``binding.principals``; a binding with none
 takes a principal written ``role:<NAME>`` as that role (:func:`~fluid_build.iac.principals.resolve_principal`), the reading
 ``fluid verify`` uses to check the result. Membership is ``IS_ROLE_IN_SESSION``: a role that
@@ -57,7 +63,18 @@ import struct
 import unicodedata
 import zlib
 from dataclasses import dataclass
-from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from ...policy.compiler import SnowflakePermissionError, snowflake_table_privileges
 from ...providers._access_grants import read_grant_scope
@@ -113,6 +130,8 @@ class MaskSpec:
     policy: str
     column_type: str
     body: str
+    #: The roles the policy covers.
+    roles: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -123,6 +142,8 @@ class RowPolicySpec:
     arguments: Tuple[Tuple[str, str], ...]
     columns: Tuple[str, ...]
     body: str
+    #: The roles a filter names.
+    roles: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -134,6 +155,16 @@ class ExposeGovernance:
     @property
     def empty(self) -> bool:
         return not (self.grants or self.masks or self.row_policy)
+
+    @property
+    def roles(self) -> Tuple[str, ...]:
+        """Every role a grant, mask or row filter of the expose names."""
+        named = {grant.role for grant in self.grants}
+        for mask in self.masks:
+            named.update(mask.roles)
+        if self.row_policy is not None:
+            named.update(self.row_policy.roles)
+        return tuple(sorted(named))
 
 
 # ── names and SQL text ─────────────────────────────────────────────────
@@ -703,6 +734,7 @@ def _compile_masks(
                 policy=_policy_name(MASK_PREFIX, table, column, f"{table}.{column}.{column_type}"),
                 column_type=column_type,
                 body=body,
+                roles=tuple(sorted(deny_roles.union(*by_rule.values()))),
             )
         )
     return tuple(out)
@@ -859,6 +891,7 @@ def _compile_row_filter(
         arguments=arguments,
         columns=columns,
         body=body,
+        roles=tuple(sorted(set(everyone))),
     )
 
 
@@ -978,6 +1011,130 @@ def emit_governance(
             }
 
 
+#: The role a ``snowflake_account_roles`` data source looks for is among the rows it read. Its
+#: ``like`` pattern is the role's name with each backslash doubled (Snowflake's LIKE reads a
+#: backslash as its escape character), so the name is the pattern with them undoubled. ``%``
+#: and ``_`` in a name match other roles too, and the pattern is not case sensitive: the
+#: condition compares exact names. It holds no contract text.
+_ROLE_FOUND = (
+    "contains(flatten([for row in self.account_roles : row.show_output[*].name]), "
+    r'replace(self.like, "\\\\", "\\"))'
+)
+
+
+#: The words every role check's message carries, by which :func:`missing_role_failure` tells a
+#: failed check from any other error on the data source (a refused sign-in, a network error).
+ROLE_NOT_FOUND = "SHOW ROLES returns no role of that exact name"
+
+
+def _role_check_key(cid: str, role: str) -> str:
+    """The data source's name: the role folded to what an OpenTofu name holds (ASCII letters,
+    digits and ``_``; a character such as ``²`` is a letter or digit to Python, not to OpenTofu),
+    with a digest of the role whenever folding changed it. A name taken all the same (a role
+    written as another's folded name and digest) is numbered on by :func:`role_checks`."""
+    text = f"{cid}_role_{role}"
+    folded = safe_ident("".join(c if c.isascii() else "_" for c in text))
+    if folded == text:
+        return folded
+    return f"{folded}_{hashlib.sha256(role.encode('utf-8')).hexdigest()[:8]}"
+
+
+def role_checks(cid: str, roles: Collection[str]) -> Dict[str, Any]:
+    """The ``data`` sub-tree that checks every role in ``roles`` exists: one
+    ``snowflake_account_roles`` per role, whose postcondition fails the plan when ``SHOW ROLES``
+    returns no role of that exact name. ``SHOW ROLES`` lists the roles the role running the plan
+    may see, so a role hidden from it fails the same way, with a message that says both."""
+    checks: Dict[str, Any] = {}
+    for role in sorted(set(roles)):
+        key = taken = _role_check_key(cid, role)
+        # A role can be named like another's folded name and digest: number it on.
+        number = 2
+        while key in checks:
+            key, number = f"{taken}_{number}", number + 1
+        checks[key] = {
+            "like": role.replace("\\", "\\\\"),
+            "lifecycle": {
+                "postcondition": [
+                    {
+                        "condition": tofu_ref(_ROLE_FOUND),
+                        "error_message": (
+                            "A grant, column restriction or row filter in the contract names "
+                            f"the Snowflake role {role}, and {ROLE_NOT_FOUND}: "
+                            "the role does not exist, or the role running fluid apply cannot "
+                            "see it. Create the role, or correct its name in the contract (an "
+                            "unquoted name is stored upper case; a quoted one keeps its case), "
+                            "and run fluid apply again."
+                        ),
+                    }
+                ]
+            },
+        }
+    return {"snowflake_account_roles": checks} if checks else {}
+
+
+#: An error ``tofu`` printed as text, not as a JSON line (as ``tofu plan`` without ``-json``).
+_HUMAN_ERROR_RE = re.compile(r"(?m)^[\s│|]*Error:\s")
+
+
+def _errors(output: str) -> Iterator[Optional[Mapping[str, Any]]]:
+    """Each error in ``tofu -json`` output: its diagnostic, or ``None`` for an error that has
+    none (an error event without a diagnostic, or an error printed as text)."""
+    for _match in _HUMAN_ERROR_RE.finditer(output or ""):
+        yield None
+    for line in (output or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        diagnostic = event.get("diagnostic")
+        if isinstance(diagnostic, dict) and diagnostic.get("severity") == "error":
+            yield diagnostic
+        elif event.get("@level") == "error":
+            yield None
+
+
+def _role_not_found(diagnostic: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """The detail of a failed role check (:func:`role_checks`), or ``None`` for any other
+    error."""
+    if diagnostic is None:
+        return None
+    snippet = diagnostic.get("snippet")
+    context = str(snippet.get("context") or "") if isinstance(snippet, dict) else ""
+    detail = str(diagnostic.get("detail") or "").strip()
+    if context.startswith("data.snowflake_account_roles.") and ROLE_NOT_FOUND in detail:
+        return detail
+    return None
+
+
+def missing_role_failure(output: str) -> Optional[UnsupportedBindingError]:
+    """The refusal for a plan that stopped on :func:`role_checks` and on nothing else, or
+    ``None``. ``output`` is what ``tofu plan -json`` printed: each diagnostic is one JSON line,
+    and a failed role check is one whose context is a ``snowflake_account_roles`` data source.
+    Its detail is the message :func:`role_checks` wrote, which names the role and the fix.
+    When the plan reported any other error too (Snowflake refused a read, another check
+    failed), an explanation that named only the roles would hide it: the caller shows the
+    whole output, redacted."""
+    found: List[str] = []
+    for error in _errors(output):
+        detail = _role_not_found(error)
+        if detail is None:
+            return None
+        found.append(detail)
+    if not found:
+        return None
+    return _refusal(
+        "role-missing",
+        " ".join(dict.fromkeys(found)),
+        "Nothing was changed. Create each role named above, or correct its name in the "
+        "contract, then run fluid apply again.",
+    )
+
+
 # ── validate ───────────────────────────────────────────────────────────
 
 
@@ -1072,6 +1229,7 @@ __all__ = [
     "GrantSpec",
     "MASK_PREFIX",
     "MaskSpec",
+    "ROLE_NOT_FOUND",
     "ROW_FILTER_PREFIX",
     "RowPolicySpec",
     "binding_refusals",
@@ -1083,9 +1241,11 @@ __all__ = [
     "grants_select_only",
     "has_snowflake_expose",
     "raw_grant_refusals",
+    "role_checks",
     "emit_governance",
     "governed_clash",
     "is_governed",
+    "missing_role_failure",
     "shared_table_refusal",
     "unprovisioned_refusal",
     "validate_snowflake_governance",

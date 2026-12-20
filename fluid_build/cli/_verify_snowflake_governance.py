@@ -27,6 +27,14 @@ only when the contract declares what it checks, read on the verify connection:
   apply does not create (one without a body, which its build, such as dbt, creates), or when
   the tags cannot be read.
 
+A fifth row, ``covered_roles``, is a notice and never fails ``fluid verify``: for each role a
+column restriction or row filter covers, ``IS_ROLE_IN_SESSION`` tells whether the identity
+running verify holds it (directly, through the role hierarchy or as a secondary role). One that
+does reads the masked values and the filtered rows, and so does a build or a table owner that
+runs as it: what such a build writes downstream is masked or filtered too, and readers of the
+new table get no exemption back. The row warns; it is not checked when a principal names no
+role or the session cannot be read.
+
 Policies are checked by kind and state (``INFORMATION_SCHEMA.POLICY_REFERENCES``), not by
 name: the contract declares that a column is masked or a table filtered, not what the policy
 is called. Reads follow terraform-provider-snowflake and SnowDDL, which read the same
@@ -396,6 +404,56 @@ def _row_access_dimension(policies: _Policies, filters: int) -> Dict[str, Any]:
     }
 
 
+# -- covered roles ------------------------------------------------------------------------
+
+
+def _covered_roles(expose: Mapping[str, Any]) -> Dict[str, Set[str]]:
+    """``{role: the policy.authz keys that cover it}`` for the expose's masks and filters."""
+    binding = expose.get("binding")
+    binding = binding if isinstance(binding, Mapping) else {}
+    covered: Dict[str, Set[str]] = {}
+    for key in ("columnRestrictions", "rowFilters"):
+        for entry in _authz_list(expose, key):
+            principal = entry.get("principal")
+            if not principal:
+                continue
+            for role in _roles(str(principal), binding):
+                covered.setdefault(role, set()).add(key)
+    return covered
+
+
+def _covered_roles_dimension(query: Query, expose: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """Whether this session holds a role the expose's masks or row filters cover: a warning,
+    since a build that runs as such an identity reads, and writes on, what the policies hide."""
+    covered = _covered_roles(expose)
+    if not covered:
+        return None
+    held = []
+    for role in sorted(covered):
+        answer = _read(
+            query, "the session's roles", "SELECT IS_ROLE_IN_SESSION(%s)", [_quoted(role)]
+        )
+        if answer and answer[0] and answer[0][0] is True:
+            held.append(role)
+    if not held:
+        return {
+            "status": "pass",
+            "message": f"this session holds none of the {len(covered)} role(s) the masks and "
+            "row filters cover",
+        }
+    shown = ", ".join(f"{role} ({', '.join(sorted(covered[role]))})" for role in held)
+    return {
+        "status": "warn",
+        "message": f"this session holds {shown}, which the masks or row filters cover: it reads "
+        "masked values and filtered rows, and a build or table owner that runs as this "
+        "identity writes them downstream that way",
+        "warnings": [
+            "Run builds and own tables as a role that no column restriction or row filter "
+            "covers, and grant the covered roles only to the readers the policies are for"
+        ],
+    }
+
+
 # -- tags ---------------------------------------------------------------------------------
 
 
@@ -603,6 +661,21 @@ def _attribution_tags(
 # -- the dimensions -----------------------------------------------------------------------
 
 
+def _not_checked_on_failure(
+    check: Callable[[], Optional[Dict[str, Any]]],
+    shown: Tuple[type, ...] = (GovernanceReadError,),
+) -> Optional[Dict[str, Any]]:
+    """Run a row that never fails ``fluid verify`` on its own (attribution tags are cost keys,
+    the covered-role row a notice): a failure leaves it not checked, with the message of an
+    exception in ``shown`` (which carry no server text) and the class of any other."""
+    try:
+        return check()
+    except shown as exc:
+        return {"status": "skip", "message": f"not checked: {exc}"}
+    except Exception as exc:  # noqa: BLE001 - such a row never fails verify on its own
+        return {"status": "skip", "message": f"not checked: {type(exc).__name__}"}
+
+
 def governance_dimensions(
     query: Query,
     *,
@@ -664,17 +737,21 @@ def governance_dimensions(
     def tags() -> Optional[Dict[str, Any]]:
         if not _declares_governance(contract, expose):
             return None
-        try:
-            return _attribution_tags(query, contract, expose, database, qualified)
-        except GovernanceReadError as exc:
-            return {"status": "skip", "message": f"not checked: {exc}"}
-        except Exception as exc:  # noqa: BLE001 - a tag row never fails verify on its own
-            return {"status": "skip", "message": f"not checked: {type(exc).__name__}"}
+        return _not_checked_on_failure(
+            lambda: _attribution_tags(query, contract, expose, database, qualified)
+        )
+
+    def covered_roles() -> Optional[Dict[str, Any]]:
+        return _not_checked_on_failure(
+            lambda: _covered_roles_dimension(query, expose),
+            shown=(GovernanceReadError, UnresolvedPrincipal),
+        )
 
     attempt("grants", grants)
     attempt("masking_policies", masking)
     attempt("row_access_policy", row_access)
     attempt("tags", tags)
+    attempt("covered_roles", covered_roles)
     for name, dimension in dimensions.items():
         LOG.info("verify_snowflake_governance dimension=%s status=%s", name, dimension["status"])
     return dimensions

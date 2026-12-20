@@ -93,6 +93,7 @@ class FakeSnowflake:
         tags: Optional[List[tuple]] = None,
         owner_in_session: bool = True,
         refuse: Optional[str] = None,
+        session_roles: Optional[set] = None,
     ) -> None:
         self.grants = (
             grants
@@ -113,6 +114,7 @@ class FakeSnowflake:
         )
         self.tags = tags if tags is not None else _tags(CONTRACT)
         self.owner_in_session = owner_in_session
+        self.session_roles = session_roles or set()
         self.refuse = refuse
         self.calls: List[tuple] = []
 
@@ -127,7 +129,11 @@ class FakeSnowflake:
         if sql.startswith("SELECT TAG_NAME"):
             return self.tags
         if sql.startswith("SELECT IS_ROLE_IN_SESSION"):
-            return [(self.owner_in_session,)]
+            role = str((params or [""])[0]).strip('"')
+            owners = {g[5] for g in self.grants if len(g) > 5 and g[1] == "OWNERSHIP"}
+            if role in self.session_roles:
+                return [(True,)]
+            return [(role in owners and self.owner_in_session,)]
         raise AssertionError(f"unexpected statement {sql}")
 
 
@@ -160,6 +166,7 @@ def test_a_table_that_carries_its_governance_passes_every_dimension() -> None:
         "masking_policies": "pass",
         "row_access_policy": "pass",
         "tags": "pass",
+        "covered_roles": "pass",
     }
 
 
@@ -502,7 +509,8 @@ def test_the_owner_role_is_asked_about_as_a_quoted_name() -> None:
     fake = FakeSnowflake(policies=[], owner_in_session=True)
     _dims(fake)
     asked = [params for sql, params in fake.calls if sql.startswith("SELECT IS_ROLE_IN_SESSION")]
-    assert asked == [['"LIBRARY_ADMIN"']]
+    # The owner, for the policy reads; then each role a mask or row filter covers.
+    assert asked == [['"LIBRARY_ADMIN"'], ['"LIBRARY_READER"']]
 
 
 @pytest.mark.parametrize(
@@ -633,3 +641,60 @@ def test_a_tag_row_that_breaks_is_not_checked_never_an_error() -> None:
     with patch.object(gov, "_product_owns_a_schema", side_effect=RuntimeError("packaging")):
         dimension = _dims(FakeSnowflake())["tags"]
     assert dimension == {"status": "skip", "message": "not checked: RuntimeError"}
+
+
+# -- the roles the masks and row filters cover ---------------------------------------------
+
+
+def test_a_session_that_holds_a_covered_role_is_warned_never_failed() -> None:
+    result = _verify(FakeSnowflake(session_roles={"LIBRARY_READER"}))
+    covered = result["dimensions"]["covered_roles"]
+    assert covered["status"] == "warn"
+    assert "LIBRARY_READER (columnRestrictions, rowFilters)" in covered["message"]
+    assert "writes them downstream" in covered["message"]
+    assert covered["warnings"]
+    assert result["status"] == "match"
+    assert result["severity"]["level"] != "CRITICAL"
+
+
+def test_a_session_that_holds_no_covered_role_passes_the_notice() -> None:
+    covered = _dims(FakeSnowflake())["covered_roles"]
+    assert covered == {
+        "status": "pass",
+        "message": "this session holds none of the 1 role(s) the masks and row filters cover",
+    }
+
+
+def test_an_expose_with_no_mask_or_filter_has_no_notice() -> None:
+    contract = _with(exposes__0__policy={"authz": {}})
+    assert "covered_roles" not in _dims(FakeSnowflake(), contract)
+
+
+def test_a_covered_principal_with_no_role_leaves_the_notice_unchecked() -> None:
+    contract = _with(
+        exposes__0__policy={
+            "authz": {"rowFilters": [{"principal": "group:visitors", "where": "branch = 'n'"}]}
+        }
+    )
+    covered = _dims(FakeSnowflake(), contract)["covered_roles"]
+    assert covered["status"] == "skip"
+    assert covered["message"].startswith("not checked: principal 'group:visitors'")
+
+
+def test_a_session_read_that_is_refused_leaves_the_notice_unchecked() -> None:
+    covered = _dims(FakeSnowflake(refuse="SELECT IS_ROLE_IN_SESSION"))["covered_roles"]
+    assert covered == {
+        "status": "skip",
+        "message": "not checked: could not read the session's roles (Snowflake error 2003)",
+    }
+
+
+def test_the_console_shows_the_covered_role_notice_with_its_fix(capsys: Any) -> None:
+    from fluid_build.cli.verify import _render_findings_dimensions
+
+    dims = _dims(FakeSnowflake(session_roles={"LIBRARY_READER"}))
+    _render_findings_dimensions(dims)
+    out = capsys.readouterr().out
+    assert "Roles the masks and row filters cover" in out
+    assert "WARN - this session holds LIBRARY_READER" in out
+    assert "Fix: Run builds and own tables as a role" in out
