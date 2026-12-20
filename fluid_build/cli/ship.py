@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
+from fluid_build._console import _redact_error_str
 from fluid_build._errors import spell
 from fluid_build.util.project_location import project_location
 
@@ -1603,7 +1604,8 @@ def _assume_outputs(
 
 
 def _out(text: str) -> None:
-    sys.stdout.write(_ci_output.oneline(text) + "\n")
+    # Masked first: the plan lines quote the contract's own text and the stage refusals.
+    sys.stdout.write(_ci_output.oneline(_redact_error_str(text)) + "\n")
     sys.stdout.flush()
 
 
