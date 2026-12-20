@@ -110,7 +110,8 @@ def spell(value: Any, indent: Optional[str] = None) -> str:
 
     With ``indent``, a printer that writes a label in front of the text passes the margin the
     text sits at: every line after a line break that holds text starts with it, so contract
-    text cannot start a line at the margin and pose as the next label (see :func:`_shown`).
+    text cannot start a line at the margin and pose as the next label. The text is then masked
+    with the redactor the console uses, even when there is nothing to spell (see :func:`_shown`).
     """
     if indent is not None:
         return _shown(value, indent)
@@ -148,12 +149,17 @@ def _shown(value: Any, indent: str) -> str:
     Text that holds a line break or a character to spell is redacted first, in the strict mode
     log records use, and only then given its margin: a secret that spans a line break (a key
     in PEM form) or a key and its value on two lines would not match once the margin sat
-    between them. Printable text on one line, which is nearly all of it, is returned as given.
+    between them. Printable text on one line, which is nearly all of it, is masked with the
+    redactor the console uses (a registered value shorter than 6 characters is left alone),
+    here and not in the finished text: a panel wraps a long field over rows and pads each
+    row, so a value or a key and its value would not read as one thing.
     """
     raw = str(value)
     plain = raw.replace("\r\n", "\n")
     if plain.isprintable():
-        return plain
+        from .observability.secret_redactor import redact_secret_text
+
+        return redact_secret_text(plain, short_values=False)
     lines = [line for line in _spell_lines(raw).split("\n") if line.strip()]
     first, *rest = lines or [""]
     return "\n".join([first, *(f"{indent}{line}" for line in rest)])
@@ -197,7 +203,9 @@ class FluidUserError(Exception):
 
         ``rich`` is used when available; otherwise plain text. The renderer
         intentionally avoids any cross-cutting state — it returns a string so
-        the caller can route it to stderr, a logger, or a buffer.
+        the caller can route it to stderr, a logger, or a buffer. Each field is masked with the
+        redactor the console uses before it is laid out (see :func:`_shown`), so a caller that
+        writes the text as it is needs no redaction of its own.
         """
         try:
             from rich.console import Console

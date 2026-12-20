@@ -25,6 +25,11 @@
   the remedy of a Lakekeeper secret refusal and of a state encryption key refusal, and the
   `error` of the secrets status for a handoff file, a vault and a Secrets Manager lookup (also
   under `--json`).
+- **The error panel the command line writes to stderr, and the refusal that `fluid import --check`
+  writes, mask registered values and `key=value` secrets.** Each field of a typed error is now
+  masked with the redactor the console uses before the panel lays it out, so a caller that writes
+  the panel as it is needs no redaction of its own and a value the panel wraps over rows is
+  masked as one value.
 
 ### Upgrade notes
 
