@@ -382,6 +382,51 @@ def build_streamable_http_app(
     return _HttpGuard(app, validator=validator, logger=logger, on_authenticated=on_authenticated)
 
 
+class _AccessPathFilter(logging.Filter):
+    """Masks the path of a uvicorn access record, query string included.
+
+    uvicorn passes ``(client, method, full_path, http_version, status)`` as the arguments
+    of the access record; ``full_path`` carries the raw query string. The filter rewrites
+    that argument, so the access line prints masked.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        from fluid_build.observability.secret_redactor import redact_secret_text
+
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            # Each ``name=value`` pair of the query is masked on its own, so a masked value
+            # does not take the parameters after it along.
+            path, sep, query = args[2].partition("?")
+            pairs = "&".join(redact_secret_text(pair) for pair in query.split("&"))
+            masked = redact_secret_text(path) + sep + pairs
+            record.args = (*args[:2], masked, *args[3:])
+        return True
+
+
+def uvicorn_log_config() -> dict[str, Any]:
+    """The uvicorn logging configuration with the redacting filter on each of its handlers.
+
+    The filters sit on the handlers, not on the loggers: uvicorn's loggers do not propagate,
+    and a logger filter does not see the records of its children.
+    """
+    import copy
+
+    from uvicorn.config import LOGGING_CONFIG
+
+    config = copy.deepcopy(LOGGING_CONFIG)
+    config["filters"] = {
+        "redact": {"()": "fluid_build.observability.secret_redactor.SecretRedactingFilter"},
+        "access_path": {"()": "fluid_build._mcp_http._AccessPathFilter"},
+    }
+    for name, handler in config["handlers"].items():
+        # The access template is fixed by uvicorn; its one free-form argument is the path,
+        # masked pair by pair. The shared filter would mask that argument as one text and
+        # drop the parameters that follow a masked one.
+        handler["filters"] = ["access_path"] if name == "access" else ["redact"]
+    return config
+
+
 async def serve_streamable_http(
     server: Any,
     *,
@@ -424,6 +469,7 @@ async def serve_streamable_http(
         host=bind_host,
         port=port,
         log_level="info",
+        log_config=uvicorn_log_config(),
         proxy_headers=False,
         lifespan="on",
         ws="none",

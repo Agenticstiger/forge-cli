@@ -2196,6 +2196,33 @@ def _mask_rendered_message(record: logging.LogRecord) -> None:
         record.args = ()
 
 
+_TEMPLATE_PLACEHOLDER_RE = re.compile(
+    r"%(?:\([^)]*\))?[#0\- +]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[hlL]?[a-zA-Z%]"
+)
+
+
+def _mask_template(template: str) -> str:
+    """Mask a log template while its ``%`` placeholders stay in place.
+
+    Each placeholder is swapped for a plain token, the text is masked, and the placeholders
+    are put back. A template whose masking would consume a placeholder (``password=%s``) is
+    kept as written: its arguments are masked by what they follow instead.
+    """
+    holders = _TEMPLATE_PLACEHOLDER_RE.findall(template)
+    if not holders:
+        return redact_secret_text(template)
+    tokens = [f"PHTOKEN{index}Z" for index in range(len(holders))]
+    parts = iter(tokens)
+    swapped = _TEMPLATE_PLACEHOLDER_RE.sub(lambda _m: next(parts), template)
+    masked = redact_secret_text(swapped)
+    if not all(token in masked for token in tokens):
+        return template
+    originals = iter(holders)
+    for token in tokens:
+        masked = masked.replace(token, next(originals), 1)
+    return masked
+
+
 class SecretRedactingFilter(logging.Filter):
     """Best-effort log filter that scrubs common credential leaks.
 
@@ -2215,6 +2242,10 @@ class SecretRedactingFilter(logging.Filter):
                 record.args = _redact_positional_args(record.args, positional_hits)
             else:
                 record.args = redact_value(record.args)
+            # The template is text too: a registered value or a ``key=value`` pair written
+            # into it is masked, and the placeholders of the arguments are kept.
+            if isinstance(record.msg, str):
+                record.msg = _mask_template(record.msg)
             if _holds_terminal_control(record.msg, record.args):
                 _mask_rendered_message(record)
         elif hasattr(record, "msg"):

@@ -1244,7 +1244,7 @@ def run(args, logger: logging.Logger) -> int:
     except Exception as e:
         logger.error(f"Publish failed: {e}")
         if args.verbose:
-            import traceback
+            from fluid_build._console import print_masked_traceback
 
-            traceback.print_exc()
+            print_masked_traceback()
         return 1

@@ -359,9 +359,9 @@ def run(args: Any, logger: logging.Logger) -> int:
     except Exception as e:
         error(logger, f"Error generating schedule artifacts: {e}")
         if getattr(args, "verbose", False):
-            import traceback
+            from fluid_build._console import print_masked_traceback
 
-            traceback.print_exc()
+            print_masked_traceback()
         return 1
 
 

@@ -78,6 +78,13 @@ def literal_text(text: Any, style: str = "") -> RichText:
     return RichText(_show_controls(str(text)), style=style)
 
 
+def print_masked_traceback() -> None:
+    """Write the traceback of the exception being handled to stderr, with every credential shape masked."""
+    import traceback
+
+    sys.stderr.write(_redact_error_str(traceback.format_exc()))
+
+
 def _redact_error_str(value: Any) -> str:
     """``value`` as text with every credential shape masked, in the shared redactor's marker.
 

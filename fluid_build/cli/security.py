@@ -729,13 +729,32 @@ class ProductionLogger:
         """Remove sensitive data from log context"""
         sanitized: dict[str, Any] = {}
         for key, value in kwargs.items():
-            if any(
-                sensitive in key.lower() for sensitive in ["password", "token", "key", "secret"]
-            ):
+            if self._is_sensitive_key(key):
                 sanitized[key] = "***REDACTED***"
             else:
-                sanitized[key] = value
+                sanitized[key] = self._sanitize_value(value)
         return sanitized
+
+    @staticmethod
+    def _is_sensitive_key(key: Any) -> bool:
+        return any(
+            sensitive in str(key).lower() for sensitive in ["password", "token", "key", "secret"]
+        )
+
+    def _sanitize_value(self, value: Any) -> Any:
+        """Mask a value by its key when it sits in a mapping, and by its text otherwise."""
+        if isinstance(value, dict):
+            return {
+                k: "***REDACTED***" if self._is_sensitive_key(k) else self._sanitize_value(v)
+                for k, v in value.items()
+            }
+        if isinstance(value, (list, tuple)):
+            return type(value)(self._sanitize_value(v) for v in value)
+        if isinstance(value, str):
+            from fluid_build.observability.secret_redactor import redact_secret_text
+
+            return redact_secret_text(value)
+        return value
 
 
 # Global security context

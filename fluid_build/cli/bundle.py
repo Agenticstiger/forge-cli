@@ -35,6 +35,7 @@ from fluid_build.attribution.keys import environment_from_args
 
 from .._console import _redact_error_str
 from ..loader import RefResolutionError, collect_overlay_warnings
+from ..observability.secret_redactor import SecretRedactingFilter
 from ..observability.tracing import traced_stage
 
 COMMAND = "bundle"
@@ -445,6 +446,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     if out == "-":
         _stderr_handler = logging.StreamHandler(sys.stderr)
         _stderr_handler.setFormatter(logging.Formatter("%(message)s"))
+        # The handler is shared by loggers that do not propagate, so the filter sits on it:
+        # the records of every one of them print masked.
+        _stderr_handler.addFilter(SecretRedactingFilter())
         for _lgr in [logging.getLogger(), logger, logging.getLogger("fluid.loader")]:
             for h in list(_lgr.handlers):
                 if getattr(h, "stream", None) is sys.stdout:

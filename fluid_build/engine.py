@@ -607,12 +607,18 @@ class _BufferingHandler(logging.Handler):
     """
 
     def __init__(self, buffer: io.StringIO) -> None:
+        from fluid_build.observability.secret_redactor import SecretRedactingFilter
+
         super().__init__(level=logging.DEBUG)
         self._buffer = buffer
         # Format records inline so the buffer carries the level + message,
         # not the raw record object. Keep it minimal — consumers usually
         # surface this in a UI / API response.
         self.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        # What the buffer holds becomes ``StageResult.stderr`` and the text of an
+        # ``EngineError``: the records are masked at this handler. The exception objects
+        # and the attributes of a record that library callers read stay as they were.
+        self.addFilter(SecretRedactingFilter())
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
@@ -1267,11 +1273,17 @@ async def publish(
         # caller, which we want — that's the timeout signal.
         raise
     except Exception as exc:  # noqa: BLE001 - upstream failure surfacing
+        from fluid_build.observability.secret_redactor import redact_secret_text
+
         log.exception("publish failed")
         return PublishStageResult(
             exit_code=2,
             stdout=stdout_buf.getvalue(),
-            stderr=stderr_buf.getvalue() + f"\n{type(exc).__name__}: {exc}\n",
+            # The exception itself is not changed: the text added to ``stderr`` is masked.
+            stderr=stderr_buf.getvalue()
+            + "\n"
+            + redact_secret_text(f"{type(exc).__name__}: {exc}", short_values=False)
+            + "\n",
         )
     finally:
         stage_logger.setLevel(previous_level)
