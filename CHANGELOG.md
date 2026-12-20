@@ -46,7 +46,8 @@ request, until the release pull request folds them into this file.
 - **`fluid publish --dry-run` lists every request a catalog publish sends.** For the Data Mesh
   Manager (Entropy Data), DataHub and OpenMetadata targets the dry run printed only
   `{"dry_run": true, "valid": true}`. It now prints each request in order: read or write, method,
-  path, query, headers (credentials shown as `<redacted>`) and body, plus `assumes`, `notes` and
+  path, query, headers (a credential header shown as `***REDACTED***`, any other hidden header as
+  `<redacted>`) and body, plus `assumes`, `notes` and
   the lineage edges, in the shape the dry run of the `fluid-command-center` target already prints.
   The dry run is the publish itself run against a recording client, so what it prints is what a
   publish sends, and it opens no connection. A value a request takes from an earlier response
@@ -55,9 +56,10 @@ request, until the release pull request folds them into this file.
   that cannot be planned fails it with the error. The table `fluid publish --dry-run` prints by default
   shows the counts and says that `--format json` lists each request.
 - **`fluid diff --baseline` and `--impact` compare an expose's version, service levels and quality
-  rules.** A rising major version is flagged. A weaker service level (`qos`) is breaking, a stronger
-  one is not; a removed quality rule is breaking and an added one is not. Every other expose field
-  that changed is reported as changed and not compared, never as "no changes".
+  rules.** A rising major version is reported as info, not as breaking. A weaker service level
+  (`qos`) is breaking and a stronger one is not, a removed level is breaking and an added one is
+  not; a removed quality rule is breaking and an added one is not. Every other expose field that
+  changed is reported as changed and not compared, never as "no changes".
 
 ### Changed
 
@@ -179,7 +181,7 @@ request, until the release pull request folds them into this file.
   now (`ERR_CONTRACT_CHECK_FAILED`, a check that did not run), naming the exception's class; its
   message is not shown, since it could quote the contract. A contract with schema errors gets
   no such error: it is not valid already, and its schema errors are the fix.
-- `fluid policy compile` reports a grant it refuses under its own event,
+- `fluid policy compile` reports a Snowflake grant it refuses under its own event,
   `policy_compile_refused`, with the fix, not as `policy_compiler_crashed` with advice to read a
   traceback.
 - `fluid policy-apply` on a Snowflake contract says what `fluid apply` writes there (grants,
@@ -229,7 +231,8 @@ request, until the release pull request folds them into this file.
   one.** `SLA.freshness.maxAgeHours` and the `updateFrequency` dimension come from
   `qos.freshnessSLO` (`PT26H` is 26 hours); only when none is declared do they come from
   the longest wait between two runs of the schedule of the build that writes the port,
-  which is now read where FLUID writes it (`trigger.schedule`), and only for a schedule
+  which is now read where FLUID writes it (the `schedule` or `cron` of the build's
+  `execution.trigger`), and only for a schedule
   that states one wait (a daily or weekly one). No `measurementWindow` is written, an
   objective the export cannot read is kept as written rather than replaced by a guess,
   and only an ISO 8601 duration is labelled as one. A `metadata.sla` that replaces the
@@ -505,8 +508,8 @@ request, until the release pull request folds them into this file.
   stop at the plan, before any change, when the account is in another region. Set the region to the
   account's region (`SELECT CURRENT_REGION()` shows it), remove it, or point
   `SNOWFLAKE_ACCOUNT` at an account in that region.
-- `fluid validate`, `generate iac` and `apply` refuse these Snowflake `binding.location.region`
-  values, which applied before without being checked:
+- `fluid validate`, `plan`, `generate iac` and `apply` refuse these Snowflake
+  `binding.location.region` values, which applied before without being checked:
   - a multi-region or dual-region (`EU`, `US`, `ASIA`, `EUR4`, `NAM4`): no account is in one.
     Write the account's own region. A sovereignty policy that requires the EU jurisdiction is
     still met by any region in the EU.
@@ -530,7 +533,8 @@ request, until the release pull request folds them into this file.
 - `fluid odcs import` now reads an ODCS document's own native fields into FLUID: a
   `classification` in FLUID's sensitivity vocabulary becomes the column's `sensitivity`,
   a single string example, foreign key or synonym becomes a column label, and a plain
-  `{channel, tool: slack}` support entry becomes `metadata.owner.slack`. Only a document
+  `{channel, tool: slack}` support entry becomes `metadata.owner.slack` when the document names a
+  `team` and holds exactly one such entry. Only a document
   `fluid` wrote (it carries the `fluidExtras` property) has its one schema object's plain
   `{role, access: read|write}` entries of `roles` read back as the readers and writers of
   `policy.authz`; the `roles` of a third party's document stay inert, as before, so
@@ -569,16 +573,17 @@ request, until the release pull request folds them into this file.
   next apply: the new policy is created before the old one is dropped. From then on the filter
   reads the right columns, so the rows it shows can change. Check such a filter after the
   upgrade. Masking policies are not affected.
-- A row filter over two or more columns is refused, before `tofu init`, when `tofu` is built for
-  a 32-bit platform (`386`, `arm` or `mips`): the provider lists the columns in an order that
-  holds for 64-bit builds only. Run a 64-bit OpenTofu. When the platform of `tofu` cannot be
+- A row filter over two or more columns is refused, before `tofu init`, when `tofu` is built for a
+  32-bit platform (`386`, `arm`, `mips` or `mipsle`): the provider lists the columns in an order
+  that holds for 64-bit builds only. Run a 64-bit OpenTofu. When the platform of `tofu` cannot be
   read, the machine forge runs on decides: a known 64-bit machine is let through, any other is
   refused. A module applied by hand, without forge, is not checked.
 - A Snowflake `binding.location.region` that the AWS, Azure and GCP region tables do not know
   (`AZURE_USGOVVIRGINIA`, `AZURE_USGOVARIZONA`, `AZURE_QATARCENTRAL`, `AZURE_ITALYNORTH`,
   `AZURE_POLANDCENTRAL`, `AZURE_SPAINCENTRAL` among them) gives a warning, so `fluid validate
-  --strict` and `fluid ship`, which validates strictly, fail on it. Pass `--no-strict`, or leave
-  the region out, until the tables know it.
+  --strict` and `fluid ship`, which validates strictly, fail on it. Run `fluid validate` without
+  `--strict`, pass `--no-strict` to `fluid ship`, or leave the region out, until the tables know
+  it.
 - On `fluidVersion` 0.7.5 or older, write a Snowflake reader or writer the provider cannot map as
   `role:<NAME>`: `binding.principals` needs 0.7.6 or newer.
 - The ODPS v4.1 export no longer writes `SLA.availability.measurementWindow` either.
