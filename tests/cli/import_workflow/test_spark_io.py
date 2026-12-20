@@ -19,6 +19,7 @@ from fluid_build.cli.import_workflow._spark_io import (
     read_job,
     split_table_name,
 )
+from tests._growth_support import assert_linear_growth
 
 
 def job(source: str, *, helpers=None, variables=None, rel: str = "job.py") -> JobFacts:
@@ -766,14 +767,15 @@ def test_a_job_keeps_a_bounded_number_of_reads_and_writes_and_says_so(monkeypatc
 
 
 def test_placeholders_in_the_longest_sql_the_folder_gives_are_found_in_bounded_time():
-    import time
-
     from fluid_build.cli.import_workflow import _spark_io as IO
 
-    for text in ("${" * 2048, "{{" * 2048, "{a" * 2048, "%(a" * 1365):
-        started = time.monotonic()
-        IO._placeholders_to_holes(text, {})
-        assert time.monotonic() - started < 0.5
+    for opening in ("${", "{{", "{a", "%(a"):
+        assert_linear_growth(
+            lambda n, opening=opening: opening * n,
+            lambda text: IO._placeholders_to_holes(text, {}),
+            small=512,
+            rounds=2,
+        )
 
 
 # ── names the SQL does not state, and statements that repeat ──────────

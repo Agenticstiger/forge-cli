@@ -22,6 +22,7 @@ from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.providers import databricks as dbx
 from fluid_build.iac.providers import databricks_retention as ret
 from fluid_build.iac.source import contract_source
+from tests._growth_support import assert_linear_growth
 
 pytestmark = [pytest.mark.unit, pytest.mark.databricks]
 
@@ -399,11 +400,10 @@ class TestJinjaScan:
 
     @pytest.mark.parametrize("opener", ["{{", "{%", "{#", "{% raw %}"])
     def test_a_file_of_unclosed_openers_is_read_quickly(self, opener):
-        import time
-
-        started = time.monotonic()
-        assert ret.sql_config(opener * 200_000) == {}
-        assert time.monotonic() - started < 2.0
+        # The cost may grow with the number of openers, not faster. A ratio, not a time, so a
+        # busy machine that slows both runs alike does not fail it.
+        assert ret.sql_config(opener * 3_125) == {}
+        assert_linear_growth(lambda count: opener * count, ret.sql_config, small=3_125, rounds=2)
 
     def test_tags_comments_and_raw_blocks_are_read_as_the_regexes_did(self):
         text = (

@@ -16,7 +16,6 @@ import decimal
 import json
 import logging
 import re
-import time
 from collections import Counter, defaultdict
 from dataclasses import replace
 from decimal import Decimal
@@ -42,6 +41,7 @@ from fluid_build.profiler import (
 )
 from fluid_build.profiler.bundle import BundleBlock
 from fluid_build.profiler.runner import ExposeSource, ProfileError, profile_exposes
+from tests._growth_support import assert_linear_growth
 from tests.distortion._world import OTHER_SECRET, SECRET
 
 pytestmark = pytest.mark.unit
@@ -1006,13 +1006,24 @@ def test_a_grouping_the_contract_does_not_name_well_is_refused_before_reading(
     ],
 )
 def test_a_scale_past_the_cap_is_refused_before_reading_and_at_once(
-    tmp_path, no_reading, type_name
+    tmp_path, no_reading, monkeypatch, type_name
 ):
-    started = time.perf_counter()
+    # "At once" is that the scale is refused as a number and never used: rounding to it builds
+    # ten to that power, and every cell that is released is rounded. None of that runs, and a
+    # count says so where a time cannot, whatever else the machine is doing.
+    rounded: List[Any] = []
+    for name in ("round_half_away", "perturb_cell", "release_grouping"):
+        real = getattr(_cells, name)
+
+        def spy(*args, _real=real, _name=name, **kwargs):
+            rounded.append(_name)
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(_cells, name, spy)
     refused = _refused(tmp_path, contract(amount_type=type_name))
     assert refused.event == "profile_perturbation_invalid"
     assert "amount" in str(refused)
-    assert time.perf_counter() - started < 2
+    assert rounded == []
 
 
 @pytest.mark.parametrize("type_name", ["decimal", "numeric", "double", "float", "real"])
@@ -3564,8 +3575,21 @@ def test_a_sensitive_column_that_is_not_a_number_to_the_parser_is_withheld_not_r
     assert perturbed.contract_refusals(contract(amount_type=type_name)) == []
 
 
-def test_a_type_written_with_a_very_long_parameter_list_is_read_in_linear_time():
-    started = time.perf_counter()
-    for each in ("(" * 80_000, "decimal(" + "(" * 80_000, "decimal(" + "1" * 80_000 + ")"):
-        perturbed.contract_refusals(contract(amount_type=each))
-    assert time.perf_counter() - started < 1.5
+@pytest.mark.parametrize(
+    "text",
+    [
+        lambda n: "(" * n,
+        lambda n: "decimal(" + "(" * n,
+        lambda n: "decimal(" + "1" * n + ")",
+    ],
+    ids=["open-parentheses", "decimal-open-parentheses", "decimal-long-digits"],
+)
+def test_a_type_written_with_a_very_long_parameter_list_is_read_in_linear_time(text):
+    # The cost may grow with the length of the type, not faster. A ratio, not a time, so a busy
+    # machine that slows both runs alike does not fail it.
+    assert_linear_growth(
+        lambda size: contract(amount_type=text(size)),
+        perturbed.contract_refusals,
+        small=5_000,
+        rounds=2,
+    )

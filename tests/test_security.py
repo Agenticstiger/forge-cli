@@ -245,18 +245,37 @@ class TestProcessManager:
         assert exc.value.event == "operation_timeout"
 
     def test_run_with_timeout_raises_promptly_without_sigalrm(self, monkeypatch):
-        import time
+        """The timeout ends the wait, not the work, and it is the wait the caller asked for.
+
+        Two things are read without a clock: the work is held on an event, so the error has to
+        come while it still runs, and the thread join is given the timeout the caller named.
+        """
+        import threading
 
         monkeypatch.delattr(security_module.signal, "SIGALRM", raising=False)
+        release, finished = threading.Event(), threading.Event()
+        waited: list = []
+        real_join = threading.Thread.join
+
+        def recording_join(self, timeout=None):
+            waited.append(timeout)
+            return real_join(self, timeout)
+
+        monkeypatch.setattr(threading.Thread, "join", recording_join)
+
+        def held() -> None:
+            release.wait(30)  # held until the test lets it go
+            finished.set()
 
         pm = ProcessManager(default_timeout=1)
-        start = time.monotonic()
-        with pytest.raises(FluidCLIError) as exc:
-            pm.run_with_timeout(lambda: time.sleep(5), timeout=1)
-
-        elapsed = time.monotonic() - start
+        try:
+            with pytest.raises(FluidCLIError) as exc:
+                pm.run_with_timeout(held, timeout=1)
+            assert not finished.is_set(), "the call waited for the work to end"
+        finally:
+            release.set()
         assert exc.value.event == "operation_timeout"
-        assert elapsed < 2
+        assert waited == [1], f"the thread was joined with {waited}"
 
 
 class TestGlobalContext:

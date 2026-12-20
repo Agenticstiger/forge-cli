@@ -294,11 +294,18 @@ def test_what_does_not_fold(source, why):
 
 
 def test_hostile_formats_do_not_spend_memory():
-    started = time.monotonic()
-    assert "format field" in _why(_fold("x = '{:>999999999}'.format('a')"))
-    assert "percent format" in _why(_fold("x = '%999999999s' % 'a'"))
-    assert "percent format" in _why(_fold("x = '%*d' % (9, 1)"))
-    assert time.monotonic() - started < 2
+    import tracemalloc
+
+    tracemalloc.start()
+    try:
+        assert "format field" in _why(_fold("x = '{:>999999999}'.format('a')"))
+        assert "percent format" in _why(_fold("x = '%999999999s' % 'a'"))
+        assert "percent format" in _why(_fold("x = '%*d' % (9, 1)"))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    # building either 999,999,999-wide text takes about a gigabyte; the refusals take kilobytes
+    assert peak < 50_000_000, f"folding the formats held {peak:,} bytes at its peak"
 
 
 def test_a_string_over_the_cap_is_refused():
@@ -1094,12 +1101,19 @@ def test_the_first_iterable_of_a_comprehension_is_still_the_outer_name():
 # ── what one scan parses and keeps is bounded ─────────────────────────
 
 
-def test_a_file_with_more_braces_than_a_job_has_is_not_parsed():
+def _no_call(what: str):
+    def refuse(*args, **kwargs):
+        raise AssertionError(f"{what} was called")
+
+    return refuse
+
+
+def test_a_file_with_more_braces_than_a_job_has_is_not_parsed(monkeypatch):
     hostile = ('b = "x"\nc = f"' + "{b}" * 60_000 + '"\n').encode("utf-8")  # 60,000 "{"
-    started = time.monotonic()
-    with pytest.raises(P.SourceUnreadable) as refused:
-        P.parse_module("hostile.py", hostile)
-    assert time.monotonic() - started < 1  # not parsed: the parse of this takes seconds
+    with monkeypatch.context() as patched:
+        patched.setattr(ast, "parse", _no_call("ast.parse"))  # the parse of this takes seconds
+        with pytest.raises(P.SourceUnreadable) as refused:
+            P.parse_module("hostile.py", hostile)
     assert "more than 50,000 '{' characters" in str(refused.value)
     ordinary = ('x = 1\ny = f"{x}-{x}"\nz = {"a": {"b": 1}}\n' * 100).encode("utf-8")
     assert P.parse_module("ordinary.py", ordinary).size == len(ordinary)
@@ -1345,34 +1359,35 @@ def test_a_name_many_files_answer_to_is_looked_up_once(tmp_path):
     assert len(calls) == 1
 
 
-def test_an_enormous_expression_is_described_without_being_unparsed():
-    import time
-
+def test_an_enormous_expression_is_described_without_being_unparsed(monkeypatch):
     source = "x = " + "(" * 150 + "f(" + "a," * 60_000 + ")" + "+1)" * 150 + "\n"
     module = P.parse_module("big.py", source.encode("utf-8"))
     node = module.tree.body[0].value  # type: ignore[attr-defined]
-    started = time.monotonic()
+    monkeypatch.setattr(ast, "unparse", _no_call("ast.unparse"))
     for _ in range(200):
         assert P.snippet(node) == "<expression>"
-    assert time.monotonic() - started < 0.5
 
 
-def test_an_expression_of_a_few_long_lines_is_not_unparsed_to_be_described():
-    import time
-
+def test_an_expression_of_a_few_long_lines_is_not_unparsed_to_be_described(monkeypatch):
     row = ",".join(
         "a" for _ in range(3000)
     )  # 30 lines of 6 KB: neither many lines nor one wide one
     source = "x = f(\n" + ",\n".join([row] * 30) + ")\n"
     module = P.parse_module("wide.py", source.encode("utf-8"))
     node = module.tree.body[0].value  # type: ignore[attr-defined]
-    started = time.monotonic()
-    assert P.snippet(node) == "<expression>"  # about 200 nodes are counted, not 90,000 unparsed
-    assert time.monotonic() - started < 0.2
-    started = time.monotonic()
-    for _ in range(1000):
-        assert P.snippet(node) == "<expression>"  # and the answer is kept
-    assert time.monotonic() - started < 0.2
+    visits = []
+    real_children = ast.iter_child_nodes
+    monkeypatch.setattr(
+        ast, "iter_child_nodes", lambda current: visits.append(current) or real_children(current)
+    )
+    with monkeypatch.context() as patched:
+        patched.setattr(ast, "unparse", _no_call("ast.unparse"))
+        assert P.snippet(node) == "<expression>"  # about 200 nodes are counted, not 90,000 unparsed
+        counted = len(visits)
+        assert 0 < counted < 1000
+        for _ in range(1000):
+            assert P.snippet(node) == "<expression>"  # and the answer is kept
+    assert len(visits) == counted, f"the nodes were counted again: {len(visits)} visits"
     text = "x = '" + "q" * 5000 + "'\n"  # one long string: the text counts, not the nodes
     assert P.snippet(P.parse_module("s.py", text.encode()).tree.body[0].value) == "<expression>"  # type: ignore[attr-defined]
     small = P.parse_module("t.py", b"x = spark.table('db.orders').where(a > 1)\n")

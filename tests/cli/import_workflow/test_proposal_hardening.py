@@ -23,6 +23,7 @@ from fluid_build.cli.import_workflow._proposal import (
 )
 from fluid_build.cli.import_workflow.pyspark import PySparkImporter
 from fluid_build.schema_manager import FluidSchemaManager
+from tests._growth_support import assert_linear_growth
 
 
 def write(root: Path, files: Dict[str, str]) -> None:
@@ -1112,25 +1113,39 @@ def test_a_script_name_is_looked_up_once_however_many_tasks_submit_it(tmp_path, 
 
 
 def test_ten_thousand_products_that_share_a_name_are_numbered_in_linear_time():
-    import time
-
     from fluid_build.cli.import_workflow._proposal import _Names, _unique
 
-    taken = _Names()
-    taken.add("a-2")  # a name the numbering would reach is skipped
-    started = time.monotonic()
-    names = [_unique("a", taken, "-") for _ in range(10_000)]
-    assert time.monotonic() - started < 2.0
+    def number(count: int) -> List[str]:
+        taken = _Names()
+        taken.add("a-2")  # a name the numbering would reach is skipped
+        return [_unique("a", taken, "-") for _ in range(count)]
+
+    assert_linear_growth(lambda count: count, number, small=100, rounds=2)
+    names = number(10_000)
     assert len(set(names)) == 10_000 and names[0] == "a" and names[1] == "a-3"
 
 
-def test_one_long_argument_is_not_read_to_its_end():
-    import time
+def test_one_long_argument_is_not_read_to_its_end(monkeypatch):
+    """The rules read what an argument shows; an argument too long to read whole is not given to
+    them, so the one call they get is for the short argument after it."""
+    from fluid_build.cli.import_workflow import _redact
 
-    started = time.monotonic()
+    read: List[str] = []
+    real = _redact._Words.show
+
+    def counted(self, text):
+        read.append(text)
+        return real(self, text)
+
+    monkeypatch.setattr(_redact._Words, "show", counted)
     shown = safe_args(["a b " * 50_000, "--x"])
-    assert time.monotonic() - started < 1.0
+    assert read == ["--x"], f"{len(read)} texts were read, the longest of {max(map(len, read))}"
     assert len(shown[0]) <= 200 and shown[1] == "--x"
+
+
+def test_one_long_argument_costs_what_it_takes_to_clean_it_and_no_more():
+    """What is done to the argument before it is set aside grows with it, not faster."""
+    assert_linear_growth(lambda n: ["a b " * n, "--x"], safe_args, small=3_125, rounds=2)
 
 
 # ── the streams a build describes ─────────────────────────────────────────────────────

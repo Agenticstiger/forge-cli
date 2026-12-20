@@ -14,6 +14,7 @@ import pytest
 from fluid_build.cli.import_workflow._airflow_dags import Dag, ModuleDags, read_dags
 from fluid_build.cli.import_workflow._fold import Folder
 from fluid_build.cli.import_workflow._pysource import parse_module
+from tests._growth_support import assert_linear_growth
 
 
 def dags(source: str, *, operators: Optional[Dict[str, str]] = None) -> ModuleDags:
@@ -825,15 +826,18 @@ def test_a_command_too_long_to_fold_is_said_not_dropped():
     assert submits[0].script is None and "longer than" in submits[0].why
 
 
-def test_a_jinja_field_that_never_closes_costs_a_bounded_look_ahead():
-    import time
-
+@pytest.mark.parametrize("opening", ["{{", "{% ", "{# "])
+def test_a_jinja_field_that_never_closes_costs_a_bounded_look_ahead(opening):
+    """The cost grows with the text, not faster: each opening looks ahead a bounded way (1,000
+    characters), so the small text is longer than that."""
     from fluid_build.cli.import_workflow import _airflow_dags as A
 
-    for text in ("{{" * 2048, "{% " * 1365, "{# " * 1365):
-        started = time.monotonic()
-        A._shell_commands(text, {})
-        assert time.monotonic() - started < 0.5
+    assert_linear_growth(
+        lambda n: opening * n,
+        lambda text: A._shell_commands(text, {}),
+        small=512,
+        rounds=2,
+    )
 
 
 @pytest.mark.parametrize(
@@ -901,13 +905,15 @@ def test_a_jinja_template_stands_where_the_script_goes_when_an_argument_follows_
 
 
 def test_an_unclosed_quote_costs_a_pass_over_the_text_not_one_per_line():
-    import time
-
     from fluid_build.cli.import_workflow import _airflow_dags as A
 
-    started = time.monotonic()
+    assert_linear_growth(
+        lambda lines: "'" + "\n" * lines,
+        lambda text: A._shell_commands(text, {}),
+        small=250,
+        rounds=2,
+    )
     assert A._shell_commands("'" + "\n" * 3999, {}) == []
-    assert time.monotonic() - started < 0.2
     assert A._shell_commands("echo a\n'oops\nstill open", {}) == [["echo", "a"]]
 
 

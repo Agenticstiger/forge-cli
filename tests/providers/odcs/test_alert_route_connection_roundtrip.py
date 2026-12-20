@@ -24,6 +24,7 @@ from fluid_build.api.catalog_publication import _published_contract
 from fluid_build.providers._export_safety import DROP, strip_internal
 from fluid_build.providers.odcs import OdcsProvider
 from fluid_build.schema_manager import FluidSchemaManager
+from tests._growth_support import assert_linear_growth
 
 pytestmark = pytest.mark.unit
 
@@ -196,15 +197,31 @@ def test_a_connection_that_is_no_plain_id_still_goes(connection: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    "connection",
-    ["a1" * 125, "A" * 250, "aA" * 125, "aA1" * 83, "Aa" * 125, "aB" * 124 + "cD", "a" * 249 + "B"],
+    "shape",
+    [
+        lambda n: ("a1" * n)[:n],
+        lambda n: "A" * n,
+        lambda n: ("aA" * n)[:n],
+        lambda n: ("aA1" * n)[:n],
+        lambda n: ("Aa" * n)[:n],
+        lambda n: ("aB" * n)[: n - 2] + "cD",
+        lambda n: "a" * (n - 1) + "B",
+    ],
+    ids=["a1", "A", "aA", "aA1", "Aa", "aB-then-cD", "a-then-B"],
 )
-def test_an_id_of_any_shape_is_read_at_once(connection: str) -> None:
-    import time
-
-    started = time.perf_counter()
-    _stripped({"alerts": {"routes": [{"name": "r", "kind": "webhook", "connection": connection}]}})
-    assert time.perf_counter() - started < 2.0
+def test_an_id_of_any_shape_is_read_at_once(shape) -> None:
+    # An id is at most 250 characters, so the sizes are 30 and 240: the cost may grow with the
+    # length of the id, not faster. A ratio, not a time, so a busy machine that slows both runs
+    # alike does not fail it.
+    assert_linear_growth(
+        lambda size: {
+            "alerts": {"routes": [{"name": "r", "kind": "webhook", "connection": shape(size)}]}
+        },
+        _stripped,
+        small=30,
+        factor=8,
+        rounds=5,
+    )
 
 
 @pytest.mark.parametrize(

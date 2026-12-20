@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import textwrap
-import time
 from typing import Any, Dict, Optional
 
 import pytest
@@ -174,12 +173,18 @@ def test_text_before_the_table_name_on_its_line_is_not_taken_for_the_guards() ->
     assert snowflake_columns.explain_guard_failure(_json_plan("Oops: " + _guard_message())) is None
 
 
-def test_a_very_long_error_line_is_answered_at_once() -> None:
+@pytest.mark.parametrize("hostile", ["x", "a "], ids=["no-lead", "spaces-then-lead"])
+def test_a_very_long_error_line_is_answered_at_once(hostile: str) -> None:
+    # The cost may grow with the length of the line, not faster. A ratio, not a time, so a busy
+    # machine that slows both runs alike does not fail it.
     lead = snowflake_columns._GUARD_LEAD
-    started = time.perf_counter()
-    assert snowflake_columns.explain_guard_failure(_json_plan("x" * 200_000)) is None
-    assert snowflake_columns.explain_guard_failure(_json_plan("a " * 100_000 + lead)) is None
-    assert time.perf_counter() - started < 2.0
+    tail = lead if hostile == "a " else ""
+
+    def build(size: int) -> str:
+        return _json_plan(hostile * size + tail)
+
+    assert snowflake_columns.explain_guard_failure(build(800)) is None
+    assert_linear_growth(build, snowflake_columns.explain_guard_failure, small=800, rounds=2)
 
 
 # ---------------------------------------------------------------------------- the cost of a long plan

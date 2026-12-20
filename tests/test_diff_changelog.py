@@ -14,7 +14,6 @@ import copy
 import json
 import logging
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -37,6 +36,7 @@ from fluid_build.api.changelog_rules import (
     diff_sovereignty,
 )
 from fluid_build.api.changelog_types import Change, ChangelogReport
+from tests._growth_support import assert_linear_growth
 from tests.test_schema_076_preview_additions import _base_contract
 
 FIXTURES = Path(__file__).parent / "fixtures" / "changelog"
@@ -1105,12 +1105,16 @@ def test_a_bigger_length_or_precision_is_a_widening(old, new):
     assert _classify_type_diff(old, new) == ("non_breaking", "column_type_widened")
 
 
-def test_parsing_a_long_run_of_spaces_or_an_unclosed_list_stays_linear():
-    """A type is untrusted text: the parser must not backtrack quadratically on it."""
-    started = time.perf_counter()
-    _parse_type("A" + " " * 50_000 + "x")
-    _parse_type("A(" + "1" * 50_000)
-    assert time.perf_counter() - started < 2.0
+@pytest.mark.parametrize(
+    "text",
+    [lambda n: "A" + " " * n + "x", lambda n: "A(" + "1" * n],
+    ids=["run-of-spaces", "unclosed-list"],
+)
+def test_parsing_a_long_run_of_spaces_or_an_unclosed_list_stays_linear(text):
+    """A type is untrusted text: the parser must not backtrack quadratically on it. The cost
+    may grow with the length of the text, not faster: a ratio, not a time, so a busy machine
+    that slows both runs alike does not fail it."""
+    assert_linear_growth(text, _parse_type, small=3_125, rounds=2)
 
 
 def test_an_oversized_integer_parameter_is_unparseable_text():
