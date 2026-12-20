@@ -161,6 +161,7 @@ class FluidCLIError(_BaseCLIError):
         message = _redact_error_str(self.message)
         context = mask_printed(self.context) if self.context else self.context
         suggestions = [_redact_error_str(item) for item in self.suggestions or ()]
+        docs_url = _redact_error_str(self.docs_url) if self.docs_url else self.docs_url
         if not RICH_AVAILABLE:  # the fallback Console has no markup to escape
             console.print(f"❌ {message}" + (f"  [{slug}]" if slug else ""))
             if context:
@@ -168,7 +169,7 @@ class FluidCLIError(_BaseCLIError):
             for suggestion in suggestions:
                 console.print(f"  • {suggestion}")
             if self.docs_url:
-                console.print(f"Documentation: {self.docs_url}")
+                console.print(f"Documentation: {docs_url}")
             return
         from rich.text import Text
 
@@ -191,7 +192,7 @@ class FluidCLIError(_BaseCLIError):
             # short enough to fit in 80 columns; the real ones are not, so fixing the
             # destination without this would trade a link that went nowhere for a link
             # you cannot click.
-            console.print(f"\n[cyan]📖 Documentation: {self.docs_url}[/cyan]", soft_wrap=True)
+            console.print(Text(f"\n📖 Documentation: {docs_url}", style="cyan"), soft_wrap=True)
 
 
 # Specific exception types for better error handling

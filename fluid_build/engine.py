@@ -589,6 +589,31 @@ def _logger(stage: str) -> logging.Logger:
     return logging.getLogger(f"fluid.engine.{stage}")
 
 
+def _masked_text(text: str) -> str:
+    """``text`` as it leaves in a result: a registered value, a ``key=value`` secret and a URL
+    password are masked. A JSON document is masked string by string and written again only when
+    something changed, so it still parses; the exceptions that produced the text stay as they were.
+    """
+    from fluid_build.observability.secret_redactor import redact_secret_text
+    from fluid_build.util.masked_values import mask_emitted
+
+    if not text:
+        return text
+    stripped = text.strip()
+    if stripped[:1] in ("{", "["):
+        try:
+            document = json.loads(text)
+        except ValueError:
+            pass
+        else:
+            masked = mask_emitted(document)
+            if masked == document:
+                return text
+            tail = "\n" if text.endswith("\n") else ""
+            return json.dumps(masked, indent=2, ensure_ascii=False, default=str) + tail
+    return redact_secret_text(text, short_values=False)
+
+
 class _BufferingHandler(logging.Handler):
     """Logging handler that appends formatted records to a StringIO buffer.
 
@@ -804,7 +829,9 @@ async def _run_sync_stage(
                         # Readback never crashes the call — surface as a
                         # sentinel artifact so consumers can diagnose
                         # without dropping the underlying result.
-                        artifacts_buf["__artifact_read_error__"] = f"{type(exc).__name__}: {exc}"
+                        artifacts_buf["__artifact_read_error__"] = _masked_text(
+                            f"{type(exc).__name__}: {exc}"
+                        )
                 return exit_code
         finally:
             stage_logger.setLevel(previous_level)
@@ -832,8 +859,8 @@ async def _run_sync_stage(
     return result_cls(
         exit_code=exit_code,
         _artifacts=artifacts_buf,
-        stdout=stdout_buf.getvalue(),
-        stderr=stderr_buf.getvalue(),
+        stdout=_masked_text(stdout_buf.getvalue()),
+        stderr=_masked_text(stderr_buf.getvalue()),
     )
 
 
@@ -909,8 +936,8 @@ async def validate(
             # Stage emitted non-JSON despite format=json. Surface a
             # sentinel so consumers can distinguish "parse failed" from
             # "no output" (the prior silent-pass behaviour was opaque).
-            result._artifacts["report_parse_error"] = f"{type(exc).__name__}: {exc}"
-            result._artifacts["report_raw_excerpt"] = result.stdout[:200]
+            result._artifacts["report_parse_error"] = _masked_text(f"{type(exc).__name__}: {exc}")
+            result._artifacts["report_raw_excerpt"] = _masked_text(result.stdout)[:200]
     return result
 
 
@@ -1262,8 +1289,8 @@ async def publish(
         return PublishStageResult(
             exit_code=0 if success else 1,
             _artifacts={"publish": upstream_result},
-            stdout=stdout_buf.getvalue(),
-            stderr=stderr_buf.getvalue(),
+            stdout=_masked_text(stdout_buf.getvalue()),
+            stderr=_masked_text(stderr_buf.getvalue()),
         )
     except (KeyboardInterrupt, SystemExit, asyncio.CancelledError):
         # Let these propagate — they're not stage failures, they're
@@ -1278,9 +1305,9 @@ async def publish(
         log.exception("publish failed")
         return PublishStageResult(
             exit_code=2,
-            stdout=stdout_buf.getvalue(),
+            stdout=_masked_text(stdout_buf.getvalue()),
             # The exception itself is not changed: the text added to ``stderr`` is masked.
-            stderr=stderr_buf.getvalue()
+            stderr=_masked_text(stderr_buf.getvalue())
             + "\n"
             + redact_secret_text(f"{type(exc).__name__}: {exc}", short_values=False)
             + "\n",

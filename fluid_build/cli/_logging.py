@@ -13,16 +13,22 @@ from typing import Any, Dict
 def setup_logging(level: str = "INFO", file: str | None = None) -> logging.Logger:
     logger = logging.getLogger("fluid.cli")
     logger.handlers.clear()
+    # The records reach a reader and a file through these handlers: they are masked there.
+    from fluid_build.observability.secret_redactor import SecretRedactingFilter
+
+    redactor = SecretRedactingFilter()
     lvl = getattr(logging, (level or "INFO").upper(), logging.INFO)
     logger.setLevel(lvl)
 
     sh = logging.StreamHandler(sys.stderr)
     sh.setFormatter(logging.Formatter("%(message)s"))
+    sh.addFilter(redactor)
     logger.addHandler(sh)
 
     if file:
         fh = logging.FileHandler(file)
         fh.setFormatter(logging.Formatter("%(message)s"))
+        fh.addFilter(redactor)
         logger.addHandler(fh)
     return logger
 

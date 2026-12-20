@@ -254,9 +254,10 @@ def _register_artifact_resource(app: Any) -> None:
             return artifacts.read(artifact_id)
         except LookupError as exc:
             # As a ResourceError the message reaches an SDK 2.x client.
+            from fluid_build._console import _redact_error_str
             from fluid_build._mcp_compat import get_resource_error
 
-            raise get_resource_error()(str(exc)) from exc
+            raise get_resource_error()(_redact_error_str(str(exc))) from exc
 
 
 # ----------------------------------------------------------------------

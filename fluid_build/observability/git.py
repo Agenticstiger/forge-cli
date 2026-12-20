@@ -73,7 +73,11 @@ def get_git_info(directory: Optional[Path] = None) -> Dict[str, Optional[str]]:
             timeout=2,
         )
         if result.returncode == 0:
-            info["repo"] = result.stdout.strip()
+            # The recorded address names the repository only: the userinfo, the query and the
+            # fragment are dropped.
+            from fluid_build.util.repo_url import strip_credentials
+
+            info["repo"] = strip_credentials(result.stdout.strip()) or None
     except (subprocess.TimeoutExpired, FileNotFoundError):
         pass
 

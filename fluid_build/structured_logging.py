@@ -169,6 +169,7 @@ def configure_structured_logging(
 
     console_handler.setFormatter(console_formatter)
     logger.addHandler(console_handler)
+    handlers = [console_handler]
 
     # File handler (always JSON)
     if log_file:
@@ -179,6 +180,14 @@ def configure_structured_logging(
         file_handler.setLevel(logging.DEBUG)  # Capture everything in file
         file_handler.setFormatter(StructuredFormatter())
         logger.addHandler(file_handler)
+        handlers.append(file_handler)
+
+    # The records reach a reader and a file through these handlers: they are masked there.
+    from fluid_build.observability.secret_redactor import SecretRedactingFilter
+
+    redactor = SecretRedactingFilter()
+    for handler in handlers:
+        handler.addFilter(redactor)
 
     return logger
 

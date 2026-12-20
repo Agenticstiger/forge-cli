@@ -283,7 +283,7 @@ def _run_env_listing(args, logger: logging.Logger) -> int:
             value_style = "yellow" if row["source"] == "env" else "dim"
             table.add_row(
                 row["name"],
-                f"[{value_style}]{row['value']}[/{value_style}]",
+                literal_error_text(row["value"], value_style),
                 row["source"],
                 row["default"],
                 row["description"],
@@ -1378,9 +1378,9 @@ def _print_feature_checks(checks: List[Dict[str, any]], verbose: bool = False):
 
             row = [check["check"], f"[{status_color}]{check['status']}[/{status_color}]"]
             if verbose:
-                # Literal text: a fix-it such as `pip install 'data-product-forge[databricks]'`
+                # Literal text, masked: a fix-it such as `pip install 'data-product-forge[databricks]'`
                 # would otherwise lose its extra to Rich's markup.
-                row.append(escape(check["details"]))
+                row.append(literal_error_text(check["details"]))
 
             table.add_row(*row)
 

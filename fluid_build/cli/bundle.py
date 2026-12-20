@@ -672,7 +672,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         # every reader of contracts would refuse (or read one key of) is written.
         clash = _json_name_clash(document)
         if clash is not None:
-            sys.stderr.write(_json_name_clash_message(*clash))
+            sys.stderr.write(_redact_error_str(_json_name_clash_message(*clash)))
             return 2
     output = _serialize(document, fmt)
 

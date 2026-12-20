@@ -238,15 +238,19 @@ def _generate_markdown_report(
     execution_result: Dict[str, Any], report_path: Path, context: ExecutionContext
 ):
     """Generate Markdown execution report"""
+    from fluid_build.util.masked_values import mask_emitted
+
     status_icon = "✅" if execution_result.get("success") else "❌"
+    contract_path = mask_emitted(str(context.plan.contract_path))
+    environment = mask_emitted(context.plan.environment)
 
     markdown_content = f"""# 🌊 FLUID Apply Execution Report
 
 ## Summary
 - **Execution ID**: {context.execution_id}
 - **Status**: {status_icon} {"Success" if execution_result.get("success") else "Failed"}
-- **Contract**: {context.plan.contract_path}
-- **Environment**: {context.plan.environment or "default"}
+- **Contract**: {contract_path}
+- **Environment**: {environment or "default"}
 - **Duration**: {execution_result.get("metrics", {}).get("total_duration_seconds", 0):.2f} seconds
 
 ## Metrics

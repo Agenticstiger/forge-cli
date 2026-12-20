@@ -229,7 +229,7 @@ def import_command(odcs_file: str, output: Optional[str], format: str):
         click.echo(f"Expects: {len(expects)}")
 
     except CLIError as e:  # a folder link that leads outside the working folder
-        click.echo(f"✗ Import failed: {e.message}", err=True)
+        click.echo(f"✗ Import failed: {_redact_error_str(e.message)}", err=True)
         raise click.Abort()
     except Exception as e:
         logger.error(f"Import failed: {e}", exc_info=True)

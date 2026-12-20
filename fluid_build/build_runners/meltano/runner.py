@@ -695,7 +695,7 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
             ctx,
             started_at,
             t_start,
-            f"tap exited {result['exit_code']}: {result['stderr'][:500]}",
+            f"tap exited {result['exit_code']}: {_stderr_excerpt(result['stderr'])}",
         )
 
     # Cap at sample_rows when requested.
@@ -834,7 +834,7 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
                 ctx,
                 started_at,
                 t_start,
-                f"target exited {tgt_result['exit_code']}: {tgt_result['stderr'][:500]}",
+                f"target exited {tgt_result['exit_code']}: {_stderr_excerpt(tgt_result['stderr'])}",
             )
 
         counts = {stream: len(rows) for stream, rows in result["records"].items()}
@@ -892,6 +892,15 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
             "destination": destination_label,
         },
     )
+
+
+def _stderr_excerpt(stderr: str, limit: int = 500) -> str:
+    """The first ``limit`` characters of a child's ``stderr``, masked before they are cut so a
+    value that straddles the cut leaves no prefix. ``invoke_tap`` and ``invoke_target`` return the
+    child's raw ``stderr`` in their result, which the runner reads and the log files hold masked."""
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    return redact_secret_text(stderr or "", short_values=False)[:limit]
 
 
 def _failed(ctx: RunContext, started_at: str, t_start: float, err: str) -> RunResult:

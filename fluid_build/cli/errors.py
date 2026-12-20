@@ -173,7 +173,7 @@ def format_actionable_error(exc: ActionableError) -> str:
         f"   Fix: {_masked(exc.fix)}",
     ]
     if exc.docs_url:
-        lines.append(f"   Docs: {exc.docs_url}")
+        lines.append(f"   Docs: {_masked(exc.docs_url)}")
     lines.append(f"   Code: {code}")
     return "\n".join(lines)
 
@@ -202,7 +202,7 @@ def print_actionable_error(
                 body.append(_masked(exc.fix) + "\n", style="bold")
                 if exc.docs_url:
                     body.append("Docs: ", style="dim")
-                    body.append(f"{exc.docs_url}\n", style="blue underline")
+                    body.append(f"{_masked(exc.docs_url)}\n", style="blue underline")
                 body.append("Code: ", style="dim")
                 body.append(f"{code}", style="dim")
 
