@@ -152,27 +152,35 @@ class FluidCLIError(_BaseCLIError):
         # ``exposes[orders]`` as a style tag and dropped it, and ``pip install
         # 'pkg[gcp]'`` lost its extra. ``Text`` keeps them literal (``escape``
         # would double a trailing backslash, as in a Windows path).
+        # The text that reaches the reader is masked as the console masks a printed line; the
+        # error keeps its raw fields.
+        from fluid_build._console import _redact_error_str
+        from fluid_build.util.masked_values import mask_printed
+
         slug = getattr(self, "error_slug", None)
+        message = _redact_error_str(self.message)
+        context = mask_printed(self.context) if self.context else self.context
+        suggestions = [_redact_error_str(item) for item in self.suggestions or ()]
         if not RICH_AVAILABLE:  # the fallback Console has no markup to escape
-            console.print(f"❌ {self.message}" + (f"  [{slug}]" if slug else ""))
-            if self.context:
-                console.print(f"Details: {self.context}")
-            for suggestion in self.suggestions or ():
+            console.print(f"❌ {message}" + (f"  [{slug}]" if slug else ""))
+            if context:
+                console.print(f"Details: {context}")
+            for suggestion in suggestions:
                 console.print(f"  • {suggestion}")
             if self.docs_url:
                 console.print(f"Documentation: {self.docs_url}")
             return
         from rich.text import Text
 
-        line = Text.assemble(("❌ " + str(self.message), "red"))
+        line = Text.assemble(("❌ " + message, "red"))
         if slug:
             line.append(f"  [{slug}]", style="dim")
         console.print(line, soft_wrap=True)
-        if self.context:
-            console.print(Text(f"Details: {self.context}", style="dim"), soft_wrap=True)
-        if self.suggestions:
+        if context:
+            console.print(Text(f"Details: {context}", style="dim"), soft_wrap=True)
+        if suggestions:
             console.print("\n[yellow]💡 Suggestions:[/yellow]")
-            for suggestion in self.suggestions:
+            for suggestion in suggestions:
                 console.print(Text(f"  • {suggestion}"), soft_wrap=True)
         if self.docs_url:
             # soft_wrap: a docs link is a URL, and Rich word-wraps at the terminal

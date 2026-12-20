@@ -153,6 +153,13 @@ class RefResolutionActionableError(ActionableError):
 # ---------------------------------------------------------------------------
 
 
+def _masked(text: Any) -> str:
+    """``text`` as the console masks a printed line; the exception keeps its raw fields."""
+    from fluid_build._console import _redact_error_str
+
+    return _redact_error_str(text)
+
+
 def format_actionable_error(exc: ActionableError) -> str:
     """Return a multi-line plain-text rendering of *exc*.
 
@@ -162,8 +169,8 @@ def format_actionable_error(exc: ActionableError) -> str:
     name = type(exc).__name__
     code = getattr(type(exc), "code", "fluid.error")
     lines = [
-        f"❌ {name}: {exc.message}",
-        f"   Fix: {exc.fix}",
+        f"❌ {name}: {_masked(exc.message)}",
+        f"   Fix: {_masked(exc.fix)}",
     ]
     if exc.docs_url:
         lines.append(f"   Docs: {exc.docs_url}")
@@ -190,9 +197,9 @@ def print_actionable_error(
                 name = type(exc).__name__
                 code = getattr(type(exc), "code", "fluid.error")
                 body = Text()
-                body.append(exc.message + "\n", style="bold red")
+                body.append(_masked(exc.message) + "\n", style="bold red")
                 body.append("\nFix: ", style="dim")
-                body.append(exc.fix + "\n", style="bold")
+                body.append(_masked(exc.fix) + "\n", style="bold")
                 if exc.docs_url:
                     body.append("Docs: ", style="dim")
                     body.append(f"{exc.docs_url}\n", style="blue underline")
@@ -217,8 +224,8 @@ def print_actionable_error(
         print(format_actionable_error(exc), file=sys.stderr)
     except Exception:  # noqa: BLE001 — never raise from the printer
         try:
-            print(f"ERROR: {exc.message}", file=sys.stderr)
-            print(f"Fix: {exc.fix}", file=sys.stderr)
+            print(f"ERROR: {_masked(exc.message)}", file=sys.stderr)
+            print(f"Fix: {_masked(exc.fix)}", file=sys.stderr)
         except Exception:  # pragma: no cover — truly last resort
             pass
 

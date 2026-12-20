@@ -153,6 +153,29 @@ def _redact_sensitive_output(value: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _masked_argument(arg: Any) -> Any:
+    """``arg`` masked when it is data the console shows as text.
+
+    An exception, a mapping, a list, a tuple, bytes or a path is masked through its text form;
+    one with nothing to mask is returned as it is. A masked result is a ``Text``, which Rich
+    prints as written rather than as markup. Strings are masked by the caller, and a Rich
+    renderable (``Table``, ``Panel``, ``Text``, ``Syntax``) is left as it is: it carries its
+    own cells, which the code that builds it masks.
+    """
+    from os import PathLike
+
+    from fluid_build.util.masked_values import mask_printed
+
+    if not isinstance(arg, (BaseException, dict, list, tuple, bytes, bytearray, PathLike)):
+        return arg
+    masked = mask_printed(arg)
+    if masked is arg or not RICH_AVAILABLE:
+        return masked
+    if isinstance(masked, str):
+        return RichText(masked)
+    return masked
+
+
 def cprint(*args: Any, **kwargs: Any) -> None:
     """Console-aware ``print``.  Uses Rich when available, else plain print.
 
@@ -167,7 +190,10 @@ def cprint(*args: Any, **kwargs: Any) -> None:
     environment can't accidentally print a credential.
     """
 
-    safe_args = tuple(_redact_sensitive_output(arg) for arg in args)
+    safe_args = tuple(_redact_sensitive_output(_masked_argument(arg)) for arg in args)
+    for option in ("sep", "end"):
+        if isinstance(kwargs.get(option), str):
+            kwargs[option] = _redact_str(kwargs[option])
     if console is not None:
         console.print(*safe_args, **kwargs)  # lgtm[py/clear-text-logging-sensitive-data]
         return
@@ -182,7 +208,7 @@ def cprint(*args: Any, **kwargs: Any) -> None:
     # literally". Honour it here too, or the two branches disagree: a JSON
     # Schema ``pattern`` such as ``^[a-z0-9][a-z0-9-]*[a-z0-9]$`` renders as
     # the unactionable ``^*$`` once its character classes are eaten.
-    joined = " ".join(str(a) for a in safe_args)
+    joined = kwargs.get("sep", " ").join(str(a) for a in safe_args)
     if kwargs.get("markup") is False:
         text = _redact_str(joined)
     else:
