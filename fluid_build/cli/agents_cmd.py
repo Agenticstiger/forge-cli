@@ -40,7 +40,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from fluid_build.util.masked_values import mask_emitted
+from fluid_build.util.masked_values import mask_emitted, mask_printed
 
 LOG = logging.getLogger("fluid.cli.agents")
 
@@ -317,6 +317,7 @@ def _render_list_table(
     When ``archived`` is True, the title flips to ``ARCHIVED RUNS`` and
     the source-not-found message names the archive bucket.
     """
+    runs = mask_printed(runs)
     title_suffix = " (archived)" if archived else ""
     source_label = ".fluid/agents/.archived/" if archived else ".fluid/agents/"
 
@@ -434,6 +435,7 @@ def _run_show(args: argparse.Namespace, logger: logging.Logger) -> int:
 
 
 def _render_show(detail: Dict[str, Any], *, run_dir: Path) -> None:
+    detail = mask_printed(detail)
     try:
         from rich.console import Console
         from rich.panel import Panel
@@ -622,7 +624,7 @@ def _run_prune(args: argparse.Namespace, logger: logging.Logger) -> int:
             reclaimed += size
         except Exception as exc:  # noqa: BLE001
             logger.warning("prune_failed: %s — %s", run_dir, exc)
-            print(f"  warn: failed to prune {run_dir}: {exc}")
+            print(mask_printed(f"  warn: failed to prune {run_dir}: {exc}"))
 
     if archive_mode:
         print(

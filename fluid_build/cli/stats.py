@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
-from fluid_build.util.masked_values import mask_emitted
+from fluid_build.util.masked_values import mask_emitted, mask_printed
 
 LOG = logging.getLogger("fluid.cli.stats")
 
@@ -80,7 +80,7 @@ def run(args, logger: logging.Logger) -> int:
     except ValueError as exc:
         # H21: malformed --since gets a clean argparse-style error and
         # non-zero exit instead of silently no-filtering.
-        print(f"error: {exc}", file=sys.stderr)
+        print(mask_printed(f"error: {exc}"), file=sys.stderr)
         return 2
 
     runs = list(_collect_runs(root, cutoff=cutoff))
@@ -284,6 +284,8 @@ def _dim_key(group_by: str) -> str:
 
 
 def _render_table(summary: Dict[str, Any], *, group_by: Optional[str], runs_count: int) -> None:
+    # Group keys come from run records; mask once so the table and the plain text agree.
+    summary = mask_printed(summary)
     try:
         from rich.console import Console
         from rich.table import Table
