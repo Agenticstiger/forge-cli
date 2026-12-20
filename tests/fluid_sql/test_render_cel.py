@@ -386,18 +386,51 @@ def test_a_predicate_as_an_operand_is_parenthesised(text: str) -> None:
     agree(declared, fs.parse(text), rows)
 
 
-def test_a_deeply_nested_check_is_refused_quickly() -> None:
-    """The size limit bounds the work, not just the output."""
-    import time
+def test_a_deeply_nested_check_is_refused_after_a_bounded_amount_of_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The size limit bounds the work, not just the output.
 
+    The work is counted, not timed: the characters of every piece the renderer builds, summed.
+    A check nested deeper than the limit allows is refused at the same point however deep it
+    goes, so twice the nesting builds the same text. A limit that is checked only after the whole
+    text is built would build text that keeps growing with each level, and the count stops that
+    run at a budget instead of letting it run on.
+    """
+    from fluid_build.fluid_sql import _render_cel
+
+    built = [0]
+    budget = 64 * _render_cel.MAX_CEL_CHARS  # about 2.4 times what a refusal builds today
+
+    real_cap = _render_cel._cap
+
+    def counted_cap(text: str) -> str:
+        # Every piece the renderer builds passes through the limit check, so this sees them all.
+        built[0] += len(text)
+        assert built[0] <= budget, f"{built[0]:,} characters built, the budget is {budget:,}"
+        return real_cap(text)
+
+    monkeypatch.setattr(_render_cel, "_cap", counted_cap)
     m = model({"a": ("long", False), "b": ("long", False)})
-    text = "a + b"
-    for _ in range(14):
-        text = f"COALESCE({text}, b) + b"
-    start = time.monotonic()
-    with pytest.raises(fs.CelUntranslatable, match="longer than"):
-        fs.render_cel(fs.parse(f"{text} > 0"), m)
-    assert time.monotonic() - start < 1.0
+
+    def characters_built_to_refuse(depth: int) -> int:
+        text = "a + b"
+        for _ in range(depth):
+            text = f"COALESCE({text}, b) + b"
+        built[0] = 0
+        with pytest.raises(fs.CelUntranslatable, match="longer than"):
+            fs.render_cel(fs.parse(f"{text} > 0"), m)
+        return built[0]
+
+    # 14 levels is the first that is refused; 20 is well past it, so a rendering a little
+    # shorter than today's still reaches the limit.
+    at_limit = characters_built_to_refuse(20)
+    deeper = characters_built_to_refuse(28)
+    assert at_limit > _render_cel.MAX_CEL_CHARS  # the limit was reached, not skipped
+    assert deeper - at_limit < _render_cel.MAX_CEL_CHARS, (
+        f"{deeper:,} characters built at 28 levels against {at_limit:,} at 20: "
+        "the work grows with the nesting"
+    )
 
 
 def test_integer_overflow_fails_the_record() -> None:
