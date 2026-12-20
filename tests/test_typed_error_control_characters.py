@@ -303,18 +303,26 @@ def test_a_short_registered_secret_after_a_control_character_stays_masked(method
     assert "\\x1b" in out
 
 
-def test_a_line_break_alone_is_not_redacted_and_only_indents():
-    out = _error(why="refused:\n- token: required\n- credentials: missing")._render_plain()
+def test_a_line_break_alone_only_indents_text_with_nothing_to_redact():
+    out = _error(why="refused:\n- no region named\n- no table named")._render_plain()
     assert out.splitlines()[2:5] == [
         "  why  refused:",
-        "       - token: required",
-        "       - credentials: missing",
+        "       - no region named",
+        "       - no table named",
     ]
 
 
-def test_a_blank_line_in_a_field_is_not_padded():
-    lines = _error(why="one\n\ntwo\n")._render_plain().splitlines()
-    assert lines[2:5] == ["  why  one", "", "       two"]
+def test_a_line_break_alone_redacts_a_keyword_value_before_it_indents():
+    # The text is redacted in the strict mode, as text with a control character is: a key and its
+    # value on lines the margin would have separated are read as written.
+    out = _error(why="refused:\n- token: required\n- credentials: missing")._render_plain()
+    assert "required" not in out
+    assert out.splitlines()[2] == "  why  refused:"
+
+
+def test_a_blank_line_in_a_field_is_dropped_and_none_is_padded():
+    lines = _error(why="\none\n\ntwo\n")._render_plain().splitlines()
+    assert lines[2:4] == ["  why  one", "       two"]
     assert all(line == line.rstrip() for line in lines)
 
 

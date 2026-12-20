@@ -25,6 +25,11 @@
   the remedy of a Lakekeeper secret refusal and of a state encryption key refusal, and the
   `error` of the secrets status for a handoff file, a vault and a Secrets Manager lookup (also
   under `--json`).
+- **The error panel the command line writes to stderr, and the refusal that `fluid import --check`
+  writes, mask registered values and `key=value` secrets.** Each field of a typed error is now
+  masked with the redactor the console uses before the panel lays it out, so a caller that writes
+  the panel as it is needs no redaction of its own and a value the panel wraps over rows is
+  masked as one value.
 
 ### Upgrade notes
 
@@ -34,4 +39,8 @@
   spelled text. Text without one is unchanged.
 - The build output of a refused build and the `fluid secrets check` rows indent every line after a
   line break in a field, so a line break in contract text cannot start a line that looks like the
-  next label. A field with a line break printed its next line at the left margin before.
+  next label. A field with a line break printed its next line at the left margin before. The same
+  holds for the error panel and the detail text of results and run records. A field that spans
+  lines is redacted before its lines are indented, so a secret or a key and its value written
+  across a line break is masked, as in a field with a control character; a blank line in such a
+  field is dropped.
