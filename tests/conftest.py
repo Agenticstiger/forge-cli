@@ -58,8 +58,11 @@ def pytest_configure(config):
     _install_duckdb_extensions_before_workers(config)
 
 
+@pytest.hookimpl(optionalhook=True)
 def pytest_configure_node(node):
-    """xdist: tell each worker where the controller keeps the run's timeline."""
+    """xdist: tell each worker where the controller keeps the run's timeline.
+
+    The hook belongs to the optional xdist plugin: marked optional, a run without xdist collects."""
     node.workerinput["fluid_test_timeline"] = _timeline_for(node.config)
 
 
