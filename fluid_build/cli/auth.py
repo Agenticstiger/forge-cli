@@ -705,7 +705,7 @@ async def handle_status(
                     console.print(table)
 
                 if result.error_message:
-                    console.print(f"\n[red]Error: {result.error_message}[/red]")
+                    console.print(literal_error_text(f"\nError: {result.error_message}", "red"))
 
                 if result.status == AuthStatus.NOT_AUTHENTICATED:
                     console.print(f"\n[dim]💡 Run: fluid auth login {provider}[/dim]")

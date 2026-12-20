@@ -50,7 +50,7 @@ except ImportError:
 from fluid_build.util.masked_values import mask_emitted
 
 from ._common import CLIError, print_cli_error_to_stderr, write_report
-from .console import cprint
+from .console import cprint, literal_error_text
 
 # NOTE: ``get_command_center_client`` lives in ``cli._command_center``.
 # Importing it here eagerly would pull the Command Center client onto the cold
@@ -225,6 +225,18 @@ def _marketplace_post(url: str, logger: logging.Logger, **kwargs):
 
 
 def _format_marketplace_error(exc: BaseException) -> str:
+    """The text a failed marketplace call shows, with every credential shape masked."""
+    from fluid_build._console import _redact_error_str
+
+    return _redact_error_str(_marketplace_error_text(exc))
+
+
+def _say(text: str, style: str = "") -> None:
+    """Print ``text`` in ``style``: masked, and as written (a bracketed word is not markup)."""
+    console.print(literal_error_text(text, style))
+
+
+def _marketplace_error_text(exc: BaseException) -> str:
     if _is_timeout(exc):
         return (
             "Marketplace API request timed out after "
@@ -380,7 +392,7 @@ def run(args, logger: logging.Logger) -> int:
         return 1
     except Exception as e:
         logger.error(f"Marketplace command failed: {e}", exc_info=True)
-        console.print(f"[red]❌ Error: {e}[/red]")
+        _say(f"❌ Error: {e}", "red")
         return 1
 
 
@@ -429,8 +441,9 @@ def get_api_url(logger: Optional[logging.Logger] = None, *, required: bool = Tru
 
     # Priority 3: Fallback options
     if cc.url:
-        console.print(
-            f"[yellow]⚠️  Command Center at {cc.url} is unavailable or marketplace feature not enabled[/yellow]"
+        _say(
+            f"⚠️  Command Center at {cc.url} is unavailable or marketplace feature not enabled",
+            "yellow",
         )
 
     # Try fallback strategies
@@ -444,14 +457,12 @@ def get_api_url(logger: Optional[logging.Logger] = None, *, required: bool = Tru
                 # Check if local cache exists
                 local_path = Path(fallback_url)
                 if local_path.exists():
-                    console.print(
-                        f"[yellow]⚠️  Using local blueprint cache: {fallback_url}[/yellow]"
-                    )
+                    _say(f"⚠️  Using local blueprint cache: {fallback_url}", "yellow")
                     return f"file://{fallback_url}"
                 else:
                     logger.debug(f"Local cache not found: {fallback_url}")
             else:
-                console.print(f"[yellow]⚠️  Using fallback registry: {fallback_url}[/yellow]")
+                _say(f"⚠️  Using fallback registry: {fallback_url}", "yellow")
                 return NamedRegistryURL(fallback_url)
 
     # No sources available. When the caller can fall back to bundled
@@ -562,12 +573,13 @@ def search_blueprints(args, logger: logging.Logger, api_url: str) -> int:
                     sys.stdout.write("[]\n")
                     sys.stdout.flush()
                 else:
-                    console.print(f"[red]❌ {message}[/red]")
+                    _say(f"❌ {message}", "red")
                 logger.error("Failed to search blueprints: %s", message, exc_info=True)
                 return 1
             if not json_mode:
-                console.print(
-                    f"[dim]Registry unavailable ({message}); showing bundled blueprints only.[/dim]\n"
+                _say(
+                    f"Registry unavailable ({message}); showing bundled blueprints only.\n",
+                    "dim",
                 )
             logger.info(
                 "Marketplace registry unavailable; showing %d bundled blueprint(s).", len(bundled)
@@ -662,7 +674,7 @@ def show_blueprint_info(args, logger: logging.Logger, api_url: str) -> int:
             bp = response.json()
         except _response_errors() as e:
             message = _format_marketplace_error(e)
-            console.print(f"[red]❌ {message}[/red]")
+            _say(f"❌ {message}", "red")
             logger.error("Failed to get blueprint info: %s", message, exc_info=True)
             return 1
 
@@ -776,7 +788,7 @@ def instantiate_blueprint(args, logger: logging.Logger, api_url: str) -> int:
             bp = response.json()
         except _response_errors() as e:
             message = _format_marketplace_error(e)
-            console.print(f"[red]❌ Failed to fetch blueprint: {message}[/red]")
+            _say(f"❌ Failed to fetch blueprint: {message}", "red")
             logger.error("Failed to fetch blueprint: %s", message, exc_info=True)
             return 1
 
@@ -808,7 +820,7 @@ def instantiate_blueprint(args, logger: logging.Logger, api_url: str) -> int:
         try:
             contract = render_bundled_contract(bundled_bp, parameters)
         except ValueError as e:
-            console.print(f"[red]❌ {e}[/red]")
+            _say(f"❌ {e}", "red")
             logger.error("Bundled blueprint render failed: %s", e)
             return 1
         cost_estimate = "N/A (rendered locally)"
@@ -830,7 +842,7 @@ def instantiate_blueprint(args, logger: logging.Logger, api_url: str) -> int:
             cost_estimate = result.get("cost_estimate", "N/A")
         except _response_errors() as e:
             message = _format_marketplace_error(e)
-            console.print(f"[red]❌ Failed to instantiate blueprint: {message}[/red]")
+            _say(f"❌ Failed to instantiate blueprint: {message}", "red")
             logger.error("Blueprint instantiation failed: %s", message, exc_info=True)
             return 1
 

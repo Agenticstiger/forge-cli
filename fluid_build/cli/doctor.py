@@ -1637,13 +1637,14 @@ def _print_store_backend_status(info: Dict[str, str], verbose: bool = False) -> 
         table = Table(title="📦 Memory Store Backend", show_header=True)
         table.add_column("Item", style="cyan", width=18)
         table.add_column("Value", style="white")
+        # Each value is masked and shown as written, as the plain branch below shows it.
         table.add_row("Status", status_icon)
-        table.add_row("FLUID_STORE_BACKEND", info.get("env", "(unset)"))
-        table.add_row("Backend class", info.get("class", ""))
-        table.add_row("Location", info.get("location", ""))
+        table.add_row("FLUID_STORE_BACKEND", literal_error_text(info.get("env", "(unset)")))
+        table.add_row("Backend class", literal_error_text(info.get("class", "")))
+        table.add_row("Location", literal_error_text(info.get("location", "")))
         if info.get("schema_version"):
-            table.add_row("Schema version", info["schema_version"])
-        table.add_row("Probe", info.get("status", ""))
+            table.add_row("Schema version", literal_error_text(info["schema_version"]))
+        table.add_row("Probe", literal_error_text(info.get("status", "")))
         console.print(table)
         return
 
@@ -1785,7 +1786,7 @@ def _print_secrets_status(info: Dict[str, Any]) -> None:
         table.add_column("Item", style="cyan", width=20)
         table.add_column("Value", style="white")
         for item, value in rows:
-            table.add_row(item, value)
+            table.add_row(item, literal_error_text(value))
         console.print(table)
         return
     cprint("\n" + "=" * 60)

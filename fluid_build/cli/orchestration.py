@@ -544,18 +544,24 @@ class FluidOrchestrationEngine:
         else:
             self.context.logger.info(f"🌊 Starting FLUID deployment: {self.context.execution_id}")
 
-    def _log_phase(self, message: str):
+    def _say(self, message: str, style: str, level: str, lead: str = "") -> None:
+        """Print ``message`` to the console, or log it, masked and as written.
+
+        Every ``_log_*`` method ends here: the text of an exception or a contract field is
+        masked once, a bracketed word in it is kept, and the logger gets the masked text.
+        """
+        from fluid_build._console import _redact_error_str, literal_error_text
+
         if self.context.console and RICH_AVAILABLE:
-            self.context.console.print(f"\n{message}", style="bold blue")
+            self.context.console.print(literal_error_text(f"{lead}{message}", style))
         else:
-            self.context.logger.info(message)
+            getattr(self.context.logger, level)(_redact_error_str(message))
+
+    def _log_phase(self, message: str):
+        self._say(message, "bold blue", "info", lead="\n")
 
     def _log_action_start(self, action: ExecutionAction):
-        msg = f"  🔄 {action.description} ({action.provider})"
-        if self.context.console and RICH_AVAILABLE:
-            self.context.console.print(msg, style="yellow")
-        else:
-            self.context.logger.info(msg)
+        self._say(f"  🔄 {action.description} ({action.provider})", "yellow", "info")
 
     def _log_action_success(self, action: ExecutionAction):
         dur = (
@@ -563,35 +569,19 @@ class FluidOrchestrationEngine:
             if action.end_time and action.start_time
             else 0
         )
-        msg = f"  ✅ {action.description} completed in {dur:.2f}s"
-        if self.context.console and RICH_AVAILABLE:
-            self.context.console.print(msg, style="green")
-        else:
-            self.context.logger.info(msg)
+        self._say(f"  ✅ {action.description} completed in {dur:.2f}s", "green", "info")
 
     def _log_success(self, message: str):
-        if self.context.console and RICH_AVAILABLE:
-            self.context.console.print(message, style="green")
-        else:
-            self.context.logger.info(message)
+        self._say(message, "green", "info")
 
     def _log_info(self, message: str):
-        if self.context.console and RICH_AVAILABLE:
-            self.context.console.print(message, style="blue")
-        else:
-            self.context.logger.info(message)
+        self._say(message, "blue", "info")
 
     def _log_warning(self, message: str):
-        if self.context.console and RICH_AVAILABLE:
-            self.context.console.print(message, style="yellow")
-        else:
-            self.context.logger.warning(message)
+        self._say(message, "yellow", "warning")
 
     def _log_error(self, message: str):
-        if self.context.console and RICH_AVAILABLE:
-            self.context.console.print(message, style="red")
-        else:
-            self.context.logger.error(message)
+        self._say(message, "red", "error")
 
 
 # ==========================================

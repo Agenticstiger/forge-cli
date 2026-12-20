@@ -867,7 +867,7 @@ def _run_directory_scan_import(args: Any, logger: logging.Logger) -> int:
     except Exception as e:
         error(logger, "import_failed", error=str(e))
         if RICH_AVAILABLE:
-            console.print(f"[red]❌ Import failed: {e}[/red]")
+            console.print(literal_error_text(f"❌ Import failed: {e}", "red"))
         return 1
 
     finally:

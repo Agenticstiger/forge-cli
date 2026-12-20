@@ -25,7 +25,7 @@ from fluid_build.cli.artifact_envelope import dump_json_with_envelope
 from fluid_build.cli.artifact_paths import workspace_init_receipt_path
 from fluid_build.cli.artifact_receipts import ReceiptBuilder
 from fluid_build.cli.artifact_scan import diff_snapshots, snapshot_workspace
-from fluid_build.cli.console import cprint, success, warning
+from fluid_build.cli.console import cprint, literal_error_text, success, warning
 from fluid_build.cli.console import error as console_error
 from fluid_build.cli.next_steps import print_next_steps
 from fluid_build.cli.workspace_config import (
@@ -1231,7 +1231,7 @@ def copy_template(project_dir: Path, template_name: str, logger: logging.Logger)
     except Exception as e:
         error(logger, "template_copy_failed", template=template_name, error=str(e))
         if RICH_AVAILABLE:
-            console.print(f"[red]❌ Failed to copy template: {e}[/red]")
+            console.print(literal_error_text(f"❌ Failed to copy template: {e}", "red"))
         return False
 
 
@@ -1306,7 +1306,7 @@ def run_local_pipeline(project_dir: Path, logger: logging.Logger):
             console.print("\n✅ [green bold]Pipeline executed successfully![/green bold]")
 
     except Exception as e:
-        console.print(f"[yellow]⚠️  Could not auto-run pipeline: {e}[/yellow]")
+        console.print(literal_error_text(f"⚠️  Could not auto-run pipeline: {e}", "yellow"))
         console.print("You can run it manually:")
         console.print(f"  [cyan]$ cd {_cd_target(project_dir)}[/cyan]")
         console.print("  [cyan]$ fluid apply contract.fluid.yaml --provider local[/cyan]")

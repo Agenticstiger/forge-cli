@@ -32,7 +32,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from fluid_build._env_names import ENV_NAME_RULE, is_env_name
-from fluid_build.cli.console import cprint, cprint_json, cprint_literal
+from fluid_build.cli.console import (
+    cprint,
+    cprint_json,
+    cprint_literal,
+    literal_error_text,
+)
 from fluid_build.observability.tracing import traced_stage as _traced_stage
 
 try:
@@ -882,7 +887,7 @@ def format_results(
                     if r.success
                     else r.error
                 )
-                table.add_row(r.asset_id, status, r.catalog_id, details or "")
+                table.add_row(r.asset_id, status, r.catalog_id, literal_error_text(details or ""))
 
             console.print(table)
             return ""
@@ -1021,7 +1026,9 @@ async def run_async(args, logger: logging.Logger) -> int:
             for name, conf in catalogs.items():
                 enabled = "✅ Yes" if conf.get("enabled", True) else "❌ No"
                 auth_type = conf.get("auth", {}).get("type", "none")
-                table.add_row(name, conf.get("endpoint", "N/A"), enabled, auth_type)
+                table.add_row(
+                    name, literal_error_text(conf.get("endpoint", "N/A")), enabled, auth_type
+                )
 
             console.print(table)
         else:
