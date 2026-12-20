@@ -129,8 +129,7 @@ def describes_a_secret(name: str) -> bool:
 def describes_a_flag(name: str) -> bool:
     """True when ``name`` describes a secret and ends in a word that says a setting is on or off
     (``auth_required``, ``token_enabled``): a command-line flag of that name is a switch."""
-    words = _key_words(name)
-    return bool(words) and words[-1] in _FLAG_WORDS and _words_name_a_secret(words)
+    return describes_a_secret(name) and _key_words(name)[-1] in _FLAG_WORDS
 
 
 def is_secret_reference_key(name: str) -> bool:

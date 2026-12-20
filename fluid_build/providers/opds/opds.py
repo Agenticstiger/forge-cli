@@ -705,6 +705,32 @@ def _left_out(path: str, what: str) -> Any:
     return _DROP
 
 
+def _pair_values_to_drop(mapping: Mapping[Any, Any]) -> List[Any]:
+    """The keys that hold the values of ``mapping`` when it is a ``{name, value}`` pair that names a
+    secret, or describes one and holds a value that is no plain value, and its values are not
+    environment placeholders alone. Empty when it is no such pair."""
+    names, value_keys = pair_parts(mapping)
+    values = [mapping[key] for key in value_keys]
+    if not (names and values):
+        return []
+    forms = [form for name in names for form in name_forms(name)]
+    holds_a_secret = any(is_secret_key(form) for form in forms) or (
+        any(describes_a_secret(form) for form in forms)
+        and not all(is_plain_value(v) for v in values)
+    )
+    only_placeholders = all(isinstance(v, str) and _ENV_PLACEHOLDER.fullmatch(v) for v in values)
+    return value_keys if holds_a_secret and not only_placeholders else []
+
+
+def _key_is_a_secret(forms: Iterable[str], item: Any) -> bool:
+    """Whether a dict key, read in each of its ``forms``, names a secret, or describes one and holds
+    a value that is no plain value (``auth_type: oauth`` is kept, ``token_provider: <token>`` is
+    not): the shared rule of ``_export_safety``."""
+    return any(is_secret_key(form) for form in forms) or (
+        any(describes_a_secret(form) for form in forms) and not is_plain_value(item)
+    )
+
+
 def sanitize(value: Any, path: str = "") -> Any:
     """``value`` as the export may write it, or ``_DROP``.
 
@@ -724,23 +750,13 @@ def sanitize(value: Any, path: str = "") -> Any:
             return _left_out(path, "a string")
         return text
     if isinstance(value, Mapping):
-        names, value_keys = pair_parts(value)
-        values = [value[key] for key in value_keys]
-        if names and values:
-            forms = [form for name in names for form in name_forms(name)]
-            holds_a_secret = any(is_secret_key(form) for form in forms) or (
-                any(describes_a_secret(form) for form in forms)
-                and not all(is_plain_value(v) for v in values)
-            )
-            only_placeholders = all(
-                isinstance(v, str) and _ENV_PLACEHOLDER.fullmatch(v) for v in values
-            )
-            if holds_a_secret and not only_placeholders:
-                _left_out(path, "a name and value pair")
-                if is_custom_property(value):
-                    return _DROP  # a name without its value is no pair
-                # A definition that holds a pair beside other keys keeps them and loses the values.
-                value = {k: v for k, v in value.items() if k not in value_keys}
+        secret_values = _pair_values_to_drop(value)
+        if secret_values:
+            _left_out(path, "a name and value pair")
+            if is_custom_property(value):
+                return _DROP  # a name without its value is no pair
+            # A definition that holds a pair beside other keys keeps them and loses the values.
+            value = {k: v for k, v in value.items() if k not in secret_values}
         out: Dict[Any, Any] = {}
         for key, item in value.items():
             here = f"{path}.{key}" if path else str(key)
@@ -754,9 +770,7 @@ def sanitize(value: Any, path: str = "") -> Any:
                 # (``_export_safety``). The key is read in every form the shared rule reads it in
                 # (percent-escapes decoded, compatibility forms folded).
                 forms = name_forms(key)
-                if any(is_secret_key(form) for form in forms) or (
-                    any(describes_a_secret(form) for form in forms) and not is_plain_value(item)
-                ):
+                if _key_is_a_secret(forms, item):
                     if not (isinstance(item, str) and _ENV_PLACEHOLDER.fullmatch(item)):
                         _left_out(here, "a secret key")
                         continue

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import string
 from decimal import Decimal
 from fractions import Fraction
 from typing import Any, Dict, List
@@ -262,9 +263,12 @@ def test_an_export_keeps_what_a_describing_key_holds_when_it_is_plain(key: str, 
     assert strip_internal(node, [0]) == node
 
 
+_FULL_WIDTH = {ord(c): ord(c) + 0xFEE0 for c in string.ascii_letters + string.digits}
+
+
 def _wide(key: str) -> str:
     """``key`` in full-width letters and digits, which a compatibility fold turns back."""
-    return "".join(chr(ord(c) + 0xFEE0) if c.isascii() and c.isalnum() else c for c in key)
+    return key.translate(_FULL_WIDTH)
 
 
 _ZERO_WIDTH = chr(0x200B)
@@ -629,13 +633,23 @@ def test_a_credential_before_the_end_of_a_sentence_is_still_read() -> None:
     }
 
 
-def test_a_definition_that_holds_a_pair_beside_other_keys_loses_only_its_values() -> None:
+@pytest.mark.parametrize(
+    ("rule", "kept"),
+    [
+        (
+            {"field": "password", "rule": "not_null", "value": 1},
+            {"field": "password", "rule": "not_null"},
+        ),
+        (
+            {"field": "auth_type", "rule": "one_of", "value": "oauth"},
+            {"field": "auth_type", "rule": "one_of", "value": "oauth"},
+        ),
+    ],
+)
+def test_a_definition_that_holds_a_pair_beside_other_keys_loses_only_its_values(
+    rule: Dict[str, Any], kept: Dict[str, Any]
+) -> None:
     """Like the shared filter: a custom property goes whole, a rule that names a secret column keeps
     its other keys and loses the value."""
-    rule = {"field": "password", "rule": "not_null", "value": 1}
-    assert sanitize({"quality": [rule]}) == {"quality": [{"field": "password", "rule": "not_null"}]}
-    assert strip_internal({"quality": [rule]}, [0]) == {
-        "quality": [{"field": "password", "rule": "not_null"}]
-    }
-    plain = {"field": "auth_type", "rule": "one_of", "value": "oauth"}
-    assert sanitize({"quality": [plain]}) == {"quality": [plain]}
+    assert sanitize({"quality": [rule]}) == {"quality": [kept]}
+    assert strip_internal({"quality": [rule]}, [0]) == {"quality": [kept]}
