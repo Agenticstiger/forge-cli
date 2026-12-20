@@ -134,6 +134,8 @@ def session(monkeypatch: pytest.MonkeyPatch) -> type:
             "warehouse": "SHED_WH",
             "database": "GARDEN",
             "schema": "ALLOTMENTS",
+            # A key pair, as the build runner's service user signs in: it asks no one.
+            "private_key_path": "/keys/gardener.p8",
             **FakeSession.extra_params,
         }
 
@@ -382,6 +384,7 @@ def test_the_session_names_no_database_schema_or_warehouse(session: type) -> Non
         "account": "garden-shed-acct",
         "user": "GARDENER",
         "role": "BED_LOADER",
+        "private_key_path": "/keys/gardener.p8",
         "login_timeout": 10,
         "network_timeout": 10,
     }
@@ -472,11 +475,206 @@ def test_a_session_that_fails_keeps_the_warnings_of_the_others(
 def test_a_browser_sign_in_is_not_started(
     session: type, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    session.extra_params = {"authenticator": "externalbrowser"}
+    session.extra_params = {"private_key_path": None, "authenticator": "externalbrowser"}
     assert _run(_contract()) == 0
     assert session.opened == []
     out = _out(capsys)
-    assert "was not checked: a browser sign-in, which this check does not start" in out
+    assert (
+        "was not checked: a browser sign-in (externalbrowser), which this check does not start"
+        in out
+    )
+
+
+_ASKS = "which this check does not start: it signs in only with a key pair"
+_PASSWORD = "gardener-password-not-a-secret"  # pragma: allowlist secret
+_TOKEN = "gardener-token-not-a-secret"  # pragma: allowlist secret
+_NO_KEY = {"private_key_path": None}
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["apply", "dry-run"])
+@pytest.mark.parametrize(
+    ("settings", "named"),
+    [
+        pytest.param(
+            {**_NO_KEY, "authenticator": "username_password_mfa", "password": _PASSWORD},
+            "an MFA sign-in (username_password_mfa), which asks for an approval",
+            id="mfa",
+        ),
+        pytest.param(
+            {**_NO_KEY, "authenticator": "USERNAME_PASSWORD_MFA", "password": _PASSWORD},
+            "an MFA sign-in (username_password_mfa)",
+            id="mfa-upper-case",
+        ),
+        pytest.param(
+            {**_NO_KEY, "authenticator": "oauth_authorization_code"},
+            "a browser sign-in (oauth_authorization_code)",
+            id="oauth-in-a-browser",
+        ),
+        pytest.param(
+            {**_NO_KEY, "password": _PASSWORD},
+            "a password sign-in, for which Snowflake can ask an enrolled user for an MFA approval",
+            id="password",
+        ),
+        pytest.param(
+            {**_NO_KEY, "authenticator": "snowflake", "password": _PASSWORD},
+            "a password sign-in",
+            id="password-named",
+        ),
+        # forge's connection sends a password for these, whatever they name: no token, no key.
+        pytest.param(
+            {**_NO_KEY, "authenticator": "oauth", "password": _PASSWORD},
+            "a password sign-in",
+            id="oauth-with-no-token",
+        ),
+        pytest.param(
+            {**_NO_KEY, "authenticator": "SNOWFLAKE_JWT", "password": _PASSWORD},
+            "a password sign-in",
+            id="key-pair-named-with-no-key",
+        ),
+        pytest.param(
+            {**_NO_KEY, "authenticator": "OAUTH_CLIENT_CREDENTIALS", "password": _PASSWORD},
+            "a password sign-in",
+            id="oauth-client-credentials",
+        ),
+        pytest.param(
+            {**_NO_KEY, "authenticator": "PROGRAMMATIC_ACCESS_TOKEN", "password": _PASSWORD},
+            "a password sign-in",
+            id="programmatic-access-token",
+        ),
+        pytest.param(
+            {**_NO_KEY, "authenticator": "https://garden-idp.okta.com", "password": _PASSWORD},
+            "a password sign-in",
+            id="okta",
+        ),
+        pytest.param(
+            {**_NO_KEY, "authenticator": "https://garden-idp.okta.com"},
+            "a sign-in other than a key pair, an OAuth token or workload identity",
+            id="okta-with-no-password",
+        ),
+    ],
+)
+def test_a_sign_in_that_can_ask_a_person_is_not_started(
+    session: type,
+    capsys: pytest.CaptureFixture[str],
+    settings: Dict[str, Any],
+    named: str,
+    dry_run: bool,
+) -> None:
+    """An MFA sign-in, a password (which Snowflake can answer with an MFA push for an enrolled
+    user), a browser and anything this does not know are not started: the check would ask the
+    person again on every build-mode apply, a dry run included. The notice names the sign-in
+    and shows neither the password nor the identity provider's address."""
+    session.extra_params = settings
+    assert _run(_contract(), dry_run=dry_run) == 0
+    assert session.opened == []
+    out = _out(capsys)
+    assert f"was not checked: {named}" in out
+    assert _ASKS in out
+    assert _PASSWORD not in out and "okta.com" not in out
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param({}, id="key-pair"),
+        pytest.param({"authenticator": "SNOWFLAKE_JWT"}, id="key-pair-named"),
+        pytest.param(
+            {**_NO_KEY, "authenticator": "oauth", "oauth_token": _TOKEN}, id="oauth-token"
+        ),
+        pytest.param({**_NO_KEY, "authenticator": "WORKLOAD_IDENTITY"}, id="workload-identity"),
+    ],
+)
+def test_a_sign_in_that_asks_no_one_is_started(
+    session: type, capsys: pytest.CaptureFixture[str], settings: Dict[str, Any]
+) -> None:
+    session.held = {ANALYSTS}
+    session.extra_params = settings
+    assert _run(_contract()) == 0
+    assert len(session.opened) == 1
+    assert "Warning: build plots runs on Snowflake as SHED_BUILDER" in _out(capsys)
+
+
+def _gcp_contract() -> Dict[str, Any]:
+    """The same product on BigQuery, built there: nothing of it is on Snowflake."""
+    contract = _contract(builds=[_sql("plots", platform="gcp")])
+    expose = contract["exposes"][0]
+    expose["binding"] = {
+        "platform": "gcp",
+        "format": "bigquery_table",
+        "location": {"project": "garden-proj", "dataset": "allotments", "table": "plots"},
+    }
+    return contract
+
+
+def _templated_contract() -> Dict[str, Any]:
+    """The Snowflake product with its platform written as a template the apply resolves."""
+    contract = _contract()
+    binding = contract["exposes"][0]["binding"]
+    binding["platform"] = "{{ env.FLUID_PLATFORM }}"
+    del binding["format"]
+    return contract
+
+
+@pytest.fixture
+def no_file_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The contract file is never read again: the apply's contract is in hand."""
+    monkeypatch.setattr(
+        engine, "load_contract_with_overlay", lambda *a, **k: pytest.fail("read the file again")
+    )
+    # BigQuery's own step after a dbt build is not under test here.
+    monkeypatch.setattr(engine, "bigquery_governance_after_dbt", lambda *a, **k: 0)
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["apply", "dry-run"])
+@pytest.mark.parametrize(
+    ("contract", "provider"),
+    [
+        pytest.param(_gcp_contract, None, id="bigquery-contract"),
+        pytest.param(_gcp_contract, "gcp", id="provider-named-gcp"),
+    ],
+)
+def test_an_apply_that_is_not_on_snowflake_signs_in_to_nothing(
+    session: type,
+    no_file_read: None,
+    capsys: pytest.CaptureFixture[str],
+    contract: Any,
+    provider: Optional[str],
+    dry_run: bool,
+) -> None:
+    assert _run(contract(), dry_run=dry_run, provider=provider) == 0
+    assert session.opened == [] and session.resolved_with == []
+    assert "not checked" not in _out(capsys)
+
+
+def test_a_platform_written_as_a_template_is_checked_as_it_resolves(
+    session: type,
+    no_file_read: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("FLUID_PLATFORM", "snowflake")
+    session.held = {ANALYSTS}
+    assert _run(_templated_contract()) == 0
+    assert len(session.opened) == 1
+    assert "Warning: build plots runs on Snowflake as SHED_BUILDER" in _out(capsys)
+
+
+def test_the_reapply_after_a_build_follows_the_resolved_provider(
+    monkeypatch: pytest.MonkeyPatch, no_file_read: None
+) -> None:
+    """A platform written as a template counts as it resolves: a Snowflake one is applied again
+    after the build, so a table the build recreated gets back what it lost."""
+    from fluid_build.cli import _snowflake_after_build as after
+
+    applied: List[Any] = []
+    monkeypatch.setattr(engine, "apply_again_after_build", lambda *a, **k: applied.append(1) or 0)
+    monkeypatch.setenv("FLUID_PLATFORM", "snowflake")
+    log = logging.getLogger("test")
+    assert after.snowflake_governance_after_build(_args(), log, _gcp_contract()) == 0
+    assert after.snowflake_governance_after_build(_args(provider="gcp"), log, _gcp_contract()) == 0
+    assert applied == []
+    assert after.snowflake_governance_after_build(_args(), log, _templated_contract()) == 0
+    assert applied == [1]
 
 
 def test_a_row_filter_is_numbered_as_the_contract_numbers_it(session: type) -> None:
