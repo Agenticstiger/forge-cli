@@ -15,7 +15,11 @@ import pytest
 from fluid_build.cli import _apply_opentofu_engine as engine
 from fluid_build.cli._common import CLIError
 
-pytestmark = [pytest.mark.unit, pytest.mark.provider]
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.provider,
+    pytest.mark.usefixtures("in_a_scratch_directory"),
+]
 
 _GCP_CONTRACT = (
     Path(__file__).resolve().parents[2]

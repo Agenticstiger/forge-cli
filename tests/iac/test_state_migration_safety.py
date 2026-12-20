@@ -44,7 +44,7 @@ from fluid_build.iac import runner
 from fluid_build.iac import state_migration as mig
 from fluid_build.iac.runner import TofuResult
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("in_a_scratch_directory")]
 
 _AWS = 'provider["registry.opentofu.org/hashicorp/aws"]'
 _GOOGLE = 'provider["registry.opentofu.org/hashicorp/google"]'

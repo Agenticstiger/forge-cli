@@ -207,19 +207,29 @@ def _export_format(fmt: str, contract_path: str, args, logger: logging.Logger) -
 def _export_odps_v4_1(contract_path: str, env, out: str, logger: logging.Logger) -> int:
     """Export to LF/ODPI Open Data Product Specification v4.1 — JSON.
 
-    Routes through :class:`OdpsProvider` and unwraps the provider's
-    ``{..., artifacts: {...}}`` envelope so the on-disk file is the bare ODPS
-    v4.1 document (``{schema, version, product}``) per the upstream spec, not
-    the FLUID-internal wrapper.
+    Always v4.1, whatever ``ODPS_VERSION`` says: the format is named for the version.
     """
     from fluid_build.providers.opds.opds import OdpsProvider
 
+    return _write_odps_document(OdpsProvider(version="4.1"), contract_path, env, out, logger)
+
+
+def _write_odps_document(
+    provider, contract_path: str, env, out: str, logger: logging.Logger
+) -> int:
+    """Write the document ``provider`` (an :class:`OdpsProvider`, v4.1 or v4.2) renders from the
+    contract at ``contract_path`` to ``out``.
+
+    Unwraps the provider's ``{..., artifacts: {...}}`` envelope so the on-disk file is the
+    bare ODPS document (``{schema, version, product}``) per the upstream spec, not
+    the FLUID-internal wrapper.
+    """
     c = resolve_for_export(load_contract_with_overlay(contract_path, env, logger))
-    provider = OdpsProvider()
+    spec_name = f"Open Data Product Specification v{provider.opds_version}"
     rendered = provider.render(c)
 
     # Unwrap the provider's ``{opds_version, generator, ..., artifacts: {...}}``
-    # envelope so the on-disk file is the bare ODPS v4.1 doc.
+    # envelope so the on-disk file is the bare ODPS doc.
     payload = rendered.get("artifacts", rendered) if isinstance(rendered, dict) else rendered
 
     write_json(out, payload)
@@ -230,11 +240,11 @@ def _export_odps_v4_1(contract_path: str, env, out: str, logger: logging.Logger)
     validation = rendered.get("validation") if isinstance(rendered, dict) else None
     if isinstance(validation, dict) and not validation.get("valid", True):
         _print_stderr(
-            f"✗ {out} does not conform to the {_ODPS_SPEC_NAME}: "
+            f"✗ {out} does not conform to the {spec_name}: "
             f"{_first_error(validation.get('errors') or [])}"
         )
         return 1
-    cprint(f"✓ Wrote 1 {_ODPS_SPEC_NAME} doc to {out}")
+    cprint(f"✓ Wrote 1 {spec_name} doc to {out}")
     return 0
 
 

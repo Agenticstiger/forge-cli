@@ -56,6 +56,8 @@ from fluid_build.output_ports.mcp.server import OutputPortMcpServer  # noqa: E40
 
 from ._fixtures import make_expose, write_customer_csv  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
 # ---------------------------------------------------------------------
 # register_driver() — out-of-tree extension point
 # ---------------------------------------------------------------------

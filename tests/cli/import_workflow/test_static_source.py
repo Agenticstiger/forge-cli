@@ -965,7 +965,11 @@ def test_imports_cycle_without_looping(tmp_path):
 def test_deep_expressions_are_cut_not_crashed_on():
     source = "x = " + "(" * 30 + "'a'" + " + 'b')" * 30
     assert _fold(source) == "a" + "b" * 30
-    deep = "x = " + " + ".join(["'a'"] * 3000)
+    # Deeper than the interpreter's own recursion limit, so that a fold with no cut would
+    # overflow the stack, and no deeper: Python 3.11's parser gives up on a tree deeper than
+    # about three times that limit (a fixed 3,000 terms parsed only in a process where
+    # something had raised the limit, such as a CEL environment built by another test module).
+    deep = "x = " + " + ".join(["'a'"] * (sys.getrecursionlimit() + 500))
     assert "nested too deeply" in _why(_fold(deep))
 
 

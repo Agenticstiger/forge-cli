@@ -38,6 +38,7 @@ from typing import (
     Tuple,
 )
 
+from . import _standards_versions
 from ._ship_table import (
     ARTIFACTS_DIR,
     BUNDLE_PATH,
@@ -125,6 +126,11 @@ class ShipOptions:
     # ``--stage 9`` alone keeps it True: stage 7 runs in another step of the run.
     apply_in_pipeline: bool = True
     emit: str = ""  # stage 3 --emit; blank: every emitter
+    # Stage 3 --odps-lf-version, --odps-bitol-version and --odcs-version; blank: the newest
+    # version of each standard stage 3 writes.
+    odps_lf_version: str = ""
+    odps_bitol_version: str = ""
+    odcs_version: str = ""
     diff_exit_on_drift: bool = True  # stage 5 --exit-on-drift
     diff_last_applied: str = ""  # stage 5 --last-applied: the plan the last apply ran
     plan_html: bool = False  # stage 6 --html runtime/plan.html
@@ -294,6 +300,9 @@ def resolve_options(args: object, contract: str, env: Mapping[str, str]) -> Ship
         return _text(None if value is None else str(value), env, var, "")
 
     mode = _resolve_mode(get("apply_mode"), bool(get("dry_run")), env)
+    # A version option no exporter writes is refused here, before any stage runs; the
+    # environment pins wait for the stages (:func:`refuse_unwritable_pins`).
+    _standards_versions.requested(args, pins=False)
     build_id = _resolve_build_id(get("build_id"), env)
     targets = _resolve_targets(get("target") or [], env)
     env_name = _resolve_env_name(str(get("env")) if get("env") else None, env)
@@ -328,6 +337,9 @@ def resolve_options(args: object, contract: str, env: Mapping[str, str]) -> Ship
         apply_in_pipeline=APPLY_STAGE
         not in {resolve_stage(t) for t in get("skip_stage") or []} | switched_off,
         emit=opt("emit", "GENERATE_EMIT"),
+        odps_lf_version=str(get("odps_lf_version") or ""),
+        odps_bitol_version=str(get("odps_bitol_version") or ""),
+        odcs_version=str(get("odcs_version") or ""),
         diff_exit_on_drift=_on_unless_false(get("exit_on_drift"), env, "DIFF_EXIT_ON_DRIFT"),
         diff_last_applied=opt("last_applied", "DIFF_LAST_APPLIED"),
         plan_html=_off_unless_true(get("plan_html"), env, "PLAN_HTML"),
@@ -629,6 +641,14 @@ def emits(opts: ShipOptions, key: str) -> bool:
     return key in {"opds" if p == "odps" else p for p in parts}
 
 
+def refuse_unwritable_pins(args: object, opts: ShipOptions, selected: Sequence[int]) -> None:
+    """Refuse an ``ODPS_VERSION`` or ``ODPS_API_VERSION`` pin no exporter writes, when stage 3
+    runs in this invocation and its ``--emit`` (or ``$GENERATE_EMIT``) writes that standard.
+    A run that writes no document never reads a pin."""
+    if 3 in selected and opts.generate_artifacts:
+        _standards_versions.requested(args, emit=opts.emit)
+
+
 def schedules_expected(opts: ShipOptions) -> bool:
     """Whether stage 3 writes schedule DAGs for this contract, by the rule
     ``generate artifacts`` applies (an ``orchestration.engine``, or a build with
@@ -719,6 +739,9 @@ def _generate_artifacts(a: StageAction, o: ShipOptions, ws: Workspace) -> None:
             "--out",
             ARTIFACTS_DIR,
             *(["--emit", o.emit] if o.emit else []),
+            *(["--odps-lf-version", o.odps_lf_version] if o.odps_lf_version else []),
+            *(["--odps-bitol-version", o.odps_bitol_version] if o.odps_bitol_version else []),
+            *(["--odcs-version", o.odcs_version] if o.odcs_version else []),
         ]
         if o.scaffold_left_out:
             a.notes.append(_change_request_note(o))

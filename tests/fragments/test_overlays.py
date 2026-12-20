@@ -94,8 +94,17 @@ def _read(path: Path) -> Any:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
+def _is_odps_contract_ref(ref: Any) -> bool:
+    return isinstance(ref, str) and ref.startswith("#/product/contract/")
+
+
 def _has_ref_key(node: Any) -> bool:
-    """True when some mapping anywhere in ``node`` has a ``$ref`` KEY (substrings are text)."""
+    """True when some mapping anywhere in ``node`` has a ``$ref`` KEY (substrings are text).
+
+    An ODPS 4.2 document names the data contract of a data access profile by a ``$ref`` into its
+    own product (``#/product/contract/<profile>``): the specification's own reference, no
+    fragment reference left unresolved.
+    """
     stack = [node]
     seen = set()
     while stack:
@@ -104,7 +113,7 @@ def _has_ref_key(node: Any) -> bool:
             continue
         seen.add(id(current))
         if isinstance(current, dict):
-            if "$ref" in current:
+            if "$ref" in current and not _is_odps_contract_ref(current["$ref"]):
                 return True
             stack.extend(current.values())
         elif isinstance(current, list):
