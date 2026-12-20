@@ -41,6 +41,8 @@ import os
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from fluid_build._errors import spell
+
 #: The event a covered build role is logged under (``cli/_logging.py``: ``--log-file`` JSON
 #: sinks and DEBUG output), beside the printed warning.
 EVENT = "snowflake_build_role_covered"
@@ -292,23 +294,45 @@ def covered_builds(
     return sessions, unchecked
 
 
+#: Where a name from the contract or the server goes on after a line break it holds, in the
+#: warning, its notes and the note ``fluid plan`` prints: deeper than their labels and than the
+#: plan's own items (two columns in), so the name cannot pose as the next line of either.
+_MARGIN = "    "
+
+
+def _named(value: Any, indent: str = _MARGIN) -> str:
+    """``value``, a name from the contract or the server, as typed errors show contract text
+    (:func:`fluid_build._errors.spell`): a character a terminal would not show as written (a
+    bidi control such as U+202E, a control character, a lone surrogate) spelled once the
+    redactor has read it, and a line break kept, with ``indent`` after it."""
+    return spell(value, indent)
+
+
+def _listed(values: Sequence[Any], indent: str = _MARGIN) -> str:
+    return ", ".join(_named(value, indent) for value in values)
+
+
 def _warning(session: CoveredBuild) -> str:
-    builds = ", ".join(session.builds)
-    held = ", ".join(session.held)
+    builds = _listed(session.builds)
+    held = _listed(session.held)
+    current_role = _named(session.current_role)
     lines = [
-        f"Warning: build {builds} runs on Snowflake as {session.current_role}, which holds "
+        f"Warning: build {builds} runs on Snowflake as {current_role}, which holds "
         f"{held}, a role the contract's column restrictions or row filters cover:"
     ]
     for restriction in session.restrictions:
-        roles = ", ".join(role for role in restriction.roles if role in session.held)
-        lines.append(f"  - exposes[{restriction.expose}] {restriction.what} (covers {roles})")
+        roles = _listed([role for role in restriction.roles if role in session.held])
+        lines.append(
+            f"  - exposes[{_named(restriction.expose)}] {_named(restriction.what)} "
+            f"(covers {roles})"
+        )
     lines.append(
         "  The build reads those values masked and only the rows the filters let through, and "
         "writes them that way into what it builds."
     )
     lines.append(
         "  Fix: run the build as a role no column restriction or row filter covers, or leave "
-        f"{session.current_role} out of the grants of {held} (it may hold it through another "
+        f"{current_role} out of the grants of {held} (it may hold it through another "
         "role)."
     )
     if session.dbt:
@@ -353,8 +377,8 @@ def warn_covered_build_roles(
         )
     for skipped in unchecked:
         cprint_literal(
-            f"\n  Note: whether build {', '.join(skipped.builds)} reads masked values on "
-            f"Snowflake was not checked: {skipped.reason}."
+            f"\n  Note: whether build {_listed(skipped.builds)} reads masked values on "
+            f"Snowflake was not checked: {_named(skipped.reason)}."
         )
     return sessions
 
@@ -377,9 +401,10 @@ def build_role_notes(contract: Mapping[str, Any]) -> List[str]:
     roles = sorted({role for restriction in restricted for role in restriction.roles})
     return [
         "a build that runs on Snowflake as a role holding "
-        f"{', '.join(roles)} (directly, or through another role such as SYSADMIN) reads the "
-        "masked values and the filtered rows, and writes them that way. fluid apply in a build "
-        "mode (amend-and-build, replace-and-build) checks the build's role before it runs it."
+        f"{_listed(roles)} (directly, or through another role such as SYSADMIN) "
+        "reads the masked values and the filtered rows, and writes them that way. fluid apply in "
+        "a build mode (amend-and-build, replace-and-build) checks the build's role before it "
+        "runs it."
     ]
 
 

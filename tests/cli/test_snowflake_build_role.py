@@ -690,3 +690,126 @@ def test_plan_notes_survive_a_contract_they_cannot_read(builds: Any) -> None:
     contract = _contract()
     contract["builds"] = builds
     assert build_role.build_role_notes(contract) == []
+
+
+# -- names from the contract or the server, as the terminal shows them -------------------------
+
+#: A right-to-left override, which makes a terminal show the text after it reversed, and a bell.
+RLO, BEL = "\u202e", "\x07"
+_SPELLED_EXPOSE = "plo\\u202ets\\x07"
+_SPELLED_COLUMN = "HOLDER\\u202e_PHONE\\x07"
+
+
+def _odd_names() -> Dict[str, Any]:
+    """An expose, its build and a restricted column whose names hold ``RLO`` and ``BEL``."""
+    expose_id, column = f"plo{RLO}ts{BEL}", f"HOLDER{RLO}_PHONE{BEL}"
+    contract = _contract(
+        builds=[_sql(expose_id)],
+        columnRestrictions=[
+            {"principal": f"role:{ANALYSTS}", "columns": [column], "access": "deny"}
+        ],
+    )
+    contract["exposes"][0]["exposeId"] = expose_id
+    contract["exposes"][0]["contract"]["schema"][1]["name"] = column
+    return contract
+
+
+def test_the_warning_spells_what_a_terminal_would_not_show_as_written(
+    session: type, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.held = {ANALYSTS}
+    session.current_role = f"SHED{RLO}BUILDER"
+    assert _run(_odd_names()) == 0
+    out = _out(capsys)
+    assert RLO not in out and BEL not in out
+    assert f"Warning: build {_SPELLED_EXPOSE} runs on Snowflake as SHED\\u202eBUILDER" in out
+    assert f"exposes[{_SPELLED_EXPOSE}] column {_SPELLED_COLUMN} (covers {ANALYSTS})" in out
+    assert "leave SHED\\u202eBUILDER out of the grants" in out
+
+
+def test_a_note_that_a_build_was_not_checked_spells_its_name(
+    session: type, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refused(**params: Any) -> Any:
+        raise ConnectionError("250001: could not connect")
+
+    monkeypatch.setattr("fluid_build.providers.snowflake.connection.SnowflakeConnection", refused)
+    assert _run(_odd_names()) == 0
+    out = _out(capsys)
+    assert RLO not in out and BEL not in out
+    assert f"whether build {_SPELLED_EXPOSE} reads masked values" in out
+
+
+def test_the_event_keeps_each_name_as_written_and_escapes_it(
+    session: type, caplog: pytest.LogCaptureFixture
+) -> None:
+    session.held = {ANALYSTS}
+    session.current_role = f"SHED{RLO}BUILDER"
+    with caplog.at_level(logging.DEBUG, logger="test"):
+        _run(_odd_names())
+    (record,) = [r for r in caplog.records if build_role.EVENT in r.getMessage()]
+    assert RLO not in record.getMessage() and BEL not in record.getMessage()
+    (event,) = _events(caplog)
+    assert event["current_role"] == f"SHED{RLO}BUILDER"
+    assert event["restrictions"][0]["expose"] == f"plo{RLO}ts{BEL}"
+    assert event["restrictions"][0]["what"] == f"column HOLDER{RLO}_PHONE{BEL}"
+
+
+def test_the_plan_note_spells_a_role_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    covered = [build_role.Restriction("plots", "column BED", (f"BED{RLO}_READERS{BEL}",))]
+    monkeypatch.setattr(build_role, "restrictions", lambda contract: covered)
+    (note,) = build_role.build_role_notes(_contract())
+    assert RLO not in note and BEL not in note
+    assert "holding BED\\u202e_READERS\\x07 (directly" in note
+
+
+def test_a_name_the_terminal_cannot_write_does_not_fail_the_apply(
+    session: type, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A lone surrogate, which a JSON contract can hold, cannot be written as UTF-8: printed as
+    it is, it raised from the warning and failed the apply, which the check must never do."""
+    session.held = {ANALYSTS}
+    contract = _odd_names()
+    contract["exposes"][0]["exposeId"] = "plots\ud800"
+    assert _run(contract) == 0
+    assert "exposes[plots\\ud800]" in _out(capsys)
+
+
+def test_a_line_break_in_a_name_cannot_start_a_line_of_the_warning(
+    session: type, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A line break in a name is kept, as a typed error keeps it, but the line after it starts
+    deeper than the warning's own lines: it cannot pose as another restriction."""
+    session.held = {ANALYSTS}
+    contract = _odd_names()
+    column = "HOLDER\n  - exposes[shed]"
+    contract["exposes"][0]["contract"]["schema"][1]["name"] = column
+    contract["exposes"][0]["policy"]["authz"]["columnRestrictions"][0]["columns"] = [column]
+    assert _run(contract) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert any(line.startswith("      - exposes[shed] (covers") for line in lines)
+    assert not any(line.startswith("  - exposes[shed]") for line in lines)
+
+
+def test_the_warning_spells_what_a_typed_error_spells(
+    session: type, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.test_typed_error_text_spelled import HOSTILE, SPELLED
+
+    session.held = {ANALYSTS}
+    contract = _odd_names()
+    contract["exposes"][0]["contract"]["schema"][1]["name"] = HOSTILE
+    contract["exposes"][0]["policy"]["authz"]["columnRestrictions"][0]["columns"] = [HOSTILE]
+    assert _run(contract) == 0
+    assert f"column {SPELLED} (covers {ANALYSTS})" in _out(capsys)
+
+
+def test_a_line_break_in_a_role_name_sits_deeper_than_the_plans_own_items(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``fluid plan`` prints its own items two columns in (``  - ...``): a role name's next line
+    starts four columns in."""
+    covered = [build_role.Restriction("plots", "column BED", ("BED_READERS\n- shed",))]
+    monkeypatch.setattr(build_role, "restrictions", lambda contract: covered)
+    (note,) = build_role.build_role_notes(_contract())
+    assert "BED_READERS\n    - shed (directly" in note
