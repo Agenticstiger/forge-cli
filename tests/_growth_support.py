@@ -23,6 +23,10 @@ from typing import Callable, Tuple, TypeVar
 
 T = TypeVar("T")
 
+#: The clock a cost is read from: this process's CPU time. A name of its own so the tests of this
+#: module can put a clock they move by hand in its place and read no time at all.
+_clock = time.process_time
+
 
 def cost_of(
     build: Callable[[int], T],
@@ -43,9 +47,9 @@ def cost_of(
     gc.disable()
     try:
         for _ in range(rounds):
-            started = time.process_time()
+            started = _clock()
             run(material)
-            least = min(least, time.process_time() - started)
+            least = min(least, _clock() - started)
             if least > stop_above:
                 break
     finally:
@@ -59,7 +63,7 @@ def costs(
     run: Callable[[T], object],
     *,
     small: int,
-    factor: int = 8,
+    factor: int = 16,
     rounds: int = 3,
     stop_above: float = float("inf"),
 ) -> Tuple[float, float]:
@@ -81,7 +85,7 @@ def growth_ratio(
     run: Callable[[T], object],
     *,
     small: int,
-    factor: int = 8,
+    factor: int = 16,
     rounds: int = 3,
 ) -> float:
     """How many times longer ``run`` takes on ``small * factor`` than on ``small``."""
@@ -96,8 +100,8 @@ def assert_linear_growth(
     run: Callable[[T], object],
     *,
     small: int,
-    factor: int = 8,
-    allowance: float = 3.0,
+    factor: int = 16,
+    allowance: float = 4.0,
     rounds: int = 3,
     ceiling: float = 30.0,
 ) -> None:
@@ -105,20 +109,21 @@ def assert_linear_growth(
     linear cost would: the ratio of the cost at ``small * factor`` to the cost at ``small``
     must stay under ``factor * allowance``.
 
-    With the defaults a linear cost reads about 8 and passes below 24, and a quadratic one
-    reads about 64. A ratio cannot see a linear cost that is simply large, so the cost at the
+    With the defaults a linear cost reads about 16 and passes below 64, and a quadratic one
+    reads about 256: each is four times from the bound, so a run that is slowed by a factor of
+    several, or a constant-factor quadratic term, still lands on its own side. A ratio cannot see a linear cost that is simply large, so the cost at the
     large size is also held under ``ceiling`` CPU seconds: a backstop a free core meets in a
     fraction of a second, and a busy one cannot make a pass miss, because it counts CPU time.
     """
     at_small, at_large = costs(
         build, run, small=small, factor=factor, rounds=rounds, stop_above=ceiling
     )
+    assert (
+        at_large < ceiling
+    ), f"{factor}x the input took {at_large:.1f} CPU seconds (the ceiling is {ceiling:.0f})"
     ratio = at_large / max(at_small, 1e-6)
     bound = factor * allowance
     assert ratio < bound, (
         f"{factor}x the input cost {ratio:.1f}x as much (linear is about {factor}x, "
         f"quadratic about {factor * factor}x; the bound is {bound:.0f}x)"
     )
-    assert (
-        at_large < ceiling
-    ), f"{factor}x the input took {at_large:.1f} CPU seconds (ceiling {ceiling:.0f})"

@@ -242,13 +242,13 @@ def test_the_scanner_unquotes_each_form():
 
 
 def test_a_statement_of_100000_literals_is_cheap(tree):
-    # 12,500 literals and then 100,000: the cost may grow with the count, not faster. A ratio,
+    # 6,250 literals and then 100,000: the cost may grow with the count, not faster. A ratio,
     # not a time, so a busy machine that slows both runs alike does not fail it.
     allow = DuckDBAllowlist.none().with_dirs(tree["work"])
     assert_linear_growth(
         lambda n: "SELECT " + ", ".join(f"'v{i}.5'" for i in range(n)),
         lambda sql: confine_sql_paths(sql, allow),
-        small=12_500,
+        small=6_250,
         rounds=2,
     )
 
@@ -336,7 +336,7 @@ def test_an_existing_file_with_a_bare_name_inside_the_roots_still_reads_and_writ
 
 
 def test_100000_bare_names_are_cheap(tree):
-    # Distinct names and the same two names over and over, 12,500 and then 100,000 of them: the
+    # Distinct names and the same two names over and over, 6,250 and then 100,000 of them: the
     # cost may grow with the count, not faster (a ratio, not a time).
     allow = DuckDBAllowlist.none().with_dirs(tree["work"])
     for values in (
@@ -346,7 +346,7 @@ def test_100000_bare_names_are_cheap(tree):
         assert_linear_growth(
             lambda n, values=values: f"SELECT * FROM (VALUES {values(n)})",
             lambda sql: confine_sql_paths(sql, allow),
-            small=12_500,
+            small=6_250,
             rounds=2,
         )
 
