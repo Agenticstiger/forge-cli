@@ -253,11 +253,15 @@ def test_spaces_around_a_region_are_dropped() -> None:
     assert "binding.location.region eu-central-2," in str(check["error_message"])
 
 
-def test_a_region_the_tables_do_not_know_is_a_warning() -> None:
+def test_a_region_the_tables_do_not_know_is_a_plan_note_not_a_warning() -> None:
+    def region_notes(region: str) -> list:
+        notes = SnowflakeIacPlugin().plan_notices(_contract(_expose("loans", region)))
+        return [n for n in notes if "binding.location.region" in n]
+
     _errors, warnings = validate_snowflake_column_types(_contract(_expose("loans", "aws_x")))
-    assert any("names no region in the AWS, Azure or GCP region tables" in w for w in warnings)
-    _errors, warnings = validate_snowflake_column_types(_contract(_expose("loans", "eu-central-2")))
     assert not any("region tables" in w for w in warnings), warnings
+    assert any("region tables do not know" in n for n in region_notes("aws_x"))
+    assert region_notes("eu-central-2") == []
 
 
 def test_a_region_still_a_placeholder_when_the_module_is_written_is_refused() -> None:

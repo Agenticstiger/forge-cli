@@ -144,29 +144,24 @@ def _error_number(exc: BaseException) -> str:
     return f" (Snowflake error {errno})" if isinstance(errno, int) and errno > 0 else ""
 
 
-def _names_a_secret(text: Any) -> bool:
-    """``text`` holds an ``{{ env.NAME }}`` placeholder whose name reads as a secret's."""
-    from fluid_build.observability.secret_redactor import is_sensitive_key_name
-    from fluid_build.util.env_templates import ENV_TEMPLATE_RE
-
-    if not isinstance(text, str):
-        return False
-    return any(is_sensitive_key_name(m.group(1)) for m in ENV_TEMPLATE_RE.finditer(text))
-
-
 def region_dimension(query: Query, expose: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     """The ``region`` dimension of a Snowflake expose that declares a region, else ``None``.
 
     An ``{{ env.NAME }}`` placeholder is filled in from the environment, as verify fills in
-    the database, schema and table. A region that still cannot be compared (an unset
-    variable, or text that is no region name) is an ``error`` dimension, never a silent skip.
+    the database, schema and table, except one whose name reads as a secret's. The dimension
+    shows the region as the contract writes it; a value filled in only in its canonical
+    spelling, when the region tables know it (``snowflake_region.shown_region``). A region that
+    still cannot be compared (an unset variable, or text that is no region name) is an
+    ``error`` dimension, never a silent skip.
     """
     import re
 
     from fluid_build.iac.providers.snowflake_region import (
         account_region_ids,
         has_template,
+        names_a_secret,
         region_problem,
+        shown_region,
     )
     from fluid_build.providers.snowflake.util.config import resolve_env_templates
 
@@ -175,7 +170,7 @@ def region_dimension(query: Query, expose: Mapping[str, Any]) -> Optional[Dict[s
     written = location.get("region") if isinstance(location, Mapping) else None
     if written is None or (isinstance(written, str) and not written.strip()):
         return None
-    if _names_a_secret(written):
+    if names_a_secret(written):
         # Never filled in: the value would be shown as the expected region.
         return {
             "status": "error",
@@ -205,6 +200,10 @@ def region_dimension(query: Query, expose: Mapping[str, Any]) -> Optional[Dict[s
     if problem is not None:
         return {"status": "error", "message": f"binding.location.region is {problem}"}
     declared = declared.strip()
+    # Written text is shown as written; a value from the environment only as a known region.
+    shown = written.strip()
+    if has_template(written):
+        shown = shown_region(declared) or shown
     pattern = account_region_ids(declared)
     try:
         rows = query("SELECT CURRENT_REGION()")
@@ -214,7 +213,7 @@ def region_dimension(query: Query, expose: Mapping[str, Any]) -> Optional[Dict[s
             "message": f"could not read the account's region{_error_number(exc)}",
         }
     actual = str(rows[0][0]) if rows and rows[0] and rows[0][0] is not None else ""
-    dimension: Dict[str, Any] = {"expected": declared, "actual": actual}
+    dimension: Dict[str, Any] = {"expected": shown, "actual": actual}
     if actual and re.fullmatch(pattern, actual.upper().rsplit(".", 1)[-1]):
         dimension.update(status="pass", message=f"the account is in {actual}")
         return dimension
@@ -222,10 +221,10 @@ def region_dimension(query: Query, expose: Mapping[str, Any]) -> Optional[Dict[s
         status="fail",
         message=(
             f"the account is in {actual or 'a region it did not report'}, the contract "
-            f"declares binding.location.region {declared}"
+            f"declares binding.location.region {shown}"
         ),
         fix=(
-            f"Point the Snowflake settings at an account in {declared}, or correct "
+            f"Point the Snowflake settings at an account in {shown}, or correct "
             "binding.location.region"
         ),
     )
