@@ -19,6 +19,7 @@ from fluid_build.observability.secret_redactor import (
     redact_secret_text,
     register_secrets,
 )
+from tests._growth_support import assert_linear_growth
 
 
 @pytest.fixture
@@ -477,16 +478,20 @@ class TestAssignmentRegexBacktrackingBound:
     """The assignment regex quantifiers are upper-bounded so an adversarial
     log line cannot trigger catastrophic backtracking."""
 
-    def test_adversarial_assignment_line_completes_quickly(self):
-        import time
-
-        adversarial = "a_" * 300 + "password" + " " * 8000 + ":" + "x" * 8000
-        start = time.perf_counter()
-        _redact_global(adversarial)
-        elapsed = time.perf_counter() - start
-        # Linear-time behaviour finishes in well under a second; a
-        # catastrophic-backtracking regression would hang for minutes.
-        assert elapsed < 1.0, f"assignment redaction took {elapsed:.2f}s"
+    @pytest.mark.parametrize(
+        "shape",
+        [
+            lambda size: "a_" * 300 + "password" + " " * size + ":" + "x" * size,
+            lambda size: 'password="x ' * size,
+        ],
+        ids=["padding and value", "unclosed quotes"],
+    )
+    def test_adversarial_assignment_line_completes_quickly(self, shape):
+        # A catastrophic-backtracking regression grows faster than the input: each
+        # line grows sixteen-fold and the cost must stay near linear. The second line
+        # is one a lazy value that lost its upper bound would read to its end from
+        # every key.
+        assert_linear_growth(shape, _redact_global, small=200, rounds=2)
 
 
 # ---------------------------------------------------------------------------
@@ -847,22 +852,23 @@ class TestJoseTokensAndDottedNames:
     @pytest.mark.parametrize(
         "evil",
         [
-            "a-" * 100_000,
-            "eyJ-" * 50_000,
-            "eyJ_" * 50_000,
-            "eyJ." * 50_000,
-            ("abcdefghijklmn." * 3 + " ") * 5_000,
+            ("a-", 400),
+            ("eyJ-", 200),
+            ("eyJ_", 200),
+            ("eyJ.", 200),
+            (("abcdefghijklmn." * 3 + " "), 40),
         ],
     )
     def test_the_scan_stays_linear(self, evil):
-        import time
+        # The ``\b``-anchored rules re-scanned the run from every ``-``, which made
+        # the cost quadratic in the length of the text. Each text grows sixteen-fold
+        # here and the cost must stay near linear.
+        unit, small = evil
 
-        start = time.perf_counter()
-        redact_jose_tokens(evil)
-        elapsed = time.perf_counter() - start
-        # Linear: well under 0.2 s here. The ``\b``-anchored rules re-scanned the run
-        # from every ``-`` (``a-`` * 100,000 took about 30 s, ``eyJ-`` * 50,000 about 40 s).
-        assert elapsed < 2.0, f"possible ReDoS regression: {elapsed:.2f}s"
+        def build(size: int) -> str:
+            return unit * size
+
+        assert_linear_growth(build, redact_jose_tokens, small=small, rounds=2)
 
 
 class TestUrlUserinfoKeepsAMaskedPassword:

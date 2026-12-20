@@ -27,6 +27,7 @@ from fluid_build.secrets.policy import (
     AcquisitionSecretPolicyError,
     refuse_unless_allowed,
 )
+from tests._growth_support import assert_linear_growth
 
 REMOTE = "db.example.com"
 #: What a variable the contract names might hold: it must never reach a message.
@@ -250,13 +251,28 @@ def test_apply_names_an_untraced_host_without_quoting_it():
 
 
 @pytest.mark.unit
-def test_a_long_keyword_string_is_shown_in_linear_time():
-    import time
+@pytest.mark.parametrize(
+    "shape",
+    [
+        lambda size: "a=1 key" + " " * size,
+        lambda size: "a=1 " + "k " * size,
+        lambda size: "a=1 " + "k" * size,
+        lambda size: "a=1 " + "ab " * size,
+    ],
+    ids=[
+        "blanks after a key",
+        "many keys without a value",
+        "one long word",
+        "many words without a value",
+    ],
+)
+def test_a_long_keyword_string_is_shown_in_linear_time(shape):
+    def run(server: str) -> None:
+        with pytest.raises(AcquisitionSecretPolicyError):
+            refuse_unless_allowed("env://PG", connection={"server": server}, environ={})
 
-    started = time.perf_counter()
-    with pytest.raises(AcquisitionSecretPolicyError):
-        refuse_unless_allowed("env://PG", connection={"server": "=" + " " * 3000}, environ={})
-    assert time.perf_counter() - started < 0.5
+    # The string grows sixteen-fold and the cost of showing it must stay near linear.
+    assert_linear_growth(shape, run, small=1000, rounds=2)
 
 
 @pytest.mark.unit

@@ -18,7 +18,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import time
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -36,6 +35,7 @@ from fluid_build.providers.odcs.mappers.types import split_parameterized as odcs
 from fluid_build.schema_manager import FluidSchemaManager
 from fluid_build.util.type_table import split_parameterized as dbt_split
 from fluid_build.util.type_table import sql_type
+from tests._growth_support import assert_linear_growth
 
 pytestmark = pytest.mark.unit
 
@@ -156,20 +156,25 @@ def test_0_7_6_is_unchanged():
 
 
 @pytest.mark.parametrize(
-    "probe",
+    "head, unit, tail",
     [
-        "enum(" + "'" * 20001 + "x",
-        "enum(" + "'a' ," * 20000 + "x",
-        "enum(" + "a ," * 20000 + "x",
-        "enum(" + "a " * 20000 + ",x",
-        "enum(" + " " * 20000 + "x",
+        ("enum(", "'", "x"),
+        ("enum(", "'a' ,", "x"),
+        ("enum(", "a ,", "x"),
+        ("enum(", "a ", ",x"),
+        ("enum(", " ", "x"),
     ],
+    ids=["quotes", "quoted levels", "words and commas", "words and spaces", "spaces"],
 )
-def test_the_pattern_refuses_long_hostile_input_in_linear_time(probe):
+def test_the_pattern_refuses_long_hostile_input_in_linear_time(head, unit, tail):
+    # Each probe grows sixteen-fold and the cost of refusing it must stay near linear.
     pattern = _type_pattern("0.7.7")
-    started = time.perf_counter()
-    assert not pattern.search(probe)
-    assert time.perf_counter() - started < 1.0
+
+    def build(size: int) -> str:
+        return head + unit * size + tail
+
+    assert_linear_growth(build, pattern.search, small=400, rounds=2)
+    assert not pattern.search(build(20000))
 
 
 @pytest.mark.parametrize(

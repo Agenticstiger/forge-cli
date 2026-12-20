@@ -16,12 +16,11 @@ the behaviour on both so they can never drift apart (CLAUDE.md "extend both").
 
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from fluid_build.observability import secret_redactor as g
 from fluid_build.providers.snowflake.util import logging as sf
+from tests._growth_support import assert_linear_growth
 
 pytestmark = [pytest.mark.unit]
 
@@ -87,19 +86,22 @@ def test_non_secret_urls_untouched(safe: str) -> None:
     assert sf.redact_string(safe) == safe
 
 
-def test_redos_bound_holds_on_adversarial_input() -> None:
-    # Worst case for an unbounded userinfo run: a ``scheme://user:`` prefix then a
-    # very long password-shaped run that never reaches an '@'. The bounded
-    # quantifiers keep this LINEAR (it was polynomial / multi-second — ~19s at
-    # this size — before the bound; see the security review). The ceiling is
-    # generous (2s) so a slow/loaded CI runner can't flake it while still
-    # catching a return of the quadratic blow-up by orders of magnitude.
-    evil = "https://u:" + ("a" * 200_000)  # 200k chars, never an '@'
-    start = time.monotonic()
+@pytest.mark.parametrize("tail", ["", "@h"], ids=["never an at sign", "ends at an at sign"])
+def test_redos_bound_holds_on_adversarial_input(tail: str) -> None:
+    # Worst case for a userinfo run: a ``scheme://user:`` prefix then a very long password-shaped
+    # run. Without an '@' the text is passed over at once; with one, the run is scanned, so both
+    # are read. The input grows sixteen-fold and the cost must not grow much more than
+    # sixteen-fold: a return of the quadratic blow-up reads about 256.
+    def build(size: int) -> str:
+        return "https://u:" + ("a" * size) + tail
+
+    assert_linear_growth(build, g.redact_secret_text, small=4_000, rounds=2)
+    evil = build(64_000)
     out = g.redact_secret_text(evil)
-    elapsed = time.monotonic() - start
-    assert elapsed < 2.0, f"possible ReDoS regression: {elapsed:.3f}s"
-    assert out == evil  # nothing to redact (no '@')
+    if not tail:
+        assert out == evil  # nothing to redact (no '@')
+    else:
+        assert "a" * 1024 not in out  # a long password is masked, not passed on
 
 
 @pytest.mark.parametrize("plen", [300, 371, 1024])

@@ -10,7 +10,8 @@ stand-in matches what the pattern it replaces matches. These tests pin both halv
   rewritten part on its own, for every short string over one character of each kind it
   tells apart; and the whole patterns, for seeded values near the grammar and random ones;
 * linear time: adversarial values of 100,000 characters, through the validator every
-  command uses, finish well inside a second, where the shipped patterns take minutes.
+  command uses, cost no more than a linear amount more for each step of growth, where the
+  shipped patterns grow polynomially.
 
 ``FLUID_TEST_PATTERN_EXAMPLES`` sets how many values each generator makes (20,000 by
 default). Raise it to a few million to repeat the check made when the stand-ins were
@@ -51,6 +52,7 @@ from fluid_build.schema_manager import (
     _end_anchored,
     schema_validator,
 )
+from tests._growth_support import assert_linear_growth
 
 pytestmark = [pytest.mark.unit]
 
@@ -284,6 +286,9 @@ def test_generated_values_match_the_same_way(
 
 
 _N = 100_000
+#: The size each growth check starts from, and sixteen times it is the size it ends at: a value
+#: a shipped pattern takes cubic time on is still refused in seconds at that size.
+_SMALL = 400
 _TABS = "".join(chr(c) for c in (9, 10, 11, 12, 13, 32))
 
 #: Values the shipped patterns take polynomial time to refuse, about ``n`` spaces long.
@@ -303,19 +308,21 @@ _ATTACKS: Dict[str, Callable[[int], str]] = {
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.parametrize("attack", list(_ATTACKS))
 @pytest.mark.parametrize("pattern", list(_PATTERNS.values()), ids=list(_PATTERNS))
-def test_adversarial_values_finish_in_linear_time(pattern: str) -> None:
+def test_adversarial_values_finish_in_linear_time(pattern: str, attack: str) -> None:
     """Both places ``schema_manager`` runs a pattern: the check, and the line-break
-    check that picks the message. The shipped patterns take minutes on these; the
-    slowest family here, a value of only spaces, takes about 0.1 s on a laptop."""
-    took = {}
-    for attack, make in _ATTACKS.items():
-        value = make(_N)
-        start = time.perf_counter()
-        _compiled_pattern(pattern).search(value)
-        re.search(linear_equivalent(pattern), value)
-        took[attack] = round(time.perf_counter() - start, 3)
-    assert max(took.values()) < 2.0, took
+    check that picks the message. The shipped patterns grow polynomially on these;
+    each value grows sixteen-fold here and the cost must stay near linear."""
+    make = _ATTACKS[attack]
+    compiled = _compiled_pattern(pattern)
+    stand_in = linear_equivalent(pattern)
+
+    def run(value: str) -> None:
+        compiled.search(value)
+        re.search(stand_in, value)
+
+    assert_linear_growth(make, run, small=_SMALL, rounds=2)
 
 
 def _contract(version: str, column_type: str) -> Dict[str, Any]:
@@ -344,18 +351,31 @@ def _contract(version: str, column_type: str) -> Dict[str, Any]:
 @pytest.mark.timeout(120)
 @pytest.mark.parametrize("version", list(FluidSchemaManager.BUNDLED_VERSIONS))
 def test_a_long_type_is_judged_quickly(version: str) -> None:
-    """A long bad type is refused and a long good one accepted, as before, in time."""
+    """A long bad type is refused and a long good one accepted, as before, and the cost
+    of judging both grows no faster than the type does."""
     manager = FluidSchemaManager()
-    bad = _contract(version, "decimal(" + " " * _N)
-    good = _contract(version, "decimal(" + " " * (_N // 2) + "10, 2" + " " * (_N // 2) + ")")
-    start = time.perf_counter()
-    refused = manager.validate_contract(bad, version, offline_only=True)
-    accepted = manager.validate_contract(good, version, offline_only=True)
-    elapsed = time.perf_counter() - start
+
+    def bad_of(size: int) -> Dict[str, Any]:
+        return _contract(version, "decimal(" + " " * size)
+
+    def good_of(size: int) -> Dict[str, Any]:
+        half = size // 2
+        return _contract(version, "decimal(" + " " * half + "10, 2" + " " * half + ")")
+
+    def build(size: int) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        return bad_of(size), good_of(size)
+
+    def run(contracts: Tuple[Dict[str, Any], Dict[str, Any]]) -> None:
+        manager.validate_contract(contracts[0], version, offline_only=True)
+        manager.validate_contract(contracts[1], version, offline_only=True)
+
+    assert_linear_growth(build, run, small=_SMALL, rounds=2)
+
+    refused = manager.validate_contract(bad_of(_N), version, offline_only=True)
+    accepted = manager.validate_contract(good_of(_N), version, offline_only=True)
     assert not refused.is_valid
     assert any("type" in error for error in refused.errors), [e[:200] for e in refused.errors]
     assert accepted.is_valid, [e[:200] for e in accepted.errors]
-    assert elapsed < 2.0, elapsed
 
 
 def test_a_refused_type_is_reported_against_the_schema_s_own_pattern() -> None:

@@ -10,7 +10,6 @@ import copy
 import io
 import pickle
 import random
-import time
 from pathlib import Path
 from typing import List
 
@@ -705,21 +704,22 @@ def test_a_base60_int_of_more_than_1000_places_is_refused_on_every_release(
             load_yaml_safe(text, unique_keys=True)
 
 
-@pytest.mark.parametrize("uncapped", [False, True], ids=["installed", "pyyaml-6.0.3-base60"])
-def test_a_long_base60_int_is_refused_before_it_is_built(
-    monkeypatch: pytest.MonkeyPatch, uncapped: bool
-) -> None:
+def test_a_long_base60_int_is_refused_before_it_is_built(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each place multiplies a growing int by 60: a million places would take minutes to build
-    on PyYAML 6.0.4 and earlier. The places are counted first, so the refusal is immediate."""
-    if uncapped:
-        with_uncapped_base60(monkeypatch)
+    on PyYAML 6.0.4 and earlier. The places are counted first, so the code that builds the int is
+    never called, whichever PyYAML is installed: the call is replaced here for all of them."""
+
+    def refuse_to_build(self: object, node: yaml.ScalarNode) -> object:
+        # The call that multiplies a growing int by 60, once for each place. Raising here ends a
+        # run that reaches it at once, where building a million places would take minutes.
+        raise AssertionError("a base60 int past the cap was handed to the code that builds it")
+
+    monkeypatch.setattr(yaml.constructor.SafeConstructor, "construct_yaml_int", refuse_to_build)
     node = yaml.ScalarNode("tag:yaml.org,2002:int", _base60(1_000_000))
     loader = SafeLoader("")
     try:
-        started = time.perf_counter()
         with pytest.raises(yaml.constructor.ConstructorError, match=r"maximum \(1000\) places"):
             loader.construct_object(node)
-        assert time.perf_counter() - started < 1.0
     finally:
         loader.dispose()
 
