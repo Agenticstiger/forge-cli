@@ -70,7 +70,13 @@ _CREDENTIAL_KEY_WORDS = (
     # the keys of an Azure connection string
     r"account[_-]?key|shared[_-]?access[_-]?(?:key|signature)|"
     # the variables the database clients read a password from
-    r"pgpassword|mysql_pwd"
+    r"pgpassword|mysql_pwd|"
+    # the whole-word names of :data:`_SENSITIVE_KEY_WORDS` (``DB_PASS``, ``X_PW``, ``X_SALT``, a
+    # personal access token's ``GITHUB_PAT``), each only after a name it ends (``DB_``, ``db``,
+    # ``DB-``, ``datasource.``): alone it is ordinary text (dbt's ``PASS=5`` summary, ``pass: true``,
+    # ``does not pass: ...``), and a word inside another one (``BYPASS``, ``COMPASS``, ``PATH``)
+    # has no word boundary
+    r"(?<=[A-Za-z0-9_.-])(?:pass|pat|pw|salt)"
 )
 
 _REDACTED = "***REDACTED***"
@@ -157,11 +163,13 @@ _SENSITIVE_KEY_NAMES = frozenset({"key", "pwd", "sig"})
 # identifier as often as a secret, and every later line would have that identifier masked.
 _AMBIGUOUS_KEY_NAMES = frozenset({"key", "sig"})
 # Words that name a credential only as a whole word of the key (split on every character
-# that is not a letter or a digit): ``DB_PASS``, ``db-pw`` and ``SALT``, but not ``PASSED_ROWS``,
-# ``BYPASS_CACHE`` or ``SALTY``. A short password name is still a password. A ``dsn`` is not one
-# of them: its value is a URL or a connection string, whose password the URL, connection-string
-# and ``key=value`` rules mask with the host kept, which an operator needs to read.
-_SENSITIVE_KEY_WORDS = frozenset({"pass", "pw", "salt"})
+# that is not a letter or a digit): ``DB_PASS``, ``db-pw``, ``SALT`` and ``GITHUB_PAT`` (a personal
+# access token, as ``--github-pat`` and the ``_PAT`` credential suffix of ``protected_env`` read
+# it), but not ``PASSED_ROWS``, ``BYPASS_CACHE``, ``SALTY``, ``PATH`` or ``PATTERN``. A short
+# password name is still a password. A ``dsn`` is not one of them: its value is a URL or a
+# connection string, whose password the URL, connection-string and ``key=value`` rules mask with
+# the host kept, which an operator needs to read.
+_SENSITIVE_KEY_WORDS = frozenset({"pass", "pat", "pw", "salt"})
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]")
 # Words that start with ``auth`` and name a MODE or a person, not a credential: ``authn`` and
 # ``authz`` (a contract's authentication and authorization modes: ``custom``, ``none``, ``iam``,
@@ -972,7 +980,7 @@ def register_secrets_from_payload(payload: Any, *, max_depth: int = 12) -> int:
 #   CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH=1 -> a boolean, warned about on every run
 #
 # A suffix allowlist keeps the coverage that matters (``*_PASSWORD``,
-# ``*_API_KEY``, ``*_TOKEN``, ``*_SECRET``) and excludes all four of the above.
+# ``*_API_KEY``, ``*_TOKEN``, ``*_SECRET``, ``*_PAT``) and excludes all four of the above.
 # Deliberately absent: ``*_CREDENTIALS`` (``GOOGLE_APPLICATION_CREDENTIALS`` is
 # a file path) and ``*_URL`` (a connection URL's password is already masked by
 # ``_redact_url_userinfo``, which ends it at an ``@`` that RFC 3986 and the URL
@@ -991,6 +999,9 @@ _SECRET_ENV_SUFFIXES = (
     # purpose — a longer list is easier to get wrong than ``endswith``.
     "SECRET",
     "TOKEN",
+    # a personal access token (``GITHUB_PAT``, ``AZURE_DEVOPS_EXT_PAT``), as the dotenv policy's
+    # ``_PAT`` suffix reads it; the underscore keeps ``PATH`` and ``CLASSPATH`` out
+    "_PAT",
     "API_KEY",
     "APIKEY",
     "ACCESS_KEY",
