@@ -911,9 +911,18 @@ def test_an_unclosed_quote_costs_a_pass_over_the_text_not_one_per_line():
     assert A._shell_commands("echo a\n'oops\nstill open", {}) == [["echo", "a"]]
 
 
-def test_tasks_that_share_one_command_read_it_once():
-    import time
+def test_tasks_that_share_one_command_read_it_once(monkeypatch):
+    """The reads are counted, not timed: 40 tasks hold one command and the command is read once."""
+    from fluid_build.cli.import_workflow import _airflow_dags as A
 
+    reads = []
+    real = A._shell_commands
+
+    def counted(command, holes):
+        reads.append(command)
+        return real(command, holes)
+
+    monkeypatch.setattr(A, "_shell_commands", counted)
     command = "spark-submit --conf a=b jobs/main.py " + "x " * 1000
     tasks = "\n".join(f'    BashOperator(task_id="t{i}", bash_command=CMD)' for i in range(40))
     source = (
@@ -922,10 +931,9 @@ def test_tasks_that_share_one_command_read_it_once():
         f"CMD = {command!r}\n"
         'with DAG("shared"):\n' + tasks + "\n"
     )
-    started = time.monotonic()
     dag = one(source)
-    assert time.monotonic() - started < 2
     assert len(dag.tasks) == 40 and all(t.submits[0].script == "jobs/main.py" for t in dag.tasks)
+    assert reads == [command], f"{len(reads)} reads for 40 tasks that hold one command"
 
 
 def test_a_command_too_long_to_fold_shows_none_of_its_text():
