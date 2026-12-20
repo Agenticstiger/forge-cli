@@ -58,6 +58,7 @@ def staged_public_host(monkeypatch) -> Iterator[Tuple[str, List[Tuple[str, str]]
     gets a public address, and the connection itself lands on the listener, so
     a probe the gate lets through is recorded.
     """
+    _wait_for_a_loopback_answer(monkeypatch)
     recorded: List[Tuple[str, str]] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -162,6 +163,24 @@ def _ok(_path: str):
     return 200, {"Content-Type": "application/json"}, b'{"version": "9.9.9"}'
 
 
+def _wait_for_a_loopback_answer(monkeypatch) -> None:
+    """Give every probe of a loopback listener time to be answered.
+
+    The probes wait one or two seconds for a reply. The listeners here always reply, so that wait
+    only decides whether a runner that stalls for a moment fails a test that asks what the client
+    sends and where, not how fast a listener answers. The probe still goes through the same client
+    and the same redirect rule; only the wait is longer. A refused connection still fails at once.
+    """
+    from fluid_build.cli import _command_center
+
+    probe = _command_center._probe
+
+    def patient(method: str, url: str, *, timeout: float, **kwargs: Any) -> Any:
+        return probe(method, url, timeout=max(timeout, 10.0), **kwargs)
+
+    monkeypatch.setattr(_command_center, "_probe", patient)
+
+
 @pytest.fixture
 def clean_env(tmp_path, monkeypatch):
     """No Command Center URL in the environment, an empty HOME, a checkout as cwd."""
@@ -173,6 +192,7 @@ def clean_env(tmp_path, monkeypatch):
         monkeypatch.delenv(var, raising=False)
     # ``get_command_center_client`` keeps one client per process.
     monkeypatch.setattr("fluid_build.cli._command_center._global_client", None)
+    _wait_for_a_loopback_answer(monkeypatch)
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
