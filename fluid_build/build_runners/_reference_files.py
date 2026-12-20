@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, List, Mapping, Optional, Tuple
 
+from fluid_build._errors import spell
 from fluid_build.providers._sql_safety import quote_ansi_string_literal
 from fluid_build.util.column_reference import interpretations
 from fluid_build.util.upstream_discovery import index_contract_paths
@@ -360,7 +361,7 @@ def _dotted_hint(head: str) -> str:
 def _clause(exc: _io.ConsumesResolutionError, where: str) -> str:
     """``exc`` as a clause for the engine's "but <why>, so nothing was checked" sentence."""
     what = exc.what[len(where) + 2 :] if exc.what.startswith(f"{where}: ") else exc.what
-    return f"{what}. {exc.why}".rstrip(" .")
+    return f"{spell(what)}. {spell(exc.why)}".rstrip(" .")
 
 
 __all__: List[str] = [

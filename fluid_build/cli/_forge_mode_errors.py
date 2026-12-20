@@ -212,7 +212,7 @@ def _failure_parts(exc: BaseException) -> Tuple[str, str, List[str], Optional[st
     import re
 
     from fluid_build._contract_loader import CLIError
-    from fluid_build._errors import FluidUserError
+    from fluid_build._errors import FluidUserError, spell
     from fluid_build._optional import MissingOptionalDependency
     from fluid_build.errors import FluidError
 
@@ -227,7 +227,7 @@ def _failure_parts(exc: BaseException) -> Tuple[str, str, List[str], Optional[st
     if isinstance(exc, CLIError):
         return exc.event, str(exc.message), list(exc.suggestions or []), exc.docs_url
     if isinstance(exc, FluidUserError):
-        return exc.code, exc.what, [exc.fix] if exc.fix else [], exc.doc or None
+        return exc.code, spell(exc.what), [spell(exc.fix)] if exc.fix else [], exc.doc or None
     if isinstance(exc, FluidError):
         # No event key on this family: the class name, snake_cased like one.
         code = re.sub(r"(?<!^)(?=[A-Z])", "_", type(exc).__name__).lower()

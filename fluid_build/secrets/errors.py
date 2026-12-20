@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from fluid_build._errors import FluidUserError, doc_url
+from fluid_build._errors import FluidUserError, doc_url, spell
 
 
 @dataclass
@@ -33,7 +33,7 @@ class SecretError(FluidUserError):
     code: str = "SecretError"
 
     def __str__(self) -> str:
-        return f"{self.what}. {self.why} Fix: {self.fix}"
+        return f"{spell(self.what)}. {spell(self.why)} Fix: {spell(self.fix)}"
 
 
 @dataclass

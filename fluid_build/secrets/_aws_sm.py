@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Optional
 
+from fluid_build._errors import spell
+
 from .errors import SecretResolveError, resolve_failure
 from .ref import SecretRef
 from .registry import Existence
@@ -180,7 +182,7 @@ class AwsSecretsManagerResolver:
             error = _translate(ref, exc)
             if error.extras.get("reason") == "not_found":
                 return Existence(False, "Secrets Manager has no such secret")
-            return Existence(None, error.why)
+            return Existence(None, spell(error.why))
         if info.get("DeletedDate"):
             return Existence(False, "the secret is scheduled for deletion")
         if ref.version is not None:

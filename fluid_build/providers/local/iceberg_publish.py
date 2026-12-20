@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from urllib.parse import urlsplit
 
 from fluid_build._console import cprint
+from fluid_build._errors import spell
 
 LOG = logging.getLogger("fluid.providers.local.iceberg")
 
@@ -681,7 +682,7 @@ def publish_target(expose: Mapping[str, Any]) -> PublishTarget:
     try:
         settings = _rendered(expose, unset="error")
     except EnvTemplateError as exc:
-        raise IcebergPublishError(f"{exc.what.rstrip('.')}.", exc.fix) from None
+        raise IcebergPublishError(f"{spell(exc.what).rstrip('.')}.", spell(exc.fix)) from None
     columns, column_problem = _columns(expose)
     problem = _names_problem(settings) or column_problem
     if problem is not None:

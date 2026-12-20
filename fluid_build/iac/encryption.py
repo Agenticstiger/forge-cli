@@ -55,6 +55,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Optional, Tuple
 
+from fluid_build._errors import spell
+
 from .naming import tofu_ref
 
 #: The operator's setting (``credentials/protected_env.py``).
@@ -280,7 +282,7 @@ def encryption_env(encryption: StateEncryption) -> Dict[str, str]:
             "opentofu_state_encryption_unavailable",
             "key-unavailable",
             f"the state encryption key ({encryption.describe()}) could not be reached: {exc}",
-            (str(getattr(exc, "fix", "") or "Check FLUID_STATE_ENCRYPTION and the store"),),
+            (spell(getattr(exc, "fix", "") or "Check FLUID_STATE_ENCRYPTION and the store"),),
         ) from None
     return {}
 

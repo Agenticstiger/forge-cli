@@ -16,6 +16,8 @@ import importlib.util
 import os
 from typing import Any, Dict
 
+from fluid_build._errors import spell
+
 from .errors import SecretError
 from .handoff import RUN_SECRETS_ENV
 from .policy import (
@@ -36,7 +38,7 @@ def _handoff_status() -> Dict[str, Any]:
     try:
         handed = _read_run_file(path)
     except SecretError as exc:
-        return {"set": True, "path": path, "ok": False, "error": exc.why}
+        return {"set": True, "path": path, "ok": False, "error": spell(exc.why)}
     return {"set": True, "path": path, "ok": True, "references": len(handed)}
 
 

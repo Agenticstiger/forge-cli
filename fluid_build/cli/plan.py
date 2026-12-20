@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from fluid_build._errors import spell
 from fluid_build.attribution.keys import environment_scoped
 from fluid_build.cli.console import cprint, cprint_literal, warning
 
@@ -1293,7 +1294,9 @@ def _refuse_local_iceberg(contract: Dict[str, Any]) -> None:
 
 def _raise_local_refusal(code: str, exc: Any) -> None:
     """Exit 1 with *code* and the text of a local planner refusal (``what``, ``why``, ``fix``)."""
-    raise CLIError(1, code, {"error": f"{exc.what}. {exc.why}", "hint": exc.fix})
+    raise CLIError(
+        1, code, {"error": f"{spell(exc.what)}. {spell(exc.why)}", "hint": spell(exc.fix)}
+    )
 
 
 def _refuse_local_masking(contract: Dict[str, Any]) -> None:
@@ -1649,15 +1652,17 @@ def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger)
             lists = sorted(set(re.findall(r"FLUID_[A-Z_]*ALLOWLIST", f"{exc.why} {exc.fix}")))
             skipped(
                 [f"{', '.join(lists) or 'the operator allowlist'} allows what the contract names"],
-                exc.what,
+                spell(exc.what),
             )
             return
         if not unset:
             # As plan's own Spark step reports a refusal: what, why and the fix.
             raise CLIError(
-                1, "plan_spark_refused", {"error": f"{exc.what}. {exc.why}", "hint": exc.fix}
+                1,
+                "plan_spark_refused",
+                {"error": f"{spell(exc.what)}. {spell(exc.why)}", "hint": spell(exc.fix)},
             ) from exc
-        skipped(unset, exc.what)
+        skipped(unset, spell(exc.what))
     except CLIError as exc:
         context = exc.context or {}
         kind = str(context.get("kind") or "")

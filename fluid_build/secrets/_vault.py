@@ -64,6 +64,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote, urlsplit
 
+from fluid_build._errors import spell
 from fluid_build._net import is_loopback_host
 
 from . import _ship_token
@@ -600,7 +601,7 @@ class VaultResolver:
                 f"this token may not read the metadata (it needs read on {mount}/metadata/{path})",
             )
         if status != 200:
-            return Existence(None, _status_error(ref, status, body, "the metadata read").why)
+            return Existence(None, spell(_status_error(ref, status, body, "the metadata read").why))
         data = _mapping(body.get("data"))
         versions = _mapping(data.get("versions"))
         target = ref.version or str(data.get("current_version") or "")
@@ -630,7 +631,7 @@ def describe() -> Dict[str, Any]:
     try:
         config = load_config()
     except SecretResolveError as exc:
-        out["error"] = exc.why
+        out["error"] = spell(exc.why)
         return out
     out.update({"address": config.address, "namespace": config.namespace})
     run = RunState()
@@ -663,7 +664,7 @@ def describe() -> Dict[str, Any]:
                     out["token_error"] = f"lookup-self answered HTTP {status}"
     except SecretResolveError as exc:
         out["reachable"] = False
-        out["error"] = exc.why
+        out["error"] = spell(exc.why)
     finally:
         run.close()
     return out

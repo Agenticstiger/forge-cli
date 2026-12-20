@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from fluid_build._console import cprint, cprint_literal, success
 from fluid_build._console import error as console_error
 from fluid_build._contract_loader import CLIError, load_contract_with_overlay
+from fluid_build._errors import spell
 from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE, resolve_env_placeholders
 from fluid_build.util.contract import (
     SCHEDULER_TRIGGER_TYPES,
@@ -884,11 +885,11 @@ def _execute_embedded_sql_build_snowflake(
 def _print_typed_error(exc: Any) -> None:
     """A ``FluidUserError`` as the build output shows it: what, where (when it names a place),
     why, fix."""
-    cprint(f"   ❌ {exc.what}", markup=False)
+    cprint(f"   ❌ {spell(exc.what, '         ')}", markup=False)
     if getattr(exc, "where", None):
-        cprint(f"      in: {exc.where}", markup=False)
-    cprint(f"      why: {exc.why}", markup=False)
-    cprint(f"      fix: {exc.fix}", markup=False)
+        cprint(f"      in: {spell(exc.where, '          ')}", markup=False)
+    cprint(f"      why: {spell(exc.why, '           ')}", markup=False)
+    cprint(f"      fix: {spell(exc.fix, '           ')}", markup=False)
 
 
 def _print_embedded_sql_io(io: Any) -> None:

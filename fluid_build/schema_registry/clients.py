@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import quote, urlsplit
 
+from fluid_build._errors import spell
+
 _ACCEPT = "application/vnd.schemaregistry.v1+json"
 _MESSAGE_LIMIT = 500
 
@@ -116,7 +118,7 @@ class ConfluentRegistry:
         try:
             response = self._http().request(method, path, **kwargs)
         except FluidUserError as exc:  # the host policy refused the pinned address
-            raise RegistryError(f"{exc.what}: {exc.why}") from None
+            raise RegistryError(f"{spell(exc.what)}: {spell(exc.why)}") from None
         except Exception as exc:  # noqa: BLE001 - httpx, DNS and SSRF errors alike
             raise RegistryError(
                 f"{self.url} could not be reached ({type(exc).__name__}: {exc})"

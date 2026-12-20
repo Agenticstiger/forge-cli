@@ -94,32 +94,56 @@ def doc_url(topic: Optional[str] = None) -> str:
 _TITLE_MAX = 90
 
 
+def spell(value: Any, indent: Optional[str] = None) -> str:
+    """``value`` as text with each character that is not printable spelled as ``repr`` writes
+    it, never cut: the form of an error field that goes to a terminal, a log line or a
+    message another error carries.
+
+    Text with nothing to spell is returned as given, byte for byte, and so is text whose only
+    such characters are line breaks. Anything else is redacted first, in the strict mode log
+    records use, and then spelled line by line: a spelled ``\\x1b`` ends in a word character
+    and would hide the key of ``password=...`` (or a short registered value) from a redactor
+    that reads the text afterwards. ``\\r\\n`` becomes one line break, after the redactor has
+    read the text, and a lone ``\\r`` is spelled. Function-local imports: this module is a
+    stdlib-only leaf, and the redactor is read only when there is something to spell.
+
+    With ``indent``, a printer that writes a label in front of the text passes the margin the
+    text sits at: every line after a line break that holds text starts with it, so contract
+    text cannot start a line at the margin and pose as the next label (see :func:`_shown`).
+    """
+    if indent is not None:
+        return _shown(value, indent)
+    text = str(value)
+    if text.isprintable() or text.replace("\r\n", "").replace("\n", "").isprintable():
+        return text
+    return _spell_lines(text)
+
+
+def _spell_lines(text: str) -> str:
+    """``text``, which holds a character to spell, redacted and then spelled one line at a
+    time (a line break stays a line break, and ``\\r\\n`` becomes one after the redactor)."""
+    from .observability.secret_redactor import redact_secret_text
+    from .util.excerpt import spelled
+
+    redacted = redact_secret_text(text).replace("\r\n", "\n")
+    return "\n".join(spelled(line) for line in redacted.split("\n"))
+
+
 def _shown(value: Any, indent: str) -> str:
-    """``value`` as a renderer shows it: each character that is not printable spelled as
-    ``repr`` writes it (the rule of ``fluid_build.util.excerpt``), never cut.
+    """``value`` as a renderer shows it: :func:`spell`, with a line break kept and every line
+    after it that holds text started with ``indent``.
 
     A field quotes contract text (an expose id, a region), and ``fluid generate iac`` runs
     no schema check, so the text may hold an escape sequence, a bidi control or a line
     break. A line break stays one (a cause chain is written on two lines) and every line
     after it that holds text starts with ``indent``, so the text cannot start a line at the
-    margin or pose as the next label; ``\\r\\n`` is one line break, and a lone ``\\r`` is
-    spelled. Text with a character to spell is redacted first, in the strict mode log
-    records use: a spelled ``\\x1b`` ends in a word character and would hide the key of
-    ``password=...`` (or a short registered value) from a redactor that reads the text
-    afterwards, as :meth:`FluidUserError.detail`'s callers do (``fluid_build._console``
-    redacts before it spells for the same reason). Printable text, which is nearly all of
-    it, is returned as given, and text whose only such character is a line break is only
-    indented. Function-local imports: this module is a stdlib-only leaf, and the redactor is
-    read only when there is something to spell.
+    margin or pose as the next label.
     """
-    text = str(value).replace("\r\n", "\n")
-    if text.isprintable():
-        return text
-    if not text.replace("\n", "").isprintable():
-        from .observability.secret_redactor import redact_secret_text
-        from .util.excerpt import spelled
-
-        text = "\n".join(spelled(line) for line in redact_secret_text(text).split("\n"))
+    raw = str(value)
+    plain = raw.replace("\r\n", "\n")
+    if plain.isprintable():
+        return plain
+    text = plain if plain.replace("\n", "").isprintable() else _spell_lines(raw)
     first, *rest = text.split("\n")
     return "\n".join([first, *(f"{indent}{line}" if line else line for line in rest)])
 
@@ -138,6 +162,10 @@ class FluidUserError(Exception):
 
     def __post_init__(self) -> None:
         super().__init__(self.what)
+
+    def __str__(self) -> str:
+        """The ``what``, spelled (see :func:`spell`); the fields and ``args[0]`` stay raw."""
+        return spell(self.what)
 
     def as_json(self) -> str:
         return json.dumps(

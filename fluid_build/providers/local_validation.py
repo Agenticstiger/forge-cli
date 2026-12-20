@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from fluid_build._errors import spell
 from fluid_build.providers._duckdb_compat import first_row, pin_session_zone_to_utc
 from fluid_build.providers._duckdb_sandbox import (
     DuckDBAllowlist,
@@ -551,7 +552,7 @@ class LocalValidationProvider(ValidationProvider):
             try:
                 granted = allow.with_declared(ref.path, within=within)
             except DuckDBSandboxError as exc:
-                refused[(product, column)] = exc.what
+                refused[(product, column)] = spell(exc.what)
                 continue
             except (OSError, ValueError) as exc:
                 # A path the file system cannot resolve (a NUL in it, a name too long).

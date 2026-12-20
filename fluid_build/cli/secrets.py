@@ -29,6 +29,7 @@ import os
 import sys
 from dataclasses import asdict
 
+from fluid_build._errors import spell
 from fluid_build.cli._errors import SecretResolutionError
 from fluid_build.cli.console import cprint, cprint_json, cprint_literal
 
@@ -155,7 +156,7 @@ def _add_existence(row: dict, ref) -> None:
         existence = secret_exists(ref)
         row.update(exists=existence.found, detail=existence.detail)
     except SecretError as exc:
-        row.update(exists=None, detail=f"{exc.why} {exc.fix}".strip())
+        row.update(exists=None, detail=f"{spell(exc.why)} {spell(exc.fix)}".strip())
     if row.get("exists") is not True:
         row["ok"] = False
 
@@ -168,15 +169,15 @@ def _check_row(finding, resolve: bool) -> dict:
         "ok": finding.ok,
     }
     if finding.warning is not None:
-        row["warning"] = f"{finding.warning.what}. {finding.warning.fix}"
+        row["warning"] = f"{spell(finding.warning.what)}. {spell(finding.warning.fix)}"
     if finding.deferred is not None:
-        row["deferred"] = f"{finding.deferred.what}. {finding.deferred.fix}"
+        row["deferred"] = f"{spell(finding.deferred.what)}. {spell(finding.deferred.fix)}"
     if finding.error is not None:
         row.update(
             code=finding.error.code,
-            what=finding.error.what,
-            why=finding.error.why,
-            fix=finding.error.fix,
+            what=spell(finding.error.what),
+            why=spell(finding.error.why),
+            fix=spell(finding.error.fix),
         )
     elif resolve and finding.ref is not None:
         _add_existence(row, finding.ref)
@@ -199,9 +200,9 @@ def _print_check_row(row: dict) -> None:
     reference = f": {row['reference']}" if row["reference"] else ""
     cprint_literal(f"{mark} {row['pointer']}{reference}")
     if "what" in row:
-        cprint_literal(f"   {row['what']}")
-        cprint_literal(f"   why: {row['why']}")
-        cprint_literal(f"   fix: {row['fix']}")
+        cprint_literal(f"   {spell(row['what'], '      ')}")
+        cprint_literal(f"   why: {spell(row['why'], '        ')}")
+        cprint_literal(f"   fix: {spell(row['fix'], '        ')}")
     elif "exists" in row:
         verdict = {True: "exists", False: "missing", None: "cannot tell"}[row["exists"]]
         cprint_literal(f"   {verdict}: {row['detail']}")
