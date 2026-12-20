@@ -351,7 +351,10 @@ _GUARD_RE = re.compile(
     + re.escape(_GUARD_NEVER)
 )
 #: Where a human ``tofu plan`` starts an error, and the frame characters it draws at line starts.
-_HUMAN_ERROR_RE = re.compile(r"(?m)^[\s│|╷╵]*Error:\s")
+#: The blanks and frame characters before ``Error:`` stay on their line: a run that could cross
+#: line ends made each line start of a long stretch of blank or frame-only lines read on to the
+#: end of the stretch, so the cost grew with the square of the number of lines.
+_HUMAN_ERROR_RE = re.compile(r"(?m)^(?:[^\S\n]|[│|╷╵])*Error:\s")
 _FRAME_RE = re.compile(r"(?m)^[\s│|╷╵]+")
 
 

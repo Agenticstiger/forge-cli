@@ -1080,7 +1080,9 @@ def role_checks(cid: str, roles: Collection[str]) -> Dict[str, Any]:
 
 
 #: An error ``tofu`` printed as text, not as a JSON line (as ``tofu plan`` without ``-json``).
-_HUMAN_ERROR_RE = re.compile(r"(?m)^[\s│|]*Error:\s")
+#: The blanks and frame characters before ``Error:`` stay on their line, so a long stretch of
+#: blank lines is read once and not again from each of its line starts.
+_HUMAN_ERROR_RE = re.compile(r"(?m)^(?:[^\S\n]|[│|])*Error:\s")
 
 
 def _errors(output: str) -> Iterator[Optional[Mapping[str, Any]]]:
