@@ -873,6 +873,10 @@ def _fetch_snowflake_columns(
 
 
 def _expected_snowflake_fields(expected_schema: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    # A declared type is compared as the Snowflake type forge writes for it, so a dialect
+    # spelling (``int64``, ``uuid``, ``datetime2``) matches the column it made.
+    from fluid_build.iac.providers.snowflake import _sf_type
+
     expected_fields: Dict[str, Dict[str, Any]] = {}
     for field in expected_schema:
         field_name = field.get("name")
@@ -880,7 +884,7 @@ def _expected_snowflake_fields(expected_schema: List[Dict[str, Any]]) -> Dict[st
             continue
         expected_fields[_normalize_snowflake_field_name(str(field_name))] = {
             "name": str(field_name),
-            "type": _normalize_snowflake_type(field.get("type", "STRING")),
+            "type": _normalize_snowflake_type(_sf_type(field.get("type", "STRING"))),
             "mode": (
                 "required"
                 if field.get("required", False) or field.get("nullable") is False

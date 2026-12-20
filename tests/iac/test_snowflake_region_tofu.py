@@ -3,17 +3,20 @@
 
 """The Snowflake region check as OpenTofu reads it.
 
-``tofu console`` evaluates the emitted condition with the account's region written in for
-``self.region``, so the HCL string escaping and the RE2 pattern are proven by the binary that
-runs them; ``tofu validate`` accepts the module with the data source and its postcondition.
-Skipped unless ``tofu`` is on PATH; ``validate`` also needs the provider (from the run's cache
-or the registry).
+``tofu`` evaluates the emitted condition, with the account's region written in for
+``self.region``, as the output of an otherwise empty module (``tofu apply``, then ``tofu output
+-json``), so the HCL string escaping and the RE2 pattern are proven by the binary that runs
+them; ``tofu validate`` accepts the module with the data source and its postcondition. No call
+reads standard input: ``tofu console`` does, and it waits there for ever under a wrapper that
+holds the binary's input open, as setup-opentofu's does in CI. Skipped unless ``tofu`` is on
+PATH; ``validate`` also needs the provider (from the run's cache or the registry).
 """
 
 from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Dict
 
@@ -65,6 +68,33 @@ def _condition(region: str) -> str:
     return expression[2:-1]
 
 
+def _tofu(tofu: str, workdir: Path, *args: str) -> "subprocess.CompletedProcess[str]":
+    return subprocess.run(
+        [tofu, *args],
+        cwd=workdir,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def _evaluate(expression: str, workdir: Path, tofu: str) -> Any:
+    """What ``tofu`` computes for ``expression``: the value of the one output of a module that
+    holds nothing else, read with ``tofu output -json``. Reads no standard input."""
+    module = {"output": {"value": {"value": "${" + expression + "}"}}}
+    (workdir / "main.tf.json").write_text(json.dumps(module))
+    for args in (
+        ("init", "-input=false", "-no-color"),
+        ("apply", "-auto-approve", "-input=false", "-no-color"),
+    ):
+        run = _tofu(tofu, workdir, *args)
+        assert run.returncode == 0, run.stderr or run.stdout
+    output = _tofu(tofu, workdir, "output", "-json", "-no-color")
+    assert output.returncode == 0, output.stderr or output.stdout
+    return json.loads(output.stdout)["value"]["value"]
+
+
 @_needs_tofu
 @pytest.mark.parametrize(
     "declared, live, same",
@@ -85,16 +115,27 @@ def test_the_condition_holds_only_for_the_declared_region(
     declared: str, live: str, same: bool, tmp_path: Path
 ) -> None:
     expression = _condition(declared).replace("self.region", json.dumps(live))
-    run = subprocess.run(
-        [str(_TOFU), "console"],
-        input=expression + "\n",
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert run.returncode == 0, run.stderr
-    assert run.stdout.strip() == ("true" if same else "false")
+    assert _evaluate(expression, tmp_path, str(_TOFU)) is same
+
+
+#: A stand-in for setup-opentofu's wrapper: it runs the binary with standard input a pipe it
+#: never writes to or closes.
+_HOLDING_WRAPPER = """import subprocess, sys
+child = subprocess.Popen([{real!r}, *sys.argv[1:]], stdin=subprocess.PIPE)
+sys.exit(child.wait())
+"""
+
+
+@_needs_tofu
+def test_the_evaluation_ends_under_a_wrapper_that_holds_input_open(tmp_path: Path) -> None:
+    wrapper = tmp_path / "bin" / "tofu"
+    wrapper.parent.mkdir()
+    wrapper.write_text(f"#!{sys.executable}\n" + _HOLDING_WRAPPER.format(real=str(_TOFU)))
+    wrapper.chmod(0o755)
+    workdir = tmp_path / "module"
+    workdir.mkdir()
+    expression = _condition("eu-central-2").replace("self.region", json.dumps("AWS_EU_CENTRAL_2"))
+    assert _evaluate(expression, workdir, str(wrapper)) is True
 
 
 @_needs_tofu
@@ -105,6 +146,7 @@ def test_the_module_with_the_region_check_passes_tofu_validate(tmp_path: Path) -
     init = subprocess.run(
         [str(_TOFU), "init", "-backend=false", "-input=false", "-no-color"],
         cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=300,
@@ -114,6 +156,7 @@ def test_the_module_with_the_region_check_passes_tofu_validate(tmp_path: Path) -
     validate = subprocess.run(
         [str(_TOFU), "validate", "-no-color"],
         cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=120,
