@@ -47,6 +47,8 @@ try:
 except ImportError:
     RICH_AVAILABLE = False
 
+from fluid_build.util.masked_values import mask_emitted
+
 from ._common import CLIError, print_cli_error_to_stderr, write_report
 from .console import cprint
 
@@ -598,7 +600,7 @@ def search_blueprints(args, logger: logging.Logger, api_url: str) -> int:
             }
             for bp in blueprints
         ]
-        sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+        sys.stdout.write(json.dumps(mask_emitted(payload), indent=2) + "\n")
         sys.stdout.flush()  # ensure the machine output reaches a pipe promptly
         return 0
 

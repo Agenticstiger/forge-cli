@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
+from fluid_build.util.masked_values import mask_emitted
+
 LOG = logging.getLogger("fluid.cli.stats")
 
 COMMAND = "stats"
@@ -84,7 +86,7 @@ def run(args, logger: logging.Logger) -> int:
     runs = list(_collect_runs(root, cutoff=cutoff))
     summary = _summarise(runs, group_by=args.by)
     if args.emit_json:
-        print(json.dumps(summary, indent=2, sort_keys=True))
+        print(json.dumps(mask_emitted(summary), indent=2, sort_keys=True))
         return 0
     _render_table(summary, group_by=args.by, runs_count=len(runs))
     return 0

@@ -26,6 +26,7 @@ import sys
 from typing import Any, Dict, List, Optional
 
 from fluid_build.cli.console import cprint_literal
+from fluid_build.util.masked_values import mask_emitted
 
 __all__ = ["run_status"]
 
@@ -187,16 +188,16 @@ def run_status(args: Any, log: logging.Logger) -> int:
         # Written straight to stdout, as ``fluid datamesh-manager list`` writes its JSON: the
         # console's redaction works on the serialised text and can swallow the closing quote
         # of a string that looks like a credential, so the document would not parse.
-        sys.stdout.write(
-            json.dumps(
-                {
-                    "products": rows,
-                    "summary": {"total": total, "active": active, "by_status": counts},
-                },
-                indent=2,
-            )
-            + "\n"
+        document = mask_emitted(
+            {
+                "products": rows,
+                "summary": {"total": total, "active": active, "by_status": counts},
+            }
         )
+        # The id is the key the report is joined on: it is written as the contract declares it.
+        for masked_row, row in zip(document["products"], rows, strict=True):
+            masked_row["product_id"] = row["product_id"]
+        sys.stdout.write(json.dumps(document, indent=2) + "\n")
         sys.stdout.flush()
         return code
     from fluid_build.cli._dmm_batch import _one_line

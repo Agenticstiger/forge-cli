@@ -40,6 +40,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from fluid_build.util.masked_values import mask_emitted
+
 LOG = logging.getLogger("fluid.cli.agents")
 
 COMMAND = "agents"
@@ -284,7 +286,8 @@ def _run_list(args: argparse.Namespace, logger: logging.Logger) -> int:
         runs = [r for r in runs if r["status"] in ("paused", "failed", "running")]
 
     if emit_json:
-        print(json.dumps({"runs": runs, "count": len(runs)}, indent=2, sort_keys=True, default=str))
+        document = mask_emitted({"runs": runs, "count": len(runs)})
+        print(json.dumps(document, indent=2, sort_keys=True, default=str))
         return 0
 
     _render_list_table(runs, root=root, no_trunc=no_trunc, archived=archived)
@@ -423,7 +426,7 @@ def _run_show(args: argparse.Namespace, logger: logging.Logger) -> int:
     detail = _load_run_detail(run_dir)
 
     if emit_json:
-        print(json.dumps(detail, indent=2, sort_keys=True, default=str))
+        print(json.dumps(mask_emitted(detail), indent=2, sort_keys=True, default=str))
         return 0
 
     _render_show(detail, run_dir=run_dir)

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fluid_build.cli.console import cprint, cprint_literal
+from fluid_build.util.masked_values import mask_emitted
 
 # ── Common helpers ─────────────────────────────────────────────────────
 
@@ -55,6 +56,12 @@ def _build_state_store(state_root: Path):
     return FileStateStore(state_root)
 
 
+def _write_json(document: Any, **options: Any) -> None:
+    """Write ``document`` to stdout as JSON, with every string in it masked as the console
+    masks what it prints. Field ids stay as written."""
+    json.dump(mask_emitted(document), sys.stdout, **options)
+
+
 def _emit(args: argparse.Namespace, payload: Any) -> int:
     """Render ``payload`` (dataclass or dict) as JSON when ``--json`` is set,
     or as a human-readable plain block otherwise.
@@ -62,7 +69,7 @@ def _emit(args: argparse.Namespace, payload: Any) -> int:
     if is_dataclass(payload):
         payload = asdict(payload)
     if getattr(args, "json", False):
-        json.dump(payload, sys.stdout, indent=2, sort_keys=True, default=str)
+        _write_json(payload, indent=2, sort_keys=True, default=str)
         sys.stdout.write("\n")
         return 0
     _print_human(payload)
@@ -517,7 +524,7 @@ def _run_release_status(args: argparse.Namespace, logger: logging.Logger) -> int
         found.releases, on, datetime.now(timezone.utc), environment
     )
     if getattr(args, "json", False):
-        json.dump(
+        _write_json(
             {
                 "product_id": args.product_id,
                 "on": on.isoformat() if on else None,
@@ -533,7 +540,6 @@ def _run_release_status(args: argparse.Namespace, logger: logging.Logger) -> int
                 "releases_read": len(found.releases),
                 "not_read": found.skipped,
             },
-            sys.stdout,
             indent=2,
             sort_keys=True,
         )
@@ -551,7 +557,7 @@ def _run_verify_release(args: argparse.Namespace, logger: logging.Logger) -> int
 
     result = verify_release(args.source)
     if getattr(args, "json", False):
-        json.dump(result.as_dict(), sys.stdout, indent=2, sort_keys=True)
+        _write_json(result.as_dict(), indent=2, sort_keys=True)
         sys.stdout.write("\n")
         return result.exit_code
     head = {INTACT: "intact", NOT_INTACT: "NOT INTACT"}.get(result.status, "cannot decide")
@@ -596,9 +602,8 @@ def _run_receipt_record(args: argparse.Namespace, logger: logging.Logger) -> int
         logger.error("%s", exc)
         return exc.exit_code
     if getattr(args, "json", False):
-        json.dump(
+        _write_json(
             {"uri": done.uri, "written": done.written, "receipt": done.receipt},
-            sys.stdout,
             indent=2,
             sort_keys=True,
         )
@@ -630,7 +635,7 @@ def _run_receipt_check(args: argparse.Namespace, logger: logging.Logger) -> int:
         signer=signer,
     )
     if getattr(args, "json", False):
-        json.dump(found.as_dict(), sys.stdout, indent=2, sort_keys=True)
+        _write_json(found.as_dict(), indent=2, sort_keys=True)
         sys.stdout.write("\n")
         return found.exit_code
     _print_check(found)
@@ -734,7 +739,7 @@ def _run_deploy(args: argparse.Namespace, logger: logging.Logger) -> int:
         actor=actor,
     )
     if getattr(args, "json", False):
-        json.dump(done.as_dict(), sys.stdout, indent=2, sort_keys=True)
+        _write_json(done.as_dict(), indent=2, sort_keys=True)
         sys.stdout.write("\n")
         return done.exit_code
     head = {deploys.PASS: "deployed", deploys.FAIL: "NOT DEPLOYED"}.get(
@@ -790,7 +795,7 @@ def _run_runs_logs(args: argparse.Namespace, logger: logging.Logger) -> int:
         limit=args.limit,
     )
     if getattr(args, "json", False):
-        json.dump(
+        _write_json(
             [
                 {
                     "timestamp": l.timestamp,
@@ -800,7 +805,6 @@ def _run_runs_logs(args: argparse.Namespace, logger: logging.Logger) -> int:
                 }
                 for l in lines
             ],
-            sys.stdout,
             indent=2,
             default=str,
         )
