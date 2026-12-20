@@ -1652,9 +1652,13 @@ def build_after_apply(
     where a build can drop what it declared (:func:`bigquery_governance_after_dbt`,
     ``_snowflake_after_build``), whatever the builds returned: one
     that failed part way may already have rebuilt a table. A dry run changes nothing, so it
-    runs no hook (its plan already printed what the apply would declare)."""
+    runs no hook (its plan already printed what the apply would declare). Before the builds,
+    dry run or not, a build on Snowflake whose role reads what the contract masks is warned
+    about (``_snowflake_build_role``)."""
     from fluid_build.build_runners import run_builds_from_args
+    from fluid_build.cli._snowflake_build_role import warn_covered_build_roles
 
+    warn_covered_build_roles(args, logger, contract)
     started = time.time()
     rc = run_builds_from_args(args, logger, force_run=True, **build_kwargs)
     if not getattr(args, "dry_run", False):

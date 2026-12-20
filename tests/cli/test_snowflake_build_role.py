@@ -1,0 +1,494 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""Before a build on Snowflake, ``fluid apply`` warns when the build's role reads masked data.
+
+A column restriction or row filter covers only the roles it names. A build that runs as a role
+holding one (directly, or through another role such as ``SYSADMIN``) reads the masked values and
+the filtered rows and writes them into what it builds. The check opens the session the build
+would, asks ``IS_ROLE_IN_SESSION`` for each covered role, warns, and never fails the apply. No
+Snowflake session is opened here: the connection is a fake. The live proof is
+``tests/iac/test_snowflake_build_role_live.py``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+from typing import Any, Dict, List, Optional
+
+import pytest
+
+from fluid_build.cli import _apply_opentofu_engine as engine
+from fluid_build.cli import _snowflake_build_role as build_role
+
+pytestmark = pytest.mark.unit
+
+ANALYSTS = "GARDEN_ANALYSTS"
+VISITORS = "GARDEN_VISITORS"
+
+
+def _contract(builds: Optional[List[Dict[str, Any]]] = None, **authz: Any) -> Dict[str, Any]:
+    authz = authz or {
+        "columnRestrictions": [
+            {"principal": f"role:{ANALYSTS}", "columns": ["HOLDER_PHONE"], "access": "deny"}
+        ],
+        "rowFilters": [{"principal": f"role:{VISITORS}", "where": "BED = 'NORTH'"}],
+    }
+    return {
+        "fluidVersion": "0.7.7",
+        "id": "garden.plots",
+        "exposes": [
+            {
+                "exposeId": "plots",
+                "binding": {
+                    "platform": "snowflake",
+                    "format": "snowflake_table",
+                    "location": {"database": "GARDEN", "schema": "ALLOTMENTS", "table": "PLOTS"},
+                },
+                "contract": {
+                    "schema": [
+                        {"name": "PLOT_ID", "type": "integer"},
+                        {"name": "HOLDER_PHONE", "type": "string"},
+                        {"name": "BED", "type": "string"},
+                    ]
+                },
+                "policy": {"authz": authz},
+            }
+        ],
+        "builds": builds if builds is not None else [_sql("plots")],
+    }
+
+
+def _dbt(build_id: str, role: Optional[str] = None, platform: str = "snowflake") -> Dict[str, Any]:
+    runtime: Dict[str, Any] = {"platform": platform}
+    if role:
+        runtime["resources"] = {"role": role}
+    return {
+        "id": build_id,
+        "engine": "dbt-snowflake",
+        "properties": {"model": "plots"},
+        "execution": {"runtime": runtime},
+    }
+
+
+def _sql(build_id: str, role: Optional[str] = None, platform: str = "snowflake") -> Dict[str, Any]:
+    runtime: Dict[str, Any] = {"platform": platform}
+    if role:
+        runtime["resources"] = {"role": role}
+    return {
+        "id": build_id,
+        "engine": "sql",
+        "pattern": "embedded-logic",
+        "properties": {"sql": "CREATE OR REPLACE TABLE GARDEN.ALLOTMENTS.PLOTS AS SELECT 1 AS X"},
+        "execution": {"runtime": runtime},
+    }
+
+
+class FakeSession:
+    """The connection the check opens: its role, the roles it holds, and what it was asked."""
+
+    opened: List[Dict[str, Any]] = []
+    resolved_with: List[Any] = []
+    extra_params: Dict[str, Any] = {}
+    closed: int = 0
+    current_role = "SHED_BUILDER"
+    held: set = set()
+    refuse: Optional[str] = None
+
+    def __init__(self, **params: Any) -> None:
+        FakeSession.opened.append(params)
+        self.role = params.get("role")
+
+    def __enter__(self) -> "FakeSession":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        FakeSession.closed += 1
+
+    def execute(self, sql: str, params: Optional[List[Any]] = None) -> List[tuple]:
+        if self.refuse and (sql.startswith(self.refuse) or self.refuse == self.role):
+            raise RuntimeError("Object GARDEN.ALLOTMENTS.PLOTS does not exist for SHED_BUILDER")
+        if sql == "SELECT CURRENT_ROLE()":
+            return [(self.role or FakeSession.current_role,)]
+        if sql.startswith("SELECT IS_ROLE_IN_SESSION"):
+            role = str((params or [""])[0]).strip('"')
+            return [(role in FakeSession.held,)]
+        raise AssertionError(f"unexpected statement {sql}")
+
+
+@pytest.fixture
+def session(monkeypatch: pytest.MonkeyPatch) -> type:
+    FakeSession.opened, FakeSession.closed = [], 0
+    FakeSession.resolved_with, FakeSession.extra_params = [], {}
+    monkeypatch.delenv("SNOWFLAKE_ROLE", raising=False)
+    FakeSession.current_role, FakeSession.held, FakeSession.refuse = "SHED_BUILDER", set(), None
+
+    def params(**kwargs: Any) -> Dict[str, Any]:
+        # What the credential chain resolves: none of it may reach the output.
+        FakeSession.resolved_with.append(kwargs.get("contract"))
+        return {
+            "account": "garden-shed-acct",
+            "user": "GARDENER",
+            "warehouse": "SHED_WH",
+            "database": "GARDEN",
+            "schema": "ALLOTMENTS",
+            **FakeSession.extra_params,
+        }
+
+    monkeypatch.setattr("fluid_build.providers.snowflake.util.config.get_connection_params", params)
+    monkeypatch.setattr(
+        "fluid_build.providers.snowflake.connection.SnowflakeConnection", FakeSession
+    )
+    monkeypatch.setattr(engine, "after_builds", lambda *a, **k: None)
+    monkeypatch.setattr("fluid_build.build_runners.run_builds_from_args", lambda *a, **k: 0)
+    monkeypatch.setattr(
+        "fluid_build.cli._snowflake_after_build.snowflake_governance_after_build",
+        lambda *a, **k: 0,
+    )
+    return FakeSession
+
+
+def _args(**options: Any) -> argparse.Namespace:
+    return argparse.Namespace(**{"dry_run": False, "build_id": None, **options})
+
+
+def _run(contract: Dict[str, Any], **options: Any) -> int:
+    return engine.build_after_apply(_args(**options), logging.getLogger("test"), contract, {})
+
+
+def _out(capsys: pytest.CaptureFixture[str]) -> str:
+    return " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["apply", "dry-run"])
+def test_a_build_whose_role_holds_a_covered_role_is_warned_about(
+    session: type, capsys: pytest.CaptureFixture[str], dry_run: bool
+) -> None:
+    session.held = {ANALYSTS}
+    assert _run(_contract(), dry_run=dry_run) == 0
+    out = _out(capsys)
+    assert f"Warning: build plots runs on Snowflake as SHED_BUILDER, which holds {ANALYSTS}" in out
+    assert f"exposes[plots] column HOLDER_PHONE (covers {ANALYSTS})" in out
+    assert "policy.authz.rowFilters[0]" not in out  # the session does not hold its role
+    assert "Fix: run the build as a role no column restriction or row filter covers" in out
+    assert f"leave SHED_BUILDER out of the grants of {ANALYSTS}" in out
+    assert session.closed == len(session.opened) == 1
+
+
+def test_each_restriction_the_session_falls_under_is_named(
+    session: type, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.held = {ANALYSTS, VISITORS}
+    _run(_contract())
+    out = _out(capsys)
+    assert f"holds {ANALYSTS}, {VISITORS}" in out
+    assert f"exposes[plots] column HOLDER_PHONE (covers {ANALYSTS})" in out
+    assert f"exposes[plots] policy.authz.rowFilters[0] (covers {VISITORS})" in out
+
+
+def test_a_build_whose_role_holds_no_covered_role_is_not_warned_about(
+    session: type, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(_contract()) == 0
+    assert "Warning:" not in _out(capsys)
+    assert len(session.opened) == 1
+
+
+@pytest.mark.parametrize(
+    "contract",
+    [
+        pytest.param(_contract(columnRestrictions=[], rowFilters=[]), id="no-restriction"),
+        pytest.param(_contract(builds=[]), id="no-build"),
+        pytest.param(_contract(builds=[_sql("plots", platform="duckdb")]), id="build-elsewhere"),
+        pytest.param(
+            {**_contract(), "exposes": [{**_contract()["exposes"][0], "binding": {}}]},
+            id="not-snowflake",
+        ),
+    ],
+)
+def test_no_session_is_opened_unless_a_restricted_expose_meets_a_snowflake_build(
+    session: type, capsys: pytest.CaptureFixture[str], contract: Dict[str, Any]
+) -> None:
+    assert _run(contract) == 0
+    assert session.opened == []
+    assert "not checked" not in _out(capsys)
+
+
+def test_only_the_selected_build_is_checked(session: type) -> None:
+    contract = _contract(builds=[_sql("plots"), _sql("beds", role="BED_LOADER")])
+    _run(contract, build_id="beds")
+    assert [p.get("role") for p in session.opened] == ["BED_LOADER"]
+
+
+def test_each_role_the_builds_run_as_is_one_session(
+    session: type, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.held = {ANALYSTS}
+    contract = _contract(builds=[_sql("plots"), _sql("beds", role="BED_LOADER"), _sql("paths")])
+    _run(contract)
+    assert sorted(str(p.get("role")) for p in session.opened) == ["BED_LOADER", "None"]
+    out = _out(capsys)
+    assert "Warning: build plots, paths runs on Snowflake as SHED_BUILDER" in out
+    assert "Warning: build beds runs on Snowflake as BED_LOADER" in out
+
+
+def test_the_warning_shows_no_account_user_or_warehouse(
+    session: type, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.held = {ANALYSTS}
+    _run(_contract())
+    out = _out(capsys)
+    for value in ("garden-shed-acct", "GARDENER", "SHED_WH"):
+        assert value not in out
+
+
+def test_a_dbt_build_carries_the_profiles_caveat(
+    session: type, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.held = {ANALYSTS}
+    _run(_contract(builds=[_dbt("plots")]))
+    out = _out(capsys)
+    assert "A dbt project's own profiles.yml can name another role" in out
+
+
+def test_an_sql_build_has_no_dbt_caveat(session: type, capsys: pytest.CaptureFixture[str]) -> None:
+    session.held = {ANALYSTS}
+    _run(_contract())
+    assert "profiles.yml" not in _out(capsys)
+
+
+@pytest.mark.parametrize("refused", ["SELECT CURRENT_ROLE", "SELECT IS_ROLE_IN_SESSION"])
+def test_a_session_that_cannot_be_read_is_not_checked_and_is_closed(
+    session: type, capsys: pytest.CaptureFixture[str], refused: str
+) -> None:
+    session.refuse = refused
+    assert _run(_contract()) == 0
+    out = _out(capsys)
+    assert "was not checked:" in out
+    assert "does not exist" not in out  # the server's words are not shown
+    assert session.closed == 1
+
+
+def test_a_sign_in_that_fails_is_not_checked_and_the_apply_goes_on(
+    session: type, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refused(**params: Any) -> Any:
+        raise ConnectionError("250001: could not connect to garden-shed-acct")
+
+    monkeypatch.setattr("fluid_build.providers.snowflake.connection.SnowflakeConnection", refused)
+    assert _run(_contract()) == 0
+    out = _out(capsys)
+    assert "was not checked: ConnectionError." in out
+    assert "garden-shed-acct" not in out
+
+
+def _events(caplog: pytest.LogCaptureFixture) -> List[Dict[str, Any]]:
+    found = []
+    for record in caplog.records:
+        try:
+            event = json.loads(record.getMessage())
+        except ValueError:
+            continue
+        if event.get("message") == build_role.EVENT:
+            found.append(event)
+    return found
+
+
+def test_the_warning_is_logged_as_an_event(session: type, caplog: pytest.LogCaptureFixture) -> None:
+    session.held = {ANALYSTS, VISITORS}
+    with caplog.at_level(logging.DEBUG, logger="test"):
+        _run(_contract())
+    (event,) = _events(caplog)
+    assert event["current_role"] == "SHED_BUILDER"
+    assert event["held"] == [ANALYSTS, VISITORS]
+    assert event["restrictions"] == [
+        {"expose": "plots", "what": "column HOLDER_PHONE", "held": [ANALYSTS]},
+        {"expose": "plots", "what": "policy.authz.rowFilters[0]", "held": [VISITORS]},
+    ]
+
+
+def test_the_event_carries_no_credential_or_connection_field(
+    session: type, caplog: pytest.LogCaptureFixture
+) -> None:
+    session.held = {ANALYSTS}
+    with caplog.at_level(logging.DEBUG, logger="test"):
+        _run(_contract(builds=[_sql("plots", role="BED_LOADER")]))
+    (event,) = _events(caplog)
+    assert set(event) == {
+        "time",
+        "level",
+        "name",
+        "message",
+        "current_role",
+        "held",
+        "restrictions",
+    }
+    text = json.dumps(event)
+    for value in ("garden-shed-acct", "GARDENER", "SHED_WH", '"GARDEN"', "ALLOTMENTS"):
+        assert value not in text
+
+
+def test_plan_notes_a_restricted_expose_and_a_snowflake_build() -> None:
+    (note,) = build_role.build_role_notes(_contract())
+    assert f"holding {ANALYSTS}, {VISITORS}" in note
+    assert "fluid apply in a build mode (amend-and-build, replace-and-build) checks" in note
+
+
+@pytest.mark.parametrize(
+    "contract",
+    [
+        _contract(columnRestrictions=[], rowFilters=[]),
+        _contract(builds=[_sql("plots", platform="duckdb")]),
+        _contract(columnRestrictions=[{"principal": "group:visitors", "columns": ["BED"]}]),
+    ],
+    ids=["no-restriction", "no-snowflake-build", "principal-with-no-role"],
+)
+def test_plan_has_no_note_otherwise(contract: Dict[str, Any]) -> None:
+    assert build_role.build_role_notes(contract) == []
+
+
+def test_fluid_plan_prints_the_note(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import yaml
+
+    import fluid_build.cli as cli_mod
+    from fluid_build.cli.plan import run as plan_run
+
+    monkeypatch.chdir(tmp_path)
+    contract = _contract()
+    contract.update(
+        kind="DataProduct",
+        name="Garden plots",
+        domain="garden",
+        metadata={"owner": {"team": "allotments"}},
+    )
+    contract["exposes"][0]["kind"] = "table"
+    (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(contract), encoding="utf-8")
+    argv = ["plan", "contract.fluid.yaml", "--out", "plan.json"]
+    plan_run(cli_mod.build_parser().parse_args(argv), logging.getLogger("test"))
+    out = _out(capsys)
+    assert f"Note: a build that runs on Snowflake as a role holding {ANALYSTS}" in out
+
+
+def test_the_session_names_no_database_schema_or_warehouse(session: type) -> None:
+    """Only who the session is matters, and the build's objects may not exist yet (a dry run):
+    a session that had to use them would not open."""
+    _run(_contract(builds=[_sql("plots", role="BED_LOADER")]))
+    (params,) = session.opened
+    assert params == {
+        "account": "garden-shed-acct",
+        "user": "GARDENER",
+        "role": "BED_LOADER",
+        "login_timeout": 10,
+        "network_timeout": 10,
+    }
+
+
+def test_an_sql_build_signs_in_with_the_contract_settings_and_its_own_role(session: type) -> None:
+    session.extra_params = {"role": "SETTINGS_ROLE"}
+    _run(_contract())
+    (params,) = session.opened
+    assert params["role"] == "SETTINGS_ROLE"
+    assert session.resolved_with[0] is not None
+
+
+@pytest.mark.parametrize(
+    ("build", "environ", "role"),
+    [
+        pytest.param(_dbt("plots", role="BED_LOADER"), "ENV_ROLE", "BED_LOADER", id="resources"),
+        pytest.param(_dbt("plots"), "ENV_ROLE", "ENV_ROLE", id="snowflake-role"),
+        pytest.param(_dbt("plots"), None, None, id="default-role"),
+    ],
+)
+def test_a_dbt_build_signs_in_as_its_generated_profile_does(
+    session: type,
+    monkeypatch: pytest.MonkeyPatch,
+    build: Dict[str, Any],
+    environ: Optional[str],
+    role: Optional[str],
+) -> None:
+    """The profile forge generates reads the environment and the build's resources only: its
+    role is resources.role, else SNOWFLAKE_ROLE, else none (the user's default role)."""
+    if environ:
+        monkeypatch.setenv("SNOWFLAKE_ROLE", environ)
+    # A role the settings would give (SF_ROLE, a keyring): the generated profile never reads it.
+    session.extra_params = {"role": "SETTINGS_ROLE"}
+    _run(_contract(builds=[build]))
+    (params,) = session.opened
+    assert params.get("role") == role
+    assert session.resolved_with == [None]
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(
+            {"id": "s", "engine": "python", "properties": {"script": "x.py"}}, id="script"
+        ),
+        pytest.param({"id": "s", "engine": "dlt", "pattern": "acquisition"}, id="dlt"),
+        pytest.param({"id": "s", "engine": "spark", "properties": {}}, id="spark"),
+        pytest.param(
+            {"id": "s", "engine": "dbt", "properties": {"model": "m"}}, id="dbt-no-platform"
+        ),
+        pytest.param({"id": "s", "engine": "dbt-snowflake"}, id="dbt-snowflake-no-platform"),
+        pytest.param(_dbt("s", platform="duckdb"), id="dbt-duckdb"),
+        # The runner sends a Spark job to Spark ahead of inline SQL, its SQL included.
+        pytest.param(
+            {
+                **_sql("s"),
+                "engine": "spark",
+                "properties": {"sql": "SELECT 1", "parameters": {"spark": {"app": "plots.py"}}},
+            },
+            id="spark-with-sql",
+        ),
+    ],
+)
+def test_a_build_forge_does_not_sign_in_for_is_not_checked(
+    session: type, capsys: pytest.CaptureFixture[str], build: Dict[str, Any]
+) -> None:
+    """A script, an acquisition or a job signs in on its own; a dbt build on no platform uses
+    a local profile, or the project's own."""
+    session.held = {ANALYSTS}
+    assert _run(_contract(builds=[build])) == 0
+    assert session.opened == []
+    assert "Warning:" not in _out(capsys)
+
+
+def test_a_session_that_fails_keeps_the_warnings_of_the_others(
+    session: type, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.held = {ANALYSTS}
+    session.refuse = "BED_LOADER"  # the session of build beds cannot be read
+    assert _run(_contract(builds=[_sql("plots"), _sql("beds", role="BED_LOADER")])) == 0
+    out = _out(capsys)
+    assert "Warning: build plots runs on Snowflake as SHED_BUILDER" in out
+    assert "Note: whether build beds reads masked values on Snowflake was not checked:" in out
+    assert session.closed == 2
+
+
+def test_a_browser_sign_in_is_not_started(
+    session: type, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.extra_params = {"authenticator": "externalbrowser"}
+    assert _run(_contract()) == 0
+    assert session.opened == []
+    out = _out(capsys)
+    assert "was not checked: a browser sign-in, which this check does not start" in out
+
+
+def test_a_row_filter_is_numbered_as_the_contract_numbers_it(session: type) -> None:
+    contract = _contract(
+        rowFilters=["not a filter", {"principal": f"role:{VISITORS}", "where": "BED = 'N'"}]
+    )
+    (restriction,) = build_role.restrictions(contract)
+    assert restriction.what == "policy.authz.rowFilters[1]"
+
+
+@pytest.mark.parametrize("builds", [5, [{"engine": 5}], [{"engine": ["x"]}], [{"pattern": 5}]])
+def test_plan_notes_survive_a_contract_they_cannot_read(builds: Any) -> None:
+    contract = _contract()
+    contract["builds"] = builds
+    assert build_role.build_role_notes(contract) == []

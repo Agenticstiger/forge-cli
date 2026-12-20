@@ -407,19 +407,50 @@ def _row_access_dimension(policies: _Policies, filters: int) -> Dict[str, Any]:
 # -- covered roles ------------------------------------------------------------------------
 
 
-def _covered_roles(expose: Mapping[str, Any]) -> Dict[str, Set[str]]:
-    """``{role: the policy.authz keys that cover it}`` for the expose's masks and filters."""
+def covered_entries(expose: Mapping[str, Any]) -> List[Tuple[str, str, Tuple[str, ...]]]:
+    """``(key, what, roles)`` for each column restriction and row filter of ``expose``: the
+    ``policy.authz`` key, what it restricts (``column EMAIL``, ``columns A, B``, or
+    ``policy.authz.rowFilters[0]``) and the Snowflake roles it covers. Raises
+    :class:`UnresolvedPrincipal` for a principal that names no role."""
     binding = expose.get("binding")
     binding = binding if isinstance(binding, Mapping) else {}
-    covered: Dict[str, Set[str]] = {}
+    entries: List[Tuple[str, str, Tuple[str, ...]]] = []
+    policy = expose.get("policy")
+    authz = policy.get("authz") if isinstance(policy, Mapping) else None
     for key in ("columnRestrictions", "rowFilters"):
-        for entry in _authz_list(expose, key):
+        declared = authz.get(key) if isinstance(authz, Mapping) else None
+        # Numbered as the contract numbers them, entries that are no mapping included.
+        for index, entry in enumerate(declared if isinstance(declared, list) else []):
+            if not isinstance(entry, Mapping):
+                continue
             principal = entry.get("principal")
             if not principal:
                 continue
-            for role in _roles(str(principal), binding):
-                covered.setdefault(role, set()).add(key)
+            columns = entry.get("columns") if key == "columnRestrictions" else None
+            if isinstance(columns, list):
+                named = ", ".join(str(column) for column in columns)
+                what = f"{'column' if len(columns) == 1 else 'columns'} {named}"
+            else:
+                what = f"policy.authz.{key}[{index}]"
+            entries.append((key, what, _roles(str(principal), binding)))
+    return entries
+
+
+def _covered_roles(expose: Mapping[str, Any]) -> Dict[str, Set[str]]:
+    """``{role: the policy.authz keys that cover it}`` for the expose's masks and filters."""
+    covered: Dict[str, Set[str]] = {}
+    for key, _what, roles in covered_entries(expose):
+        for role in roles:
+            covered.setdefault(role, set()).add(key)
     return covered
+
+
+def holds_role(query: Query, role: str) -> bool:
+    """Whether the session ``query`` reads with holds ``role``: as its primary or a secondary
+    role, or through the role hierarchy. Raises :class:`GovernanceReadError` when it cannot
+    be read."""
+    answer = _read(query, "the session's roles", "SELECT IS_ROLE_IN_SESSION(%s)", [_quoted(role)])
+    return bool(answer and answer[0] and answer[0][0] is True)
 
 
 def _covered_roles_dimension(query: Query, expose: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -428,13 +459,7 @@ def _covered_roles_dimension(query: Query, expose: Mapping[str, Any]) -> Optiona
     covered = _covered_roles(expose)
     if not covered:
         return None
-    held = []
-    for role in sorted(covered):
-        answer = _read(
-            query, "the session's roles", "SELECT IS_ROLE_IN_SESSION(%s)", [_quoted(role)]
-        )
-        if answer and answer[0] and answer[0][0] is True:
-            held.append(role)
+    held = [role for role in sorted(covered) if holds_role(query, role)]
     if not held:
         return {
             "status": "pass",
@@ -863,6 +888,8 @@ __all__ = [
     "governance_dimensions",
     "governance_errors",
     "governance_problems",
+    "covered_entries",
+    "holds_role",
     "merge_into",
     "role_name",
     "with_governance_severity",
