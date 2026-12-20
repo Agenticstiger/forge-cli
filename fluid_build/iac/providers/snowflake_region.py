@@ -530,7 +530,9 @@ _FAILURE_START_RE = re.compile(_DECLARED + r"but\s+the\s+Snowflake\b")
 
 #: One per error the plan reports: a ``-json`` diagnostic line, or a human ``Error:`` heading.
 _JSON_ERROR_RE = re.compile(r'"@level"\s*:\s*"error"')
-_HUMAN_ERROR_RE = re.compile(r"(?m)^[\s│|]*Error:\s")
+#: The blanks and frame characters before ``Error:`` stay on their line, so a long stretch of
+#: blank lines is read once and not again from each of its line starts.
+_HUMAN_ERROR_RE = re.compile(r"(?m)^(?:[^\S\n]|[│|])*Error:\s")
 
 
 def _error_count(output: str) -> int:

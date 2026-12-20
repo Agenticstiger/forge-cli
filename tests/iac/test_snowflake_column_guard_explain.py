@@ -21,6 +21,7 @@ import pytest
 from fluid_build.attribution import keys
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.providers import snowflake_columns, snowflake_governance
+from tests._growth_support import assert_linear_growth
 
 from .test_snowflake_column_guard import _contract, _message, _only_guard, _plugin
 
@@ -181,6 +182,61 @@ def test_a_very_long_error_line_is_answered_at_once() -> None:
     assert time.perf_counter() - started < 2.0
 
 
+# ---------------------------------------------------------------------------- the cost of a long plan
+
+
+#: What a long plan output can hold without an error in it: lines of nothing but blanks or the
+#: frame characters a human ``tofu plan`` draws.
+_LINE_UNITS = {
+    "blank": "\n",
+    "indented": "   \n",
+    "frame": "│\n",
+    "frame-and-indent": "│   \n",
+    "frame-pairs": "╷\n╵\n",
+}
+_EACH_LINE_UNIT = pytest.mark.parametrize("unit", list(_LINE_UNITS.values()), ids=list(_LINE_UNITS))
+
+
+@_EACH_LINE_UNIT
+def test_a_long_run_of_blank_or_frame_lines_costs_in_proportion_to_its_length(unit: str) -> None:
+    assert_linear_growth(
+        lambda lines: unit * lines, snowflake_columns.explain_guard_failure, small=2_000
+    )
+
+
+def test_a_guard_followed_by_a_long_run_of_frame_lines_is_explained_in_proportion_to_its_length() -> (
+    None
+):
+    message = _guard_message()
+
+    def build(lines: int) -> str:
+        return _human_plan(message) + "│\n" * lines
+
+    assert snowflake_columns.explain_guard_failure(build(10)) is not None
+    assert_linear_growth(build, snowflake_columns.explain_guard_failure, small=2_000)
+
+
+def test_blank_and_frame_lines_around_a_human_error_do_not_change_the_refusal() -> None:
+    message = _guard_message()
+    expected = str(snowflake_columns.explain_guard_failure(_human_plan(message)))
+    padded = "\n\n│\n   \n╷\n" + _human_plan(message) + "\n│\n\n   \n"
+    refusal = snowflake_columns.explain_guard_failure(padded)
+    assert refusal is not None
+    assert str(refusal) == expected
+    assert refusal.remediation[1:] == tuple(_statements(message))
+
+
+@pytest.mark.parametrize("lead", ["", " ", "│ ", "  │ │ ", "\t╷ ", "\n\n│\n", "│\n   "])
+def test_a_human_error_is_found_behind_any_run_of_blank_and_frame_characters(lead: str) -> None:
+    output = _human_plan(_guard_message()) + lead + "Error: Failed to read the state\n"
+    assert snowflake_columns.explain_guard_failure(output) is None
+
+
+def test_a_word_before_error_on_its_line_is_not_an_error_line() -> None:
+    output = _human_plan(_guard_message()) + "Warning: Error: not a heading\n"
+    assert snowflake_columns.explain_guard_failure(output) is not None
+
+
 def test_a_warning_is_not_an_error() -> None:
     warning = json.dumps(
         {
@@ -238,3 +294,26 @@ def test_the_plugin_still_explains_a_role_failure() -> None:
 def test_the_plugin_explains_neither_when_the_guard_and_a_role_check_both_failed() -> None:
     assert _explain(_json_plan(_guard_message()) + _role_failed() + "\n") is None
     assert _explain(_role_failed() + "\n" + _json_plan(_guard_message())) is None
+
+
+# ---------------------------------------------------------------------------- the whole chain
+
+
+@_EACH_LINE_UNIT
+def test_the_chain_costs_in_proportion_to_a_long_run_of_blank_or_frame_lines(unit: str) -> None:
+    plugin, contract = _plugin(), _contract()
+    assert_linear_growth(
+        lambda lines: unit * lines,
+        lambda output: plugin.explain_plan_failure(output, contract, []),
+        small=2_000,
+    )
+
+
+@pytest.mark.parametrize("lead", ["", " ", "│ ", "  │ │ ", "\n\n│\n", "│\n   "])
+def test_each_check_counts_a_human_error_behind_blank_and_frame_characters(lead: str) -> None:
+    other = lead + "Error: Failed to read the state\n"
+    region = _json_plan(_REGION_ERROR)
+    role = _role_failed() + "\n"
+    assert _explain(region) is not None and _explain(role) is not None
+    assert _explain(region + other) is None
+    assert _explain(role + other) is None
