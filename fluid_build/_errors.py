@@ -100,12 +100,13 @@ def spell(value: Any, indent: Optional[str] = None) -> str:
     message another error carries.
 
     Text with nothing to spell is returned as given, byte for byte, and so is text whose only
-    such characters are line breaks. Anything else is redacted first, in the strict mode log
-    records use, and then spelled line by line: a spelled ``\\x1b`` ends in a word character
-    and would hide the key of ``password=...`` (or a short registered value) from a redactor
-    that reads the text afterwards. ``\\r\\n`` becomes one line break, after the redactor has
-    read the text, and a lone ``\\r`` is spelled. Function-local imports: this module is a
-    stdlib-only leaf, and the redactor is read only when there is something to spell.
+    such characters are line breaks (without ``indent``: see :func:`_shown`). Anything else is
+    redacted first, in the strict mode log records use, and then spelled line by line: a spelled
+    ``\\x1b`` ends in a word character and would hide the key of ``password=...`` (or a short
+    registered value) from a redactor that reads the text afterwards. ``\\r\\n`` becomes one
+    line break, after the redactor has read the text, and a lone ``\\r`` is spelled.
+    Function-local imports: this module is a stdlib-only leaf, and the redactor is read only
+    when there is something to spell.
 
     With ``indent``, a printer that writes a label in front of the text passes the margin the
     text sits at: every line after a line break that holds text starts with it, so contract
@@ -125,27 +126,37 @@ def _spell_lines(text: str) -> str:
     from .observability.secret_redactor import redact_secret_text
     from .util.excerpt import spelled
 
-    redacted = redact_secret_text(text).replace("\r\n", "\n")
+    redacted = redact_secret_text(text)
+    if "\r\n" in redacted:
+        # A value registered with ``\r\n`` in it matched above. One registered with ``\n`` only
+        # matches once the pairs are one break, so the text is read a second time.
+        redacted = redact_secret_text(redacted.replace("\r\n", "\n"))
     return "\n".join(spelled(line) for line in redacted.split("\n"))
 
 
 def _shown(value: Any, indent: str) -> str:
     """``value`` as a renderer shows it: :func:`spell`, with a line break kept and every line
-    after it that holds text started with ``indent``.
+    after it started with ``indent``.
 
     A field quotes contract text (an expose id, a region), and ``fluid generate iac`` runs
     no schema check, so the text may hold an escape sequence, a bidi control or a line
     break. A line break stays one (a cause chain is written on two lines) and every line
-    after it that holds text starts with ``indent``, so the text cannot start a line at the
-    margin or pose as the next label.
+    after it starts with ``indent``, so the text cannot start a line at the margin or pose as
+    the next label. Blank lines are dropped, so a field cannot start or end in an empty line, or
+    set a block apart.
+
+    Text that holds a line break or a character to spell is redacted first, in the strict mode
+    log records use, and only then given its margin: a secret that spans a line break (a key
+    in PEM form) or a key and its value on two lines would not match once the margin sat
+    between them. Printable text on one line, which is nearly all of it, is returned as given.
     """
     raw = str(value)
     plain = raw.replace("\r\n", "\n")
     if plain.isprintable():
         return plain
-    text = plain if plain.replace("\n", "").isprintable() else _spell_lines(raw)
-    first, *rest = text.split("\n")
-    return "\n".join([first, *(f"{indent}{line}" if line else line for line in rest)])
+    lines = [line for line in _spell_lines(raw).split("\n") if line.strip()]
+    first, *rest = lines or [""]
+    return "\n".join([first, *(f"{indent}{line}" for line in rest)])
 
 
 @dataclass
