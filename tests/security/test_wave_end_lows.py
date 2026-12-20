@@ -87,12 +87,14 @@ def test_a_user_name_in_a_url_stays(url: str) -> None:
 
 
 def test_a_credential_under_a_credential_key_is_masked_at_any_length(clean_registry) -> None:
-    """The key vouches for the value: 1 to 5 characters are masked as 6 or more are."""
-    payload = {"password": "ab", "token": "x", "api_key": "12345", "mode": "ab"}
+    """The key vouches for the value: 1 to 5 characters are masked as 6 or more are, unless the
+    value is a flag, a null word, a short number or a short glob (``test_registry_skips_harmless_literals``).
+    """
+    payload = {"password": "ab", "token": "x", "api_key": "a1b2c", "mode": "ab"}
     assert sr.register_secrets_from_payload(payload) == 3
     for out, mask in (
-        (redact_secret_text("pw ab, tok x; key 12345"), "***REDACTED***"),
-        (redact_string("pw ab, tok x; key 12345"), "[REDACTED]"),
+        (redact_secret_text("pw ab, tok x; key a1b2c"), "***REDACTED***"),
+        (redact_string("pw ab, tok x; key a1b2c"), "[REDACTED]"),
     ):
         assert out == f"pw {mask}, tok {mask}; key {mask}"
 

@@ -8,11 +8,11 @@ The redactor's key list has a bare ``auth`` part, which also matches ``authn``, 
 ``author`` and ``authenticator``. A value found under such a key was registered as a secret
 literal, and a literal is masked wherever its letters appear, so ``custom`` turned
 ``customer`` into ``***REDACTED***er`` in a table comment. A key whose LAST word names a mode
-or a person (``authn``, ``snowflake_authenticator``, ``auth_type``) keeps its words; a key that
-goes on after the mode word (``authn_data``, ``authentication_header``, ``okta_authn_cookie``)
-holds what its last word names, and a key with a letter outside ASCII is read as written, so
-both are registered as before. Credential-shaped literals are built from parts so no file
-holds a whole one.
+(``authn``, ``snowflake_authenticator``, ``auth_type``) keeps a known mode word out of the
+registry (the value gate: ``test_auth_mode_value_gate.py``); a key that goes on after the mode
+word (``authn_data``, ``authentication_header``, ``okta_authn_cookie``) holds what its last word
+names, and a key with a letter outside ASCII is read as written, so both are registered as
+before. Credential-shaped literals are built from parts so no file holds a whole one.
 """
 
 from __future__ import annotations
@@ -50,27 +50,24 @@ def clean_registry():
         ("authn", "jwt"),
         ("authN", "custom"),
         ("AuthN", "custom"),
-        ("authz", "rbac-roles"),
-        ("authZ", "rbac-roles"),
+        ("authz", "none"),
+        ("authZ", "none"),
         ("authenticator", "externalbrowser"),
         ("snowflake_authenticator", "externalbrowser"),
         ("SNOWFLAKE_AUTHENTICATOR", "externalbrowser"),
-        ("auth_type", "basic-login"),
-        ("authType", "basic-login"),
-        ("auth-mode", "device-code"),
-        ("auth.method", "client-credentials"),
-        ("rest.auth.type", "basic-login"),
-        ("oauth_flow", "device-code"),
-        ("oauth2_flow", "device-code"),
-        ("authentication_type", "basic-login"),
-        ("authentication.method", "kerberos"),
-        ("authorization_type", "custom"),
-        ("authorizationType", "custom"),
-        ("author", "Dana Lee"),
-        ("authority", "records-office"),
+        ("auth_type", "basic"),
+        ("authType", "basic"),
+        ("auth-mode", "digest"),
+        ("auth.method", "oauth_client_credentials"),
+        ("rest.auth.type", "basic"),
+        ("oauth_flow", "oauth_authorization_code"),
+        ("authentication_type", "basic"),
+        ("authentication.method", "digest"),
+        ("authorization_type", "bearer"),
+        ("authorizationType", "bearer"),
     ],
 )
-def test_a_mode_or_a_person_is_not_collected(key: str, value: str) -> None:
+def test_a_known_mode_word_is_not_collected(key: str, value: str) -> None:
     assert sr.collect_secret_values({key: value}) == ()
     assert sr.collect_secret_values({"policy": {key: value}}) == ()
     assert sr.collect_secret_values({"exposes": [{"policy": {key: value}}]}) == ()
@@ -199,6 +196,12 @@ def test_the_key_predicate_still_flags_an_auth_mode_key_where_it_stands() -> Non
         ("creds_authn", False),
         ("API_KEY", False),
         ("region", False),
+        ("authority", False),
+        ("authorizer", False),
+        ("authorise", False),
+        ("auth_provider", False),
+        ("auth_strategy", False),
+        ("auth_kind", False),
     ],
 )
 def test_is_auth_mode_key_name(name: str, mode: bool) -> None:
@@ -297,17 +300,18 @@ def test_a_mode_variable_in_a_build_is_not_registered_and_a_credential_is(
     from fluid_build.build_runners.base import _register_placeholder_secrets
 
     monkeypatch.setenv("AUTH_MODE", "externalbrowser")
-    monkeypatch.setenv("AUTHOR", "Dana Lee Kim")
+    monkeypatch.setenv("SNOWFLAKE_AUTHENTICATOR", "oauth")
     monkeypatch.setenv("PARTNER_API_TOKEN", PW)
     monkeypatch.setenv("AUTHENTICATION_HEADER", PW2)
     monkeypatch.setenv("OKTA_AUTHN_COOKIE", PW3)
     monkeypatch.setenv("FLUID_PII_AUTHOR", "operator-" + PW)
     names = (
-        "AUTH_MODE AUTHOR PARTNER_API_TOKEN AUTHENTICATION_HEADER OKTA_AUTHN_COOKIE FLUID_PII_AUTHOR"
+        "AUTH_MODE SNOWFLAKE_AUTHENTICATOR PARTNER_API_TOKEN AUTHENTICATION_HEADER "
+        "OKTA_AUTHN_COOKIE FLUID_PII_AUTHOR"
     ).split()
     _register_placeholder_secrets({"sql": " ".join("{{ env.%s }}" % n for n in names)})
     assert sr.known_secret_count() == 4
-    line = " ".join(["externalbrowser", "Dana Lee Kim", PW, PW2, PW3, "operator-" + PW])
+    line = " ".join(["externalbrowser", "oauth", PW, PW2, PW3, "operator-" + PW])
     assert redact_secret_text(line) == " ".join(
-        ["externalbrowser", "Dana Lee Kim"] + ["***REDACTED***"] * 4
+        ["externalbrowser", "oauth"] + ["***REDACTED***"] * 4
     )

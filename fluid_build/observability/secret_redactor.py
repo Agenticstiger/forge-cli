@@ -97,8 +97,9 @@ _SENSITIVE_KEY_PARTS = (
     # Snowflake twin's exact-match ``"auth"`` in SENSITIVE_KEYS. Substring
     # matching also covers ``oauth``/``authorization``, and ``authn``, ``authz``
     # and ``author``, whose values are modes and names: a value under one is
-    # masked where it stands, but the literal registry leaves it out
-    # (``_names_auth_mode``), since a literal is masked wherever its letters appear.
+    # masked where it stands, and the literal registry leaves it out only when it
+    # is a known mode word (``_names_auth_mode``, ``AUTH_MODE_WORDS``), since a
+    # literal is masked wherever its letters appear.
     "auth",
     "auth_token",
     "authorization",
@@ -173,33 +174,55 @@ _SENSITIVE_KEY_WORDS = frozenset({"pass", "pat", "pw", "salt"})
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]")
 # Words that start with ``auth`` and name a MODE or a person, not a credential: ``authn`` and
 # ``authz`` (a contract's authentication and authorization modes: ``custom``, ``none``, ``iam``,
-# ``jwt``, ...), ``authenticator`` (a driver's mode: ``externalbrowser``), and ``author`` with
-# ``authority`` and their kin. ``authorization`` and ``authentication`` are not among them: either
-# can hold a credential (a header), and ``authorization`` has a part of its own above. A key is a
-# mode key only when such a word is its LAST word: ``authn`` and ``snowflake_authenticator`` are
-# modes, ``authn_data``, ``authentication_header`` and ``okta_authn_cookie`` hold what they
-# name. Adapted from gitleaks, whose generic-api-key rule keeps ``auth`` as a keyword and then
-# rejects a match that holds ``author``.
-_AUTH_MODE_WORD_RE = re.compile(
-    r"authn|authz|authenticator|author(?:s|ed|ing|ity|ities|itative|i[sz](?:e[ds]?|er|ing))?"
-)
-# ``auth``, ``oauth`` and their kin, followed by one of the qualifiers below as the LAST two words
-# of a key, name a mode too: ``auth_type``, ``authMode``, ``oauth_flow``, ``rest.auth.type``,
-# ``authorization_type``.
-_AUTH_WORDS = frozenset(
+# ``jwt``, ...), ``authenticator`` (a driver's mode: ``externalbrowser``) and ``author``.
+# ``authorization`` and ``authentication`` are not among them: either can hold a credential (a
+# header), and ``authorization`` has a part of its own above. A key is a mode key only when such a
+# word is its LAST word: ``authn`` and ``snowflake_authenticator`` are modes, ``authn_data``,
+# ``authentication_header`` and ``okta_authn_cookie`` hold what they name. A word outside the list
+# (``authority``, ``authorizer``) names no mode: its key is registered as before. A value under a
+# mode key is left out of the registry only when it is a known mode word (``AUTH_MODE_WORDS``);
+# any other value is registered and masked. Adapted from gitleaks, whose generic-api-key rule keeps
+# ``auth`` as a keyword and then rejects a match that holds ``author``.
+_AUTH_MODE_WORD_RE = re.compile(r"authn|authz|authenticator|author")
+# ``auth``, ``oauth``, ``authentication`` and ``authorization``, followed by one of the qualifiers
+# below as the LAST two words of a key, name a mode too: ``auth_type``, ``authMode``,
+# ``oauth_flow``, ``rest.auth.type``, ``authorization_type``.
+_AUTH_WORDS = frozenset({"auth", "authentication", "authorization", "oauth"})
+_AUTH_MODE_QUALIFIERS = frozenset({"flow", "method", "mode", "scheme", "type"})
+#: The values a mode key may hold without the value being registered as a secret. A mode is a word
+#: of ordinary text (``custom``, ``none``), which an exact-match mask would rewrite wherever its
+#: letters appear (``customer``). A pinned list, compared on the value stripped and lower-cased
+#: (:func:`is_auth_mode_word`), in three parts: the ``policy.authn`` values of the contract schema
+#: (a test reads them from every bundled schema, so a value added there fails it until it is added
+#: here), the ``authenticator`` values of the Snowflake connector and provider, and the plain
+#: words for an authentication scheme (``pat`` is a personal access token's). Any other value
+#: under a mode key is registered, like one under ``password``.
+AUTH_MODE_WORDS = frozenset(
     {
-        "auth",
-        "authn",
-        "authz",
-        "authentication",
-        "authorization",
-        "authorisation",
-        "oauth",
+        # the contract schema's policy.authn
+        "api_key",
+        "custom",
+        "iam",
+        "jwt",
+        "none",
         "oauth2",
+        "oidc",
+        # the authenticator values of the Snowflake connector and provider
+        "externalbrowser",
+        "oauth",
+        "oauth_authorization_code",
+        "oauth_client_credentials",
+        "programmatic_access_token",
+        "snowflake",
+        "snowflake_jwt",
+        "username_password_mfa",
+        "workload_identity",
+        # plain words for an authentication scheme
+        "basic",
+        "bearer",
+        "digest",
+        "pat",
     }
-)
-_AUTH_MODE_QUALIFIERS = frozenset(
-    {"flow", "kind", "method", "mode", "provider", "scheme", "strategy", "type"}
 )
 # Words that name a credential although the key list above does not: a key that ends in a mode
 # word after one of them (``creds_authn``, ``otp_authn``, ``cookie_authn``) is registered as before.
@@ -821,13 +844,39 @@ _KEY_VOCABULARY_WORDS = frozenset(
 )
 
 
+# Spellings of a flag or of nothing. A literal in the registry is masked wherever it stands as a
+# whole word, so ``true`` would blank every boolean of a JSON record and ``on`` every sentence that
+# holds it. A name that reads as a credential's (``CI_PAT=true``, ``password: false``) does not
+# make its value a secret.
+_HARMLESS_WORDS = frozenset(
+    {"true", "false", "yes", "no", "on", "off", "null", "none", "nil", "undefined"}
+)
+# A number: a count or a flag written as a digit (``5``, ``-3``, ``0.5``).
+_NUMBER_RE = re.compile(r"[+-]?[0-9]+(?:\.[0-9]+)?")
+
+
+def _is_harmless_literal(value: str) -> bool:
+    """Whether ``value`` is a flag or null word, or, under :data:`_MIN_REGISTERED_SECRET_LEN`
+    characters, only a number or holds ``*`` or ``?`` (a glob such as ``*.py``): text that stands
+    for itself and is no credential, whatever name holds it. Compared stripped of spaces and
+    quotes, in lower case. A number of :data:`_MIN_REGISTERED_SECRET_LEN` characters or more stays
+    registrable (a PIN can be real), as does any other short value under a credential key."""
+    text = value.strip().strip("\"'").strip().lower()
+    if text in _HARMLESS_WORDS:
+        return True
+    if len(text) >= _MIN_REGISTERED_SECRET_LEN:
+        return False
+    return _NUMBER_RE.fullmatch(text) is not None or "*" in text or "?" in text
+
+
 def _acceptable_secret(value: Any, *, credential_key: bool = False) -> str | None:
     """Return ``value`` when it is safe to register as an exact-match secret.
 
     ``credential_key``: the value is held under a key that names a credential (``password``,
     ``token``, ...), so it is a secret whatever its length, and a short one is accepted: it is
     then masked only where it stands as a whole word (:func:`redact_known_values`), never inside
-    another word. The length rule is for a value with no such key to vouch for it.
+    another word. The length rule is for a value with no such key to vouch for it. A flag, a null
+    word, a short number or a short glob is refused under any key (:func:`_is_harmless_literal`).
     """
     if not isinstance(value, str) or not value.strip():
         # Empty / non-string: nothing to mask, and masking "" would replace
@@ -838,6 +887,8 @@ def _acceptable_secret(value: Any, *, credential_key: bool = False) -> str | Non
         # credential. Registering it would mask the placeholder text that the
         # IaC env-template guard deliberately leaves literal so operators can
         # see which variable was refused.
+        return None
+    if _is_harmless_literal(value):
         return None
     if credential_key and len(value) < _MIN_REGISTERED_SECRET_LEN:
         # Held under a credential's key: kept at any length. Only a value that is a whole word
@@ -921,7 +972,10 @@ def collect_secret_values(payload: Any, *, max_depth: int = 12) -> tuple[str, ..
     under a sensitive key is recursed into normally rather than having all of
     its leaves swept up, so ``credentials: {password: …, user: bob}`` yields
     the password and not the username. Over-collecting would blanket-mask
-    ordinary identifiers everywhere they appear.
+    ordinary identifiers everywhere they appear. A key that names a mode
+    (``authn``, ``auth_type``) holds a mode word as a rule, so a value under
+    it is collected unless it is a known mode word (:data:`AUTH_MODE_WORDS`):
+    ``custom`` is left alone, any other value is a secret.
 
     Used both to feed :func:`register_secret` and, for one-shot callers that do
     not want a process-wide side effect, to build ``extra_secrets`` for a
@@ -930,11 +984,13 @@ def collect_secret_values(payload: Any, *, max_depth: int = 12) -> tuple[str, ..
     found: list[str] = []
     seen: set[int] = set()
 
-    def _walk(node: Any, depth: int, key_is_sensitive: bool) -> None:
+    def _walk(node: Any, depth: int, key_is_sensitive: bool, mode_key: bool = False) -> None:
         if depth <= 0:
             return
         if isinstance(node, str):
-            if key_is_sensitive and _acceptable_secret(node, credential_key=True) is not None:
+            # A mode key keeps a known mode word out: it is a word of ordinary text.
+            holds_secret = key_is_sensitive or (mode_key and not is_auth_mode_word(node))
+            if holds_secret and _acceptable_secret(node, credential_key=True) is not None:
                 found.append(node)
             return
         if isinstance(node, Mapping):
@@ -942,14 +998,14 @@ def collect_secret_values(payload: Any, *, max_depth: int = 12) -> tuple[str, ..
                 return
             seen.add(id(node))
             for key, item in node.items():
-                _walk(item, depth - 1, _is_secret_holding_key(key))
+                _walk(item, depth - 1, _is_secret_holding_key(key), is_auth_mode_key_name(key))
             return
         if isinstance(node, (list, tuple, set, frozenset)):
             if id(node) in seen:
                 return
             seen.add(id(node))
             for item in node:
-                _walk(item, depth - 1, key_is_sensitive)
+                _walk(item, depth - 1, key_is_sensitive, mode_key)
 
     _walk(payload, max_depth, False)
     # De-duplicate, keep longest-first so a nested secret can't leave a tail.
@@ -967,8 +1023,8 @@ def register_secrets_from_payload(payload: Any, *, max_depth: int = 12) -> int:
 # Env harvesting is governed by an ALLOWLIST of name suffixes, deliberately
 # NOT by ``_is_sensitive_key``. That predicate is a substring matcher tuned for
 # mapping keys inside a payload, where over-matching costs a redundant mask
-# where the value stands (the literal registry leaves out the keys that only
-# name a mode, ``_names_auth_mode``). Applied to the environment it
+# where the value stands (the literal registry leaves out a known mode word under
+# the keys that only name a mode, ``_names_auth_mode``). Applied to the environment it
 # over-collects badly, and every
 # over-collection registers a NON-secret literal that is then masked everywhere
 # it appears. Measured on a real shell during this fix:
@@ -1029,7 +1085,12 @@ def register_secrets_from_environ(environ: Mapping[str, str] | None = None) -> i
             continue
         # the name vouches for the value: kept at any length
         accepted += int(register_secret(value, credential_key=True))
-        if isinstance(value, str) and value.strip() and len(value) < _MIN_REGISTERED_SECRET_LEN:
+        if (
+            isinstance(value, str)
+            and value.strip()
+            and len(value) < _MIN_REGISTERED_SECRET_LEN
+            and not _is_harmless_literal(value)
+        ):
             _warn_short_environ_value(name)
     return accepted
 
@@ -1780,7 +1841,9 @@ def _names_auth_mode(key: Any) -> bool:
     on after the mode word (``authn_data``, ``authentication_header``, ``okta_authn_cookie``,
     ``authenticator_creds``) holds what its last word names, so it is not one, and neither is a
     key with a letter outside ASCII once the invisible characters are gone: it is read as
-    written. Fail-safe by construction: a key this does not recognise is registered as before."""
+    written. Fail-safe by construction: a key this does not recognise is registered as before,
+    and a value under a mode key is registered too unless it is a known mode word
+    (:func:`is_auth_mode_word`)."""
     if not isinstance(key, str):
         return False
     key = _INVISIBLE_RE.sub("", key)
@@ -1800,7 +1863,8 @@ def _is_secret_holding_key(key: Any) -> bool:
     """A credential-shaped key whose value is a secret to register as a literal: not a bare
     ``key`` or ``sig``, which hold an identifier as often as a secret (they are masked where
     they stand, not everywhere their value appears), and not a mode key (``authn``,
-    ``auth_type``, ``author``: see :func:`_names_auth_mode`), whose value is a word of ordinary
+    ``auth_type``, ``author``: see :func:`_names_auth_mode`), whose value is registered only
+    when it is no known mode word (:func:`collect_secret_values`): a mode is a word of ordinary
     text that would be masked wherever its letters appear (``custom`` inside ``customer``)."""
     if not _is_sensitive_key(key):
         return False
@@ -1849,8 +1913,9 @@ def is_sensitive_key_name(name: str) -> bool:
 def is_auth_mode_key_name(name: str) -> bool:
     """Public predicate: True when ``name`` looks credential-shaped only because it names an
     authentication mode or a person (``authn``, ``AUTH_MODE``, ``AUTHOR``,
-    ``SNOWFLAKE_AUTHENTICATOR``). Its value is an enumerated mode or a name, not a secret, so a
-    caller that registers values by key name for exact-match masking leaves it out. A key that
+    ``SNOWFLAKE_AUTHENTICATOR``). Its value is an enumerated mode or a name as a rule, so a
+    caller that registers values by key name for exact-match masking leaves out one that is a
+    known mode word (:func:`is_auth_mode_word`) and registers any other. A key that
     goes on after the mode word (``authn_data``, ``AUTHENTICATION_HEADER``) or carries a
     credential word (``authn_secret``, ``AUTH_TOKEN``) is not one, and neither is a name in an
     operator namespace (``FLUID_PII_*``, ``FLUID_DISTORTION_*``): those are the operator's
@@ -1862,6 +1927,16 @@ def is_auth_mode_key_name(name: str) -> bool:
         .startswith(_OPERATOR_SECRET_PREFIXES)
     )
     return _names_auth_mode(name) and not operator
+
+
+def is_auth_mode_word(value: Any) -> bool:
+    """Public predicate: True when ``value`` is a known authentication mode word
+    (:data:`AUTH_MODE_WORDS`), compared stripped and in lower case. A value that is not ASCII
+    text is never one, so a look-alike spelling is read as the value it is. A caller that
+    registers the value held under a mode key (:func:`is_auth_mode_key_name`) as a secret leaves
+    out one that is, since a literal is masked wherever its letters appear (``custom`` inside
+    ``customer``), and registers every other."""
+    return isinstance(value, str) and value.isascii() and value.strip().lower() in AUTH_MODE_WORDS
 
 
 # Command-line flags that carry a credential, and the cleaning of a command line (

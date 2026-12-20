@@ -1090,12 +1090,14 @@ def _register_placeholder_secrets(*values: Any) -> None:
     value). Registered, the value is masked by exact match wherever the shared
     redactor runs: the build output, the provider's apply log, and every log
     line the CLI's redacting filter sees. Names follow the redactor's own
-    predicate (``is_sensitive_key_name``), less the ones that only name an authentication
-    mode or a person (``AUTH_MODE``, ``AUTHOR``): their value is a word of ordinary text,
-    which an exact match would mask wherever its letters appear.
+    predicate (``is_sensitive_key_name``). A name that only names an authentication
+    mode (``AUTH_MODE``, ``SNOWFLAKE_AUTHENTICATOR``) is registered unless its value is a known
+    mode word (``is_auth_mode_word``): a mode is a word of ordinary text, which an exact match
+    would mask wherever its letters appear.
     """
     from fluid_build.observability.secret_redactor import (
         is_auth_mode_key_name,
+        is_auth_mode_word,
         is_sensitive_key_name,
         register_secret,
     )
@@ -1115,8 +1117,12 @@ def _register_placeholder_secrets(*values: Any) -> None:
     for value in values:
         _walk(value)
     for name in sorted(names):
-        if is_sensitive_key_name(name) and not is_auth_mode_key_name(name) and os.environ.get(name):
-            register_secret(os.environ[name])
+        value = os.environ.get(name)
+        if not value or not is_sensitive_key_name(name):
+            continue
+        if is_auth_mode_key_name(name) and is_auth_mode_word(value):
+            continue
+        register_secret(value)
 
 
 def _redacted(exc: BaseException) -> str:
