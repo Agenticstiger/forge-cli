@@ -978,6 +978,28 @@ def test_a_uri_is_a_reference_only_when_it_carries_no_credential(value: str, kep
     assert (sanitize(node) == node) is kept
 
 
+@pytest.mark.parametrize(
+    ("node", "kept"),
+    [
+        ({"auth_type": "basic"}, True),
+        ({"pass_rate": 0.97}, True),
+        ({"auth_required": True}, True),
+        ({"secrets_policy": "rotate"}, True),  # pragma: allowlist secret
+        # a block or a list under a key that describes a secret is no label
+        ({"token_source": {"inline": _SECRET}}, False),
+        ({"auth_type": ["basic", "svc", _SECRET]}, False),
+        ({"auth_provider": {"refresh": _SECRET}}, False),
+        ({"auth_required": [{"note": _SECRET}]}, False),
+    ],
+)
+def test_a_key_that_describes_a_secret_holds_a_label_never_a_block(
+    node: Dict[str, Any], kept: bool
+) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    assert (sanitize(node) == node) is kept
+
+
 def test_a_dict_key_that_is_a_url_with_a_password_is_dropped() -> None:
     from fluid_build.providers.opds.opds import sanitize
 
@@ -1114,15 +1136,22 @@ def test_a_dropped_string_is_logged_with_its_path_and_not_its_value(
     assert _SECRET not in messages and "note" not in messages and "postgres" not in messages
 
 
-def test_a_large_string_is_scrubbed_quickly() -> None:
+def test_a_large_string_is_scrubbed_in_time_that_grows_with_its_length() -> None:
     import time
 
     from fluid_build.providers.opds.opds import sanitize
 
-    text = "a:" * 40000
-    started = time.monotonic()
-    sanitize({"note": text})
-    assert time.monotonic() - started < 1.0
+    def cpu_seconds(text: str) -> float:
+        # CPU time: a loaded machine slows the wall clock, not this
+        started = time.process_time()
+        sanitize({"note": text})
+        return time.process_time() - started
+
+    small = cpu_seconds("a:" * 10_000)
+    large = cpu_seconds("a:" * 40_000)
+    # Four times the text takes about four times as long when the work is linear and about sixteen
+    # times as long when it is quadratic. The floor keeps timer noise on a fast machine out of it.
+    assert large < 8 * max(small, 0.05), (small, large)
 
 
 def test_the_northwind_lab_contract_keeps_its_description() -> None:

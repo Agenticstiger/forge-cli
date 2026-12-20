@@ -45,8 +45,10 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import quote, unquote
 
 from fluid_build.observability.secret_key_names import (  # noqa: F401  (re-exported)
+    describes_a_secret,
     is_secret_key,
     is_secret_reference_key,
+    plain_key,
 )
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
 
@@ -647,7 +649,8 @@ def _left_out(path: str, what: str) -> Any:
 
 
 def _lowered(mapping: Mapping[Any, Any]) -> Dict[str, Any]:
-    return {k.lower(): v for k, v in mapping.items() if isinstance(k, str)}
+    """The string keys of ``mapping`` in plain lower case: a full-width ``ｎａｍｅ`` is ``name``."""
+    return {plain_key(k).lower(): v for k, v in mapping.items() if isinstance(k, str)}
 
 
 def sanitize(value: Any, path: str = "") -> Any:
@@ -683,7 +686,11 @@ def sanitize(value: Any, path: str = "") -> Any:
                 if _scrub_text(key) != key or _text_is_a_secret(key):
                     _left_out(here, "a key")
                     continue
-                if is_secret_key(key):
+                # A key that describes a secret (``auth_type``) holds a label: a block or a list
+                # under one is left out, as the shared rule leaves it (``_export_safety``).
+                if is_secret_key(key) or (
+                    isinstance(item, (Mapping, list, tuple)) and describes_a_secret(key)
+                ):
                     if not (isinstance(item, str) and _ENV_PLACEHOLDER.fullmatch(item)):
                         _left_out(here, "a secret key")
                         continue
