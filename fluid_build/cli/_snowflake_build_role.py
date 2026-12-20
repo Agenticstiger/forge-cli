@@ -19,8 +19,13 @@ signs in for, the way it signs in (:func:`_session_of`): inline SQL on Snowflake
 settings the contract and the environment give, and a dbt build on Snowflake with the profile
 forge generates. A script, an acquisition or a job signs in on its own and is not checked, nor
 is a dbt project's own ``profiles.yml``, which the warning says. No session is opened unless
-the contract restricts a Snowflake expose and a selected build is one of those; a browser
-sign-in is not started, and a sign-in that does not answer in 10 seconds is not waited for.
+the apply is on Snowflake, the contract restricts a Snowflake expose and a selected build is one
+of those, and only a session that asks no one for anything: one forge's connection opens with a
+key pair, an OAuth token or workload identity (:func:`_sign_in_that_asks`). Every other sign-in
+is a password one there, whatever ``SNOWFLAKE_AUTHENTICATOR`` names, and Snowflake can send an
+enrolled user an MFA approval for it, so the check would ask again on every build-mode apply:
+it is not started, and the notice names it. A sign-in that does not answer in 10 seconds is not
+waited for.
 ``fluid plan`` prints :func:`build_role_notes`, which needs no session.
 
 Shown: ``CURRENT_ROLE()``, and the contract's own build ids, expose ids, columns and role
@@ -46,8 +51,8 @@ _DBT_CAVEAT = (
     "user's default role)."
 )
 
-#: Sign-ins a check that only reads does not start (``fluid doctor --live`` skips them too).
-_BROWSER_SIGN_INS = frozenset({"externalbrowser", "oauth_authorization_code"})
+#: Sign-ins that open a browser on this machine (``SNOWFLAKE_AUTHENTICATOR``, upper case).
+_BROWSER_SIGN_INS = frozenset({"EXTERNALBROWSER", "OAUTH_AUTHORIZATION_CODE"})
 
 #: A sign-in or read that takes longer leaves the check undone: it must not hold the apply up.
 _TIMEOUT_S = 10
@@ -96,8 +101,31 @@ class Unchecked:
     reason: str
 
 
-class _BrowserSignIn(Exception):
-    """The settings give a browser sign-in, which a check that only reads does not start."""
+class _SignInThatAsks(Exception):
+    """The settings give a sign-in that can ask a person for something, which a check that only
+    reads does not start. ``str()`` names it."""
+
+
+def _sign_in_that_asks(params: Mapping[str, Any]) -> Optional[str]:
+    """The sign-in the connection settings ``params`` give, named, when it can ask a person for
+    something; ``None`` for one that asks no one. Read as forge's connection
+    (``providers/snowflake/connection.py``) signs in: workload identity, else an OAuth token,
+    else a key pair, else a password, whatever else ``authenticator`` names. Snowflake can
+    answer a password sign-in with an MFA approval for an enrolled user."""
+    authenticator = str(params.get("authenticator") or "").strip().upper()
+    if authenticator == "WORKLOAD_IDENTITY" or params.get("oauth_token"):
+        return None
+    if params.get("private_key_path"):
+        return None
+    if authenticator in _BROWSER_SIGN_INS:
+        return f"a browser sign-in ({authenticator.lower()})"
+    if authenticator == "USERNAME_PASSWORD_MFA":
+        return "an MFA sign-in (username_password_mfa), which asks for an approval"
+    if authenticator in ("", "SNOWFLAKE") or params.get("password"):
+        return (
+            "a password sign-in, for which Snowflake can ask an enrolled user for an MFA approval"
+        )
+    return "a sign-in other than a key pair, an OAuth token or workload identity"
 
 
 def restrictions(contract: Mapping[str, Any]) -> List[Restriction]:
@@ -170,6 +198,9 @@ def _snowflake_builds(
     from fluid_build.cli import _apply_opentofu_engine as engine
     from fluid_build.cli._snowflake_after_build import _binds_snowflake
 
+    # The provider is read from the contract the apply holds, its templates resolved on a copy
+    # (no file is read again), so a platform written as a template counts as it resolves; an
+    # apply that is not on Snowflake stops here, before any session.
     assumed = "snowflake" if _binds_snowflake(contract) else "unknown"
     resolved, provider = engine.resolved_with_provider(args, logger, contract, assumed=assumed)
     if provider != "snowflake":
@@ -194,8 +225,9 @@ def _read_session(
     # ``schema=None``, as the SQL runner passes it. dbt's generated profile reads the
     # environment only, never the contract's settings.
     params = get_connection_params(contract=contract if session.kind == SQL else None, schema=None)
-    if str(params.get("authenticator") or "").strip().lower() in _BROWSER_SIGN_INS:
-        raise _BrowserSignIn()
+    asks = _sign_in_that_asks(params)
+    if asks is not None:
+        raise _SignInThatAsks(asks)
     # Only who the session is matters here. The database, schema and warehouse the build names
     # may not exist yet (a dry run, or a first apply), and a session that cannot use them
     # would not open; the reads below need none of them.
@@ -241,8 +273,14 @@ def covered_builds(
         ids = tuple(str(build.get("id") or "?") for build in members)
         try:
             current, held = _read_session(session, resolved, covered)
-        except _BrowserSignIn:
-            unchecked.append(Unchecked(ids, "a browser sign-in, which this check does not start"))
+        except _SignInThatAsks as asks:
+            unchecked.append(
+                Unchecked(
+                    ids,
+                    f"{asks}, which this check does not start: it signs in only with a key pair, "
+                    "an OAuth token or workload identity, which ask no one for anything",
+                )
+            )
             continue
         except Exception as exc:  # noqa: BLE001 - one session that cannot be read stops no other
             unchecked.append(Unchecked(ids, type(exc).__name__))
