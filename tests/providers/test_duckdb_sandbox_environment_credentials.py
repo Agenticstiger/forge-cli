@@ -27,6 +27,7 @@ from fluid_build.providers._duckdb_sandbox import (  # noqa: E402
     secure_duckdb_connect,
 )
 from fluid_build.providers._sql_safety import names_duckdb_setting_reader  # noqa: E402
+from tests._growth_support import assert_linear_growth  # noqa: E402
 
 KEY, SECRET, TOKEN = "AKIAGARDENDUMMY", "tulip-secret-value", "tulip-session-token"
 SETTINGS = ("s3_access_key_id", "s3_secret_access_key", "s3_session_token")
@@ -473,22 +474,22 @@ def test_a_proxy_address_that_cannot_be_read_is_dropped_with_a_warning(
 
 
 @pytest.mark.parametrize(
-    "sql",
+    ("head", "mark", "count"),
     [
-        "SELECT 1 " + "/**/" * 10_000,
-        "SELECT 1 " + "/*" * 10_000,
-        "SELECT " + "/* a " * 20_000,
-        "SELECT " + "/* " * 40_000,
-        "SELECT " + "'a" * 10_000,
-        "SELECT " + '"a' * 10_000,
-        "SELECT 1 " + "--x" * 10_000,
-        "SELECT " + "(" * 20_000,
-        "SELECT " + "a " * 50_000,
+        ("SELECT 1 ", "/**/", 20_000),
+        ("SELECT 1 ", "/*", 20_000),
+        ("SELECT ", "/* a ", 20_000),
+        ("SELECT ", "/* ", 20_000),
+        ("SELECT ", "'a", 20_000),
+        ("SELECT ", '"a', 20_000),
+        ("SELECT 1 ", "--x", 20_000),
+        ("SELECT ", "(", 20_000),
+        ("SELECT ", "a ", 25_000),
     ],
 )
-def test_the_text_check_reads_a_long_run_of_marks_in_linear_time(sql: str) -> None:
-    import time
-
-    started = time.monotonic()
-    names_duckdb_setting_reader(sql)
-    assert time.monotonic() - started < 1.0
+def test_the_text_check_reads_a_long_run_of_marks_in_linear_time(
+    head: str, mark: str, count: int
+) -> None:
+    # The cost of sixteen times the marks against the cost of the marks, not a time: a busy
+    # machine slows both alike, and a scan that starts again at each mark costs 256 times as much.
+    assert_linear_growth(lambda n: head + mark * n, names_duckdb_setting_reader, small=count)
