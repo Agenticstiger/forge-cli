@@ -161,12 +161,11 @@ def test_live_a_dbt_table_model_that_recreates_the_table_leaves_its_column_tags(
     _rebuild_keeps_column_tags(tmp_path, sf_connection, live_db, _contract(live_db, build))
 
 
-def test_live_lower_case_columns_a_build_recreates_in_upper_case_apply_without_a_failure(
+def test_live_lower_case_columns_a_build_recreates_in_upper_case_end_with_the_column_tags_back(
     sf_connection, live_db, tmp_path: Path
 ) -> None:
-    """A column written in lower case is created quoted, and an unquoted build recreates it in
-    upper case. The module sets no tag on it, so the apply after the build succeeds, and says
-    which column was left untagged and how to have it tagged."""
+    """A column declared in lower case is written, and tagged, in upper case, so the table an
+    unquoted build recreates holds the same column and the tag is on it again afterwards."""
     table = f"{_quoted(live_db)}.{_quoted(_SCHEMA)}.{_quoted(_TABLE)}"
     build = {
         "pattern": "embedded-logic",
@@ -186,8 +185,14 @@ def test_live_lower_case_columns_a_build_recreates_in_upper_case_apply_without_a
     )
     _fluid(tmp_path, "apply", "contract.fluid.yaml", "--yes")
     cur = sf_connection.cursor()
-    assert _column_tags(cur, live_db) == {}
+    expected = {("MEMBER_EMAIL", "FLUID_SENSITIVITY"): "pii"}
+    assert _column_tags(cur, live_db) == expected
+    created = _created_on(cur, live_db)
 
     built = _fluid(tmp_path, "apply", "contract.fluid.yaml", "--mode", "amend-and-build", "--yes")
-    assert "member_email" in built and "upper case" in built
-    assert _column_tags(cur, live_db) == {}
+    assert _created_on(cur, live_db) != created, "the build did not recreate the table"
+    assert _column_tags(cur, live_db) == expected
+    assert "applying them again" in built
+
+    replan = _fluid(tmp_path, "apply", "contract.fluid.yaml", "--dry-run")
+    assert re.search(r"tofu plan: \+0 ~0 -0", replan), replan[-1500:]

@@ -696,7 +696,7 @@ class TestAuditedEdges:
         authz.pop("rowFilters")
         resources = SnowflakeIacPlugin().emit(contract)
         applications = resources["snowflake_table_column_masking_policy_application"]
-        assert sorted(a["column"] for a in applications.values()) == ["card-x", "card_x"]
+        assert sorted(a["column"] for a in applications.values()) == ["CARD_X", "card-x"]
         assert len(resources["snowflake_masking_policy"]) == 2
 
     def test_roles_that_fold_to_one_name_keep_their_grants(self) -> None:

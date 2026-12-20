@@ -1033,12 +1033,13 @@ class TestSnowflakePolicySignature:
 
 
 class TestSnowflakeEmitInvariants:
-    """Cross-cutting guarantees: no data sub-tree, injection-safe, secret-free."""
+    """Cross-cutting guarantees: no unneeded data sub-tree, injection-safe, secret-free."""
 
-    def test_emit_data_is_empty(self):
-        # Snowflake emits only `resource` blocks — never a `data` sub-tree.
+    def test_emit_data_is_only_the_column_guard(self):
+        # Snowflake emits `resource` blocks; the one data source is the plan-time guard of a
+        # table that declares a plain column in lower case (``snowflake_columns.guards``).
         c = _contract([_table_exposure(database="DB", schema="SC", table="T")])
-        assert _sf().emit_data(c) == {}
+        assert set(_sf().emit_data(c)) <= {"snowflake_tables"}
 
     def test_contract_strings_cannot_inject_tofu_interpolation(self):
         # A `${...}` smuggled into a contract value must be escaped to a

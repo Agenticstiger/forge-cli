@@ -8,6 +8,8 @@ The provider lists a table's ``row_access_policy.on`` set in the order of the de
 different types fail to apply when the module numbers them in another order, and columns of one
 type apply and read each other's values. The old state of the second test is made by running the
 emitter with the alphabetical numbering (``provider_set_order_key`` is the identity for one emit).
+The module writes a plain column name in upper case, so the policies and the reads below name
+``BRANCH`` and ``REGION``, ``USER_ID`` and ``USERNAME``.
 
 Skips unless ``FLUID_IAC_LIVE_SNOWFLAKE=1`` (the fixtures of ``tests/iac/conftest.py``). The
 database and the role are named from the run's live names and dropped in teardown.
@@ -144,7 +146,7 @@ def _table(database: str) -> str:
 
 def _read(conn: Any, database: str) -> List[Tuple[str, str]]:
     rows = sf_rows(
-        conn, f'SELECT "branch", "region" FROM {_table(database)} ORDER BY "branch", "region"'
+        conn, f'SELECT "BRANCH", "REGION" FROM {_table(database)} ORDER BY "BRANCH", "REGION"'
     )
     return [(str(a), str(b)) for a, b in rows]
 
@@ -162,7 +164,7 @@ def test_live_a_filter_on_columns_of_different_types_applies(
     _init_plan_apply(tofu_project)
     policies = _row_policies(sf_connection, live_db)
     assert len(policies) == 1, policies
-    assert policies[0][1] == ["username", "user_id"], policies
+    assert policies[0][1] == ["USER_ID", "USERNAME"], policies
     _assert_replans_clean(tofu_project)
 
 
@@ -181,7 +183,7 @@ def test_live_an_upgrade_replaces_a_policy_that_read_the_wrong_columns(
     _emit_old(tofu_project, contract)
     _init_plan_apply(tofu_project)
     old = _row_policies(sf_connection, live_db)
-    assert len(old) == 1 and old[0][1] == ["region", "branch"], old
+    assert len(old) == 1 and old[0][1] == ["REGION", "BRANCH"], old
     cur.execute(f"INSERT INTO {_table(live_db)} VALUES ('NORTH', 'WEST'), ('WEST', 'NORTH')")
     current = str(sf_rows(sf_connection, "SELECT CURRENT_ROLE()")[0][0])
     cur.execute(f"GRANT ROLE {_quoted(reader_role)} TO ROLE {_quoted(current)}")
@@ -199,6 +201,6 @@ def test_live_an_upgrade_replaces_a_policy_that_read_the_wrong_columns(
     new = _row_policies(sf_connection, live_db)
     assert len(new) == 1, new
     assert new[0][0] != old[0][0], (old, new)
-    assert new[0][1] == ["region", "branch"], new
+    assert new[0][1] == ["REGION", "BRANCH"], new
     assert _read(sf_connection, live_db) == [("NORTH", "WEST")]
     _assert_replans_clean(tofu_project)

@@ -193,52 +193,32 @@ def test_a_contract_with_columns_that_are_not_mappings_never_raises() -> None:
     assert validate_snowflake_tags(contract) == ([], [])
 
 
-_WARNING = (
-    "expose members: the columns member_id declare a sensitivity, labels or tags and are not "
-    "tagged. Snowflake reads an unquoted name as upper case, so a build creates MEMBER_ID and "
-    "a tag set on the name as written would fail the apply that follows the build. Write the "
-    "column names in upper case in the contract to have them tagged."
-)
-
-
-def test_a_lower_case_plain_tagged_column_is_a_plan_notice_and_no_validate_message() -> None:
-    """Strict validation (``fluid ship`` runs it) must not stop a contract that applies: the
-    column is left untagged, and the plan says so."""
+def test_a_lower_case_plain_tagged_column_has_nothing_to_report_and_is_tagged_upper_case() -> None:
     contract = _contract(_column("member_id", sensitivity="pii"))
     assert validate_snowflake_tags(contract) == ([], [])
-    assert snowflake_tags.plan(contract).columns == [{}]
-    assert snowflake_tags.plan(contract).unapplied == [["member_id"]]
-    assert get_iac_plugin("snowflake").plan_notices(contract) == [_WARNING]
+    assert snowflake_tags.plan(contract).columns == [{"MEMBER_ID": {"FLUID_SENSITIVITY": "pii"}}]
+    assert not hasattr(snowflake_tags.plan(contract), "unapplied")
 
 
-def test_an_upper_case_or_quoted_only_name_gives_no_notice() -> None:
+def test_a_quoted_only_name_gives_no_warning() -> None:
     for name in ("MEMBER_ID", "A$B", "member id", "member.id"):
         contract = _contract(_column(name, sensitivity="pii"))
         assert validate_snowflake_tags(contract) == ([], [])
         assert get_iac_plugin("snowflake").plan_notices(contract) == []
 
 
-def test_a_lower_case_plain_column_is_not_judged_for_what_it_declares() -> None:
-    """Nothing it declares is applied, so a label, a value or a tag count that could not become
-    a tag is not refused: the author only reads the plan's notice."""
-    for column in (
-        _column("member_id", labels={"x": "v" * 300}),
-        _column("member_id", labels={"données": "v"}),
-        _column("member_id", sensitivity="x" * 257),
-        _column("member_id", tags=[f"tag-number-{i:02d}" for i in range(30)]),
-        _column("member_id", labels={"k" * 64: "x"}),
-    ):
-        contract = _contract(column)
-        assert validate_snowflake_tags(contract) == ([], []), column
-        assert get_iac_plugin("snowflake").plan_notices(contract) == [_WARNING], column
-        snowflake_tags.plan(contract)  # no refusal
-
-
-def test_the_same_declarations_on_an_upper_case_column_are_refused() -> None:
-    assert _plan_refusal(_contract(_column("MEMBER_ID", labels={"k" * 64: "x"}))).kind == (
+@pytest.mark.parametrize("name", ["MEMBER_ID", "member_id"])
+def test_the_same_declarations_are_refused_whatever_the_case_of_the_column(name: str) -> None:
+    assert _plan_refusal(_contract(_column(name, labels={"k" * 64: "x"}))).kind == (
         "snowflake-tag-key-invalid"
     )
-    assert _plan_refusal(_contract(_column("MEMBER_ID", sensitivity="x" * 257))).kind == (
+    assert _plan_refusal(_contract(_column(name, sensitivity="x" * 257))).kind == (
+        "snowflake-tag-value-too-long"
+    )
+    assert _plan_refusal(_contract(_column(name, labels={"données": "v"}))).kind == (
+        "snowflake-tag-key-invalid"
+    )
+    assert _plan_refusal(_contract(_column(name, labels={"x": "v" * 300}))).kind == (
         "snowflake-tag-value-too-long"
     )
 
@@ -255,12 +235,9 @@ def test_the_refusal_reads_as_a_sentence() -> None:
     )
 
 
-def test_the_bundled_snowflake_example_validates_clean_and_its_plan_names_the_untagged_column() -> (
-    None
-):
-    """The example declares a lower-case column with a sensitivity. ``fluid ship`` validates
-    strictly, so validation says nothing about it (the strict example test runs the whole
-    validation); the plan names it."""
+def test_the_bundled_snowflake_example_validates_clean_and_tags_its_lower_case_column() -> None:
+    """The example declares a lower-case column with a sensitivity: it is tagged under its upper
+    case name, and validation (``fluid ship`` runs it strictly) says nothing."""
     path = (
         Path(__file__).resolve().parents[2]
         / "examples"
@@ -269,5 +246,6 @@ def test_the_bundled_snowflake_example_validates_clean_and_its_plan_names_the_un
     )
     contract = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert validate_snowflake_tags(contract) == ([], [])
-    notices = get_iac_plugin("snowflake").plan_notices(contract)
-    assert any("customer_id" in notice and "not tagged" in notice for notice in notices), notices
+    assert get_iac_plugin("snowflake").plan_notices(contract) == []
+    tagged = [name for columns in snowflake_tags.plan(contract).columns for name in columns]
+    assert "CUSTOMER_ID" in tagged, tagged

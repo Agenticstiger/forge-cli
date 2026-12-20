@@ -587,13 +587,10 @@ def _column_tag_findings(
     return findings
 
 
-def _tags_dimension(
-    query: Query,
-    database: str,
-    qualified: str,
-    expected: Mapping[str, str],
-    columns: Optional[Mapping[str, Mapping[str, str]]] = None,
-) -> Dict[str, Any]:
+def _table_tag_findings(
+    query: Query, database: str, qualified: str, expected: Mapping[str, str]
+) -> List[Dict[str, Any]]:
+    """The tags the table lacks or carries with another value than the contract gives."""
     from fluid_build.providers._sql_safety import validate_ident
 
     rows = _read(
@@ -609,21 +606,42 @@ def _tags_dimension(
         # A tag set on the table wins over one it inherits from its schema or database.
         if key not in live or str(level or "").upper() == "TABLE":
             live[key] = "" if value is None else str(value)
-    findings = []
+    findings: List[Dict[str, Any]] = []
     for name, value in sorted(expected.items()):
         got = live.get(name.upper())
         if got is None:
             findings.append({"message": f"tag {name} is not on the table (expected {value!r})"})
         elif got != value:
             findings.append({"message": f"tag {name} is {got!r}, the contract gives {value!r}"})
-    unread = ""
-    if columns:
-        try:
-            findings.extend(_column_tag_findings(query, database, qualified, columns))
-        except GovernanceReadError as exc:
-            if not findings:
-                raise  # nothing else to report: the row is skipped as not checked
-            unread = f"the columns' tags were not read ({exc})"
+    return findings
+
+
+def _with_column_tag_findings(
+    query: Query,
+    database: str,
+    qualified: str,
+    columns: Optional[Mapping[str, Mapping[str, str]]],
+    findings: List[Dict[str, Any]],
+) -> str:
+    """Add the columns' tag findings to ``findings``; the note to show when they could not be
+    read (``""`` when they were, or there are none to read)."""
+    if not columns:
+        return ""
+    try:
+        findings.extend(_column_tag_findings(query, database, qualified, columns))
+    except GovernanceReadError as exc:
+        if not findings:
+            raise  # nothing else to report: the row is skipped as not checked
+        return f"the columns' tags were not read ({exc})"
+    return ""
+
+
+def _tags_result(
+    findings: List[Dict[str, Any]],
+    unread: str,
+    expected: Mapping[str, str],
+    columns: Optional[Mapping[str, Mapping[str, str]]],
+) -> Dict[str, Any]:
     if findings:
         message = f"{len(findings)} tag(s) are missing or differ"
         if unread:
@@ -644,10 +662,19 @@ def _tags_dimension(
             "message": f"the table carries every tag ({len(expected)}) and its columns carry "
             f"every column tag ({count})",
         }
-    return {
-        "status": "pass",
-        "message": f"the table carries every tag ({len(expected)})",
-    }
+    return {"status": "pass", "message": f"the table carries every tag ({len(expected)})"}
+
+
+def _tags_dimension(
+    query: Query,
+    database: str,
+    qualified: str,
+    expected: Mapping[str, str],
+    columns: Optional[Mapping[str, Mapping[str, str]]] = None,
+) -> Dict[str, Any]:
+    findings = _table_tag_findings(query, database, qualified, expected)
+    unread = _with_column_tag_findings(query, database, qualified, columns, findings)
+    return _tags_result(findings, unread, expected, columns)
 
 
 def _attribution_tags(

@@ -115,7 +115,36 @@ def test_a_columns_sensitivity_is_a_column_tag_on_the_exact_identifier() -> None
     }
 
 
-def test_the_column_name_is_kept_as_written_lower_case_and_with_spaces() -> None:
+#: Values with quotes and backslashes: the provider writes a tag value inside single quotes and
+#: escapes them (the live test proves what Snowflake stores), so the module hands them over as is.
+_AWKWARD = {
+    "curator": "O'Brien",
+    "windows": "C:\\library\\",
+    "speech": 'He said "hi"',
+    "mixed": "it's a \\' mix",
+}
+
+
+def test_a_value_with_quotes_and_backslashes_reaches_the_module_as_written() -> None:
+    contract = _with_columns()
+    contract["labels"] = dict(_AWKWARD)
+    contract["exposes"][0]["contract"]["schema"][0]["labels"] = {
+        "note": "D'Arcy\\",
+        "speech": 'say "x"',
+    }
+    _contract_, resources = _emit(contract)
+    table = _applied(resources)[f"snowflake_table.{_TABLE_KEY}"]
+    for key, value in _AWKWARD.items():
+        assert table[key.upper()] == value
+    column = _on_columns(resources)[("COLUMN", _identifier("snowflake_table", "LOAN_ID"))]
+    assert column["NOTE"] == "D'Arcy\\" and column["SPEECH"] == 'say "x"'
+    # And the rendered module carries each value, which OpenTofu reads back as it was written.
+    module = json.loads(build_module(get_iac_plugin("snowflake"), copy.deepcopy(contract)))
+    written = {a["tag_value"] for a in module["resource"]["snowflake_tag_association"].values()}
+    assert set(_AWKWARD.values()) | {"D'Arcy\\", 'say "x"'} <= written
+
+
+def test_a_column_name_with_a_space_is_kept_as_written() -> None:
     _contract_, resources = _emit(_with_columns())
     identifiers = {identifier for _type, identifier in _on_columns(resources)}
     assert identifiers == {
@@ -466,13 +495,6 @@ def test_a_relation_apply_leaves_to_its_build_has_no_expected_column_tag() -> No
 
 # ---------------------------------------------------------------------------- lower case names
 
-_UNAPPLIED = (
-    "expose loans: the columns {names} declare a sensitivity, labels or tags and are not "
-    "tagged. Snowflake reads an unquoted name as upper case, so a build creates {upper} and a "
-    "tag set on the name as written would fail the apply that follows the build. Write the "
-    "column names in upper case in the contract to have them tagged."
-)
-
 
 def _lower_case_contract() -> Dict[str, Any]:
     contract = _contract()
@@ -489,40 +511,39 @@ def _lower_case_contract() -> Dict[str, Any]:
     return contract
 
 
-def test_a_plain_name_with_a_lower_case_letter_gets_no_tag_and_no_tag_object() -> None:
+def test_a_plain_name_with_a_lower_case_letter_is_tagged_by_its_upper_case_name() -> None:
     contract = _lower_case_contract()
     _contract_, resources = _emit(contract)
-    assert not _column_associations(resources)
+    on = _on_columns(resources)
+    assert set(on) == {
+        ("COLUMN", _identifier("snowflake_table", "LOAN_ID")),
+        ("COLUMN", _identifier("snowflake_table", "TITLE")),
+    }
+    assert on[("COLUMN", _identifier("snowflake_table", "LOAN_ID"))] == {
+        "FLUID_SENSITIVITY": "pii",
+        "ZONE_KIND": "id",
+        "FLUID_TAGS": "key",
+    }
     names = {body["name"] for body in resources["snowflake_tag"].values()}
-    assert not names & {"FLUID_SENSITIVITY", "ZONE_KIND"}
-    assert snowflake_tags.expose_column_tags(contract, contract["exposes"][0]) == {}
-    assert snowflake_tags.plan(contract).columns == [{}, {}]
+    assert {"FLUID_SENSITIVITY", "ZONE_KIND"} <= names
+    assert list(snowflake_tags.expose_column_tags(contract, contract["exposes"][0])) == [
+        "LOAN_ID",
+        "TITLE",
+    ]
     assert [c["name"] for c in resources["snowflake_table"][_TABLE_KEY]["column"]] == [
-        "loan_id",
-        "Title",
+        "LOAN_ID",
+        "TITLE",
     ]
 
 
-def test_the_plan_names_the_columns_left_untagged_and_the_upper_case_spelling() -> None:
-    notices = get_iac_plugin("snowflake").plan_notices(_lower_case_contract())
-    assert notices == [_UNAPPLIED.format(names="loan_id, Title", upper="LOAN_ID, TITLE")]
+def test_the_plan_has_no_notice_for_a_lower_case_column() -> None:
+    assert get_iac_plugin("snowflake").plan_notices(_lower_case_contract()) == []
 
 
-def test_the_notice_lists_five_names_and_counts_the_rest() -> None:
-    contract = _contract()
-    contract["exposes"][0]["contract"]["schema"] = [
-        {"name": f"col_{n}", "type": "string", "sensitivity": "internal"} for n in range(7)
-    ]
-    (notice,) = get_iac_plugin("snowflake").plan_notices(contract)
-    assert "col_0, col_1, col_2, col_3, col_4 and 2 more declare" in notice
-    assert "creates COL_0, COL_1, COL_2, COL_3, COL_4 and 2 more and" in notice
-
-
-def test_a_name_that_means_the_same_quoted_or_not_is_tagged_as_written() -> None:
+def test_a_name_that_means_the_same_quoted_or_not_is_tagged_by_the_name_the_module_writes() -> None:
     contract = _contract()
     contract["exposes"][0]["contract"]["schema"] = [
         {"name": "A$B", "type": "string", "sensitivity": "pii"},
-        {"name": "a$b", "type": "string", "sensitivity": "pii"},
         {"name": "Title", "type": "string", "sensitivity": "pii"},
         {"name": "due date", "type": "string", "sensitivity": "pii"},
         {"name": "loan.due", "type": "string", "sensitivity": "pii"},
@@ -530,19 +551,13 @@ def test_a_name_that_means_the_same_quoted_or_not_is_tagged_as_written() -> None
     ]
     assert list(snowflake_tags.expose_column_tags(contract, contract["exposes"][0])) == [
         "A$B",
+        "TITLE",
         "due date",
         "loan.due",
         "caf\u00e9",
     ]
     _contract_, resources = _emit(contract)
-    assert len(_column_associations(resources)) == 4
-
-
-def test_a_product_with_no_tag_home_does_not_get_the_column_notice() -> None:
-    contract = _pooled()
-    contract["exposes"][0]["contract"]["schema"][0]["name"] = "loan_id"
-    text = " ".join(get_iac_plugin("snowflake").plan_notices(contract))
-    assert "are not tagged. Snowflake reads" not in text
+    assert len(_column_associations(resources)) == 5
 
 
 def test_a_view_and_a_glue_table_get_their_own_notice_and_not_the_column_one() -> None:
@@ -573,10 +588,10 @@ def test_a_view_whose_only_declaration_is_a_column_sensitivity_declares_no_tag()
     assert not snowflake_tags.declares_tags(contract, expose)
 
 
-def test_the_adoption_list_leaves_out_a_lower_case_columns_tags() -> None:
+def test_the_adoption_list_includes_a_lower_case_columns_tags() -> None:
     blocks = get_iac_plugin("snowflake").discover_imports(_lower_case_contract(), [])
     targets = {b.to for b in blocks}
-    assert f"snowflake_tag.{snowflake_tags.tag_key(_CID, 'ZONE_KIND')}" not in targets
+    assert f"snowflake_tag.{snowflake_tags.tag_key(_CID, 'ZONE_KIND')}" in targets
 
 
 # ---------------------------------------------------------------------------- addresses of odd names

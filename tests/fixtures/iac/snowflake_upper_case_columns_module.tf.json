@@ -1,0 +1,355 @@
+{
+  "data": {
+    "snowflake_account_roles": {
+      "library_loans_role_LIBRARIAN": {
+        "lifecycle": {
+          "postcondition": [
+            {
+              "condition": "${contains(flatten([for row in self.account_roles : row.show_output[*].name]), replace(self.like, \"\\\\\\\\\", \"\\\\\"))}",
+              "error_message": "A grant, column restriction or row filter in the contract names the Snowflake role LIBRARIAN, and SHOW ROLES returns no role of that exact name: the role does not exist, or the role running fluid apply cannot see it. Create the role, or correct its name in the contract (an unquoted name is stored upper case; a quoted one keeps its case), and run fluid apply again."
+            }
+          ]
+        },
+        "like": "LIBRARIAN"
+      },
+      "library_loans_role_VOLUNTEER": {
+        "lifecycle": {
+          "postcondition": [
+            {
+              "condition": "${contains(flatten([for row in self.account_roles : row.show_output[*].name]), replace(self.like, \"\\\\\\\\\", \"\\\\\"))}",
+              "error_message": "A grant, column restriction or row filter in the contract names the Snowflake role VOLUNTEER, and SHOW ROLES returns no role of that exact name: the role does not exist, or the role running fluid apply cannot see it. Create the role, or correct its name in the contract (an unquoted name is stored upper case; a quoted one keeps its case), and run fluid apply again."
+            }
+          ]
+        },
+        "like": "VOLUNTEER"
+      }
+    }
+  },
+  "provider": {
+    "snowflake": {
+      "preview_features_enabled": [
+        "snowflake_current_account_datasource",
+        "snowflake_function_sql_resource",
+        "snowflake_iceberg_table_resource",
+        "snowflake_procedure_sql_resource",
+        "snowflake_table_column_masking_policy_application_resource",
+        "snowflake_table_resource",
+        "snowflake_tables_datasource"
+      ]
+    }
+  },
+  "resource": {
+    "snowflake_database": {
+      "library_loans_LIBRARY_DB": {
+        "name": "LIBRARY_DB"
+      }
+    },
+    "snowflake_grant_privileges_to_account_role": {
+      "library_loans_library_loans_LIBRARY_DB_CIRC_LOANS_access_LIBRARIAN": {
+        "account_role_name": "LIBRARIAN",
+        "depends_on": [
+          "snowflake_table_column_masking_policy_application.library_loans_library_loans_LIBRARY_DB_CIRC_LOANS_mask_MEMBER_EMAIL",
+          "snowflake_table_column_masking_policy_application.library_loans_library_loans_LIBRARY_DB_CIRC_LOANS_mask_CARD_NO"
+        ],
+        "on_schema_object": {
+          "object_name": "${snowflake_table.library_loans_LIBRARY_DB_CIRC_LOANS.fully_qualified_name}",
+          "object_type": "TABLE"
+        },
+        "privileges": [
+          "INSERT",
+          "UPDATE",
+          "DELETE",
+          "SELECT"
+        ]
+      },
+      "library_loans_usage_db_LIBRARIAN_library_loans_LIBRARY_DB": {
+        "account_role_name": "LIBRARIAN",
+        "on_account_object": {
+          "object_name": "${snowflake_database.library_loans_LIBRARY_DB.name}",
+          "object_type": "DATABASE"
+        },
+        "privileges": [
+          "USAGE"
+        ]
+      },
+      "library_loans_usage_schema_LIBRARIAN_library_loans_LIBRARY_DB_CIRC": {
+        "account_role_name": "LIBRARIAN",
+        "on_schema": {
+          "schema_name": "${snowflake_schema.library_loans_LIBRARY_DB_CIRC.fully_qualified_name}"
+        },
+        "privileges": [
+          "USAGE"
+        ]
+      }
+    },
+    "snowflake_masking_policy": {
+      "library_loans_library_loans_LIBRARY_DB_CIRC_LOANS_FLUID_MASK_LOANS_CARD_NO_8CE2E304": {
+        "argument": [
+          {
+            "name": "VAL",
+            "type": "VARCHAR"
+          }
+        ],
+        "body": "CASE WHEN (IS_ROLE_IN_SESSION('\"VOLUNTEER\"')) THEN NULL ELSE VAL END",
+        "database": "${snowflake_database.library_loans_LIBRARY_DB.name}",
+        "lifecycle": {
+          "create_before_destroy": true
+        },
+        "name": "FLUID_MASK_LOANS_CARD_NO_8CE2E304",
+        "return_data_type": "VARCHAR",
+        "schema": "${snowflake_schema.library_loans_LIBRARY_DB_CIRC.name}"
+      },
+      "library_loans_library_loans_LIBRARY_DB_CIRC_LOANS_FLUID_MASK_LOANS_MEMBER_EMAIL_416D6B44": {
+        "argument": [
+          {
+            "name": "VAL",
+            "type": "VARCHAR"
+          }
+        ],
+        "body": "CASE WHEN (IS_ROLE_IN_SESSION('\"VOLUNTEER\"')) THEN CASE WHEN VAL IS NULL THEN NULL WHEN LENGTH(VAL) <= 4 THEN 'XXXXX' ELSE CONCAT('XXXXX', RIGHT(VAL, 4)) END ELSE VAL END",
+        "database": "${snowflake_database.library_loans_LIBRARY_DB.name}",
+        "lifecycle": {
+          "create_before_destroy": true
+        },
+        "name": "FLUID_MASK_LOANS_MEMBER_EMAIL_416D6B44",
+        "return_data_type": "VARCHAR",
+        "schema": "${snowflake_schema.library_loans_LIBRARY_DB_CIRC.name}"
+      }
+    },
+    "snowflake_row_access_policy": {
+      "library_loans_library_loans_LIBRARY_DB_CIRC_LOANS_FLUID_RF_LOANS_E3C62804": {
+        "argument": [
+          {
+            "name": "COL_1",
+            "type": "VARCHAR"
+          }
+        ],
+        "body": "NOT (IS_ROLE_IN_SESSION('\"VOLUNTEER\"')) OR ((IS_ROLE_IN_SESSION('\"VOLUNTEER\"')) AND (COL_1 = 'NORTH'))",
+        "database": "${snowflake_database.library_loans_LIBRARY_DB.name}",
+        "lifecycle": {
+          "create_before_destroy": true
+        },
+        "name": "FLUID_RF_LOANS_E3C62804",
+        "schema": "${snowflake_schema.library_loans_LIBRARY_DB_CIRC.name}"
+      }
+    },
+    "snowflake_schema": {
+      "library_loans_LIBRARY_DB_CIRC": {
+        "database": "${snowflake_database.library_loans_LIBRARY_DB.name}",
+        "is_transient": "false",
+        "name": "CIRC"
+      }
+    },
+    "snowflake_table": {
+      "library_loans_LIBRARY_DB_CIRC_LOANS": {
+        "column": [
+          {
+            "name": "LOAN_ID",
+            "not_null": true,
+            "type": "NUMBER(38,0)"
+          },
+          {
+            "name": "MEMBER_EMAIL",
+            "not_null": false,
+            "type": "VARCHAR"
+          },
+          {
+            "name": "BRANCH",
+            "not_null": false,
+            "type": "VARCHAR"
+          },
+          {
+            "name": "CARD_NO",
+            "not_null": false,
+            "type": "VARCHAR"
+          }
+        ],
+        "comment": "FLUID contract:\n```yaml\naccessPolicy:\n  grants:\n  - permissions:\n    - read\n    - write\n    principal: group:librarians\nexposes:\n- binding:\n    format: snowflake_table\n    location:\n      database: LIBRARY_DB\n      schema: CIRC\n      table: LOANS\n    platform: snowflake\n    principals:\n      group:librarians: LIBRARIAN\n      group:volunteers: VOLUNTEER\n  contract:\n    schema:\n    - name: LOAN_ID\n      required: true\n      type: integer\n    - name: MEMBER_EMAIL\n      sensitivity: pii\n      type: string\n    - name: BRANCH\n      type: string\n    - name: CARD_NO\n      type: string\n  exposeId: loans\n  policy:\n    authz:\n      columnRestrictions:\n      - access: mask\n        columns:\n        - MEMBER_EMAIL\n        mask: last_four\n        principal: group:volunteers\n      - access: deny\n        columns:\n        - CARD_NO\n        principal: group:volunteers\n      rowFilters:\n      - principal: group:volunteers\n        where: BRANCH = 'NORTH'\nid: library.loans\n\n```",
+        "database": "${snowflake_database.library_loans_LIBRARY_DB.name}",
+        "lifecycle": {
+          "ignore_changes": [
+            "column",
+            "is_transient",
+            "change_tracking",
+            "enable_schema_evolution",
+            "error_logging",
+            "row_timestamp"
+          ]
+        },
+        "name": "LOANS",
+        "row_access_policy": [
+          {
+            "on": [
+              "BRANCH"
+            ],
+            "policy_name": "${snowflake_row_access_policy.library_loans_library_loans_LIBRARY_DB_CIRC_LOANS_FLUID_RF_LOANS_E3C62804.fully_qualified_name}"
+          }
+        ],
+        "schema": "${snowflake_schema.library_loans_LIBRARY_DB_CIRC.name}"
+      }
+    },
+    "snowflake_table_column_masking_policy_application": {
+      "library_loans_library_loans_LIBRARY_DB_CIRC_LOANS_mask_CARD_NO": {
+        "column": "CARD_NO",
+        "masking_policy": "${snowflake_masking_policy.library_loans_library_loans_LIBRARY_DB_CIRC_LOANS_FLUID_MASK_LOANS_CARD_NO_8CE2E304.fully_qualified_name}",
+        "table": "${snowflake_table.library_loans_LIBRARY_DB_CIRC_LOANS.fully_qualified_name}"
+      },
+      "library_loans_library_loans_LIBRARY_DB_CIRC_LOANS_mask_MEMBER_EMAIL": {
+        "column": "MEMBER_EMAIL",
+        "masking_policy": "${snowflake_masking_policy.library_loans_library_loans_LIBRARY_DB_CIRC_LOANS_FLUID_MASK_LOANS_MEMBER_EMAIL_416D6B44.fully_qualified_name}",
+        "table": "${snowflake_table.library_loans_LIBRARY_DB_CIRC_LOANS.fully_qualified_name}"
+      }
+    },
+    "snowflake_tag": {
+      "library_loans_tag_fluid_contract_id": {
+        "database": "${snowflake_database.library_loans_LIBRARY_DB.name}",
+        "lifecycle": {
+          "ignore_changes": [
+            "allowed_values",
+            "ordered_allowed_values",
+            "comment",
+            "masking_policies",
+            "propagate",
+            "on_conflict"
+          ]
+        },
+        "name": "FLUID_CONTRACT_ID",
+        "schema": "${snowflake_schema.library_loans_LIBRARY_DB_CIRC.name}"
+      },
+      "library_loans_tag_fluid_env": {
+        "database": "${snowflake_database.library_loans_LIBRARY_DB.name}",
+        "lifecycle": {
+          "ignore_changes": [
+            "allowed_values",
+            "ordered_allowed_values",
+            "comment",
+            "masking_policies",
+            "propagate",
+            "on_conflict"
+          ]
+        },
+        "name": "FLUID_ENV",
+        "schema": "${snowflake_schema.library_loans_LIBRARY_DB_CIRC.name}"
+      },
+      "library_loans_tag_fluid_managed_by": {
+        "database": "${snowflake_database.library_loans_LIBRARY_DB.name}",
+        "lifecycle": {
+          "ignore_changes": [
+            "allowed_values",
+            "ordered_allowed_values",
+            "comment",
+            "masking_policies",
+            "propagate",
+            "on_conflict"
+          ]
+        },
+        "name": "FLUID_MANAGED_BY",
+        "schema": "${snowflake_schema.library_loans_LIBRARY_DB_CIRC.name}"
+      },
+      "library_loans_tag_fluid_product_hash": {
+        "database": "${snowflake_database.library_loans_LIBRARY_DB.name}",
+        "lifecycle": {
+          "ignore_changes": [
+            "allowed_values",
+            "ordered_allowed_values",
+            "comment",
+            "masking_policies",
+            "propagate",
+            "on_conflict"
+          ]
+        },
+        "name": "FLUID_PRODUCT_HASH",
+        "schema": "${snowflake_schema.library_loans_LIBRARY_DB_CIRC.name}"
+      },
+      "library_loans_tag_fluid_product_id": {
+        "database": "${snowflake_database.library_loans_LIBRARY_DB.name}",
+        "lifecycle": {
+          "ignore_changes": [
+            "allowed_values",
+            "ordered_allowed_values",
+            "comment",
+            "masking_policies",
+            "propagate",
+            "on_conflict"
+          ]
+        },
+        "name": "FLUID_PRODUCT_ID",
+        "schema": "${snowflake_schema.library_loans_LIBRARY_DB_CIRC.name}"
+      },
+      "library_loans_tag_fluid_sensitivity": {
+        "database": "${snowflake_database.library_loans_LIBRARY_DB.name}",
+        "lifecycle": {
+          "ignore_changes": [
+            "allowed_values",
+            "ordered_allowed_values",
+            "comment",
+            "masking_policies",
+            "propagate",
+            "on_conflict"
+          ]
+        },
+        "name": "FLUID_SENSITIVITY",
+        "schema": "${snowflake_schema.library_loans_LIBRARY_DB_CIRC.name}"
+      }
+    },
+    "snowflake_tag_association": {
+      "library_loans_tag_fluid_managed_by_on_library_loans_LIBRARY_DB_CIRC_LOANS": {
+        "object_identifiers": [
+          "${snowflake_table.library_loans_LIBRARY_DB_CIRC_LOANS.fully_qualified_name}"
+        ],
+        "object_type": "TABLE",
+        "tag_id": "${snowflake_tag.library_loans_tag_fluid_managed_by.fully_qualified_name}",
+        "tag_value": "forge"
+      },
+      "library_loans_tag_fluid_sensitivity_on_library_loans_LIBRARY_DB_CIRC_LOANS_col_MEMBER_EMAIL": {
+        "object_identifiers": [
+          "${snowflake_table.library_loans_LIBRARY_DB_CIRC_LOANS.fully_qualified_name}.\"MEMBER_EMAIL\""
+        ],
+        "object_type": "COLUMN",
+        "tag_id": "${snowflake_tag.library_loans_tag_fluid_sensitivity.fully_qualified_name}",
+        "tag_value": "pii"
+      },
+      "library_loans_tagged_fluid_contract_id_table": {
+        "object_identifiers": [
+          "${snowflake_table.library_loans_LIBRARY_DB_CIRC_LOANS.fully_qualified_name}"
+        ],
+        "object_type": "TABLE",
+        "tag_id": "${snowflake_tag.library_loans_tag_fluid_contract_id.fully_qualified_name}",
+        "tag_value": "library.loans"
+      },
+      "library_loans_tagged_fluid_env_table": {
+        "object_identifiers": [
+          "${snowflake_table.library_loans_LIBRARY_DB_CIRC_LOANS.fully_qualified_name}"
+        ],
+        "object_type": "TABLE",
+        "tag_id": "${snowflake_tag.library_loans_tag_fluid_env.fully_qualified_name}",
+        "tag_value": "prod"
+      },
+      "library_loans_tagged_fluid_product_hash_table": {
+        "object_identifiers": [
+          "${snowflake_table.library_loans_LIBRARY_DB_CIRC_LOANS.fully_qualified_name}"
+        ],
+        "object_type": "TABLE",
+        "tag_id": "${snowflake_tag.library_loans_tag_fluid_product_hash.fully_qualified_name}",
+        "tag_value": "332ca116404e"
+      },
+      "library_loans_tagged_fluid_product_id_table": {
+        "object_identifiers": [
+          "${snowflake_table.library_loans_LIBRARY_DB_CIRC_LOANS.fully_qualified_name}"
+        ],
+        "object_type": "TABLE",
+        "tag_id": "${snowflake_tag.library_loans_tag_fluid_product_id.fully_qualified_name}",
+        "tag_value": "library.loans"
+      }
+    }
+  },
+  "terraform": {
+    "required_providers": {
+      "snowflake": {
+        "source": "snowflakedb/snowflake",
+        "version": "~> 2.25.0"
+      }
+    },
+    "required_version": ">= 1.12"
+  }
+}

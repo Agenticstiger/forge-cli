@@ -112,33 +112,36 @@ class TestPinnedProvider:
 
 class TestRowFilterArguments:
     def test_columns_of_different_types_are_numbered_in_the_providers_order(self) -> None:
-        # "branch" hashes to 4005203271 and "level_x" to 4156302546: branch first.
+        # The module writes the names in upper case: "BRANCH" hashes to 3935392661 and "LEVEL_X"
+        # to 850190006, and "3..." sorts before "8..." as text: BRANCH first.
         contract = _contract(
             [("branch", "string"), ("level_x", "integer")], "level_x > 1 AND branch = 'N'"
         )
         _name, arguments, on = _row(_emit(contract))
-        assert on == ["branch", "level_x"]
+        assert on == ["BRANCH", "LEVEL_X"]
         assert arguments == [("COL_1", _VARCHAR), ("COL_2", _NUMBER)]
 
     def test_a_pair_the_provider_lists_against_the_alphabet(self) -> None:
-        # "username" hashes to 2911943728 and "user_id" to 3821735857: username first.
+        # Written in upper case, "USER_ID" hashes to 3198426123 and "USERNAME" to 3527180823:
+        # USER_ID first, although USERNAME comes first alphabetically.
         contract = _contract(
             [("user_id", "integer"), ("username", "string")], "user_id > 1 AND username = 'a'"
         )
         _name, arguments, on = _row(_emit(contract))
-        assert on == ["username", "user_id"]
-        assert arguments == [("COL_1", _VARCHAR), ("COL_2", _NUMBER)]
+        assert on == ["USER_ID", "USERNAME"]
+        assert arguments == [("COL_1", _NUMBER), ("COL_2", _VARCHAR)]
 
     def test_two_columns_of_one_type_swap_the_name_and_the_order(self) -> None:
-        # "region" hashes to 3663769681 and "branch" to 4005203271: region first.
+        # Written in upper case, "REGION" hashes to 3729485443 and "BRANCH" to 3935392661: REGION
+        # first.
         contract = _contract(
             [("branch", "string"), ("region", "string")], "branch = 'NORTH' AND region = 'WEST'"
         )
         name, arguments, on = _row(_emit(contract))
-        assert on == ["region", "branch"]
+        assert on == ["REGION", "BRANCH"]
         assert arguments == [("COL_1", _VARCHAR), ("COL_2", _VARCHAR)]
         old_name, _old_arguments, old_on = _row(_old_numbering(contract))
-        assert old_on == ["branch", "region"]
+        assert old_on == ["BRANCH", "REGION"]
         assert name != old_name
         (policy,) = _emit(contract)["snowflake_row_access_policy"].values()
         assert "COL_2 = 'NORTH'" in policy["body"] and "COL_1 = 'WEST'" in policy["body"]
@@ -147,7 +150,7 @@ class TestRowFilterArguments:
         contract = _contract([("branch", "string"), ("region", "string")], "branch = 'NORTH'")
         assert _row(_emit(contract)) == _row(_old_numbering(contract))
         name, arguments, on = _row(_emit(contract))
-        assert on == ["branch"] and arguments == [("COL_1", _VARCHAR)]
+        assert on == ["BRANCH"] and arguments == [("COL_1", _VARCHAR)]
         assert name
 
     def test_an_order_that_agrees_with_the_alphabet_keeps_its_policy(self) -> None:
