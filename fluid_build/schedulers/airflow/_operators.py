@@ -277,12 +277,16 @@ def generic_task(ctx: TaskContext) -> Emitted:
     scheduler reports as a DAG that never appears). ``default=str`` lets a
     param that YAML parses to a date serialise instead of raising.
     """
-    params_json = repr(json.dumps(_stringify_keys(ctx.params), sort_keys=True, default=str))
+    stringified = _stringify_keys(ctx.params)
+    params_json = repr(json.dumps(stringified, sort_keys=True, default=str))
+    # The run log names the parameters and never prints their values; the values stay
+    # in the file as the default of ``declared_params``.
+    names = py_str_literal(", ".join(sorted(map(str, stringified))))
     return (
         f"{ctx.var} = PythonOperator(\n"
         f"    task_id={py_str_literal(ctx.task_id)},\n"
-        f"    python_callable=lambda: logger.warning(\n"
-        f"        'Action: ' + {py_str_literal(ctx.action)} + ', Params: ' + {params_json}\n"
+        f"    python_callable=lambda declared_params={params_json}: logger.warning(\n"
+        f"        'Action: ' + {py_str_literal(ctx.action)} + ', Params: ' + {names}\n"
         f"    ),\n"
         f"    dag=dag,\n"
         f")",

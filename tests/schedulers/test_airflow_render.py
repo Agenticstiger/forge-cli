@@ -488,7 +488,7 @@ def test_the_log_only_task_logs_at_warning_level_when_the_dag_runs():
         provider="aws",
         allow_unmapped=True,
     )
-    assert "python_callable=lambda: logger.warning(" in source
+    assert "python_callable=lambda declared_params='{}': logger.warning(" in source
 
 
 # --- overrides and resolved settings on the command line ---------------------------------------
