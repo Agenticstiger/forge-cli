@@ -199,7 +199,9 @@ def cprint(*args: Any, **kwargs: Any) -> None:
 
     safe_args = tuple(_redact_sensitive_output(_masked_argument(arg)) for arg in args)
     for option in ("sep", "end"):
-        if isinstance(kwargs.get(option), str):
+        if option in kwargs and kwargs[option] is None:
+            del kwargs[option]  # ``None`` is the default, as it is for ``print``
+        elif isinstance(kwargs.get(option), str):
             kwargs[option] = _redact_str(kwargs[option])
     if console is not None:
         console.print(*safe_args, **kwargs)  # lgtm[py/clear-text-logging-sensitive-data]

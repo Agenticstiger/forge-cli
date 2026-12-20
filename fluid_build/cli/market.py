@@ -28,6 +28,7 @@ import hashlib
 import json
 import logging
 import os
+import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -872,7 +873,9 @@ def generate_output(
         output_content = _masked_json_text(format_json_output(products))
         if args.output:
             return _write_results(args.output, output_content, logger)
-        cprint(output_content)
+        # Written straight to stdout: the console masks and wraps the serialised text, which
+        # can swallow the closing quote of a string and break the document.
+        sys.stdout.write(output_content + "\n")
         return 0
 
     if not products:

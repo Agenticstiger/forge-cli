@@ -46,7 +46,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import subprocess
 import uuid
 from datetime import datetime, timezone
@@ -54,6 +53,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fluid_build.cli._common import CLIError
+from fluid_build.util.repo_url import strip_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -121,10 +121,9 @@ def _git_remote_url(contract_dir: Path) -> Optional[str]:
             timeout=5,
         )
         if completed.returncode == 0:
-            url = completed.stdout.strip()
-            # The recorded address names the repository only: ``user:password@`` is cut out.
-            url = re.sub(r"(://)[^/@\s]*@", r"\1", url)
-            return url or None
+            # The recorded address names the repository only: the userinfo, the query and the
+            # fragment are cut out by the rule publish provenance uses.
+            return strip_credentials(completed.stdout.strip()) or None
     except (FileNotFoundError, PermissionError, subprocess.TimeoutExpired):
         pass
     return None

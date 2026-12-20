@@ -27,7 +27,8 @@ import re
 import subprocess
 from pathlib import Path
 from typing import Dict, Mapping, Optional
-from urllib.parse import urlsplit, urlunsplit
+
+from fluid_build.util.repo_url import strip_credentials
 
 # A commit id as the Command Center stores it: ``contract_versions.git_commit_sha``
 # is ``String(40)``, which holds a SHA-1 id, full or abbreviated.
@@ -75,17 +76,7 @@ def repo_url_without_credentials(url: Optional[str]) -> Optional[str]:
     text = _clean(url, _MAX_LENGTH["git_repo_url"])
     if text is None:
         return None
-    if "://" in text:
-        try:
-            parts = urlsplit(text)
-        except ValueError:
-            return None
-        netloc = parts.netloc.rpartition("@")[2]
-        return urlunsplit((parts.scheme, netloc, parts.path, "", "")) or None
-    user, at, rest = text.partition("@")
-    if at and ":" in user:
-        return rest or None
-    return text
+    return strip_credentials(text)
 
 
 def _git(contract_dir: Path, *args: str) -> Optional[str]:

@@ -173,7 +173,9 @@ def _instantiate(monkeypatch, tmp_path, contract, output=None):
     return marketplace.instantiate_blueprint(args, logging.getLogger("test"), "https://example.net")
 
 
-def test_instantiate_masks_the_printed_and_written_contract(held, monkeypatch, tmp_path, capsys):
+def test_instantiate_masks_the_printed_contract_and_writes_the_rendered_one(
+    held, monkeypatch, tmp_path, capsys
+):
     contract = {
         "id": "starter",
         "note": f"reads {URL_WITH_PASSWORD} and {HELD}",
@@ -185,12 +187,10 @@ def test_instantiate_masks_the_printed_and_written_contract(held, monkeypatch, t
 
     shown = capsys.readouterr()
     _no_secret(shown.out + shown.err)
-    written = (tmp_path / "out.json").read_text(encoding="utf-8")
-    _no_secret(written)
-    document = json.loads(written)
-    assert document["id"] == "starter"
-    assert document["count"] == 3
     assert "Generated FLUID Contract" in shown.out
+    # The file is the operator's contract: it is written as it was rendered.
+    written = (tmp_path / "out.json").read_text(encoding="utf-8")
+    assert json.loads(written) == contract
 
 
 def test_instantiate_writes_a_clean_contract_as_it_was(monkeypatch, tmp_path):

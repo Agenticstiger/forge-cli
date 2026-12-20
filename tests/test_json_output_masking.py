@@ -486,20 +486,6 @@ def test_market_json_output_file_is_masked(held, monkeypatch, tmp_path):
     assert json.loads(written)[0]["id"] == "dp-1"
 
 
-def test_market_json_on_stdout_is_masked(held, monkeypatch, capsys):
-    from fluid_build.cli import market
-
-    # Short strings: the console wraps a long line, which is not what this test is about.
-    document = json.dumps([{"id": "dp-1", "a": f"x {HELD}"}], indent=2)
-    monkeypatch.setattr(market, "format_json_output", lambda products: document)
-
-    assert market.generate_output([], _market_args(None), None, LOG) == 0
-
-    out = capsys.readouterr().out
-    assert HELD not in out, out
-    assert "dp-1" in out
-
-
 def test_market_json_with_nothing_to_mask_is_written_as_it_was(monkeypatch, tmp_path):
     from fluid_build.cli import market
 

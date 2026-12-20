@@ -102,7 +102,7 @@ class DeploymentResult:
     metrics: Optional[Dict[str, Any]] = None
 
     def __post_init__(self):
-        from fluid_build.util.masked_values import mask_stored
+        from fluid_build.util.masked_values import mask_emitted
 
         if self.logs is None:
             self.logs = []
@@ -110,8 +110,8 @@ class DeploymentResult:
             self.metrics = {}
         # The error and log text is printed and saved: it is held masked.
         if self.error is not None:
-            self.error = mask_stored(self.error)
-        self.logs = mask_stored(self.logs)
+            self.error = mask_emitted(self.error)
+        self.logs = mask_emitted(self.logs)
 
 
 class ProjectDeployer:
@@ -945,7 +945,7 @@ stages:
     def _save_deployment_record(self, result: DeploymentResult, config: DeploymentConfig):
         """Save deployment record for tracking"""
 
-        from fluid_build.util.masked_values import mask_stored
+        from fluid_build.util.masked_values import mask_emitted
 
         record = {
             "deployment_id": result.deployment_id,
@@ -967,7 +967,7 @@ stages:
 
         record_file = self.deployment_dir / f"{result.deployment_id}.json"
         with open(record_file, "w", encoding="utf-8") as f:
-            json.dump(mask_stored(record), f, indent=2)
+            json.dump(mask_emitted(record), f, indent=2)
 
     def _get_timestamp(self) -> str:
         """Get current timestamp"""

@@ -846,8 +846,9 @@ def instantiate_blueprint(args, logger: logging.Logger, api_url: str) -> int:
             logger.error("Blueprint instantiation failed: %s", message, exc_info=True)
             return 1
 
-    # What is shown and saved is one masked copy: a value that looks like a credential is
-    # replaced, every other value is written as it was.
+    # The preview is masked: a value that looks like a credential is replaced, every other
+    # value is shown as it is.
+    rendered_contract = contract
     contract = mask_emitted(contract)
 
     console.print("[green]✅ Contract generated successfully![/green]\n")
@@ -861,7 +862,9 @@ def instantiate_blueprint(args, logger: logging.Logger, api_url: str) -> int:
     if args.output:
         output_path = Path(args.output)
         try:
-            write_report(args.output, json.dumps(contract, indent=2))
+            # The file is the operator's contract: it keeps its references (``{{ secret.x }}``,
+            # ``${VAR}``), so it is written from the rendered contract, not the masked preview.
+            write_report(args.output, json.dumps(rendered_contract, indent=2))
         except CLIError as refused:  # a folder link that leads outside the working folder
             return print_cli_error_to_stderr(refused)
         console.print(f"\n[green]💾 Saved to: {output_path}[/green]")
