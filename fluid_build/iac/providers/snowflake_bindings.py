@@ -23,7 +23,7 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from ..base import UnsupportedBindingError
 from ..provider_match import is_cloud
-from .snowflake_region import region_findings, region_warnings
+from .snowflake_region import region_findings
 
 #: ``binding.format`` values the module creates something for, as the emitter compares
 #: them: a table or a view written exactly so, an Iceberg format in any case.
@@ -502,11 +502,11 @@ def _iceberg_findings(
 
 
 def binding_shape_findings(
-    contract: Mapping[str, Any], *, warn: bool = True
+    contract: Mapping[str, Any], *, rendered: bool = False
 ) -> Tuple[List[UnsupportedBindingError], List[str]]:
-    """``(refusals, warnings)`` for every expose bound to Snowflake. ``warn=False`` leaves out
-    the warnings that cost a lookup (a region the region tables do not know), for a caller
-    that reads only the refusals."""
+    """``(refusals, warnings)`` for every expose bound to Snowflake. ``rendered=True`` is the
+    emitter's reading of the contract, filled in from the environment: a refusal then shows a
+    region only when the region tables know it (``snowflake_region.region_findings``)."""
     refusals: List[UnsupportedBindingError] = []
     warnings: List[str] = []
     seen: Dict[Tuple[str, ...], Tuple[str, Tuple[str, ...], str]] = {}
@@ -532,15 +532,13 @@ def binding_shape_findings(
         for refusal in (shared_model_refusal(contract, b) for b in contract.get("builds") or [])
         if refusal is not None
     )
-    refusals.extend(region_findings(contract))
-    if warn:
-        warnings.extend(region_warnings(contract))
+    refusals.extend(region_findings(contract, rendered=rendered))
     return refusals, warnings
 
 
 def refuse_binding_shape(contract: Mapping[str, Any]) -> None:
     """Raise the first refusal :func:`binding_shape_findings` finds."""
-    refusals, _warnings = binding_shape_findings(contract, warn=False)
+    refusals, _warnings = binding_shape_findings(contract, rendered=True)
     if refusals:
         raise refusals[0]
 

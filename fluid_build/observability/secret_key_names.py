@@ -20,7 +20,7 @@ from typing import List
 _SECRET_IN_WORD = ("password", "passwd", "passphrase", "secret", "credential")
 _SECRET_WORDS = frozenset(
     {
-        "pwd", "pw", "pass", "token", "apikey", "accesskey", "privatekey", "sas", "auth",
+        "pwd", "pw", "pass", "pat", "token", "apikey", "accesskey", "privatekey", "sas", "auth",
         "authorization", "bearer", "cookie", "jwt", "sig", "signature", "dsn", "keyfile",
         "sharedaccesssignature", "connectionstring", "connstr",
     }

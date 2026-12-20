@@ -345,6 +345,16 @@ class SovereigntyValidator:
         # The upstream table has no row for it. Azure lists it as "Mexico Central"
         # (Queretaro); Snowflake runs a region there (AZURE_MEXICOCENTRAL).
         "mexicocentral": "MX",
+        # Azure regions the upstream table has no row for, from Azure's region list
+        # (learn.microsoft.com/azure/reliability/regions-list, read 2026-12-19) and the
+        # regions Snowflake names (AZURE_<code>).
+        "qatarcentral": "QA",  # Qatar Central, Doha
+        "italynorth": "EU",  # Italy North, Milan
+        "polandcentral": "EU",  # Poland Central, Warsaw
+        "spaincentral": "EU",  # Spain Central, Madrid
+        # Azure Government (Virginia and Arizona), read as the AWS GovCloud regions are.
+        "usgovvirginia": "US-GOV",
+        "usgovarizona": "US-GOV",
     }
 
     #: Descriptions that name a jurisdiction directly rather than a place.
