@@ -33,6 +33,7 @@ from fluid_build.build_runners._fingerprint import fingerprint_from_columns
 from fluid_build.build_runners._schema_evolution import resolve
 from fluid_build.build_runners._state import FileStateStore
 from fluid_build.cli.ops.doctor import DoctorScope, run_doctor
+from tests._growth_support import cost_of
 
 
 class TestPerformanceBudgets:
@@ -80,32 +81,42 @@ class TestPerformanceBudgets:
         assert elapsed < 3.0, f"validate took {elapsed:.3f}s (>3s budget)"
 
     def test_state_store_round_trip_under_500ms(self, tmp_path: Path):
+        # CPU time of this process, the least of three runs: the writes wait on the disk, which
+        # another process on a shared runner can keep busy, and that wait is not the store's own.
         store = FileStateStore(tmp_path)
-        cursor = Cursor(stream="orders", value={"hwm": "2026-01-01"}, updated_at=utc_now_iso())
-        t0 = time.perf_counter()
-        for i in range(100):
-            cursor = Cursor(stream=f"s{i}", value={"i": i}, updated_at=utc_now_iso())
-            store.set_cursor("p", "b", cursor)
-            store.get_cursor("p", "b", f"s{i}")
-        elapsed = time.perf_counter() - t0
-        assert elapsed < 0.5, f"100 cursor round-trips took {elapsed:.3f}s"
+
+        def round_trips(_: object) -> None:
+            for i in range(100):
+                cursor = Cursor(stream=f"s{i}", value={"i": i}, updated_at=utc_now_iso())
+                store.set_cursor("p", "b", cursor)
+                store.get_cursor("p", "b", f"s{i}")
+
+        cost = cost_of(lambda _size: None, round_trips, 0, rounds=3)
+        assert cost < 0.5, f"100 cursor round-trips cost {cost:.3f} CPU seconds"
+
+    # The two budgets below are work on values in memory: they count this process's CPU time,
+    # the least of three runs, so another process on a shared runner cannot spend them.
 
     def test_fingerprint_under_100ms_for_50_columns(self):
         cols = [{"name": f"c{i}", "type": "varchar"} for i in range(50)]
-        t0 = time.perf_counter()
-        for _ in range(100):
-            fingerprint_from_columns(cols)
-        elapsed = time.perf_counter() - t0
-        assert elapsed < 0.5, f"100 fingerprint calls took {elapsed:.3f}s"
+
+        def fingerprints(_: object) -> None:
+            for _ in range(100):
+                fingerprint_from_columns(cols)
+
+        cost = cost_of(lambda _size: None, fingerprints, 0, rounds=3)
+        assert cost < 0.5, f"100 fingerprint calls cost {cost:.3f} CPU seconds"
 
     def test_schema_evolution_decision_under_50ms(self):
         baseline = [SchemaColumn(name=f"c{i}", type="int") for i in range(50)]
         current = baseline + [SchemaColumn(name="extra", type="varchar")]
-        t0 = time.perf_counter()
-        for _ in range(100):
-            resolve(baseline, current, SchemaPolicy.EVOLVE_SAFE)
-        elapsed = time.perf_counter() - t0
-        assert elapsed < 0.5, f"100 schema-evolution resolves took {elapsed:.3f}s"
+
+        def resolves(_: object) -> None:
+            for _ in range(100):
+                resolve(baseline, current, SchemaPolicy.EVOLVE_SAFE)
+
+        cost = cost_of(lambda _size: None, resolves, 0, rounds=3)
+        assert cost < 0.5, f"100 schema-evolution resolves cost {cost:.3f} CPU seconds"
 
     def test_doctor_all_scope_under_3s(self):
         t0 = time.perf_counter()

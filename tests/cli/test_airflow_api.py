@@ -579,15 +579,29 @@ def test_an_https_airflow_whose_certificate_is_not_trusted_gets_nothing(
 # ── a trickling answer ──────────────────────────────────────────────────
 
 
-def test_an_answer_that_trickles_in_is_cut_off_at_the_request_timeout():
+def test_an_answer_that_trickles_in_is_cut_off_at_the_request_timeout(monkeypatch):
+    """The read ends at the timeout set on it, not when the answer ends.
+
+    The clock is the test's own: each byte of the answer moves it on by 0.05 s, so a request
+    timeout of 0.3 s runs out at the sixth or seventh byte of forty however busy the machine is.
+    """
     import time
+    import types
 
     import httpx
 
+    now = [0.0]
+    monkeypatch.setattr(
+        af, "time", types.SimpleNamespace(**{**vars(time), "monotonic": lambda: now[0]})
+    )
+    read = []
+
     class _Trickle(httpx.SyncByteStream):
         def __iter__(self):
+            read.append(0)
             for _ in range(40):
-                time.sleep(0.05)  # each wait is short, so no single read times out
+                now[0] += 0.05  # each wait is short, so no single read times out
+                read[-1] += 1
                 yield b" "
 
     transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=_Trickle()))
@@ -600,8 +614,7 @@ def test_an_answer_that_trickles_in_is_cut_off_at_the_request_timeout():
         client=httpx.Client(transport=transport),
     )
 
-    started = time.monotonic()
     error = _raises(lambda: client.connect("v1"), "schedule_sync_airflow_unreachable")
 
-    assert time.monotonic() - started < 1.5, "the read ran past the request timeout"
+    assert read and max(read) <= 7, f"bytes read per answer: {read}; the read ran past the timeout"
     assert error.transient

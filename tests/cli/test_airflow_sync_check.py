@@ -471,19 +471,31 @@ def test_a_token_refused_during_the_wait_stops_the_wait():
     assert result.event == "schedule_sync_airflow_auth_failed" and processor.sleeps == 0
 
 
-def test_no_request_outlives_the_wait():
-    """A server that stops answering mid-wait: each request's timeout is the time left."""
+def test_no_request_outlives_the_wait(monkeypatch):
+    """A server that stops answering mid-wait: each request's timeout is the time left.
+
+    The timeout each request is sent with is read, not how long the wait took: none may pass
+    the second the wait has, though the client's own timeout is thirty.
+    """
+    sent_with: List[float] = []
+    send = AirflowApi._request_within
+
+    def recorded(self, method, url, timeout, **kwargs):
+        sent_with.append(timeout)
+        return send(self, method, url, timeout, **kwargs)
+
+    monkeypatch.setattr(AirflowApi, "_request_within", recorded)
     with FakeAirflow(3) as fake:
         client = AirflowApi(
             fake.url, Credentials.from_password("admin", "admin"), timeout=30, sleep=lambda s: 0
         )
         client.connect("auto")
         fake.delay_s = 5.0
-        started = time.monotonic()
+        sent_with.clear()
         result = chk.wait_for_parse(client, [ORDERS], wait_s=1.0, poll_s=0.2)
-        took = time.monotonic() - started
     assert not result.passed and result.event == "schedule_sync_airflow_unreachable"
-    assert "timed out" in result.message and took < 3.0
+    assert "timed out" in result.message
+    assert sent_with and max(sent_with) <= 1.0, f"timeouts sent: {sent_with}"
 
 
 # ── files whose Dag ids forge cannot read, helper modules ───────────────
