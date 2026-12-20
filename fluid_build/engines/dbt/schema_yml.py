@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +148,7 @@ def generate_schema_yml(
     tests_key: Optional[str] = None,
     capabilities: Optional["DbtCapabilities"] = None,
     emitted_models: Optional[Set[str]] = None,
+    build: Optional[Mapping[str, Any]] = None,
 ) -> GenerationResult:
     """Generate ``schema.yml`` (dbt tests + Mesh ``access: public``)
     and, when ``mesh_hub`` is set, a companion ``dependencies.yml``.
@@ -199,8 +200,17 @@ def generate_schema_yml(
     Same defect and same remedy as ``generate_semantic_models``; the
     ref-repointing question ("which stage *is* the expose?") is a
     mapping decision that is still open, and is not guessed here.
+
+    A Snowflake expose's model is pinned to its declared table (:func:`_build_snowflake_table`),
+    or refused, only where ``build`` writes the expose (``build_writes``): the table another
+    build writes is not this project's to build. Without ``build``, every expose counts.
     """
     from fluid_build.iac.providers.gcp import governs_bigquery_table
+    from fluid_build.iac.providers.snowflake_platform import (
+        build_writes,
+        declared_snowflake_table,
+        governs_snowflake_table,
+    )
 
     resolved_tests_key = normalize_tests_key(tests_key)
     exposes = get_exposes(contract)
@@ -214,6 +224,7 @@ def generate_schema_yml(
 
     # All mart models go into a single schema.yml for now
     model_defs: List[Dict[str, Any]] = []
+    snowflake_pinned: List[str] = []
 
     for index, expose in enumerate(exposes):
         if not isinstance(expose, dict):
@@ -242,7 +253,17 @@ def generate_schema_yml(
         # also drop (or repoint the entry at the emitted fact model) waits
         # on that mapping decision.
         governed = adapter == "bigquery" and governs_bigquery_table(expose, index)
-        _refuse_unbuilt_governed(expose_id, emitted_models, governed=governed)
+        sf_table = (
+            declared_snowflake_table(expose)
+            if adapter == "snowflake"
+            and (build is None or build_writes(contract, build, expose_id))
+            else None
+        )
+        sf_governed = sf_table is not None and governs_snowflake_table(contract, expose, index)
+        _refuse_unbuilt_governed(expose_id, emitted_models, governed=governed, platform="BigQuery")
+        _refuse_unbuilt_governed(
+            expose_id, emitted_models, governed=sf_governed, platform="Snowflake"
+        )
         if emitted_models is not None and expose_id not in emitted_models:
             logger.warning(
                 "dbt_schema_yml_model_missing: schema.yml declares model %r but no "
@@ -320,6 +341,15 @@ def generate_schema_yml(
         _build_declared_table(
             model_def, expose, expose_id, governed=governed, version=version, caps=capabilities
         )
+        if sf_table is not None and _build_snowflake_table(
+            model_def,
+            expose_id,
+            sf_table,
+            governed=sf_governed,
+            version=version,
+            caps=capabilities,
+        ):
+            snowflake_pinned.append(model_def["name"])
 
         if columns:
             model_def["columns"] = columns
@@ -334,6 +364,8 @@ def generate_schema_yml(
             data, default_flow_style=False, sort_keys=False, allow_unicode=True
         )
         out["models/marts/schema.yml"] = content
+        if snowflake_pinned:
+            out.update(pinned_model_macros(snowflake_pinned))
 
     if mesh_hub:
         out.update(_mesh_only_output(mesh_hub))
@@ -360,43 +392,145 @@ def _mesh_only_output(mesh_hub: str) -> GenerationResult:
 
 
 def refuse_unaliased_governed(
-    contract: Dict[str, Any], *, adapter: Optional[str], emitted_models: Set[str]
+    contract: Dict[str, Any],
+    *,
+    adapter: Optional[str],
+    emitted_models: Set[str],
+    build: Optional[Mapping[str, Any]] = None,
 ) -> None:
     """For a project whose schema.yml forge does not write (the dimensional and Data Vault
-    layouts own their models), refuse a governed BigQuery table no emitted model is named
-    after: no alias can be added there, so dbt would build the model's own name, a table
-    without the declared table's row access policies."""
+    layouts own their models), refuse a governed BigQuery or Snowflake table no emitted model
+    is named after: no alias can be added there, so dbt would build the model's own name, a
+    table without the declared table's policies. A governed Snowflake table whose name is a
+    different object quoted and unquoted is refused here too (:func:`_first_unaddressable_part`),
+    as where forge writes the schema.yml; the model named after it is pinned to it through
+    ``dbt_project.yml`` (:func:`snowflake_layout_pins`). With ``build`` given, a Snowflake
+    table only this build writes counts (``build_writes``)."""
     from fluid_build.iac.providers.gcp import bigquery_table_name, governs_bigquery_table
+    from fluid_build.iac.providers.snowflake_platform import (
+        build_writes,
+        declared_snowflake_table,
+        governs_snowflake_table,
+    )
 
     for index, expose in enumerate(get_exposes(contract)):
-        if adapter != "bigquery" or not governs_bigquery_table(expose, index):
+        if (
+            adapter == "snowflake"
+            and build is not None
+            and not build_writes(contract, build, get_expose_id(expose))
+        ):
             continue
-        table = bigquery_table_name(expose)
-        if table not in emitted_models:
-            raise ValueError(
-                f"exposes[{get_expose_id(expose)}] is a governed BigQuery table, {table!r}, but "
-                f"no model is named after it (the modelling layout writes "
-                f"{sorted(emitted_models)} and no schema.yml forge could alias one), so dbt "
-                "would put its rows into a table without its row access policies. Name the "
-                "table after the model that builds it, or generate without the modelling "
-                "technique."
+        if adapter == "bigquery" and governs_bigquery_table(expose, index):
+            table = bigquery_table_name(expose)
+            if table not in emitted_models:
+                raise ValueError(
+                    f"exposes[{get_expose_id(expose)}] is a governed BigQuery table, {table!r}, "
+                    f"but no model is named after it (the modelling layout writes "
+                    f"{sorted(emitted_models)} and no schema.yml forge could alias one), so dbt "
+                    "would put its rows into a table without its row access policies. Name the "
+                    "table after the model that builds it, or generate without the modelling "
+                    "technique."
+                )
+        elif adapter == "snowflake":
+            declared = declared_snowflake_table(expose)
+            if declared is None or not governs_snowflake_table(contract, expose, index):
+                continue
+            unaddressable = _first_unaddressable_part(declared)
+            if unaddressable is not None:
+                raise _unaddressable_refusal(str(get_expose_id(expose)), *unaddressable)
+            table = declared[2]
+            if table.upper() not in {name.upper() for name in emitted_models}:
+                raise ValueError(
+                    f"exposes[{get_expose_id(expose)}] is a governed Snowflake table, {table!r}, "
+                    f"but no model is named after it (the modelling layout writes "
+                    f"{sorted(emitted_models)} and no schema.yml forge could alias one), so dbt "
+                    "would put its rows into a table without its grants and policies. Name the "
+                    "table after the model that builds it, or generate without the modelling "
+                    "technique."
+                )
+
+
+def snowflake_layout_pins(
+    contract: Dict[str, Any],
+    *,
+    emitted_models: Set[str],
+    build: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """For a modelling layout on Snowflake: the ``dbt_project.yml`` config of each emitted
+    model named after a table a Snowflake expose's binding declares (case aside), keyed by the
+    model's name. The layout writes the model's own schema.yml, so the pins go where dbt reads a
+    model's own entry under its directories: its database and schema, the table as its alias,
+    and the run-time check (:func:`snowflake_pins`). A table another build writes is left out,
+    and so is one whose name dbt cannot address: a governed one is refused before
+    (:func:`refuse_unaliased_governed`), another is warned about and keeps dbt's own names."""
+    from fluid_build.iac.providers.snowflake_platform import (
+        build_writes,
+        declared_snowflake_table,
+        governs_snowflake_table,
+    )
+
+    by_upper = {name.upper(): name for name in emitted_models}
+    pins: Dict[str, Dict[str, Any]] = {}
+    for index, expose in enumerate(get_exposes(contract)):
+        expose_id = str(get_expose_id(expose))
+        declared = declared_snowflake_table(expose)
+        if declared is None or (build is not None and not build_writes(contract, build, expose_id)):
+            continue
+        model = by_upper.get(declared[2].upper())
+        if model is None or _first_unaddressable_part(declared) is not None:
+            if model is not None:
+                logger.warning(
+                    "dbt_snowflake_relation_unaddressable: exposes[%s]: a name of its declared "
+                    "table is a different object quoted and unquoted, so the layout's model "
+                    "%r keeps dbt's own names.",
+                    expose_id,
+                    model,
+                )
+            continue
+        try:
+            database, schema, table = (
+                _declared_alias(text, expose_id, part=part, platform="Snowflake")
+                for part, text in zip(_LOCATION_PARTS, declared, strict=True)
             )
+        except ValueError as exc:
+            if governs_snowflake_table(contract, expose, index):
+                raise
+            logger.warning("dbt_snowflake_relation_unaddressable: %s", exc)
+            continue
+        pins[model] = {
+            f"+{key.replace('_', '-')}": value
+            for key, value in snowflake_pins(database, schema, table).items()
+        }
+    return pins
 
 
 def _refuse_unbuilt_governed(
-    expose_id: str, emitted_models: Optional[Set[str]], *, governed: bool
+    expose_id: str,
+    emitted_models: Optional[Set[str]],
+    *,
+    governed: bool,
+    platform: str = "BigQuery",
 ) -> None:
-    """Refuse a governed BigQuery expose that no generated model is named after: embedded SQL
-    is written to a model named after the build, a multi-stage build's to its stages, so dbt
-    would put the rows into a table without the declared table's row access policies."""
-    if governed and emitted_models is not None and expose_id not in emitted_models:
+    """Refuse a governed BigQuery or Snowflake expose that no generated model is named after:
+    embedded SQL is written to a model named after the build, a multi-stage build's to its
+    stages, so dbt would put the rows into a table without the declared table's policies."""
+    if not (governed and emitted_models is not None and expose_id not in emitted_models):
+        return
+    if platform == "Snowflake":
         raise ValueError(
-            f"exposes[{expose_id}] is a governed BigQuery table, but the generated project "
+            f"exposes[{expose_id}] is a governed Snowflake table, but the generated project "
             f"has no model named {expose_id!r} (it writes {sorted(emitted_models)}), so dbt "
-            "would put its rows into a table without the table's row access policies. Name "
-            f"the model that builds it {expose_id!r}: the build's id for embedded SQL, the "
-            "last stage's output for a multi-stage build."
+            "would put its rows into a table without the grants and policies the module puts "
+            f"on the declared table. Name the model that builds it {expose_id!r}: the build's "
+            "id for embedded SQL, the last stage's output for a multi-stage build."
         )
+    raise ValueError(
+        f"exposes[{expose_id}] is a governed BigQuery table, but the generated project "
+        f"has no model named {expose_id!r} (it writes {sorted(emitted_models)}), so dbt "
+        "would put its rows into a table without the table's row access policies. Name "
+        f"the model that builds it {expose_id!r}: the build's id for embedded SQL, the "
+        "last stage's output for a multi-stage build."
+    )
 
 
 def _build_declared_table(
@@ -413,7 +547,8 @@ def _build_declared_table(
     dbt names a model's relation after the model, and a versioned model's after the model and
     its version (``<model>_v<n>``). Where that is not the declared table, dbt wrote the rows into
     another table, without the declared table's row access policies, in a dataset its filtered
-    readers can read whole. So the latest version takes the declared table as its alias, with
+    readers can read whole (Snowflake: :func:`_build_snowflake_table`). So the latest version
+    takes the declared table as its alias, with
     dbt's latest-version pointer view (which takes the model's own name) turned off where the
     target dbt has one, and an unversioned model takes it where its name differs. A
     ``{{ env.NAME }}`` table becomes dbt's ``env_var``, read at run time as the module reads it at
@@ -424,6 +559,15 @@ def _build_declared_table(
     if not governed or (not version and table == expose_id):
         return
     alias = _declared_alias(table, expose_id)
+    _set_alias(model_def, alias, version=version, caps=caps)
+
+
+def _set_alias(
+    model_def: Dict[str, Any], alias: str, *, version: Any, caps: Optional["DbtCapabilities"]
+) -> None:
+    """Give the model's relation the name ``alias``: on the latest version of a versioned
+    model, with dbt's latest-version pointer view (which takes the model's own name and could
+    collide with the table) turned off where the target dbt has one."""
     if version:
         model_def["versions"][-1]["config"] = {"alias": alias}
         if caps is not None and caps.latest_version_pointer:
@@ -432,23 +576,220 @@ def _build_declared_table(
         _merge_model_config(model_def, {"alias": alias})
 
 
+#: dbt builds a node with a schema config in ``<target schema>_<schema>``. This macro builds
+#: each model forge pinned to its declared location in its schema as written, and leaves every
+#: other node (a model of the project's own, a test's ``--store-failures`` table, a seed) to
+#: dbt's own rule, reached through dbt's dispatch as dbt reaches it, so an adapter's own
+#: ``<adapter>__generate_schema_name`` still applies.
+_SCHEMA_NAME_MACRO_PATH = "macros/fluid_generate_schema_name.sql"
+_SCHEMA_NAME_MACRO = """\
+{#- Written by forge: a model named here builds in its schema config as written, the schema
+    its contract binding declares. Every other node keeps dbt's own schema name. dbt reads this
+    when it parses the project, before it creates any schema, so a schema name that dbt fills in
+    as another object unquoted stops the run there. -#}
+{% macro generate_schema_name(custom_schema_name, node) -%}
+    {%- set pinned = PINNED_MODELS -%}
+    {%- if custom_schema_name is not none and node is not none
+          and node.resource_type == 'model' and node.name in pinned -%}
+        {%- set schema = custom_schema_name | trim -%}
+        {%- if not modules.re.fullmatch('[A-Z_][A-Z0-9_$]*', schema) -%}
+            {{ exceptions.raise_compiler_error(
+                "The schema of model " ~ node.name ~ ", as dbt fills it in, is a different "
+                ~ "object quoted and unquoted: the module creates it quoted and dbt writes it "
+                ~ "unquoted, so dbt would build another table, without the table's grants and "
+                ~ "policies. Set it to RULE_TEXT.") }}
+        {%- endif -%}
+        {{ schema }}
+    {%- else -%}
+        {{ adapter.dispatch('generate_schema_name', 'dbt')(custom_schema_name, node) }}
+    {%- endif -%}
+{%- endmacro %}
+"""
+
+#: A pinned model's run-time check: a name part written as ``{{ env.NAME }}`` is filled in only
+#: when dbt runs, so it cannot be checked when the project is generated. The model stops before
+#: it builds anything when a part of its relation, as dbt fills it in, is a different object
+#: quoted and unquoted. The message names the part, never its value.
+_GUARD_MACRO_PATH = "macros/fluid_check_declared_relation.sql"
+_GUARD_MACRO = """\
+{#- Written by forge: a model that builds the table its contract binding declares stops when a
+    part of that name, as dbt fills it in, is a different object quoted and unquoted. The module
+    creates the name quoted, and dbt writes it unquoted, which Snowflake reads in upper case, so
+    dbt would build another table, without the table's grants and policies. -#}
+{% macro fluid_check_declared_relation(relation) -%}
+    {%- set parts = [('database', relation.database), ('schema', relation.schema),
+                     ('table', relation.identifier)] -%}
+    {%- for part, name in parts -%}
+        {%- if name is none or not modules.re.fullmatch('[A-Z_][A-Z0-9_$]*', name) -%}
+            {{ exceptions.raise_compiler_error(
+                "The " ~ part ~ " of this model's relation, as dbt fills it in, is a different "
+                ~ "object quoted and unquoted: the module creates it quoted and dbt writes it "
+                ~ "unquoted, so dbt would build another table, without the table's grants and "
+                ~ "policies. Set it to RULE_TEXT.") }}
+        {%- endif -%}
+    {%- endfor -%}
+{%- endmacro %}
+"""
+
+#: The pre-hook that runs the check, as forge writes it (dbt renders it when the model runs).
+_GUARD_HOOK = "{{ fluid_check_declared_relation(this) }}"
+
+
+def _schema_name_macro(models: List[str]) -> str:
+    """The ``generate_schema_name`` macro for the pinned ``models``. Each name passed
+    :func:`dbt_name` (no quote, backslash, brace or control character), so it is written as
+    a plain Jinja string."""
+    names = ", ".join(f"'{dbt_name(name, 'model name')}'" for name in sorted(set(models)))
+    from fluid_build.iac.providers.snowflake_bindings import UNQUOTED_NAME_RULE
+
+    macro = _SCHEMA_NAME_MACRO.replace("PINNED_MODELS", f"[{names}]")
+    return macro.replace("RULE_TEXT", UNQUOTED_NAME_RULE)
+
+
+def pinned_model_macros(models: List[str]) -> GenerationResult:
+    """The macro files a project needs whose ``models`` forge pinned to their declared
+    Snowflake tables: the schema name rule and the run-time check."""
+    from fluid_build.iac.providers.snowflake_bindings import UNQUOTED_NAME_RULE
+
+    return {
+        _SCHEMA_NAME_MACRO_PATH: _schema_name_macro(models),
+        _GUARD_MACRO_PATH: _GUARD_MACRO.replace("RULE_TEXT", UNQUOTED_NAME_RULE),
+    }
+
+
+_LOCATION_PARTS = ("database", "schema", "table")
+
+
+def _first_unaddressable_part(location: Tuple[str, str, str]) -> Optional[Tuple[str, str, str]]:
+    """``(part, name, problem)`` for the first part of a declared Snowflake ``location`` that
+    is a different object quoted and unquoted (:func:`unquoted_name_problem`), else ``None``."""
+    from fluid_build.iac.providers.snowflake_bindings import unquoted_name_problem
+
+    for part, text in zip(_LOCATION_PARTS, location, strict=True):
+        problem = unquoted_name_problem(text)
+        if problem is not None:
+            return part, text, problem
+    return None
+
+
+def _unaddressable_refusal(expose_id: str, part: str, text: str, problem: str) -> ValueError:
+    """The refusal of a governed Snowflake table dbt cannot address by the name the module
+    creates. The plan notice for the name states the same rule (``UNQUOTED_NAME_RULE``)."""
+    from fluid_build.iac.providers.snowflake_bindings import UNQUOTED_NAME_RULE
+
+    return ValueError(
+        f"exposes[{expose_id}] is a governed Snowflake table, but binding.location.{part} "
+        f"{text!r} is a different object quoted and unquoted ({problem}): OpenTofu creates it "
+        "quoted, exactly as written, and dbt writes names unquoted, which Snowflake reads in "
+        "upper case, so dbt would build another table, without the table's grants and "
+        f"policies. Write the {part} with {UNQUOTED_NAME_RULE}."
+    )
+
+
+def _build_snowflake_table(
+    model_def: Dict[str, Any],
+    expose_id: str,
+    location: Tuple[str, str, str],
+    *,
+    governed: bool,
+    version: Any,
+    caps: Optional["DbtCapabilities"],
+) -> bool:
+    """Make the model build the Snowflake table the OpenTofu module declares.
+
+    dbt writes a model into the profile's database and schema under the model's own name, and
+    the module declares ``location.database.location.schema.location.table``, with the grants
+    and policies on it. So the model takes the declared database and schema as config, and the
+    declared table as its alias where its own name differs. The module quotes every name, and
+    dbt writes names unquoted, which Snowflake reads in upper case: the two are one table only
+    when each part is an upper-case unquoted name (:func:`unquoted_name_problem`). Where one is
+    not, a governed table is refused and another is warned about, and the model keeps dbt's
+    own names. Returns whether the model was pinned."""
+    from fluid_build.iac.providers.snowflake_bindings import UNQUOTED_NAME_RULE
+
+    unaddressable = _first_unaddressable_part(location)
+    if unaddressable is not None:
+        if governed:
+            raise _unaddressable_refusal(expose_id, *unaddressable)
+        part, text, problem = unaddressable
+        logger.warning(
+            "dbt_snowflake_relation_unaddressable: exposes[%s] binding.location.%s %r is a "
+            "different object quoted and unquoted (%s): OpenTofu creates it quoted, exactly "
+            "as written, and dbt writes names unquoted, which Snowflake reads in upper case, "
+            "so dbt builds another table than the one the module declares. Write the %s with "
+            "%s.",
+            expose_id,
+            part,
+            text,
+            problem,
+            part,
+            UNQUOTED_NAME_RULE,
+        )
+        return False
+    try:
+        database, schema, table = (
+            _declared_alias(text, expose_id, part=part, platform="Snowflake")
+            for part, text in zip(_LOCATION_PARTS, location, strict=True)
+        )
+    except ValueError as exc:
+        if governed:
+            raise
+        logger.warning("dbt_snowflake_relation_unaddressable: %s", exc)
+        return False
+    pins = snowflake_pins(database, schema, table)
+    if version:
+        # The model has one version, the declared table. Its names go on the version; the check
+        # goes on the model: dbt renders a version's config while it parses the project, where
+        # the check's macro and ``this`` do not exist yet, and a model's hook when it runs.
+        hook = {"pre_hook": pins.pop("pre_hook")}
+        model_def["versions"][-1]["config"] = pins
+        _merge_model_config(model_def, hook)
+        if caps is not None and caps.latest_version_pointer:
+            _merge_model_config(model_def, {"latest_version_pointer": {"enabled": False}})
+    else:
+        _merge_model_config(model_def, pins)
+    return True
+
+
+def snowflake_pins(database: str, schema: str, table: str) -> Dict[str, Any]:
+    """The config that builds a model in a declared Snowflake table: its database and schema,
+    the table as its alias (always, so the identifier never depends on a quoting setting), and
+    the run-time check of the names as dbt fills them in."""
+    return {
+        "database": database,
+        "schema": schema,
+        "alias": table,
+        "pre_hook": [GeneratedJinja(_GUARD_HOOK)],
+    }
+
+
 #: A shell placeholder, ``$NAME`` or ``${NAME}``. dbt could read it as ``env_var``, but apply
 #: fills in ``{{ env.NAME }}`` only, so the GCP module declares a table under the text as written.
 _SHELL_PLACEHOLDER = re.compile(r"\$\{?[A-Za-z_]")
 
 
-def _declared_alias(table: str, expose_id: str) -> str:
-    """The dbt alias for ``table``: a plain name as it is, a ``{{ env.NAME }}`` as dbt's own
+def _declared_alias(
+    table: str, expose_id: str, *, part: str = "table", platform: str = "BigQuery"
+) -> str:
+    """The dbt text for ``table``, or for another ``part`` of the declared name: a plain name
+    as it is, a ``{{ env.NAME }}`` as dbt's own
     ``{{ env_var('NAME') }}`` (:func:`~fluid_build.engines.dbt.profiles.contract_jinja`) with
     any text beside it a plain name too, or a ``ValueError`` naming the expose for anything
-    else, a shell ``$NAME`` or ``${NAME}`` included (:data:`_SHELL_PLACEHOLDER`)."""
+    else, a shell ``$NAME`` or ``${NAME}`` included (:data:`_SHELL_PLACEHOLDER`). Not on
+    Snowflake, where ``$`` is part of a name: a ``${NAME}`` or a leading ``$`` already fails
+    ``unquoted_name_problem``, and a ``$`` inside a name is written as it is, by the module and
+    by dbt alike."""
     from fluid_build.util.env_templates import ENV_TEMPLATE_RE
 
     from .profiles import contract_jinja
 
-    what = f"exposes[{expose_id}].binding.location.table"
+    what = f"exposes[{expose_id}].binding.location.{part}"
     why: Optional[str] = "a $NAME or ${NAME} placeholder, which apply does not fill in"
-    if not _SHELL_PLACEHOLDER.search(table):
+    if platform == "Snowflake":
+        snowflake, why = _snowflake_name_jinja(table, what)
+        if snowflake:
+            return snowflake
+    elif not _SHELL_PLACEHOLDER.search(table):
         try:
             # The text beside each placeholder apply fills in is part of the relation name.
             beside = ENV_TEMPLATE_RE.sub("", table)
@@ -459,11 +800,44 @@ def _declared_alias(table: str, expose_id: str) -> str:
                 return GeneratedJinja(emitted) if "{{" in emitted else dbt_name(emitted, what)
         except UnsafeDbtName as exc:
             why = str(exc)
+    lost = "grants and policies" if platform == "Snowflake" else "row access policies"
     raise ValueError(
-        f"exposes[{expose_id}] is a governed BigQuery table whose name dbt cannot be given as "
+        f"exposes[{expose_id}] is a governed {platform} table whose name dbt cannot be given as "
         f"the model's relation ({why or 'an empty name'}), so dbt would build a table without "
-        "its row access policies. Name the table plainly, or with {{ env.NAME }}."
+        f"its {lost}. Name the {part} plainly, or with {{{{ env.NAME }}}}."
     )
+
+
+#: The variable name an ``{{ env.NAME }}`` placeholder may read, as the module fills one in.
+_PLAIN_VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _snowflake_name_jinja(text: str, what: str) -> Tuple[Optional[str], Optional[str]]:
+    """A declared Snowflake name as dbt text, as ``(text, None)``, or ``(None, why)``. A ``$``
+    is a name character on Snowflake, not a placeholder, so a name with no ``{{ env.NAME }}``
+    is written as it is; each ``{{ env.NAME }}`` becomes dbt's ``env_var('NAME')``, and the text
+    beside it stays as written. A placeholder must read a plain variable name, and not a
+    credential-shaped one (:func:`~fluid_build.engines.dbt.profiles.contract_jinja`)."""
+    from fluid_build.observability.secret_redactor import is_sensitive_key_name
+    from fluid_build.util.env_templates import ENV_TEMPLATE_RE
+
+    try:
+        beside = ENV_TEMPLATE_RE.sub("", text)
+        if beside:
+            dbt_name(beside, what)
+    except UnsafeDbtName as exc:
+        return None, str(exc)
+    names = ENV_TEMPLATE_RE.findall(text)
+    if not names:
+        return (dbt_name(text, what) if text.strip() else None), None
+    odd = next((name for name in names if not _PLAIN_VARIABLE.fullmatch(name)), None)
+    if odd is not None:
+        return None, f"a placeholder that reads {odd!r}, which is not a plain variable name"
+    refused = next((name for name in names if is_sensitive_key_name(name)), None)
+    if refused is not None:
+        return None, f"a contract value reads {refused}, a credential-shaped variable"
+    emitted = ENV_TEMPLATE_RE.sub(lambda match: f"{{{{ env_var('{match.group(1)}') }}}}", text)
+    return GeneratedJinja(emitted), None
 
 
 def _contract_model(

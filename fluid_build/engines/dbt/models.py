@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from fluid_build.iac.providers.snowflake_bindings import shared_model_refusal
 from fluid_build.util import type_table
@@ -268,6 +268,7 @@ def _generate_multi_stage(
     # the emitted project say what the contract says.
     model_names = _stage_model_names(stages)
     catalogs = _snowflake_catalogs(contract, build)
+    declared_tables = _declared_table_models(contract, build)
 
     for stage in stages:
         if not isinstance(stage, dict):
@@ -281,7 +282,7 @@ def _generate_multi_stage(
         # Layer still comes from the STAGE name: it picks the directory,
         # and renaming a file should not silently relocate it.
         layer = _infer_layer(name)
-        materialization = _layer_materialization(layer)
+        materialization = _pinned_materialization(layer, model_name, declared_tables)
         catalog = _stage_catalog(contract, catalogs, model_name, materialization, build)
 
         if stage_sql:
@@ -339,13 +340,14 @@ def _generate_from_intent(
 
     model_names = _stage_model_names(intent.stages)
     catalogs = _snowflake_catalogs(contract, build) if build else {}
+    declared_tables = _declared_table_models(contract, build)
 
     for stage in intent.stages:
         name = stage.get("name", "unnamed")
         model_name = _model_name(name, model_names)
         sql = stage.get("sql", "")
         layer = stage.get("layer", _infer_layer(name))
-        materialization = _layer_materialization(layer)
+        materialization = _pinned_materialization(layer, model_name, declared_tables)
         catalog = _stage_catalog(contract, catalogs, model_name, materialization, build)
 
         # Rewrite FLUID env placeholders to dbt env_var() in AI-generated SQL.
@@ -437,6 +439,39 @@ def _infer_layer(stage_name: str) -> str:
 def _layer_materialization(layer: str) -> str:
     """Default materialization for a layer."""
     return {"staging": "view", "intermediate": "view", "marts": "table"}.get(layer, "table")
+
+
+def _pinned_materialization(layer: str, model_name: str, declared_tables: Set[str]) -> str:
+    """The layer's materialization, except a table for a model that builds a declared Snowflake
+    table (:func:`_declared_table_models`), whatever its stage name reads as."""
+    materialization = _layer_materialization(layer)
+    if materialization == "view" and model_name.upper() in declared_tables:
+        return "table"
+    return materialization
+
+
+def _declared_table_models(contract: Dict[str, Any], build: Optional[Dict[str, Any]]) -> Set[str]:
+    """For a build on Snowflake, the upper-cased names of the models that build a table a
+    Snowflake expose's binding declares and the build writes: the expose's id (schema.yml pins
+    that model) and the table's name (a modelling layout's model named after it). Such a model is
+    pinned to the declared table, so it is built as a table: as a view, dbt would drop the
+    declared table, with its grants and policies, to put the view in its place."""
+    if build is None or _types.adapter_for_build(build, contract) != "snowflake":
+        return set()
+    from fluid_build.iac.providers.snowflake_bindings import unquoted_name_problem
+    from fluid_build.iac.providers.snowflake_platform import declared_snowflake_table
+
+    names: Set[str] = set()
+    for expose in contract.get("exposes") or []:
+        expose_id = get_expose_id(expose) if isinstance(expose, dict) else None
+        declared = declared_snowflake_table(expose) if expose_id else None
+        if (
+            declared is not None
+            and all(unquoted_name_problem(part) is None for part in declared)
+            and build_writes(contract, build, expose_id)
+        ):
+            names.update((str(expose_id).upper(), declared[2].upper()))
+    return names
 
 
 def _extract_schema_columns(expose: Dict[str, Any]) -> List[Dict[str, str]]:

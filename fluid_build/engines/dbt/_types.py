@@ -6,7 +6,8 @@
 The type table itself, FLUID column type to SQL type per dbt adapter, is
 :mod:`fluid_build.util.type_table`, which the Snowflake and Databricks IaC emitters read
 too. This module holds what the dbt engine judges with it: the adapter a build's project
-targets (:func:`adapter_for_build`, :func:`build_platform`), the issues ``fluid validate``
+targets (:func:`adapter_for_build`, read from :mod:`fluid_build.util.dbt_engine`, which the
+Snowflake IaC module's plan notices read too), the issues ``fluid validate``
 and ``fluid generate transformation`` raise for a build (:func:`engine_issues`), the
 arguments a model cannot type as declared (:func:`refuse_type_arguments`), and the
 columns whose declared type truncates decimals (:func:`precision_warnings`).
@@ -21,7 +22,11 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from fluid_build.util import type_table
-from fluid_build.util.dbt_engine import dbt_engine_adapter
+from fluid_build.util.dbt_engine import (
+    PROFILE_TARGET_ADAPTERS,
+    adapter_for_build,
+    dbt_engine_adapter,
+)
 from fluid_build.util.excerpt import excerpt
 
 #: The most characters of a contract value a message quotes.
@@ -126,47 +131,6 @@ def refuse_type_arguments(expose_id: Any, columns: Iterable[Any], adapter: Optio
             f"dbt cannot type {count} of expose '{expose_id}'{target} as declared:\n  "
             + "\n  ".join(problems)
         )
-
-
-def build_platform(build: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None) -> str:
-    """The platform a build runs on, lower-cased.
-
-    ``builds[].execution.runtime.platform`` when the build declares it, else the
-    platform of the contract's first ``exposes[].binding`` (where the build's
-    output lands), else ``local``. Without the binding fallback a contract that
-    names its platform only on the binding got a DuckDB profile and DuckDB
-    column types, whatever the binding said.
-    """
-    execution = build.get("execution", {}) if isinstance(build, Mapping) else {}
-    runtime = execution.get("runtime", {}) if isinstance(execution, Mapping) else {}
-    platform = runtime.get("platform") if isinstance(runtime, Mapping) else None
-    if not platform and isinstance(contract, Mapping):
-        for expose in contract.get("exposes", []) or []:
-            binding = expose.get("binding") if isinstance(expose, Mapping) else None
-            if isinstance(binding, Mapping) and binding.get("platform"):
-                platform = binding["platform"]
-                break
-    return str(platform or "local").lower()
-
-
-#: The adapter each platform gets a ``profiles.yml`` target for from ``fluid generate``,
-#: the same dispatch as ``profiles.py::_profile_for_platform``. Any other platform gets
-#: DuckDB. Not the dbt runner's ``build_runners/dbt/runner.py::_PLATFORM_ADAPTERS``, which
-#: also names the adapters of platforms the runner builds a profile for and this
-#: generator does not (postgres, spark, athena, glue).
-_PROFILE_TARGET_ADAPTERS: Dict[str, str] = {
-    "gcp": "bigquery",
-    "bigquery": "bigquery",
-    "snowflake": "snowflake",
-    "aws": "redshift",
-    "redshift": "redshift",
-    "databricks": "databricks",
-    "local": "duckdb",
-    "duckdb": "duckdb",
-}
-
-#: The adapters ``profiles.py`` writes a target for.
-PROFILE_TARGET_ADAPTERS = frozenset(_PROFILE_TARGET_ADAPTERS.values())
 
 
 #: The binding platforms that are one warehouse, so that a dbt adapter writes there or
@@ -409,7 +373,8 @@ def runtime_platform_unset_for_databricks(
     Without the platform the build is not a Databricks job build
     (``util.contract.is_databricks_job_build``), so the local dbt runner runs it (on DuckDB
     unless the project's own ``profiles.yml`` names another target) while
-    :func:`build_platform` types its models for Databricks. Names only the build's id.
+    :func:`~fluid_build.util.dbt_engine.build_platform` types its models for Databricks.
+    Names only the build's id.
     """
     if not isinstance(build, Mapping):
         return None
@@ -435,19 +400,3 @@ def runtime_platform_unset_for_databricks(
         f"names another target. Set builds[{index}].execution.runtime.platform to databricks "
         "to run it as a Databricks job, or to local to keep running it on this machine."
     )
-
-
-def adapter_for_build(
-    build: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None
-) -> str:
-    """Resolve the dbt profile adapter for a contract build.
-
-    The adapter a ``dbt-<adapter>`` engine names when ``profiles.py`` writes a target
-    for it, else the platform read with :func:`build_platform` through the same
-    dispatch as ``profiles.py::_profile_for_platform``, so the contract ``data_type``
-    always matches the adapter the generated ``profiles.yml`` targets.
-    """
-    named = dbt_engine_adapter(build.get("engine") if isinstance(build, Mapping) else None)
-    if named in PROFILE_TARGET_ADAPTERS:
-        return named
-    return _PROFILE_TARGET_ADAPTERS.get(build_platform(build, contract), "duckdb")

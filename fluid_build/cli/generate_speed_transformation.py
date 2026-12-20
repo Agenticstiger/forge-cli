@@ -576,7 +576,7 @@ def _generate_single_build(
     engine_name = get_build_engine(build) or "dbt"
     if not has_engine(engine_name) and is_dbt_engine(engine_name):
         # Every dbt-<adapter> generates through the dbt engine, which reads the
-        # adapter from the build itself (engines/dbt/_types.py::adapter_for_build).
+        # adapter from the build itself (util/dbt_engine.py::adapter_for_build).
         engine_name = "dbt"
 
     engine = get_engine(engine_name)
