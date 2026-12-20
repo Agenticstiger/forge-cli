@@ -315,9 +315,10 @@ def test_an_iceberg_table_refuses_a_dialect_type_whose_snowflake_type_it_cannot_
 def test_an_iceberg_table_writes_a_dialect_timestamp_at_scale_6():
     res = get_iac_plugin("snowflake").emit(_iceberg("datetime2", "bytea"))
     (table,) = res["snowflake_iceberg_table"].values()
+    # A plain column name is written in upper case, as a build that does not quote creates it.
     assert {c["name"]: c["type"] for c in table["column"]} == {
-        "c0": "TIMESTAMP_NTZ(6)",
-        "c1": "BINARY(67108864)",
+        "C0": "TIMESTAMP_NTZ(6)",
+        "C1": "BINARY(67108864)",
     }
 
 
