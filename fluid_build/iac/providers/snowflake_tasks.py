@@ -28,6 +28,7 @@ import os
 import re
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
+from ..._errors import spell
 from ..base import UnsupportedBindingError
 
 #: ``<n> MINUTE[S]`` and ``<n> HOUR[S]``, as Snowflake writes an interval schedule.
@@ -233,6 +234,14 @@ def _runs_on_snowflake(contract: Mapping[str, Any]) -> bool:
     return canonical_cloud(os.environ.get("FLUID_PROVIDER") or "") == "snowflake"
 
 
+def task_label(name: Any) -> str:
+    """``orchestration.tasks[<name>]``, as a message names an entry. The name is contract text,
+    shown as typed errors show it (:func:`fluid_build._errors.spell`): redacted, and each
+    character a terminal would not show as written spelled. A line break is spelled too
+    (``\\n``), so the label stays on the line of the message that names it."""
+    return "orchestration.tasks[" + "\\n".join(spell(name, "").split("\n")) + "]"
+
+
 def _entries(contract: Mapping[str, Any]) -> Iterator[Tuple[str, Mapping[str, Any]]]:
     """``(label, entry)`` for each ``orchestration.tasks`` mapping."""
     orchestration = contract.get("orchestration")
@@ -240,7 +249,7 @@ def _entries(contract: Mapping[str, Any]) -> Iterator[Tuple[str, Mapping[str, An
     for index, entry in enumerate(tasks if isinstance(tasks, list) else []):
         if isinstance(entry, Mapping):
             name = entry.get("name")
-            yield f"orchestration.tasks[{index if not name else name}]", entry
+            yield task_label(index if not name else name), entry
 
 
 def _kind(value: Any) -> str:
@@ -347,7 +356,7 @@ def placement_refusal(action: Mapping[str, Any]) -> Optional[UnsupportedBindingE
         if not action.get(key)
     )
     return _refusal(
-        f"orchestration.tasks[{action.get('name')}] has no {missing} to be created in: a "
+        f"{task_label(action.get('name'))} has no {missing} to be created in: a "
         "Snowflake task is created in the database and schema of the run's Snowflake settings, "
         f"and the {missing} {'is' if ' and ' not in missing else 'are'} not set.",
         "Set the run's Snowflake database and schema (SNOWFLAKE_DATABASE and SNOWFLAKE_SCHEMA, "

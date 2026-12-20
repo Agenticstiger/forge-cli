@@ -964,8 +964,8 @@ def _task_schedule(raw: Any, name: Any = None) -> Dict[str, Any]:
     except ValueError as exc:
         raise UnsupportedBindingError(
             "snowflake-task",
-            f"orchestration.tasks[{name}].schedule: {exc}. A Snowflake task here is scheduled "
-            f"by {snowflake_tasks.ACCEPTED_FORMS}.",
+            f"{snowflake_tasks.task_label(name)}.schedule: {exc}. A Snowflake task here is "
+            f"scheduled by {snowflake_tasks.ACCEPTED_FORMS}.",
             ("Write the schedule in one of those forms.",),
         ) from None
 

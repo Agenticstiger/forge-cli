@@ -283,6 +283,46 @@ def test_the_emitter_refuses_sql_beside_an_operator() -> None:
         build_module(SnowflakeIacPlugin(), contract, actions=[_action()])
 
 
+# --- a task's name, as the messages show it ---------------------------------------------------
+
+#: A right-to-left override, a bell and a line break in a task's name: each moves the terminal or
+#: the text when sent as written.
+ODD_NAME = "ROLLUP\u202eLOANS\x07\nNEXT"
+#: How every message names that task: on one line, each such character spelled.
+ODD_LABEL = "orchestration.tasks[ROLLUP\\u202eLOANS\\x07\\nNEXT]"
+
+
+def _sent_as_written(text: str) -> bool:
+    return any(char in text for char in ("\u202e", "\x07", "\n"))
+
+
+def test_validate_names_a_task_on_one_line_with_what_a_terminal_would_not_show_spelled() -> None:
+    errors = _errors(_contract(_task(name=ODD_NAME, operator="SnowflakeOperator")))
+    assert any(
+        ODD_LABEL in error and "has sql and an Airflow operator" in error for error in errors
+    )
+    assert not any(_sent_as_written(error) for error in errors)
+
+
+def test_the_placement_refusal_names_a_task_on_one_line() -> None:
+    """The emitter refuses a name it cannot quote first; this message names the task as well."""
+    from fluid_build.iac.providers.snowflake_tasks import placement_refusal
+
+    refusal = placement_refusal(_action(name=ODD_NAME, database=None))
+    assert refusal is not None
+    assert f"{ODD_LABEL} has no database" in str(refusal)
+    assert not _sent_as_written(str(refusal))
+
+
+def test_the_schedule_refusal_names_a_task_on_one_line() -> None:
+    from fluid_build.iac.providers.snowflake import _task_schedule
+
+    with pytest.raises(UnsupportedBindingError) as caught:
+        _task_schedule("1 DAY", ODD_NAME)
+    assert f"{ODD_LABEL}.schedule" in str(caught.value)
+    assert not _sent_as_written(str(caught.value))
+
+
 # --- through the commands ---------------------------------------------------------------------
 
 
