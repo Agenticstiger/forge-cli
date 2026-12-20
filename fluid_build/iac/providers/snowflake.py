@@ -55,7 +55,13 @@ from ..naming import safe_ident, tofu_ref
 from ..packaging import ContainerDecision, PackagingResolution, resolve_packaging
 from ..provider_match import is_cloud
 from ..versions import required_providers
-from . import snowflake_columns, snowflake_governance, snowflake_identifiers, snowflake_tags
+from . import (
+    snowflake_columns,
+    snowflake_governance,
+    snowflake_identifiers,
+    snowflake_tags,
+    snowflake_tasks,
+)
 from .snowflake_bindings import snowflake_column_name
 from .snowflake_platform import (
     SNOWFLAKE_CATALOG,
@@ -189,7 +195,9 @@ def validate_snowflake_column_types(contract: Mapping[str, Any]) -> Tuple[List[s
     column types of its tables and the shape of each binding (``snowflake_bindings``). The
     warnings name each column the module writes, other than as declared: of an Iceberg
     table in Snowflake's own catalog, a declared length or a scale above 6 it does not
-    keep; a plain table's lossy columns are passed through the same way. ``fluid
+    keep; a plain table's lossy columns are passed through the same way. Also the
+    ``orchestration.tasks`` entries the Snowflake planner cannot turn into one task as
+    written (``snowflake_tasks``). ``fluid
     validate`` runs this, so ``generate iac`` finds nothing new."""
     from .snowflake_bindings import binding_shape_findings
 
@@ -203,6 +211,9 @@ def validate_snowflake_column_types(contract: Mapping[str, Any]) -> Tuple[List[s
         if refusal is not None:
             errors.append(f"{refusal} {' '.join(refusal.remediation)}".strip())
     refusals, warnings = binding_shape_findings(contract)
+    # The orchestration.tasks entries the Snowflake planner would read two ways or could not
+    # schedule (``snowflake_tasks.py``), refused by the emitter too.
+    refusals.extend(snowflake_tasks.task_findings(contract))
     for refusal in refusals + snowflake_identifiers.identifier_findings(contract):
         errors.append(f"{refusal} {' '.join(refusal.remediation)}".strip())
     return errors, lossy + warnings
@@ -418,6 +429,9 @@ class SnowflakeIacPlugin:
         from .snowflake_bindings import refuse_binding_shape
 
         refuse_binding_shape(contract)
+        task_refusals = snowflake_tasks.task_findings(contract, on_snowflake=True)
+        if task_refusals:
+            raise task_refusals[0]
         actions = list(actions)
         snowflake_identifiers.refuse_unquotable_names(contract, actions)
         resources: Dict[str, Dict[str, Any]] = {}
@@ -935,24 +949,25 @@ def _container_deps(
     return deps
 
 
-_MINUTES_RE = re.compile(r"^\s*(\d+)\s*MINUTES?\s*$", re.IGNORECASE)
-_USING_CRON_RE = re.compile(r"^\s*USING\s+CRON\s+", re.IGNORECASE)
-
-
-def _task_schedule(raw: Any) -> Dict[str, Any]:
+def _task_schedule(raw: Any, name: Any = None) -> Dict[str, Any]:
     """Map a contract task schedule to the v2 ``snowflake_task.schedule`` block.
 
-    A Snowflake task schedules either by a minute interval or a cron
-    expression; the v2 provider models these as ``minutes`` (an int) and
-    ``using_cron`` (a *bare* cron string — the provider prepends the
-    ``USING CRON`` keyword itself). Accepts ``<n> MINUTE[S]``, an explicit
-    ``USING CRON <expr>`` prefix (stripped), or a bare cron expression.
+    A Snowflake task schedules either by an interval or a cron expression. forge writes the
+    block's ``minutes`` (an int) or its ``using_cron`` (a *bare* cron string: the provider
+    prepends the ``USING CRON`` keyword itself). ``<n> MINUTE[S]`` and ``<n> HOUR[S]`` become
+    minutes; a cron expression needs five fields and a time zone, with or without ``USING
+    CRON``. Anything else, ``<n> SECONDS`` included, is refused, never written through
+    (:func:`snowflake_tasks.schedule_block`, the reading ``fluid validate`` uses too).
     """
-    text = str(raw or "").strip()
-    minutes = _MINUTES_RE.match(text)
-    if minutes:
-        return {"minutes": int(minutes.group(1))}
-    return {"using_cron": _USING_CRON_RE.sub("", text)}
+    try:
+        return snowflake_tasks.schedule_block(raw)
+    except ValueError as exc:
+        raise UnsupportedBindingError(
+            "snowflake-task",
+            f"orchestration.tasks[{name}].schedule: {exc}. A Snowflake task here is scheduled "
+            f"by {snowflake_tasks.ACCEPTED_FORMS}.",
+            ("Write the schedule in one of those forms.",),
+        ) from None
 
 
 #: ``snowflake_table`` properties forge never sets, left as Snowflake has them. Provider
@@ -1494,6 +1509,16 @@ def _cluster_by(properties: Mapping[str, Any]) -> List[str]:
     return [validate_ident(str(col)) for col in raw]
 
 
+def _warehouse_type() -> str:
+    """The type of the warehouse :func:`_emit_warehouse` writes: STANDARD, whose size and
+    auto-suspend apply. Written, not left to the provider: a warehouse created without a
+    type takes the account's default, and where that is ADAPTIVE the size and the
+    auto-suspend are not kept (measured: no size, no auto-suspend, and the warehouse
+    running). Provider 2.25 sends STANDARD itself today. One place, so a later choice of
+    type per warehouse changes it here."""
+    return "STANDARD"
+
+
 def _emit_warehouse(
     resources: Dict[str, Any],
     loc: Mapping[str, Any],
@@ -1514,7 +1539,8 @@ def _emit_warehouse(
     Sizing knobs are deliberately absent: ``bindingLocation`` has no size
     field (``additionalProperties: false``), and the RFC schedules warehouse
     sizing for v2. The defaults suspend aggressively so a dedicated warehouse
-    does not bill while idle.
+    does not bill while idle. The type is written too (:func:`_warehouse_type`),
+    since the size and the auto-suspend apply only to the type that has them.
     """
     if not placement.warehouse_owned:
         return
@@ -1525,6 +1551,7 @@ def _emit_warehouse(
         safe_ident(f"{cid}_wh_{warehouse}"),
         {
             "name": warehouse,
+            "warehouse_type": _warehouse_type(),
             "warehouse_size": "XSMALL",
             "auto_suspend": 60,
             # The v2 provider models tri-state booleans as strings.
@@ -1993,13 +2020,17 @@ def _emit_planned_stream(resources: Dict[str, Any], action: Mapping[str, Any], c
 def _emit_planned_task(
     resources: Dict[str, Any], action: Mapping[str, Any], cid: str, *, started: bool
 ) -> None:
-    """``sf.task.ensure`` → ``snowflake_task`` (scheduled SQL)."""
+    """``sf.task.ensure`` → ``snowflake_task`` (scheduled SQL). A task with no database or
+    schema to be created in is refused, not left out (``snowflake_tasks.placement_refusal``)."""
     name = action.get("name")
     database = action.get("database")
     schema = action.get("schema")
     sql = action.get("sql")
-    if not (name and database and schema and sql):
+    if not (name and sql):
         return
+    refusal = snowflake_tasks.placement_refusal(action)
+    if refusal is not None:
+        raise refusal
     body: Dict[str, Any] = {
         "name": name,
         "database": database,
@@ -2013,7 +2044,7 @@ def _emit_planned_task(
         body["warehouse"] = warehouse
     schedule = action.get("schedule")
     if schedule:
-        body["schedule"] = _task_schedule(schedule)
+        body["schedule"] = _task_schedule(schedule, name)
     after = [str(dep) for dep in action.get("after") or [] if dep]
     if after:
         body["after"] = after
