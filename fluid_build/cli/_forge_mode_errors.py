@@ -260,7 +260,7 @@ def describe_forge_failure(exc: BaseException) -> Dict[str, Any]:
         "suggestions": [_redact_error_str(s) for s in suggestions],
     }
     if docs_url:
-        fields["docs_url"] = docs_url
+        fields["docs_url"] = _redact_error_str(docs_url)
     if not is_typed_forge_error(exc):
         fields["exception"] = type(exc).__name__
     return fields
