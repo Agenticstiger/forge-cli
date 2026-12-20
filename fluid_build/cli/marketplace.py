@@ -256,7 +256,8 @@ def _marketplace_error_text(exc: BaseException) -> str:
     response = getattr(exc, "response", None)
     status_code = getattr(response, "status_code", None)
     if status_code:
-        body = str(getattr(response, "text", "") or "").strip()
+        # Masked before it is cut: a registered value that straddles the cut leaves no prefix.
+        body = _redact_error_str(str(getattr(response, "text", "") or "").strip())
         detail = f": {body[:200]}" if body else ""
         return f"Marketplace API returned HTTP {status_code}{detail}"
 

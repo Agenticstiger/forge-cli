@@ -256,5 +256,64 @@ def _walk_mapping(value: Dict[Any, Any], mask: Mask) -> Dict[Any, Any]:
             while f"{base} ({count})" in out:
                 count += 1
             shown, next_suffix[base] = f"{base} ({count})", count + 1
+        if _is_credential_field(key, item):
+            out[shown] = _MARKER
+            continue
         out[shown] = _walk(item, mask, key if isinstance(key, str) else None)
     return out
+
+
+#: What a string under a credential-named key is replaced with: the redactor's own placeholder.
+_MARKER = "***REDACTED***"
+
+
+def _is_credential_field(key: Any, value: Any) -> bool:
+    """Whether ``value`` is a non-empty string under a key that names a credential.
+
+    The key is read as the redactor reads one (``redact_value`` masks by key), less the names
+    of an authentication mode or a person (``auth_mode``, ``author``). A number, a boolean, an
+    empty string and a mapping or a list (which is walked) are not, and neither is a field that
+    names a thing reports are joined on.
+    """
+    if not (isinstance(key, str) and isinstance(value, str) and value):
+        return False
+    if key in _IDENTITY_NAMES or key in _KIND_NAME_FIELDS or key in _POINTER_NAMES:
+        return False
+    from fluid_build.observability import secret_redactor as redactor
+
+    return (
+        redactor._is_sensitive_key(key)
+        and not redactor.is_auth_mode_key_name(key)
+        and not _names_a_thing(key)
+    )
+
+
+#: The last word of a key that says what its value is: a kind, a mode, a name, a reference, an
+#: identifier or a location (``authKind``, ``token_type``, ``secret_name``, ``password_file``).
+_DESCRIPTOR_WORDS = frozenset(
+    {
+        "kind",
+        "type",
+        "mode",
+        "name",
+        "names",
+        "ref",
+        "refs",
+        "id",
+        "ids",
+        "path",
+        "file",
+        "env",
+        "var",
+    }
+)
+_KEY_WORDS = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
+
+
+def _names_a_thing(key: str) -> bool:
+    """Whether ``key`` is the bare word ``key`` (an object key, a map key) or ends in a word
+    that says its value names or locates something rather than being a credential."""
+    if key.lower() == "key":
+        return True
+    words = _KEY_WORDS.findall(key)
+    return len(words) > 1 and words[-1].lower() in _DESCRIPTOR_WORDS

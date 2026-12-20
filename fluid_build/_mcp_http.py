@@ -387,7 +387,8 @@ class _AccessPathFilter(logging.Filter):
 
     uvicorn passes ``(client, method, full_path, http_version, status)`` as the arguments
     of the access record; ``full_path`` carries the raw query string. The filter rewrites
-    that argument, so the access line prints masked.
+    that argument, so the access line prints masked. A record whose arguments are of another
+    shape is masked as the rendered message, so no shape prints unmasked.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
@@ -395,13 +396,51 @@ class _AccessPathFilter(logging.Filter):
 
         args = record.args
         if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
-            # Each ``name=value`` pair of the query is masked on its own, so a masked value
-            # does not take the parameters after it along.
             path, sep, query = args[2].partition("?")
-            pairs = "&".join(redact_secret_text(pair) for pair in query.split("&"))
-            masked = redact_secret_text(path) + sep + pairs
+            masked = redact_secret_text(path) + sep + _masked_query(query)
             record.args = (*args[:2], masked, *args[3:])
+            return True
+        try:
+            rendered = record.getMessage()
+        except (TypeError, ValueError, KeyError):
+            rendered = f"{record.msg} {args}"
+        record.msg = redact_secret_text(rendered)
+        record.args = ()
         return True
+
+
+def _masked_query(query: str) -> str:
+    """``query`` with the value of each credential parameter masked.
+
+    A registered value is masked across the whole query first, so one that holds an ``&`` is
+    found (a short one, which is a common word as often as a secret, is left to the pairs). Each ``name=value`` pair is then read with its name percent-decoded
+    (``access%5Ftoken`` is ``access_token``) and masked on its own, so a masked value does not
+    take the parameters after it along. A piece with no ``=`` that follows a masked value is the
+    rest of a value that held an unencoded ``&``, and is masked with it.
+    """
+    from urllib.parse import unquote_plus
+
+    from fluid_build.observability.secret_redactor import (
+        _REDACTED,
+        is_sensitive_key_name,
+        redact_known_values,
+        redact_secret_text,
+    )
+
+    pairs = []
+    in_masked_value = False
+    for pair in redact_known_values(query, short_values=False).split("&"):
+        name, equals, _value = pair.partition("=")
+        if equals and is_sensitive_key_name(unquote_plus(name)):
+            pairs.append(f"{name}={_REDACTED}")
+            in_masked_value = True
+        elif not equals and in_masked_value:
+            pairs.append(_REDACTED)
+        else:
+            masked = redact_secret_text(pair)
+            pairs.append(masked)
+            in_masked_value = bool(equals) and masked != pair
+    return "&".join(pairs)
 
 
 def uvicorn_log_config() -> dict[str, Any]:

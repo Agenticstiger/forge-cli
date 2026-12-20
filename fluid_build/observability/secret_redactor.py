@@ -2204,23 +2204,19 @@ _TEMPLATE_PLACEHOLDER_RE = re.compile(
 def _mask_template(template: str) -> str:
     """Mask a log template while its ``%`` placeholders stay in place.
 
-    Each placeholder is swapped for a plain token, the text is masked, and the placeholders
-    are put back. A template whose masking would consume a placeholder (``password=%s``) is
-    kept as written: its arguments are masked by what they follow instead.
+    The template is split on its placeholders, each piece of literal text between them is
+    masked on its own, and the pieces are joined with the placeholders again. A registered
+    value or a ``key=value`` pair written into the template is masked, and ``password=%s`` keeps
+    its placeholder: the argument bound to it is masked by what it follows.
     """
     holders = _TEMPLATE_PLACEHOLDER_RE.findall(template)
     if not holders:
         return redact_secret_text(template)
-    tokens = [f"PHTOKEN{index}Z" for index in range(len(holders))]
-    parts = iter(tokens)
-    swapped = _TEMPLATE_PLACEHOLDER_RE.sub(lambda _m: next(parts), template)
-    masked = redact_secret_text(swapped)
-    if not all(token in masked for token in tokens):
-        return template
-    originals = iter(holders)
-    for token in tokens:
-        masked = masked.replace(token, next(originals), 1)
-    return masked
+    pieces = [redact_secret_text(piece) for piece in _TEMPLATE_PLACEHOLDER_RE.split(template)]
+    masked = [pieces[0]]
+    for holder, piece in zip(holders, pieces[1:], strict=True):
+        masked.extend((holder, piece))
+    return "".join(masked)
 
 
 class SecretRedactingFilter(logging.Filter):

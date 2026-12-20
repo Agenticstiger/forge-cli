@@ -68,6 +68,21 @@ def _status_word(status: Optional[str]) -> str:
     return _clip(f"status-{word}" if word in _OWN_WORDS else word, _STATUS_MAX)
 
 
+def _declared_id_is_safe(declared: Any) -> bool:
+    """Whether a declared id can be reported as written: not text, a plain identifier, or text
+    that holds neither a URL password nor a registered value."""
+    if not isinstance(declared, str):
+        return True
+    from fluid_build.observability.secret_redactor import redact_known_values
+    from fluid_build.util.masked_values import _is_plain_name, mask_url_passwords
+
+    return (
+        _is_plain_name(declared)
+        or mask_url_passwords(declared) == declared
+        and redact_known_values(declared, short_values=False) == declared
+    )
+
+
 def _held_statuses(provider: Any) -> Dict[str, Optional[str]]:
     """``{product id: status}`` for every product Entropy holds: one read of its list.
 
@@ -194,9 +209,13 @@ def run_status(args: Any, log: logging.Logger) -> int:
                 "summary": {"total": total, "active": active, "by_status": counts},
             }
         )
-        # The id is the key the report is joined on: it is written as the contract declares it.
+        # The id is the key the report is joined on: it is written as the contract declares it
+        # when it is a plain identifier, or when it holds no URL password and no registered
+        # value. Any other id stays masked.
         for masked_row, row in zip(document["products"], rows, strict=True):
-            masked_row["product_id"] = row["product_id"]
+            declared = row["product_id"]
+            if _declared_id_is_safe(declared):
+                masked_row["product_id"] = declared
         sys.stdout.write(json.dumps(document, indent=2) + "\n")
         sys.stdout.flush()
         return code

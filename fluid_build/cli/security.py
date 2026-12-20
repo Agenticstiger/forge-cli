@@ -749,7 +749,9 @@ class ProductionLogger:
                 for k, v in value.items()
             }
         if isinstance(value, (list, tuple)):
-            return type(value)(self._sanitize_value(v) for v in value)
+            items = [self._sanitize_value(v) for v in value]
+            # A namedtuple takes its fields as separate arguments.
+            return type(value)(*items) if hasattr(value, "_fields") else type(value)(items)
         if isinstance(value, str):
             from fluid_build.observability.secret_redactor import redact_secret_text
 
