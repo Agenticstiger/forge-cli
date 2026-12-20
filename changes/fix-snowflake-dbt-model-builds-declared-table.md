@@ -23,5 +23,7 @@
 
   A `$NAME` in a name is refused too, since apply fills in only `{{ env.NAME }}`. A table
   without grants or policies keeps dbt's own names in these cases, with a warning.
+  `fluid plan` and `fluid apply` show a notice for each name the first rule refuses, stating
+  the same rule, since a dbt project generated before builds another table.
 - A dbt project that defines its own `generate_schema_name` macro beside the generated one does
   not parse. Keep one of the two.

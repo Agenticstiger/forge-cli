@@ -544,14 +544,15 @@ def _first_unaddressable_part(location: Tuple[str, str, str]) -> Optional[Tuple[
 
 def _unaddressable_refusal(expose_id: str, part: str, text: str, problem: str) -> ValueError:
     """The refusal of a governed Snowflake table dbt cannot address by the name the module
-    creates."""
+    creates. The plan notice for the name states the same rule (``UNQUOTED_NAME_RULE``)."""
+    from fluid_build.iac.providers.snowflake_bindings import UNQUOTED_NAME_RULE
+
     return ValueError(
         f"exposes[{expose_id}] is a governed Snowflake table, but binding.location.{part} "
         f"{text!r} is a different object quoted and unquoted ({problem}): OpenTofu creates it "
         "quoted, exactly as written, and dbt writes names unquoted, which Snowflake reads in "
         "upper case, so dbt would build another table, without the table's grants and "
-        f"policies. Write the {part} with upper-case letters, digits, _ and $, starting with a "
-        "letter or _."
+        f"policies. Write the {part} with {UNQUOTED_NAME_RULE}."
     )
 
 
@@ -574,6 +575,8 @@ def _build_snowflake_table(
     when each part is an upper-case unquoted name (:func:`unquoted_name_problem`). Where one is
     not, a governed table is refused and another is warned about, and the model keeps dbt's
     own names. Returns whether the model was pinned."""
+    from fluid_build.iac.providers.snowflake_bindings import UNQUOTED_NAME_RULE
+
     unaddressable = _first_unaddressable_part(location)
     if unaddressable is not None:
         if governed:
@@ -584,12 +587,13 @@ def _build_snowflake_table(
             "different object quoted and unquoted (%s): OpenTofu creates it quoted, exactly "
             "as written, and dbt writes names unquoted, which Snowflake reads in upper case, "
             "so dbt builds another table than the one the module declares. Write the %s with "
-            "upper-case letters, digits, _ and $, starting with a letter or _.",
+            "%s.",
             expose_id,
             part,
             text,
             problem,
             part,
+            UNQUOTED_NAME_RULE,
         )
         return False
     try:

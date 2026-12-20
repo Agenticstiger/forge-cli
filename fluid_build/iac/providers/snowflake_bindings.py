@@ -565,6 +565,12 @@ def unquoted_name_problem(name: str) -> Optional[str]:
     return None
 
 
+#: How to write a name :func:`unquoted_name_problem` accepts. Generating a product's dbt
+#: project refuses a governed table's name that breaks it, and the plan notice for that name
+#: states the same rule, so both read this.
+UNQUOTED_NAME_RULE = "upper-case letters, digits, _ and $, starting with a letter or _"
+
+
 _PLAIN_COLUMN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 
 
