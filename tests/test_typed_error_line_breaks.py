@@ -11,8 +11,6 @@ say), or a key and its value on two lines, is masked as one.
 
 from __future__ import annotations
 
-import re
-
 import pytest
 
 from fluid_build._errors import FluidUserError
