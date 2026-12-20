@@ -30,12 +30,15 @@ secret itself.
 from __future__ import annotations
 
 import copy
+import datetime
+import decimal
 import logging
+import numbers
 import re
 import unicodedata
 from collections.abc import Mapping
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
-from urllib.parse import unquote
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from urllib.parse import unquote, unquote_plus
 
 LOG = logging.getLogger(__name__)
 
@@ -83,6 +86,48 @@ _KEY_SHAPED = re.compile(
 _MIN_TOKEN = 24
 #: What an id joins its words with: a vendor key that holds one of these is cut into pieces by it.
 _ID_SEPARATORS = re.compile(r"[._-]")
+#: Where the value of a URL parameter ends if no other parameter starts first.
+_WHITE_SPACE = re.compile(r"\s")
+#: What a sentence puts after a link: not part of the value of its last parameter.
+_PROSE_END = ".,;:!?)]}>\"'"
+#: A version, read as one word: up to three digits, a dot and up to three digits again, as often as
+#: it goes (``1.2.3``, ``v1.2.3``, ``10.0.0.1``).
+_VERSION_RUN = re.compile(r"[A-Za-z]?[0-9]{1,3}(?:\.[0-9]{1,3})*")
+#: A plain label is words of ASCII letters and digits, each joined to the next by one ``-``, ``_``,
+#: ``.``, ``/`` or space. A word of letters ends in at most three digits (``oauth2``, ``HS256``,
+#: ``x509``): a year or a long number glued to a word is a habit of passwords. (One set apart by a
+#: separator, ``Summer-2024``, reads as ``RFC-9068`` does and stays.) A word may open with digits
+#: (``90d``, ``2fa``, ``1password``) and never holds them inside its letters (``s3cr3t``,
+#: ``dXNlcjpodW50ZXIy``): a password or a token that mixes digits into its letters is no label.
+#: A ``%`` may end a number (``95%``), and twelve digits in a row are the most a word holds. The
+#: standard names that do hold digits otherwise are listed (``k8s``, ``argon2id``, ``A256GCM``,
+#: ``secp256k1``, ``poly1305``, ``SHA256withRSA``): a pattern that let a letter follow the digits
+#: would pass ``adm1n`` and ``r00t`` too.
+_LABEL_WORD = (
+    r"(?:(?i:k8s|argon2(?:id|i|d)|blake2[bs]|ed25519|ed448|es256k|poly1305|prime256v1"
+    r"|curve25519|x25519|x448|secp(?:256|384|521)[kr]1|a(?:128|192|256)(?:gcm|gcmkw|kw|cbc)"
+    r"|sha(?:1|224|256|384|512)with(?:rsa|ecdsa|dsa))"
+    r"|[A-Za-z]+[0-9]{0,3}|[0-9]{1,12}[A-Za-z]*%?)"
+)
+_LABEL = re.compile(_LABEL_WORD + r"(?:[-_. /]" + _LABEL_WORD + r")*")
+#: A number written as text: ``3600``, ``-1``, ``0.95``, ``1e-5``.
+_NUMBER_TEXT = re.compile(r"[-+]?[0-9]{1,12}(?:\.[0-9]{1,12})?(?:[eE][-+]?[0-9]{1,3})?")
+#: A duration written as ISO 8601 (``PT26H``, ``P30D``) or as a run of numbers and units
+#: (``1h30m``, ``72h0m0s``).
+_DURATION = re.compile(
+    r"P(?=[0-9T])(?:[0-9]{1,6}[YMWD])*(?:T(?:[0-9]{1,6}[HMS])+)?"
+    r"|(?:[0-9]{1,6}(?:ns|us|ms|s|m|h|d|w))+"
+)
+#: A date, a moment or a time of day (``2026-12-31``, ``2026-12-31T23:59:59Z``, ``12:30``).
+_MOMENT = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    r"(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,9})?)?(?:Z|[-+][0-9]{2}(?::?[0-9]{2})?)?)?"
+    r"|[0-9]{2}:[0-9]{2}(?::[0-9]{2})?"
+)
+#: The largest whole number a count, a size or a time is written as (64 bits).
+_MAX_INTEGER = 2**63
+#: The longest text read as a label: one names a kind, a source or a policy in a few words.
+_MAX_LABEL = 64
 #: A name in ``camelCase`` or ``PascalCase``: a word of lower case letters, then each further word
 #: starts with a capital that a lower case letter or a digit follows, and a word may end in digits
 #: (``awsS3Eu1Prod``, ``pagerDutyEventsV2``); a run of capitals may open it (``SMTPAlerts``). Each
@@ -274,16 +319,26 @@ def _signed_url(text: str) -> bool:
     token or a key (``X-Goog-Signature``, ``sig``, ``token``, ``key``), as a signed link does.
 
     A parameter name is read as a server reads it: percent-escapes decoded (``t%6fken`` is
-    ``token``) and compatibility forms folded, as in :func:`_key_is_internal`.
+    ``token``) and compatibility forms folded, as in :func:`_key_is_internal`. A parameter whose
+    name only describes a secret (``token_type``) holds a plain value (:func:`is_plain_value`), or
+    it carries one.
     """
     if not any(mark in text for mark in "?&;#") or not _looks_like_url(text):
         return False
-    from fluid_build.observability.secret_key_names import is_secret_key, plain_key
+    from fluid_build.observability.secret_key_names import describes_a_secret, is_secret_key
 
-    for name in _URL_PARAMETER.findall(text):
-        decoded = unquote(name)
-        for form in {name, decoded, unicodedata.normalize("NFKC", decoded), plain_key(decoded)}:
-            if form.lower() in _SIGNED_PARAMETERS or is_secret_key(form):
+    found = list(_URL_PARAMETER.finditer(text))
+    for index, parameter in enumerate(found):
+        forms = name_forms(parameter.group(1))
+        if any(form.lower() in _SIGNED_PARAMETERS or is_secret_key(form) for form in forms):
+            return True
+        if any(describes_a_secret(form) for form in forms):
+            # ``token_type=Bearer`` holds a plain value. A value is read up to white space or the
+            # next parameter, so a credential that holds a ``;``, ``&``, ``?`` or ``#`` is read
+            # whole, not by the plain word in front of the mark.
+            stop = found[index + 1].start() if index + 1 < len(found) else len(text)
+            raw = _WHITE_SPACE.split(text[parameter.end() : stop], 1)[0].rstrip(_PROSE_END)
+            if not is_plain_value(unquote_plus(raw)):
                 return True
     return False
 
@@ -500,6 +555,69 @@ def _reads_as_an_id(value: str) -> bool:
     return not (_key_shaped(joined) or _random_looking(joined, words))
 
 
+def _chains_digit_words(value: str) -> bool:
+    """Whether the value runs words that hold digits one after another like a card, an identity
+    number or a recovery code does: four or more in a row (``ab12-cd34-ef56-gh78``), or three of
+    them with nine digits in the ones made of digits alone (``123-45-6789``). ``-``, ``_``, ``/``,
+    space and a dot between words that are no version part the words; a version is one word."""
+    words = 0
+    digits = 0
+    for chunk in re.split(r"[-_ /]", value):
+        for word in [chunk] if _VERSION_RUN.fullmatch(chunk) else chunk.split("."):
+            if not any(char.isdigit() for char in word):
+                words = digits = 0
+                continue
+            words += 1
+            if word.isdigit():
+                digits += len(word)
+            if words >= 4 or (words >= 3 and digits >= 9):
+                return True
+    return False
+
+
+def is_plain_value(value: Any) -> bool:
+    """Whether ``value`` is what a key that only describes a secret (``auth_type``, ``pass_rate``,
+    ``token_count_source``) may hold in a published document: a flag, a number, a date, nothing, or
+    a plain label.
+
+    A label is a few words of letters and digits (``oauth``, ``HS256``, ``rotate-90d``, ``AWS
+    Secrets Manager``, ``95%``) that keep their digits at the end of a word and not inside it
+    (``s3cr3t``), that do not chain three words of digits (``1234-5678-9012``), and that do not
+    read as a key (:func:`_reads_as_an_id`). A number may be written as text (``-1``, ``0.95``), a
+    duration as ISO 8601 or as numbers and units (``PT26H``, ``1h30m``), and a date or a moment as
+    ISO 8601. A random token, a run of hex, an encoded credential, a password with a symbol in it,
+    a URL, a placeholder, a block and a list are not plain: the key's last word says what the value
+    is about, not that it holds no credential. A short password of one word and digits
+    (``hunter2``) cannot be told from ``oauth2`` by its shape, and neither can a secret of letters
+    alone or a number from a count.
+    """
+    if value is None or isinstance(
+        value, (float, datetime.date, datetime.time, datetime.timedelta)
+    ):
+        return True
+    if isinstance(value, decimal.Decimal):
+        return not value.is_finite() or value.copy_abs() < _MAX_INTEGER
+    if isinstance(
+        value, numbers.Rational
+    ):  # bool, int, Fraction and the integers of other libraries
+        return abs(value.numerator) < _MAX_INTEGER and value.denominator < _MAX_INTEGER
+    if isinstance(value, numbers.Real):
+        return True
+    if not isinstance(value, str):
+        return False
+    if not value:
+        return True
+    if len(value) > _MAX_LABEL:
+        return False
+    if any(form.fullmatch(value) for form in (_NUMBER_TEXT, _DURATION, _MOMENT)):
+        return True
+    return (
+        _LABEL.fullmatch(value) is not None
+        and not _chains_digit_words(value)
+        and _reads_as_an_id(value)
+    )
+
+
 def _is_route_connection_id(key: str, value: Any, path: Tuple[Any, ...]) -> bool:
     """Whether the entry is the ``connection`` of an alert route and holds a plain connection id:
     the one place the schema says ``connection`` names a connection instead of holding one, so the
@@ -535,6 +653,16 @@ def _is_connection_name(folded: str, value: Any) -> bool:
     return isinstance(value, (Mapping, list, tuple))
 
 
+def name_forms(key: str) -> Set[str]:
+    """``key`` as the rules that read a name by its words read it: as written, percent-decoded,
+    folded to its compatibility form, and in its plain form (:func:`plain_key`). A key spelled in
+    full-width letters reads as the plain one, so a full-width ``password`` is a password."""
+    from fluid_build.observability.secret_key_names import plain_key
+
+    decoded = unquote(key)
+    return {key, decoded, unicodedata.normalize("NFKC", decoded), plain_key(decoded)}
+
+
 def _key_is_internal(key: str, value: Any, path: Tuple[Any, ...] = ()) -> bool:
     """Whether the entry ``key: value``, found under the keys ``path``, names a secret, where one
     lives, or a connection block, or is a host with a user in it (:func:`holds_host_userinfo`).
@@ -542,20 +670,18 @@ def _key_is_internal(key: str, value: Any, path: Tuple[Any, ...] = ()) -> bool:
 
     The key-word rules are the ODPS sanitiser's: ``key`` alone (a stream's message key),
     ``authz`` and ``primaryKey`` name no secret, ``api_key`` and ``password`` do. The entries
-    of :data:`_NAMES_THAT_ARE_NOT_SECRETS` are the exceptions.
+    of :data:`_NAMES_THAT_ARE_NOT_SECRETS` are the exceptions. A key that only describes a secret
+    (``auth_type``) holds a plain value (:func:`is_plain_value`), or the entry is left out.
     """
     from fluid_build.observability.secret_key_names import (
         describes_a_secret,
         is_secret_key,
         is_secret_reference_key,
-        plain_key,
     )
 
     if holds_host_userinfo(key, value):
         return True
-    # Compatibility forms count as the plain one: a full-width ``ｐａｓｓｗｏｒｄ`` is a password.
-    decoded = unquote(key)
-    names = {key, decoded, unicodedata.normalize("NFKC", decoded), plain_key(decoded)}
+    names = name_forms(key)  # compatibility forms count as the plain one
     folded = _folded(key)
     connection = _is_connection_name(folded, value) and not _is_route_connection_id(
         key, value, path
@@ -565,9 +691,10 @@ def _key_is_internal(key: str, value: Any, path: Tuple[Any, ...] = ()) -> bool:
     exception = _NAMES_THAT_ARE_NOT_SECRETS.get(folded)
     if exception and isinstance(value, str) and exception.fullmatch(value):
         return False
-    if isinstance(value, (Mapping, list, tuple)) and any(describes_a_secret(n) for n in names):
-        # A key that describes a secret holds a flag, a count or a label: a block under one is
-        # left out whole, as before, since its keys may name a secret in a way no rule knows.
+    if any(describes_a_secret(n) for n in names) and not is_plain_value(value):
+        # A key that describes a secret holds a flag, a number, a date or a plain label. Anything
+        # else is left out: a random token or a password is no label, and a block or a list may
+        # name a secret in a way no rule knows.
         return True
     return any(is_secret_key(name) or is_secret_reference_key(name) for name in names)
 
@@ -589,12 +716,13 @@ _PAIR_VALUES = frozenset(
 _MAX_PAIR_CHECKS = 16
 
 
-def _secret_pair_values(mapping: Mapping[Any, Any]) -> List[Any]:
-    """The keys that hold the value of ``mapping`` when it is a name and a value and the entry it
-    states (``name: value``) is one :func:`_key_is_internal` leaves out: a name that is a secret,
-    or a host with a user. Empty when it is not."""
-    names = []
-    value_keys = []
+def pair_parts(mapping: Mapping[Any, Any]) -> Tuple[List[str], List[Any]]:
+    """The names and the keys of the values of ``mapping``, read as a ``{name, value}`` pair: the
+    text of every key that reads as a name key (``name``, ``property``, ``label``) and the keys
+    that read as value keys (``value``, ``default``, ``values``). Keys that read the same
+    (``value`` and ``VALUE``) are all read, so a harmless one cannot stand for the others."""
+    names: List[str] = []
+    value_keys: List[Any] = []
     for key, item in mapping.items():
         if not isinstance(key, str):
             continue
@@ -603,17 +731,34 @@ def _secret_pair_values(mapping: Mapping[Any, Any]) -> List[Any]:
             value_keys.append(key)
         elif folded in _PAIR_NAMES and isinstance(item, str):
             names.append(item)
+    return names, value_keys
+
+
+def _secret_pair_values(mapping: Mapping[Any, Any]) -> List[Any]:
+    """The keys that hold the value of ``mapping`` when it is a name and a value and the entry it
+    states (``name: value``) is one :func:`_key_is_internal` leaves out: a name that is a secret,
+    or a host with a user. Empty when it is not."""
+    names, value_keys = pair_parts(mapping)
     if not names or not value_keys:
         return []
     if len(names) * len(value_keys) > _MAX_PAIR_CHECKS:
-        # Not one pair: each name is read once, and a secret among them takes every value.
-        return value_keys if any(_key_is_internal(name, "") for name in set(names)) else []
+        # Not one pair: each name is read once. A secret among them takes every value, and so does
+        # a name that describes a secret when one of the values is no plain value.
+        from fluid_build.observability.secret_key_names import describes_a_secret
+
+        distinct = set(names)
+        if any(_key_is_internal(name, "") for name in distinct):
+            return value_keys
+        describing = any(describes_a_secret(form) for n in distinct for form in name_forms(n))
+        if describing and not all(is_plain_value(mapping[key]) for key in value_keys):
+            return value_keys
+        return []
     if any(_key_is_internal(name, mapping[key]) for name in names for key in value_keys):
         return value_keys
     return []
 
 
-def _is_custom_property(mapping: Mapping[Any, Any]) -> bool:
+def is_custom_property(mapping: Mapping[Any, Any]) -> bool:
     """Whether ``mapping`` is a custom property of a standard (ODCS, ODPS): a name, a value and at
     most a description, with no other key."""
     allowed = _PAIR_NAMES | _PAIR_VALUES | {"description"}
@@ -665,7 +810,7 @@ def _strip(value: Any, dropped: List[int], in_location: bool, path: Tuple[Any, .
             dropped[0] += 1
             # A custom property without its value is no custom property and goes whole; a
             # definition that holds a name and a value beside other keys keeps them.
-            if _is_custom_property(value):
+            if is_custom_property(value):
                 return DROP
         out: Dict[Any, Any] = {}
         for key, item in value.items():
@@ -1022,6 +1167,10 @@ __all__ = [
     "carried_passthrough",
     "holds_host_userinfo",
     "holds_location_userinfo",
+    "is_custom_property",
+    "is_plain_value",
+    "name_forms",
+    "pair_parts",
     "publishable",
     "report_left_out",
     "strip_internal",

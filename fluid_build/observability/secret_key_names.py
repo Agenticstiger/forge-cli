@@ -38,9 +38,11 @@ _SECRET_SEQUENCES = frozenset(
 #: A key whose last word is one of these says something about a secret (a flag, a count, a
 #: kind, a policy, where it comes from) and holds none: ``auth_required``, ``pass_rate``,
 #: ``token_count_source``, ``secrets_policy``, ``signature_required``. It is no secret key,
-#: whichever secret word it holds; a value that is a credential is still left out by the rules
-#: for values. Words that a secret itself ends in (``value``, ``data``, ``hash``, ``header``,
-#: ``string``, ``json``, ``file``) are not here.
+#: whichever secret word it holds, so it stays when it holds a flag, a number, a date or a plain
+#: label (``providers/_export_safety.is_plain_value``); anything else under it is left out, since
+#: the last word says what the value is about and not that it holds no credential. Words that a
+#: secret itself ends in (``value``, ``data``, ``hash``, ``header``, ``string``, ``json``,
+#: ``file``) are not here.
 _DESCRIBING_WORDS = frozenset(
     {
         # a flag
@@ -54,6 +56,9 @@ _DESCRIBING_WORDS = frozenset(
         "policy", "policies", "source", "strategy",
     }
 )  # fmt: skip
+#: The describing words that say a setting is on or off: a command-line flag that ends in one
+#: (``--auth-required``) is a switch and takes no value of its own.
+_FLAG_WORDS = frozenset({"required", "optional", "enabled", "disabled", "allowed", "supported"})
 #: A key whose last word is one of these names where a secret lives (``secretRefs``,
 #: ``password_env``, ``secretArn``), not the secret itself: it stays when its value is
 #: a reference, and goes when its value is a literal.
@@ -114,10 +119,18 @@ def is_secret_key(name: str) -> bool:
 def describes_a_secret(name: str) -> bool:
     """True when ``name`` holds a secret word but ends in a word that says something about a
     secret (``auth_required``, ``pass_rate``): :func:`is_secret_key` is False for it. Its value is
-    a flag, a count or a label, never a block, so a caller that finds a mapping or a list under
-    such a key keeps treating the key as a secret's."""
+    a flag, a count or a label, so a caller keeps the entry only when the value is a plain one
+    (``providers/_export_safety.is_plain_value``) and treats the key as a secret's otherwise: a
+    block, a list, a random token or a password under it is left out."""
     words = _key_words(name)
     return bool(words) and words[-1] in _DESCRIBING_WORDS and _words_name_a_secret(words)
+
+
+def describes_a_flag(name: str) -> bool:
+    """True when ``name`` describes a secret and ends in a word that says a setting is on or off
+    (``auth_required``, ``token_enabled``): a command-line flag of that name is a switch."""
+    words = _key_words(name)
+    return bool(words) and words[-1] in _FLAG_WORDS and _words_name_a_secret(words)
 
 
 def is_secret_reference_key(name: str) -> bool:
@@ -126,4 +139,10 @@ def is_secret_reference_key(name: str) -> bool:
     return len(words) > 1 and words[-1] in _REFERENCE_WORDS and _words_name_a_secret(words[:-1])
 
 
-__all__ = ["describes_a_secret", "is_secret_key", "is_secret_reference_key", "plain_key"]
+__all__ = [
+    "describes_a_flag",
+    "describes_a_secret",
+    "is_secret_key",
+    "is_secret_reference_key",
+    "plain_key",
+]

@@ -47,6 +47,8 @@ _SECRET_VALUES = (
     "lib-s3cret-0005",
     "lib-s3cret-0006",
     "lib-s3cret-0007",
+    "lib-s3cret-0008",
+    "lib-s3cret-0009",
 )
 # The names of the environment variables the contract's placeholders read.
 _ENV_NAMES = (
@@ -111,6 +113,9 @@ _CONTRACT: Dict[str, Any] = {
                 "properties": {
                     "password": "lib-s3cret-0003",  # pragma: allowlist secret
                     "api_key": "{{ secret.LIB_BINDING_TOKEN }}",
+                    # A key that only describes a secret holds a label, not a value like these.
+                    "token_provider": "lib-s3cret-0008",  # pragma: allowlist secret
+                    "api_key_source": "lib-s3cret-0009",  # pragma: allowlist secret
                 },
             },
             "contract": {
