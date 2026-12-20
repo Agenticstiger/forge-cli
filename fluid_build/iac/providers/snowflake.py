@@ -117,15 +117,32 @@ def _sf_type(raw: Any) -> str:
     return f"{base}({args})" if args else base
 
 
+#: The fix for a type Snowflake has no column type for and no hint is known for.
+_SF_UNMAPPED_FIX = (
+    "Declare a FLUID type with the same meaning (string, integer, float, decimal(p,s), "
+    "boolean, date, timestamp) instead."
+)
+
+
 def _sf_outcome(raw: Any) -> column_types.TypeOutcome:
-    """What ``raw`` becomes in a Snowflake table: refused when it is a decimal whose
-    arguments a NUMBER cannot take (``decimal(40,20)``, ``decimal(1;x)``), which would
-    otherwise go into the table's DDL; otherwise exactly :func:`_sf_type`."""
+    """What ``raw`` becomes in a Snowflake table: refused when it declares arguments its
+    Snowflake type cannot take (``decimal(40,20)``, ``decimal(1;x)``, ``varchar(0)``,
+    ``time(12)``: :func:`~fluid_build.util.type_table.argument_problem`), which would
+    otherwise go into the table's DDL or be dropped from it, and when the type table does
+    not map it (``bit``, ``interval``), which would otherwise be a VARCHAR; otherwise exactly
+    :func:`_sf_type`."""
     from ...util import type_table
 
-    problem = type_table.decimal_argument_problem(str(raw or "string"), "snowflake")
+    declared = str(raw or "string")
+    problem = type_table.argument_problem(declared, "snowflake")
     if problem is not None:
         return column_types.refused(*problem)
+    if not type_table.known_type(declared, "snowflake"):
+        hint = type_table.unmapped_hint(declared, "snowflake")
+        return column_types.refused(
+            "which Snowflake has no column type for",
+            f"Declare {hint}." if hint else _SF_UNMAPPED_FIX,
+        )
     return column_types.exact(_sf_type(raw))
 
 
@@ -169,9 +186,10 @@ def snowflake_tables(
 def validate_snowflake_column_types(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
     """``(errors, warnings)`` for what the emitter refuses for Snowflake bindings: the
     column types of its tables and the shape of each binding (``snowflake_bindings``). The
-    warnings name each column of an Iceberg table the module writes, in Snowflake's own
-    catalog, that is not written as declared. ``fluid validate`` runs this, so
-    ``generate iac`` finds nothing new."""
+    warnings name each column the module writes, other than as declared: of an Iceberg
+    table in Snowflake's own catalog, a declared length or a scale above 6 it does not
+    keep; a plain table's lossy columns are passed through the same way. ``fluid
+    validate`` runs this, so ``generate iac`` finds nothing new."""
     from .snowflake_bindings import binding_shape_findings
 
     errors: List[str] = []
@@ -180,9 +198,7 @@ def validate_snowflake_column_types(contract: Mapping[str, Any]) -> Tuple[List[s
         # Judged by its own binding, as the emitter judges it.
         iceberg = is_snowflake_cataloged(binding)
         refusal, warned = _sf_column_type_findings(expose, schema, iceberg=iceberg)
-        if iceberg:
-            # A declared length, or a scale above 6, that the Iceberg table does not keep.
-            lossy.extend(warned)
+        lossy.extend(warned)
         if refusal is not None:
             errors.append(f"{refusal} {' '.join(refusal.remediation)}".strip())
     refusals, warnings = binding_shape_findings(contract)
@@ -805,7 +821,7 @@ class SnowflakeIacPlugin:
                 continue  # not yet in state — this apply creates it
 
             declared = {
-                _fold_name(str(col.get("name"))): _fold_type(str(col.get("type") or ""))
+                _fold_name(str(col.get("name"))): _fold_type(_sf_type(col.get("type")))
                 for col in ((exposure.get("contract") or {}).get("schema") or [])
                 if col.get("name")
             }

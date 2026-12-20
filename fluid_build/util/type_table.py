@@ -31,13 +31,12 @@ extraction convention.
 
 Dialect spellings the schema admits (``int64``, ``float64``, ``datetime2``,
 ``varchar2`` ...) resolve through :data:`_DIALECT_ALIASES`, chained after
-:data:`_ALIASES`, on every table except Snowflake's and BigQuery's
-(:func:`_chains`). Snowflake keeps its mapping exactly as it was (one
-:data:`_ALIASES` step) until it has been checked against a real account;
-BigQuery's types come from its IaC emitter, and the few that emitter refuses
-keep the one step too. A spelling with no native type on an adapter (``bit``,
-``bignumeric`` off BigQuery, the geometry family on DuckDB and Databricks ...)
-stays unmapped: :func:`known_type` says so, and the dbt engine's
+:data:`_ALIASES`, on every table except BigQuery's (:func:`_chains`): BigQuery's
+types come from its IaC emitter, and the few that emitter refuses keep one
+:data:`_ALIASES` step. Snowflake's table follows the chain since its types were
+checked against a Snowflake account. A spelling with no native type on an adapter
+(``bit``, ``bignumeric`` off BigQuery, the geometry family on DuckDB and Databricks
+...) stays unmapped: :func:`known_type` says so, and the dbt engine's
 ``unmapped_column_types`` is what ``fluid validate`` refuses a build with.
 
 Beyond the canonical scalars the FLUID ``column.type`` schema explicitly
@@ -141,8 +140,9 @@ _SNOWFLAKE: Dict[str, str] = {
     "varbinary": "varbinary",
     "geography": "geography",
     "geometry": "geometry",
-    # Spellings the alias fold leaves to the varchar fallback. The Snowflake IaC
-    # emitter, which types through this table, wrote the first three as these types.
+    # Spellings one alias step left to the varchar fallback, before this table followed
+    # :data:`_DIALECT_ALIASES`; the Snowflake IaC emitter wrote the first three as these
+    # types. ``bytes`` needs its entry still: the alias fold would make it text.
     "int64": "number",
     "float64": "float",
     "bytes": "binary",
@@ -159,6 +159,14 @@ _SNOWFLAKE: Dict[str, str] = {
     # Snowflake has no MONEY, and a bare NUMBER is NUMBER(38,0), which drops the cents.
     # NUMBER(19,4) is SQL Server's MONEY.
     "money": "number(19,4)",
+    # Dialect spellings whose Snowflake type is not the one their alias names. Redshift's
+    # SUPER holds any JSON value, an array or a scalar too, so it is a VARIANT, as ``json``
+    # is. A BLOB holds bytes (the alias fold puts it with text). A geometry by another
+    # name, or one of its shapes, is a GEOMETRY.
+    "super": "variant",
+    "blob": "binary",
+    "geom": "geometry",
+    "point": "geometry",
 }
 
 _REDSHIFT: Dict[str, str] = {
@@ -338,7 +346,7 @@ _ALIASES: Dict[str, str] = {
 # follows either table until a key of the adapter's table is reached). Each
 # target is a spelling the adapter tables or :data:`_ALIASES` already end on,
 # so a fold never narrows: ``int64`` goes to ``bigint``, ``float64`` to
-# ``double``. Snowflake's lookups do not follow this table.
+# ``double``. BigQuery's lookups do not follow this table.
 _DIALECT_ALIASES: Dict[str, str] = {
     "int16": "smallint",
     "int32": "int",
@@ -434,6 +442,8 @@ _TIME_TYPES = frozenset(
         "timestamptz",
         "datetime",
         "datetime2",
+        "smalldatetime",
+        "timestampntz",
         "timestamp with time zone",
         "timestamp without time zone",
     }
@@ -467,8 +477,36 @@ _DECIMAL_LIMITS: Dict[str, Tuple[str, int, int]] = {
 _DECIMAL_DIGITS_FIX = "Declare decimal(p) or decimal(p,s) in digits, for example decimal(18,4)."
 
 
+class _ArgumentLimits(NamedTuple):
+    """What an adapter's length and time types take: a text length and a binary length from
+    1 to the longest, and from 0 to ``fractional_digits`` fractional-second digits."""
+
+    name: str
+    longest_text: int
+    longest_binary: int
+    fractional_digits: int
+
+
+# The adapters whose length and time limits are known, measured on an account: Snowflake's
+# VARCHAR takes a length from 1 to 134217728, its BINARY from 1 to 67108864, and its TIME and
+# TIMESTAMP types 0 to 9 fractional-second digits; outside those it refuses the DDL. On any
+# other adapter a length or a time keeps the rule :func:`_keeps_arguments` has always had.
+_ARGUMENT_LIMITS: Dict[str, _ArgumentLimits] = {
+    "snowflake": _ArgumentLimits("Snowflake", 134217728, 67108864, 9),
+}
+# The resolved types whose length is the binary one.
+_BINARY_TARGETS = frozenset({"binary", "varbinary"})
+
+
+def _key(name: str) -> str:
+    """The lookup key of a type name: lower case, its words single-spaced, as the schema's
+    pattern admits a multi-word name with any whitespace between them (``double  precision``,
+    ``timestamp\twith time zone``)."""
+    return " ".join(name.lower().split())
+
+
 def _argument_family(name: str) -> Optional[str]:
-    key = name.lower()
+    key = _key(name)
     return next((family for family, names in _ARGUMENT_FAMILIES if key in names), None)
 
 
@@ -490,7 +528,7 @@ def decimal_argument_problem(
     if not isinstance(fluid_type, str):
         return None
     base, args = split_parameterized(fluid_type)
-    if args is None or base.lower() not in _DECIMAL_TYPES:
+    if args is None or _key(base) not in _DECIMAL_TYPES:
         return None
     adapter_key = (adapter or "").lower()
     if adapter_key != "bigquery":  # the emitter's rule knows which of its types carry them
@@ -533,6 +571,71 @@ def _decimal_problem(base: str, args: str, adapter_key: str) -> Optional[Tuple[s
     return None
 
 
+def argument_problem(fluid_type: Any, adapter: Optional[str] = None) -> Optional[Tuple[str, str]]:
+    """``(why, fix)`` when ``fluid_type`` declares arguments ``adapter``'s type cannot take,
+    else ``None``.
+
+    A decimal is judged on every adapter (:func:`decimal_argument_problem`). A length and a
+    time's fractional-second digits are judged where the adapter's limits are known
+    (:data:`_ARGUMENT_LIMITS`): the argument must be in digits and within them, except a
+    length of ``max``. :func:`sql_type` drops such an argument or writes it as declared
+    (``time(12)`` as TIME, ``varchar(0)`` as VARCHAR, a length past the longest into the
+    DDL), so the dbt engine and the Snowflake emitter refuse it with this first. ``why``
+    completes a sentence such as "column 'note' is declared 'varchar(0)', ...".
+    """
+    problem = decimal_argument_problem(fluid_type, adapter)
+    if problem is not None or not isinstance(fluid_type, str):
+        return problem
+    limits = _ARGUMENT_LIMITS.get((adapter or "").lower())
+    base, args = split_parameterized(fluid_type)
+    if limits is None or args is None:
+        return None
+    resolved, adapter_key = _resolve(base, (adapter or "").lower())
+    family = _argument_family(base)
+    if family not in ("length", "time") or not _carries_arguments(base, resolved, adapter_key):
+        return None
+    if family == "length":
+        return _length_problem(args, resolved, limits)
+    return _time_problem(args, resolved, limits)
+
+
+def _length_problem(args: str, resolved: str, limits: _ArgumentLimits) -> Optional[Tuple[str, str]]:
+    """:func:`argument_problem` for a length: ``max``, or digits from 1 to the longest
+    text or binary length of the adapter's ``resolved`` type."""
+    if args.lower() == "max":
+        return None
+    binary = resolved in _BINARY_TARGETS
+    longest = limits.longest_binary if binary else limits.longest_text
+    fix = (
+        f"Declare a length from 1 to {longest} in digits, for example "
+        f"{'binary(16)' if binary else 'varchar(255)'}."
+    )
+    if not _DIGITS_RE.fullmatch(args):
+        return "whose argument is not one length in digits", fix
+    if not _within(args, 1, longest):
+        return f"whose length a {limits.name} {resolved.upper()} cannot hold", fix
+    return None
+
+
+def _time_problem(args: str, resolved: str, limits: _ArgumentLimits) -> Optional[Tuple[str, str]]:
+    """:func:`argument_problem` for a time or a timestamp: digits from 0 to the adapter's
+    most fractional-second digits."""
+    most = limits.fractional_digits
+    fix = f"Declare from 0 to {most} fractional-second digits, for example timestamp(6)."
+    if not _DIGITS_RE.fullmatch(args):
+        return "whose argument is not one count of fractional-second digits", fix
+    if not _within(args, 0, most):
+        return f"whose fractional-second digits a {limits.name} {resolved.upper()} cannot hold", fix
+    return None
+
+
+def _within(digits: str, low: int, high: int) -> bool:
+    """Whether the ASCII ``digits`` are a number from ``low`` to ``high``, read without
+    turning a long run of digits into an integer."""
+    significant = digits.lstrip("0") or "0"
+    return len(significant) <= len(str(high)) and low <= int(significant) <= high
+
+
 def _carries_arguments(base: str, resolved: str, adapter_key: str) -> bool:
     """Whether ``resolved`` takes the kind of arguments ``base`` declares on the adapter:
     both are of one family (a length, a precision and scale, fractional seconds), and
@@ -569,7 +672,7 @@ def _keeps_arguments(args: str, base: str, resolved: str, adapter_key: str) -> b
 # ``base(args)``: one level of parentheses, no nesting (no FLUID scalar
 # maps to a constructed type such as ``struct<...>``). The base is checked
 # here; :func:`split_type_params` steps over quoted ``enum`` levels.
-_BASE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_ ]*")
+_BASE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_ \t]*")
 
 
 def split_parameterized(fluid_type: str) -> Tuple[str, Optional[str]]:
@@ -634,7 +737,7 @@ def type_shape(fluid_type: Any) -> Optional[TypeShape]:
     if not isinstance(fluid_type, str) or not (fluid_type.isascii() and fluid_type.isprintable()):
         return None
     base, args = split_parameterized(fluid_type)
-    name = base.lower()
+    name = _key(base)
     if name in _EXACT_DECIMAL_TYPES:
         if args is None:
             return TypeShape("decimal")
@@ -654,17 +757,17 @@ def type_shape(fluid_type: Any) -> Optional[TypeShape]:
 
 
 def _chains(table: Mapping[str, str]) -> bool:
-    """Whether lookups in ``table`` follow :data:`_DIALECT_ALIASES`. Snowflake's do not
-    (held until it is checked against a real account), nor BigQuery's: :func:`sql_type`
-    asks its IaC emitter first, and what that emitter refuses keeps its old mapping."""
-    return table is not _SNOWFLAKE and table is not _BIGQUERY
+    """Whether lookups in ``table`` follow :data:`_DIALECT_ALIASES`. BigQuery's do not:
+    :func:`sql_type` asks its IaC emitter first, and what that emitter refuses keeps its
+    old mapping."""
+    return table is not _BIGQUERY
 
 
 def _walk(table: Mapping[str, str], key: str, chained: bool) -> Optional[str]:
     """The table's type for the lowercase ``key``: its own entry, else the entry of the
     alias it folds to. ``chained`` follows :data:`_ALIASES` then :data:`_DIALECT_ALIASES`
     until a key of the table matches (a visited set ends a cycle); otherwise one
-    :data:`_ALIASES` step, as Snowflake's and BigQuery's lookups still do."""
+    :data:`_ALIASES` step, as BigQuery's lookups still do."""
     if key in table:
         return table[key]
     if not chained:
@@ -684,7 +787,7 @@ def _walk(table: Mapping[str, str], key: str, chained: bool) -> Optional[str]:
 
 def _lookup(table: Mapping[str, str], base: str, fallback: str) -> str:
     """Resolve one base type against a table, then the alias fold."""
-    found = _walk(table, base.lower(), _chains(table))
+    found = _walk(table, _key(base), _chains(table))
     return fallback if found is None else found
 
 
@@ -750,8 +853,32 @@ def known_type(fluid_type: str, adapter: str) -> bool:
     """Whether ``adapter``'s table maps ``fluid_type``, rather than :func:`sql_type`
     falling back to the adapter's catch-all (``array<int>`` becomes ``string``)."""
     table = _ADAPTER_TABLES.get(adapter.lower())
-    key = split_parameterized(fluid_type)[0].lower()
+    key = _key(split_parameterized(fluid_type)[0])
     return table is not None and _walk(table, key, _chains(table)) is not None
+
+
+#: What holds the values of a spelling an adapter has no type for, named where it is refused,
+#: per adapter: on Snowflake a bit is a boolean in some engines and a string of bits in others,
+#: an interval has no column type, a decimal past 38 digits fits a NUMBER only when its values
+#: do, and a sketch is its bytes.
+_UNMAPPED_HINTS: Dict[str, Dict[str, str]] = {
+    "snowflake": {
+        "bit": "boolean for a true or false value, or binary for a string of bits",
+        "interval": "two columns that hold its start and end, or a number of seconds",
+        "bignumeric": "decimal(38,s) when every value fits in 38 digits, or string",
+        "hll": "binary, which holds a sketch's bytes",
+    },
+}
+
+
+def unmapped_hint(fluid_type: Any, adapter: Optional[str]) -> Optional[str]:
+    """A type to declare instead of ``fluid_type`` where ``adapter``'s table does not map it,
+    naming one that holds its values (``bit`` on Snowflake: boolean or binary), or ``None``
+    when no hint is known for the spelling on that adapter."""
+    if not isinstance(fluid_type, str):
+        return None
+    hints = _UNMAPPED_HINTS.get((adapter or "").lower(), {})
+    return hints.get(_key(split_parameterized(fluid_type)[0]))
 
 
 #: The adapters with a table of their own. :func:`sql_type` maps a type for any other
@@ -768,6 +895,6 @@ def fallback_type(adapter: str) -> str:
 #: Every spelling of an integer, which legitimately has scale 0 (the dbt engine's
 #: ``precision_warnings``).
 INTEGER_SPELLINGS = frozenset(
-    {"integer", "int16", "int32", "int64", "mediumint", "longint", "bigserial"}
+    {"integer", "int16", "int32", "int64", "mediumint", "longint", "bigserial", "year"}
     | {name for name, canonical in _ALIASES.items() if canonical == "integer"}
 )

@@ -96,13 +96,32 @@ def test_a_decimal_a_number_holds_is_written_as_before(declared, written):
     assert table["column"][0]["type"] == written == _sf_type(declared)
 
 
-def test_a_type_that_is_no_decimal_on_snowflake_still_drops_its_arguments():
-    """``bignumeric`` is text on Snowflake and ``money`` a fixed NUMBER(19,4): neither
-    carries the declared arguments, so neither is judged by them."""
+def test_money_drops_its_arguments_and_bignumeric_is_refused_whatever_they_are():
+    """``money`` is a fixed NUMBER(19,4): it carries no declared arguments, so it is not
+    judged by them. ``bignumeric`` has no Snowflake column type, so it is refused for that,
+    whatever its arguments, with the type to declare instead; it was written as text."""
+    errors, warnings = validate_snowflake_column_types(_contract("money(abc)"))
+    assert (errors, warnings) == ([], [])
+    [table] = get_iac_plugin("snowflake").emit(_contract("money(abc)"))["snowflake_table"].values()
+    assert [c["type"] for c in table["column"]] == ["NUMBER(19,4)"]
+
     contract = _contract("bignumeric(40,20)", "bignumeric(38,10)", "money(abc)")
-    assert validate_snowflake_column_types(contract) == ([], [])
-    [table] = get_iac_plugin("snowflake").emit(contract)["snowflake_table"].values()
-    assert [c["type"] for c in table["column"]] == ["VARCHAR", "VARCHAR", "NUMBER(19,4)"]
+    with pytest.raises(UnsupportedBindingError) as caught:
+        get_iac_plugin("snowflake").emit(contract)
+    refusal = caught.value
+    assert refusal.kind == "column-type"
+    assert "'c0' is declared 'bignumeric(40,20)', which Snowflake has no column type" in str(
+        refusal
+    )
+    assert "'c1' is declared 'bignumeric(38,10)', which Snowflake has no column type" in str(
+        refusal
+    )
+    assert "'c2'" not in str(refusal)
+    assert refusal.remediation == (
+        "Columns 'c0', 'c1': Declare decimal(38,s) when every value fits in 38 digits, or string.",
+    )
+    errors, _warnings = validate_snowflake_column_types(contract)
+    assert errors == [f"{refusal} {' '.join(refusal.remediation)}"]
 
 
 @pytest.mark.parametrize(

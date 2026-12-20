@@ -159,7 +159,7 @@ def _mart_skeleton(
     dbt_name(expose_id, "exposeId")
     for ref_name in staging_refs:
         dbt_name(ref_name, "consumes[].id")
-    _types.refuse_decimal_arguments(expose_id, schema_cols, adapter)
+    _types.refuse_type_arguments(expose_id, schema_cols, adapter)
     lines = [_HEADER, f"{{{{ config(materialized='table'{_catalog_arg(catalog)}) }}}}\n\n"]
 
     if schema_cols:
