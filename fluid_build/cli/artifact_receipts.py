@@ -266,13 +266,15 @@ class ReceiptBuilder:
         """Record the inputs that drove this run (template, domain, etc.).
 
         Keys with ``None`` values are skipped so the receipt stays tidy.
-        Values are stored as-is — callers are responsible for not passing
-        secrets.
+        Text values (a free-text ``context``, a ``provenance`` mapping) are
+        masked as a stored record is masked; ids and numbers stay as given.
         """
+        from fluid_build.util.masked_values import mask_stored
+
         for key, value in kwargs.items():
             if value is None:
                 continue
-            self._inputs[key] = value
+            self._inputs[key] = mask_stored(value)
 
     def merge_inputs(self, data: Mapping[str, Any]) -> None:
         """Merge a dict of inputs into the builder's input set."""

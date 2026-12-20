@@ -46,6 +46,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import uuid
 from datetime import datetime, timezone
@@ -121,6 +122,8 @@ def _git_remote_url(contract_dir: Path) -> Optional[str]:
         )
         if completed.returncode == 0:
             url = completed.stdout.strip()
+            # The recorded address names the repository only: ``user:password@`` is cut out.
+            url = re.sub(r"(://)[^/@\s]*@", r"\1", url)
             return url or None
     except (FileNotFoundError, PermissionError, subprocess.TimeoutExpired):
         pass

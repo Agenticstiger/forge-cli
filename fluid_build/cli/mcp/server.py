@@ -220,8 +220,9 @@ async def _dispatch_sync_tool(name: str, arguments: Dict[str, Any]) -> Dict[str,
         # Surface the refusal (which names the server flag to set) as the
         # SDK's ToolError; SDK 2.x would mask a bare RuntimeError.
         from fluid_build._mcp_compat import get_tool_error
+        from fluid_build.util.masked_values import mask_emitted
 
-        raise get_tool_error()(str(exc)) from exc
+        raise get_tool_error()(mask_emitted(str(exc))) from exc
 
 
 def _offload_hint(name: str, arguments: Dict[str, Any]) -> str:

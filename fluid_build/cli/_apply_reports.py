@@ -228,9 +228,10 @@ def _generate_json_report(
         "result": execution_result,
     }
 
+    from fluid_build.util.masked_values import mask_emitted
     from fluid_build.util.own_files import write_text
 
-    write_text(report_path, json.dumps(report_data, indent=2))
+    write_text(report_path, json.dumps(mask_emitted(report_data), indent=2))
 
 
 def _generate_markdown_report(

@@ -846,6 +846,10 @@ def instantiate_blueprint(args, logger: logging.Logger, api_url: str) -> int:
             logger.error("Blueprint instantiation failed: %s", message, exc_info=True)
             return 1
 
+    # What is shown and saved is one masked copy: a value that looks like a credential is
+    # replaced, every other value is written as it was.
+    contract = mask_emitted(contract)
+
     console.print("[green]✅ Contract generated successfully![/green]\n")
 
     # Show generated contract
