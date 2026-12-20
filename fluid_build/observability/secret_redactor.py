@@ -2201,6 +2201,9 @@ _TEMPLATE_PLACEHOLDER_RE = re.compile(
 )
 
 
+_TEMPLATE_KEY_TAIL_RE = re.compile(r"[A-Za-z0-9_.\-]+[ \t]*[=:][ \t]*$")
+
+
 def _mask_template(template: str) -> str:
     """Mask a log template while its ``%`` placeholders stay in place.
 
@@ -2212,10 +2215,19 @@ def _mask_template(template: str) -> str:
     holders = _TEMPLATE_PLACEHOLDER_RE.findall(template)
     if not holders:
         return redact_secret_text(template)
-    pieces = [redact_secret_text(piece) for piece in _TEMPLATE_PLACEHOLDER_RE.split(template)]
-    masked = [pieces[0]]
-    for holder, piece in zip(holders, pieces[1:], strict=True):
-        masked.extend((holder, piece))
+    raw_pieces = _TEMPLATE_PLACEHOLDER_RE.split(template)
+    masked: list[str] = []
+    for index, piece in enumerate(raw_pieces):
+        tail = ""
+        if index < len(holders):
+            # A ``key=`` or ``key:`` that directly precedes a placeholder is kept as written:
+            # the argument bound to it is masked by what it follows, so one marker is printed.
+            found = _TEMPLATE_KEY_TAIL_RE.search(piece)
+            if found:
+                piece, tail = piece[: found.start()], found.group(0)
+        masked.append(redact_secret_text(piece) + tail)
+        if index < len(holders):
+            masked.append(holders[index])
     return "".join(masked)
 
 

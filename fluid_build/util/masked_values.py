@@ -259,12 +259,26 @@ def _walk_mapping(value: Dict[Any, Any], mask: Mask) -> Dict[Any, Any]:
         if _is_credential_field(key, item):
             out[shown] = _MARKER
             continue
+        if isinstance(item, (list, tuple)) and _is_credential_key(key):
+            # A list of strings under a credential key holds credentials: each string is masked,
+            # the other items are walked as they are elsewhere.
+            items = [
+                _MARKER if _is_credential_value(entry) else _walk(entry, mask, key)
+                for entry in item
+            ]
+            out[shown] = items if isinstance(item, list) else tuple(items)
+            continue
         out[shown] = _walk(item, mask, key if isinstance(key, str) else None)
     return out
 
 
 #: What a string under a credential-named key is replaced with: the redactor's own placeholder.
 _MARKER = "***REDACTED***"
+
+
+def _is_credential_value(value: Any) -> bool:
+    """Whether ``value`` is a non-empty string."""
+    return isinstance(value, str) and bool(value)
 
 
 def _is_credential_field(key: Any, value: Any) -> bool:
@@ -275,7 +289,12 @@ def _is_credential_field(key: Any, value: Any) -> bool:
     empty string and a mapping or a list (which is walked) are not, and neither is a field that
     names a thing reports are joined on.
     """
-    if not (isinstance(key, str) and isinstance(value, str) and value):
+    return _is_credential_value(value) and _is_credential_key(key)
+
+
+def _is_credential_key(key: Any) -> bool:
+    """Whether ``key`` names a credential rather than a thing, a mode or a location."""
+    if not isinstance(key, str):
         return False
     if key in _IDENTITY_NAMES or key in _KIND_NAME_FIELDS or key in _POINTER_NAMES:
         return False
@@ -305,8 +324,23 @@ _DESCRIPTOR_WORDS = frozenset(
         "file",
         "env",
         "var",
+        # Where a credential is kept or how it is obtained. A URL value under such a key still
+        # has its password masked by its shape.
+        "store",
+        "url",
+        "uri",
+        "endpoint",
+        "source",
+        "provider",
+        "backend",
+        "method",
+        "scheme",
     }
 )
+#: Whole keys that name a mode or a party, not a credential.
+_DESCRIPTOR_KEYS = frozenset({"authentication", "authority", "tokenizer"})
+#: A last word ``id`` names a thing, except after one of these (``secret_id`` is a credential).
+_CREDENTIAL_ID_PREFIXES = frozenset({"secret", "password", "passwd"})
 _KEY_WORDS = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
 
 
@@ -315,5 +349,12 @@ def _names_a_thing(key: str) -> bool:
     that says its value names or locates something rather than being a credential."""
     if key.lower() == "key":
         return True
+    if key.lower() in _DESCRIPTOR_KEYS:
+        return True
     words = _KEY_WORDS.findall(key)
-    return len(words) > 1 and words[-1].lower() in _DESCRIPTOR_WORDS
+    if len(words) < 2:
+        return False
+    last = words[-1].lower()
+    if last == "id" and words[-2].lower() in _CREDENTIAL_ID_PREFIXES:
+        return False
+    return last in _DESCRIPTOR_WORDS
