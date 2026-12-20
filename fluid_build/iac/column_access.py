@@ -17,6 +17,10 @@ identities that may read column c", which each emitter writes in its own terms a
 
 The semantics, the same on both clouds:
 
+* A restriction names its columns, or selects them by tag: ``tag: pii`` covers every column
+  of the expose's schema whose ``tags`` hold ``pii``
+  (:mod:`fluid_build.policy.column_selection`). The tag is expanded here, once, so every
+  cloud protects exactly the columns a written-out list would.
 * A column named in any restriction is restricted.
 * ``deny``: the principal may not read the columns.
 * ``allow``: the columns are readable only by the principals an ``allow`` names
@@ -48,6 +52,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
+from ..policy.column_selection import ColumnSelectionError, selected_columns
 from .base import UnsupportedBindingError
 from .principals import AWS, aws_principal_key, principal_map, resolve_principal
 
@@ -142,7 +147,6 @@ def restrictions_for(
         if not isinstance(entry, Mapping):
             raise UnsupportedBindingError("column-restriction", f"{at} must be a mapping.", ())
         principal = entry.get("principal")
-        columns = entry.get("columns")
         access = str(entry.get("access") or "").strip().lower()
         if not isinstance(principal, str) or not principal.strip():
             raise UnsupportedBindingError(
@@ -150,16 +154,7 @@ def restrictions_for(
                 f"{at} names no principal, so there is no one to restrict.",
                 ("Set principal to the logical principal the restriction applies to.",),
             )
-        if (
-            not isinstance(columns, list)
-            or not columns
-            or not all(isinstance(c, str) and c for c in columns)
-        ):
-            raise UnsupportedBindingError(
-                "column-restriction",
-                f"{at} must list the columns it restricts.",
-                ("Set columns to one or more column names of this expose's schema.",),
-            )
+        columns = _selected_columns(exposure, entry, at)
         if access not in (ALLOW, DENY, MASK):
             raise UnsupportedBindingError(
                 "column-restriction",
@@ -199,6 +194,27 @@ def restrictions_for(
     if not rule_per_principal:
         _refuse_two_rules_for_a_column(out, where)
     return tuple(out)
+
+
+def _selected_columns(exposure: Mapping[str, Any], entry: Mapping[str, Any], at: str) -> List[str]:
+    """The columns a restriction covers: its ``columns``, or the ones its ``tag`` selects.
+
+    Exactly one of the two, read by :func:`~fluid_build.policy.column_selection.selected_columns`
+    (a tag must be a column tag word and select at least one column); anything else is refused.
+    """
+    if "columns" in entry and "tag" in entry:
+        raise UnsupportedBindingError(
+            "column-restriction",
+            f"{at} sets both columns and tag; a restriction selects its columns by either "
+            "columns or tag, so which columns it covers is never in doubt.",
+            ("Keep columns to name the columns, or tag to select every column carrying it.",),
+        )
+    try:
+        return list(selected_columns(exposure, entry))
+    except ColumnSelectionError as exc:
+        raise UnsupportedBindingError(
+            "column-restriction", f"{at} {exc.reason}.", (exc.fix,)
+        ) from None
 
 
 def _mask_rule(entry: Mapping[str, Any], access: str, at: str) -> Optional[str]:

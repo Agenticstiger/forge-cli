@@ -30,6 +30,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, Optional, Sequence, Set, Tuple
 
+from fluid_build.policy.column_selection import ColumnSelectionError, restriction_selections
 from fluid_build.providers._sql_safety import (
     names_duckdb_setting_reader,
     names_refused_duckdb_function,
@@ -621,18 +622,25 @@ class EngineDriver(ABC):
         gateway from dropping the column); Phase-2 will render the
         actual masking expression in the engine. This is safer than
         returning the raw value with a comment-only mask annotation.
+
+        A restriction may select its columns by tag (``tag: pii``): the columns of the
+        expose's schema whose ``tags`` hold the word. Every restriction is read, whatever its
+        access, and one whose columns cannot be told (a tag no column carries, a malformed
+        entry) raises :class:`~fluid_build.policy.column_selection.ColumnSelectionError`, so
+        the expose is not served rather than served with the columns left in.
         """
         restricted: Set[str] = set()
         policy = expose.get("policy") or {}
-        authz = policy.get("authz") or {}
-        for restriction in authz.get("columnRestrictions") or []:
-            if not isinstance(restriction, Mapping):
-                continue
-            if str(restriction.get("access") or "").lower() != "deny":
-                continue
-            for column in restriction.get("columns") or []:
-                if isinstance(column, str) and column:
-                    restricted.add(column)
+        try:
+            selections = restriction_selections(expose)
+        except ColumnSelectionError as exc:
+            raise ColumnSelectionError(
+                f"policy.authz.{exc.reason}; the expose is not served until it is fixed",
+                exc.fix,
+            ) from None
+        for restriction, columns in selections:
+            if str(restriction.get("access") or "").lower() == "deny":
+                restricted.update(columns)
         privacy = policy.get("privacy") or {}
         for masking_rule in privacy.get("masking") or []:
             if not isinstance(masking_rule, Mapping):

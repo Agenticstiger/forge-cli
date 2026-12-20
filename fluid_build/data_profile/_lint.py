@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
+from fluid_build.policy.column_selection import ColumnSelectionError, restriction_selections
 from fluid_build.util.iso_duration import iso_duration_seconds
 from fluid_build.util.ref_confinement import format_pointer
 
@@ -790,16 +791,26 @@ class _Expose:
 
         A ``deny`` or ``mask`` restriction keeps the column from every reader who is, or is
         inside, or contains, its principal; an ``allow`` keeps it from every reader not
-        wholly covered by the principals it names. Principals are compared as
+        wholly covered by the principals it names. A restriction that selects by tag covers
+        the source's columns whose tags hold the word; one whose columns cannot be told is
+        refused at ``profile.source``. Principals are compared as
         ``binding.principals`` maps them, the source's for a restriction and the profile's
         for a reader, so two spellings of one identity are one."""
         from fluid_build.providers._access_grants import ReaderRuleError
 
         source_policy = _mapping(self.source.get("policy"))
         self._masked(source_policy)
-        authz = _mapping(source_policy.get("authz"))
-        raw = authz.get("columnRestrictions")
-        if not isinstance(raw, list) or not raw:
+        try:
+            selections = restriction_selections(self.source)
+        except ColumnSelectionError as exc:
+            self.error(
+                ("profile", "source"),
+                f"the source's policy.authz.{exc.reason}, so which of its columns are kept "
+                "from a reader of this profile cannot be told",
+                exc.fix,
+            )
+            return
+        if not selections:
             return
         try:
             mapping: Optional[Mapping[str, Tuple[str, ...]]] = _principal_map(self.source)
@@ -807,12 +818,10 @@ class _Expose:
             mapping = None
         allowed: Dict[str, List[_Who]] = {}
         denied: Dict[str, List[_Who]] = {}
-        for restriction in raw:
-            if not isinstance(restriction, Mapping):
-                continue
+        for restriction, names in selections:
             target = allowed if restriction.get("access") == "allow" else denied
             who = _who(restriction.get("principal"), mapping or {})
-            for name in _strings(restriction.get("columns")):
+            for name in names:
                 target.setdefault(name, []).append(who)
         readers = None if mapping is None else self._readers()
         seen: Set[str] = set()

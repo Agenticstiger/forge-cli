@@ -20,9 +20,10 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ._common import iter_exposes
+from .column_selection import ColumnSelectionError, declared_restrictions, selected_columns
 
 logger = logging.getLogger(__name__)
 
@@ -284,6 +285,36 @@ class SchemaBasedPolicyEngine:
     # Access Control Policy Enforcement
     # ==========================================
 
+    def _restriction_columns(self, expose: Dict[str, Any], expose_id: Any) -> List[Tuple[str, ...]]:
+        """The columns each of the expose's column restrictions covers, a restriction that
+        selects by tag included. One whose columns cannot be told is an ERROR violation and
+        covers nothing further here: the violation fails the check."""
+        try:
+            entries = declared_restrictions(expose)
+        except ColumnSelectionError as exc:
+            self._restriction_violation(f"policy.authz.{exc.reason}", exc.fix, expose_id)
+            return []
+        out: List[Tuple[str, ...]] = []
+        for index, restriction in enumerate(entries):
+            try:
+                out.append(selected_columns(expose, restriction))
+            except ColumnSelectionError as exc:
+                self._restriction_violation(
+                    f"policy.authz.columnRestrictions[{index}] {exc.reason}", exc.fix, expose_id
+                )
+        return out
+
+    def _restriction_violation(self, message: str, remediation: str, expose_id: Any) -> None:
+        self._add_violation(
+            PolicyViolation(
+                category=PolicyCategory.ACCESS_CONTROL,
+                severity=PolicySeverity.ERROR,
+                message=message,
+                expose_id=expose_id,
+                remediation=remediation,
+            )
+        )
+
     def _enforce_access_control_policies(self) -> None:
         """Enforce authorization and access control policies"""
         logger.debug("Enforcing access control policies")
@@ -295,12 +326,11 @@ class SchemaBasedPolicyEngine:
             classification = policy.get("classification")
             schema = expose.get("contract", {}).get("schema", [])
 
-            # Check 1: Column restrictions must reference valid columns
+            # Check 1: Column restrictions must reference valid columns. A restriction may
+            # select its columns by tag; one whose columns cannot be told is a violation.
             schema_columns = {col["name"] for col in schema}
-            col_restrictions = authz.get("columnRestrictions", [])
-
-            for restriction in col_restrictions:
-                for col in restriction.get("columns", []):
+            for selected in self._restriction_columns(expose, expose_id):
+                for col in selected:
                     if col in schema_columns:
                         self._add_pass()
                     else:

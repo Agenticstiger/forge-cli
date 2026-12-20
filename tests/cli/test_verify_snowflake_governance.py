@@ -515,12 +515,22 @@ def test_the_owner_role_is_asked_about_as_a_quoted_name() -> None:
 
 @pytest.mark.parametrize(
     "policy",
-    ["x", {"authz": ["a"]}, {"authz": {"columnRestrictions": 5, "rowFilters": 5}}],
+    ["x", {"authz": ["a"]}, {"authz": {"columnRestrictions": {}, "rowFilters": 5}}],
 )
 def test_a_malformed_authz_block_declares_nothing_and_never_raises(policy: Any) -> None:
     contract = _with(exposes__0__policy=policy)
     dims = _dims(FakeSnowflake(), contract)
     assert "masking_policies" not in dims
+    assert "row_access_policy" not in dims
+
+
+def test_column_restrictions_that_cannot_be_read_fail_the_masking_check() -> None:
+    """Restrictions declared but not as a list protect columns no one can name, so the masking
+    check fails, never passes as if none were declared; it still raises nothing."""
+    contract = _with(exposes__0__policy={"authz": {"columnRestrictions": 5, "rowFilters": 5}})
+    dims = _dims(FakeSnowflake(), contract)
+    assert dims["masking_policies"]["status"] == "fail"
+    assert "columnRestrictions is not a list" in dims["masking_policies"]["message"]
     assert "row_access_policy" not in dims
 
 

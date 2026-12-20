@@ -17,7 +17,11 @@ longer declares:
 * ``policy.authz.columnRestrictions[]``: a masking policy per restricted column, applied
   through ``snowflake_table_column_masking_policy_application``. ``deny`` shows the column as
   NULL; ``mask`` shows it masked (``last_four``, ``first_four`` or ``nullify``). ``allow``
-  is refused: a policy names the roles it covers, never the ones it does not know.
+  is refused: a policy names the roles it covers, never the ones it does not know. A
+  restriction that selects its columns by tag (``tag: pii``) covers the expose's columns whose
+  ``tags`` hold the word, each with its own column policy as if listed; the policy is not
+  attached to the Snowflake tag, which every expose of the product shares and which would also
+  cover a column the tag reaches outside this expose.
 * ``policy.authz.rowFilters[]``: one row access policy per table, attached through the table's
   ``row_access_policy`` block. A reader no filter names reads every row, and a role that is
   in several filtered principals reads the union of their predicates.
