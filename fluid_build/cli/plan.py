@@ -431,6 +431,9 @@ def run(args, logger: logging.Logger) -> int:
         _note_local_masking(contract)
         _warn_unapplied_masking(contract)
         print_governance_notes(contract)
+        from fluid_build.cli._snowflake_build_role import build_role_notes
+
+        _print_notes(build_role_notes(contract))
 
         # --- --provider gate -------------------------------------------------
         # ``--provider`` reaches ``build_provider`` only on the legacy planner
