@@ -198,6 +198,20 @@ def _private_singer_config(config: Dict[str, Any], workdir: Path, name: str) -> 
         yield path
 
 
+def _write_private_log(path: Path, text: str) -> None:
+    """Write a child's stderr, masked, to a file only this user can read.
+
+    The file is replaced, never opened in place, so a file left with a wider mode by an earlier
+    run is not reused: the new one is created ``0o600`` from the start.
+    """
+    from fluid_build.util.masked_values import mask_stored
+
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(mask_stored(text))
+
+
 def _singer_env() -> Dict[str, str]:
     """This process's environment for a Singer tap or target: one for Snowflake signs in with
     snowflake-connector-python, so the connector's cloud platform probe is off
@@ -293,7 +307,7 @@ def discover_tap_catalog(
         # We dump the full stderr to a sibling file so the user can
         # inspect it without fighting structured-logging truncation.
         try:
-            (workdir / "tap_discover_stderr.log").write_text(proc.stderr or "", encoding="utf-8")
+            _write_private_log(workdir / "tap_discover_stderr.log", proc.stderr or "")
         except Exception:  # noqa: BLE001
             pass
         LOG.warning(
@@ -487,7 +501,7 @@ def invoke_target(
     # without re-piping. Mirrors the tap-side ``tap_discover_stderr.log``
     # convention so support paths look the same for both halves.
     if stderr:
-        (workdir / "target_stderr.log").write_text(stderr, encoding="utf-8")
+        _write_private_log(workdir / "target_stderr.log", stderr)
 
     return {"exit_code": proc.returncode, "stderr": stderr}
 

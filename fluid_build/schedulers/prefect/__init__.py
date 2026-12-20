@@ -288,10 +288,13 @@ def {name}():
     return True'''
 
     action_line = py_str_literal("Action: " + action)
-    params_line = py_str_literal(f"Params: {params!r}")
+    # The run log names the parameters and never prints their values.
+    params_line = py_str_literal("Params: " + ", ".join(sorted(map(str, params))))
+    params_value = py_str_literal(repr(params))
     return f'''@task(retries=2, retry_delay_seconds=30)
 def {name}():
     """Generic task: {doc_action}"""
+    declared_params = {params_value}
     logger.info({action_line})
     logger.info({params_line})
     return True'''

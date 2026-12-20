@@ -271,10 +271,14 @@ def write_audit_event(
     timestamp = now.strftime("%Y%m%dT%H%M%SZ")
     suffix = _next_audit_suffix()
     path = base / f"{timestamp}_{suffix}_{event}.json"
+    # The one sink every copy reads: the file, the store mirror and the webhook copy all carry
+    # the masked payload. Ids and event names stay as written.
+    from fluid_build.util.masked_values import mask_stored
+
     document = {
         "event": event,
         "timestamp_utc": now.isoformat(),
-        "payload": payload,
+        "payload": mask_stored(payload),
     }
     # Atomic write: stage to a sibling temp file then rename so a
     # crash mid-write can't leave a half-written audit document.
