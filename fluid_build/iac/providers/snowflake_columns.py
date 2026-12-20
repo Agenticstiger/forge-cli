@@ -50,6 +50,8 @@ def _restricted_columns(exposure: Mapping[str, Any]) -> List[str]:
             out.extend(selected_columns(exposure, rule))
             continue
         except ColumnSelectionError:
+            # The emitter refuses this entry (column_access.restrictions_for), so no module is
+            # written for it: only the names its ``columns`` writes are read here.
             pass
         columns = rule.get("columns") if isinstance(rule, Mapping) else None
         if isinstance(columns, (list, tuple)):
