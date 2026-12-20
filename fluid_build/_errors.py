@@ -185,18 +185,35 @@ class FluidUserError(Exception):
         return spell(self.what)
 
     def as_json(self) -> str:
-        return json.dumps(
-            {
-                "code": self.code,
-                "what": self.what,
-                "where": self.where,
-                "why": self.why,
-                "fix": self.fix,
-                "doc": self.doc,
-                "extras": self.extras,
-            },
-            sort_keys=True,
-        )
+        """The error as a JSON document: ``code``, ``what``, ``where``, ``why``, ``fix``, ``doc``
+        and ``extras``, every string in it masked with the redactor the console uses (the values
+        the process holds as secrets, and ``key=value`` shapes), ``extras`` however deep they
+        nest, and the keys of its mappings too. The error keeps its raw fields."""
+        from .observability.secret_redactor import redact_secret_text, redact_value
+
+        def keyed(value: Any) -> Any:
+            """``value`` with the text of each key of a mapping masked as its values are."""
+            if isinstance(value, dict):
+                return {
+                    (redact_secret_text(k, short_values=False) if isinstance(k, str) else k): keyed(
+                        v
+                    )
+                    for k, v in value.items()
+                }
+            if isinstance(value, (list, tuple)):
+                return [keyed(item) for item in value]
+            return value
+
+        document = {
+            "code": self.code,
+            "what": self.what,
+            "where": self.where,
+            "why": self.why,
+            "fix": self.fix,
+            "doc": self.doc,
+            "extras": self.extras,
+        }
+        return json.dumps(keyed(redact_value(document, short_values=False)), sort_keys=True)
 
     def render(self, *, color: bool = True) -> str:
         """Render to a string suitable for human consumption.
