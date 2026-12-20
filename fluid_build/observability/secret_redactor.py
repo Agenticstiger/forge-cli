@@ -89,7 +89,10 @@ _SENSITIVE_KEY_PARTS = (
     # Bare ``auth`` — a dict key literally named ``auth`` carries the
     # credential (e.g. a ``Basic <base64>`` header value). Symmetric with the
     # Snowflake twin's exact-match ``"auth"`` in SENSITIVE_KEYS. Substring
-    # matching also (harmlessly) covers ``oauth``/``authorization`` here.
+    # matching also covers ``oauth``/``authorization``, and ``authn``, ``authz``
+    # and ``author``, whose values are modes and names: a value under one is
+    # masked where it stands, but the literal registry leaves it out
+    # (``_names_auth_mode``), since a literal is masked wherever its letters appear.
     "auth",
     "auth_token",
     "authorization",
@@ -160,6 +163,59 @@ _AMBIGUOUS_KEY_NAMES = frozenset({"key", "sig"})
 # and ``key=value`` rules mask with the host kept, which an operator needs to read.
 _SENSITIVE_KEY_WORDS = frozenset({"pass", "pw", "salt"})
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]")
+# Words that start with ``auth`` and name a MODE or a person, not a credential: ``authn`` and
+# ``authz`` (a contract's authentication and authorization modes: ``custom``, ``none``, ``iam``,
+# ``jwt``, ...), ``authenticator`` (a driver's mode: ``externalbrowser``), and ``author`` with
+# ``authority`` and their kin. ``authorization`` and ``authentication`` are not among them: either
+# can hold a credential (a header), and ``authorization`` has a part of its own above. A key is a
+# mode key only when such a word is its LAST word: ``authn`` and ``snowflake_authenticator`` are
+# modes, ``authn_data``, ``authentication_header`` and ``okta_authn_cookie`` hold what they
+# name. Adapted from gitleaks, whose generic-api-key rule keeps ``auth`` as a keyword and then
+# rejects a match that holds ``author``.
+_AUTH_MODE_WORD_RE = re.compile(
+    r"authn|authz|authenticator|author(?:s|ed|ing|ity|ities|itative|i[sz](?:e[ds]?|er|ing))?"
+)
+# ``auth``, ``oauth`` and their kin, followed by one of the qualifiers below as the LAST two words
+# of a key, name a mode too: ``auth_type``, ``authMode``, ``oauth_flow``, ``rest.auth.type``,
+# ``authorization_type``.
+_AUTH_WORDS = frozenset(
+    {
+        "auth",
+        "authn",
+        "authz",
+        "authentication",
+        "authorization",
+        "authorisation",
+        "oauth",
+        "oauth2",
+    }
+)
+_AUTH_MODE_QUALIFIERS = frozenset(
+    {"flow", "kind", "method", "mode", "provider", "scheme", "strategy", "type"}
+)
+# Words that name a credential although the key list above does not: a key that ends in a mode
+# word after one of them (``creds_authn``, ``otp_authn``, ``cookie_authn``) is registered as before.
+_AUTH_SCOPE_CREDENTIAL_WORDS = frozenset(
+    {
+        "bearer",
+        "cookie",
+        "cookies",
+        "cred",
+        "creds",
+        "hmac",
+        "otp",
+        "passcode",
+        "priv",
+        "private",
+        "sas",
+        "session",
+        "signature",
+        "totp",
+    }
+)
+# A capital that starts a word of two or more letters (``authType``), not a one-letter suffix
+# (``authN``).
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z][a-z])")
 # A JWT, JWS or JWE in compact form (RFC 7519, RFC 7515 §7.1, RFC 7516 §7.1):
 # base64url segments joined by ``.``, the first of them the protected header, a JSON
 # object. Every JOSE library writes that object as ``{"``, which base64url-encodes to
@@ -902,8 +958,10 @@ def register_secrets_from_payload(payload: Any, *, max_depth: int = 12) -> int:
 
 # Env harvesting is governed by an ALLOWLIST of name suffixes, deliberately
 # NOT by ``_is_sensitive_key``. That predicate is a substring matcher tuned for
-# mapping keys inside a payload, where over-matching only costs a redundant
-# mask. Applied to the environment it over-collects badly, and every
+# mapping keys inside a payload, where over-matching costs a redundant mask
+# where the value stands (the literal registry leaves out the keys that only
+# name a mode, ``_names_auth_mode``). Applied to the environment it
+# over-collects badly, and every
 # over-collection registers a NON-secret literal that is then masked everywhere
 # it appears. Measured on a real shell during this fix:
 #
@@ -1703,13 +1761,41 @@ def _mask_value_after(match: "re.Match[str]", head: str, mark: str) -> str:
     return f"{match.group(head)}{match.group('sep')}{quote}{mark}{quote}"
 
 
+def _names_auth_mode(key: Any) -> bool:
+    """Whether ``key`` names an authentication mode or a person, not a credential: its LAST
+    word is one of :data:`_AUTH_MODE_WORD_RE` (``authn``, ``snowflake_authenticator``,
+    ``author``), or its last two are an auth word and a qualifier (``auth_type``,
+    ``rest.auth.type``), and the words before them are not credential-shaped. A key that goes
+    on after the mode word (``authn_data``, ``authentication_header``, ``okta_authn_cookie``,
+    ``authenticator_creds``) holds what its last word names, so it is not one, and neither is a
+    key with a letter outside ASCII once the invisible characters are gone: it is read as
+    written. Fail-safe by construction: a key this does not recognise is registered as before."""
+    if not isinstance(key, str):
+        return False
+    key = _INVISIBLE_RE.sub("", key)
+    if not key.isascii():
+        return False
+    words = [w for w in _NON_ALNUM_RE.split(_CAMEL_BOUNDARY_RE.sub("_", key).lower()) if w]
+    if len(words) >= 2 and words[-1] in _AUTH_MODE_QUALIFIERS and words[-2] in _AUTH_WORDS:
+        scope = words[:-2]
+    elif words and _AUTH_MODE_WORD_RE.fullmatch(words[-1]):
+        scope = words[:-1]
+    else:
+        return False
+    return _AUTH_SCOPE_CREDENTIAL_WORDS.isdisjoint(scope) and not _is_sensitive_key("_".join(scope))
+
+
 def _is_secret_holding_key(key: Any) -> bool:
     """A credential-shaped key whose value is a secret to register as a literal: not a bare
     ``key`` or ``sig``, which hold an identifier as often as a secret (they are masked where
-    they stand, not everywhere their value appears)."""
+    they stand, not everywhere their value appears), and not a mode key (``authn``,
+    ``auth_type``, ``author``: see :func:`_names_auth_mode`), whose value is a word of ordinary
+    text that would be masked wherever its letters appear (``custom`` inside ``customer``)."""
     if not _is_sensitive_key(key):
         return False
-    return _NON_ALNUM_RE.sub("", str(key).lower()) not in _AMBIGUOUS_KEY_NAMES
+    if _NON_ALNUM_RE.sub("", str(key).lower()) in _AMBIGUOUS_KEY_NAMES:
+        return False
+    return not is_auth_mode_key_name(key)
 
 
 #: Variables the operator keeps for a masking or distortion rule: its salt, key or secret
@@ -1747,6 +1833,24 @@ def is_sensitive_key_name(name: str) -> bool:
     return _is_sensitive_key(name) or str(name).lower().replace("-", "_").startswith(
         _OPERATOR_SECRET_PREFIXES
     )
+
+
+def is_auth_mode_key_name(name: str) -> bool:
+    """Public predicate: True when ``name`` looks credential-shaped only because it names an
+    authentication mode or a person (``authn``, ``AUTH_MODE``, ``AUTHOR``,
+    ``SNOWFLAKE_AUTHENTICATOR``). Its value is an enumerated mode or a name, not a secret, so a
+    caller that registers values by key name for exact-match masking leaves it out. A key that
+    goes on after the mode word (``authn_data``, ``AUTHENTICATION_HEADER``) or carries a
+    credential word (``authn_secret``, ``AUTH_TOKEN``) is not one, and neither is a name in an
+    operator namespace (``FLUID_PII_*``, ``FLUID_DISTORTION_*``): those are the operator's
+    whatever their last word is."""
+    operator = (
+        _INVISIBLE_RE.sub("", str(name))
+        .lower()
+        .replace("-", "_")
+        .startswith(_OPERATOR_SECRET_PREFIXES)
+    )
+    return _names_auth_mode(name) and not operator
 
 
 # Command-line flags that carry a credential, and the cleaning of a command line (
