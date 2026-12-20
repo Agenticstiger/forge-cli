@@ -227,10 +227,12 @@ def lower_case_name_notices(contract: Mapping[str, Any]) -> List[str]:
     A notice only: such objects exist in deployed accounts, and folding the name would
     replace them. A database or schema the product only references gets none, nor does a view
     the module does not create (one with no statement), a name made only of a placeholder, or
-    one that cannot be quoted at all (refused).
+    one that cannot be quoted at all (refused). A line names the part and the reason, never the
+    name: the plan reads the contract with each ``{{ env.NAME }}`` filled in, and a value from
+    the environment is not the contract's text.
 
     A table the module puts grants or policies on, in a product with a dbt build on Snowflake
-    (:func:`_builds_dbt_on_snowflake`), is the exception: generating the dbt project refuses
+    (:func:`_dbt_builds_on_snowflake`) that writes it, is the exception: generating the dbt project refuses
     each such name of it, referenced or not, so its lines state that refusal and its rule
     (:func:`_dbt_refusal_notices`). They show for a dbt project generated before too, which
     builds another table."""
@@ -238,11 +240,15 @@ def lower_case_name_notices(contract: Mapping[str, Any]) -> List[str]:
         resolution: Optional[Any] = packaging.resolve_packaging(contract)
     except (packaging.PackagingError, AttributeError, TypeError, ValueError):
         resolution = None  # apply refuses it with its own reason
-    dbt_on_snowflake = _builds_dbt_on_snowflake(contract)
+    dbt_builds = _dbt_builds_on_snowflake(contract)
     notices: List[str] = []
     for index, exposure in _snowflake_exposes(contract):
         expose_id = _expose_id(exposure)
-        refused = _dbt_refusal_notices(contract, exposure, index) if dbt_on_snowflake else None
+        refused = (
+            _dbt_refusal_notices(contract, exposure, index)
+            if _written_by_any(contract, dbt_builds, expose_id)
+            else None
+        )
         if refused is not None:
             notices.extend(refused)
             continue
@@ -267,27 +273,39 @@ def lower_case_name_notices(contract: Mapping[str, Any]) -> List[str]:
             problem = unquoted_name_problem(name)
             if problem is not None:
                 notices.append(
-                    f"expose {expose_id or '?'}: the {kind} name '{name}' is a different object "
-                    f"quoted and unquoted ({problem}). The module creates it quoted, as written, "
-                    f"so a dbt build or an unquoted client reaches the upper-case name, another "
+                    f"expose {expose_id or '?'}: the {kind} name is a different object quoted "
+                    f"and unquoted ({problem}). The module creates it quoted, as written, so a "
+                    f"dbt build or an unquoted client reaches the upper-case name, another "
                     f"object, or none when the name cannot be written unquoted."
                 )
     return notices
 
 
-def _builds_dbt_on_snowflake(contract: Mapping[str, Any]) -> bool:
-    """Whether a build of ``contract`` is a dbt project on Snowflake: a ``dbt`` or
-    ``dbt-<adapter>`` engine whose generated project targets Snowflake, read as the dbt engine
-    reads it (:func:`~fluid_build.util.dbt_engine.adapter_for_build`)."""
+def _dbt_builds_on_snowflake(contract: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    """The builds of ``contract`` that are dbt projects on Snowflake, as ``fluid generate
+    transformation`` reads them: a ``dbt`` or ``dbt-<adapter>`` engine, or none (the schema's
+    default is ``dbt``), whose generated project targets Snowflake
+    (:func:`~fluid_build.util.dbt_engine.adapter_for_build`)."""
     from fluid_build.util.dbt_engine import adapter_for_build, is_dbt_engine
 
     builds = contract.get("builds") if isinstance(contract, Mapping) else None
-    return isinstance(builds, list) and any(
-        isinstance(build, Mapping)
-        and is_dbt_engine(build.get("engine"))
+    return [
+        build
+        for build in (builds if isinstance(builds, list) else [])
+        if isinstance(build, Mapping)
+        and is_dbt_engine(build.get("engine") or "dbt")
         and adapter_for_build(build, contract) == "snowflake"
-        for build in builds
-    )
+    ]
+
+
+def _written_by_any(
+    contract: Mapping[str, Any], builds: List[Mapping[str, Any]], expose_id: Optional[str]
+) -> bool:
+    """Whether one of ``builds`` writes the expose: generating a project refuses only the
+    tables its build writes (``snowflake_platform.build_writes``)."""
+    from .snowflake_platform import build_writes
+
+    return any(build_writes(contract, build, expose_id) for build in builds)
 
 
 def _dbt_refusal_notices(
@@ -296,7 +314,12 @@ def _dbt_refusal_notices(
     """The lines for a table the module governs (grants, masking policies, row filters) in a
     product with a dbt build on Snowflake: one for each name that generating the dbt project
     refuses (``engines/dbt/schema_yml.py``), with the rule that refusal states, the parts read
-    as it reads them. ``None`` when the expose is no table the module governs."""
+    as it reads them. ``None`` when the expose is no table the module governs.
+
+    The plan reads the contract with each ``{{ env.NAME }}`` filled in, so a line names the
+    part and the reason, never the name: one written as a placeholder is not the contract's
+    text, and generating the project cannot see its value. The dbt build of a project generated
+    now stops on such a value instead (the run-time check ``schema_yml`` writes)."""
     from .snowflake_platform import declared_snowflake_table, governs_snowflake_table
 
     try:
@@ -306,18 +329,20 @@ def _dbt_refusal_notices(
     if declared is None or not governs_snowflake_table(contract, exposure, index):
         return None
     loc = _location(exposure)
+    relation = "table" if loc.get("table") else "view"
     names = (loc.get("database"), loc.get("schema"), loc.get("table") or loc.get("view"))
     lines: List[str] = []
-    for part, name in zip(("database", "schema", "table"), names, strict=True):
+    for part, name in zip(("database", "schema", relation), names, strict=True):
         if not isinstance(name, str) or not name or identifier_problem(name) is not None:
             continue
         problem = unquoted_name_problem(name)
         if problem is not None:
             lines.append(
                 f"expose {_expose_id(exposure) or '?'}: generating this product's dbt project "
-                f"is refused until the {part} '{name}' is written with {UNQUOTED_NAME_RULE} "
-                f"({problem}). The module creates it quoted, as written, and dbt writes it "
-                "unquoted, which Snowflake reads in upper case, so a dbt project generated "
-                "before builds another table, without this table's grants and policies."
+                f"is refused until the {part} name is written with {UNQUOTED_NAME_RULE} "
+                f"({problem}); a value an {{{{ env.NAME }}}} placeholder fills in stops the dbt "
+                "build instead. The module creates the name quoted, and dbt writes it unquoted, "
+                "which Snowflake reads in upper case, so a dbt project generated before builds "
+                "another table, without this table's grants and policies."
             )
     return lines

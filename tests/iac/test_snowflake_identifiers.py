@@ -526,7 +526,8 @@ def test_an_upper_case_contract_has_no_notice() -> None:
 def test_a_lower_case_name_gets_one_line_with_its_reason(key: str) -> None:
     notices = _notices(_contract(_expose(**{key: "gym_" + key})))
     (line,) = notices
-    assert f"the {key} name 'gym_{key}'" in line
+    assert f"the {key} name is a different object" in line
+    assert f"gym_{key}" not in line
     assert "lower-case letters" in line
     assert "dbt build" in line and "upper-case" in line
     assert "expose loans" in line
@@ -534,7 +535,8 @@ def test_a_lower_case_name_gets_one_line_with_its_reason(key: str) -> None:
 
 def test_a_lower_case_view_is_named_as_a_view() -> None:
     (line,) = _notices(_contract(_expose(format="snowflake_view", view="garden_v")))
-    assert "the view name 'garden_v'" in line
+    assert "the view name is a different object" in line
+    assert "garden_v" not in line
 
 
 def test_each_lower_case_name_of_an_expose_has_its_own_line() -> None:
@@ -556,7 +558,8 @@ def test_a_name_with_other_characters_says_so() -> None:
 
 def test_a_placeholder_then_lower_case_text_gets_a_notice() -> None:
     (line,) = _notices(_contract(_expose(database="{{ env.GYM }}_db")))
-    assert "{{ env.GYM }}_db" in line and "lower-case" in line
+    assert "the database name is" in line and "lower-case" in line
+    assert "GYM" not in line
 
 
 def test_a_name_of_a_placeholder_only_gets_none() -> None:
@@ -569,7 +572,7 @@ def test_a_referenced_container_gets_no_notice_but_its_table_does() -> None:
         packaging={"mode": "shared", "pool": "library_pool"},
     )
     (line,) = _notices(contract)
-    assert "the table name 'loans'" in line
+    assert "the table name is" in line
 
 
 def test_a_referenced_container_gets_no_notice_when_the_expose_has_no_id() -> None:
@@ -604,7 +607,7 @@ def test_a_contract_that_is_not_the_shape_gets_no_notice_and_no_error() -> None:
 def test_the_notice_is_surfaced_by_the_plan_next_to_the_tag_notices() -> None:
     contract = _contract(_expose(table="visits"))
     lines = _plugin().plan_notices(contract)
-    assert any("the table name 'visits'" in line for line in lines)
+    assert any("the table name is" in line for line in lines)
 
 
 def test_the_notice_is_never_a_validation_error_or_a_refusal() -> None:

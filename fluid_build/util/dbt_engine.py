@@ -5,10 +5,11 @@
 
 The schema accepts any ``dbt-<adapter>`` engine. The project generator
 (``engines/dbt``) and the dbt runner (``build_runners/dbt``) both read the adapter
-from it, through these two functions, so the profile ``fluid generate`` writes and
-the one the runner builds name the same adapter. :func:`adapter_for_build` is the
-adapter the generated project targets; the Snowflake IaC module reads it too, which
-may not import the dbt engine. Stdlib only: the runner and ``fluid doctor`` import it.
+from it, through :func:`is_dbt_engine` and :func:`dbt_engine_adapter`, so the profile
+``fluid generate`` writes and the one the runner builds name the same adapter.
+:func:`adapter_for_build` is the adapter the generated project targets; the Snowflake IaC
+module reads it too, which may not import the dbt engine. Stdlib only: the runner and
+``fluid doctor`` import it.
 """
 
 from __future__ import annotations

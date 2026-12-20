@@ -156,6 +156,7 @@ class DbtEngine(TransformationEngine):
                 tests_key=tests_key,
                 capabilities=caps,
                 emitted_models=_emitted_model_names,
+                build=build,
             )
             files.update(schema_files)
             # A uniqueness rule over several columns is a forge-owned generic test: the
@@ -171,11 +172,34 @@ class DbtEngine(TransformationEngine):
         else:
             # DV2 / dimensional techniques own schema.yml themselves: a governed BigQuery
             # table cannot be aliased there, so it must be built by a model named after it.
-            from .schema_yml import refuse_unaliased_governed
+            # A Snowflake model named after a declared table is pinned to it through
+            # dbt_project.yml instead, where dbt reads a model's own entry.
+            from .project_yml import pin_models
+            from .schema_yml import (
+                pinned_model_macros,
+                refuse_unaliased_governed,
+                snowflake_layout_pins,
+            )
 
             refuse_unaliased_governed(
-                contract, adapter=adapter, emitted_models=_emitted_model_names
+                contract, adapter=adapter, emitted_models=_emitted_model_names, build=build
             )
+            layout_pins = (
+                snowflake_layout_pins(contract, emitted_models=_emitted_model_names, build=build)
+                if adapter == "snowflake"
+                else {}
+            )
+            if layout_pins:
+                paths = {
+                    path.rsplit("/", 1)[-1][: -len(".sql")]: path
+                    for path in files
+                    if path.startswith("models/") and path.endswith(".sql")
+                }
+                files["dbt_project.yml"] = pin_models(
+                    files["dbt_project.yml"],
+                    {paths[model]: config for model, config in layout_pins.items()},
+                )
+                files.update(pinned_model_macros(sorted(layout_pins)))
             if mesh_hub:
                 # dependencies.yml is orthogonal to schema.yml, so we still
                 # emit it when mesh_hub is set.

@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict
+from typing import Any, Dict, Mapping
 
 import yaml
 
@@ -68,6 +68,21 @@ def generate_project_yml(contract: Dict[str, Any], build: Dict[str, Any]) -> str
     if dbt_vars and isinstance(dbt_vars, dict):
         data["vars"] = dbt_vars
 
+    return _HEADER + yaml.dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
+
+
+def pin_models(text: str, pins: Mapping[str, Mapping[str, Any]]) -> str:
+    """``dbt_project.yml`` ``text`` with each model at a ``pins`` path
+    (``models/<directory>/<name>.sql``) given that config, under its directories, where dbt reads
+    a model's own entry."""
+    data = yaml.safe_load(text)
+    root = data.setdefault("models", {}).setdefault(data["name"], {})
+    for path, config in pins.items():
+        directories, name = path.split("/")[1:-1], path.rsplit("/", 1)[-1][: -len(".sql")]
+        node = root
+        for directory in directories:
+            node = node.setdefault(directory, {})
+        node[name] = dict(config)
     return _HEADER + yaml.dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
 
 

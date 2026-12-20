@@ -244,16 +244,20 @@ def _multi_stage(
     }
 
 
-def test_a_multi_stage_model_built_as_a_view_names_no_catalog() -> None:
-    # The stage name picks the staging layer, which is a view, and a view is not an Iceberg table.
+def test_a_stage_named_as_staging_that_builds_the_declared_table_is_a_table_with_its_catalog() -> (
+    None
+):
+    # The stage name picks the staging layer, which is a view. The model builds the declared
+    # Iceberg table, and dbt would drop that table to put a view of its name there, so it is
+    # built as a table, which names its catalog.
     contract = _contract(
         [_expose("loans", **S3)], [_multi_stage("stg_loans", ["loans"], ["loans"])]
     )
     build = contract["builds"][0]
-    assert "loans" in catalog_names(contract, build)
+    name = catalog_names(contract, build)["loans"]
     text = _model_text(_files(contract, build), "loans")
-    assert "materialized='view'" in text
-    assert "catalog_name" not in text
+    assert "materialized='table'" in text
+    assert f"catalog_name='{name}'" in text
 
 
 def test_a_multi_stage_model_the_build_does_not_write_names_no_catalog() -> None:

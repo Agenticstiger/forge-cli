@@ -114,14 +114,15 @@ def test_live_a_database_is_adopted_by_the_import_id_the_module_builds(
             _drop_database(sf_connection, database)
 
 
-def test_live_a_lower_case_table_is_created_quoted_named_in_the_notice_and_replans_clean(
+def test_live_a_lower_case_table_is_created_quoted_noted_and_replans_clean(
     tofu_project: TofuProject, sf_connection: Any
 ) -> None:
     database = LIVE_NAMES.snowflake_database("IDENT")
     contract = _contract(database, "gym_visits")
     try:
         notices = snowflake_plugin().plan_notices(contract)
-        assert [line for line in notices if "'gym_visits'" in line and "lower-case" in line]
+        assert [line for line in notices if "the table name is" in line and "lower-case" in line]
+        assert not [line for line in notices if "gym_visits" in line]
         assert snowflake_identifiers.lower_case_name_notices(contract) == notices
 
         tofu_project.apply_ok(contract)

@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import pytest
 import yaml
@@ -78,22 +78,15 @@ def _contract(database: str) -> Dict[str, Any]:
     }
 
 
-@pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")
-def test_the_generated_model_fills_the_declared_table(tmp_path: Path) -> None:
-    dbt = _dbt()
-    if dbt is None:
-        pytest.skip("no dbt executable (set FLUID_TEST_DBT)")
-    database = LiveNames.for_this_process().snowflake_database("dbtnaming")
-    contract = _contract(database)
+def _project(tmp_path: Path, contract: Dict[str, Any], database: str) -> Path:
+    """The generated project, with the build runner's default profile: the account's settings,
+    and schema PUBLIC, which is where dbt would build a model that pins nothing."""
     project = tmp_path / "dbt_project"
     files = DbtEngine().generate(contract, contract["builds"][0], output_dir=project)
     for rel_path, content in files.items():
         target = project / rel_path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
-
-    # The build runner's default profile: the account's settings, and schema PUBLIC, which is
-    # where dbt would build a model that pins nothing.
     name = yaml.safe_load((project / "dbt_project.yml").read_text(encoding="utf-8"))["profile"]
     output = {
         "type": "snowflake",
@@ -109,29 +102,76 @@ def test_the_generated_model_fills_the_declared_table(tmp_path: Path) -> None:
     }
     profile = {name: {"target": "live", "outputs": {"live": output}}}
     (project / "profiles.yml").write_text(yaml.safe_dump(profile), encoding="utf-8")
+    return project
+
+
+def _dbt_run(dbt: str, project: Path, env: Dict[str, str]) -> "subprocess.CompletedProcess[str]":
+    result = subprocess.run(
+        [dbt, "run", "--project-dir", str(project), "--profiles-dir", str(project)],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=project,
+        timeout=600,
+        env=env,
+    )
+    if "Could not find adapter type snowflake" in result.stdout + result.stderr:
+        pytest.skip("dbt-snowflake not installed")
+    return result
+
+
+def _ready() -> Tuple[str, Dict[str, str]]:
+    dbt = _dbt()
+    if dbt is None:
+        pytest.skip("no dbt executable (set FLUID_TEST_DBT)")
     env = dict(os.environ)
     if not env.get("SNOWFLAKE_PRIVATE_KEY_PATH"):
         pytest.skip("the dbt profile here signs in with a key pair (SNOWFLAKE_PRIVATE_KEY_PATH)")
+    return dbt, env
+
+
+@pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")
+def test_the_generated_model_fills_the_declared_table(tmp_path: Path) -> None:
+    dbt, env = _ready()
+    database = LiveNames.for_this_process().snowflake_database("dbtnaming")
+    project = _project(tmp_path, _contract(database), database)
     with live_snowflake.connection() as conn:
         conn.execute(f"CREATE DATABASE {database}")
         try:
             conn.execute(f"CREATE SCHEMA {database}.{SCHEMA}")
             conn.execute(f"CREATE TABLE {database}.{SCHEMA}.{TABLE} (BOOK_ID NUMBER(38,0))")
-            result = subprocess.run(
-                [dbt, "run", "--project-dir", str(project), "--profiles-dir", str(project)],
-                capture_output=True,
-                text=True,
-                check=False,
-                cwd=project,
-                timeout=600,
-                env=env,
-            )
-            if "Could not find adapter type snowflake" in result.stdout + result.stderr:
-                pytest.skip("dbt-snowflake not installed")
+            result = _dbt_run(dbt, project, env)
             assert result.returncode == 0, f"dbt run failed:\n{result.stdout[-4000:]}"
             rows = conn.execute(f"SELECT BOOK_ID FROM {database}.{SCHEMA}.{TABLE}") or []
             assert [tuple(r) for r in rows] == [(7,)]
             stray = conn.execute(f"SHOW TABLES LIKE '{EXPOSE.upper()}' IN DATABASE {database}")
             assert list(stray or []) == []
+        finally:
+            conn.execute(f"DROP DATABASE IF EXISTS {database}")
+
+
+@pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")
+def test_a_schema_filled_in_as_another_object_stops_the_run_before_it_creates_anything(
+    tmp_path: Path,
+) -> None:
+    """The schema is written as ``{{ env.NAME }}`` and the environment fills it in lower case.
+    Generating the project cannot see the value; dbt stops when it parses the project, before it
+    creates a schema or a table."""
+    dbt, env = _ready()
+    database = LiveNames.for_this_process().snowflake_database("dbtguard")
+    contract = _contract(database)
+    contract["exposes"][0]["binding"]["location"]["schema"] = "{{ env.FLUID_DBT_LIVE_SCHEMA }}"
+    project = _project(tmp_path, contract, database)
+    env["FLUID_DBT_LIVE_SCHEMA"] = "lending_guard"
+    with live_snowflake.connection() as conn:
+        conn.execute(f"CREATE DATABASE {database}")
+        try:
+            result = _dbt_run(dbt, project, env)
+            output = result.stdout + result.stderr
+            assert result.returncode != 0, output[-4000:]
+            assert "The schema of model loans, as dbt fills it in" in output, output[-4000:]
+            schemas = [str(row[1]) for row in conn.execute(f"SHOW SCHEMAS IN DATABASE {database}")]
+            assert sorted(schemas) == ["INFORMATION_SCHEMA", "PUBLIC"]
+            assert list(conn.execute(f"SHOW TABLES IN DATABASE {database}") or []) == []
         finally:
             conn.execute(f"DROP DATABASE IF EXISTS {database}")
