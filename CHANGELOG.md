@@ -10,6 +10,371 @@ request, until the release pull request folds them into this file.
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-12-20
+
+### Added
+
+- **`fluid generate artifacts` and `fluid ship` take the version of each standard they
+  write.** `--odps-lf-version` for the Linux Foundation ODPS (`--emit opds`: `4.1` or
+  `4.2`), `--odps-bitol-version` for Bitol's ODPS (`--emit odps-bitol`: `v1.0.0` or
+  `v1.1.0`) and `--odcs-version` for ODCS (`--emit odcs`, and the contract written beside
+  each Bitol output port: `3.1.0` or `3.2.0`). A version no exporter writes, named by an
+  option or by the `ODPS_VERSION` or `ODPS_API_VERSION` pin of a standard the run writes,
+  is refused before anything is read, cleared or written, with exit code 2 and the event
+  `odps_lf_version_unsupported`, `odps_bitol_version_unsupported` or
+  `odcs_version_unsupported`, each naming the versions it does write. `fluid ship` reads
+  a pin when its stage 3 runs and its emit list (`--emit` or `$GENERATE_EMIT`) writes that
+  standard. An option or a variable that is blank is no choice at all, on
+  `fluid generate artifacts` and on `fluid ship` alike.
+- **ODPS 4.2.** The exporter writes the 4.2 shape of the Linux Foundation specification
+  and the schema it checks it against is the file the specification publishes at
+  `https://opendataproducts.org/v4.2/schema/odps.json`, vendored byte for byte and pinned
+  by hash. A 4.2 document names its data access interfaces and data contracts in
+  profiles: the first expose is the required `default` profile, every data access item
+  states its `outputPortType`, and each item points by `contract.$ref` at the ODCS data
+  contract of its expose (`product.contract` holds the id the ODCS export gives it, the
+  type `ODCS` and the ODCS version written). `format` also reads `JSONL` and `Parquet`,
+  and `compression` states `none`, `gzip` or `zstd` when the binding states one. An expose
+  whose location says none of file, SQL or API has no profile in a 4.2 document, because
+  4.2 requires the type and the contract does not state one.
+- `fluid verify` on Snowflake shows whether the identity running it holds a role that a
+  column restriction or row filter covers (`covered_roles`). Such an identity reads masked
+  values and filtered rows, and a build or table owner running as it writes them downstream
+  that way. The row warns and never fails the run.
+- **`fluid apply` warns when a build on Snowflake reads what the masks and row filters hide.**
+  A column restriction or row filter covers only the roles it names, and a role that holds a
+  covered role (directly, as a secondary role, or through the role hierarchy, as `SYSADMIN`
+  holds the custom roles granted to it) is covered too. A build that runs as such a role reads
+  the masked values and only the rows the filters let through, and writes them that way into
+  what it builds. Before the build phase of `--mode amend-and-build` or `replace-and-build`,
+  `--dry-run` included, the apply opens the session each selected build would run as and asks
+  `IS_ROLE_IN_SESSION` for each covered role: inline SQL on Snowflake with the settings it runs
+  with, and a dbt build on Snowflake with the profile forge generates (`resources.role`, else
+  `SNOWFLAKE_ROLE`). It warns, naming `CURRENT_ROLE()`, the covered roles the session holds and
+  each restriction, with the fix, and the apply goes on. A session that cannot be read, or
+  needs a browser sign-in, is reported as not checked. A script, an acquisition, a job or a
+  dbt project's own `profiles.yml` signs in on its own and is not checked. `fluid plan` notes
+  the check when a restricted Snowflake expose and such a build meet.
+- **A plan guard for a table the module created earlier with lower case columns.** Such a table
+  that no build has recreated since cannot take the new names: the apply would stop half way,
+  because the row access policy update and the mask attachment name an upper case column the table
+  does not have. The module now reads each table it writes that declares a plain column not
+  written in upper case, at plan time (a `snowflake_tables` data source with a postcondition, so a
+  hand-run `fluid generate iac` and `tofu plan` are stopped too), and refuses the plan when the
+  table holds such a column without its upper case form. The refusal prints the exact statements,
+  for example `ALTER TABLE "LIBRARY_DB"."CIRC"."LOANS" RENAME COLUMN "book_id" TO "BOOK_ID";`, one
+  per column (the target is quoted, so a reserved word such as `account` works). forge never
+  renames a column: run them once, then apply again. A rename changes metadata only, and the mask,
+  the row access policy and the column tags follow it. `fluid apply` shows the refusal as one
+  message that holds the statements (when the guard is the only error of the plan), instead of the
+  plan's own error text. The table and its mask attachments wait for the guard, which adds nothing
+  to the plan.
+- The data source needs the provider's `snowflake_tables_datasource` preview feature, which the
+  module's provider block now enables.
+
+### Changed
+
+- **Stage 3 writes the newest version of each standard unless told otherwise:** ODPS
+  4.2, Bitol ODPS `v1.1.0` (with the top-level `type`, written from
+  `metadata.productType`) and ODCS 3.2.0. An operator's pin still wins over the newest:
+  `ODPS_VERSION` for the Linux Foundation ODPS and `ODPS_API_VERSION` for Bitol's. Every
+  other command keeps its default (`fluid generate standard`, `fluid odps export`,
+  `fluid odcs export`, the Data Mesh Manager publish): they write ODPS 4.1, Bitol
+  `v1.0.0` and ODCS 3.1.0 until asked for another version. `fluid generate standard
+  --format odps-v4.1` writes 4.1 whatever `ODPS_VERSION` says, as its name states.
+- **Stage 4 reads each document by the version it declares.** `fluid validate-artifacts`
+  checked every Bitol ODPS document against the `v1.0.0` schema; it now reads `v1.1.0`
+  against its own, and a Linux Foundation ODPS document against the schema of its
+  `version`. `fluid odps validate` does the same for a Linux Foundation ODPS file: it reads
+  the version the document declares (4.1 or 4.2) and names it in its report.
+- **A Snowflake region the region tables do not know is a note at the plan, not a `fluid validate`
+  warning.** `fluid validate --strict`, and `fluid ship`, which validates strictly, passed such a
+  region before 0.52.0 and failed on it in 0.52.0. The plan still compares the region with the
+  account's (`SELECT CURRENT_REGION()`) and stops when they differ. A sovereignty policy that
+  requires a jurisdiction still refuses a region it cannot place, as before.
+- **The region tables know the Azure regions `usgovvirginia` and `usgovarizona` (jurisdiction
+  `US-GOV`, as the AWS GovCloud regions), `qatarcentral` (`QA`), `italynorth`, `polandcentral` and
+  `spaincentral` (`EU`).** Snowflake runs accounts in them (`AZURE_USGOVVIRGINIA` and the like),
+  and a sovereignty policy now places them in their jurisdiction, for Snowflake and Azure bindings.
+- **The Snowflake module writes a plain column name in upper case, as a build does.** A
+  build that creates a table without quoting its names (dbt, plain SQL) creates upper case
+  columns, while the module wrote the contract's spelling quoted, so `member_email` became a
+  lower case column. Every reference made by exact name then broke once a build recreated the
+  table: the mask application, the row access policy's `on` list and the column tag
+  association. The module now writes a plain identifier (letters, digits, `_` and `$`, not
+  starting with a digit) in upper case in the table, the Iceberg table, the masks, the row
+  filter and the column tags, so they keep working after a build recreates the table. A name
+  with a space, a dot, a symbol or a letter outside ASCII exists only quoted and stays as
+  written. The names of the masking policies do not change.
+- **A column with a plain lower case name is now tagged.** The previous release left such a
+  column (`loan_id`, `Title`) untagged and named it in the plan, because a tag set on the name as
+  written would fail the apply that follows a build. The module now writes the upper case name,
+  tags the column by it, and the plan no longer lists the column.
+- **Two columns of one expose that differ only by case are refused.** `loan_id` and `LOAN_ID`
+  are one column in Snowflake, so `fluid validate` and `fluid apply` stop and name both
+  spellings: keep one.
+
+### Fixed
+
+- **A Snowflake plan stops when a role the contract names does not exist.** Every role a
+  grant, column restriction or row filter names is read with `SHOW ROLES` at plan time
+  (`data.snowflake_account_roles`), and the plan fails, before any change, when `SHOW ROLES`,
+  run as the role running the plan, lists no role of that exact name, with a message that names
+  the role. A grant to a missing role used to fail
+  half way through an apply, and a mask or row filter naming one covered nobody, which left
+  the column or the rows readable. The comparison is exact: a role differs from one whose
+  name differs only by case.
+- **An export keeps the connection id of an alert route.** `alerts.routes[].connection`
+  names the scheduler connection that holds a route's address, URL or key, and the schema says
+  a route carries no secret. The rule that keeps a connection out of a published document
+  dropped the key whatever it held, so a webhook route that went through ODCS (`fluidExtras`),
+  the Linux Foundation ODPS (`x-fluid`), Bitol's ODPS or the FLUID Spec a catalog holds came
+  back without it, and an ODCS document imported again no longer validated ("connection is
+  required for a webhook route"). The id stays when `connection` is the schema's own key of a
+  route in the list under `alerts.routes` (at the root of the block, or under `customFields`),
+  and its value is a plain id that does not read as a key (`hooks_conn`, `slackOpsProd`,
+  `awsS3Eu1Prod`: a name in camelCase or PascalCase is words, however often its case
+  switches). A block, a URL, a host with a port or a path, an address with a user, hex, a
+  UUID, a random token, and a vendor key a `.`, `_` or `-` cuts into pieces (`SG.<...>.<...>`,
+  `key-<hex>`, `npm_<...>`) are left out as before. A `connection` anywhere else (a build's
+  source, a binding, another `alerts` block) goes as before.
+- **An export keeps a key that only describes a secret.** A key was read as a secret when one of
+  its words was `auth`, `pass`, `token`, `sig`, `cookie`, `sas`, `jwt` or a longer word of a
+  secret, so `auth_type`, `pass_rate`, `token_count_source`, `auth_required`, `secrets_policy` and
+  `signature_required` were left out of every export, of the command-line flags and label and
+  value pairs the Linux Foundation ODPS export reads, and made a URL with such a query parameter
+  read as signed. A key whose last word is a flag, a count, a kind, a policy or where something
+  comes from (`required`, `optional`, `enabled`, `count`, `rate`, `total`, `limit`, `ttl`, `type`,
+  `kind`, `mode`, `method`, `scheme`, `algorithm`, `format`, `provider`, `level`, `policy`,
+  `source`, `strategy` and a few like them) says something about a secret and holds none, so it
+  stays when its value is a flag, a number, a date or a plain label: up to 64 characters of words
+  of letters and digits joined by `-`, `_`, `.`, `/` or a space (`oauth`, `HS256`, `rotate-90d`,
+  `AWS Secrets Manager`). A word of letters ends in at most three digits (`oauth2`, `x509`) and a
+  word may open with digits (`90d`, `2fa`), but no word holds digits inside its letters
+  (`s3cr3t`), and four words with digits in a row, or three that hold nine digits
+  (`1234-5678-9012-3456`, `123-45-6789`), are no label; the standard names that hold digits inside
+  (`k8s`, `argon2id`, `A256GCM`, `secp256k1`) are listed. A number written as text (`-1`, `0.95`,
+  `95%`), a duration (`PT26H`, `1h30m`) and a date or a moment (`2026-12-31`,
+  `2026-12-31T23:59:59Z`) stay too. A random token, a run of hex, an encoded credential, a
+  password with a symbol in it (`Hunter2!Summer`), a URL, a placeholder or a sentence with
+  punctuation under such a key is left out, as is a block or a list. A label and value pair and a
+  URL parameter of such a name are held to the same rule in every export, and the Linux Foundation
+  ODPS export reads a command-line flag and a query written as text the same way: `--auth-type
+  oauth` stays, `--secret-source s3cr3tP4ss` goes with its value. A secret of letters alone, or of
+  one word and up to three digits (`hunter2`), cannot be told from a label by its shape and stays.
+  The rules for values still apply to what it holds, a signed link is still told by its signature
+  parameter, and every key that names a secret (`password`, `token`, `token_value`,
+  `password_hash`, `api_key`) is left out as before.
+- **A key that names a secret is recognised however it is spelled.** The rules that read a key
+  by its words, the rules for a connection block and a location, and the Linux Foundation ODPS
+  sanitiser now read a key in a plain form: full-width letters and other compatibility forms are
+  their plain letters, an accent is its letter, and an invisible character (a zero width space,
+  a soft hyphen) or a combining mark inside a word is not there. The sanitiser also decodes a
+  percent-escape in a key (`%70assword`), as the other rules did. The key itself is never
+  changed, so an ordinary key that is not ASCII (`café_total`, a Japanese column name) is
+  written as it was, and a key in plain ASCII reads as before.
+- **A Snowflake table types the schema's dialect spellings as the Snowflake types they name.**
+  `mediumint`, `longint`, `bigserial` and `year` were written as VARCHAR and are now
+  NUMBER(38,0); `datetime2`, `smalldatetime` and `timestampntz` are TIMESTAMP_NTZ; `row` is
+  OBJECT, `super` VARIANT, `bytea`, `raw` and `blob` BINARY, and `geom` and `point` GEOMETRY.
+  The Snowflake module and a generated dbt project for Snowflake type them alike.
+- **A column type Snowflake has no type for is refused, not written as VARCHAR.** For
+  `bignumeric`, `bit`, `interval` and `hll`, `fluid validate`, `generate iac` and `apply` refuse
+  a Snowflake table, and `fluid validate` refuses a dbt build on Snowflake. The message names a
+  type that holds the values: `boolean` or `binary` for a bit, two columns or a number of
+  seconds for an interval, `decimal(38,s)` for a bignumeric whose values fit in 38 digits.
+- **A length or a fractional-second count a Snowflake type cannot take is refused.** A VARCHAR
+  takes a length from 1 to 134217728, a BINARY from 1 to 67108864, and TIME and the TIMESTAMP
+  types from 0 to 9 fractional-second digits. A longer length went into the table's DDL and
+  failed at apply; `time(12)`, `varchar(0)` and an argument not written in digits were dropped
+  without a word. The message names Snowflake's limit. A dbt model for Snowflake refuses the
+  same arguments.
+- **`fluid verify` and the apply's column drift report compare a declared type as the
+  Snowflake type forge writes for it.** A table forge made from `int64`, `uuid`, `struct` or
+  another alias spelling was reported as a type mismatch.
+- **A type name written with more than one space or a tab between its words maps as the
+  single-spaced name does,** on every adapter: `double  precision` is a double and
+  `timestamp  with time zone(3)` a zoned timestamp. The schema admits both; they fell to the
+  catch-all type before.
+- **A contract's authentication mode is no longer registered as a secret.** `policy.authn`
+  holds a mode from a fixed list (`custom`, `none`, `iam`, `jwt`, and so on). The key name
+  contains `auth`, so its value was registered as a secret and masked wherever the same
+  letters appear: the table comment that `fluid apply` writes on a Snowflake table read
+  `***REDACTED***er` for `customer`, in the description and in the copy of the contract the
+  comment keeps. The comment keeps its words now: a known mode word
+  under a key that names a mode is not registered (the next entry has the rule). Printed JSON
+  and log records still mask the value of a key such as `authn` where it stands.
+- **The Snowflake region check shows a region only when the region tables know it.**
+  `fluid apply` and `fluid generate iac` read the contract with its `{{ env.NAME }}`
+  placeholders filled in, so a region may come from an environment variable.
+  The refusal of a region that is no region name, the module's check and the message the plan
+  prints when the account is in another region used to quote it. Now they name the field
+  (`exposes[<id>].binding.location.region`) and point to `fluid validate`, which shows the region
+  as written. A region the tables know is named in its canonical spelling (`AWS_EU_CENTRAL_1`, the
+  region group left out), and a region they do not know is compared by the SHA-256 digests of its
+  region ids, so the module's check, and what `tofu` prints when the check fails, hold none of its
+  text. `fluid verify` shows such a region as the contract writes it. The table comment still
+  carries the contract as it was rendered, as it does for every field.
+- **A region written with a placeholder whose variable name reads as a secret's
+  (`{{ env.SHELF_TOKEN }}`) is refused by `fluid validate` and by the emitter, by its
+  placeholder.** Such a variable is never filled in, so the region could never be compared.
+- **A name that ends in a PAT word is treated as a credential name.** `PAT` is now a whole word
+  of a credential name, as `PASS` and `PW` are (`GITHUB_PAT`, `SNOWFLAKE_PAT`,
+  `AZURE_DEVOPS_EXT_PAT`), as the `--*-pat` flags and the `_PAT` credential suffix already read
+  it. A contract's `{{ env.GITHUB_PAT }}` is left as written where a rendered contract is written
+  to files, state or catalogs, as `{{ env.GITHUB_TOKEN }}` is, and `GITHUB_PAT=...` in output is
+  masked. A name that only holds the letters inside a word (`PATH`, `PATTERN`, `SPATIAL`) is not
+  read so. A reader that signs in with the value (a connection's password field) still gets it.
+- **`NAME=value` in output reads every short credential word.** The text rule reads `PASS`,
+  `PAT`, `PW` and `SALT` as the name rule does (`DB_PASS=...`, `X_PW=...`, `X_SALT=...` and their
+  JSON and camelCase forms), each as the end of a name (`DB_PASS`, `dbPass`, `DB-PASS`,
+  `datasource.pass`): alone a short word is ordinary text, such as dbt's `PASS=5` summary, and
+  `BYPASS`, `COMPASS` and `DISPATCH` stay as written. The word lists of the export and import
+  filters and of the Snowflake log filter read `PAT` too.
+- **A process's own `*_PAT` variable is a known value.** The environment read at the start of a
+  command takes `_PAT` as a credential suffix, as it takes `_TOKEN` and `_PASSWORD`: the value of
+  `GITHUB_PAT` is masked wherever it appears in output. `PATH` and `CLASSPATH` are not read so.
+- **The check of a Snowflake build's role no longer asks anyone to approve a sign-in.** Before
+  the build phase of `fluid apply --mode amend-and-build` or `replace-and-build`, `--dry-run`
+  included, forge checks whether the role each Snowflake build runs as reads what the masks and
+  row filters hide. It signed in for that with every sign-in but a browser one, so a sign-in
+  that asks for an MFA approval (`SNOWFLAKE_AUTHENTICATOR=username_password_mfa`, or a
+  password, for which Snowflake can send an enrolled user an MFA push) asked again on every
+  such apply. The check now opens a session only with a key pair, an OAuth token or workload
+  identity, the sign-ins forge's Snowflake connection makes that ask no one for anything; any
+  other setting signs in there with a password, whatever `SNOWFLAKE_AUTHENTICATOR` names. For
+  those it prints a note that names the sign-in it did not start, and the apply goes on.
+- **A key that names an authentication mode keeps a value out of the secret registry only when
+  it is a known mode word.** A key whose last word is `authn`, `authz`, `authenticator` or
+  `author`, or whose last two words are `auth`, `oauth`, `authentication` or `authorization`
+  followed by `type`, `mode`, `method`, `scheme` or `flow`, holds a word such as `custom` or
+  `externalbrowser` as a rule, and a registered value is masked wherever its letters appear
+  (`custom` inside `customer`). The registry leaves out the value under such a key when it is
+  a `policy.authn` value of the contract schema, an `authenticator` value of the Snowflake
+  connector (`snowflake`, `externalbrowser`, `oauth`, `snowflake_jwt`, `username_password_mfa`,
+  `programmatic_access_token`, `workload_identity`, `oauth_authorization_code`,
+  `oauth_client_credentials`), or `basic`, `bearer`, `digest`, `none` or `pat`. Any other value
+  under such a key is registered and masked in the table comment that `fluid apply` writes and
+  in the generated module. The same holds for a `{{ env.AUTH_MODE }}` variable in a build,
+  whose value is masked in the build's output. A key outside that list (`authority`,
+  `authorizer`, `auth_provider`) is registered whatever it holds.
+- **A flag, a null word, a short number or a short glob is never registered as a secret
+  literal.** A registered literal is masked wherever it stands as a whole word, so a flag such
+  as `true` that a variable named like a credential holds (`CI_PAT=true`) is no literal to
+  register. The values `true`, `false`, `yes`, `no`, `on`, `off`, `null`, `none`, `nil` and
+  `undefined`, a number shorter than 6 characters, and a value shorter than 6 characters that
+  holds `*` or `?` (a glob such as `*.py`) are left out of the registry whatever name holds
+  them: the environment read at the start of a command, a contract's credential keys and the
+  variables of a build all follow it, and no warning about a short value is printed for one.
+  The value is still masked where it stands after its name (`CI_PAT=true`, `DB_PASSWORD=12345`),
+  not elsewhere in the text. Any other value,
+  a short word included, is registered as before.
+
+### Security
+
+- A contract field written as `{{ env.<NAME>_PAT }}`, or with `PAT` as a word of the name, was
+  filled in with the variable's value in releases before this one where a rendered contract is
+  written: the OpenTofu module and its state, a Snowflake table comment, and a published catalog
+  document. If a contract used such a placeholder, rotate that credential, then run
+  `fluid apply` and publish again so the comment and the documents are written without it.
+
+### Upgrade notes
+
+- A catalog that validates only the earlier versions keeps working with
+  `--odps-lf-version 4.1 --odps-bitol-version v1.0.0 --odcs-version 3.1.0` on stage 3
+  (and on `fluid ship`). `ODPS_VERSION=4.1` and `ODPS_API_VERSION=v1.0.0` in the
+  environment of the pipeline pin the two ODPS documents the same way; ODCS has no
+  environment pin, so `--odcs-version 3.1.0` is what keeps it at 3.1.0. ODCS 3.2.0 reads
+  `relationships` with more than two parts, `synonyms` and the Iceberg server type
+  natively; a document written at 3.1.0 keeps what 3.1.0 cannot state in `fluidExtras`.
+- No document is converted between versions: each export writes the version asked for,
+  from the contract.
+- A Snowflake plan now needs each role the contract grants to, masks for or filters rows for
+  to exist before `fluid apply`. Create the role first, or correct its name in the contract
+  (an unquoted name is stored upper case; a quoted one keeps its case). The role running
+  `fluid plan` must see each such role in `SHOW ROLES`; on the accounts tested, every role sees
+  every role.
+- **forge does not convert an existing column.** A Snowflake table made before this release, by
+  the module or by a dbt build forge generated, holds a VARCHAR column where the contract declares
+  `mediumint`, `longint`, `bigserial`, `year`, `datetime2`, `smalldatetime`, `timestampntz`,
+  `row`, `super`, `bytea`, `raw`, `blob`, `geom` or `point`. `fluid apply` plans no change for it,
+  because the module leaves a table's columns to what builds into it, and names the column as
+  drift. `fluid verify` reports a type mismatch, and `fluid verify --strict` fails on it. To give
+  the column its new type, recreate it as a data migration you run: add a column of the new type,
+  copy the values into it, drop the old column and rename the new one, or recreate the table.
+- `fluid validate`, `generate iac` and `apply` refuse, for a Snowflake table, declarations they
+  wrote before: `bignumeric`, `bit`, `interval` and `hll` (declare the type the message names),
+  and a length or a fractional-second count outside Snowflake's limits or not written in digits
+  (`varchar(0)`, `varchar(200000000)`, `time(12)`, `varchar(abc)`). `varchar(max)` is still the
+  bare VARCHAR. `nvarchar2`, which the schema does not admit, is refused on Snowflake too: it
+  was written as VARCHAR.
+- On a Snowflake Iceberg table, `super`, `row`, `geom` and `point` are refused, as `variant`,
+  `object` and `geometry` are: they were written as text columns before.
+- The 0.52.0 note on a Snowflake `binding.location.region` the region tables do not know no
+  longer applies: `fluid validate --strict` and `fluid ship` pass on such a region again, unless
+  a sovereignty policy requires a jurisdiction, and the regions that note named are known.
+  `--no-strict` is not needed for them.
+- A contract whose `sovereignty.jurisdiction` is `US` and whose Snowflake or Azure binding is in
+  `usgovvirginia` or `usgovarizona` (`AZURE_USGOVVIRGINIA`, `AZURE_USGOVARIZONA`) now fails the
+  jurisdiction check (a warning under `enforcementMode: advisory`), as one in an AWS GovCloud
+  region does: those regions are in the `US-GOV` jurisdiction, and naming them in
+  `sovereignty.allowedRegions` no longer turns the finding into a warning. Before, the region
+  read as unknown.
+- A Snowflake region written as `{{ env.NAME }}` whose variable name reads as a secret's
+  (password, secret, token, key, auth and the like) now fails `fluid validate`, where it failed
+  only at `fluid apply` before. Write the region, or name a variable whose name does not read as
+  a secret's.
+- A label, metadata or argument key with `PAT` as a word (`github_pat`) is left out of exported
+  and published documents and masked in imported arguments, as one with `PASS` is.
+- A contract field written as `{{ env.<NAME>_PAT }}`, or with `PAT` as a word of the name, is no
+  longer filled in on the paths that leave a credential-named placeholder as written (the
+  OpenTofu module, the table comment, a published catalog document): it stays as written there,
+  with a warning naming it, as `{{ env.<NAME>_TOKEN }}` does. Write such a value where the
+  provider reads its credentials, or name the variable outside the credential words.
+- A name that ends in `pass`, `pat`, `pw` or `salt` is read as a credential's in printed output
+  and logs, so a count or a flag under one (`TESTS_PASS=12`, `allPass: true`, a JSON value under
+  `"first_pass"`) is masked too, and a JSON number or block under such a name prints as the
+  masked string.
+- A table the module created earlier with lower case columns, and that no build has recreated
+  since, has to have its columns renamed once. The next `fluid apply` stops at plan time and
+  prints the statements, for example `ALTER TABLE <table> RENAME COLUMN "book_id" TO "BOOK_ID";`.
+  Run them, then apply again. After the rename, a query that names such a column quoted in lower
+  case (`"book_id"`) no longer finds it: name it unquoted or in upper case.
+- A build that creates its table with quoted lower case column names keeps them lower case,
+  so the guard refuses every apply after such a build. Write the names unquoted in the build.
+- A table a build already recreated needs nothing: the guard finds the upper case columns, the
+  module forgets the old attachment of each mask (it destroys nothing) and makes the new one on
+  the upper case column.
+- A row filter over two or more columns declared in lower case is bound to the upper case names
+  the module now writes, in the order the provider lists those names. For some names that order
+  differs from the one before, and the module then replaces the policy once at the next
+  `fluid apply` (the new one is created before the old one is dropped). Check what such a filter
+  shows after the upgrade, as for any replaced filter.
+- An `ODPS_VERSION` or `ODPS_API_VERSION` pin to a version no exporter writes (`4.0`, say) now
+  stops `fluid generate artifacts` and `fluid ship` at stage 3 with exit code 2, where it used to
+  go on. Remove the pin, or set it to a version the exporter writes. ODCS has no environment pin:
+  a pipeline that pins both ODPS documents to their earlier versions still writes ODCS 3.2.0
+  until it passes `--odcs-version 3.1.0`.
+
+### Known issues
+
+- The guard costs one `SHOW TABLES` and one `DESCRIBE` per guarded table at plan time, about
+  0.2 to 0.5 s each. A contract whose column names are all upper case, or exist only quoted,
+  has no guard and no cost.
+- A table or a schema that does not exist yet passes the guard. A database or schema the
+  product only references (a pool) that does not exist makes the data source fail the plan with
+  the provider's own `object does not exist` message; the plan would fail at the table create
+  anyway.
+- A Snowflake role name that contains a single quote is not supported.
+- With a password sign-in, the check of a build's role in `fluid apply` is skipped with a note,
+  also for a user Snowflake does not ask for a second factor.
+- `fluid datamesh-manager publish --contract-format dcs` writes the same document as the
+  default.
+- Publishing to OpenMetadata 2.1.x still fails on the first table request (HTTP 400).
+- An alert route's `connection` that reads as an id is kept in exported documents, so a short
+  secret of letters, or of one word and a few digits, pasted there is kept too. The schema says a
+  route holds no secret: keep the address, URL or key in the scheduler connection it names.
+
 ## [0.52.0] - 2026-12-19
 
 ### Added
@@ -46,7 +411,8 @@ request, until the release pull request folds them into this file.
 - **`fluid publish --dry-run` lists every request a catalog publish sends.** For the Data Mesh
   Manager (Entropy Data), DataHub and OpenMetadata targets the dry run printed only
   `{"dry_run": true, "valid": true}`. It now prints each request in order: read or write, method,
-  path, query, headers (credentials shown as `<redacted>`) and body, plus `assumes`, `notes` and
+  path, query, headers (a credential header shown as `***REDACTED***`, any other hidden header as
+  `<redacted>`) and body, plus `assumes`, `notes` and
   the lineage edges, in the shape the dry run of the `fluid-command-center` target already prints.
   The dry run is the publish itself run against a recording client, so what it prints is what a
   publish sends, and it opens no connection. A value a request takes from an earlier response
@@ -55,9 +421,10 @@ request, until the release pull request folds them into this file.
   that cannot be planned fails it with the error. The table `fluid publish --dry-run` prints by default
   shows the counts and says that `--format json` lists each request.
 - **`fluid diff --baseline` and `--impact` compare an expose's version, service levels and quality
-  rules.** A rising major version is flagged. A weaker service level (`qos`) is breaking, a stronger
-  one is not; a removed quality rule is breaking and an added one is not. Every other expose field
-  that changed is reported as changed and not compared, never as "no changes".
+  rules.** A rising major version is reported as info, not as breaking. A weaker service level
+  (`qos`) is breaking and a stronger one is not, a removed level is breaking and an added one is
+  not; a removed quality rule is breaking and an added one is not. Every other expose field that
+  changed is reported as changed and not compared, never as "no changes".
 
 ### Changed
 
@@ -179,7 +546,7 @@ request, until the release pull request folds them into this file.
   now (`ERR_CONTRACT_CHECK_FAILED`, a check that did not run), naming the exception's class; its
   message is not shown, since it could quote the contract. A contract with schema errors gets
   no such error: it is not valid already, and its schema errors are the fix.
-- `fluid policy compile` reports a grant it refuses under its own event,
+- `fluid policy compile` reports a Snowflake grant it refuses under its own event,
   `policy_compile_refused`, with the fix, not as `policy_compiler_crashed` with advice to read a
   traceback.
 - `fluid policy-apply` on a Snowflake contract says what `fluid apply` writes there (grants,
@@ -229,7 +596,8 @@ request, until the release pull request folds them into this file.
   one.** `SLA.freshness.maxAgeHours` and the `updateFrequency` dimension come from
   `qos.freshnessSLO` (`PT26H` is 26 hours); only when none is declared do they come from
   the longest wait between two runs of the schedule of the build that writes the port,
-  which is now read where FLUID writes it (`trigger.schedule`), and only for a schedule
+  which is now read where FLUID writes it (the `schedule` or `cron` of the build's
+  `execution.trigger`), and only for a schedule
   that states one wait (a daily or weekly one). No `measurementWindow` is written, an
   objective the export cannot read is kept as written rather than replaced by a guess,
   and only an ISO 8601 duration is labelled as one. A `metadata.sla` that replaces the
@@ -505,8 +873,8 @@ request, until the release pull request folds them into this file.
   stop at the plan, before any change, when the account is in another region. Set the region to the
   account's region (`SELECT CURRENT_REGION()` shows it), remove it, or point
   `SNOWFLAKE_ACCOUNT` at an account in that region.
-- `fluid validate`, `generate iac` and `apply` refuse these Snowflake `binding.location.region`
-  values, which applied before without being checked:
+- `fluid validate`, `plan`, `generate iac` and `apply` refuse these Snowflake
+  `binding.location.region` values, which applied before without being checked:
   - a multi-region or dual-region (`EU`, `US`, `ASIA`, `EUR4`, `NAM4`): no account is in one.
     Write the account's own region. A sovereignty policy that requires the EU jurisdiction is
     still met by any region in the EU.
@@ -530,7 +898,8 @@ request, until the release pull request folds them into this file.
 - `fluid odcs import` now reads an ODCS document's own native fields into FLUID: a
   `classification` in FLUID's sensitivity vocabulary becomes the column's `sensitivity`,
   a single string example, foreign key or synonym becomes a column label, and a plain
-  `{channel, tool: slack}` support entry becomes `metadata.owner.slack`. Only a document
+  `{channel, tool: slack}` support entry becomes `metadata.owner.slack` when the document names a
+  `team` and holds exactly one such entry. Only a document
   `fluid` wrote (it carries the `fluidExtras` property) has its one schema object's plain
   `{role, access: read|write}` entries of `roles` read back as the readers and writers of
   `policy.authz`; the `roles` of a third party's document stay inert, as before, so
@@ -569,16 +938,17 @@ request, until the release pull request folds them into this file.
   next apply: the new policy is created before the old one is dropped. From then on the filter
   reads the right columns, so the rows it shows can change. Check such a filter after the
   upgrade. Masking policies are not affected.
-- A row filter over two or more columns is refused, before `tofu init`, when `tofu` is built for
-  a 32-bit platform (`386`, `arm` or `mips`): the provider lists the columns in an order that
-  holds for 64-bit builds only. Run a 64-bit OpenTofu. When the platform of `tofu` cannot be
+- A row filter over two or more columns is refused, before `tofu init`, when `tofu` is built for a
+  32-bit platform (`386`, `arm`, `mips` or `mipsle`): the provider lists the columns in an order
+  that holds for 64-bit builds only. Run a 64-bit OpenTofu. When the platform of `tofu` cannot be
   read, the machine forge runs on decides: a known 64-bit machine is let through, any other is
   refused. A module applied by hand, without forge, is not checked.
 - A Snowflake `binding.location.region` that the AWS, Azure and GCP region tables do not know
   (`AZURE_USGOVVIRGINIA`, `AZURE_USGOVARIZONA`, `AZURE_QATARCENTRAL`, `AZURE_ITALYNORTH`,
   `AZURE_POLANDCENTRAL`, `AZURE_SPAINCENTRAL` among them) gives a warning, so `fluid validate
-  --strict` and `fluid ship`, which validates strictly, fail on it. Pass `--no-strict`, or leave
-  the region out, until the tables know it.
+  --strict` and `fluid ship`, which validates strictly, fail on it. Run `fluid validate` without
+  `--strict`, pass `--no-strict` to `fluid ship`, or leave the region out, until the tables know
+  it.
 - On `fluidVersion` 0.7.5 or older, write a Snowflake reader or writer the provider cannot map as
   `role:<NAME>`: `binding.principals` needs 0.7.6 or newer.
 - The ODPS v4.1 export no longer writes `SLA.availability.measurementWindow` either.
