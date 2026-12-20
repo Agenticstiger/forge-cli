@@ -70,16 +70,16 @@ async def test_engine_stage_result_text_is_masked_and_json_stays_valid():
 
     result = await _run(_fake_stage(body))
 
-    _absent(result.stdout)
+    assert result.stdout == TEXT + "\n"
     _absent(result.stderr)
-    assert "saw" in result.stdout and "saw" in result.stderr
+    assert "saw" in result.stderr
 
     def json_body(_ns, _log):
         print(json.dumps({"id": "dp-1", "note": f"x {KEYED}", "other": HELD}))
         return 0
 
     parsed = await _run(_fake_stage(json_body))
-    _absent(parsed.stdout)
+    assert json.loads(parsed.stdout)["other"] == HELD
     assert json.loads(parsed.stdout)["id"] == "dp-1"
 
 
@@ -114,7 +114,7 @@ async def test_engine_validate_parse_error_excerpt_is_masked(monkeypatch):
     assert "report_parse_error" in result.artifacts
     _absent(result.artifacts["report_raw_excerpt"])
     _absent(result.artifacts["report_parse_error"])
-    _absent(result.stdout)
+    assert result.stdout == f"not json {TEXT}\n"
 
 
 @pytest.mark.asyncio
@@ -135,9 +135,8 @@ async def test_engine_publish_result_text_is_masked(monkeypatch, tmp_path):
 
     result = await engine.publish(contract, catalog="dev")
 
-    _absent(result.stdout)
+    assert result.stdout == TEXT + "\n"
     _absent(result.stderr)
-    assert "saw" in result.stdout
 
 
 # -- b: build runner failure text ---------------------------------------------------------

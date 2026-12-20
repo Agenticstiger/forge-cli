@@ -641,8 +641,10 @@ class _BufferingHandler(logging.Handler):
         # surface this in a UI / API response.
         self.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
         # What the buffer holds becomes ``StageResult.stderr`` and the text of an
-        # ``EngineError``: the records are masked at this handler. The exception objects
-        # and the attributes of a record that library callers read stay as they were.
+        # ``EngineError``: the records are masked at this handler. The shared filter
+        # changes the record in place, so handlers that run after this one (root
+        # handlers, test capture) see the masked record. The exception objects stay as
+        # they were.
         self.addFilter(SecretRedactingFilter())
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -859,7 +861,7 @@ async def _run_sync_stage(
     return result_cls(
         exit_code=exit_code,
         _artifacts=artifacts_buf,
-        stdout=_masked_text(stdout_buf.getvalue()),
+        stdout=stdout_buf.getvalue(),
         stderr=_masked_text(stderr_buf.getvalue()),
     )
 
@@ -926,7 +928,9 @@ async def validate(
         read_artifacts=_readback,
         timeout=timeout,
     )
-    # Best-effort parse of the JSON report. Stdout is the only artifact
+    # Best-effort parse of the JSON report, read from the stdout as written: the
+    # report is a document for the caller and only the error texts around it are
+    # masked. Stdout is the only artifact
     # source for validate; nothing else can race on it, so reading it
     # back outside the lock is safe.
     if output_format == "json" and result.stdout.strip():
@@ -1289,7 +1293,7 @@ async def publish(
         return PublishStageResult(
             exit_code=0 if success else 1,
             _artifacts={"publish": upstream_result},
-            stdout=_masked_text(stdout_buf.getvalue()),
+            stdout=stdout_buf.getvalue(),
             stderr=_masked_text(stderr_buf.getvalue()),
         )
     except (KeyboardInterrupt, SystemExit, asyncio.CancelledError):
@@ -1305,7 +1309,7 @@ async def publish(
         log.exception("publish failed")
         return PublishStageResult(
             exit_code=2,
-            stdout=_masked_text(stdout_buf.getvalue()),
+            stdout=stdout_buf.getvalue(),
             # The exception itself is not changed: the text added to ``stderr`` is masked.
             stderr=_masked_text(stderr_buf.getvalue())
             + "\n"
