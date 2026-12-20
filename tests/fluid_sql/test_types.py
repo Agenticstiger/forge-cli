@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from fluid_build.fluid_sql._types import Column, column_type, decimal_hint
+from tests._growth_support import assert_linear_growth  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -110,14 +111,21 @@ def test_a_column_reads_its_levels_once_however_often_it_is_asked():
 
 
 def test_many_literals_against_a_column_of_many_levels_check_quickly():
-    import time
-
     from fluid_build import fluid_sql as fs
     from fluid_build.fluid_sql._types import Model
 
-    levels = tuple(f"l{i}" for i in range(200_000))
-    column = Column("c", "string", column_type("string"), enum=levels)
-    items = ", ".join(f"'l{i * 600}'" for i in range(300))
-    started = time.perf_counter()
-    fs.check(fs.parse(f"c IN ({items})"), Model("m", {"c": column}), fs.PREDICATE)
-    assert time.perf_counter() - started < 2
+    # The levels and the literals grow together: the cost may follow their sum, not their
+    # product, which is what re-reading every level for each literal would cost. Growing only
+    # one of them would read as linear even then. A ratio, not a time, so a busy machine that
+    # slows both runs alike does not fail it.
+    def build(size):
+        levels = tuple(f"l{i}" for i in range(size * 625))
+        items = ", ".join(f"'l{i * 625}'" for i in range(size))
+        return levels, items
+
+    def run(material):
+        levels, items = material
+        column = Column("c", "string", column_type("string"), enum=levels)
+        fs.check(fs.parse(f"c IN ({items})"), Model("m", {"c": column}), fs.PREDICATE)
+
+    assert_linear_growth(build, run, small=19, rounds=2)

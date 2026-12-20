@@ -36,6 +36,7 @@ import yaml
 
 from fluid_build import contract_refs, loader
 from fluid_build.loader import compose_contract
+from tests._growth_support import assert_linear_growth
 
 REPO = Path(__file__).resolve().parents[2]
 ALL_PARTS = "sovereignty,accessPolicy,builds,exposes,sql,quality,schema,extensions,description"
@@ -1662,13 +1663,19 @@ def test_i21_the_dot_steps_a_ref_starts_with_are_dropped_in_linear_time(
     lead: str, rest: str, rebased: str
 ) -> None:
     """``./`` steps were stripped one at a time, a copy of the rest of the ref per
-    step: 200,000 of them took seconds. They are found in one pass now."""
+    step: 200,000 of them took seconds. They are found in one pass now, so the cost
+    grows with the number of steps and not faster. A ratio, not a time, so a busy
+    machine that slows both runs alike does not fail it."""
     from fluid_build.cli.forge_contract_fragments import rebased_ref
 
-    started = time.monotonic()
-
+    assert_linear_growth(
+        lambda steps: lead * steps + rest,
+        lambda ref: rebased_ref(ref, "fragments/builds/t.yaml"),
+        small=12_500,
+        rounds=2,
+    )
+    # and the answer is the same at the size the ref was first written for
     assert rebased_ref(lead * 200_000 + rest, "fragments/builds/t.yaml") == rebased
-    assert time.monotonic() - started < 1
 
 
 def test_i21_the_dot_steps_are_found_in_memory_that_does_not_grow_with_them() -> None:
@@ -3503,18 +3510,18 @@ def test_i03_the_header_comment_of_text_cut_from_a_moved_part_stays_in_its_fragm
 def test_i03_a_header_line_of_blanks_is_read_in_time_linear_in_it(comment: str) -> None:
     """A block scalar's header line of 100,000 blanks: looking for its comment
     tried a match from every blank, time quadratic in the run (about 16 s here);
-    it starts only where the run does now."""
+    it starts only where the run does now. The cost may grow with the run, not faster: a
+    ratio, not a time, so a busy machine that slows both runs alike does not fail it."""
     from fluid_build.cli._split_text import _header_comment
 
-    blanks = " " * 100_000
-    text = f"sql: |{blanks}{comment}\n  SELECT 1\n"
-    node = yaml.compose(text).value[0][1]
-    started = time.monotonic()
+    def build(size: int) -> Tuple[str, Any]:
+        text = f"sql: |{' ' * size}{comment}\n  SELECT 1\n"
+        return text, yaml.compose(text).value[0][1]
 
-    found = _header_comment(text, node)
-
-    assert time.monotonic() - started < 1
-    assert found == (blanks + comment if comment else "")
+    assert_linear_growth(build, lambda material: _header_comment(*material), small=6_250, rounds=2)
+    # and the answer is the same at the size the header was first written for
+    text, node = build(100_000)
+    assert _header_comment(text, node) == (" " * 100_000 + comment if comment else "")
 
 
 @pytest.mark.parametrize(

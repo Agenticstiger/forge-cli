@@ -36,6 +36,7 @@ from fluid_build.providers._duckdb_sandbox import (  # noqa: E402
     DuckDBSandboxError,
     secure_duckdb_connect,
 )
+from tests._growth_support import assert_linear_growth  # noqa: E402
 
 SECRET = "TOP-SECRET-VALUE-0451"  # pragma: allowlist secret
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1291,16 +1292,21 @@ def test_the_readme_commands_build_from_a_wildcard_directory(tmp_path):
 
 
 def test_allowlist_entries_are_deduplicated_in_linear_time():
-    """De-duplicating against a tuple and a list was O(n^2)."""
-    import time
+    """De-duplicating against a tuple and a list was O(n^2). The cost may grow with the number of
+    entries, not faster: a ratio, not a time, so a busy machine that slows both runs alike does
+    not fail it."""
 
-    entries = [f"/data/f{i}.csv" for i in range(40_000)]
-    started = time.perf_counter()
-    added = sandbox._new(tuple(entries[:20_000]), [*entries, *entries])
-    elapsed = time.perf_counter() - started
+    def build(count):
+        entries = [f"/data/f{i}.csv" for i in range(count)]
+        return entries, tuple(entries[: count // 2])
 
-    assert added == tuple(entries[20_000:])
-    assert elapsed < 1.0, f"{elapsed:.1f}s to de-duplicate {len(entries)} entries"
+    def run(material):
+        entries, known = material
+        return sandbox._new(known, [*entries, *entries])
+
+    entries, known = build(1_250)
+    assert run((entries, known)) == tuple(entries[625:])
+    assert_linear_growth(build, run, small=1_250, rounds=2)
     allow = DuckDBAllowlist.none().with_paths(*entries[:100], *entries[:100])
     assert allow.with_paths(*entries[:100]).paths == tuple(entries[:100])
 

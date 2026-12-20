@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import random
-import time
 
 import pytest
 
@@ -18,6 +17,7 @@ from fluid_build.util.column_type import (
     split_type_params,
     write_enum_list,
 )
+from tests._growth_support import assert_linear_growth
 
 pytestmark = pytest.mark.unit
 
@@ -65,19 +65,19 @@ def test_split_param_list(params, expected):
 
 
 @pytest.mark.parametrize(
-    "text",
+    "prefix, unit, suffix, small",
     [
-        "x(" + "'" * 100001,
-        "x(" + "'\"" * 50000,
-        "x(" + "a''" * 30000 + "'",
-        "x(" + "''" * 50000,
-        "x('" + "a, " * 50000,
-        "x('" + "a''" * 30000,
-        "x(" + "'a', " * 30000 + "'",
-        "x(" + "', \"" * 30000,
-        "x(" + "'a, '' " * 20000 + "x",
-        "x(" + "''' , " * 30000,
-        "x('" + "''" * 50000 + "x, y",
+        ("x(", "'", "", 6_250),
+        ("x(", "'\"", "", 3_125),
+        ("x(", "a''", "'", 1_875),
+        ("x(", "''", "", 3_125),
+        ("x('", "a, ", "", 3_125),
+        ("x('", "a''", "", 1_875),
+        ("x(", "'a', ", "'", 1_875),
+        ("x(", "', \"", "", 1_875),
+        ("x(", "'a, '' ", "x", 1_250),
+        ("x(", "''' , ", "", 1_875),
+        ("x('", "''", "x, y", 3_125),
     ],
     ids=[
         "unclosed-run",
@@ -93,13 +93,18 @@ def test_split_param_list(params, expected):
         "list-text-after-doubled-run",
     ],
 )
-def test_hostile_quotes_split_in_linear_time(text):
-    started = time.perf_counter()
-    split_type_params(text)
-    split_param_list(text[2:])
-    read_enum_list(text[2:])
-    read_enum_list(text[2:], "|,")
-    assert time.perf_counter() - started < 1.0
+def test_hostile_quotes_split_in_linear_time(prefix, unit, suffix, small):
+    # The cost may grow with the length of the text, not faster. A ratio, not a time, so a busy
+    # machine that slows both runs alike does not fail it.
+    def read(text):
+        split_type_params(text)
+        split_param_list(text[2:])
+        read_enum_list(text[2:])
+        read_enum_list(text[2:], "|,")
+
+    assert_linear_growth(
+        lambda n: prefix + unit * n + suffix, read, small=small, factor=8, rounds=2
+    )
 
 
 @pytest.mark.parametrize(
@@ -236,16 +241,22 @@ def test_read_type_enum_levels_reads_each_level_back_from_what_write_enum_list_w
         assert read_type_enum_levels(quoted) == tuple(values), values
 
 
-def test_a_hostile_enum_type_reads_in_linear_time():
-    started = time.perf_counter()
-    for text in (
-        "enum(" + "'a'," * 20000 + "'z')",
-        "enum(" + "'" * 40001 + ")",
-        "enum(" + "a " * 20000 + ")",
-        "enum('" + "a''" * 20000 + "')",
-    ):
-        read_type_enum_levels(text)
-    assert time.perf_counter() - started < 2.0
+@pytest.mark.parametrize(
+    "prefix, unit, suffix, small",
+    [
+        ("enum(", "'a',", "'z')", 1_250),
+        ("enum(", "'", ")", 2_500),
+        ("enum(", "a ", ")", 1_250),
+        ("enum('", "a''", "')", 1_250),
+    ],
+    ids=["many-levels", "quote-run", "unquoted-words", "doubled-quotes"],
+)
+def test_a_hostile_enum_type_reads_in_linear_time(prefix, unit, suffix, small):
+    # The cost may grow with the length of the type, not faster. A ratio, not a time, so a busy
+    # machine that slows both runs alike does not fail it.
+    assert_linear_growth(
+        lambda n: prefix + unit * n + suffix, read_type_enum_levels, small=small, rounds=2
+    )
 
 
 @pytest.mark.parametrize(
