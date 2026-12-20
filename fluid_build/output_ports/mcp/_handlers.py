@@ -28,6 +28,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
 
 from ._expose_utils import _jsonable
+from ._model_view import _model_facing
 from .drivers.base import EngineDriver, UnsupportedBindingError
 from .policy import audit_required
 from .query_compiler import (
@@ -70,11 +71,11 @@ def tool_describe(state: "SessionState") -> Dict[str, Any]:
     descriptor = driver.descriptor()
     return {
         "exposeId": state.expose.get("exposeId"),
-        "title": state.expose.get("title"),
+        "title": _model_facing(_jsonable(state.expose.get("title"))),
         "kind": state.expose.get("kind"),
         "version": state.expose.get("version"),
-        "contract": _jsonable(state.expose.get("contract") or {}),
-        "semantics": _jsonable(state.expose.get("semantics") or {}),
+        "contract": _model_facing(_jsonable(state.expose.get("contract") or {})),
+        "semantics": _model_facing(_jsonable(state.expose.get("semantics") or {})),
         "binding": {
             "platform": descriptor.platform,
             "format": descriptor.format,
@@ -82,7 +83,9 @@ def tool_describe(state: "SessionState") -> Dict[str, Any]:
             "dialect": descriptor.dialect,
             "capabilities": dict(descriptor.capabilities),
         },
-        "agentPolicy": _jsonable(((state.expose.get("policy") or {}).get("agentPolicy") or {})),
+        "agentPolicy": _model_facing(
+            _jsonable((state.expose.get("policy") or {}).get("agentPolicy") or {})
+        ),
     }
 
 
