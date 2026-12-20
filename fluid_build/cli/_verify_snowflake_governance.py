@@ -56,6 +56,12 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from ..policy.column_selection import (
+    ColumnSelectionError,
+    restriction_selections,
+    selected_columns,
+)
+
 LOG = logging.getLogger("fluid.cli.verify.snowflake_governance")
 
 #: The privileges the grants dimension compares. OWNERSHIP is read apart: it holds them all.
@@ -329,12 +335,14 @@ def _authz_list(expose: Mapping[str, Any], key: str) -> List[Mapping[str, Any]]:
 
 
 def _restricted_columns(expose: Mapping[str, Any]) -> Dict[str, Tuple[str, Set[str]]]:
-    """``{normalized column: (contract name, access kinds)}`` for the restricted columns."""
+    """``{normalized column: (contract name, access kinds)}`` for the restricted columns, a
+    restriction that selects its columns by tag included. Raises
+    :class:`~fluid_build.policy.column_selection.ColumnSelectionError` for a restriction whose
+    columns cannot be told."""
     out: Dict[str, Tuple[str, Set[str]]] = {}
-    for restriction in _authz_list(expose, "columnRestrictions"):
+    for restriction, columns in restriction_selections(expose):
         access = str(restriction.get("access") or "deny")
-        columns = restriction.get("columns")
-        for column in columns if isinstance(columns, list) else []:
+        for column in columns:
             name, kinds = out.setdefault(_norm_column(column), (str(column), set()))
             kinds.add(access)
     return out
@@ -426,8 +434,13 @@ def covered_entries(expose: Mapping[str, Any]) -> List[Tuple[str, str, Tuple[str
             principal = entry.get("principal")
             if not principal:
                 continue
-            columns = entry.get("columns") if key == "columnRestrictions" else None
-            if isinstance(columns, list):
+            columns: Tuple[str, ...] = ()
+            if key == "columnRestrictions":
+                try:
+                    columns = selected_columns(expose, entry)
+                except ColumnSelectionError:  # the roles it covers are still named
+                    columns = ()
+            if columns:
                 named = ", ".join(str(column) for column in columns)
                 what = f"{'column' if len(columns) == 1 else 'columns'} {named}"
             else:
@@ -507,7 +520,11 @@ def _declares_governance(contract: Mapping[str, Any], expose: Mapping[str, Any])
     """Whether ``expose`` declares a grant, a masking rule, a row filter or a tag (a label, a
     classification and the like). A grant whose principal cannot be resolved is still a
     declaration (the grants row reports it)."""
-    if _restricted_columns(expose) or _authz_list(expose, "rowFilters"):
+    try:
+        restricts = bool(_restricted_columns(expose))
+    except ColumnSelectionError:  # a restriction is declared, whatever it covers
+        restricts = True
+    if restricts or _authz_list(expose, "rowFilters"):
         return True
     from fluid_build.iac.providers.snowflake_tags import declares_tags
 
@@ -763,7 +780,6 @@ def governance_dimensions(
         expected = expected_grants(contract, expose)
         return _grants_dimension(query, qualified, relation, expected) if expected else None
 
-    restricted = _restricted_columns(expose)
     filters = len(_authz_list(expose, "rowFilters"))
     policies: Dict[str, _Policies] = {}
 
@@ -779,6 +795,15 @@ def governance_dimensions(
         return policies["found"]
 
     def masking() -> Optional[Dict[str, Any]]:
+        try:
+            restricted = _restricted_columns(expose)
+        except ColumnSelectionError as exc:
+            # Which columns must carry a policy cannot be told: never a pass.
+            return {
+                "status": "fail",
+                "message": f"masking_policies: policy.authz.{exc.reason}",
+                "fix": exc.fix,
+            }
         if not restricted:
             return None
         return _masking_dimension(read_policies(), restricted, relation, qualified)

@@ -68,6 +68,7 @@ from typing import (
 
 from fluid_build.forge_datamodel.privacy_policy import is_withheld_reason
 from fluid_build.policy._common import list_at
+from fluid_build.policy.column_selection import ColumnSelectionError, restriction_selections
 from fluid_build.profiler import document
 from fluid_build.profiler._stats import ReadRefused, StatisticsBackend
 
@@ -491,7 +492,8 @@ def _restricts_rows(expose: Mapping[str, Any]) -> bool:
 
 def _labelled(expose: Mapping[str, Any]) -> FrozenSet[str]:
     """The columns a contract labels: a sensitivity, a sensitive tag or label, a restriction or a
-    masking."""
+    masking. A restriction that selects by tag labels the columns it selects; one whose columns
+    cannot be told raises :class:`~fluid_build.policy.column_selection.ColumnSelectionError`."""
     found = set()
     contract = expose.get("contract")
     schema = contract.get("schema") if isinstance(contract, Mapping) else None
@@ -504,11 +506,8 @@ def _labelled(expose: Mapping[str, Any]) -> FrozenSet[str]:
             found.add(str(entry.get("name")))
     policy = expose.get("policy")
     policy = policy if isinstance(policy, Mapping) else {}
-    authz = policy.get("authz")
-    for restriction in authz.get("columnRestrictions", ()) if isinstance(authz, Mapping) else ():
-        columns = restriction.get("columns") if isinstance(restriction, Mapping) else None
-        if isinstance(columns, list):
-            found.update(str(each) for each in columns)
+    for _restriction, columns in restriction_selections(expose):
+        found.update(columns)
     privacy = policy.get("privacy")
     for masking in privacy.get("masking", ()) if isinstance(privacy, Mapping) else ():
         if isinstance(masking, Mapping):
@@ -581,7 +580,10 @@ def _refusal(
     if _exposed_as_personal(expose):
         return "its contract tags the table as personal or sensitive data", None
     in_table = {column.name for column in plan.columns}
-    labelled = _labelled(expose) & in_table
+    try:
+        labelled = _labelled(expose) & in_table
+    except ColumnSelectionError as exc:
+        return f"its policy.authz.{exc.reason}", None
     if labelled:
         return f"column {_columns_named(sorted(labelled))} carries a label", None
     personal = _typed_personal_columns(expose) & in_table

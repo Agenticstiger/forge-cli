@@ -238,3 +238,64 @@ def test_live_masks_and_filters_hold_and_verify_agrees(
     for dimension in ("grants", "masking_policies", "row_access_policy"):
         assert result["dimensions"][dimension]["status"] == "pass", result["dimensions"][dimension]
     _replans_to_nothing(tofu_project)
+
+
+def test_live_a_tag_selects_the_columns_it_masks(
+    tofu_project, live_db, sf_connection, library_roles, tmp_path: Path
+) -> None:
+    """A restriction written ``tag: <word>`` masks every column whose tags hold the word, and
+    no other: the analyst reads both contact columns masked, the support role reads the one
+    tagged ``pii`` as NULL, and ``fluid verify --strict`` finds a policy on each of them."""
+    analyst, support = library_roles["ANALYST"], library_roles["SUPPORT"]
+    contract = _contract(
+        live_db,
+        [
+            {"principal": f"role:{analyst}", "permissions": ["read"]},
+            {"principal": f"role:{support}", "permissions": ["read"]},
+        ],
+        [
+            {"name": "LOAN_ID", "type": "integer", "required": True},
+            {"name": "MEMBER_EMAIL", "type": "string", "tags": ["contact", "pii"]},
+            {"name": "MEMBER_PHONE", "type": "string", "tags": ["contact"]},
+            {"name": "BRANCH", "type": "string"},
+        ],
+        {
+            "columnRestrictions": [
+                {
+                    "principal": f"role:{analyst}",
+                    "tag": "contact",
+                    "access": "mask",
+                    "mask": "last_four",
+                },
+                {"principal": f"role:{support}", "tag": "pii", "access": "deny"},
+            ]
+        },
+    )
+    tofu_project.apply_ok(contract)
+    table = f"{_quoted(live_db)}.{_quoted(_SCHEMA)}.{_quoted(_TABLE)}"
+    sf_connection.cursor().execute(
+        f"INSERT INTO {table} VALUES (1, 'ada@library.test', '5550001234', 'NORTH')"
+    )
+    read = [f"SELECT LOAN_ID, MEMBER_EMAIL, MEMBER_PHONE, BRANCH FROM {table}"]
+    (analyst_rows,) = _as_role(analyst, library_roles["WAREHOUSE"], read)
+    assert analyst_rows == [(1, "XXXXXtest", "XXXXX1234", "NORTH")]
+    (support_rows,) = _as_role(support, library_roles["WAREHOUSE"], read)
+    assert support_rows == [(1, None, "5550001234", "NORTH")]
+
+    contract_file = tmp_path / "contract.fluid.yaml"
+    contract_file.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+    report = tmp_path / "report.json"
+    verify = subprocess.run(
+        [sys.executable, "-m", "fluid_build.cli", "verify", str(contract_file)]
+        + ["--strict", "--out", str(report)],
+        cwd=tmp_path,
+        env={**os.environ, "NO_COLOR": "1", "FLUID_LOG_LEVEL": "WARNING"},
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    assert verify.returncode == 0, verify.stdout[-2000:]
+    result = json.loads(report.read_text())["results"]["loans"]
+    assert result["status"] == "match"
+    assert result["dimensions"]["masking_policies"]["status"] == "pass"
+    _replans_to_nothing(tofu_project)

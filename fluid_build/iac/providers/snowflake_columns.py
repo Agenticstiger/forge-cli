@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from ...policy.column_selection import ColumnSelectionError, selected_columns
 from ..base import UnsupportedBindingError
 from ..naming import safe_ident, tofu_ref, unique_ident
 from ..provider_match import is_cloud
@@ -36,12 +37,22 @@ def application_address(cid: str, key: str, column: str) -> str:
 
 
 def _restricted_columns(exposure: Mapping[str, Any]) -> List[str]:
-    """Every column name written in ``policy.authz.columnRestrictions[].columns``, any access."""
+    """Every column a ``policy.authz.columnRestrictions`` entry covers, any access: the names in
+    its ``columns`` and the columns its ``tag`` selects. An entry whose columns cannot be told
+    adds only the names its ``columns`` writes: the emitter refuses such an entry, so no module
+    is written for it."""
     policy = exposure.get("policy")
     authz = policy.get("authz") if isinstance(policy, Mapping) else None
     rules = authz.get("columnRestrictions") if isinstance(authz, Mapping) else None
     out: List[str] = []
     for rule in rules if isinstance(rules, (list, tuple)) else []:
+        try:
+            out.extend(selected_columns(exposure, rule))
+            continue
+        except ColumnSelectionError:
+            # The emitter refuses this entry (column_access.restrictions_for), so no module is
+            # written for it: only the names its ``columns`` writes are read here.
+            pass
         columns = rule.get("columns") if isinstance(rule, Mapping) else None
         if isinstance(columns, (list, tuple)):
             out.extend(c for c in columns if isinstance(c, str))

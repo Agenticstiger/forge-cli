@@ -761,6 +761,29 @@ def _emit_schedule(
     return files
 
 
+def _restrictions_out(expose: Mapping[str, Any], expose_id: Any) -> List[Any]:
+    """The expose's column restrictions as ``bindings.json`` carries them, which holds no
+    schema: an entry that selects its columns by tag (``tag: pii``) is written with the
+    columns the tag selects beside it, so a reader of ``columns`` sees the columns it covers.
+    An entry whose columns cannot be told fails the step (:class:`FanoutError`): written as it
+    is, a reader would take it to restrict no column."""
+    from fluid_build.policy.column_selection import ColumnSelectionError, restriction_selections
+
+    try:
+        selections = restriction_selections(expose)
+    except ColumnSelectionError as exc:
+        raise FanoutError(
+            f"exposes[{expose_id}].policy.authz.{exc.reason}. {exc.fix}", key="policies"
+        ) from None
+    out: List[Any] = []
+    for written, columns in selections:
+        restriction = dict(written)
+        if "tag" in restriction:
+            restriction["columns"] = list(columns)
+        out.append(restriction)
+    return out
+
+
 def _expose_level_policies(contract: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Harvest per-expose governance policy from the contract (B7).
 
@@ -809,10 +832,12 @@ def _expose_level_policies(contract: Dict[str, Any]) -> List[Dict[str, Any]]:
         authz = policy.get("authz")
         if isinstance(authz, dict) and authz:
             authz_out: Dict[str, Any] = {}
-            for key in ("readers", "writers", "columnRestrictions"):
+            for key in ("readers", "writers"):
                 val = authz.get(key)
                 if val:
                     authz_out[key] = val
+            if authz.get("columnRestrictions"):
+                authz_out["columnRestrictions"] = _restrictions_out(expose, expose_id)
             if authz_out:
                 entry["authz"] = authz_out
 
