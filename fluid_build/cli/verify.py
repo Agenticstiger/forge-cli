@@ -1131,6 +1131,34 @@ def _object_error_text(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {text[:300]}"
 
 
+def _read_error_text(shown: str, text: str, file_path: Path, declared: str) -> str:
+    """The message for a failed read of a local file, with a URL password in the path masked.
+
+    A path declared as a URL is read by ``Path`` folded (``scheme:/user:password@host``), which no
+    mask reads as a URL, and the reader quotes it so: the declared spelling takes its place, and
+    wherever the text holds it, it reads as the masked path does. The declared ``user:password@``
+    segment is masked wherever else the text holds it. The segment goes whole, never the bare
+    password, so a short one cannot blank other words of the text. The rest of the reader's text,
+    and any path that is not a URL, is left as it is.
+    """
+    if "://" not in declared:
+        return f"DuckDB could not read {shown}: {text}"
+    from fluid_build.util.masked_values import mask_printed
+
+    masked = mask_printed(shown)
+    folded = str(file_path)
+    if folded != declared:
+        text = text.replace(folded, declared)
+    text = text.replace(declared, masked)
+    authority = declared.split("://", 1)[1]
+    for end in "/?#":
+        authority = authority.split(end, 1)[0]
+    userinfo, at, _ = authority.rpartition("@")
+    if at and ":" in userinfo:
+        text = text.replace(f"{userinfo}@", f"{userinfo.split(':', 1)[0]}:***REDACTED***@")
+    return f"DuckDB could not read {masked}: {text}"
+
+
 def _unpublished_table(
     expose_config: Dict[str, Any], anchor_dir: Optional[Path], *, needs_build: bool = False
 ) -> Optional[Dict[str, Any]]:
@@ -1300,8 +1328,11 @@ def _verify_local_file(
     except Exception as exc:
         return {
             "status": "error",
-            "error": f"DuckDB could not read {shown}: "
-            + (_object_error_text(exc) if remote else str(exc)),
+            "error": (
+                f"DuckDB could not read {shown}: " + _object_error_text(exc)
+                if remote
+                else _read_error_text(shown, str(exc), file_path, file_path_str)
+            ),
             # An object read that failed does not say whether the object exists.
             "exists": None if remote else True,
             "path": shown,
