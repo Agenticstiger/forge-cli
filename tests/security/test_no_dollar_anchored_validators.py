@@ -1438,7 +1438,7 @@ _ACCEPTED: Dict[Tuple[str, str, str], str] = {
     # Patterns read at run time.
     (
         "fluid_build/cli/_release_signature.py",
-        "_matches_anyone",
+        "_refusal_reason",
         "<run time: expression>",
     ): (
         "asks whether an operator's signer expression matches a stranger anywhere, as cosign's "
