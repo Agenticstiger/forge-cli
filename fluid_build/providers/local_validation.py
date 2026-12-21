@@ -134,6 +134,29 @@ def _scoped_reference(
     return (None, why) if why is not None else (ref, None)
 
 
+def _written_elsewhere(config: Dict[str, Any], resource_spec: Dict[str, Any]) -> str:
+    """Why the local provider lands no Parquet file for ``resource_spec``, a local Iceberg expose
+    another engine writes (a Spark build, through its catalog), else ``""``. The contract being
+    checked, when ``config`` holds it, says which exposes the provider lands; without it the
+    binding alone decides and the answer is ``""``."""
+    contract = config.get("contract")
+    if not isinstance(contract, dict):
+        return ""
+    from fluid_build.providers.local.planner import local_iceberg_written_elsewhere
+
+    return local_iceberg_written_elsewhere(contract, resource_spec)
+
+
+def _quality_not_run(
+    config: Dict[str, Any], resource_spec: Dict[str, Any]
+) -> List[ValidationIssue]:
+    """The note that the quality checks of a local Iceberg expose another engine writes are not
+    run (:func:`_written_elsewhere`), else no issue."""
+    why = _written_elsewhere(config, resource_spec)
+    message = f"Quality checks not run: the table is {why}"
+    return [ValidationIssue("info", "quality", message, path="contract.dq.rules")] if why else []
+
+
 class LocalValidationProvider(ValidationProvider):
     """Validation provider for local files using DuckDB."""
 
@@ -441,7 +464,10 @@ class LocalValidationProvider(ValidationProvider):
 
         # location.path is standard for local bindings
         path = location.get("path")
-        if not path and asks_local_provider_for_iceberg(binding):
+        lands = asks_local_provider_for_iceberg(binding) and not _written_elsewhere(
+            self.config, resource_spec
+        )
+        if not path and lands:
             from fluid_build.providers.local.iceberg_publish import landing_file
 
             path = landing_file(resource_spec)
@@ -457,14 +483,16 @@ class LocalValidationProvider(ValidationProvider):
         # ``fluid_build.util.binding_paths``); an absolute result is kept as is.
         resolved = str(resolve_binding_path(str(path), self.base_dir))
         # An Iceberg expose's rows are landed as Parquet, whatever its path's suffix.
-        if asks_local_provider_for_iceberg(binding):
+        if lands:
             return local_provider_landing(resolved, binding.get("format"))[0]
         return resolved
 
     def _publish_issue(self, contract_spec: Dict[str, Any]) -> Optional[ValidationIssue]:
         """For a local Iceberg expose: an error when its last publish failed or sent
         another file, a warning when none is recorded (another engine may write it)."""
-        if not asks_local_provider_for_iceberg(contract_spec.get("binding")):
+        if not asks_local_provider_for_iceberg(contract_spec.get("binding")) or _written_elsewhere(
+            self.config, contract_spec
+        ):
             return None
         from fluid_build.providers.local.iceberg_publish import publish_state
 
@@ -604,6 +632,8 @@ class LocalValidationProvider(ValidationProvider):
     ) -> List[Any]:
         """Execute DQ rules against a local file via DuckDB: every rule's ``QualityCheckResult``,
         or, when the file cannot be read at all, the generic ``ValidationIssue`` for it."""
+        if skipped := _quality_not_run(self.config, resource_spec):
+            return skipped
         file_path = self._resolve_path(resource_spec)
         if not file_path:
             return [
@@ -738,8 +768,8 @@ class LocalValidationProvider(ValidationProvider):
     def run_invariants(self, contract: Dict[str, Any]) -> Optional[List[Any]]:
         """Judge the contract's rules about valid data on DuckDB: one view per expose that is a
         file this run can read, every such file on the sandbox allowlist and no other path.
-        An expose that is not a readable file (a DuckDB database, a missing file) has no view,
-        so a rule that reads it is listed as not executed."""
+        An expose that is not a readable file (a DuckDB database, a missing file, a table another
+        engine writes) has no view, so a rule that reads it is listed as not executed."""
         from fluid_build import fluid_sql as fs
         from fluid_build.providers import quality_invariants as qi
         from fluid_build.providers.quality_engine import QueryTimeout
@@ -754,6 +784,8 @@ class LocalValidationProvider(ValidationProvider):
             binding = expose.get("binding")
             if not isinstance(binding, dict) or binding.get("platform") != "local":
                 continue
+            if _written_elsewhere(self.config, expose):
+                continue  # not read: a rule that reads this expose is not executed
             try:
                 path = self._resolve_path(expose)
                 reader = self._VIEW_READERS.get(Path(path).suffix.lower()) if path else None
