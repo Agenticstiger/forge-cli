@@ -264,10 +264,19 @@ def validate_sql(
 
 def _external_openapi_ref_issues(path: str, spec: Any) -> List[ValidationIssue]:
     """One ``OAS-REF-EXTERNAL`` error per ``$ref`` that leaves the document."""
+    from fluid_build.util.masked_values import mask_pointer
+
     issues: List[ValidationIssue] = []
     for pointer, ref in iter_external_refs(spec):
         try:
-            confine_ref(ref, ref.split("#", 1)[0], base_dir=None, root=None, pointer=pointer)
+            confine_ref(
+                ref,
+                ref.split("#", 1)[0],
+                base_dir=None,
+                root=None,
+                pointer=pointer,
+                shown_pointer=mask_pointer(pointer),
+            )
         except RefConfinementError as exc:
             issues.append(
                 ValidationIssue(
