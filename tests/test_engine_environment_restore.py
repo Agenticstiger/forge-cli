@@ -11,6 +11,7 @@ itself, see the environment the host had.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Iterator
@@ -141,7 +142,7 @@ async def test_a_stage_that_times_out_leaves_the_environment_to_the_thread_that_
 
     _use_stage_run(monkeypatch, "validate", _slow)
 
-    with pytest.raises(TimeoutError):
+    with pytest.raises(asyncio.TimeoutError):
         await engine.validate("contract.fluid.yaml", timeout=0.2)
     release.set()
     assert finished.wait(10)
