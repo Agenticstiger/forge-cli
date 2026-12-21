@@ -454,7 +454,7 @@ class TestRun:
         assert code == 0
 
     def test_verbose_traceback_on_exception(self):
-        """Lines 511-513: verbose=True triggers traceback.print_exc on exception."""
+        """verbose=True prints the traceback of the exception, through the masked helper."""
         from fluid_build.cli.publish import run
 
         args = _make_args(verbose=True)
@@ -462,7 +462,7 @@ class TestRun:
 
         with (
             patch("fluid_build.cli.publish.asyncio.run", side_effect=RuntimeError("err")),
-            patch("traceback.print_exc") as mock_tb,
+            patch("traceback.format_exc", return_value="tb text\n") as mock_tb,
         ):
             code = run(args, logger)
 

@@ -141,8 +141,8 @@ task_2 = BigQueryInsertJobOperator(
 
 unmapped = PythonOperator(
     task_id='unmapped',
-    python_callable=lambda: logger.warning(
-        'Action: ' + 'gcp.spanner.create_instance' + ', Params: ' + '{"name": "i"}'
+    python_callable=lambda declared_params='{"name": "i"}': logger.warning(
+        'Action: ' + 'gcp.spanner.create_instance' + ', Params: ' + 'name'
     ),
     dag=dag,
 )

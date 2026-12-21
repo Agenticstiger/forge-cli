@@ -26,6 +26,7 @@ import sys
 from typing import Any, Dict, List, Optional
 
 from fluid_build.cli.console import cprint_literal
+from fluid_build.util.masked_values import mask_emitted
 
 __all__ = ["run_status"]
 
@@ -65,6 +66,21 @@ def _status_word(status: Optional[str]) -> str:
     if not word:
         return UNKNOWN
     return _clip(f"status-{word}" if word in _OWN_WORDS else word, _STATUS_MAX)
+
+
+def _declared_id_is_safe(declared: Any) -> bool:
+    """Whether a declared id can be reported as written: not text, a plain identifier, or text
+    that holds neither a URL password nor a registered value."""
+    if not isinstance(declared, str):
+        return True
+    from fluid_build.observability.secret_redactor import redact_known_values
+    from fluid_build.util.masked_values import _is_plain_name, mask_url_passwords
+
+    return (
+        _is_plain_name(declared)
+        or mask_url_passwords(declared) == declared
+        and redact_known_values(declared, short_values=False) == declared
+    )
 
 
 def _held_statuses(provider: Any) -> Dict[str, Optional[str]]:
@@ -187,16 +203,20 @@ def run_status(args: Any, log: logging.Logger) -> int:
         # Written straight to stdout, as ``fluid datamesh-manager list`` writes its JSON: the
         # console's redaction works on the serialised text and can swallow the closing quote
         # of a string that looks like a credential, so the document would not parse.
-        sys.stdout.write(
-            json.dumps(
-                {
-                    "products": rows,
-                    "summary": {"total": total, "active": active, "by_status": counts},
-                },
-                indent=2,
-            )
-            + "\n"
+        document = mask_emitted(
+            {
+                "products": rows,
+                "summary": {"total": total, "active": active, "by_status": counts},
+            }
         )
+        # The id is the key the report is joined on: it is written as the contract declares it
+        # when it is a plain identifier, or when it holds no URL password and no registered
+        # value. Any other id stays masked.
+        for masked_row, row in zip(document["products"], rows, strict=True):
+            declared = row["product_id"]
+            if _declared_id_is_safe(declared):
+                masked_row["product_id"] = declared
+        sys.stdout.write(json.dumps(document, indent=2) + "\n")
         sys.stdout.flush()
         return code
     from fluid_build.cli._dmm_batch import _one_line

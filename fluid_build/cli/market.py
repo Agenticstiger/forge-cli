@@ -28,6 +28,7 @@ import hashlib
 import json
 import logging
 import os
+import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -847,6 +848,21 @@ def _write_results(path: str, content: str, logger: logging.Logger) -> int:
     return 0
 
 
+def _masked_json_text(text: str) -> str:
+    """The JSON ``text`` with every string in it masked as the console masks what it prints, and
+    ``text`` itself when nothing changes. Field ids stay as written."""
+    from fluid_build.util.masked_values import mask_emitted
+
+    try:
+        document = json.loads(text)
+    except ValueError:
+        return text
+    masked = mask_emitted(document)
+    if masked == document:
+        return text
+    return json.dumps(masked, indent=2, ensure_ascii=False, default=str)
+
+
 def generate_output(
     products: List[DataProductMetadata], args, console: Optional[Console], logger: logging.Logger
 ) -> int:
@@ -854,10 +870,12 @@ def generate_output(
     # JSON mode emits a valid document even when empty (``[]``) — handled before
     # the human "no products" message so stdout stays machine-parseable.
     if args.format == "json":
-        output_content = format_json_output(products)
+        output_content = _masked_json_text(format_json_output(products))
         if args.output:
             return _write_results(args.output, output_content, logger)
-        cprint(output_content)
+        # Written straight to stdout: the console masks and wraps the serialised text, which
+        # can swallow the closing quote of a string and break the document.
+        sys.stdout.write(output_content + "\n")
         return 0
 
     if not products:

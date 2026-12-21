@@ -1403,16 +1403,14 @@ class TestGenerateOutput:
             result = generate_output([], args, None, logger)
         assert result == 0
 
-    def test_no_products_json_emits_valid_empty_array(self):
+    def test_no_products_json_emits_valid_empty_array(self, capsys):
         # Empty JSON result must be a valid document (`[]`), not the human
         # "no products found" prose, so stdout stays machine-parseable.
         args = _make_test_args(format="json")
         logger = logging.getLogger("test")
-        with _patch("fluid_build.cli.market.cprint") as mock_cprint:
-            result = generate_output([], args, None, logger)
+        result = generate_output([], args, None, logger)
         assert result == 0
-        mock_cprint.assert_called_once()
-        assert _json.loads(mock_cprint.call_args.args[0]) == []
+        assert _json.loads(capsys.readouterr().out) == []
 
     def test_table_format(self):
         products = [_make_test_product()]
@@ -1423,14 +1421,13 @@ class TestGenerateOutput:
         assert result == 0
         mock_fmt.assert_called_once()
 
-    def test_json_format_stdout(self):
+    def test_json_format_stdout(self, capsys):
         products = [_make_test_product()]
         args = _make_test_args(format="json")
         logger = logging.getLogger("test")
-        with _patch("fluid_build.cli.market.cprint") as mock_cprint:
-            result = generate_output(products, args, None, logger)
+        result = generate_output(products, args, None, logger)
         assert result == 0
-        mock_cprint.assert_called_once()
+        assert _json.loads(capsys.readouterr().out)[0]["id"] == products[0].id
 
     def test_json_format_to_file(self, tmp_path):
         products = [_make_test_product()]

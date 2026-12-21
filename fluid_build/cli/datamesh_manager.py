@@ -44,7 +44,7 @@ from fluid_build.cli import _odcs_version
 from fluid_build.cli.bootstrap import load_contract_with_overlay
 from fluid_build.observability.secret_redactor import redact_value
 from fluid_build.providers.base import ProviderError
-from fluid_build.util.masked_values import mask_printed
+from fluid_build.util.masked_values import mask_emitted, mask_printed
 
 if TYPE_CHECKING:  # resolve annotation names for ruff/type-checkers only
     from fluid_build.providers.datamesh_manager import DataMeshManagerProvider
@@ -736,7 +736,7 @@ def _cmd_list(args, logger=None):
             # Bypass Rich console entirely — its line-wrapping injects literal
             # newlines into JSON string values which breaks ``json.loads`` for
             # callers piping the output. Write directly to stdout.
-            sys.stdout.write(json.dumps(products, indent=2))
+            sys.stdout.write(json.dumps(mask_emitted(products), indent=2))
             sys.stdout.write("\n")
             sys.stdout.flush()
             return 0
@@ -1012,7 +1012,7 @@ def _cmd_list_contracts(args, logger=None):
         fmt = getattr(args, "format", "table")
 
         if fmt == "json":
-            sys.stdout.write(json.dumps(contracts, indent=2))
+            sys.stdout.write(json.dumps(mask_emitted(contracts), indent=2))
             sys.stdout.write("\n")
             sys.stdout.flush()
             return 0
@@ -1053,7 +1053,7 @@ def _cmd_get_contract(args, logger=None):
         provider = _make_provider(args)
         resp = provider._request("GET", f"/api/datacontracts/{args.contract_id}")
         data = resp.json() if callable(getattr(resp, "json", None)) else resp
-        sys.stdout.write(json.dumps(data, indent=2, default=str))
+        sys.stdout.write(json.dumps(mask_emitted(data), indent=2, default=str))
         sys.stdout.write("\n")
         sys.stdout.flush()
         return 0

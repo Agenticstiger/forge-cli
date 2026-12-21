@@ -72,10 +72,6 @@ ALLOWED = {
         "self.console.print(f'[green]{msg}[/green]' if ok else f'[yellow]{msg}[/yellow]')",
     ): "msg is one of two fixed status strings chosen two lines above",
     (
-        "core",
-        "console.print(f'❌ {self.message}' + (f'  [{slug}]' if slug else ''))",
-    ): "the no-Rich fallback console, which has no markup to parse",
-    (
         "_apply_opentofu_engine",
         "cprint(f'  access enforcement after the failed apply could not run: {type(exc).__name__}')",
     ): "prints the exception class name only, never its text",

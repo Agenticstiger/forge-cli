@@ -178,7 +178,10 @@ def failed_run_result(ctx: Any, *, engine: str, started_at: str, t_start: float,
     runner historically ordered its ``_failed`` arguments.
     """
     from fluid_build.api.runner import RunResult, RunState
+    from fluid_build.observability.secret_redactor import redact_secret_text
 
+    # The error text is kept on the result and printed from it: it is held masked.
+    err = redact_secret_text(err, short_values=False) if isinstance(err, str) else err
     return RunResult(
         run_id=ctx.run_id,
         state=RunState.FAILED,

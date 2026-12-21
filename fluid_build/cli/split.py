@@ -34,6 +34,8 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Collection, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
+from fluid_build._console import _redact_error_str
+
 COMMAND = "split"
 
 
@@ -123,15 +125,15 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     try:
         parts = parse_parts(getattr(args, "parts", None) or "")
     except ValueError as e:
-        sys.stderr.write(f"❌ {e}\n")
+        sys.stderr.write(f"❌ {_redact_error_str(e)}\n")
         return 1
     try:
         contract = _load_contract(str(contract_path))
     except FileNotFoundError as e:
-        sys.stderr.write(f"❌ {e}\n")
+        sys.stderr.write(f"❌ {_redact_error_str(e)}\n")
         return 2
     except Exception as e:
-        sys.stderr.write(f"❌ Failed to load contract: {e}\n")
+        sys.stderr.write(f"❌ Failed to load contract: {_redact_error_str(e)}\n")
         return 1
 
     # A file that exists is never written over: a part bound for one gets the
@@ -159,7 +161,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         or _root_in_the_way(contract_path, root_out, before)
     )
     if problem:
-        sys.stderr.write(f"❌ Split not written: {problem}\n")
+        sys.stderr.write(f"❌ Split not written: {_redact_error_str(problem)}\n")
         return 1
 
     if dry_run:
@@ -169,7 +171,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     root_text, fragments, lost_comments = _split(contract_path, contract, sites, parts, taken)
     problem = _write_checked(before, root_out, root_text, fragments, out_dir)
     if problem:
-        sys.stderr.write(f"❌ Split not written: {problem}\n")
+        sys.stderr.write(f"❌ Split not written: {_redact_error_str(problem)}\n")
         return 1
 
     # Tell the user what happened.

@@ -18,7 +18,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fluid_build.cli.console import cprint, cprint_json
+from fluid_build.cli.console import cprint, cprint_json, literal_error_text
 
 try:
     from rich.console import Console
@@ -702,7 +702,9 @@ export function deactivate() {}
 
         except Exception as e:
             if self.console:
-                self.console.print(f"[red]Failed to setup VS Code extension: {e}[/red]")
+                self.console.print(
+                    literal_error_text(f"Failed to setup VS Code extension: {e}", "red")
+                )
             return False
 
     def install_shell_completion(self, shell: str = "bash") -> bool:
@@ -740,7 +742,9 @@ export function deactivate() {}
 
         except Exception as e:
             if self.console:
-                self.console.print(f"[red]Failed to install shell completion: {e}[/red]")
+                self.console.print(
+                    literal_error_text(f"Failed to install shell completion: {e}", "red")
+                )
             return False
 
     def _generate_completion_script(self, shell: str) -> str:
@@ -894,7 +898,7 @@ def run(args, logger: logging.Logger) -> int:
         logger.exception("IDE command failed")
         if RICH_AVAILABLE:
             console = Console()
-            console.print(f"[red]❌ IDE command failed: {e}[/red]")
+            console.print(literal_error_text(f"❌ IDE command failed: {e}", "red"))
         return 1
 
 
@@ -956,7 +960,7 @@ def handle_language_server(args, ide_integration: IDEIntegration, logger: loggin
             return 0
 
         except Exception as e:
-            console.print(f"[red]❌ Failed to get completions: {e}[/red]")
+            console.print(literal_error_text(f"❌ Failed to get completions: {e}", "red"))
             return 1
 
     return 0
@@ -1012,5 +1016,5 @@ def handle_file_validation(args, ide_integration: IDEIntegration, logger: loggin
         return 1 if has_errors else 0
 
     except Exception as e:
-        console.print(f"[red]❌ Failed to validate file: {e}[/red]")
+        console.print(literal_error_text(f"❌ Failed to validate file: {e}", "red"))
         return 1

@@ -316,10 +316,13 @@ def {name}(context):
     return True'''
 
     action_line = py_str_literal("Action: " + action)
-    params_line = py_str_literal(f"Params: {params!r}")
+    # The run log names the parameters and never prints their values.
+    params_line = py_str_literal("Params: " + ", ".join(sorted(map(str, params))))
+    params_value = py_str_literal(repr(params))
     return f'''@op({ins_def})
 def {name}(context):
     """Generic op: {doc_action}"""
+    declared_params = {params_value}
     context.log.info({action_line})
     context.log.info({params_line})
     return True'''
@@ -349,10 +352,13 @@ def {name}(context):
     context.log.info(f"Query completed: {{results.total_rows}} rows")
     return results.total_rows'''
 
-    operation_line = py_str_literal(f"Operation: {operation}, Params: {params!r}")
+    names = ", ".join(sorted(map(str, params)))
+    operation_line = py_str_literal(f"Operation: {operation}, Params: {names}")
+    params_value = py_str_literal(repr(params))
     return f'''@op({ins_def}required_resource_keys={{"bigquery_client"}})
 def {name}(context):
     """BigQuery op: {escape_for_docstring(operation)}"""
+    declared_params = {params_value}
     context.log.info({operation_line})
     return True'''
 

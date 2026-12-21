@@ -224,8 +224,8 @@ a_b_2 = LambdaInvokeFunctionOperator(
 
 unmapped = PythonOperator(
     task_id='unmapped',
-    python_callable=lambda: logger.warning(
-        'Action: ' + 'aws.kinesis.create_stream' + ', Params: ' + '{"name": "s"}'
+    python_callable=lambda declared_params='{"name": "s"}': logger.warning(
+        'Action: ' + 'aws.kinesis.create_stream' + ', Params: ' + 'name'
     ),
     dag=dag,
 )

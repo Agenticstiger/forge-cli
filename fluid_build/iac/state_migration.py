@@ -1054,5 +1054,8 @@ def records_backend(
 
 
 def _tail(text: str, limit: int = 600) -> str:
-    text = (text or "").strip()
+    """The end of a child's output as message text, masked: a message leaves with the error."""
+    from fluid_build.util.masked_values import mask_stored
+
+    text = mask_stored((text or "").strip())
     return text[-limit:] if len(text) > limit else text

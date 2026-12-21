@@ -22,7 +22,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
-from fluid_build.cli.console import cprint
+from fluid_build.cli.console import cprint, literal_error_text
 
 try:
     from rich.console import Console
@@ -367,7 +367,9 @@ workspace.db
 
         except Exception as e:
             if self.console:
-                self.console.print(f"[red]Failed to initialize workspace: {e}[/red]")
+                self.console.print(
+                    literal_error_text(f"Failed to initialize workspace: {e}", "red")
+                )
             return False
 
     def get_workspace_config(self) -> Optional[WorkspaceConfig]:
@@ -908,7 +910,7 @@ def run(args, logger: logging.Logger) -> int:
         logger.exception("Workspace command failed")
         if RICH_AVAILABLE:
             console = Console()
-            console.print(f"[red]❌ Workspace command failed: {e}[/red]")
+            console.print(literal_error_text(f"❌ Workspace command failed: {e}", "red"))
         return 1
 
 

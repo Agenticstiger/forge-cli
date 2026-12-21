@@ -39,6 +39,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from fluid_build._console import _redact_error_str
+
 LOG = logging.getLogger(__name__)
 
 
@@ -486,7 +488,7 @@ def render(panel: PreviewPanel, *, console: Optional[Any] = None) -> None:
     if panel.assumptions:
         out.print("[dim]Assumptions:[/dim]")
         for a in panel.assumptions[:5]:
-            out.print(f"  · {a}")
+            out.print(f"  · {_redact_error_str(a)}")
 
 
 def _render_quality_block(out: Any, quality: "QualitySnapshot") -> None:
@@ -616,7 +618,7 @@ def _render_plain(panel: PreviewPanel) -> None:
     if panel.assumptions:
         print("Assumptions:")
         for a in panel.assumptions[:5]:
-            print(f"  - {a}")
+            print(f"  - {_redact_error_str(a)}")
 
 
 # ---------------------------------------------------------------------------
@@ -728,7 +730,8 @@ def render_refine_diff(
             print("No changes vs the existing contract.")
         return False
 
-    body = render_text(report)
+    # The diff quotes column names and descriptions: masked once, before either rendering.
+    body = _redact_error_str(render_text(report))
     title = (
         f"Changes vs existing contract "
         f"({len(report.breaking)} breaking · "

@@ -40,6 +40,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from fluid_build.util.masked_values import mask_emitted, mask_printed
+
 LOG = logging.getLogger("fluid.cli.agents")
 
 COMMAND = "agents"
@@ -284,7 +286,8 @@ def _run_list(args: argparse.Namespace, logger: logging.Logger) -> int:
         runs = [r for r in runs if r["status"] in ("paused", "failed", "running")]
 
     if emit_json:
-        print(json.dumps({"runs": runs, "count": len(runs)}, indent=2, sort_keys=True, default=str))
+        document = mask_emitted({"runs": runs, "count": len(runs)})
+        print(json.dumps(document, indent=2, sort_keys=True, default=str))
         return 0
 
     _render_list_table(runs, root=root, no_trunc=no_trunc, archived=archived)
@@ -314,6 +317,7 @@ def _render_list_table(
     When ``archived`` is True, the title flips to ``ARCHIVED RUNS`` and
     the source-not-found message names the archive bucket.
     """
+    runs = mask_printed(runs)
     title_suffix = " (archived)" if archived else ""
     source_label = ".fluid/agents/.archived/" if archived else ".fluid/agents/"
 
@@ -423,7 +427,7 @@ def _run_show(args: argparse.Namespace, logger: logging.Logger) -> int:
     detail = _load_run_detail(run_dir)
 
     if emit_json:
-        print(json.dumps(detail, indent=2, sort_keys=True, default=str))
+        print(json.dumps(mask_emitted(detail), indent=2, sort_keys=True, default=str))
         return 0
 
     _render_show(detail, run_dir=run_dir)
@@ -431,6 +435,7 @@ def _run_show(args: argparse.Namespace, logger: logging.Logger) -> int:
 
 
 def _render_show(detail: Dict[str, Any], *, run_dir: Path) -> None:
+    detail = mask_printed(detail)
     try:
         from rich.console import Console
         from rich.panel import Panel
@@ -619,7 +624,7 @@ def _run_prune(args: argparse.Namespace, logger: logging.Logger) -> int:
             reclaimed += size
         except Exception as exc:  # noqa: BLE001
             logger.warning("prune_failed: %s — %s", run_dir, exc)
-            print(f"  warn: failed to prune {run_dir}: {exc}")
+            print(mask_printed(f"  warn: failed to prune {run_dir}: {exc}"))
 
     if archive_mode:
         print(

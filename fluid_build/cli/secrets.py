@@ -32,6 +32,7 @@ from dataclasses import asdict
 from fluid_build._errors import spell
 from fluid_build.cli._errors import SecretResolutionError
 from fluid_build.cli.console import cprint, cprint_json, cprint_literal
+from fluid_build.util.masked_values import mask_emitted
 
 COMMAND = "secrets"
 
@@ -126,7 +127,7 @@ def _read_secret(*, prompt: str) -> str:
 def _emit(args, result) -> int:
     payload = asdict(result) if hasattr(result, "__dataclass_fields__") else dict(result)
     if getattr(args, "json", False):
-        json.dump(payload, sys.stdout, indent=2, default=str)
+        json.dump(mask_emitted(payload), sys.stdout, indent=2, default=str)
         sys.stdout.write("\n")
     else:
         cprint(("✓ " if payload.get("success") else "✗ ") + str(payload))

@@ -220,8 +220,9 @@ async def _dispatch_sync_tool(name: str, arguments: Dict[str, Any]) -> Dict[str,
         # Surface the refusal (which names the server flag to set) as the
         # SDK's ToolError; SDK 2.x would mask a bare RuntimeError.
         from fluid_build._mcp_compat import get_tool_error
+        from fluid_build.util.masked_values import mask_emitted
 
-        raise get_tool_error()(str(exc)) from exc
+        raise get_tool_error()(mask_emitted(str(exc))) from exc
 
 
 def _offload_hint(name: str, arguments: Dict[str, Any]) -> str:
@@ -253,9 +254,10 @@ def _register_artifact_resource(app: Any) -> None:
             return artifacts.read(artifact_id)
         except LookupError as exc:
             # As a ResourceError the message reaches an SDK 2.x client.
+            from fluid_build._console import _redact_error_str
             from fluid_build._mcp_compat import get_resource_error
 
-            raise get_resource_error()(str(exc)) from exc
+            raise get_resource_error()(_redact_error_str(str(exc))) from exc
 
 
 # ----------------------------------------------------------------------

@@ -29,6 +29,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from fluid_build.util.masked_values import mask_emitted
+
 LOG = logging.getLogger("fluid.cli.ai_setup.test")
 
 
@@ -665,7 +667,7 @@ def run_ai_test(console: Any, args: Any) -> tuple[int, dict]:
             exit_code=_AI_TEST_EXIT_CONFIG,
         )
         if as_json:
-            sys.stdout.write(json.dumps(report, indent=2) + "\n")
+            sys.stdout.write(json.dumps(mask_emitted(report), indent=2) + "\n")
         elif console and RICH_AVAILABLE:
             console.print(
                 Panel(
@@ -706,7 +708,7 @@ def run_ai_test(console: Any, args: Any) -> tuple[int, dict]:
             exit_code=exit_code,
         )
         if as_json:
-            sys.stdout.write(json.dumps(report, indent=2) + "\n")
+            sys.stdout.write(json.dumps(mask_emitted(report), indent=2) + "\n")
         elif console and RICH_AVAILABLE:
             from fluid_build.cli.console import literal_error_text, literal_text
 
@@ -739,7 +741,7 @@ def run_ai_test(console: Any, args: Any) -> tuple[int, dict]:
     )
 
     if as_json:
-        sys.stdout.write(json.dumps(report, indent=2) + "\n")
+        sys.stdout.write(json.dumps(mask_emitted(report), indent=2) + "\n")
         return _AI_TEST_EXIT_OK, report
 
     usage_text = (

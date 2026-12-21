@@ -42,13 +42,17 @@ try:
     from rich.prompt import Confirm, Prompt
     from rich.syntax import Syntax
     from rich.table import Table
+    from rich.text import Text
 
     RICH_AVAILABLE = True
 except ImportError:
     RICH_AVAILABLE = False
 
+from fluid_build._console import _redact_error_str
+from fluid_build.util.masked_values import mask_emitted
+
 from ._common import CLIError, print_cli_error_to_stderr, write_report
-from .console import cprint
+from .console import cprint, literal_error_text
 
 # NOTE: ``get_command_center_client`` lives in ``cli._command_center``.
 # Importing it here eagerly would pull the Command Center client onto the cold
@@ -223,6 +227,21 @@ def _marketplace_post(url: str, logger: logging.Logger, **kwargs):
 
 
 def _format_marketplace_error(exc: BaseException) -> str:
+    """The text a failed marketplace call shows, with every credential shape masked."""
+    return _redact_error_str(_marketplace_error_text(exc))
+
+
+def _cell(value: Any) -> Any:
+    """A table cell from registry data: masked, and shown as written (a bracketed word is not markup)."""
+    return literal_error_text(str(value))
+
+
+def _say(text: str, style: str = "") -> None:
+    """Print ``text`` in ``style``: masked, and as written (a bracketed word is not markup)."""
+    console.print(literal_error_text(text, style))
+
+
+def _marketplace_error_text(exc: BaseException) -> str:
     if _is_timeout(exc):
         return (
             "Marketplace API request timed out after "
@@ -237,7 +256,8 @@ def _format_marketplace_error(exc: BaseException) -> str:
     response = getattr(exc, "response", None)
     status_code = getattr(response, "status_code", None)
     if status_code:
-        body = str(getattr(response, "text", "") or "").strip()
+        # Masked before it is cut: a registered value that straddles the cut leaves no prefix.
+        body = _redact_error_str(str(getattr(response, "text", "") or "").strip())
         detail = f": {body[:200]}" if body else ""
         return f"Marketplace API returned HTTP {status_code}{detail}"
 
@@ -378,7 +398,7 @@ def run(args, logger: logging.Logger) -> int:
         return 1
     except Exception as e:
         logger.error(f"Marketplace command failed: {e}", exc_info=True)
-        console.print(f"[red]❌ Error: {e}[/red]")
+        _say(f"❌ Error: {e}", "red")
         return 1
 
 
@@ -427,8 +447,9 @@ def get_api_url(logger: Optional[logging.Logger] = None, *, required: bool = Tru
 
     # Priority 3: Fallback options
     if cc.url:
-        console.print(
-            f"[yellow]⚠️  Command Center at {cc.url} is unavailable or marketplace feature not enabled[/yellow]"
+        _say(
+            f"⚠️  Command Center at {cc.url} is unavailable or marketplace feature not enabled",
+            "yellow",
         )
 
     # Try fallback strategies
@@ -442,14 +463,12 @@ def get_api_url(logger: Optional[logging.Logger] = None, *, required: bool = Tru
                 # Check if local cache exists
                 local_path = Path(fallback_url)
                 if local_path.exists():
-                    console.print(
-                        f"[yellow]⚠️  Using local blueprint cache: {fallback_url}[/yellow]"
-                    )
+                    _say(f"⚠️  Using local blueprint cache: {fallback_url}", "yellow")
                     return f"file://{fallback_url}"
                 else:
                     logger.debug(f"Local cache not found: {fallback_url}")
             else:
-                console.print(f"[yellow]⚠️  Using fallback registry: {fallback_url}[/yellow]")
+                _say(f"⚠️  Using fallback registry: {fallback_url}", "yellow")
                 return NamedRegistryURL(fallback_url)
 
     # No sources available. When the caller can fall back to bundled
@@ -560,12 +579,13 @@ def search_blueprints(args, logger: logging.Logger, api_url: str) -> int:
                     sys.stdout.write("[]\n")
                     sys.stdout.flush()
                 else:
-                    console.print(f"[red]❌ {message}[/red]")
+                    _say(f"❌ {message}", "red")
                 logger.error("Failed to search blueprints: %s", message, exc_info=True)
                 return 1
             if not json_mode:
-                console.print(
-                    f"[dim]Registry unavailable ({message}); showing bundled blueprints only.[/dim]\n"
+                _say(
+                    f"Registry unavailable ({message}); showing bundled blueprints only.\n",
+                    "dim",
                 )
             logger.info(
                 "Marketplace registry unavailable; showing %d bundled blueprint(s).", len(bundled)
@@ -598,7 +618,7 @@ def search_blueprints(args, logger: logging.Logger, api_url: str) -> int:
             }
             for bp in blueprints
         ]
-        sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+        sys.stdout.write(json.dumps(mask_emitted(payload), indent=2) + "\n")
         sys.stdout.flush()  # ensure the machine output reaches a pipe promptly
         return 0
 
@@ -621,13 +641,14 @@ def search_blueprints(args, logger: logging.Logger, api_url: str) -> int:
         maturity = bp.get("labels", {}).get("maturity", "N/A")
         source = "bundled" if bp.get("source") == "bundled" else "registry"
 
+        name = _redact_error_str(bp["name"])
         table.add_row(
-            bp["id"],
-            bp["name"][:40] + "..." if len(bp["name"]) > 40 else bp["name"],
-            bp.get("category", "N/A"),
-            maturity,
+            _cell(bp["id"]),
+            _cell(name[:40] + "..." if len(name) > 40 else name),
+            _cell(bp.get("category", "N/A")),
+            _cell(maturity),
             source,
-            bp.get("version", "N/A"),
+            _cell(bp.get("version", "N/A")),
         )
 
     console.print(table)
@@ -638,7 +659,7 @@ def search_blueprints(args, logger: logging.Logger, api_url: str) -> int:
 
 def show_blueprint_info(args, logger: logging.Logger, api_url: str) -> int:
     """Show detailed blueprint information."""
-    console.print(f"[cyan]ℹ️  Fetching blueprint: {args.blueprint_id}...[/cyan]\n")
+    _say(f"ℹ️  Fetching blueprint: {args.blueprint_id}...\n", "cyan")
 
     from fluid_build.cli._market_bundled_blueprints import get_bundled_blueprint, is_bundled
 
@@ -660,16 +681,19 @@ def show_blueprint_info(args, logger: logging.Logger, api_url: str) -> int:
             bp = response.json()
         except _response_errors() as e:
             message = _format_marketplace_error(e)
-            console.print(f"[red]❌ {message}[/red]")
+            _say(f"❌ {message}", "red")
             logger.error("Failed to get blueprint info: %s", message, exc_info=True)
             return 1
 
     # Display blueprint header
     console.print(
         Panel(
-            f"[bold cyan]{bp['name']}[/bold cyan]\n"
-            f"[dim]{bp.get('description', 'No description available')}[/dim]",
-            title=f"📦 {bp['id']} v{bp['version']}",
+            Text.assemble(
+                literal_error_text(bp["name"], "bold cyan"),
+                "\n",
+                literal_error_text(bp.get("description", "No description available"), "dim"),
+            ),
+            title=literal_error_text(f"📦 {bp['id']} v{bp['version']}"),
         )
     )
 
@@ -684,13 +708,13 @@ def show_blueprint_info(args, logger: logging.Logger, api_url: str) -> int:
     org = bp.get("author", {}).get("organization", bp.get("organization", "N/A"))
     license_info = bp.get("labels", {}).get("license", bp.get("license", "N/A"))
 
-    metadata_table.add_row("Category", bp.get("category", "N/A"))
-    metadata_table.add_row("Maturity", maturity)
+    metadata_table.add_row("Category", _cell(bp.get("category", "N/A")))
+    metadata_table.add_row("Maturity", _cell(maturity))
     metadata_table.add_row("Source", "bundled" if bp.get("source") == "bundled" else "registry")
-    metadata_table.add_row("State", bp.get("state", "N/A"))
-    metadata_table.add_row("Author", author_name)
-    metadata_table.add_row("Organization", org)
-    metadata_table.add_row("License", license_info)
+    metadata_table.add_row("State", _cell(bp.get("state", "N/A")))
+    metadata_table.add_row("Author", _cell(author_name))
+    metadata_table.add_row("Organization", _cell(org))
+    metadata_table.add_row("License", _cell(license_info))
     metadata_table.add_row("Downloads", str(bp.get("download_count", 0)))
     metadata_table.add_row("Usage Count", str(bp.get("usage_count", 0)))
 
@@ -716,15 +740,12 @@ def show_blueprint_info(args, logger: logging.Logger, api_url: str) -> int:
     # Parameters are in spec.parameters for BlueprintDetail
     param_list = bp.get("spec", {}).get("parameters", bp.get("parameters", []))
     for param in param_list:
+        description = _redact_error_str(param.get("description", ""))
         params_table.add_row(
-            param["name"],
-            param["type"],
+            _cell(param["name"]),
+            _cell(param["type"]),
             "✓" if param.get("required") else "",
-            (
-                param.get("description", "")[:50] + "..."
-                if len(param.get("description", "")) > 50
-                else param.get("description", "")
-            ),
+            _cell(description[:50] + "..." if len(description) > 50 else description),
         )
 
     console.print(params_table)
@@ -732,16 +753,18 @@ def show_blueprint_info(args, logger: logging.Logger, api_url: str) -> int:
 
     # Tags and labels
     if bp.get("tags"):
-        console.print(f"[bold]Tags:[/bold] {', '.join(bp['tags'])}")
+        console.print("[bold]Tags:[/bold]", _cell(", ".join(str(tag) for tag in bp["tags"])))
 
     # Show template if requested
     if getattr(args, "show_template", False):
         console.print("\n[bold]Contract Template:[/bold]")
-        syntax = Syntax(bp["contract_template"], "jinja2", theme="monokai", line_numbers=True)
+        syntax = Syntax(
+            _redact_error_str(bp["contract_template"]), "jinja2", theme="monokai", line_numbers=True
+        )
         console.print(syntax)
 
-    console.print(
-        f"\n[dim]💡 Use 'fluid market --blueprint-id {args.blueprint_id}' to generate a contract[/dim]"
+    _say(
+        f"\n💡 Use 'fluid market --blueprint-id {args.blueprint_id}' to generate a contract", "dim"
     )
 
     return 0
@@ -755,7 +778,7 @@ def instantiate_blueprint(args, logger: logging.Logger, api_url: str) -> int:
         render_bundled_contract,
     )
 
-    console.print(f"[cyan]⚙️  Instantiating blueprint: {args.blueprint_id}...[/cyan]\n")
+    _say(f"⚙️  Instantiating blueprint: {args.blueprint_id}...\n", "cyan")
 
     bundled_bp = get_bundled_blueprint(args.blueprint_id) if is_bundled(args.blueprint_id) else None
 
@@ -774,7 +797,7 @@ def instantiate_blueprint(args, logger: logging.Logger, api_url: str) -> int:
             bp = response.json()
         except _response_errors() as e:
             message = _format_marketplace_error(e)
-            console.print(f"[red]❌ Failed to fetch blueprint: {message}[/red]")
+            _say(f"❌ Failed to fetch blueprint: {message}", "red")
             logger.error("Failed to fetch blueprint: %s", message, exc_info=True)
             return 1
 
@@ -806,7 +829,7 @@ def instantiate_blueprint(args, logger: logging.Logger, api_url: str) -> int:
         try:
             contract = render_bundled_contract(bundled_bp, parameters)
         except ValueError as e:
-            console.print(f"[red]❌ {e}[/red]")
+            _say(f"❌ {e}", "red")
             logger.error("Bundled blueprint render failed: %s", e)
             return 1
         cost_estimate = "N/A (rendered locally)"
@@ -828,9 +851,14 @@ def instantiate_blueprint(args, logger: logging.Logger, api_url: str) -> int:
             cost_estimate = result.get("cost_estimate", "N/A")
         except _response_errors() as e:
             message = _format_marketplace_error(e)
-            console.print(f"[red]❌ Failed to instantiate blueprint: {message}[/red]")
+            _say(f"❌ Failed to instantiate blueprint: {message}", "red")
             logger.error("Blueprint instantiation failed: %s", message, exc_info=True)
             return 1
+
+    # The preview is masked: a value that looks like a credential is replaced, every other
+    # value is shown as it is.
+    rendered_contract = contract
+    contract = mask_emitted(contract)
 
     console.print("[green]✅ Contract generated successfully![/green]\n")
 
@@ -843,7 +871,9 @@ def instantiate_blueprint(args, logger: logging.Logger, api_url: str) -> int:
     if args.output:
         output_path = Path(args.output)
         try:
-            write_report(args.output, json.dumps(contract, indent=2))
+            # The file is the operator's contract: it keeps its references (``{{ secret.x }}``,
+            # ``${VAR}``), so it is written from the rendered contract, not the masked preview.
+            write_report(args.output, json.dumps(rendered_contract, indent=2))
         except CLIError as refused:  # a folder link that leads outside the working folder
             return print_cli_error_to_stderr(refused)
         console.print(f"\n[green]💾 Saved to: {output_path}[/green]")

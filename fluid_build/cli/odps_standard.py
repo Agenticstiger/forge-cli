@@ -23,6 +23,7 @@ from typing import Optional
 
 import click
 
+from fluid_build._console import _redact_error_str
 from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.loader import load_contract
 from fluid_build.providers.odps_standard import OdpsStandardProvider
@@ -105,7 +106,7 @@ def export_command(contract: str, output: Optional[str], format: str, include_cu
 
     except Exception as e:
         logger.error(f"Export failed: {e}", exc_info=True)
-        click.echo(f"✗ Export failed: {e}", err=True)
+        click.echo(f"✗ Export failed: {_redact_error_str(e)}", err=True)
         raise click.Abort()
 
 
@@ -179,7 +180,7 @@ def validate_command(odps_file: str):
         raise
     except Exception as e:
         logger.error(f"Validation failed: {e}", exc_info=True)
-        click.echo(f"✗ Validation failed: {e}", err=True)
+        click.echo(f"✗ Validation failed: {_redact_error_str(e)}", err=True)
         raise click.Abort()
 
 

@@ -16,6 +16,7 @@ from typing import Optional
 
 import click
 
+from fluid_build._console import _redact_error_str
 from fluid_build.cli import _odcs_version
 from fluid_build.cli._common import CLIError, write_report
 from fluid_build.cli._export_env import resolve_for_export
@@ -171,7 +172,7 @@ def export_command(
 
     except Exception as e:
         logger.error(f"Export failed: {e}", exc_info=True)
-        click.echo(f"✗ Export failed: {e}", err=True)
+        click.echo(f"✗ Export failed: {_redact_error_str(e)}", err=True)
         raise click.Abort()
 
 
@@ -228,11 +229,11 @@ def import_command(odcs_file: str, output: Optional[str], format: str):
         click.echo(f"Expects: {len(expects)}")
 
     except CLIError as e:  # a folder link that leads outside the working folder
-        click.echo(f"✗ Import failed: {e.message}", err=True)
+        click.echo(f"✗ Import failed: {_redact_error_str(e.message)}", err=True)
         raise click.Abort()
     except Exception as e:
         logger.error(f"Import failed: {e}", exc_info=True)
-        click.echo(f"✗ Import failed: {e}", err=True)
+        click.echo(f"✗ Import failed: {_redact_error_str(e)}", err=True)
         raise click.Abort()
 
 
@@ -276,7 +277,7 @@ def validate_command(odcs_file: str):
 
     except Exception as e:
         logger.error(f"Validation failed: {e}", exc_info=True)
-        click.echo(f"✗ Validation failed: {e}", err=True)
+        click.echo(f"✗ Validation failed: {_redact_error_str(e)}", err=True)
         raise click.Abort()
 
 

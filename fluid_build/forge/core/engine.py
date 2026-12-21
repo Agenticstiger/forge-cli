@@ -38,6 +38,8 @@ from rich.prompt import Confirm, IntPrompt, Prompt
 from rich.table import Table
 from rich.tree import Tree
 
+from fluid_build._console import literal_error_text
+
 from .interfaces import ComplexityLevel, GenerationContext
 from .registry import (
     extension_registry,
@@ -50,6 +52,13 @@ from .registry import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _rprint_literal(text: Any, style: str) -> None:
+    """Print ``text`` in ``style``: masked, and as written (a bracketed word is not markup)."""
+    rprint(literal_error_text(text, style))
+
+
 # The FORGE SCAFFOLDING providers (fluid_build/forge/providers/{aws,gcp,local,snowflake}.py),
 # not the runtime provider registry: there is no databricks scaffold, and
 # azure / redshift / datamesh-manager are not providers. Correct as it stands;
@@ -157,7 +166,7 @@ class ForgeEngine:
             return False
         except Exception as e:
             logger.error(f"Forge engine error: {e}", exc_info=True)
-            rprint(f"[red]❌ Error: {e}[/red]")
+            _rprint_literal(f"❌ Error: {e}", "red")
             return False
 
     def run_with_config(self, config: Dict[str, Any], dry_run: bool = False) -> bool:
@@ -189,7 +198,7 @@ class ForgeEngine:
 
         except Exception as e:
             logger.error(f"Forge execution error: {e}", exc_info=True)
-            rprint(f"[red]❌ Error: {e}[/red]")
+            _rprint_literal(f"❌ Error: {e}", "red")
             return False
 
     def _run_interactive(self) -> bool:
@@ -468,7 +477,7 @@ class ForgeEngine:
                     )
 
                 except Exception as e:
-                    rprint(f"[yellow]⚠️ Provider configuration error: {e}[/yellow]")
+                    _rprint_literal(f"⚠️ Provider configuration error: {e}", "yellow")
                     self.project_config["provider_config"] = {}
 
             return True
@@ -569,7 +578,7 @@ class ForgeEngine:
 
         except Exception as e:
             logger.error(f"Error configuring pipeline: {e}")
-            rprint(f"[red]❌ Pipeline configuration failed: {e}[/red]")
+            _rprint_literal(f"❌ Pipeline configuration failed: {e}", "red")
             return False
 
     def _validate_configuration(self) -> bool:
@@ -628,20 +637,20 @@ class ForgeEngine:
             if errors:
                 rprint("[red]❌ Configuration errors found:[/red]")
                 for error in errors:
-                    rprint(f"  • {error}")
+                    _rprint_literal(f"  • {error}", "")
                 return False
 
             if warnings:
                 rprint("[yellow]⚠️ Configuration warnings:[/yellow]")
                 for warning in warnings:
-                    rprint(f"  • {warning}")
+                    _rprint_literal(f"  • {warning}", "")
 
             rprint("[green]✅ Configuration validated successfully[/green]")
             return True
 
         except Exception as e:
             logger.error(f"Validation error: {e}")
-            rprint(f"[red]❌ Validation failed: {e}[/red]")
+            _rprint_literal(f"❌ Validation failed: {e}", "red")
             return False
 
     def _execute_generation(self) -> bool:
@@ -719,7 +728,7 @@ class ForgeEngine:
 
         except Exception as e:
             logger.error(f"Generation error: {e}", exc_info=True)
-            rprint(f"[red]❌ Generation failed: {e}[/red]")
+            _rprint_literal(f"❌ Generation failed: {e}", "red")
             return False
 
     def _preview_generation(self) -> bool:

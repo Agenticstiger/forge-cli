@@ -2196,6 +2196,41 @@ def _mask_rendered_message(record: logging.LogRecord) -> None:
         record.args = ()
 
 
+_TEMPLATE_PLACEHOLDER_RE = re.compile(
+    r"%(?:\([^)]*\))?[#0\- +]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[hlL]?[a-zA-Z%]"
+)
+
+
+_TEMPLATE_KEY_TAIL_RE = re.compile(r"[A-Za-z0-9_.\-]+[ \t]*[=:][ \t]*$")
+
+
+def _mask_template(template: str) -> str:
+    """Mask a log template while its ``%`` placeholders stay in place.
+
+    The template is split on its placeholders, each piece of literal text between them is
+    masked on its own, and the pieces are joined with the placeholders again. A registered
+    value or a ``key=value`` pair written into the template is masked, and ``password=%s`` keeps
+    its placeholder: the argument bound to it is masked by what it follows.
+    """
+    holders = _TEMPLATE_PLACEHOLDER_RE.findall(template)
+    if not holders:
+        return redact_secret_text(template)
+    raw_pieces = _TEMPLATE_PLACEHOLDER_RE.split(template)
+    masked: list[str] = []
+    for index, piece in enumerate(raw_pieces):
+        tail = ""
+        if index < len(holders):
+            # A ``key=`` or ``key:`` that directly precedes a placeholder is kept as written:
+            # the argument bound to it is masked by what it follows, so one marker is printed.
+            found = _TEMPLATE_KEY_TAIL_RE.search(piece)
+            if found:
+                piece, tail = piece[: found.start()], found.group(0)
+        masked.append(redact_secret_text(piece) + tail)
+        if index < len(holders):
+            masked.append(holders[index])
+    return "".join(masked)
+
+
 class SecretRedactingFilter(logging.Filter):
     """Best-effort log filter that scrubs common credential leaks.
 
@@ -2215,6 +2250,10 @@ class SecretRedactingFilter(logging.Filter):
                 record.args = _redact_positional_args(record.args, positional_hits)
             else:
                 record.args = redact_value(record.args)
+            # The template is text too: a registered value or a ``key=value`` pair written
+            # into it is masked, and the placeholders of the arguments are kept.
+            if isinstance(record.msg, str):
+                record.msg = _mask_template(record.msg)
             if _holds_terminal_control(record.msg, record.args):
                 _mask_rendered_message(record)
         elif hasattr(record, "msg"):

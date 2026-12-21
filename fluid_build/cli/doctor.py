@@ -263,7 +263,7 @@ def _run_env_listing(args, logger: logging.Logger) -> int:
         )
 
     if getattr(args, "json", False):
-        json.dump({"env": rows}, sys.stdout, indent=2)
+        json.dump(_masked_document({"env": rows}), sys.stdout, indent=2)
         sys.stdout.write("\n")
         return 0
 
@@ -283,7 +283,7 @@ def _run_env_listing(args, logger: logging.Logger) -> int:
             value_style = "yellow" if row["source"] == "env" else "dim"
             table.add_row(
                 row["name"],
-                f"[{value_style}]{row['value']}[/{value_style}]",
+                literal_error_text(row["value"], value_style),
                 row["source"],
                 row["default"],
                 row["description"],
@@ -332,20 +332,22 @@ def _run_scoped(args, logger: logging.Logger, scope_arg: str) -> int:
 
     if getattr(args, "json", False):
         json.dump(
-            {
-                "scope": report.scope.value,
-                "ok": report.ok,
-                "results": [
-                    {
-                        "name": r.name,
-                        "severity": r.severity.value,
-                        "detail": r.detail,
-                        "fix": r.fix,
-                        "doc": r.doc,
-                    }
-                    for r in report.results
-                ],
-            },
+            _masked_document(
+                {
+                    "scope": report.scope.value,
+                    "ok": report.ok,
+                    "results": [
+                        {
+                            "name": r.name,
+                            "severity": r.severity.value,
+                            "detail": r.detail,
+                            "fix": r.fix,
+                            "doc": r.doc,
+                        }
+                        for r in report.results
+                    ],
+                }
+            ),
             sys.stdout,
             indent=2,
             default=str,
@@ -598,17 +600,15 @@ def run(args, logger: logging.Logger) -> int:
         import json as _json
         import sys as _sys
 
-        _json.dump(
+        document = _masked_document(
             {
                 "store_backend": store_backend_status,
                 "secrets": secrets_status,
                 "copilot_ready": bool(copilot_readiness.ready),
                 "action_needed": not feature_checks_ok or not copilot_readiness.ready,
-            },
-            _sys.stdout,
-            indent=2,
-            default=str,
+            }
         )
+        _json.dump(document, _sys.stdout, indent=2, default=str)
         _sys.stdout.write("\n")
         return 0 if feature_checks_ok and not needs_action else 1
 
@@ -1378,9 +1378,9 @@ def _print_feature_checks(checks: List[Dict[str, any]], verbose: bool = False):
 
             row = [check["check"], f"[{status_color}]{check['status']}[/{status_color}]"]
             if verbose:
-                # Literal text: a fix-it such as `pip install 'data-product-forge[databricks]'`
+                # Literal text, masked: a fix-it such as `pip install 'data-product-forge[databricks]'`
                 # would otherwise lose its extra to Rich's markup.
-                row.append(escape(check["details"]))
+                row.append(literal_error_text(check["details"]))
 
             table.add_row(*row)
 
@@ -1517,6 +1517,13 @@ def _print_copilot_readiness(readiness: LlmReadinessCheck, verbose: bool = False
 # crash ``fluid doctor``.
 
 
+def _shown_location(asked: Optional[str], path: Path) -> str:
+    """The location of a store as the report shows it: the path, or the text the variable holds
+    when that is a URL, which a ``Path`` would fold (``https://`` into ``https:/``) into a form
+    that a mask no longer reads as a URL."""
+    return asked if asked and "://" in asked else str(path)
+
+
 def _inspect_store_backend() -> Dict[str, str]:
     """Return a dict describing the active store backend.
 
@@ -1553,11 +1560,10 @@ def _inspect_store_backend() -> Dict[str, str]:
         return info
 
     if backend == "file":
-        path = Path(
-            os.environ.get("FLUID_STORE_ROOT") or (Path.home() / ".fluid" / "store")
-        ).expanduser()
+        asked = os.environ.get("FLUID_STORE_ROOT")
+        path = Path(asked or (Path.home() / ".fluid" / "store")).expanduser()
         info["class"] = "FileBackend"
-        info["location"] = str(path)
+        info["location"] = _shown_location(asked, path)
         if path.exists() and path.is_dir() and os.access(path, os.R_OK | os.W_OK):
             info["status"] = "ready (path readable + writable)"
         elif path.exists():
@@ -1574,12 +1580,10 @@ def _inspect_store_backend() -> Dict[str, str]:
         return info
 
     if backend == "sqlite":
-        path = Path(
-            os.environ.get("FLUID_STORE_PATH")
-            or (Path.home() / ".fluid" / "store" / "store.sqlite3")
-        ).expanduser()
+        asked = os.environ.get("FLUID_STORE_PATH")
+        path = Path(asked or (Path.home() / ".fluid" / "store" / "store.sqlite3")).expanduser()
         info["class"] = "SqliteBackend"
-        info["location"] = str(path)
+        info["location"] = _shown_location(asked, path)
         if not path.exists():
             info["status"] = "file missing (will auto-create on first write)"
             return info
@@ -1608,9 +1612,11 @@ def _inspect_store_backend() -> Dict[str, str]:
 
     # Unknown backend selector — ``resolve_store`` would raise; surface
     # the message instead of crashing the doctor output.
+    asked = (backend_raw or "").strip()
+    info["backend"] = asked  # as written, not folded to lower case: a mask reads it as written
     info["class"] = "(unknown)"
     info["location"] = ""
-    info["status"] = f"unrecognised FLUID_STORE_BACKEND={backend!r}"
+    info["status"] = f"unrecognised FLUID_STORE_BACKEND={asked!r}"
     info["ok"] = "false"
     return info
 
@@ -1631,13 +1637,14 @@ def _print_store_backend_status(info: Dict[str, str], verbose: bool = False) -> 
         table = Table(title="📦 Memory Store Backend", show_header=True)
         table.add_column("Item", style="cyan", width=18)
         table.add_column("Value", style="white")
+        # Each value is masked and shown as written, as the plain branch below shows it.
         table.add_row("Status", status_icon)
-        table.add_row("FLUID_STORE_BACKEND", info.get("env", "(unset)"))
-        table.add_row("Backend class", info.get("class", ""))
-        table.add_row("Location", info.get("location", ""))
+        table.add_row("FLUID_STORE_BACKEND", literal_error_text(info.get("env", "(unset)")))
+        table.add_row("Backend class", literal_error_text(info.get("class", "")))
+        table.add_row("Location", literal_error_text(info.get("location", "")))
         if info.get("schema_version"):
-            table.add_row("Schema version", info["schema_version"])
-        table.add_row("Probe", info.get("status", ""))
+            table.add_row("Schema version", literal_error_text(info["schema_version"]))
+        table.add_row("Probe", literal_error_text(info.get("status", "")))
         console.print(table)
         return
 
@@ -1652,6 +1659,34 @@ def _print_store_backend_status(info: Dict[str, str], verbose: bool = False) -> 
         cprint(f"Schema version:       {info['schema_version']}")
     cprint(f"Probe:                {info.get('status', '')}")
     cprint()
+
+
+#: The values of ``secrets.vault.auth_method``: names of where the token comes from, never a token.
+_AUTH_METHODS = frozenset(
+    {
+        "ship-token",
+        "wrapped-token",
+        "jwt",
+        "token:BAO_TOKEN",
+        "token:VAULT_TOKEN",
+        "token-helper-file",
+        "none",
+    }
+)
+
+
+def _masked_document(document: Dict[str, Any]) -> Dict[str, Any]:
+    """``document`` with every string in it masked as the console masks what it prints, for a
+    document that quotes the text of the errors of the files and stores it asked, and the values
+    of the environment. The one fixed value that reads like a credential (``token:BAO_TOKEN``
+    names the variable the token comes from) is kept as it is: the document keeps its shape."""
+    from fluid_build.util.masked_values import mask_emitted
+
+    masked = mask_emitted(document)
+    vault = (document.get("secrets") or {}).get("vault")
+    if isinstance(vault, dict) and vault.get("auth_method") in _AUTH_METHODS:
+        masked["secrets"]["vault"]["auth_method"] = vault["auth_method"]
+    return masked
 
 
 def _inspect_secrets() -> Dict[str, Any]:
@@ -1751,7 +1786,7 @@ def _print_secrets_status(info: Dict[str, Any]) -> None:
         table.add_column("Item", style="cyan", width=20)
         table.add_column("Value", style="white")
         for item, value in rows:
-            table.add_row(item, value)
+            table.add_row(item, literal_error_text(value))
         console.print(table)
         return
     cprint("\n" + "=" * 60)

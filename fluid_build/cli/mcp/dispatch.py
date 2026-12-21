@@ -28,6 +28,7 @@ from fluid_build.copilot.store.audit_trail import write_audit_event
 from fluid_build.copilot.store.history import archive_snapshot
 from fluid_build.forge_datamodel.emit.fluid_contract import build_contract_from_logical
 from fluid_build.forge_datamodel.emit.validator import FluidContractValidator
+from fluid_build.util.masked_values import mask_emitted
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +172,7 @@ def _call_tool(
         try:
             return _load_logical_draft(path).model_dump(mode="json", by_alias=True)
         except LogicalDraftError as exc:
-            return exc.as_result()
+            return mask_emitted(exc.as_result())
     if name == "update_entity":
         if read_only:
             raise RuntimeError("Server is running in read-only mode")
@@ -230,11 +231,15 @@ def _call_tool(
             logical = _load_logical_draft(Path(arguments["logical_path"]))
         if arguments.get("contract_path"):
             contract = _contract_file(arguments["contract_path"])
-        return validator.validate(logical=logical, contract=contract).model_dump(
-            mode="json", by_alias=True
+        # The report's message strings reach the client masked; ``read_logical_model`` above
+        # returns the model body as it is, since that is the content the caller asked to read.
+        return mask_emitted(
+            validator.validate(logical=logical, contract=contract).model_dump(
+                mode="json", by_alias=True
+            )
         )
     if name == "diff_models":
-        return diff_logical_models(Path(arguments["old"]), Path(arguments["new"]))
+        return mask_emitted(diff_logical_models(Path(arguments["old"]), Path(arguments["new"])))
     if name == SOURCE_CATALOG_TOOL:
         return _source_catalog(arguments, build_adapter)
 
@@ -455,7 +460,7 @@ def _catalog_error_text(exc: Any) -> str:
     suggestions = [str(s) for s in (getattr(exc, "suggestions", None) or [])]
     if suggestions:
         text += " Next: " + " ".join(suggestions)
-    return text
+    return mask_emitted(text)
 
 
 def _read_tables(adapter: Any, arguments: Dict[str, Any], _fqn: str, detailed: bool) -> Any:
