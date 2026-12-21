@@ -43,6 +43,10 @@ SHIP_TOKEN_FD_ENV = "FLUID_VAULT_SHIP_TOKEN_FD"
 #: Set by ``fluid ship`` for its stages where pipes cannot be inherited (Windows): the token.
 SHIP_TOKEN_ENV = "FLUID_VAULT_SHIP_TOKEN"
 
+#: The names :func:`take` removes from the environment on purpose. A caller that gives an
+#: environment back after a call leaves these out when the call took them.
+TAKEN_NAMES = frozenset({SHIP_TOKEN_FD_ENV, SHIP_TOKEN_ENV})
+
 #: A store token is short printable ASCII (OpenBao's are about a hundred characters).
 #: A token this size fits an empty pipe on Linux and macOS, so writing it never blocks.
 _MAX_TOKEN_BYTES = 16 * 1024
