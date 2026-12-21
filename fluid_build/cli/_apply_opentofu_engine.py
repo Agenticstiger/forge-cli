@@ -4125,7 +4125,7 @@ def _apply_failure(result: Any, workdir: str, plugin: Any = None) -> CLIError:
     diagnostics = _diagnostics(getattr(result, "events", None))
     context: Dict[str, Any] = {}
     locked = False
-    address = detail = ""
+    address = detail = summary = ""
     if diagnostics:
         first = diagnostics[0]
         # Redacted before it is cut: a credential split at the limit (a URL that lost
@@ -4158,9 +4158,12 @@ def _apply_failure(result: Any, workdir: str, plugin: Any = None) -> CLIError:
         f"{_data_dir_note(workdir)}"
     ]
     plugin_hints = getattr(plugin, "apply_failure_hints", None)
-    # A delete's diagnostic carries no address, so the plugin gets its detail alone.
+    # A delete's diagnostic carries no address, so the plugin gets its detail alone. The provider's
+    # own message may sit in the summary (Snowflake's "already exists" does, with no detail), so
+    # the plugin reads the summary and the detail together.
+    said = f"{summary}\n{detail}".strip() if summary and summary != "tofu apply failed" else detail
     if (address or detail) and callable(plugin_hints):
-        hints = list(plugin_hints(address, detail)) + hints
+        hints = list(plugin_hints(address, said)) + hints
     if locked:
         hints.append(
             "The state is locked: wait for the other run, or 'tofu force-unlock <id>'"

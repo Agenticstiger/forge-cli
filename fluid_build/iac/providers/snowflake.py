@@ -56,6 +56,7 @@ from ..packaging import ContainerDecision, PackagingResolution, resolve_packagin
 from ..provider_match import is_cloud
 from ..versions import required_providers
 from . import (
+    snowflake_brownfield,
     snowflake_columns,
     snowflake_governance,
     snowflake_identifiers,
@@ -689,6 +690,11 @@ class SnowflakeIacPlugin:
             snowflake_tags.import_blocks(contract, cid, schema_keys, tagged, bool(planned))
         )
         return blocks
+
+    def apply_failure_hints(self, address: str, detail: str = "") -> List[str]:
+        """The way on when tofu apply failed because an object of a type forge does not
+        adopt already exists (snowflake_brownfield.failure_hints); [] otherwise."""
+        return snowflake_brownfield.failure_hints(address, detail)
 
     def plan_notices(self, contract: Mapping[str, Any]) -> List[str]:
         """What a product with no schema of its own is told: its labels and classification
