@@ -11,8 +11,9 @@ Supports .env, .env.{environment}, and .env.local patterns.
 import logging
 import os
 import stat
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
+from typing import Dict, FrozenSet, Iterator, List, Mapping, Optional, Set, Tuple
 
 from .protected_env import (
     VAULT_TOKEN_NAMES,
@@ -195,6 +196,41 @@ def operator_set_dotenv_switch() -> None:
     """The operator's ``FLUID_SECRETS_FILE`` set the switch: theirs to pass on."""
     global _SWITCH_SET_HERE
     _SWITCH_SET_HERE = False
+
+
+@contextmanager
+def dotenv_loading_switched_off() -> Iterator[None]:
+    """Run a block with python-dotenv's ``load_dotenv`` off, then give the state back.
+
+    The command line turns the switch on when it starts. A caller that runs
+    stages in a process of its own, one call after another, wraps each call in
+    this, so a library the stage imports or runs (dbt, litellm) cannot load a
+    project's ``.env`` without the ``protected_env`` filter from the call's
+    first line. A value the operator set for the switch (to anything) is kept.
+
+    When the block ends, whether it returns or raises, what this module
+    recorded about the call is put back as it was: that this process set the
+    switch, and the names a project file supplied, exported or had ignored.
+    The caller restores ``os.environ`` itself; these records then agree with it.
+    """
+    global _SWITCH_SET_HERE
+    set_here = _SWITCH_SET_HERE
+    ignored = dict(_IGNORED_FROM_PROJECT)
+    exports = dict(_PROJECT_EXPORTS)
+    values = dict(_PROJECT_VALUES)
+    switch_off_dotenv_loading()
+    try:
+        yield
+    finally:
+        _SWITCH_SET_HERE = set_here
+        for record, before in (
+            (_IGNORED_FROM_PROJECT, ignored),
+            (_PROJECT_EXPORTS, exports),
+            (_PROJECT_VALUES, values),
+        ):
+            for name in set(record) - set(before):
+                del record[name]
+            record.update(before)
 
 
 def environment_for_project_code() -> Dict[str, str]:
