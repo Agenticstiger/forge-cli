@@ -78,6 +78,15 @@ from ._expose_utils import (
     _jsonable,
     _summarise_arguments,
 )
+from ._model_view import (  # noqa: F401
+    _CONNECTION_KEYS,
+    _CREDENTIAL_NOUNS,
+    _OMITTED,
+    _binding_summary,
+    _hides_value,
+    _model_facing,
+    _model_facing_walk,
+)
 from .auth import JURISDICTION_ATTR, MTLS_IDENTITY_ATTRS, PRINCIPAL_ATTR
 from .drivers import EngineDriver, build_driver
 from .policy import OutputPortPolicy, audit_required
@@ -1385,7 +1394,10 @@ def _render_resources(
         Resource(
             uri=f"{base}/contract.yaml",
             name="contract.fluid.yaml",
-            description="The full FLUID contract YAML this server was started against.",
+            description=(
+                "The FLUID contract this server was started against, as a model may read it: "
+                "bindings summarised and credentials omitted."
+            ),
             mimeType="application/yaml",
         ),
         Resource(
@@ -1422,14 +1434,17 @@ def _read_resource_payload(
 ) -> str:
     """Resolve a resource URI to its body. Unknown URIs raise so the
     SDK turns them into a JSON-RPC error. Neither body carries an expose's
-    access policy (:func:`_without_access_policy`)."""
+    access policy (:func:`_without_access_policy`) or anything beyond what
+    :func:`_model_facing` shows."""
     if uri.endswith("/contract.yaml"):
         shown = dict(contract)
         if isinstance(shown.get("exposes"), list):
             shown["exposes"] = [_without_access_policy(item) for item in shown["exposes"]]
-        return yaml.safe_dump(_jsonable(shown), sort_keys=False)
+        return yaml.safe_dump(_model_facing(_jsonable(shown)), sort_keys=False)
     if uri.endswith("/expose.json"):
-        return json.dumps(_jsonable(_without_access_policy(expose)), indent=2, default=str)
+        return json.dumps(
+            _model_facing(_jsonable(_without_access_policy(expose))), indent=2, default=str
+        )
     if uri.endswith("/contract-path"):
         # Best-effort — the server may not have a contract_path bound.
         return uri

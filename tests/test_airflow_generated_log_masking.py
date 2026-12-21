@@ -13,8 +13,6 @@ from __future__ import annotations
 import ast
 from typing import Any, List
 
-import pytest
-
 from fluid_build.schedulers.airflow import render_dag
 
 HELD = "held_value_k7Qx2m"  # pragma: allowlist secret
