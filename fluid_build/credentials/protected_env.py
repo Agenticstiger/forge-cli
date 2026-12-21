@@ -31,7 +31,14 @@ credentials, which is what they are for. They may not carry a setting that:
   ``FLUID_MCP_JWT_*``, ``FLUID_MCP_TRUSTED_PROXIES``, the MCP rate limits,
   every ``*_ALLOWLIST``, TLS, CA and proxy settings in either case
   (``HTTPS_PROXY``/``https_proxy``, ``SSL_CERT_FILE``, ``REQUESTS_CA_BUNDLE``,
-  ``SSLKEYLOGFILE`` ...), git's (``GIT_SSL_*``, ``GIT_PROXY_*``,
+  ``SSLKEYLOGFILE`` ...), the Sigstore roots, log keys and TUF settings a cosign
+  signature check is made against (``SIGSTORE_ROOT_FILE``,
+  ``SIGSTORE_REKOR_PUBLIC_KEY``, ``SIGSTORE_CT_LOG_PUBLIC_KEY_FILE``,
+  ``SIGSTORE_TSA_CERTIFICATE_FILE``, ``SIGSTORE_NO_CACHE``, ``TUF_ROOT``,
+  ``TUF_MIRROR``, ``TUF_ROOT_JSON``) and every ``COSIGN_*`` name (cosign reads one for
+  each of its flags: ``COSIGN_TRUSTED_ROOT``, ``COSIGN_INSECURE_IGNORE_TLOG``,
+  ``COSIGN_REPOSITORY`` ...) except the key password and PIN ``COSIGN_PASSWORD`` and
+  ``COSIGN_PKCS11_PIN``, git's (``GIT_SSL_*``, ``GIT_PROXY_*``,
   ``GIT_TRACE*``, ``GIT_CURL_*``), ``PGSSLMODE``,
   ``DMM_ALLOW_INSECURE_HTTP``, ``DMM_AUTO_APPROVE_ACCESS``,
   ``CUSTOM_CATALOG_AUTH_TYPE``, the Snowflake provider's and connector's certificate,
@@ -79,7 +86,8 @@ credentials, which is what they are for. They may not carry a setting that:
   program or an endpoint: ``AWS_CONFIG_FILE``,
   ``AWS_SHARED_CREDENTIALS_FILE``, ``KUBECONFIG``, ``CLOUDSDK_CONFIG``,
   ``DOCKER_CONFIG``, ``DOCKER_HOST``,
-  ``GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES`` ...), and what a shell script
+  ``GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES``, cosign's hardware-key module
+  ``COSIGN_PKCS11_MODULE_PATH`` ...), and what a shell script
   the CLI starts runs before or around its own commands: bash function
   imports (``BASH_FUNC_<name>%%``, and any other name that is not a shell
   identifier), and the start-up and trace settings (``BASH_ENV``, ``ENV``,
@@ -186,6 +194,7 @@ __all__ = [
     "ENDPOINT_NAME_SUFFIXES",
     "EndpointGroup",
     "EndpointRefusal",
+    "LOADABLE_UNDER_PROTECTED_PREFIX",
     "NOT_PROCESS_ENV",
     "PROTECTED_ENV_KEYS",
     "PROTECTED_ENV_PREFIXES",
@@ -348,6 +357,26 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "NODE_TLS_REJECT_UNAUTHORIZED",
         "NODE_EXTRA_CA_CERTS",
         "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+        # the Sigstore roots, log keys and timestamp authority certificate a cosign signature
+        # check is made against, and the TUF metadata it relies on (cosign's pkg/cosign/env and
+        # sigstore's pkg/tuf). Exact names: COSIGN_PASSWORD, COSIGN_PKCS11_PIN and
+        # SIGSTORE_ID_TOKEN are credentials a project may bring. Every name cosign reads is
+        # classified in tests/test_cosign_env_classification.py
+        "SIGSTORE_ROOT_FILE",
+        "SIGSTORE_REKOR_PUBLIC_KEY",
+        "SIGSTORE_CT_LOG_PUBLIC_KEY_FILE",
+        "SIGSTORE_TSA_CERTIFICATE_FILE",
+        "SIGSTORE_NO_CACHE",
+        "TUF_ROOT",
+        "TUF_MIRROR",
+        "TUF_ROOT_JSON",
+        # every COSIGN_ name is protected by prefix (PROTECTED_ENV_PREFIXES)
+        # the KMS clients cosign links for a ``hashivault://`` or ``awskms://`` verify key
+        # (sigstore's pkg/signature/kms): the transit mount and key prefix a Vault key is read
+        # from, and whether the AWS client checks TLS
+        "TRANSIT_SECRET_ENGINE_PATH",
+        "VAULT_KEY_PREFIX",
+        "AWS_TLS_INSECURE_SKIP_VERIFY",
         # ── where data and credentials are sent ──────────────────────────
         "FLUID_COMMAND_CENTER_URL",
         "FLUID_COMMAND_CENTER_ENABLED",
@@ -757,9 +786,23 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
     }
 )
 
+#: Names under a protected prefix that a project dotenv file may still set: the credentials
+#: cosign reads for a signing key's password and a hardware key's PIN. Nothing else under
+#: ``COSIGN_`` is loadable.
+LOADABLE_UNDER_PROTECTED_PREFIX: FrozenSet[str] = frozenset(
+    {"COSIGN_PASSWORD", "COSIGN_PKCS11_PIN"}
+)
+
 #: Every name starting with one of these is protected.
 PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     "FLUID_OVERLAY_",
+    # cosign reads a COSIGN_<FLAG> variable for every command-line flag it does not get
+    # (its --trusted-root, --certificate-chain, --key, --fulcio-url, --signing-config ...),
+    # besides the names in its own registry (COSIGN_REPOSITORY, COSIGN_PKCS11_MODULE_PATH ...):
+    # which roots a signature is checked against, which checks run, where a signing request
+    # goes and which module is loaded. Two credentials are the exception
+    # (:data:`LOADABLE_UNDER_PROTECTED_PREFIX`)
+    "COSIGN_",
     # the Snowflake provider's and connector's OCSP (fail-open, cache location and
     # server) and CRL checks, and its proxy (host, port, user, password, protocol)
     # the connector core's file cache for SSO, MFA and OAuth tokens: where cached
@@ -1118,7 +1161,9 @@ def is_protected_env_key(key: str) -> bool:
     if not _ENV_NAME.fullmatch(key):
         return True
     name = key.upper()
-    if name in PROTECTED_ENV_KEYS or name.startswith(PROTECTED_ENV_PREFIXES):
+    if name in PROTECTED_ENV_KEYS:
+        return True
+    if name.startswith(PROTECTED_ENV_PREFIXES) and name not in LOADABLE_UNDER_PROTECTED_PREFIX:
         return True
     if _is_server_config_name(name):
         return True
