@@ -25,7 +25,11 @@ import pytest
 
 from fluid_build.cli._common import hydrate_dotenv
 from fluid_build.credentials.dotenv_store import reset_dotenv_load_log
-from fluid_build.credentials.protected_env import is_protected_env_key, unpaired_endpoints
+from fluid_build.credentials.protected_env import (
+    CREDENTIAL_NAME_SUFFIXES,
+    is_protected_env_key,
+    unpaired_endpoints,
+)
 
 # What the lists were read from, each at the commit its tag names. Forge pins no cosign (it
 # reads the installed major at run time), so nothing here can be checked against a pin: when a
@@ -102,7 +106,6 @@ ALL_NAMES = tuple(
 
 _ROOTS = "chooses the Sigstore root, log key or timestamp authority a signature is checked against"
 _TUF = "chooses where the TUF metadata a signature check relies on comes from or is kept"
-_CHECKS = "decides which checks a signature verification makes"
 _FLAG = "a COSIGN_ name: cosign reads one for each of its flags, so the prefix is protected"
 
 #: Protected: a project .env may not set the name.
@@ -187,6 +190,8 @@ FLAG_DERIVED_NAMES = (
     "COSIGN_TLOG_UPLOAD",
     "COSIGN_FULCIO_URL",
     "COSIGN_OIDC_ISSUER",
+    # Protected only because of the COSIGN_ prefix, which errs on the safe side; the
+    # unprefixed SIGSTORE_ID_TOKEN stays loadable (see LOADABLE_BY_DESIGN).
     "COSIGN_IDENTITY_TOKEN",
     "COSIGN_ALLOW_INSECURE_REGISTRY",
     "COSIGN_SOME_FLAG_A_LATER_RELEASE_ADDS",
@@ -272,6 +277,17 @@ def test_the_spiffe_socket_is_never_refused() -> None:
     assert not is_protected_env_key("SPIFFE_ENDPOINT_SOCKET")
 
 
+#: Credentials a developer or CI machine commonly holds. A held credential changes which
+#: project endpoints the pairing rule refuses, so the tests start without any of them.
+_AMBIENT_FORGE_TOKENS = (
+    "GH_TOKEN",
+    "GITHUB_PERSONAL_ACCESS_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+)
+_AMBIENT_PREFIXES = ("GITHUB_", "GITLAB_", "BUILDKITE_AGENT_")
+
+
 @pytest.fixture
 def _clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     for name in ALL_NAMES + FLAG_DERIVED_NAMES + tuple(PAIRED_ENDPOINTS.values()):
@@ -279,6 +295,14 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None
     for name in PAIRED_ENDPOINTS:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("FLUID_ENV", raising=False)
+    monkeypatch.delenv("FLUID_SECRETS_FILE", raising=False)
+    for name in _AMBIENT_FORGE_TOKENS:
+        monkeypatch.delenv(name, raising=False)
+    for name in list(os.environ):
+        if name.upper().startswith(_AMBIENT_PREFIXES) and name.upper().endswith(
+            CREDENTIAL_NAME_SUFFIXES
+        ):
+            monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     reset_dotenv_load_log()
     before = dict(os.environ)

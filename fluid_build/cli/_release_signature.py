@@ -40,7 +40,7 @@ import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence, Tuple
 
 from fluid_build._contract_loader import CLIError
 
@@ -103,15 +103,137 @@ _UNREACHABLE = re.compile(
 )
 
 
-def _matches_anyone(expression: str) -> bool:
-    """Whether ``expression`` names no signer in particular: it matches a stranger, or it is not
-    one Python reads. Cosign reads Go's expression syntax, which differs a little: a pattern
-    only Go reads (``(?U)``, ``\\z``) is refused rather than guessed at."""
+#: Why a signer expression is refused, by the construct, so the message can name it.
+_POSIX_CLASS = "posix_class"
+_SET_FORM = "set_form"
+_NOT_READ = "not_read"
+_MATCHES_ANY = "matches_any"
+
+#: The characters Python reserves to double inside a bracket expression (``[a&&b]``).
+_RESERVED_DOUBLES = "-&~|"
+
+
+def _set_construct(expression: str) -> Optional[str]:
+    """``_POSIX_CLASS`` or ``_SET_FORM`` when a bracket expression of ``expression`` is read
+    differently by Python and Go, else ``None``.
+
+    Go reads ``[[:print:]]`` as any printable character; Python reads the same text as a set of
+    a few characters and a literal ``]``, and warns only when the class opens the set, so
+    ``[^[:space:]]`` and ``[a[:digit:]]`` pass in silence. The walk follows ``parseClass`` of Go's
+    ``regexp/syntax``: a backslash takes the next character, a first ``]`` belongs to the set, a
+    ``[:`` at the start of a member with a ``:]`` after it is a class (a name Go does not know is
+    an error there, so it is refused too), and a range takes its upper end whole. A set form
+    Python reserves is refused too: a ``[`` that opens the set, or a doubled ``-``, ``&``, ``~``
+    or ``|`` after a first member (Python warns of these, and may read them as operators later).
+    """
+    index, size = 0, len(expression)
+    last_close = expression.rfind(":]")  # one search, so a long text is not scanned per member
+    found: Optional[str] = None
+    while index < size:
+        char = expression[index]
+        index += 2 if char == "\\" else 1
+        if char != "[":
+            continue
+        index, construct = _walk_set(expression, index, last_close)
+        if construct == _POSIX_CLASS:
+            return construct
+        found = found or construct
+    return found
+
+
+def _walk_set(expression: str, index: int, last_close: int) -> Tuple[int, Optional[str]]:
+    """Walk the bracket expression whose ``[`` ends just before ``index``: the index after it,
+    and the construct found in it (``_POSIX_CLASS`` as soon as one is, else ``_SET_FORM``)."""
+    found: Optional[str] = _SET_FORM if expression.startswith("[", index) else None
+    if expression.startswith("^", index):
+        index += 1
+    members = 0
+    while index < len(expression) and (expression[index] != "]" or members == 0):
+        if expression.startswith("[:", index) and last_close >= index + 2:
+            return index, _POSIX_CLASS
+        if _reserved_form_at(expression, index, members):
+            found = found or _SET_FORM
+        members += 1
+        index = _skip_member(expression, index)
+    return index + 1, found
+
+
+def _reserved_form_at(expression: str, index: int, members: int) -> bool:
+    """Whether the member at ``index`` starts a form Python warns of: a character it reserves
+    to double after a first member (``[a&&b]``), or a range whose upper end is ``-``
+    (``[a--]``)."""
+    char = expression[index]
+    doubled = bool(members) and char in _RESERVED_DOUBLES and expression.startswith(char, index + 1)
+    return doubled or expression.startswith("--", _skip_set_char(expression, index))
+
+
+def _skip_member(expression: str, index: int) -> int:
+    """The index after the set member (a character or a range) that starts at ``index``.
+
+    Go reads a ``-`` after a class escape (``\\d-``) as a member, not a range."""
+    escape_class = expression.startswith("\\", index) and expression[index + 1 : index + 2] in (
+        tuple("dDsSwWpP")
+    )
+    index = _skip_set_char(expression, index)
+    if (
+        not escape_class
+        and expression.startswith("-", index)
+        and not expression.startswith("-]", index)
+    ):
+        index = _skip_set_char(expression, index + 1)
+    return index
+
+
+def _skip_set_char(expression: str, index: int) -> int:
+    return index + (2 if expression.startswith("\\", index) else 1)
+
+
+def _refusal_reason(expression: str) -> Optional[str]:
+    """Why ``expression`` names no signer in particular, or ``None`` when it names one.
+
+    It matches a stranger, or it is not one Python reads (cosign reads Go's syntax, which
+    differs a little: a form only Go reads such as ``\\pL``, ``\\Q..\\E``, ``(?U)`` or ``\\z``
+    is refused rather than guessed at), or a bracket expression is one Python and Go read as
+    different sets (see :func:`_set_construct`). Python is the wider reading of ``$`` (it also
+    matches before a final newline), ``\\d``, ``\\w`` and ``{,n}``, so those stay on the safe side.
+    """
+    construct = _set_construct(expression)
+    if construct is not None:
+        return construct
     try:
         pattern = re.compile(expression)
-    except re.error:
-        return True
-    return any(pattern.search(stranger) for stranger in _STRANGERS)
+    except (re.error, OverflowError, RecursionError):
+        return _NOT_READ
+    if any(pattern.search(stranger) for stranger in _STRANGERS):
+        return _MATCHES_ANY
+    return None
+
+
+def _matches_anyone(expression: str) -> bool:
+    """Whether ``expression`` names no signer in particular (see :func:`_refusal_reason`)."""
+    return _refusal_reason(expression) is not None
+
+
+_REFUSAL_TEXT = {
+    _POSIX_CLASS: (
+        "uses a POSIX character class such as [[:alpha:]], which Python and Go read "
+        "differently, so it names no signer: write the range, for example [A-Za-z]"
+    ),
+    _SET_FORM: (
+        "uses a bracket form Python and Go may read differently ([a&&b], [a||b], [a~~b], "
+        "[a--b], or a [ that opens a set), so it names no signer: escape the character or "
+        "write the members out"
+    ),
+    _NOT_READ: (
+        "is not an expression Python and Go both read (a form only Go reads, such as \\pL, "
+        "\\Q..\\E, (?U) or \\z, or one Python cannot compile), so it names no signer: use "
+        "plain syntax and anchor it with ^ and $ around the signer's name"
+    ),
+    _MATCHES_ANY: (
+        "matches any text, so it names no signer: anchor it with ^ and $ around the "
+        "signer's name"
+    ),
+}
 
 
 def _last_line(text: str) -> str:
@@ -128,6 +250,14 @@ def signer_flags_given(args: Any) -> bool:
 
 def _signer_refused(why: str) -> CLIError:
     return CLIError(2, "apply_require_signed_signer", {"error": why})
+
+
+def _refuse_unreadable_expressions(given: Mapping[str, Any]) -> None:
+    """Refuse a signer expression that names no signer in particular, naming the construct."""
+    for expression in ("identity_regexp", "oidc_issuer_regexp"):
+        reason = None if given[expression] is None else _refusal_reason(str(given[expression]))
+        if reason is not None:
+            raise _signer_refused(f"--{expression.replace('_', '-')} {_REFUSAL_TEXT[reason]}")
 
 
 def signer_from_args(args: Any) -> Optional[Signer]:
@@ -181,13 +311,7 @@ def signer_from_args(args: Any) -> Optional[Signer]:
                 "(--certificate-identity or --identity-regexp) and the issuer "
                 "(--certificate-oidc-issuer or --oidc-issuer-regexp)"
             )
-    for expression in ("identity_regexp", "oidc_issuer_regexp"):
-        if given[expression] is not None and _matches_anyone(str(given[expression])):
-            raise _signer_refused(
-                f"--{expression.replace('_', '-')} matches any text, or is not an expression "
-                "Python and Go both read, so it names no signer: anchor it with ^ and $ around "
-                "the signer's name"
-            )
+    _refuse_unreadable_expressions(given)
     return Signer(trusted_root=root, **keyless)
 
 

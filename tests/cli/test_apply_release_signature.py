@@ -516,6 +516,23 @@ def test_trusted_root_alone_is_a_usage_error(
         r".*\z",
         "(?U).*",
         r"\A.*\z",
+        # Go reads a POSIX class inside a set; Python reads those characters as plain members
+        "^[[:print:]]+$",
+        "^[[:graph:]]*@[[:graph:]]*$",
+        "^[a[:digit:]]+$",
+        "^[^[:space:]]+$",
+        "^[a-z[:upper:]]+$",
+        "^[[:alpha:][:digit:]]+$",
+        "^[[:nosuchclass:]]$",
+        # Python reserves another meaning for these set forms
+        "^[a&&b]+$",
+        "^[a||b]+$",
+        # forms Go reads that Python cannot compile: refused, not skipped
+        r"^\p{L}+$",
+        r"^\pL+$",
+        r"^\Q.*\E$",
+        r"^(?U).*$",
+        r"^.*\z",
     ],
 )
 def test_an_expression_that_matches_any_signer_names_no_signer(
@@ -606,3 +623,124 @@ def test_the_real_argument_list_asks_a_key_nothing_and_a_keyless_signer_the_log(
     argv: List[str] = json.loads(log.read_text())
     assert ("--insecure-ignore-tlog" in argv) is keyed
     assert ("--key" in argv) is keyed
+
+
+#: Expressions Python and Go read the same way: none uses a POSIX class or a reserved set form.
+_READ_ALIKE = [
+    r"^ci@example\.org$",
+    r"^https://github\.com/org/repo/\.github/workflows/release\.yml@refs/tags/v.*$",
+    "^[A-Za-z]+@example\\.org$",
+    r"^[\w.-]+@example\.org$",
+    r"^\[:print:\]$",  # escaped brackets: a literal text
+    r"^[\[:print:]x]$",  # an escaped [ inside a set
+    r"^[]:print:[]+x$",  # a first ] is a member of the set
+    r"^[^]:]x$",
+    r"^[a-]+x$",
+]
+
+
+_READ_DIFFERENTLY = [
+    "^[[:print:]]+$",
+    "^[a[:digit:]]+$",
+    "^[^[:space:]]+$",
+    "^[a-z[:upper:]]+$",
+    "^[[:^alpha:]]$",
+    "^[x[:alnum:]]$",
+    "^[[:nosuchclass:]]$",
+    "^[a&&b]+$",
+    "^[a||b]+$",
+    "^[a~~b]+$",
+    "^[[]x$",  # Python warns of a nested set here; escape the bracket
+    "^[+--]$",  # a range whose upper end is -: Python warns of a set difference
+    "^[b--]x$",
+    r"^[\d-[:alpha:]]$",  # Go reads a - after a class escape as a member, then a class
+    r"^[\w-[:alpha:]]$",
+    r"^\p{L}+$",
+    r"^\pL+$",
+    r"^\Q.*\E$",
+    r"^(?U).*$",
+    r"^.*\z",
+    "^a{4294967296}$",  # too large a repeat for Python: refused, not an error out of the check
+    "(" * 3000 + ")" * 3000,  # nested too deep to compile
+]
+
+
+@pytest.mark.parametrize(
+    ("expression", "refused"),
+    [(text, False) for text in _READ_ALIKE] + [(text, True) for text in _READ_DIFFERENTLY],
+)
+def test_a_posix_class_or_reserved_set_form_is_refused_and_nothing_else_is(
+    expression: str, refused: bool
+) -> None:
+    import warnings
+
+    from fluid_build.cli import _release_signature as signature
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no warning may escape the check
+        assert signature._matches_anyone(expression) is refused
+
+
+def test_a_set_form_is_refused_even_when_the_same_text_was_compiled_before() -> None:
+    import re
+    import warnings
+
+    from fluid_build.cli import _release_signature as signature
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        re.compile("^[a&&b]+x$")  # the compile cache now holds it, and Python will not warn again
+    assert signature._matches_anyone("^[a&&b]+x$") is True
+
+
+@pytest.mark.parametrize(
+    ("expression", "wording"),
+    [
+        ("^[[:alpha:]]+$", "POSIX character class"),
+        ("^[a&&b]+$", "bracket form"),
+        (r"^\pL+$", "not an expression Python and Go both read"),
+        (".*", "matches any text"),
+    ],
+)
+def test_the_refusal_names_the_construct_and_does_not_repeat_the_expression(
+    work: Path, rel: Path, cosign: Dict[str, Any], expression: str, wording: str
+) -> None:
+    err = _refused(
+        rel,
+        "--require-signed",
+        "--identity-regexp",
+        expression,
+        "--certificate-oidc-issuer",
+        SIGNER[1],
+    )
+    text = json.dumps(err.context, default=str)
+    assert wording in text
+    assert expression not in text
+    if wording == "POSIX character class":
+        assert "[A-Za-z]" in text
+
+
+def test_every_bracket_text_python_warns_about_is_refused() -> None:
+    """The scanner finds the set forms Python warns of by itself, so no refusal depends on the
+    warning filters of the process or on Python's compile cache."""
+    import itertools
+    import re
+    import warnings
+
+    from fluid_build.cli import _release_signature as signature
+
+    missed = []
+    for size in range(1, 6):
+        for chars in itertools.product("[]^-&|~a", repeat=size):
+            text = "".join(chars)
+            re.purge()  # a cached pattern would not warn again
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", FutureWarning)
+                try:
+                    re.compile(text)
+                except FutureWarning:
+                    if signature._refusal_reason(text) is None:
+                        missed.append(text)
+                except re.error:
+                    pass
+    assert missed == []
