@@ -275,7 +275,8 @@ def test_ai_test_json_masks_the_live_call_text(held, monkeypatch, capsys):
         ai_setup, "_run_ai_smoke_call", lambda provider, cfg: (TEXT, {"total_tokens": 4}, 12)
     )
 
-    code, _report = run_ai_test(None, _ai_args())
+    code = run_ai_test(None, _ai_args())[0]
+    assert code == 0
 
     out = capsys.readouterr().out
     _assert_masked(out)

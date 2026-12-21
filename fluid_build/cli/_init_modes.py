@@ -25,7 +25,7 @@ from fluid_build.cli.artifact_envelope import dump_json_with_envelope
 from fluid_build.cli.artifact_paths import workspace_init_receipt_path
 from fluid_build.cli.artifact_receipts import ReceiptBuilder
 from fluid_build.cli.artifact_scan import diff_snapshots, snapshot_workspace
-from fluid_build.cli.console import cprint, literal_error_text, success, warning
+from fluid_build.cli.console import cprint, literal_error_text
 from fluid_build.cli.console import error as console_error
 from fluid_build.cli.next_steps import print_next_steps
 from fluid_build.cli.workspace_config import product_parent_dir
