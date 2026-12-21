@@ -13,6 +13,12 @@ The result is one ``iceberg`` dimension, merged as the governance dimensions are
 (:func:`merge_into`). ``base_location`` is reported and never judged: dbt and the module do
 not write the same one.
 
+A plain table whose quality rules the module attaches as data metric functions
+(``snowflake_quality.py``) gets a ``data_metric_functions`` dimension: each association the
+contract asks for is read from ``DATA_METRIC_FUNCTION_REFERENCES`` (a build that creates the
+table again drops them), and ``SYSTEM$EVALUATE_DATA_QUALITY_EXPECTATIONS`` says which
+expectations the data violates now, a warning.
+
 An expose that declares ``binding.location.region`` also gets a ``region`` dimension: the
 account's ``CURRENT_REGION()`` against the declared region, matched as the module's plan-time
 check matches it (:func:`fluid_build.iac.providers.snowflake_region.account_region_ids`), so a
@@ -22,7 +28,7 @@ product moved to an account in another region is reported.
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 LOG = logging.getLogger("fluid.cli.verify.snowflake_platform")
 
@@ -31,6 +37,7 @@ Query = Callable[..., Any]
 #: The dimensions this module adds.
 ICEBERG_DIMENSION = "iceberg"
 REGION_DIMENSION = "region"
+QUALITY_DIMENSION = "data_metric_functions"
 
 
 def _like_pattern(table: str) -> str:
@@ -231,6 +238,251 @@ def region_dimension(query: Query, expose: Mapping[str, Any]) -> Optional[Dict[s
     return dimension
 
 
+def _arguments(raw: Any) -> Tuple[Tuple[str, ...], str]:
+    """``(columns, values)`` of a ``REF_ARGUMENTS`` or ``ARGUMENTS`` JSON list: the column names
+    in order, and an ``ACCEPTED_VALUES`` lambda's body (``""`` for none)."""
+    import json
+
+    try:
+        arguments = json.loads(str(raw or "[]"))
+    except ValueError:
+        arguments = []
+    entries = (
+        [a for a in arguments if isinstance(a, Mapping)] if isinstance(arguments, list) else []
+    )
+    columns = tuple(
+        str(a.get("name")) for a in entries if str(a.get("domain") or "").upper() == "COLUMN"
+    )
+    values = next(
+        (str(a.get("name")) for a in entries if str(a.get("domain") or "").upper() == "VALUES"),
+        "",
+    )
+    return columns, values
+
+
+#: An association as Snowflake lists it: the DMF and its columns.
+_Key = Tuple[str, Tuple[str, ...]]
+
+
+def _attached(rows: Any) -> Dict[_Key, Tuple[str, str]]:
+    """Each association ``DATA_METRIC_FUNCTION_REFERENCES`` lists, to its ``SCHEDULE_STATUS``
+    and its values (``ACCEPTED_VALUES``)."""
+    found: Dict[_Key, Tuple[str, str]] = {}
+    for row in rows or []:
+        columns, values = _arguments(row[1])
+        found[(str(row[0] or "").upper(), columns)] = (str(row[2] or "").upper(), values)
+    return found
+
+
+def _expectations(rows: Any) -> Dict[Tuple[str, Tuple[str, ...], str], Tuple[str, str]]:
+    """Each expectation ``SYSTEM$EVALUATE_DATA_QUALITY_EXPECTATIONS`` evaluates now, by its DMF,
+    columns and name, to its condition and whether the data violates it."""
+    found: Dict[Tuple[str, Tuple[str, ...], str], Tuple[str, str]] = {}
+    for row in rows or []:
+        columns, _values = _arguments(row[3])
+        key = (str(row[0] or "").upper(), columns, str(row[1] or ""))
+        found[key] = (str(row[2] or ""), str(row[4] or "").upper())
+    return found
+
+
+def _association(function: str, columns: Tuple[str, ...]) -> str:
+    from fluid_build.util.excerpt import printable
+
+    return f"{function} on {', '.join(printable(c) for c in columns) or 'the table'}"
+
+
+#: Why an association is missing, and how it comes back.
+_MISSING_FIX = (
+    "A build that creates the table again drops them, and fluid apply after the build puts "
+    "them back. One dropped by hand comes back when the table is next created, or with tofu "
+    "apply -replace on its snowflake_execute step"
+)
+
+
+def _differences(expected: Any, attached: Dict[_Key, Tuple[str, str]], evaluated: Any) -> List[str]:
+    """What Snowflake holds that is not what the contract asks: another value list, or an
+    expectation missing or with another condition. Snowflake's text is not shown."""
+    found = _expectations(evaluated)
+    out: List[str] = []
+    for association in expected.associations:
+        key = (association.function, association.columns)
+        if association.function == "ACCEPTED_VALUES" and expected.values_uncertain:
+            continue  # a rule left out may have been the list that was attached: present is all
+        if attached[key][1] != association.values_text:
+            out.append(f"{_association(*key)} checks other values")
+        for expectation in association.expectations:
+            held = found.get((*key, expectation.name))
+            if held is None:
+                out.append(f"{_association(*key)} has no expectation {expectation.name}")
+            elif held[0] != expectation.condition:
+                out.append(
+                    f"{_association(*key)} holds expectation {expectation.name} with another "
+                    f"condition than {expectation.condition}"
+                )
+    return out
+
+
+def _judged(expected: Any, attached: Dict[_Key, Tuple[str, str]], evaluated: Any) -> Dict[str, Any]:
+    """The dimension for the associations ``expected`` asks for, given what the table has."""
+    from fluid_build.util.excerpt import printable
+
+    wanted = [(a.function, a.columns) for a in expected.associations]
+    missing = [w for w in wanted if w not in attached]
+    dimension: Dict[str, Any] = {"expected": len(wanted), "attached": len(wanted) - len(missing)}
+    if missing:
+        dimension.update(
+            status="fail",
+            message=f"{len(missing)} of {len(wanted)} data metric function(s) the quality rules "
+            f"ask for are not attached: {'; '.join(_association(*w) for w in missing)}",
+            fix=_MISSING_FIX,
+        )
+        return dimension
+    # Snowflake suspends an association it cannot run (SCHEDULE_STATUS SUSPENDED_...): it is
+    # attached and checks nothing.
+    suspended = [(w, attached[w][0]) for w in wanted if attached[w][0].startswith("SUSPENDED")]
+    if suspended:
+        dimension.update(
+            status="fail",
+            message=f"{len(suspended)} data metric function(s) are attached but suspended: "
+            + "; ".join(f"{_association(*w)} ({printable(state)})" for w, state in suspended),
+            fix="Grant the table's owner role EXECUTE DATA METRIC FUNCTION ON ACCOUNT, and "
+            "check that the table exists and its owner can read it",
+        )
+        return dimension
+    differ = _differences(expected, attached, evaluated)
+    if differ:
+        dimension.update(
+            status="fail",
+            message=f"{len(differ)} data metric function check(s) differ from the contract: "
+            + "; ".join(differ),
+            fix="Run fluid apply: a changed rule replaces its data metric function",
+        )
+        return dimension
+    violated = sorted(
+        f"{printable(name)} ({printable(function)})"
+        for (function, _columns, name), (_condition, state) in _expectations(evaluated).items()
+        if state == "TRUE"
+    )
+    if violated:
+        dimension.update(
+            status="warn",
+            message=f"the table violates {len(violated)} expectation(s) now: {', '.join(violated)}",
+            warnings=["fluid test names the rule and what it measured"],
+            violated=violated,
+        )
+        return dimension
+    dimension.update(
+        status="pass",
+        message=f"{len(wanted)} data metric function(s) attached as the contract asks, no "
+        "expectation violated",
+    )
+    return dimension
+
+
+def quality_dimension(
+    query: Query,
+    expose: Mapping[str, Any],
+    database: str,
+    schema: str,
+    table: str,
+    contract: Optional[Mapping[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """The ``data_metric_functions`` dimension of a table that gets them, else ``None``. With
+    ``contract``, the rules of every expose of the table count, as the module attaches them."""
+    from fluid_build.iac.providers.snowflake_quality import expected_quality
+    from fluid_build.util.excerpt import printable
+
+    expose, contract = _rendered(expose, contract)
+    expected = expected_quality(expose, database, schema, table, contract)
+    if expected is None:
+        return None
+    if not expected.associations:  # every rule names a variable not filled in here
+        return _not_checked(
+            {"status": "warn", "message": "the quality rules were not checked"}, expected
+        )
+    relation = expected.relation
+    scope = '"' + database.replace('"', '""') + '"'
+    try:
+        references = query(
+            f"SELECT METRIC_NAME, REF_ARGUMENTS, SCHEDULE_STATUS FROM TABLE({scope}."
+            "INFORMATION_SCHEMA.DATA_METRIC_FUNCTION_REFERENCES(REF_ENTITY_NAME => %s, "
+            "REF_ENTITY_DOMAIN => 'TABLE'))",
+            [relation],
+        )
+        evaluated = query(
+            "SELECT METRIC_NAME, EXPECTATION_NAME, EXPECTATION_EXPRESSION, ARGUMENTS, "
+            "EXPECTATION_VIOLATED FROM TABLE(SYSTEM$EVALUATE_DATA_QUALITY_EXPECTATIONS("
+            "REF_ENTITY_NAME => %s))",
+            [relation],
+        )
+    except Exception as exc:  # noqa: BLE001 - the refusal is the result, its text is not shown
+        # A warning, not an error: an error would hide what verify found of the table's own
+        # columns, for every table with rules, when the session cannot read these.
+        return {
+            "status": "warn",
+            "message": "could not read the data metric functions on "
+            f"{printable(table)}{_error_number(exc)}, so they are not checked",
+            "warnings": [
+                "Run fluid verify as a role that owns the table, on an edition with data metric "
+                "functions"
+            ],
+        }
+    return _not_checked(_judged(expected, _attached(references), evaluated), expected)
+
+
+def _not_checked(dimension: Dict[str, Any], expected: Any) -> Dict[str, Any]:
+    """One warning per rule that names a variable not filled in here (its name, never a value):
+    verify may run without a variable apply had, so the rule is not checked, and what apply
+    attached for it fails nothing."""
+    lines = [
+        f"rule {rule_id} was not checked: "
+        + ", ".join("{{ env.%s }}" % name for name in names)
+        + " is not filled in here"
+        for rule_id, names in expected.unfilled
+    ]
+    if not lines:
+        return dimension
+    dimension["warnings"] = list(dimension.get("warnings") or []) + lines
+    dimension["not_checked"] = [rule_id for rule_id, _names in expected.unfilled]
+    if dimension.get("status") == "pass":
+        dimension["status"] = "warn"
+        dimension["message"] = f"{dimension['message']}; {len(lines)} rule(s) not checked"
+    return dimension
+
+
+#: Where the filled-in exposes go, for the warning about a credential-shaped placeholder.
+_RENDER_PURPOSE = (
+    "fluid verify fills in the exposes to read which data metric functions fluid apply "
+    "attached; nothing is written"
+)
+
+
+def _rendered(
+    expose: Mapping[str, Any], contract: Optional[Mapping[str, Any]]
+) -> Tuple[Mapping[str, Any], Optional[Mapping[str, Any]]]:
+    """``expose`` and ``contract`` with ``{{ env.NAME }}`` filled in as ``fluid apply`` fills
+    them in before it writes the module, so verify expects what apply attached: a variable that
+    is not set stays as written, and a name that reads as a credential's is not filled in."""
+    from fluid_build.cli._common import resolve_env_templates_in_contract
+
+    section = expose.get("contract")
+    if not (isinstance(section, Mapping) and section.get("dq")):
+        return expose, contract  # no rules: nothing to fill in
+    exposes = contract.get("exposes") if isinstance(contract, Mapping) else None
+    try:
+        # The exposes only: their rules and locations are what the check reads.
+        rendered = resolve_env_templates_in_contract(
+            {"expose": dict(expose), "exposes": list(exposes or [])},
+            purpose=_RENDER_PURPOSE,
+            unset="defer",
+        )
+    except Exception:  # noqa: BLE001 - read as written, as before
+        return expose, contract
+    if contract is None:
+        return rendered["expose"], None
+    return rendered["expose"], {**dict(contract), "exposes": rendered["exposes"]}
+
+
 def for_expose(
     query: Query,
     expose: Optional[Mapping[str, Any]],
@@ -239,8 +491,9 @@ def for_expose(
     schema: str,
     table: str,
 ) -> Dict[str, Dict[str, Any]]:
-    """``{"iceberg": ...}`` for a Snowflake Iceberg expose and ``{"region": ...}`` for one that
-    declares a region; ``{}`` for any other expose, or when the caller gave none (it verifies
+    """``{"iceberg": ...}`` for a Snowflake Iceberg expose, ``{"region": ...}`` for one that
+    declares a region and ``{"data_metric_functions": ...}`` for a table that gets them; ``{}``
+    for any other expose, or when the caller gave none (it verifies
     the table's shape only)."""
     if not expose:
         return {}
@@ -249,6 +502,7 @@ def for_expose(
             query, expose, contract or {}, database, schema, table
         ),
         REGION_DIMENSION: region_dimension(query, expose),
+        QUALITY_DIMENSION: quality_dimension(query, expose, database, schema, table, contract),
     }
     out: Dict[str, Dict[str, Any]] = {}
     for name, dimension in found.items():
@@ -283,9 +537,11 @@ def merge_into(result: Dict[str, Any], dimensions: Mapping[str, Dict[str, Any]])
 
 __all__ = [
     "ICEBERG_DIMENSION",
+    "QUALITY_DIMENSION",
     "REGION_DIMENSION",
     "for_expose",
     "iceberg_dimension",
     "merge_into",
+    "quality_dimension",
     "region_dimension",
 ]

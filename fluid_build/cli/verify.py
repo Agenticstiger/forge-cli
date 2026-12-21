@@ -1838,6 +1838,7 @@ _FINDINGS_DIMENSIONS = (
     ("row_access_policy", "\n   🔍 Row access policy (Snowflake rowFilters)"),
     ("tags", "\n   🔍 Attribution tags (Snowflake)"),
     ("covered_roles", "\n   🔍 Roles the masks and row filters cover (Snowflake session)"),
+    ("data_metric_functions", "\n   🔍 Data metric functions (Snowflake quality rules)"),
 )
 
 
