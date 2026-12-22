@@ -37,6 +37,7 @@ from fluid_build.cli import _ship_report as report
 from fluid_build.cli import _ship_stages as st
 from fluid_build.cli import ship
 from fluid_build.forge.core import bundle as bundle_mod
+from fluid_build.forge.core.plan_digest import compute_plan_digest
 from fluid_build.util import release_record
 
 LOG = logging.getLogger("test_ship_release")
@@ -127,7 +128,8 @@ class FakeStages:
             Path(st.VALIDATE_REPORT).write_text("{}")
         elif stage == "plan":
             bundle_digest = release._bundle_manifest(Path.cwd())["digest"] if self.bundle else ""
-            plan = {"bundleDigest": bundle_digest, "planDigest": "sha256:p"}
+            plan = {"bundleDigest": bundle_digest}
+            plan["planDigest"] = compute_plan_digest(plan)
             Path(st.PLAN_PATH).write_text(json.dumps(plan))
         return subprocess.CompletedProcess(cmd, 1 if stage == self.fail else 0)
 

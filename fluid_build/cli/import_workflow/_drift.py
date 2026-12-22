@@ -45,7 +45,11 @@ import yaml
 
 from fluid_build._errors import FluidUserError, SchemaValidationError
 from fluid_build.cli._ci_output import escape_data, escape_property
-from fluid_build.forge.core.plan_digest import _canonical_json, coerce_keys_to_str
+from fluid_build.forge.core.plan_digest import (
+    CollidingKeysError,
+    _canonical_json,
+    coerce_keys_to_str,
+)
 from fluid_build.observability.secret_redactor import redact_secret_text
 from fluid_build.util.safe_yaml import (
     MAX_YAML_BYTES,
@@ -155,8 +159,17 @@ def _plain(value: Any) -> Any:
     return json.loads(json.dumps(coerce_keys_to_str(value), default=str))
 
 
+def _text_of(value: Any) -> str:
+    """``value`` as canonical JSON; as written when two of its keys would be one there."""
+    plain = _plain(value)
+    try:
+        return _canonical_json(plain)
+    except CollidingKeysError:
+        return json.dumps(plain, sort_keys=True)
+
+
 def _same(left: Any, right: Any) -> bool:
-    return _canonical_json(_plain(left)) == _canonical_json(_plain(right))
+    return _text_of(left) == _text_of(right)
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -467,7 +480,7 @@ MAX_DISPLAYED = 4096
 def _display(value: Any, limit: int = 160) -> str:
     """``value`` as one printable line: no control or bidirectional character, a credential
     masked, cut at ``limit``. Everything the report prints about a repository goes through it."""
-    text = value if isinstance(value, str) else _canonical_json(_plain(value))
+    text = value if isinstance(value, str) else _text_of(value)
     if len(text) > MAX_DISPLAYED:
         return f"<{len(text):,} characters, not shown>"
     return redact_secret_text(safe_text(text, limit), short_values=False)

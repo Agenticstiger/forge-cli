@@ -30,7 +30,12 @@ from .._errors import AwsScheduleRunsNoBuildError, FluidUserError
 # edit of the plan file). Both are unkeyed SHA-256: integrity against accident,
 # not authenticity. ``fluid apply`` re-verifies both before any DDL.
 from ..forge.core.plan_digest import TOFU_PLAN_FIELD as _TOFU_PLAN_FIELD
-from ..forge.core.plan_digest import coerce_keys_to_str, inject_digests, is_bundle_path
+from ..forge.core.plan_digest import (
+    CollidingKeysError,
+    coerce_keys_to_str,
+    inject_digests,
+    is_bundle_path,
+)
 from ..observability.tracing import traced_stage as _traced_stage
 from ._common import (
     CLIError,
@@ -648,6 +653,8 @@ def run(args, logger: logging.Logger) -> int:
                 "plan_bundle_missing",
                 context={"bundle": str(bundle_path), "error": str(exc)},
             )
+        except CollidingKeysError as exc:
+            raise CLIError(1, "plan_keys_collide", {"error": str(exc)}) from None
         except ValueError as exc:
             # ``read_bundle_digest`` raises ValueError on malformed MANIFEST
             # or broken tarball. Surface as a dedicated event so CI logs

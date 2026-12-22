@@ -354,7 +354,11 @@ def _read_sealed(release: Path, verified: Any) -> _Sealed:
     identity read here, never taken from the stored string), and the plan and bundle are what
     that identity pins."""
     from fluid_build.api.release import identity_intact
-    from fluid_build.forge.core.plan_digest import TOFU_PLAN_FIELD, compute_plan_digest
+    from fluid_build.forge.core.plan_digest import (
+        TOFU_PLAN_FIELD,
+        PlanBindingError,
+        checked_plan_digest,
+    )
 
     hashed = {str(o.get("path")): o.get("sha256") for o in verified.objects}
     try:
@@ -393,9 +397,13 @@ def _read_sealed(release: Path, verified: Any) -> _Sealed:
         raise _plan_unsupported(release, "the release pins no plan")
     pinned_bundle = identity.get("bundle")
     sealed_sha = pinned_bundle.get("sha256") if isinstance(pinned_bundle, Mapping) else None
-    if sealed_sha != "sha256:" + hashlib.sha256(bundle_bytes).hexdigest() or compute_plan_digest(
-        plan
-    ) != pinned_plan.get("plan_digest"):
+    try:
+        plan_digest = checked_plan_digest(plan)
+    except PlanBindingError:
+        plan_digest = ""  # the release verification has said why; the plan changed since
+    if sealed_sha != "sha256:" + hashlib.sha256(
+        bundle_bytes
+    ).hexdigest() or plan_digest != pinned_plan.get("plan_digest"):
         raise _not_intact(release, "bundle.tgz or plan.json is not the one the identity pins")
     if plan.get(TOFU_PLAN_FIELD) is not None:
         raise _plan_unsupported(

@@ -181,6 +181,23 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "apply_plan_digest_plan_text_unbound": (
+        [
+            "The digests of the plan do not cover its text as written: an older fluid made the "
+            + "plan, or it was edited. Run fluid plan again and apply that plan; for a sealed "
+            + "release, seal it again",
+            "The refusal names the place, unless the plan's textDigest is another one",
+        ],
+        None,
+    ),
+    "plan_keys_collide": (
+        [
+            "Two keys of one mapping in the contract are the same key in the plan's canonical "
+            + "JSON (a number beside the same number in quotes, or two spellings of one text), so "
+            + "the plan has no digest. Rename or remove one of them",
+        ],
+        None,
+    ),
     "apply_plan_digest_dbt_project_unbound": (
         [
             (

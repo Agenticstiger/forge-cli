@@ -95,7 +95,7 @@ from fluid_build._net import _hostname_is_private
 # A guarded import that degraded to a raw-text hash would let two peers
 # formatting the same contract differently disagree *silently*, which is
 # exactly the drift ``upstreamDigest`` pinning exists to catch. Safe for
-# the light-CLI cold path — ``plan_digest`` imports stdlib only.
+# the light-CLI cold path: ``plan_digest`` imports no package outside stdlib and fluid_build.
 from fluid_build.forge.core.plan_digest import compute_contract_file_digest
 from fluid_build.util.safe_http import MAX_REMOTE_BYTES
 from fluid_build.util.safe_yaml import MAX_YAML_BYTES, UnsafeYamlError, load_yaml_safe
