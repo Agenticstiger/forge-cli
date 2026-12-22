@@ -97,7 +97,7 @@ from ..provider_match import is_cloud
 from ..row_access import RowFilter, row_filters_for
 from ..table_hold import TableHold
 from ..versions import required_providers
-from . import aws_glue_jars, aws_ingest, aws_layout, aws_storage
+from . import aws_glue_jars, aws_ingest, aws_layout, aws_storage, aws_table_parameters
 from .aws_schema_registry import emit_schema_registry, emit_schema_registry_data
 from .aws_storage import Retention
 
@@ -518,7 +518,7 @@ def glue_column_type_changes(plan: Mapping[str, Any]) -> List[str]:
     Created and removed tables, and updates that keep every column's type, give none.
     """
     lines: List[str] = []
-    for table, before, after in aws_layout.glue_table_updates(plan):
+    for _address, table, before, after in aws_layout.glue_table_updates(plan):
         old, new = _plan_glue_columns(before), _plan_glue_columns(after)
         changed = [
             f"{name}: {old[name]} -> {new[name]}"
@@ -1192,9 +1192,20 @@ class AwsIacPlugin:
 
     def plan_data_changes(self, plan: Mapping[str, Any]) -> List[str]:
         """The Glue tables the saved plan gives other column types or partition keys in
-        place; each needs ``--allow-data-loss``. See :func:`glue_column_type_changes` and
-        ``aws_layout.glue_partition_key_changes``."""
-        return glue_column_type_changes(plan) + aws_layout.glue_partition_key_changes(plan)
+        place, or an Athena projection that can hide rows; each needs
+        ``--allow-data-loss``. See :func:`glue_column_type_changes`,
+        ``aws_layout.glue_partition_key_changes`` and
+        ``aws_table_parameters.projection_changes``."""
+        return [
+            *glue_column_type_changes(plan),
+            *aws_layout.glue_partition_key_changes(plan),
+            *aws_table_parameters.projection_changes(plan),
+        ]
+
+    def unwritten_parameters(self, plan: Mapping[str, Any]) -> Dict[str, TableHold]:
+        """The live parameters of a partitioned Glue table that the saved plan would remove
+        and the contract does not write (``aws_table_parameters.unwritten_parameters``)."""
+        return aws_table_parameters.unwritten_parameters(plan)
 
     def plan_notices(self, contract: Mapping[str, Any]) -> List[str]:
         """The partitioned Glue tables Athena does not project, whose partitions need
@@ -1733,20 +1744,24 @@ def _partition_table(
 ) -> None:
     """The table's partition keys, Athena's projection parameters, and the replace trigger.
 
-    ``partition_keys`` is not ForceNew in ``hashicorp/aws`` and the projection sits in
-    ``parameters``, which ``ignore_changes`` keeps, so neither would reach a live table
-    as declared. A ``terraform_data`` holding both (the OpenTofu documentation's
-    ``replace_triggered_by`` pattern for a plain value, as the BigQuery emitter's
-    ``_partition_table``) replaces the table when they change; the data-loss gate
-    counts the removal. An unpartitioned table emits neither, so its module is
-    unchanged.
+    ``partition_keys`` is not ForceNew in ``hashicorp/aws``, so a ``terraform_data``
+    holding the keys (the OpenTofu documentation's ``replace_triggered_by`` pattern for a
+    plain value, as the BigQuery emitter's ``_partition_table``) replaces the table when
+    they change; the data-loss gate counts the removal. The projection changes in place:
+    the trigger ignores it, and the table ignores its other parameters by key, not
+    ``parameters`` as a whole. An unpartitioned table emits none of this, so its module
+    is unchanged.
     """
     table_body["partition_keys"] = [key.as_glue() for key in layout.keys]
+    ignored = aws_table_parameters.ignored_parameters(table_body["parameters"])
     table_body["parameters"].update(layout.projection)
     trigger = _partition_trigger(table_key)
-    resources.setdefault("terraform_data", {})[trigger] = {"input": layout.trigger_input()}
+    resources.setdefault("terraform_data", {})[trigger] = {
+        "input": layout.trigger_input(),
+        "lifecycle": {"ignore_changes": list(aws_layout.TRIGGER_IGNORES)},
+    }
     table_body["lifecycle"] = {
-        **table_body["lifecycle"],
+        "ignore_changes": ignored,
         "replace_triggered_by": [f"terraform_data.{trigger}"],
     }
 

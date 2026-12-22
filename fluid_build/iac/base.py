@@ -91,6 +91,12 @@ class IacProviderPlugin(Protocol):
       plans it again with the hold's attributes in ``ignore_changes`` and refuses a plan
       that still updates it, unless ``--allow-iceberg-update``. ``None`` (or no
       capability) lets the plan update it.
+    * ``unwritten_parameters(plan)``: ``{address: TableHold}`` for each table whose
+      in-place update in the saved plan (``tofu show -json``) would remove live settings
+      the module does not write; ``attributes`` are the ``ignore_changes`` entries that
+      keep them, ``drift`` their names. Every command that plans makes the plan again with
+      those entries (``cli/_apply_kept_parameters.py``), and refuses one that still
+      removes any.
     * ``emit_refusals(contract)``: the :class:`UnsupportedBindingError` s that ``emit``
       would raise for ``contract``, as a list (empty when none), without reaching any
       network or credential. ``fluid plan`` asks for it (through ``emit_module``'s
