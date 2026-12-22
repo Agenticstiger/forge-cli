@@ -30,6 +30,7 @@ duckdb = pytest.importorskip("duckdb")
 from fluid_build.cli import main  # noqa: E402
 from fluid_build.profiler import _duck_declared, _duck_measure, sources  # noqa: E402
 from fluid_build.providers import _duckdb_sandbox  # noqa: E402
+from tests.profiler._held import decimal_summaries  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -285,25 +286,10 @@ def test_a_level_a_float_cannot_hold_is_not_sent_to_quantile_disc():
 def test_a_decimal_of_eighteen_digits_is_measured_in_duckdb(tmp_path):
     """A DECIMAL(18,6) value of 2,000,000.5 overflowed the scaling product, which sent the whole
     table to Python; widened first, the column is measured in DuckDB."""
-    from fluid_build.profiler import disclosure, runner
-
-    path = tmp_path / "wide-decimal.parquet"
-    con = duckdb.connect()
-    try:
-        con.execute(
-            "COPY (SELECT range AS a, (CASE WHEN range = 0 THEN 2000000.5 ELSE range * 0.25 END)"
-            f"::DECIMAL(18,6) AS b FROM range(50)) TO '{path}'"
-        )
-    finally:
-        con.close()
-    read = sources.read_columns(str(path), ["a", "b"])
-    found = _duck_measure.summarise(
-        read.values,
-        [("a", "number"), ("b", "number")],
-        levels=runner.DEFAULT_QUANTILE_LEVELS,
-        fractional_bits=16,
-        rule=disclosure.ACRO_DEFAULT,
-        means=["b"],
+    _, found = decimal_summaries(
+        tmp_path / "wide-decimal.parquet",
+        "(CASE WHEN range = 0 THEN 2000000.5 ELSE range * 0.25 END)::DECIMAL(18,6)",
+        rows=50,
     )
     assert set(found) == {"a", "b"} and found["b"].maximum is not None
 
@@ -328,25 +314,11 @@ def test_a_decimal_past_eighteen_digits_is_measured_in_duckdb(tmp_path):
     digits are now read as the whole number they are, exactly."""
     from decimal import Decimal
 
-    from fluid_build.profiler import disclosure, runner
-
-    path = tmp_path / "long-decimal.parquet"
-    con = duckdb.connect()
-    try:
-        con.execute(
-            "COPY (SELECT range AS a, (CASE WHEN range = 0 THEN 150.5 WHEN range = 1 THEN -0.25 "
-            f"ELSE range * 0.125 END)::DECIMAL(38,18) AS b FROM range(60)) TO '{path}'"
-        )
-    finally:
-        con.close()
-    read = sources.read_columns(str(path), ["a", "b"])
-    found = _duck_measure.summarise(
-        read.values,
-        [("a", "number"), ("b", "number")],
-        levels=runner.DEFAULT_QUANTILE_LEVELS,
-        fractional_bits=16,
-        rule=disclosure.ACRO_DEFAULT,
-        means=["b"],
+    read, found = decimal_summaries(
+        tmp_path / "long-decimal.parquet",
+        "(CASE WHEN range = 0 THEN 150.5 WHEN range = 1 THEN -0.25 "
+        "ELSE range * 0.125 END)::DECIMAL(38,18)",
+        rows=60,
     )
     assert set(found) == {"a", "b"}
     values = [Decimal(v) for v in read.values["b"]]

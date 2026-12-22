@@ -26,6 +26,7 @@ from flux_stats.rank_correlation import kendall_s, spearman_a4  # noqa: E402
 
 from fluid_build.profiler import _duck_declared, _duck_ranks, _duck_related, sources  # noqa: E402
 from tests.profiler import _duck_world as world  # noqa: E402
+from tests.profiler._held import decimal_summaries  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -199,31 +200,14 @@ def test_a_mean_whose_residues_would_leave_128_bit_integers_is_measured_in_pytho
 ):
     """DuckDB 1.5 wraps a HUGEINT sum past its range without a word: such a mean must not be
     formed in DuckDB, or its check would read a wrapped total."""
-    import duckdb
-
-    from fluid_build.profiler import _duck_measure, disclosure, runner
-
-    path = tmp_path / "tiny.parquet"
-    con = duckdb.connect()
-    try:
-        # -0.000...00k, the digit k (1 to 9) the 37th after the point
-        con.execute(
-            "COPY (SELECT range AS a, ('-0.' || repeat('0', 36) || (1 + range % 9)::VARCHAR)"
-            f"::DECIMAL(38,37) AS b FROM range(30)) TO '{path}'"
-        )
-    finally:
-        con.close()
     monkeypatch.setattr(sources, "HOLD_FROM_ROWS", 0)
-    read = sources.read_columns(str(path), ["a", "b"])
-    assert isinstance(read.values, sources.HeldColumns)
-    found = _duck_measure.summarise(
-        read.values,
-        [("a", "number"), ("b", "number")],
-        levels=runner.DEFAULT_QUANTILE_LEVELS,
-        fractional_bits=16,
-        rule=disclosure.ACRO_DEFAULT,
-        means=["b"],
+    # -0.000...00k, the digit k (1 to 9) the 37th after the point
+    read, found = decimal_summaries(
+        tmp_path / "tiny.parquet",
+        "('-0.' || repeat('0', 36) || (1 + range % 9)::VARCHAR)::DECIMAL(38,37)",
+        rows=30,
     )
+    assert isinstance(read.values, sources.HeldColumns)
     assert "a" in found and "b" not in found
 
 
@@ -250,19 +234,21 @@ def test_a_relation_moved_beside_a_held_read_comes_back_exactly_and_in_order():
     assert rows == list(zip(numbers, texts, flags, strict=True))
 
 
-@pytest.mark.parametrize(
-    "kind, values",
-    [
-        ("HUGEINT", [2**64]),
-        ("BIGINT", [True]),
-        ("VARCHAR", [1]),
-        ("VARCHAR", ["a\ud800b"]),  # a lone surrogate: no UTF-8 holds it
-        ("BOOLEAN", [1]),
-    ],
-)
-def test_a_value_that_does_not_fit_its_type_is_not_moved(kind, values):
-    with pytest.raises(sources.NotMoved):
-        sources.hold_rows(_empty_held(), [kind], [values])
+#: Values that do not fit the type they are moved as, by that type.
+_MISFITS = {
+    "HUGEINT": [2**64],
+    "BIGINT": [True],
+    "VARCHAR": [1, "a\ud800b"],  # the second a lone surrogate: no UTF-8 holds it
+    "BOOLEAN": [1],
+}
+
+
+def test_a_value_that_does_not_fit_its_type_is_not_moved():
+    held = _empty_held()
+    for kind, misfits in _MISFITS.items():
+        for value in misfits:
+            with pytest.raises(sources.NotMoved):
+                sources.hold_rows(held, [kind], [[value]])
 
 
 def test_a_small_read_held_beside_keeps_its_records_in_order():
