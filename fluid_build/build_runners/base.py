@@ -23,7 +23,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from fluid_build._console import cprint, cprint_literal, success
+from fluid_build._console import cprint, cprint_literal, literal_error_text, one_line, success
 from fluid_build._console import error as console_error
 from fluid_build._contract_loader import CLIError, load_contract_with_overlay
 from fluid_build._errors import spell
@@ -111,16 +111,16 @@ def _report_externally_run_build(
             if cfg.get("management") == "session"
             else "on the Flink Operator"
         )
-        cprint(
-            f"\nBuild '{build_id}' is managed by fluid apply {where}; "
+        _show(
+            f"\nBuild '{one_line(build_id)}' is managed by fluid apply {one_line(where)}; "
             "no local or batch execution is performed."
         )
         _record_run_elsewhere(build_id, report)
         return
     platform = embedded_sql_platform(build) or "its own platform"
-    cprint(
-        f"\n⏭️  Build '{build_id}' - {describe_externally_run_build(build)} runs on "
-        f"{platform}, outside forge-cli; there is nothing for forge-cli to run."
+    _show(
+        f"\n⏭️  Build '{one_line(build_id)}' - {one_line(describe_externally_run_build(build))} runs on "
+        f"{one_line(platform)}, outside forge-cli; there is nothing for forge-cli to run."
     )
     _record_run_elsewhere(build_id, report)
 
@@ -152,9 +152,8 @@ def _report_databricks_job_build(
             "amend-and-build starts a run now and waits for it; so do the job's page and: "
             "databricks jobs run-now <job id>."
         )
-    cprint(
-        f"\n⏭️  Build '{build_id}' - dbt runs in the Databricks workspace as job '{name}' {how}",
-        markup=False,
+    _show(
+        f"\n⏭️  Build '{one_line(build_id)}' - dbt runs in the Databricks workspace as job '{one_line(name)}' {one_line(how)}"
     )
     _record_run_elsewhere(build_id, report)
 
@@ -215,10 +214,9 @@ def _lakeflow_build(
             else "(fluid apply provisions it). An apply to databricks with --mode "
             "amend-and-build starts an update now and waits for it; so does the pipeline's page."
         )
-        cprint(
-            f"\n⏭️  Build '{build_id}' - runs in the Databricks workspace as Lakeflow pipeline "
-            f"'{name}' {how}",
-            markup=False,
+        _show(
+            f"\n⏭️  Build '{one_line(build_id)}' - runs in the Databricks workspace as Lakeflow pipeline "
+            f"'{one_line(name)}' {one_line(how)}"
         )
         _record_run_elsewhere(build_id, report)
         return None
@@ -534,10 +532,10 @@ def leave_to_its_scheduler(build_id: Any, trigger_type: str, cron: Any) -> int:
     build of every :data:`SCHEDULER_TRIGGER_TYPES` type once.
     """
     if cron:
-        cprint(f"   Cron: {cron}")
-    cprint(
-        f"   ⏭️  Not run here: a scheduler or an event starts a trigger.type {trigger_type} "
-        f"build; fluid apply --build-id {build_id} runs it now."
+        _show(f"   Cron: {one_line(cron)}")
+    _show(
+        f"   ⏭️  Not run here: a scheduler or an event starts a trigger.type {one_line(trigger_type)} "
+        f"build; fluid apply --build-id {one_line(build_id)} runs it now."
     )
     cprint(f"{'=' * 80}")
     return 0
@@ -550,7 +548,7 @@ def unknown_trigger(trigger_type: str) -> int:
     contract that skipped it. ``continuous`` has its own refusal
     (:func:`refuse_continuous_trigger`).
     """
-    cprint(f"   ❌ Unknown trigger type: {trigger_type}")
+    _show(f"   ❌ Unknown trigger type: {one_line(trigger_type)}")
     cprint(f"   Supported types: manual, {', '.join(sorted(SCHEDULER_TRIGGER_TYPES))}")
     cprint(f"{'=' * 80}")
     return 1
@@ -604,10 +602,9 @@ def _report_continuous_outside_forge(build: Dict[str, Any], build_id: str, repor
     # A local platform is forge-cli's own, so it cannot be the one that keeps
     # the job running.
     platform = "its own platform" if platform in LOCAL_SQL_PLATFORMS else platform
-    cprint(
-        f"\n⏭️  Build '{build_id}' - trigger.type continuous on {what}: {platform} keeps the job "
-        "running, outside forge-cli; there is nothing for forge-cli to run.",
-        markup=False,
+    _show(
+        f"\n⏭️  Build '{one_line(build_id)}' - trigger.type continuous on {one_line(what)}: {one_line(platform)} keeps the job "
+        "running, outside forge-cli; there is nothing for forge-cli to run."
     )
     _record_run_elsewhere(build_id, report)
 
@@ -632,13 +629,13 @@ def _execute_spark_build(
     from .spark._reconcile import run_build
 
     build_id = build.get("id", "unknown")
-    cprint(f"\n🚀 Build '{build_id}' - forge's Spark runner", markup=False)
+    _show(f"\n🚀 Build '{one_line(build_id)}' - forge's Spark runner")
     try:
         return run_build(
             contract,
             build,
             dry_run=dry_run,
-            say=lambda text: cprint(f"   {text}", markup=False),
+            say=lambda text: _show(f"   {text}"),
             local_host=LocalHost(Path(workspace)) if workspace is not None else None,
             # the pipeline's run id, as apply, plan and verify read it: stamped on each commit
             run_id=get_or_create_run_id(),
@@ -647,7 +644,7 @@ def _execute_spark_build(
     except FluidUserError as exc:
         _print_typed_error(exc)
     except (ValueError, KeyError, TypeError) as exc:
-        cprint(f"   ❌ {exc}", markup=False)
+        _show(f"   ❌ {exc}")
     return 1
 
 
@@ -873,13 +870,19 @@ def _execute_embedded_sql_build_snowflake(
         if value:
             params[key] = value
 
-    cprint(
-        f"   target: {params.get('database') or '?'}.{params.get('schema') or '?'} "
-        f"(warehouse={params.get('warehouse') or '?'}, role={params.get('role') or 'default'})"
+    _show(
+        f"   target: {one_line(params.get('database') or '?')}.{one_line(params.get('schema') or '?')} "
+        f"(warehouse={one_line(params.get('warehouse') or '?')}, role={one_line(params.get('role') or 'default')})"
     )
     with SnowflakeConnection(**params) as conn:
         conn.executescript(sql)
     return 0
+
+
+def _show(text: str) -> None:
+    """Print ``text`` as written: a contract value in it is not markup, a control character is
+    spelled out, and a secret is masked."""
+    cprint(literal_error_text(text))
 
 
 def _print_typed_error(exc: Any) -> None:
@@ -901,39 +904,34 @@ def _print_embedded_sql_io(io: Any) -> None:
     lineage is kept.
     """
     for c in io.covered:
-        cprint(
-            f"   ⬅ consumes {c.product_id}/{c.expose_id}: explicit input "
-            f"'{c.input_name}' wins (properties.parameters.inputs)",
-            markup=False,
+        _show(
+            f"   ⬅ consumes {one_line(c.product_id)}/{one_line(c.expose_id)}: explicit input "
+            f"'{one_line(c.input_name)}' wins (properties.parameters.inputs)"
         )
     for lin in io.lineage_only:
-        cprint(
-            f"   ⬅ consumes {lin.product_id}/{lin.expose_id}: lineage only, the SQL reads "
-            f"no relation named {lin.expose_id!r}, so it is not resolved",
-            markup=False,
+        _show(
+            f"   ⬅ consumes {one_line(lin.product_id)}/{one_line(lin.expose_id)}: lineage only, the SQL reads "
+            f"no relation named {lin.expose_id!r}, so it is not resolved"
         )
     for r in io.inputs:
-        cprint(
-            f'   ⬅ consumes {r.product_id}/{r.expose_id} as view "{r.view}": {r.uri}',
-            markup=False,
+        _show(
+            f'   ⬅ consumes {one_line(r.product_id)}/{one_line(r.expose_id)} as view "{one_line(r.view)}": {one_line(r.uri)}'
         )
     if io.inputs and io.bigquery_landing is None:
-        cprint(
+        _show(
             "     (no run record or lineage event on this path: the resolved inputs are "
-            "listed here and in runtime/out/local_apply_log.jsonl)",
-            markup=False,
+            "listed here and in runtime/out/local_apply_log.jsonl)"
         )
     if io.landing is not None:
-        cprint(f"   ➡ lands {io.landing.uri}", markup=False)
+        _show(f"   ➡ lands {one_line(io.landing.uri)}")
     if io.bigquery_landing is not None:
-        cprint(
-            f"   ➡ lands BigQuery table {io.bigquery_landing.table_id} "
-            f"({io.bigquery_landing.location}): staged as Parquet, then one load job "
-            "(WRITE_TRUNCATE_DATA), recorded in the build's run record",
-            markup=False,
+        _show(
+            f"   ➡ lands BigQuery table {one_line(io.bigquery_landing.table_id)} "
+            f"({one_line(io.bigquery_landing.location)}): staged as Parquet, then one load job "
+            "(WRITE_TRUNCATE_DATA), recorded in the build's run record"
         )
     for warning in getattr(io, "warnings", None) or []:
-        cprint(f"   ⚠️  {warning}", markup=False)
+        _show(f"   ⚠️  {warning}")
         LOG.warning("embedded_sql_plan_warning %s", warning)
 
 
@@ -949,13 +947,12 @@ def _print_action_errors(results: List[Dict[str, Any]], io: Any) -> None:
     for r in results:
         if r.get("status") == "error" and r.get("error"):
             # Redacted: an error can quote a value the SQL was templated with.
-            cprint(f"      {redact_secret_text(str(r['error']), short_values=False)}", markup=False)
+            _show(f"      {redact_secret_text(str(r['error']), short_values=False)}")
     if io is not None and io.inputs:
         products = ", ".join(sorted({r.product_id for r in io.inputs}))
-        cprint(
+        _show(
             f"      (if a consumes input above does not exist, its upstream has not landed "
-            f"there yet: build {products} first, with the same --env)",
-            markup=False,
+            f"there yet: build {one_line(products)} first, with the same --env)"
         )
 
 
@@ -1232,7 +1229,7 @@ def _execute_embedded_sql_build(
 
     cprint(f"\n{'─' * 60}")
     engine_label = "local DuckDB" if platform in LOCAL_SQL_PLATFORMS else platform
-    cprint(f"🔷 Build '{build_id}' (embedded-SQL / {engine_label})")
+    _show(f"🔷 Build '{one_line(build_id)}' (embedded-SQL / {one_line(engine_label)})")
 
     io = None
     if platform in LOCAL_SQL_PLATFORMS:
@@ -1243,14 +1240,14 @@ def _execute_embedded_sql_build(
     if dry_run:
         props = build.get("properties") or {}
         sql_preview = (props.get("sql") or "").strip()[:200]
-        cprint(f"   [DRY RUN] Would execute SQL:\n{sql_preview}")
+        _show(f"   [DRY RUN] Would execute SQL:\n{sql_preview}")
         return 0
 
     if platform not in LOCAL_SQL_PLATFORMS:
         if platform not in EMBEDDED_SQL_PLATFORMS:
-            cprint(
-                f"   ❌ Build '{build_id}' declares "
-                f"execution.runtime.platform: '{platform}', which has no "
+            _show(
+                f"   ❌ Build '{one_line(build_id)}' declares "
+                f"execution.runtime.platform: '{one_line(platform)}', which has no "
                 "embedded-SQL executor. forge-cli will not downgrade a declared "
                 "platform to the local DuckDB engine. Supported: "
                 f"{', '.join(sorted(EMBEDDED_SQL_PLATFORMS - {''}))}."
@@ -1268,7 +1265,7 @@ def _execute_embedded_sql_build(
                 cprint(f"   ✅ Completed in {round(time.time() - t0, 2)}s on Snowflake")
             return rc
         except Exception as exc:
-            cprint(f"   ❌ Embedded-SQL build '{build_id}' error: {_printed(exc)}")
+            _show(f"   ❌ Embedded-SQL build '{one_line(build_id)}' error: {_printed(exc)}")
             LOG.exception("embedded_sql_build_error build_id=%s", build_id)
             return 1
 
@@ -1367,7 +1364,7 @@ def _run_local_sql(
                 if r.get("status") == "ok":
                     written_files.extend(r.get("written", []))
             for p in written_files:
-                cprint(f"   📁 {p}")
+                _show(f"   📁 {one_line(p)}")
             if io is not None and io.bigquery_landing is not None:
                 return _load_bigquery_result(io.bigquery_landing, build_id, outcome)
             return 0
@@ -1381,7 +1378,7 @@ def _run_local_sql(
             _print_typed_error(exc)  # why and how to fix, as the default apply prints it
             LOG.error("embedded_sql_io_refused build_id=%s code=%s", build_id, exc.code)
         else:
-            cprint(f"   ❌ Embedded-SQL build '{build_id}' error: {_printed(exc)}")
+            _show(f"   ❌ Embedded-SQL build '{one_line(build_id)}' error: {_printed(exc)}")
             LOG.exception("embedded_sql_build_error build_id=%s", build_id)
         outcome["error"] = _redacted(exc)
         return 1
@@ -1414,7 +1411,7 @@ def _record_bigquery_run(
             contract, build, contract_dir, landing, started_at=started_at, facts=facts, error=error
         )
     except Exception as exc:  # noqa: BLE001 - reported; the load's outcome stands
-        cprint(f"   ⚠️  the run record could not be written: {_printed(exc)}", markup=False)
+        _show(f"   ⚠️  the run record could not be written: {_printed(exc)}")
         LOG.warning("embedded_sql_run_record_failed error=%s", type(exc).__name__)
         return
     if run_id is not None:
@@ -1427,10 +1424,9 @@ def _stage_bigquery(io: Any, contract_dir: Path, build_id: Any) -> Tuple[Any, Li
 
     io, staged, reads = stage_bigquery_io(io, contract_dir, build_id, logger=LOG)
     for read in reads:
-        cprint(
-            f'   ⬇ read {int(read["rows"]):,} row(s) from BigQuery table {read["table"]} '
-            f'for view "{read["view"]}"',
-            markup=False,
+        _show(
+            f'   ⬇ read {int(read["rows"]):,} row(s) from BigQuery table {one_line(read["table"])} '
+            f'for view "{one_line(read["view"])}"'
         )
     return io, staged
 
@@ -1445,15 +1441,14 @@ def _load_bigquery_result(landing: Any, build_id: Any, outcome: Dict[str, Any]) 
     try:
         facts = load_bigquery_landing(landing, logger=LOG)
     except Exception as exc:  # noqa: BLE001 - a failed or short load fails the build
-        cprint(f"   ❌ BigQuery load into {landing.table_id} failed: {_printed(exc)}")
+        _show(f"   ❌ BigQuery load into {one_line(landing.table_id)} failed: {_printed(exc)}")
         LOG.error("embedded_sql_bigquery_load_failed build_id=%s", build_id)
         outcome["error"] = _redacted(exc)
         return 1
     outcome["facts"] = facts
-    cprint(
-        f"   ⬆ loaded {int(facts['rows']):,} row(s) into BigQuery table {facts['table']} "
-        f"(job {facts.get('job_id')}, rows from {facts.get('rows_from')})",
-        markup=False,
+    _show(
+        f"   ⬆ loaded {int(facts['rows']):,} row(s) into BigQuery table {one_line(facts['table'])} "
+        f"(job {one_line(facts.get('job_id'))}, rows from {one_line(facts.get('rows_from'))})"
     )
     return 0
 
@@ -1649,9 +1644,8 @@ def _publish_landed(publish: Any, build_id: str, result: int) -> int:
         LOG.error("landed_publish_refused build_id=%s code=%s", build_id, exc.code)
         return 1
     except Exception as exc:  # noqa: BLE001 - the failed publish is recorded; the build fails
-        cprint(
-            f"   ❌ Publishing the file landed by build '{build_id}' failed: {_printed(exc)}",
-            markup=False,
+        _show(
+            f"   ❌ Publishing the file landed by build '{one_line(build_id)}' failed: {_printed(exc)}"
         )
         LOG.error("landed_publish_failed build_id=%s error=%s", build_id, type(exc).__name__)
         return 1
@@ -1896,7 +1890,7 @@ def run_builds_from_args(
     cprint(f"\n{'=' * 80}")
     cprint("🚀 FLUID Build Runner")
     cprint(f"{'=' * 80}")
-    cprint(f"Contract: {contract_path}")
+    _show(f"Contract: {one_line(contract_path)}")
     cprint(f"Builds: {len(builds)}")
     if args.dry_run:
         cprint("Mode: DRY RUN")
@@ -2008,9 +2002,9 @@ def run_builds_from_args(
             # still runs via the local DuckDB engine below — NOT dbt. Surface
             # that explicitly so ``engine: dbt`` is never silently ignored.
             if is_dbt_build(build):
-                cprint(
-                    f"\n⚠️  Build '{build_id}' sets engine "
-                    f"'{build.get('engine')}' but carries inline SQL "
+                _show(
+                    f"\n⚠️  Build '{one_line(build_id)}' sets engine "
+                    f"'{one_line(build.get('engine'))}' but carries inline SQL "
                     f"('properties.sql'); running it via the local DuckDB "
                     f"engine, not dbt. To run dbt, point the build at a dbt "
                     f"project (repository + dbt_project.yml) instead of inline "
@@ -2035,7 +2029,9 @@ def run_builds_from_args(
             if not project_dir:
                 repository = build.get("repository", "./")
                 expected = (contract_path.parent / repository / "dbt_project.yml").resolve()
-                cprint(f"\n⚠️  Build '{build_id}' - dbt project not found: {expected}")
+                _show(
+                    f"\n⚠️  Build '{one_line(build_id)}' - dbt project not found: {one_line(expected)}"
+                )
                 total_skipped += 1
                 if report is not None:
                     report.record_build(build_id=build_id, status="skipped")
@@ -2066,8 +2062,8 @@ def run_builds_from_args(
                 model = properties.get("model", "ingest")
                 expected = contract_path.parent / repository / f"{model}.py"
 
-                cprint(
-                    f"\n⚠️  Build '{build_id}' - Script not found: {expected}\n"
+                _show(
+                    f"\n⚠️  Build '{one_line(build_id)}' - Script not found: {one_line(expected)}\n"
                     "   Hint: for inline-SQL builds use ``engine: sql`` (or "
                     "``pattern: embedded-logic`` + ``properties.sql``). "
                     "For Python builds, create the script at the expected path above."
