@@ -79,7 +79,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import yaml
 
@@ -493,11 +493,62 @@ _FEDERATION_ALLOWED_SCHEMES: frozenset = frozenset(
 )
 
 
+_ENDPOINT_SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*)://")
+
+
+_PASSWORD_ADVICE = (
+    "Remove the whole 'user:password@' part; an ssh:// endpoint keeps its 'user@'. "
+    "For an https:// endpoint, auth.secret_ref names the environment variable that "
+    "holds the credential, and auth.mode says how it is sent. A git endpoint can also "
+    "use an ssh:// deploy key or a git credential helper."
+)
+
+
+def _endpoint_holds_password(endpoint: str) -> bool:
+    """Whether the userinfo of ``endpoint`` holds a password; a user name alone is none.
+
+    A URL reader ends the userinfo at the last ``@`` before the first ``/``, ``?`` or
+    ``#``. A password may hold one of those three as written (``https://user:pa/ss@host``),
+    which ends it early, so with an ``@`` further on a ``:`` that starts no port is a
+    password too. The ``:`` and the ``@`` count percent-encoded as well. Two forms are not
+    found, since each reads as an address: a port (``https://user:12/34@host``), and, for
+    ssh and git+ssh with an ``@`` as written in the user name, what follows the ``:``
+    (``ssh://git@host:org/repo@1.2``). Without a scheme (``user@host:path``) the first
+    ``@`` as written ends the user name, since the path may hold another.
+    """
+    scheme = _ENDPOINT_SCHEME_RE.match(endpoint)
+    rest = endpoint[scheme.end() :].lstrip("/") if scheme else endpoint
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    if scheme is None:
+        userinfo, at, _host = authority.partition("@")
+        return bool(at and unquote(userinfo).partition(":")[2])
+    userinfo = unquote(authority).rpartition("@")[0]
+    if userinfo.partition(":")[2]:
+        return True
+    if "@" not in unquote(rest[len(authority) :]):
+        return False
+    if ":" in userinfo:
+        return True  # https://user:@pa/ss@host: the password starts with the "@"
+    if "@" in authority and scheme.group(1).lower() in _SSH_SCHEMES:
+        return False  # ssh://git@host:org/repo@1.2 names a path after the ":"
+    host = re.sub(r"^\[[^\]]*\]", "", authority.rpartition("@")[2])
+    name, colon, port = host.partition(":")
+    return ":" in unquote(name) or (bool(colon) and not (port.isascii() and port.isdigit()))
+
+
+def _quoted_endpoint(endpoint: str) -> str:
+    """``endpoint`` for a refusal: as written, or a note when it may hold a password."""
+    before_at = unquote(_ENDPOINT_SCHEME_RE.sub("", endpoint)).rpartition("@")[0]
+    if ":" in before_at:
+        return "value not shown: it may hold a password"
+    return f"got {endpoint!r}"
+
+
 def _validate_federation_endpoint(endpoint: str, *, workspace_id: str) -> str:
     """Validate ``endpoint`` is a safe URL before storing on a workspace.
 
     Returns the trimmed value unchanged on success; raises ``ValueError``
-    otherwise. Two checks:
+    otherwise. Three checks:
 
     1. The value must NOT start with ``-``. Even if a future scheme
        check missed something, the leading-dash check forces git's
@@ -510,6 +561,10 @@ def _validate_federation_endpoint(endpoint: str, *, workspace_id: str) -> str:
        NOT accepted by this validator — operators on that path should
        rewrite to explicit ``ssh://`` for clarity and for this safety
        check to engage.
+    3. The userinfo must hold no password (:func:`_endpoint_holds_password`):
+       the manifest is a committed file, and ``auth.secret_ref`` names the
+       credential instead. A user name alone (``ssh://git@host/...``) is
+       allowed. The message never quotes the endpoint.
 
     Note that this is a complement to, not a substitute for, the
     ``--`` separator in the subprocess invocation — defence-in-depth.
@@ -523,22 +578,27 @@ def _validate_federation_endpoint(endpoint: str, *, workspace_id: str) -> str:
         # ``--config=...``) before they reach git's argv.
         raise ValueError(
             f"federation workspace {workspace_id!r}: endpoint must not start "
-            f"with '-' (got {value!r})"
+            f"with '-' ({_quoted_endpoint(value)})"
+        )
+    if _endpoint_holds_password(value):
+        raise ValueError(
+            f"federation workspace {workspace_id!r}: endpoint holds a password. "
+            f"{_PASSWORD_ADVICE}"
         )
     # Parse the scheme manually rather than via urllib.parse.urlsplit
     # because we want a strict ``scheme://`` check, not a forgiving one.
-    scheme_match = re.match(r"^([A-Za-z][A-Za-z0-9+.\-]*)://", value)
+    scheme_match = _ENDPOINT_SCHEME_RE.match(value)
     if not scheme_match:
         raise ValueError(
             f"federation workspace {workspace_id!r}: endpoint must use an "
-            f"explicit URL scheme (got {value!r}); allowed schemes: "
+            f"explicit URL scheme ({_quoted_endpoint(value)}); allowed schemes: "
             f"{sorted(_FEDERATION_ALLOWED_SCHEMES)}"
         )
     scheme = scheme_match.group(1).lower()
     if scheme not in _FEDERATION_ALLOWED_SCHEMES:
         raise ValueError(
             f"federation workspace {workspace_id!r}: endpoint scheme "
-            f"{scheme!r} not allowed (got {value!r}); allowed schemes: "
+            f"{scheme!r} not allowed ({_quoted_endpoint(value)}); allowed schemes: "
             f"{sorted(_FEDERATION_ALLOWED_SCHEMES)}"
         )
     return value
@@ -601,9 +661,15 @@ class FederatedWorkspace:
 
 @dataclass
 class FederationManifest:
-    """Parsed ``federation/upstreams.yaml`` payload."""
+    """Parsed ``federation/upstreams.yaml`` payload.
+
+    ``rejected`` maps the id of each row that was refused to the reason, masked and on
+    one line, so a finding can say why a declared workspace is missing. An id another row
+    declares correctly is not in it, and neither is a row whose id is not valid.
+    """
 
     workspaces: List[FederatedWorkspace] = field(default_factory=list)
+    rejected: Dict[str, str] = field(default_factory=dict)
 
     def get(self, workspace_id: str) -> Optional[FederatedWorkspace]:
         for ws in self.workspaces:
@@ -631,6 +697,7 @@ def load_federation_manifest(workspace_root: Path) -> FederationManifest:
     if not isinstance(rows, list):
         return FederationManifest()
     workspaces: List[FederatedWorkspace] = []
+    rejected: Dict[str, str] = {}
     for row in rows:
         if not isinstance(row, Mapping):
             continue
@@ -648,7 +715,29 @@ def load_federation_manifest(workspace_root: Path) -> FederationManifest:
                 (row.get("id") if isinstance(row, Mapping) else "?"),
                 exc,
             )
-    return FederationManifest(workspaces=workspaces)
+            rejected.setdefault(str(row.get("id", "")), _rejection_reason(row, exc))
+    return FederationManifest(workspaces=workspaces, rejected=_only_refused(rejected, workspaces))
+
+
+def _rejection_reason(row: Mapping[str, Any], exc: Exception) -> str:
+    """Why ``row`` was refused, for a printed line: masked, and on one line."""
+    from fluid_build._console import one_line
+
+    if isinstance(exc, KeyError):
+        return one_line(f"federation workspace {row.get('id')!r}: missing the key {exc}")
+    return one_line(exc)
+
+
+def _only_refused(
+    rejected: Mapping[str, str], workspaces: Sequence[FederatedWorkspace]
+) -> Dict[str, str]:
+    """``rejected`` without the ids that are not valid and those another row declares."""
+    declared = {workspace.id for workspace in workspaces}
+    return {
+        ws_id: reason
+        for ws_id, reason in rejected.items()
+        if ws_id not in declared and _WORKSPACE_ID_RE.fullmatch(ws_id)
+    }
 
 
 def _cache_path(workspace_root: Path, workspace_id: str) -> Path:
@@ -985,15 +1074,43 @@ def _resolve_federation_credential(
     return secret
 
 
-#: Auth modes that attach the secret, per backend (unchanged from before the
-#: credential policy; it only decides *whether* the value may go out).
+#: Auth modes that attach the secret, per backend. The credential policy decides
+#: whether the value may go out.
 _HTTP_CREDENTIAL_MODES: frozenset[str] = frozenset(
     {"basic", "oidc", "bearer", "http_token", "token"}
 )
 _CATALOG_CREDENTIAL_MODES: frozenset[str] = frozenset(
-    {"oidc", "bearer", "http_token", "token", "catalog_token"}
+    {"basic", "oidc", "bearer", "http_token", "token", "catalog_token"}
 )
 _GIT_CREDENTIAL_MODES: frozenset[str] = frozenset({"github_token", "http_token", "basic"})
+
+
+def _authorization_header(
+    workspace: FederatedWorkspace, *, url: str, modes: frozenset[str]
+) -> Dict[str, str]:
+    """The ``Authorization`` header an HTTP request for ``url`` carries, or ``{}``.
+
+    ``auth.mode: basic`` sends ``Basic <secret>``: the variable holds the base64 form of
+    ``user:password``. Every other mode in ``modes`` sends ``Bearer <secret>``. Raises
+    what :func:`_resolve_federation_credential` raises.
+    """
+    secret = _resolve_federation_credential(workspace, url=url, modes=modes)
+    if not secret:
+        return {}
+    basic = (workspace.auth_mode or "none").lower() == "basic"
+    return {"Authorization": f"{'Basic' if basic else 'Bearer'} {secret}"}
+
+
+def _registry_get(
+    workspace: FederatedWorkspace, path: str, *, accept: str, modes: frozenset[str]
+) -> Any:
+    """``path`` below the workspace's endpoint, with its login: text, or the parsed
+    document when ``accept`` is JSON. ``None`` when the request failed."""
+    url = f"{workspace.endpoint.rstrip('/')}/{path}"
+    headers = {"Accept": accept, **_authorization_header(workspace, url=url, modes=modes)}
+    return _federation_http_get(
+        url, headers=headers, workspace=workspace, expect_json=accept == "application/json"
+    )
 
 
 def _fetch_digest_via_http(
@@ -1020,19 +1137,8 @@ def _fetch_digest_via_http(
     downgrade. On HTTP error only the *host* is logged — pre-auth tokens can
     sit in the URL path.
     """
-    base = workspace.endpoint.rstrip("/")
-    url = f"{base}/{product_id}/{version}/digest"
-
-    headers = {"Accept": "text/plain"}
-    secret = _resolve_federation_credential(workspace, url=url, modes=_HTTP_CREDENTIAL_MODES)
-    mode = (workspace.auth_mode or "none").lower()
-    if secret:
-        if mode == "basic":
-            headers["Authorization"] = f"Basic {secret}"
-        else:
-            headers["Authorization"] = f"Bearer {secret}"
-
-    body = _federation_http_get(url, headers=headers, workspace=workspace, expect_json=False)
+    path = f"{product_id}/{version}/digest"
+    body = _registry_get(workspace, path, accept="text/plain", modes=_HTTP_CREDENTIAL_MODES)
     if body is None:
         return None
     body = str(body).strip()
@@ -1059,15 +1165,12 @@ def _fetch_digest_via_catalog(
     Security: same credential policy, SSRF guard and redirect handling as
     :func:`_fetch_digest_via_http` (see :func:`_federation_http_get`).
     """
-    base = workspace.endpoint.rstrip("/")
-    url = f"{base}/products/{product_id}/versions/{version}"
-
-    headers = {"Accept": "application/json"}
-    secret = _resolve_federation_credential(workspace, url=url, modes=_CATALOG_CREDENTIAL_MODES)
-    if secret:
-        headers["Authorization"] = f"Bearer {secret}"
-
-    payload = _federation_http_get(url, headers=headers, workspace=workspace, expect_json=True)
+    payload = _registry_get(
+        workspace,
+        f"products/{product_id}/versions/{version}",
+        accept="application/json",
+        modes=_CATALOG_CREDENTIAL_MODES,
+    )
     if payload is None:
         return None
 
@@ -2071,7 +2174,8 @@ class FederatedConsumeViolation:
 
     Values: ``"drift"`` (pinned and live digests differ), ``"unpinned"``
     (federated upstream declared with no ``upstreamDigest``),
-    ``"unknown-workspace"`` (not in ``federation/upstreams.yaml``),
+    ``"unknown-workspace"`` (not in ``federation/upstreams.yaml``, or
+    its row there was refused),
     ``"unreachable"`` (the fetch itself failed), ``"not-wired"`` (no
     fetcher for that workspace kind yet).
     """
@@ -2101,6 +2205,22 @@ def _unreachable_reason(ws_id: str, exc: BaseException) -> Tuple[str, str]:
         "The pinned digest was NOT checked -- this is not a statement that the "
         "upstream is unchanged.",
         name,
+    )
+
+
+def _missing_workspace_reason(manifest: FederationManifest, ws_id: Any) -> str:
+    """Why ``manifest`` has no workspace ``ws_id``: its row was refused, or there is none."""
+    name = f"Federated workspace {ws_id!r}"
+    refusal = manifest.rejected.get(str(ws_id))
+    if refusal:
+        stop = "" if refusal.endswith(".") else "."
+        return (
+            f"{name} is declared in federation/upstreams.yaml, but its row was refused: "
+            f"{refusal}{stop} The pinned digest was NOT checked."
+        )
+    return (
+        f"{name} not declared in federation/upstreams.yaml. Add it to the "
+        "manifest before referencing in consumes[]."
     )
 
 
@@ -2175,11 +2295,7 @@ def validate_federated_consumes(
                     upstream_product_id=str(product_id or "?"),
                     expected_digest=str(expected),
                     actual_digest="",
-                    reason=(
-                        f"Federated workspace {ws_id!r} not declared in "
-                        f"federation/upstreams.yaml. Add it to the "
-                        f"manifest before referencing in consumes[]."
-                    ),
+                    reason=_missing_workspace_reason(manifest, ws_id),
                     kind="unknown-workspace",
                 )
             )

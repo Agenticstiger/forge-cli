@@ -669,7 +669,7 @@ really changed* from *we could not check it*:
 | `drift` | pinned and live digests differ |
 | `unreachable` | the fetch failed — the pin was NOT verified |
 | `unpinned` | `upstreamWorkspace` set with no `upstreamDigest` |
-| `unknown-workspace` | not declared in `federation/upstreams.yaml` |
+| `unknown-workspace` | not declared in `federation/upstreams.yaml`, or its row there was refused |
 | `not-wired` | no fetcher exists for that workspace `kind` |
 
 `--no-verify-federation` skips the gate entirely and logs at WARNING so
