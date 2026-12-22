@@ -276,3 +276,24 @@ def test_a_small_read_held_beside_keeps_its_records_in_order():
     for name in ("n", "s", "f"):
         stored = held.query(f"SELECT {held.sql(name)} FROM fluid_profile_read ORDER BY rowid")
         assert [value for (value,) in stored] == read.values[name]
+
+
+#: The most a move of :data:`MOVED_VALUES` key and count pairs may take. Measured at 0.06 s on
+#: DuckDB 2.0 and 0.8 s on DuckDB 1.5; a list parameter of as many values took 116 s on 1.5.
+MOVE_BUDGET_S = 10.0
+MOVED_VALUES = 300_000
+
+
+def test_moving_a_relation_of_300k_keys_stays_within_its_budget():
+    """A relationship's keys and counts moved between two held reads: a regression to binding
+    them as list parameters fails here on DuckDB 1.5, whichever DuckDB the test runs on."""
+    import time
+
+    held = _empty_held()
+    keys = list(range(MOVED_VALUES))
+    counts = [key % 7 for key in keys]
+    started = time.perf_counter()
+    name = sources.hold_rows(held, ["HUGEINT", "BIGINT"], [keys, counts])
+    took = time.perf_counter() - started
+    assert held.query(f"SELECT count(*), sum(m1) FROM {name}") == [(MOVED_VALUES, sum(counts))]
+    assert took < MOVE_BUDGET_S, f"moved {MOVED_VALUES} pairs in {took:.1f} s"
