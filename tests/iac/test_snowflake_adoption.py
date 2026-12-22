@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Sequence, Tuple
 import pytest
 
 from fluid_build.iac import get_iac_plugin
-from fluid_build.iac.naming import tofu_ref
+from fluid_build.iac.naming import TofuExpr, tofu_ref
 from fluid_build.iac.providers import snowflake_adoption
 
 from .test_snowflake_governance import _contract as governed_contract
@@ -273,6 +273,18 @@ def test_a_container_name_snowflake_cannot_take_quoted_gets_no_block(part: str) 
         "snowflake_task": {
             "t": {"name": "NIGHTLY", "database": names["database"], "schema": names["schema"]}
         },
+    }
+    assert list(snowflake_adoption.import_ids(resources)) == []
+
+
+def test_an_emitter_reference_with_a_final_newline_names_nothing() -> None:
+    """A reference is read whole: one that ends in a line break is not the emitter's, so it names
+    no database and the task in it is not adopted."""
+    odd = TofuExpr("${snowflake_database.d.name}\n")
+    resources = {
+        "snowflake_database": {"d": {"name": "LIBRARY_DB"}},
+        "snowflake_schema": {"s": {"name": "CIRC", "database": odd}},
+        "snowflake_task": {"t": {"name": "NIGHTLY", "database": "LIBRARY_DB", "schema": "CIRC"}},
     }
     assert list(snowflake_adoption.import_ids(resources)) == []
 

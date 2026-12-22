@@ -61,7 +61,7 @@ ADOPTED_TYPES = (
     "snowflake_row_access_policy",
 )
 
-_NAME_REFERENCE = re.compile(r"^\$\{(snowflake_\w+)\.(\w+)\.name\}$")
+_NAME_REFERENCE = re.compile(r"\$\{(snowflake_\w+)\.(\w+)\.name\}")
 _READING: ContextVar[bool] = ContextVar("snowflake_adoption_reading", default=False)
 
 
@@ -99,7 +99,7 @@ def _resolved(resources: Mapping[str, Any], value: Any) -> str:
     text = _text(value)
     if not isinstance(value, TofuExpr):
         return text
-    match = _NAME_REFERENCE.match(text)
+    match = _NAME_REFERENCE.fullmatch(text)
     if not match:
         return ""
     section = resources.get(match.group(1))
