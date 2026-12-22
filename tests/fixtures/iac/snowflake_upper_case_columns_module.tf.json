@@ -42,6 +42,12 @@
   "resource": {
     "snowflake_database": {
       "library_loans_LIBRARY_DB": {
+        "comment": "FLUID product: library.loans",
+        "lifecycle": {
+          "ignore_changes": [
+            "comment"
+          ]
+        },
         "name": "LIBRARY_DB"
       }
     },
@@ -136,8 +142,14 @@
     },
     "snowflake_schema": {
       "library_loans_LIBRARY_DB_CIRC": {
+        "comment": "FLUID product: library.loans",
         "database": "${snowflake_database.library_loans_LIBRARY_DB.name}",
         "is_transient": "false",
+        "lifecycle": {
+          "ignore_changes": [
+            "comment"
+          ]
+        },
         "name": "CIRC"
       }
     },
@@ -165,7 +177,7 @@
             "type": "VARCHAR"
           }
         ],
-        "comment": "FLUID contract:\n```yaml\naccessPolicy:\n  grants:\n  - permissions:\n    - read\n    - write\n    principal: group:librarians\nexposes:\n- binding:\n    format: snowflake_table\n    location:\n      database: LIBRARY_DB\n      schema: CIRC\n      table: LOANS\n    platform: snowflake\n    principals:\n      group:librarians: LIBRARIAN\n      group:volunteers: VOLUNTEER\n  contract:\n    schema:\n    - name: LOAN_ID\n      required: true\n      type: integer\n    - name: MEMBER_EMAIL\n      sensitivity: pii\n      type: string\n    - name: BRANCH\n      type: string\n    - name: CARD_NO\n      type: string\n  exposeId: loans\n  policy:\n    authz:\n      columnRestrictions:\n      - access: mask\n        columns:\n        - MEMBER_EMAIL\n        mask: last_four\n        principal: group:volunteers\n      - access: deny\n        columns:\n        - CARD_NO\n        principal: group:volunteers\n      rowFilters:\n      - principal: group:volunteers\n        where: BRANCH = 'NORTH'\nid: library.loans\n\n```",
+        "comment": "FLUID product: library.loans\n\nFLUID contract:\n```yaml\naccessPolicy:\n  grants:\n  - permissions:\n    - read\n    - write\n    principal: group:librarians\nexposes:\n- binding:\n    format: snowflake_table\n    location:\n      database: LIBRARY_DB\n      schema: CIRC\n      table: LOANS\n    platform: snowflake\n    principals:\n      group:librarians: LIBRARIAN\n      group:volunteers: VOLUNTEER\n  contract:\n    schema:\n    - name: LOAN_ID\n      required: true\n      type: integer\n    - name: MEMBER_EMAIL\n      sensitivity: pii\n      type: string\n    - name: BRANCH\n      type: string\n    - name: CARD_NO\n      type: string\n  exposeId: loans\n  policy:\n    authz:\n      columnRestrictions:\n      - access: mask\n        columns:\n        - MEMBER_EMAIL\n        mask: last_four\n        principal: group:volunteers\n      - access: deny\n        columns:\n        - CARD_NO\n        principal: group:volunteers\n      rowFilters:\n      - principal: group:volunteers\n        where: BRANCH = 'NORTH'\nid: library.loans\n\n```",
         "database": "${snowflake_database.library_loans_LIBRARY_DB.name}",
         "lifecycle": {
           "ignore_changes": [

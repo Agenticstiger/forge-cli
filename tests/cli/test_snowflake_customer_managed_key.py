@@ -74,7 +74,8 @@ class _Seen:
 @pytest.fixture
 def seen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Seen:
     """An empty project with no cloud variable, no network, and a ``tofu`` that writes down each
-    call, answers that it is a supported version, and does nothing else."""
+    call, answers that it is a supported version, answers an ``import`` as for an object that
+    does not exist, and does nothing else."""
     for name in list(os.environ):
         if name.startswith(("SNOWFLAKE_", "SF_", "FLUID_", "AWS_", "GOOGLE_")):
             monkeypatch.delenv(name)
@@ -93,7 +94,11 @@ def seen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Seen:
     log.touch()
     tofu = tools / "tofu"
     tofu.write_text(
-        '#!/bin/sh\nprintf "%s\\n" "$*" >> "${0%/*}/calls.log"\necho "OpenTofu v1.13.1"\n'
+        '#!/bin/sh\nprintf "%s\\n" "$*" >> "${0%/*}/calls.log"\n'
+        'case " $* " in *" import "*)\n'
+        '  echo "Error: Cannot import non-existent remote object" >&2; exit 1 ;;\n'
+        "esac\n"
+        'echo "OpenTofu v1.13.1"\n'
     )
     tofu.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")

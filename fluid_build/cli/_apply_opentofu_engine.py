@@ -292,7 +292,7 @@ def _tables_through_import_blocks(
     imports, a table forge made among them, stay in state for the apply, as before.
     """
     found = _table_adoption.foreign_tables(eng.plugin, adopted, eng.workdir, eng.env, eng.contract)
-    _table_adoption.refuse_unless_asked(args, found, eng.contract)
+    _table_adoption.refuse_unless_asked(args, found, eng.contract, eng.plugin)
     tables = found.tables
     if not tables:
         return []
@@ -927,7 +927,7 @@ def _plan_with_opentofu(
         found = _table_adoption.foreign_tables(
             eng.plugin, adopted, eng.workdir, eng.env, eng.contract
         )
-        _table_adoption.refuse_unless_asked(args, found, eng.contract)
+        _table_adoption.refuse_unless_asked(args, found, eng.contract, eng.plugin)
         tables = found.tables
     _refuse_unreleased_imports(eng, adopted)
     if adopted:
@@ -3445,6 +3445,18 @@ def _hand_back(
 _IMPORT_ABSENT = "Cannot import non-existent remote object"
 
 
+def _plugin_says_absent(plugin: Any, block: Any, output: str) -> bool:
+    """Whether the plugin reads the output of the failed import of ``block`` as "no such object"
+    (``import_is_absent``), for a provider that does not say it as OpenTofu does."""
+    says = getattr(plugin, "import_is_absent", None)
+    if not callable(says):
+        return False
+    try:
+        return bool(says(block, output))
+    except Exception:  # noqa: BLE001 - an answer that cannot be had is no answer: refuse
+        return False
+
+
 def _refuse_unadopted(
     plugin: Any,
     contract: Mapping[str, Any],
@@ -3461,7 +3473,7 @@ def _refuse_unadopted(
     the fix-it the plan would give.
     """
     output = (result.stderr or "") + (result.stdout or "")
-    if _IMPORT_ABSENT in output:
+    if _IMPORT_ABSENT in output or _plugin_says_absent(plugin, block, output):
         return
     explained = _explained_failure(plugin, contract, output, workdir, env)
     if explained is not None:
@@ -3471,9 +3483,11 @@ def _refuse_unadopted(
         "applying now could replace it, with the plan showing a plain create"
     )
     if getattr(block, "table", None) and not getattr(plugin, "strict_adoption", False):
+        noun = _table_adoption.noun_of(plugin)
+        article = "an" if noun[:1].lower() in "aeiou" else "a"
         why = (
-            "--adopt-tables adopts a table only once it is known to exist; planned as new, "
-            "an existing table would fail the apply after the resources before it"
+            f"--adopt-tables adopts {article} {noun} only once it is known to exist; planned as "
+            f"new, an existing {noun} would fail the apply after the resources before it"
         )
     raise CLIError(
         1,

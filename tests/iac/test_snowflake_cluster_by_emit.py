@@ -63,7 +63,14 @@ def _table_comment(properties: Dict[str, Any], description: Any = None) -> str:
         contract["metadata"] = {"description": description}
     resources = get_iac_plugin("snowflake").emit(contract)
     (table,) = resources["snowflake_table"].values()
-    return table["comment"]
+    return _after_the_marker(table["comment"], contract)
+
+
+def _after_the_marker(comment: str, contract: Dict[str, Any]) -> str:
+    """The comment without its first paragraph, which names the product."""
+    head, _, rest = comment.partition("\n\n")
+    assert head == f"FLUID product: {contract['id']}"
+    return rest
 
 
 def test_the_comment_property_describes_the_table() -> None:
@@ -92,7 +99,7 @@ def test_an_empty_description_does_not_hide_the_next() -> None:
     contract["metadata"] = {"description": {"purpose": ""}}
     contract["description"] = "The library"
     (table,) = get_iac_plugin("snowflake").emit(contract)["snowflake_table"].values()
-    assert table["comment"].startswith("The library")
+    assert _after_the_marker(table["comment"], contract).startswith("The library")
 
 
 def test_extra_description_keys_are_written_in_one_order() -> None:

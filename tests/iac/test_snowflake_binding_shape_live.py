@@ -108,7 +108,9 @@ def test_cluster_by_and_comment_land_on_the_table(shelf_db, sf_connection) -> No
         (row,) = cur.fetchall()
     table = dict(zip(names, row, strict=True))
     assert table["cluster_by"] == "LINEAR(BORROWED_ON, LOAN_ID)"
-    assert table["comment"].split("\n\n")[0] == "Shelf loans"
+    marker, described = table["comment"].split("\n\n")[:2]
+    assert marker == "FLUID product: silver.shelf.loans"
+    assert described == "Shelf loans"
 
 
 def test_a_refused_binding_makes_nothing(shelf_db, sf_connection) -> None:
