@@ -62,6 +62,7 @@ from . import (
     snowflake_identifiers,
     snowflake_quality,
     snowflake_retention,
+    snowflake_semantics,
     snowflake_tags,
     snowflake_tasks,
 )
@@ -219,6 +220,10 @@ def validate_snowflake_column_types(contract: Mapping[str, Any]) -> Tuple[List[s
     refusals.extend(snowflake_tasks.task_findings(contract))
     for refusal in refusals + snowflake_identifiers.identifier_findings(contract):
         errors.append(f"{refusal} {' '.join(refusal.remediation)}".strip())
+    # What a semantic view refuses (``snowflake_semantics``); what it does not carry is
+    # descriptive only, and the plan names it.
+    semantic_errors, _none = snowflake_semantics.validate_findings(contract)
+    errors.extend(semantic_errors)
     return errors, lossy + warnings
 
 
@@ -386,10 +391,18 @@ def _placed_and_provisioned(binding: Mapping[str, Any]) -> Tuple[bool, bool]:
 
 
 #: The removals that hold no data, one entry per module (``retired_definitions``): the data
-#: metric function steps a table created again replaces (``snowflake_quality``). The plugin's
-#: ``retired_definitions_label`` says what they are: a new kind of entry is named there too.
+#: metric function steps a table created again replaces (``snowflake_quality``), and the
+#: semantic views and their definition digests a changed definition replaces
+#: (``snowflake_semantics``). The plugin's ``retired_definitions_label`` names the kinds present.
 _RETIRED_DEFINITIONS: Tuple[Callable[[List[Tuple[str, str]]], List[str]], ...] = (
     snowflake_quality.quality_definitions,
+    snowflake_semantics.semantic_view_definitions,
+)
+
+#: What each entry of :data:`_RETIRED_DEFINITIONS` spares, in the gate's line.
+_RETIRED_LABELS = (
+    "data metric function steps that a rebuilt table replaces",
+    "semantic views and their definitions, which the contract creates again",
 )
 
 #: The notice functions of :meth:`SnowflakeIacPlugin.refreshed_notices`, one per module, each
@@ -413,9 +426,6 @@ _APPLY_FAILURE_HINTS: Tuple[snowflake_apply_hints.Entry, ...] = (
 
 class SnowflakeIacPlugin:
     """``IacProviderPlugin`` for Snowflake."""
-
-    #: What :meth:`retired_definitions` names, in the line the data-loss gate prints for them.
-    retired_definitions_label = "Snowflake data metric function steps that a rebuilt table replaces"
 
     name = "snowflake"
     required_providers = required_providers("snowflake")
@@ -509,6 +519,9 @@ class SnowflakeIacPlugin:
         # Quality rules a Snowflake data metric function measures, on each plain table.
         snowflake_quality.emit_quality(resources, contract, cid)
         _emit_grants(resources, contract, cid, granted)
+        # The semantic view of each expose that declares semantics, beside its table; after the
+        # grants, since SELECT on the view waits for the masks and table grants it rests on.
+        snowflake_semantics.emit_semantic_views(resources, contract, cid)
         # Streams / tasks / views / procedures / functions — the planner
         # already interpreted the `streams[]`, `views[]`, `build` and
         # `orchestration.tasks[]` sections into structured `sf.*.ensure` ops.
@@ -746,9 +759,9 @@ class SnowflakeIacPlugin:
         know (``snowflake_region.region_notices``); a table, schema or database whose name
         differs quoted and unquoted (``snowflake_identifiers.lower_case_name_notices``); the
         quality rules attached as data metric functions or left to dbt and ``fluid test``
-        (``snowflake_quality.notices``); and what a table that keeps more than a day of Time
-        Travel and that a dbt project rebuilds costs
-        (``snowflake_retention.retention_notices``)."""
+        (``snowflake_quality.notices``); what a table that keeps more than a day of Time Travel
+        and that a dbt project rebuilds costs (``snowflake_retention.retention_notices``); and
+        each semantic view, its readers and what it does not carry (``snowflake_semantics``)."""
         from .snowflake_region import region_notices
 
         return (
@@ -757,7 +770,20 @@ class SnowflakeIacPlugin:
             + snowflake_identifiers.lower_case_name_notices(contract)
             + snowflake_quality.notices(contract)
             + snowflake_retention.retention_notices(contract)
+            + snowflake_semantics.notices(contract)
         )
+
+    def retired_definitions_label(self, addresses: Iterable[str]) -> str:
+        """What the spared ``addresses`` are, in the line the data-loss gate prints for them: the
+        kind of each entry of :data:`_RETIRED_DEFINITIONS` that names one of them, and only those;
+        ``""`` (the gate's own wording) when none does."""
+        removals = [(address, str(address).partition(".")[0]) for address in addresses]
+        kinds = [
+            label
+            for entry, label in zip(_RETIRED_DEFINITIONS, _RETIRED_LABELS, strict=True)
+            if entry(removals)
+        ]
+        return f"Snowflake {', and '.join(kinds)}" if kinds else ""
 
     def retired_definitions(self, removals: Iterable[Tuple[str, str]]) -> List[str]:
         """The removals that hold no data, which the data-loss gate does not count: each entry
@@ -791,7 +817,7 @@ class SnowflakeIacPlugin:
         """Enable the v2 provider's preview resources the emitter relies on.
 
         ``snowflake_table``, ``snowflake_iceberg_table``, the column masking policy
-        application, the SQL ``procedure`` / ``function`` resources and the
+        application, the SQL ``procedure`` / ``function`` resources, the semantic view and the
         ``snowflake_current_account`` and ``snowflake_tables`` data sources (the region check
         and the column guard) are still preview-gated in the ``snowflakedb/snowflake`` v2
         provider;
@@ -805,6 +831,7 @@ class SnowflakeIacPlugin:
                 "snowflake_function_sql_resource",
                 "snowflake_iceberg_table_resource",
                 "snowflake_procedure_sql_resource",
+                snowflake_semantics.PREVIEW_FEATURE,
                 "snowflake_table_column_masking_policy_application_resource",
                 "snowflake_table_resource",
                 "snowflake_tables_datasource",

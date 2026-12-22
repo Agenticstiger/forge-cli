@@ -1856,6 +1856,7 @@ _FINDINGS_DIMENSIONS = (
     ("covered_roles", "\n   🔍 Roles the masks and row filters cover (Snowflake session)"),
     ("data_metric_functions", "\n   🔍 Data metric functions (Snowflake quality rules)"),
     ("time_travel", "\n   🔍 Time Travel retention (Snowflake)"),
+    ("semantic_view", "\n   🔍 Semantic view (Snowflake semantics)"),
 )
 
 

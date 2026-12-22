@@ -32,6 +32,7 @@
         "snowflake_function_sql_resource",
         "snowflake_iceberg_table_resource",
         "snowflake_procedure_sql_resource",
+        "snowflake_semantic_view_resource",
         "snowflake_table_column_masking_policy_application_resource",
         "snowflake_table_resource",
         "snowflake_tables_datasource"
