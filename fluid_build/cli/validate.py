@@ -1335,7 +1335,9 @@ def _run_contract_rules(
                 validation_result,
                 contract,
                 "contract_compute_class",
-                validation_findings(contract, args.contract, getattr(args, "env", None)),
+                validation_findings(
+                    contract, getattr(args, "contract", None), getattr(args, "env", None)
+                ),
                 [],
                 anchor="builds",
             )

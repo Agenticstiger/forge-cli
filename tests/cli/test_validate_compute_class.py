@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict
 
 import pytest
@@ -15,7 +16,9 @@ import yaml
 
 import fluid_build.cli as cli_mod
 from fluid_build import compute_policy as cp
+from fluid_build.cli.validate import _run_contract_rules
 from fluid_build.cli.validate import run as validate_run
+from fluid_build.schema_manager import ValidationResult
 
 pytestmark = pytest.mark.unit
 
@@ -143,3 +146,13 @@ def test_a_contract_that_names_no_class_reads_no_policy_file(tmp_path, monkeypat
 def test_the_check_runs_for_the_environment_given(policy, monkeypatch, capsys) -> None:
     contract = _contract(computeClass="dev-only")
     assert _validate(policy, monkeypatch, contract, "--env", "dev") == 0
+
+
+def test_the_rules_run_for_a_caller_that_passes_no_contract_path(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = ValidationResult(is_valid=True)
+    args = SimpleNamespace(quiet=True, verbose=False, strict=False, offline=True)
+
+    _run_contract_rules(_contract(), None, result, args, LOG)
+
+    assert not [error for error in result.errors if "compute class" in str(error)]
