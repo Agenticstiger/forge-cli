@@ -72,7 +72,13 @@ from typing import Any, Callable, List, Literal, Mapping, Optional
 from urllib.parse import urlsplit
 
 from fluid_build._errors import FluidUserError, doc_url
-from fluid_build._net import _hostname_is_link_local, hostname_scope
+from fluid_build._net import (
+    _hostname_is_link_local,
+    _is_metadata_address,
+    hostname_scope,
+    is_public_address,
+    parsed_address,
+)
 
 #: Operator-only. Comma-separated host suffixes.
 ALLOWLIST_ENV = "FLUID_ACQUISITION_DEPLOYMENT_HOST_ALLOWLIST"
@@ -123,7 +129,16 @@ def is_listed(host: Optional[str], environ: Optional[Mapping[str, str]] = None) 
     return bool(host) and _on_allowlist(str(host), allowlist(environ))
 
 
-VerdictCode = Literal["missing", "scheme", "no-host", "link-local", "mixed", "public"]
+VerdictCode = Literal[
+    "missing", "scheme", "no-host", "bad-name", "not-pinned", "link-local", "mixed", "public"
+]
+
+
+#: What is wrong with a ``bad-name`` host, after "host 'x'", for every caller that words it.
+BAD_NAME = (
+    "is not a name that can be looked up: a label is empty or longer than 63 characters, or a "
+    "name that is not ASCII has to be written in its xn-- form"
+)
 
 
 @dataclass(frozen=True)
@@ -166,7 +181,11 @@ def host_verdict(
         return HostVerdict("no-host", scheme=scheme)
     # First, and not overridable: this is where instance metadata lives, and no
     # orchestrator is ever legitimately there.
-    if _hostname_is_link_local(host):
+    try:
+        metadata = _hostname_is_link_local(host)
+    except UnicodeError:  # see BAD_NAME: no lookup can be made for it
+        return HostVerdict("bad-name", host, scheme)
+    if metadata:
         return HostVerdict("link-local", host, scheme)
     if operator_supplied or _on_allowlist(host, allowlist(environ)):
         return None
@@ -206,6 +225,12 @@ def pinned_verdict(
     httpx resolves IDNA2008 ``xn--fa-hia.de``. The name ``url`` carries still
     decides the allowlist; the pinned address decides the scope. A refusal
     names both, because the name is what an allowlist entry would list.
+
+    ``pinned`` is read as an address and never looked up. A value that is not
+    one means the pinning hook did not run, so where the connection goes is
+    not known, and it is refused unless the operator chose or listed the host.
+    Both guards check the name in ``url`` first (:func:`host_verdict`), which
+    refuses a listed or chosen name that resolves to a metadata address.
     """
     if not pinned:
         return HostVerdict("no-host")
@@ -213,11 +238,14 @@ def pinned_verdict(
         host = urlsplit(str(url or "").strip()).hostname
     except ValueError:
         host = None
-    if _hostname_is_link_local(pinned):
+    address = parsed_address(pinned)
+    if address is not None and _is_metadata_address(address):
         return HostVerdict("link-local", host or pinned, pinned=pinned)
     if operator_supplied or (host and _on_allowlist(host, allowlist(environ))):
         return None
-    if hostname_scope(pinned) == "non_public":
+    if address is None:
+        return HostVerdict("not-pinned", host or pinned, pinned=pinned)
+    if not is_public_address(pinned):
         return None
     return HostVerdict("public", host or pinned, pinned=pinned)
 
@@ -257,6 +285,8 @@ def host_refusal(
     if verdict.code == "no-host":
         return "it has no host"
     host = verdict.host
+    if verdict.code == "bad-name":
+        return f"host {host!r} {BAD_NAME}"
     if verdict.code == "link-local":
         return (
             f"host {host!r} is link-local, unspecified or a known cloud metadata endpoint; "
@@ -337,6 +367,11 @@ def _pinned_refusal(verdict: HostVerdict) -> str:
     """
     if verdict.code == "no-host":
         return "the request has no address to check"
+    if verdict.code == "not-pinned":
+        return (
+            f"the connection to host {verdict.host!r} was not pinned to an IP address, so where "
+            "it goes cannot be checked"
+        )
     named = f"host {verdict.host!r}"
     if verdict.pinned and verdict.pinned != verdict.host:
         named += f", connecting to {verdict.pinned!r},"

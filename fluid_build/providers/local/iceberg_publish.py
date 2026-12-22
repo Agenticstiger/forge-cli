@@ -1022,6 +1022,8 @@ def catalog_url_problem(
     if verdict is not None:
         if verdict.code in ("public", "mixed"):
             return f"Host {host!r} is public, and the operator has not listed it.", list_it
+        if verdict.code == "bad-name":
+            return "The catalogue URL's host or port cannot be read.", _URI_FIX
         return (
             f"Host {host!r} is a link-local, unspecified or cloud metadata address, where no "
             "catalogue is.",

@@ -60,7 +60,7 @@ def _host(url: str) -> Optional[str]:
 
 def static_host_findings(ref: RegistryRef) -> List[Finding]:
     """What fails at every stage, read from the URL alone: scheme, host, link-local."""
-    from fluid_build.build_runners._deployment_host_policy import host_verdict
+    from fluid_build.build_runners._deployment_host_policy import BAD_NAME, host_verdict
 
     verdict = host_verdict(ref.url, operator_supplied=True)
     if verdict is None:
@@ -72,6 +72,8 @@ def static_host_findings(ref: RegistryRef) -> List[Finding]:
         )
     elif verdict.code == "scheme":
         why = f"its scheme is {verdict.scheme or 'missing'}; it must be http:// or https://"
+    elif verdict.code == "bad-name":
+        why = f"host {verdict.host!r} {BAD_NAME}"
     else:
         why = "it has no host"
     return [("error", f"{ref.where}.url: the registry may not be used: {why}")]
