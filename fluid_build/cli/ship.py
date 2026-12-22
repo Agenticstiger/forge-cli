@@ -375,7 +375,7 @@ def _add_output_options(g: argparse._ArgumentGroup) -> None:
         action="append",
         default=None,
         metavar="CHECK",
-        help="Refuse unless: versioning, or object-lock[:N] (each locked N+ days).",
+        help="Refuse unless: versioning, or object-lock[:N] (N+ days from write).",
     )
     g.add_argument(
         "--journal-dir",
