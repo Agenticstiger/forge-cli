@@ -1534,7 +1534,7 @@ class TestExecuteBuild:
         with (
             patch(
                 "fluid_build.build_runners.python.runner.cprint",
-                side_effect=lambda m: printed.append(m),
+                side_effect=lambda m, **_kwargs: printed.append(m),
             ),
             patch("fluid_build.build_runners.python.runner.console_error"),
             patch(
