@@ -212,6 +212,53 @@ def test_a_view_expose_with_a_bad_name_is_refused_everywhere() -> None:
     _agree(contract, "exposes[0].binding.location.view", "double quote")
 
 
+def _policies(kind: str, *names: Any) -> Dict[str, Any]:
+    """``security`` with one masking or row access policy for each name."""
+    body = {"masking": ("body", "'***'"), "row_access": ("condition", "TRUE")}[kind]
+    return {
+        "policies": {
+            kind: [
+                {"name": name, "signature": "(VAL VARCHAR) RETURNS BOOLEAN", body[0]: body[1]}
+                for name in names
+            ]
+        }
+    }
+
+
+@pytest.mark.parametrize("kind", ["masking", "row_access"])
+@pytest.mark.parametrize(
+    "value, reason",
+    [
+        ('MASK"EMAIL', "double quote"),
+        ("MASK\nEMAIL", "control character (U+000A)"),
+        ("MASK\u202eEMAIL", "format character"),
+        ("m" * 256, "256 characters"),
+        (["MASK_EMAIL"], "not text"),
+    ],
+)
+def test_a_policy_name_that_cannot_be_quoted_is_refused_everywhere(
+    kind: str, value: Any, reason: str
+) -> None:
+    contract = _contract(_expose(), security=_policies(kind, value))
+    _agree(contract, f"security.policies.{kind}[0].name", reason)
+
+
+def test_a_policy_is_named_by_its_position_and_a_good_one_before_it_passes() -> None:
+    contract = _contract(_expose(), security=_policies("row_access", "BRANCH_ONLY", 'BAD"NAME'))
+    _agree(contract, "security.policies.row_access[1].name", "double quote")
+
+
+def test_a_policy_name_that_is_not_set_is_left_to_the_other_checks() -> None:
+    contract = _contract(_expose(), security=_policies("masking", None, ""))
+    assert refuse_unquotable_names(contract) is None
+
+
+def test_a_policy_name_with_a_dot_a_space_or_a_dollar_is_still_taken() -> None:
+    contract = _contract(_expose(), security=_policies("row_access", "branch.only", "a b$"))
+    assert refuse_unquotable_names(contract) is None
+    assert _plugin().discover_imports(contract)
+
+
 def test_the_second_expose_is_named_by_its_position() -> None:
     contract = _contract(_expose("loans"), _expose("holds", table='HOLDS"'))
     _agree(contract, "exposes[1].binding.location.table", "double quote")

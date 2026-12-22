@@ -6,8 +6,9 @@
 A build can recreate a table ``fluid apply`` governs: dbt-snowflake builds a ``table`` model,
 and an ``incremental`` one under ``--full-refresh``, with CREATE OR REPLACE TABLE, and an
 embedded-SQL build runs its SQL as written. Snowflake drops everything attached to the table it
-replaces: the grants, the column masking policies, the row access policy and the object tags
-(measured: all of them, on a table the module had governed). The policies themselves, which
+replaces: the grants, the column masking policies, the row access policy, the object tags, the
+data metric functions and their schedule (measured: all of them, on a table the module had
+governed). The policies themselves, which
 live in the schema, stay. So after the build phase of ``fluid apply --mode amend-and-build`` or
 ``replace-and-build`` the module is applied a second time: ``tofu`` finds what is missing and
 attaches it again, and a table nothing replaced plans ``+0 ~0 -0``.
@@ -15,7 +16,9 @@ attaches it again, and a table nothing replaced plans ``+0 ~0 -0``.
 The pattern is the BigQuery one in ``_apply_opentofu_engine.bigquery_governance_after_dbt``.
 dbt's own ``copy_grants`` and Snowflake's ``COPY GRANTS`` and ``COPY TAGS`` keep grants and tags
 only, and only for builds that ask for them; masks and row filters have no such clause, so the
-module, which declares all four, puts them back.
+module, which declares all of them, puts them back. The data metric functions are SQL the
+provider does not read back, so the module replaces them when the table's ``created_on``
+changes (``iac/providers/snowflake_quality.py``).
 """
 
 from __future__ import annotations
@@ -104,16 +107,27 @@ def snowflake_governance_after_build(
     # The runner reads a contract's builds as written and a plan's resolved: either may run.
     if not any(selected_builds(c, build_id, _runs_on_snowflake_here) for c in (contract, resolved)):
         return 0
+    from fluid_build.iac.providers.snowflake_retention import declares_retention
+
+    # A recreated table also gets the schema's Time Travel retention, which the module sets back.
+    retention = any(declares_retention(c) for c in (contract, resolved) if isinstance(c, Mapping))
+    resets = " and resets its Time Travel retention" if retention else ""
+    lost = (
+        "tags, data metric functions and Time Travel retention"
+        if retention
+        else "tags and data metric functions"
+    )
     engine.cprint_literal(
         "\n  A build on Snowflake can recreate a table with CREATE OR REPLACE, which drops its "
-        "grants, masking policies, row access policy and tags: applying them again."
+        "grants, masking policies, row access policy, tags and data metric functions"
+        f"{resets}: applying them again."
     )
     return engine.apply_again_after_build(
         args,
         logger,
         contract,
         lambda losses: "applying the module again after the build, to put back the grants, "
-        "masking policies, row access policy and tags a recreated Snowflake table loses, was "
+        f"masking policies, row access policy, {lost} a recreated Snowflake table loses, was "
         f"refused ({losses}), so a table the build recreated stays without them. "
         "--allow-data-loss does not apply to this step. Make the build create the table the "
         "contract declares (the same columns and types), then run fluid apply again",

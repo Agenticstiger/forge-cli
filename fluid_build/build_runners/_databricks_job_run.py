@@ -74,7 +74,7 @@ from typing import (
     TypeVar,
 )
 
-from fluid_build._console import cprint
+from fluid_build._console import cprint, literal_error_text
 from fluid_build._console import error as console_error
 from fluid_build.util.contract import is_continuous_build, is_databricks_job_build
 
@@ -846,7 +846,7 @@ def _duration(seconds: float) -> str:
 
 def _say(text: str) -> None:
     # Unwrapped: a run page URL or a log line must survive a copy from a CI log intact.
-    cprint(text, markup=False, soft_wrap=True)
+    cprint(literal_error_text(text), soft_wrap=True)
 
 
 __all__ = [

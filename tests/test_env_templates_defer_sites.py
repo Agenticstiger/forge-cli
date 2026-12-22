@@ -47,6 +47,11 @@ MODE_USERS = {
         "where the apply's variables are not set, so an unset one stays as written"
     ),
     "_contract_loader.py": "defines the deferring resolver the callers above use",
+    "cli/_verify_snowflake_platform.py": (
+        "fluid verify reads which data metric functions fluid apply attached, and may run "
+        "without a variable apply had: a rule that names one it does not have is skipped with "
+        "a warning naming the variable, and what apply attached for it fails nothing"
+    ),
     "cli/_common.py": (
         "the cost-attribution block of fluid plan and generate artifacts reads the contract as "
         "fluid apply renders it, and an unset variable makes the block say the emitter refused"

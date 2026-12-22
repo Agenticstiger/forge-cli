@@ -682,7 +682,6 @@ def test_a_posix_class_or_reserved_set_form_is_refused_and_nothing_else_is(
 
 
 def test_a_set_form_is_refused_even_when_the_same_text_was_compiled_before() -> None:
-    import re
     import warnings
 
     from fluid_build.cli import _release_signature as signature
@@ -724,7 +723,6 @@ def test_every_bracket_text_python_warns_about_is_refused() -> None:
     """The scanner finds the set forms Python warns of by itself, so no refusal depends on the
     warning filters of the process or on Python's compile cache."""
     import itertools
-    import re
     import warnings
 
     from fluid_build.cli import _release_signature as signature
@@ -742,5 +740,6 @@ def test_every_bracket_text_python_warns_about_is_refused() -> None:
                     if signature._refusal_reason(text) is None:
                         missed.append(text)
                 except re.error:
+                    # Not a set form: Python cannot compile it, so it does not warn.
                     pass
     assert missed == []
