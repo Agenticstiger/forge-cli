@@ -190,9 +190,12 @@ def test_a_property_forge_does_not_map_is_refused(key: str) -> None:
     _refused_both_ways(_contract(expose), f"binding.properties.{key}", "cluster_by")
 
 
-def test_the_data_retention_property_is_refused() -> None:
-    expose = _expose(properties={"data_retention_time_in_days": 7})
-    _refused_both_ways(_contract(expose), "binding.properties.data_retention_time_in_days")
+def test_the_data_retention_property_is_mapped() -> None:
+    """``test_snowflake_retention.py`` covers the values it refuses."""
+    contract = _contract(_expose(properties={"data_retention_time_in_days": 7}))
+    assert _errors(contract) == []
+    (table,) = _emit(contract)["snowflake_table"].values()
+    assert str(table["data_retention_time_in_days"]).endswith(": 7}")
 
 
 @pytest.mark.parametrize("bad", [["LOAN ID; DROP"], 7, {"a": "b"}])

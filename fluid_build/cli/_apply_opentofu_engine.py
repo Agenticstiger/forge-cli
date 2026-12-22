@@ -710,6 +710,7 @@ def _review_plan(
     _report_plan_notices(eng.plugin, eng.contract, logger)
     _report_removal_notices(eng.plugin, eng.contract, removals, logger)
     shown = _shown_for_review(eng, changes, shown)
+    _report_refreshed_notices(eng, logger, shown)
     # In-place updates that delete data — a dropped column — which the destroy
     # count above never sees (``~`` in the summary, not ``-``).
     lost_in_place = _in_place_changes(eng.plugin, changes, eng.workdir, eng.env, shown)
@@ -4009,6 +4010,32 @@ def _report_plan_notices(plugin: Any, contract: Mapping[str, Any], logger: loggi
         logger.debug("plan notices unavailable: %s", type(exc).__name__)
 
 
+def _report_refreshed_notices(eng: "_Engine", logger: logging.Logger, shown: Any = _UNREAD) -> None:
+    """Print what the plugin finds in the plan's refreshed state (``refreshed_notices``), such
+    as a Snowflake table the module leaves as it is because it is transient. The plugin calls
+    the reader only when it needs the state; the reader takes it from ``shown`` when the review
+    read the plan already, else reads it once. Advisory only."""
+    notices = getattr(eng.plugin, "refreshed_notices", None)
+    if not callable(notices):
+        return
+
+    def read_prior() -> List[Dict[str, Any]]:
+        if isinstance(shown, Mapping):
+            prior = (shown.get("prior_state") or {}).get("values") or {}
+            resources = (prior.get("root_module") or {}).get("resources")
+            return (
+                [r for r in resources if isinstance(r, dict)] if isinstance(resources, list) else []
+            )
+        return runner.tofu_prior_state_resources(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
+
+    try:
+        for line in notices(eng.contract, read_prior):
+            # A notice names live objects, so it is data, not markup.
+            cprint_literal(f"  note: {line}")
+    except Exception as exc:  # noqa: BLE001 - advisory only, never fails an apply
+        logger.debug("refreshed notices unavailable: %s", type(exc).__name__)
+
+
 def _report_removal_notices(
     plugin: Any,
     contract: Mapping[str, Any],
@@ -4132,7 +4159,10 @@ def _apply_failure(result: Any, workdir: str, plugin: Any = None) -> CLIError:
     code. Tofu records state as it goes, so what was created before the failure
     is normally tracked and a re-run converges: the suggestions say so. A plugin's
     optional ``apply_failure_hints(address, detail)`` adds its way on for the resource that
-    failed, ahead of the engine's own ``tofu state list`` hint.
+    failed, ahead of the engine's own ``tofu state list`` hint. A plugin whose method takes the
+    keyword ``diagnostics`` gets every diagnostic of the failure as well (``address``,
+    ``summary`` and ``detail`` each, redacted), so that it can give each failed object its own
+    hint; what the failure shows stays the first diagnostic in full, with the others counted.
     """
     diagnostics = _diagnostics(getattr(result, "events", None))
     context: Dict[str, Any] = {}
@@ -4169,13 +4199,7 @@ def _apply_failure(result: Any, workdir: str, plugin: Any = None) -> CLIError:
         f"To see what exists, run 'tofu state list' in {shlex.quote(workdir)}"
         f"{_data_dir_note(workdir)}"
     ]
-    plugin_hints = getattr(plugin, "apply_failure_hints", None)
-    # A delete's diagnostic carries no address, so the plugin gets its detail alone. The provider's
-    # own message may sit in the summary (Snowflake's "already exists" does, with no detail), so
-    # the plugin reads the summary and the detail together.
-    said = f"{summary}\n{detail}".strip() if summary and summary != "tofu apply failed" else detail
-    if (address or detail) and callable(plugin_hints):
-        hints = list(plugin_hints(address, said)) + hints
+    hints = _plugin_failure_hints(plugin, diagnostics, address, summary, detail) + hints
     if locked:
         hints.append(
             "The state is locked: wait for the other run, or 'tofu force-unlock <id>'"
@@ -4183,6 +4207,62 @@ def _apply_failure(result: Any, workdir: str, plugin: Any = None) -> CLIError:
         )
     err.suggestions = list(err.suggestions) + hints
     return err
+
+
+def _plugin_failure_hints(
+    plugin: Any,
+    diagnostics: Sequence[Mapping[str, Any]],
+    address: str,
+    summary: str,
+    detail: str,
+) -> List[str]:
+    """The plugin's own way on for a failed apply (its optional ``apply_failure_hints``), ``[]``
+    when it has none. ``address``, ``summary`` and ``detail`` are the first diagnostic's, as the
+    failure shows them; a hook that takes the keyword ``diagnostics`` also gets every
+    diagnostic, to give each failed object its own hint."""
+    plugin_hints = getattr(plugin, "apply_failure_hints", None)
+    if not callable(plugin_hints):
+        return []
+    # A delete's diagnostic carries no address, so the plugin gets its detail alone. The provider's
+    # own message may sit in the summary (Snowflake's "already exists" does, with no detail), so
+    # the plugin reads the summary and the detail together.
+    said = f"{summary}\n{detail}".strip() if summary and summary != "tofu apply failed" else detail
+    if _takes_keyword(plugin_hints, "diagnostics"):
+        if not diagnostics:
+            return []
+        return list(plugin_hints(address, said, diagnostics=_diagnostic_fields(diagnostics)))
+    return list(plugin_hints(address, said)) if (address or detail) else []
+
+
+def _takes_keyword(method: Any, name: str) -> bool:
+    """Whether ``method`` takes the keyword ``name`` (a ``**kwargs`` catch-all counts): a
+    plugin's optional hook may predate a keyword the engine passes, so the engine asks first
+    rather than fail on a ``TypeError``."""
+    import inspect
+
+    try:
+        params = inspect.signature(method).parameters
+    except (TypeError, ValueError):  # a builtin or C callable without a signature
+        return False
+    param = params.get(name)
+    if param is not None:
+        return param.kind in (
+            inspect.Parameter.KEYWORD_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        )
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _diagnostic_fields(diagnostics: Sequence[Mapping[str, Any]]) -> List[Dict[str, str]]:
+    """Each diagnostic of a failed apply as its ``address``, ``summary`` and ``detail``, as
+    text, redacted as the failure's own message is."""
+    return [
+        {
+            key: redact_secret_text(str(diag.get(key) or "").strip(), short_values=False)
+            for key in ("address", "summary", "detail")
+        }
+        for diag in diagnostics
+    ]
 
 
 def _first_error(text: str, limit: int = 400) -> str:

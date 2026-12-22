@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Mapping, Protocol, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Protocol, Tuple
 
 from .importer import ImportBlock
 
@@ -116,7 +116,14 @@ class IacProviderPlugin(Protocol):
       run, or ``None``.
     * ``apply_failure_hints(address, detail)``: suggestions for a ``tofu apply``
       that failed on the resource at ``address``, added ahead of the engine's own
-      ``tofu state list`` hint; ``[]`` when the plugin has none.
+      ``tofu state list`` hint; ``[]`` when the plugin has none. A method that also
+      takes the keyword ``diagnostics`` gets every diagnostic of the failure
+      (``address``, ``summary`` and ``detail`` each), to give each failed object its
+      own hint.
+    * ``refreshed_notices(contract, read_prior)``: notes on what the saved plan found in
+      the cloud and the module leaves as it is, printed after the plan, never gated.
+      ``read_prior()`` returns the plan's refreshed state (``tofu show -json``); a plugin
+      calls it only when it needs it.
     * ``recorded_regions(state)``: the regions the state's resources live in,
       so an apply pinned to another region is refused, not re-created there.
     * ``suppressed_drift(contract, prior_state)``: drift the module hides with
@@ -188,6 +195,18 @@ class IacProviderPlugin(Protocol):
         rejects a ``removed`` block for an address still in the configuration. The module
         omits the section when the list is empty.
         """
+        ...
+
+    def refreshed_notices(
+        self,
+        contract: Mapping[str, Any],
+        read_prior: Callable[[], List[Mapping[str, Any]]],
+    ) -> List[str]:
+        """Optional. Notes on what the saved plan found in the cloud and the module leaves as
+        it is, such as a Snowflake table a build made transient. The engine prints them after
+        the plan and never fails a run on them. A plugin without it says nothing; one with it
+        calls ``read_prior`` only when the contract needs the plan's refreshed state, and
+        returns ``[]`` when that state is missing or not what it emitted."""
         ...
 
     def credential_env(self, env: Mapping[str, str]) -> Dict[str, str]:

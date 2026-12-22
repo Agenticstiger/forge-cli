@@ -107,18 +107,27 @@ def snowflake_governance_after_build(
     # The runner reads a contract's builds as written and a plan's resolved: either may run.
     if not any(selected_builds(c, build_id, _runs_on_snowflake_here) for c in (contract, resolved)):
         return 0
+    from fluid_build.iac.providers.snowflake_retention import declares_retention
+
+    # A recreated table also gets the schema's Time Travel retention, which the module sets back.
+    retention = any(declares_retention(c) for c in (contract, resolved) if isinstance(c, Mapping))
+    resets = " and resets its Time Travel retention" if retention else ""
+    lost = (
+        "tags, data metric functions and Time Travel retention"
+        if retention
+        else "tags and data metric functions"
+    )
     engine.cprint_literal(
         "\n  A build on Snowflake can recreate a table with CREATE OR REPLACE, which drops its "
-        "grants, masking policies, row access policy, tags and data metric functions: applying them "
-        "again."
+        "grants, masking policies, row access policy, tags and data metric functions"
+        f"{resets}: applying them again."
     )
     return engine.apply_again_after_build(
         args,
         logger,
         contract,
         lambda losses: "applying the module again after the build, to put back the grants, "
-        "masking policies, row access policy, tags and data metric functions a recreated "
-        "Snowflake table loses, was "
+        f"masking policies, row access policy, {lost} a recreated Snowflake table loses, was "
         f"refused ({losses}), so a table the build recreated stays without them. "
         "--allow-data-loss does not apply to this step. Make the build create the table the "
         "contract declares (the same columns and types), then run fluid apply again",
