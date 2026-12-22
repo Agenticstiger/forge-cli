@@ -4229,15 +4229,16 @@ def _plugin_failure_hints(
     plugin_hints = getattr(plugin, "apply_failure_hints", None)
     if not callable(plugin_hints):
         return []
-    # A delete's diagnostic carries no address, so the plugin gets its detail alone. The provider's
-    # own message may sit in the summary (Snowflake's "already exists" does, with no detail), so
-    # the plugin reads the summary and the detail together.
+    # A delete's diagnostic carries no address, and the provider's own message may sit in the
+    # summary with no detail (Snowflake's "already exists" and its refusal to drop a policy that
+    # is in use do), so the plugin reads the summary and the detail together, with or without an
+    # address: every diagnostic for a hook that takes them, else the first.
     said = f"{summary}\n{detail}".strip() if summary and summary != "tofu apply failed" else detail
     if _takes_keyword(plugin_hints, "diagnostics"):
         if not diagnostics:
             return []
         return list(plugin_hints(address, said, diagnostics=_diagnostic_fields(diagnostics)))
-    return list(plugin_hints(address, said)) if (address or detail) else []
+    return list(plugin_hints(address, said)) if (address or said) else []
 
 
 def _takes_keyword(method: Any, name: str) -> bool:

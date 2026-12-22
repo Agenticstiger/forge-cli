@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from typing import Optional
 
 import pytest
 import yaml
@@ -66,8 +67,10 @@ class TestDetectCursorRewind:
         assert not detect_cursor_rewind(old_cursor_value=100, new_cursor_value="abc")
 
 
-def _make_contract(workspace: Path, product_id: str, consumes: list) -> Path:
-    """Helper: write a minimal v0.7.3 contract to the workspace."""
+def _make_contract(
+    workspace: Path, product_id: str, consumes: list, *, folder: Optional[str] = None
+) -> Path:
+    """Helper: write a minimal v0.7.3 contract to the workspace, in ``folder`` when given."""
     contract = {
         "fluidVersion": "0.7.3",
         "kind": "DataProduct",
@@ -79,7 +82,7 @@ def _make_contract(workspace: Path, product_id: str, consumes: list) -> Path:
         "builds": [],
         "exposes": [],
     }
-    path = workspace / f"{product_id.replace('.', '_')}" / "contract.fluid.yaml"
+    path = workspace / (folder or f"{product_id.replace('.', '_')}") / "contract.fluid.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump(contract))
     return path
@@ -228,3 +231,154 @@ class TestMarkerLifecycle:
         """``list_dirty_products`` on a fresh workspace returns []
         (no ``.fluid/`` dir yet)."""
         assert list_dirty_products(tmp_path) == []
+
+
+#: Downstream ids that are not valid identifiers.
+_NOT_AN_IDENTIFIER = [
+    "../../other/named",
+    "a/b",
+    "..",
+    "has space",
+    "a" * 129,
+]
+
+
+#: An upstream cursor that moved back, as the arguments of ``mark_downstream_dirty``.
+_REWOUND = {
+    "upstream_product_id": "bronze.crm.customers",
+    "upstream_build_id": "main_build",
+    "upstream_stream": "default",
+    "old_cursor_value": 5,
+    "new_cursor_value": 1,
+}
+
+
+def _consumer(workspace: Path, product_id: str, *, folder: str) -> None:
+    _make_contract(
+        workspace,
+        product_id,
+        [{"productId": "bronze.crm.customers", "exposeId": "customers"}],
+        folder=folder,
+    )
+
+
+class TestMarkerIds:
+    """A marker is named by the downstream product's id, so only a valid identifier names one."""
+
+    @pytest.mark.parametrize("product_id", _NOT_AN_IDENTIFIER)
+    def test_a_downstream_product_whose_id_is_not_a_valid_identifier_gets_no_marker(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, product_id: str
+    ):
+        ws = tmp_path / "ws"
+        _consumer(ws, product_id, folder="bad")
+        with caplog.at_level(logging.WARNING, logger="fluid.build_runners.replay"):
+            assert mark_downstream_dirty(workspace_root=ws, **_REWOUND) == []
+        assert not list(tmp_path.rglob(REPLAY_MARKER_FILENAME))
+        assert not (tmp_path / "other").exists()
+        assert not (ws / ".fluid").exists()
+        assert [r.levelno for r in caplog.records] == [logging.WARNING]
+        assert "not a valid identifier" in caplog.records[0].getMessage()
+
+    def test_an_absolute_id_gets_no_marker(self, tmp_path: Path):
+        ws = tmp_path / "ws"
+        target = tmp_path / "other" / "named"
+        _consumer(ws, str(target), folder="bad")
+        assert mark_downstream_dirty(workspace_root=ws, **_REWOUND) == []
+        assert not target.exists()
+
+    def test_a_valid_product_beside_an_invalid_one_is_marked(self, tmp_path: Path):
+        ws = tmp_path / "ws"
+        _consumer(ws, "../../other/named", folder="bad")
+        _consumer(ws, "silver.crm.customer_360", folder="good")
+        assert mark_downstream_dirty(workspace_root=ws, **_REWOUND) == ["silver.crm.customer_360"]
+        assert [d["product_id"] for d in list_dirty_products(ws)] == ["silver.crm.customer_360"]
+        assert not (tmp_path / "other").exists()
+
+    def test_a_product_whose_marker_folder_cannot_be_made_does_not_stop_the_others(
+        self, tmp_path: Path
+    ):
+        ws = tmp_path / "ws"
+        _consumer(ws, "aaa.first", folder="first")
+        _consumer(ws, "zzz.second", folder="second")
+        (ws / ".fluid").mkdir()
+        (ws / ".fluid" / "aaa.first").write_text("a file, not a folder")
+        assert mark_downstream_dirty(workspace_root=ws, **_REWOUND) == ["zzz.second"]
+
+    def test_a_state_folder_that_is_a_link_to_the_workspace_parent_gets_no_marker(
+        self, tmp_path: Path
+    ):
+        ws = tmp_path / "repo"
+        _consumer(ws, "repo", folder="good")
+        kept = tmp_path / "outside" / "kept.txt"
+        kept.parent.mkdir()
+        kept.write_text("kept")
+        (ws / "runtime").mkdir()
+        (ws / "runtime" / REPLAY_MARKER_FILENAME).symlink_to(
+            Path("..", "..", "outside", "kept.txt")
+        )
+        (ws / ".fluid").symlink_to("..", target_is_directory=True)
+        assert mark_downstream_dirty(workspace_root=ws, **_REWOUND) == []
+        assert kept.read_text() == "kept"
+
+    def test_a_marker_that_is_a_link_is_replaced_and_not_written_through(self, tmp_path: Path):
+        ws = tmp_path / "ws"
+        _consumer(ws, "silver.crm.customer_360", folder="good")
+        kept = ws / ".fluid" / "kept.json"
+        kept.parent.mkdir(parents=True)
+        kept.write_text("kept")
+        marker = ws / ".fluid" / "silver.crm.customer_360" / "runtime" / REPLAY_MARKER_FILENAME
+        marker.parent.mkdir(parents=True)
+        marker.symlink_to(Path("..", "..", "kept.json"))
+        assert mark_downstream_dirty(workspace_root=ws, **_REWOUND) == ["silver.crm.customer_360"]
+        assert kept.read_text() == "kept"
+        assert not marker.is_symlink()
+        assert json.loads(marker.read_text())["new_cursor_value"] == 1
+
+    def test_a_marker_is_left_beside_no_temporary_file(self, tmp_path: Path):
+        ws = tmp_path / "ws"
+        _consumer(ws, "silver.crm.customer_360", folder="good")
+        assert mark_downstream_dirty(workspace_root=ws, **_REWOUND) == ["silver.crm.customer_360"]
+        folder = ws / ".fluid" / "silver.crm.customer_360" / "runtime"
+        assert [p.name for p in folder.iterdir()] == [REPLAY_MARKER_FILENAME]
+
+    def test_clearing_the_marker_of_an_invalid_id_removes_nothing(self, tmp_path: Path):
+        ws = tmp_path / "ws"
+        (ws / ".fluid").mkdir(parents=True)
+        kept = tmp_path / "other" / "named" / "runtime" / REPLAY_MARKER_FILENAME
+        kept.parent.mkdir(parents=True)
+        kept.write_text("{}")
+        assert clear_dirty_marker(ws, "../../other/named") is False
+        assert kept.is_file()
+
+    def test_a_marker_folder_that_is_a_link_out_of_the_state_folder_gets_no_marker(
+        self, tmp_path: Path
+    ):
+        ws = tmp_path / "ws"
+        _consumer(ws, "silver.crm.customer_360", folder="good")
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (ws / ".fluid").mkdir()
+        (ws / ".fluid" / "silver.crm.customer_360").symlink_to(elsewhere, target_is_directory=True)
+        assert mark_downstream_dirty(workspace_root=ws, **_REWOUND) == []
+        assert list(elsewhere.iterdir()) == []
+
+    def test_clearing_through_a_link_out_of_the_state_folder_removes_nothing(self, tmp_path: Path):
+        ws = tmp_path / "ws"
+        elsewhere = tmp_path / "elsewhere"
+        kept = elsewhere / "runtime" / REPLAY_MARKER_FILENAME
+        kept.parent.mkdir(parents=True)
+        kept.write_text("{}")
+        (ws / ".fluid").mkdir(parents=True)
+        (ws / ".fluid" / "silver.crm.customer_360").symlink_to(elsewhere, target_is_directory=True)
+        assert clear_dirty_marker(ws, "silver.crm.customer_360") is False
+        assert kept.is_file()
+
+    def test_the_state_folder_itself_may_be_a_link(self, tmp_path: Path):
+        ws = tmp_path / "ws"
+        _consumer(ws, "silver.crm.customer_360", folder="good")
+        state = tmp_path / "state"
+        state.mkdir()
+        (ws / ".fluid").symlink_to(state, target_is_directory=True)
+        assert mark_downstream_dirty(workspace_root=ws, **_REWOUND) == ["silver.crm.customer_360"]
+        assert (state / "silver.crm.customer_360" / "runtime" / REPLAY_MARKER_FILENAME).is_file()
+        assert clear_dirty_marker(ws, "silver.crm.customer_360") is True
