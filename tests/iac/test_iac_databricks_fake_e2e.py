@@ -164,7 +164,7 @@ def test_a_grant_revoke_is_not_gated(workspace, fake, capfd):
         capfd, write_contract(workspace, make_contract(readers=("group:analysts",)))
     )
     assert rc == 0, out
-    assert "no data lost; not gated" in out
+    assert "no data lost; the data-loss gate does not count them" in out
     assert fake.grants[("table", TABLE)] == {"analysts": ["SELECT"], "bi": []}
 
 
@@ -253,7 +253,7 @@ def test_removing_a_label_destroys_only_its_assignment_without_allow_data_loss(
     path = write_contract(workspace, _governed(**{"data-classification": "confidential"}))
     rc, out = apply_contract(capfd, path)
     assert rc == 0, out
-    assert "tag assignment(s) removed" in out and "not gated" in out
+    assert "tag assignment(s) removed" in out and "the data-loss gate does not count them" in out
     assert fake.tags_on("schemas", "main.sales") == {"data_classification": "confidential"}
     assert fake.tags_on("tables", TABLE) == {
         "data_classification": "confidential",

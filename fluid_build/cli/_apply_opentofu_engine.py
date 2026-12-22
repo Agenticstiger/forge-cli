@@ -78,6 +78,7 @@ from fluid_build.iac.state_migration import (
 from fluid_build.iac.state_migration import reconcile_state_key as _reconcile_state
 from fluid_build.observability.secret_redactor import redact_secret_text
 
+from . import _apply_policy_removal as policy_removal
 from . import _apply_table_adoption as _table_adoption
 from . import _apply_table_hold as _table_hold
 from ._apply_cc_report import current_report
@@ -695,7 +696,8 @@ def _review_plan(
     if revoked:
         cprint(
             f"  {len(revoked)} access grant(s), policy tag(s) or tag assignment(s) removed "
-            "(access or metadata only, no data lost; not gated): " + ", ".join(revoked)
+            "(access or metadata only, no data lost; the data-loss gate does not count them): "
+            + ", ".join(revoked)
         )
     retired = _retired_definitions(changes, removals)
     if retired:
@@ -714,7 +716,7 @@ def _review_plan(
     # In-place updates that delete data — a dropped column — which the destroy
     # count above never sees (``~`` in the summary, not ``-``).
     lost_in_place = _in_place_changes(eng.plugin, changes, eng.workdir, eng.env, shown)
-
+    removed_policies = policy_removal.policy_removals(eng, changes, shown)
     # Report what the plan's ``lifecycle.ignore_changes`` deliberately hides.
     # Without this, a contract whose column types no longer match the live
     # table plans clean and applies with exit 0 — including under the
@@ -727,9 +729,46 @@ def _review_plan(
     )
     if not enforce:
         _say_data_loss_ahead(data_changes, lost_in_place)
+        policy_removal.stop_for_policy_removal(args, logger, removed_policies, enforce=False)
         return [], updated
-    _enforce_data_loss_gate(args, logger, eng.provider, changes, data_changes, lost_in_place)
+    _enforce_gates(
+        args, logger, eng.provider, changes, data_changes, lost_in_place, removed_policies
+    )
     return _planned_destroys(eng.plugin, changes, eng.workdir, eng.env), updated
+
+
+def _enforce_gates(
+    args,
+    logger: logging.Logger,
+    provider: str,
+    changes: Mapping[str, int],
+    data_changes: Mapping[str, int],
+    lost_in_place: List[str],
+    removed_policies: List[str],
+) -> None:
+    """The data-loss gate, and the stop for the policies the plan takes off a table
+    (``_apply_policy_removal``): the stop is raised before the gate when the gate would let the
+    plan through, so no override is announced for an apply that stops; when both refuse, one
+    error says both; the flag's notice comes once both have passed."""
+    stopped = policy_removal.stop_for_policy_removal(args, logger, removed_policies)
+    if stopped is not None and not _data_loss_refused(args, data_changes, lost_in_place):
+        raise stopped
+    try:
+        _enforce_data_loss_gate(args, logger, provider, changes, data_changes, lost_in_place)
+    except CLIError as refused:
+        if stopped is None:
+            raise
+        raise policy_removal.with_data_loss(refused, stopped) from refused
+    if stopped is not None:  # the gate passed a plan it should refuse: the stop still holds
+        raise stopped
+    policy_removal.announce(args, logger, removed_policies)
+
+
+def _data_loss_refused(args, data_changes: Mapping[str, int], lost_in_place: List[str]) -> bool:
+    """Whether :func:`_enforce_data_loss_gate` refuses the plan."""
+    if getattr(args, "allow_data_loss", False):
+        return False
+    return _data_loss_blocked(data_changes, False) or bool(lost_in_place)
 
 
 def _say_data_loss_ahead(data_changes: Mapping[str, int], lost_in_place: List[str]) -> None:
@@ -1860,17 +1899,21 @@ def apply_again_after_build(
 ) -> int:
     """Apply the module a second time after the build phase, planned afresh (``redeclare``),
     with the data-loss gate on whatever the run passed. A replacement the gate refuses is
-    raised as ``apply_governance_after_build_refused``, its error ``refused(losses)``."""
-    again = replace_namespace(args, allow_data_loss=False)
+    raised as ``apply_governance_after_build_refused``, its error ``refused(losses)``. The stop
+    for a row access or masking policy (``_apply_policy_removal``) is on too, whatever the run
+    passed: a build can attach a policy the contract does not declare, and the flag given for
+    the plan before the build does not reach this new one. It says the build ran."""
+    again = replace_namespace(args, allow_data_loss=False, allow_policy_removal=False)
     try:
         return apply_via_opentofu(again, logger, contract=contract, redeclare=True)
     except CLIError as exc:
+        if exc.event == policy_removal.EVENT:  # its own event, said as the build has run
+            raise policy_removal.after_build(exc) from exc
         if exc.event != "opentofu_data_loss_gate":
             raise
         losses = str(exc.context.get("error", "")).split("; `tofu`", 1)[0]
-        raise CLIError(
-            1, "apply_governance_after_build_refused", {"error": refused(losses)}
-        ) from exc
+        error = refused(losses) + policy_removal.after_build_also(exc)
+        raise CLIError(1, "apply_governance_after_build_refused", {"error": error}) from exc
 
 
 def replace_namespace(args: Any, **changes: Any) -> Any:

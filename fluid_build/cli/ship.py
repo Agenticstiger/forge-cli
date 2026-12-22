@@ -173,6 +173,11 @@ def _add_apply_options(g: argparse._ArgumentGroup) -> None:
         help="Pass --allow-iceberg-update to apply.",
     )
     g.add_argument(
+        "--allow-policy-removal",
+        action="store_true",
+        help="Pass --allow-policy-removal to apply.",
+    )
+    g.add_argument(
         "--no-verify-digest",
         action="store_true",
         help="Pass --no-verify-plan-binding --no-verify-federation to apply.",
@@ -321,7 +326,7 @@ def _add_signing_options(g: argparse._ArgumentGroup) -> None:
         "--signing-config",
         default=None,
         metavar="FILE",
-        help="With --sign: the signing config of a Sigstore of your own (cosign 3).",
+        help="With --sign: the signing config of your own Sigstore (cosign 3).",
     )
 
 

@@ -111,6 +111,11 @@ class IacProviderPlugin(Protocol):
       ``--allow-data-loss``, as a destroy does. It raises
       :class:`UnsupportedBindingError` for an update the provider cannot apply,
       which stops the apply whatever the flags.
+    * ``plan_policy_removals(plan, contract)``: the row access and masking policies the
+      saved plan (``tofu show -json``) takes off a table that stays, which ``contract``
+      does not declare, one line each naming the table and the policy as printed text;
+      any line stops the apply unless ``--allow-policy-removal``
+      (``cli/_apply_policy_removal.py``). A plugin without it plans as before.
     * ``explain_plan_failure(output, contract, state)``: an
       :class:`UnsupportedBindingError` naming the fix for a failed ``tofu``
       run, or ``None``.
