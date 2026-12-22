@@ -977,20 +977,102 @@ def test_a_fresh_object_more_than_a_minute_under_the_minimum_is_refused(
     assert not any(k.endswith("release.json") for k in s3.writes)  # no reader takes it as published
 
 
-@pytest.mark.parametrize("left", [timedelta(days=3), timedelta(days=7, seconds=-30)])
-def test_an_object_already_there_needs_the_minimum_from_now_with_no_slack(
-    tmp_path: Path, left: timedelta
-) -> None:
+def _earlier_run_object(tmp_path: Path, s3: FakeS3, written: timedelta) -> str:
+    """The bundle of ``rel`` as an earlier run left it, written ``written`` ago."""
     index = sealed(tmp_path / "rel")
-    s3 = _lock_bucket(30)
     key = f"{_prefix(index)}bundle.tgz"
-    s3.put("acme-releases", key, b"bundle")  # an earlier run's, its lock counted from then
-    s3.modified[("acme-releases", key)] = datetime.now(timezone.utc) + left - timedelta(days=30)
+    s3.put("acme-releases", key, b"bundle")
+    s3.modified[("acme-releases", key)] = datetime.now(timezone.utc) - written
+    return key
+
+
+@pytest.mark.parametrize(
+    "written, default, days",
+    [
+        (timedelta(days=27), 30, 30),  # three days of the lock left
+        (timedelta(days=23, seconds=30), 30, 30),  # a little under seven days left
+        (timedelta(days=29), 30, 30),  # one day left
+        (timedelta(days=1), 30, 30),
+        (timedelta(days=25), 30, 7),  # a default longer than the minimum, five days left
+        (timedelta(days=5), 7, 7),  # two days left, the default equal to the minimum
+    ],
+)
+def test_an_object_already_there_is_counted_from_when_it_was_written(
+    tmp_path: Path, written: timedelta, default: int, days: int
+) -> None:
+    """The bucket default gave it its lock at the write: that is what the minimum asks for,
+    however much of it has run since."""
+    s3 = _lock_bucket(default)
+    _earlier_run_object(tmp_path, s3, written)
+    done = _publish_min(tmp_path, s3, days)
+    assert (done.written, done.already) == (3, 1)
+
+
+@pytest.mark.parametrize("short, refused", [(0, False), (60, False), (61, True), (86400, True)])
+def test_an_object_already_there_may_end_a_minute_under_its_write_plus_the_minimum(
+    tmp_path: Path, short: int, refused: bool
+) -> None:
+    """A lock cut short after the write (here by hand) is refused, with the same minute of
+    slack as an object this run writes."""
+    s3 = _lock_bucket(30)
+    key = _earlier_run_object(tmp_path, s3, timedelta(days=3))
+    written = s3.modified[("acme-releases", key)]
+    s3.locks[key] = written + timedelta(days=7, seconds=-short)
+    if not refused:
+        assert _publish_min(tmp_path, s3).already == 1
+        return
     with pytest.raises(publish.PublishError) as raised:
         _publish_min(tmp_path, s3)
     assert "1 object(s) under s3://acme-releases/" in str(raised.value)
     assert "locked for under 7 days" in str(raised.value)
     assert not any(k.endswith("release.json") for k in s3.writes)
+
+
+def test_an_object_older_than_the_minimum_passes_with_any_lock_that_has_not_run_out(
+    tmp_path: Path,
+) -> None:
+    """Its write time plus the minimum is already past, so the time left is not asked."""
+    s3 = _lock_bucket(365)
+    key = _earlier_run_object(tmp_path, s3, timedelta(days=31))
+    s3.locks[key] = datetime.now(timezone.utc) + timedelta(hours=1)
+    assert _publish_min(tmp_path, s3, 30).already == 1
+
+
+def test_a_lock_that_has_run_out_is_refused_on_a_re_run(tmp_path: Path) -> None:
+    s3 = _lock_bucket(30)
+    key = _earlier_run_object(tmp_path, s3, timedelta(days=31))
+    s3.expired.add(key)
+    with pytest.raises(publish.PublishError, match="1 object"):
+        _publish_min(tmp_path, s3)
+
+
+def test_a_re_run_of_the_same_release_passes_the_minimum_it_first_met(tmp_path: Path) -> None:
+    sealed(tmp_path / "rel")
+    s3 = _lock_bucket(7)
+    first = _publish_min(tmp_path, s3)
+    again = _publish_min(tmp_path, s3)
+    assert first.written == 4 and (again.written, again.already) == (0, 4)
+
+
+def test_another_runs_release_passes_the_minimum_its_objects_were_locked_with(
+    tmp_path: Path,
+) -> None:
+    sealed(tmp_path / "one", run_id="run-1")
+    sealed(tmp_path / "two", run_id="run-2")
+    s3 = _lock_bucket(7)
+    _publish_min(tmp_path, s3, release="one")
+    done = _publish_min(tmp_path, s3, release="two")
+    assert done.by_another_run and done.written == 0
+
+
+def test_a_re_run_refuses_an_object_whose_lock_was_cut_short_since(tmp_path: Path) -> None:
+    sealed(tmp_path / "rel")
+    s3 = _lock_bucket(7)
+    _publish_min(tmp_path, s3)
+    key = next(k for k in s3.writes if k.endswith("bundle.tgz"))
+    s3.locks[key] = s3.modified[("acme-releases", key)] + timedelta(days=2)
+    with pytest.raises(publish.PublishError, match=r"1 object\(s\) under .* under 7 days"):
+        _publish_min(tmp_path, s3)
 
 
 def test_an_object_already_there_with_the_minimum_left_stands(tmp_path: Path) -> None:

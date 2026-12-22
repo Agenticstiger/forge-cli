@@ -47,10 +47,10 @@ MAX_OBJECT_BYTES = 5 * 1024**3
 #: ``--release-to-require`` checks of the bucket, before anything is written. ``object-lock`` may
 #: carry a minimum, ``object-lock:N``: each object locked for at least N whole days.
 REQUIREMENTS = ("versioning", "object-lock")
-#: Seconds a freshly written object's retain-until may fall under ``LastModified + N days``. S3
-#: counts a default from the object's creation time (docs.aws.amazon.com/AmazonS3/latest/
-#: userguide/object-lock-managing.html), and a store may floor the result to the second or compute
-#: it before it creates the key (moto does both), so the object can read back a moment short.
+#: Seconds an object's retain-until may fall under ``LastModified + N days``. S3 counts a default
+#: from the object's creation time (docs.aws.amazon.com/AmazonS3/latest/userguide/
+#: object-lock-managing.html), and a store may floor the result to the second or compute it before
+#: it creates the key (moto does both), so the object can read back a moment short.
 LOCK_SLACK_S = 60
 #: Days one year of a default retention counts for in the bucket pre-check. MinIO counts a calendar
 #: year and moto 365 days, and AWS does not say: 365 never over-counts, so a refusal there is sure.
@@ -492,11 +492,11 @@ class _Upload:
             )
         return True
 
-    def _locked(self, head: Mapping[str, Any], shown: str, *, fresh: bool = False) -> None:
+    def _locked(self, head: Mapping[str, Any], shown: str) -> None:
         """With ``object-lock`` required: the object itself carries a lock (the bucket's rule is
         what the object should get; this is what it got). A lock that has run out, and with a
         minimum a lock that ends too soon, is noted, and :meth:`refuse_locks` refuses the run with
-        every such object counted. ``fresh``: this run wrote the object just now."""
+        every such object counted."""
         if not self.lock:
             return
         until = head.get("ObjectLockRetainUntilDate")
@@ -509,17 +509,18 @@ class _Upload:
         now = dt.datetime.now(dt.timezone.utc)
         if until <= now:
             self.expired.append((shown, until))
-        elif self.lock_days is not None and until < self._reach(head, now, fresh, self.lock_days):
+        elif self.lock_days is not None and until < self._reach(head, now, self.lock_days):
             self.short.append((shown, until))
 
     @staticmethod
-    def _reach(head: Mapping[str, Any], now: dt.datetime, fresh: bool, days: int) -> dt.datetime:
-        """The earliest retain-until that meets a minimum of ``days``. An object already there
-        must hold that long from now: how long it still gates is the question. One this run just
-        wrote is counted from S3's own stamp on it (``LastModified``, the clock its default was
-        counted on, and one the local clock cannot skew), less :data:`LOCK_SLACK_S`."""
-        if not fresh:
-            return now + dt.timedelta(days=days)
+    def _reach(head: Mapping[str, Any], now: dt.datetime, days: int) -> dt.datetime:
+        """The earliest retain-until that meets a minimum of ``days``: the object's own write
+        stamp (``LastModified``, the clock its bucket default was counted on, and one the local
+        clock cannot skew) plus ``days``, less :data:`LOCK_SLACK_S`. An object an earlier run
+        wrote meets it with the lock the default gave it, however much of that lock has run since;
+        one whose lock was cut short to end before that point does not. For an object older than
+        ``days`` the point is past, so any lock that has not run out meets it. With no stamp, the
+        local clock."""
         stamped = head.get("LastModified")
         base = stamped if isinstance(stamped, dt.datetime) and stamped.tzinfo else now
         return base + dt.timedelta(days=days, seconds=-LOCK_SLACK_S)
@@ -546,17 +547,17 @@ class _Upload:
 
     def refuse_short(self) -> None:
         """Refuse when an object is locked, but for under the minimum ``object-lock:N`` asked
-        for: a lock that ends in a day gates a release for a day."""
+        for: its lock ends before its write time plus N days (less the slack)."""
         if not self.short:
             return
         earliest = min(until for _, until in self.short)
         raise self._fail(
             f"--release-to-require object-lock:{self.lock_days}: {len(self.short)} object(s) "
-            f"under {self.uri} are locked for under {self.lock_days} days (the earliest lock "
-            f"ends {earliest.strftime('%Y-%m-%dT%H:%M:%SZ')}). Extend each version's retention "
-            "(aws s3api put-object-retention), raise the bucket default for new objects (aws "
-            "s3api put-object-lock-configuration), or publish under a new code digest, from a "
-            "new commit"
+            f"under {self.uri} are locked for under {self.lock_days} days from their write (the "
+            f"earliest lock ends {earliest.strftime('%Y-%m-%dT%H:%M:%SZ')}). Extend each "
+            "version's retention (aws s3api put-object-retention), raise the bucket default "
+            "for new objects (aws s3api put-object-lock-configuration), or publish under a new "
+            "code digest, from a new commit"
         )
 
     def _head(self, key: str, *, denied_is_missing: bool = False) -> Optional[Dict[str, Any]]:
@@ -641,7 +642,7 @@ class _Upload:
             raise self._fail(
                 f"s3://{self.bucket}/{key} does not read back with the sha256 the release names"
             )
-        self._locked(head, f"s3://{self.bucket}/{key}", fresh=True)
+        self._locked(head, f"s3://{self.bucket}/{key}")
 
     def _write(self, item: _File, key: str) -> None:
         from fluid_build.util import s3
