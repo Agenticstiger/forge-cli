@@ -669,27 +669,80 @@ def hold_rows(held: HeldColumns, types: Sequence[str], lists: Sequence[Sequence[
     """Hold a relation formed elsewhere (another read's counts) beside the held read *held*.
 
     *lists* are its columns, one list each, of equal length, typed *types* (each one of
-    :data:`_MOVED_TYPES`). They are bound as parameters, never written into SQL. Returns the name
-    of the table, whose columns are ``m0``, ``m1``, ...; it lives as long as the read.
+    :data:`_MOVED_TYPES`). They reach DuckDB as data (:func:`_move`), never as SQL. Returns the
+    name of the table, whose columns are ``m0``, ``m1``, ...; it lives as long as the read.
     """
     owner, subject = held._owner, held._subject
     if len(types) != len(lists) or not types:
         raise ValueError("one type for each column, and at least one column")
-    refused = [kind for kind in types if kind not in _MOVED_TYPES]
-    if refused:
-        raise ValueError(f"no relation of type {refused[0]!r} is held")
-    from fluid_build.providers._duckdb_sandbox import confine_connection_sql
-
     owner.check_open()
     name = owner.next_moved()
-    columns = ", ".join(f"unnest(?::{kind}[]) AS m{at}" for at, kind in enumerate(types))
-    sql = f"CREATE TEMP TABLE {name} AS SELECT {columns}"
-    confine_connection_sql(owner.con, sql)
     try:
-        owner.con.execute(sql, [list(values) for values in lists])
+        _move(owner.con, name, [(f"m{at}", kind, lists[at]) for at, kind in enumerate(types)])
+    except NotMoved:
+        raise
     except Exception as exc:  # noqa: BLE001 - as a read's failure: it can depend on a record
         raise _read_error(exc, subject) from None
     return name
+
+
+#: How the values of each type moved into DuckDB are laid out for it: a NumPy dtype, and what
+#: stands in for a null (the null itself travels in a mask beside the values).
+_MOVED_LAYOUT: Dict[str, Tuple[str, Any]] = {
+    "BIGINT": ("int64", 0),
+    "HUGEINT": ("int64", 0),  # values beyond 64 bits are refused: not moved this way
+    "INTEGER": ("int64", 0),
+    "BOOLEAN": ("bool", False),
+    "VARCHAR": ("object", ""),
+}
+
+
+class NotMoved(ValueError):
+    """A value that does not fit the type it would be moved into DuckDB as: kept in Python."""
+
+
+def _move(con: Any, table: str, columns: Sequence[Tuple[str, str, Sequence[Any]]]) -> None:
+    """Create the temporary *table* on *con* from *columns*: ``(name, type, values)`` each.
+
+    The values travel as NumPy arrays registered on the connection for one statement, a null as
+    a mask beside them, so none is written into SQL and none is bound as a list parameter
+    (DuckDB 1.5 binds a list of a few hundred thousand values in minutes; this takes
+    milliseconds on 1.5 and 2.0 alike). The registered arrays are dropped as soon as the table
+    holds the values. A value that does not fit its type exactly (a whole number past 64 bits,
+    text that is not a string) raises :class:`NotMoved`, so the caller keeps it in Python.
+    """
+    import numpy as np
+
+    from fluid_build.providers._duckdb_sandbox import confine_connection_sql
+
+    arrays: Dict[str, Any] = {}
+    selected: List[str] = []
+    for at, (name, kind, values) in enumerate(columns):
+        if kind not in _MOVED_TYPES:
+            raise NotMoved(f"no relation of type {kind!r} is held")
+        dtype, filler = _MOVED_LAYOUT[kind]
+        present = [value is not None for value in values]
+        filled = [filler if value is None else value for value in values]
+        if kind == "VARCHAR" and not all(isinstance(value, str) for value in filled):
+            raise NotMoved("text moved into DuckDB is strings only")
+        if kind == "BOOLEAN" and not all(isinstance(value, bool) for value in filled):
+            raise NotMoved("booleans moved into DuckDB are booleans only")
+        if dtype == "int64" and not all(
+            isinstance(value, int) and not isinstance(value, bool) and -(2**63) <= value < 2**63
+            for value in filled
+        ):
+            raise NotMoved("whole numbers moved this way fit 64 bits")
+        arrays[f"v{at}"] = np.array(filled, dtype=dtype)
+        arrays[f"n{at}"] = np.array([not each for each in present], dtype="bool")
+        selected.append(f"CASE WHEN n{at} THEN NULL ELSE v{at}::{kind} END AS {name}")
+    source = f"{table}_source"
+    sql = f"CREATE TEMP TABLE {table} AS SELECT {', '.join(selected)} FROM {source}"
+    confine_connection_sql(con, sql)
+    con.register(source, arrays)
+    try:
+        con.execute(sql)
+    finally:
+        con.unregister(source)
 
 
 def _listed_type(values: Sequence[Any]) -> Optional[str]:
@@ -727,11 +780,7 @@ def held_beside(read: SourceColumns) -> SourceColumns:
         if found is None:
             return read
         types[name] = found
-    from fluid_build.providers._duckdb_sandbox import (
-        DuckDBAllowlist,
-        confine_connection_sql,
-        secure_duckdb_connect,
-    )
+    from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
 
     try:
         con = secure_duckdb_connect(
@@ -740,12 +789,11 @@ def held_beside(read: SourceColumns) -> SourceColumns:
     except Exception:  # noqa: BLE001 - kept in Python, as it was read
         return read
     try:
-        columns = ", ".join(
-            f"unnest(?::{types[name]}[]) AS {_held_name(at)}" for at, name in enumerate(names)
+        _move(
+            con,
+            _HELD,
+            [(_held_name(at), types[name], read.values[name]) for at, name in enumerate(names)],
         )
-        sql = f"CREATE TEMP TABLE {_HELD} AS SELECT {columns}"
-        confine_connection_sql(con, sql)
-        con.execute(sql, [list(read.values[name]) for name in names])
     except Exception:  # noqa: BLE001 - kept in Python, as it was read
         con.close()
         return read

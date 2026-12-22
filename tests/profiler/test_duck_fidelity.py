@@ -225,3 +225,54 @@ def test_a_mean_whose_residues_would_leave_128_bit_integers_is_measured_in_pytho
         means=["b"],
     )
     assert "a" in found and "b" not in found
+
+
+def _empty_held():
+    """A held read of no column, on a sandboxed connection, to move relations beside."""
+    from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+
+    con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none())
+    con.execute("CREATE TEMP TABLE fluid_profile_read AS SELECT 1 AS c0")
+    return sources.HeldColumns(con, ["one"], {"one": "INTEGER"}, "test")
+
+
+def test_a_relation_moved_beside_a_held_read_comes_back_exactly_and_in_order():
+    held = _empty_held()
+    rng = random.Random(3)
+    size = 50_000
+    numbers = [
+        rng.choice([None, 0, -1, 2**63 - 1, -(2**63), rng.randint(-9, 9)]) for _ in range(size)
+    ]
+    texts = [rng.choice([None, "", "a", "trail ", "x\x00y", "\u00e9"]) for _ in range(size)]
+    flags = [rng.choice([None, True, False]) for _ in range(size)]
+    name = sources.hold_rows(held, ["HUGEINT", "VARCHAR", "BOOLEAN"], [numbers, texts, flags])
+    rows = held.query(f"SELECT m0, m1, m2 FROM {name} ORDER BY rowid")
+    assert rows == list(zip(numbers, texts, flags, strict=True))
+
+
+@pytest.mark.parametrize(
+    "kind, values",
+    [("HUGEINT", [2**64]), ("BIGINT", [True]), ("VARCHAR", [1]), ("BOOLEAN", [1])],
+)
+def test_a_value_that_does_not_fit_its_type_is_not_moved(kind, values):
+    with pytest.raises(sources.NotMoved):
+        sources.hold_rows(_empty_held(), [kind], [values])
+
+
+def test_a_small_read_held_beside_keeps_its_records_in_order():
+    rng = random.Random(4)
+    size = 30_000
+    read = sources.SourceColumns(
+        "t",
+        size,
+        {
+            "n": [rng.choice([None, 1, -(2**63), 2**63 - 1]) for _ in range(size)],
+            "s": [rng.choice([None, "", "b", "\u00e9"]) for _ in range(size)],
+            "f": [rng.choice([None, True, False]) for _ in range(size)],
+        },
+    )
+    held = sources.held_beside(read).values
+    assert isinstance(held, sources.HeldColumns)
+    for name in ("n", "s", "f"):
+        stored = held.query(f"SELECT {held.sql(name)} FROM fluid_profile_read ORDER BY rowid")
+        assert [value for (value,) in stored] == read.values[name]
