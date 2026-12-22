@@ -706,11 +706,7 @@ def _review_plan(
         )
     built = _build_definitions(eng.plugin, changes, removals)
     if built:
-        cprint(
-            f"  {len(built)} resource(s) a removed build ran with (its artifacts, role, log "
-            "group and job; no table data lost; not gated; its logs go with them): "
-            + ", ".join(built)
-        )
+        cprint(_no_data_line(eng.plugin, built))
     _report_plan_notices(eng.plugin, eng.contract, logger)
     _report_removal_notices(eng.plugin, eng.contract, removals, logger)
     shown = _shown_for_review(eng, changes, shown)
@@ -3956,6 +3952,22 @@ def _data_bearing_changes(
         + len(_build_definitions(plugin, changes, removals))
     )
     return counted, revoked
+
+
+#: What the removals a provider plugin's ``retired_definitions`` names are, when the plugin
+#: does not say (``retired_definitions_label``): on AWS, what a forge Spark build ran with.
+_BUILD_DEFINITIONS = "what a removed build ran with (its artifacts, role, log group and job)"
+
+
+def _no_data_line(plugin: Any, addresses: List[str]) -> str:
+    """The line for the removals a provider plugin says hold no data (:func:`_build_definitions`),
+    which the data-loss gate does not count. The plugin's ``retired_definitions_label`` says
+    what they are; a plugin without one names what a removed build ran with."""
+    label = getattr(plugin, "retired_definitions_label", None)
+    if not isinstance(label, str) or not label.strip():
+        label = _BUILD_DEFINITIONS
+    listed = ", ".join(addresses)
+    return f"  Not gated: {len(addresses)} resource(s) that hold no data: {label}: {listed}"
 
 
 def _build_definitions(

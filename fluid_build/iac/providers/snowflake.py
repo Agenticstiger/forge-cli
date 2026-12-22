@@ -60,6 +60,7 @@ from . import (
     snowflake_columns,
     snowflake_governance,
     snowflake_identifiers,
+    snowflake_quality,
     snowflake_tags,
     snowflake_tasks,
 )
@@ -383,8 +384,19 @@ def _placed_and_provisioned(binding: Mapping[str, Any]) -> Tuple[bool, bool]:
     return placed, creates
 
 
+#: The removals that hold no data, one entry per module (``retired_definitions``): the data
+#: metric function steps a table created again replaces (``snowflake_quality``). The plugin's
+#: ``retired_definitions_label`` says what they are: a new kind of entry is named there too.
+_RETIRED_DEFINITIONS: Tuple[Callable[[List[Tuple[str, str]]], List[str]], ...] = (
+    snowflake_quality.quality_definitions,
+)
+
+
 class SnowflakeIacPlugin:
     """``IacProviderPlugin`` for Snowflake."""
+
+    #: What :meth:`retired_definitions` names, in the line the data-loss gate prints for them.
+    retired_definitions_label = "Snowflake data metric function steps that a rebuilt table replaces"
 
     name = "snowflake"
     required_providers = required_providers("snowflake")
@@ -475,6 +487,8 @@ class SnowflakeIacPlugin:
             )
             _emit_warehouse(resources, loc, cid, placement=placement)
             _emit_iceberg_prereqs(resources, contract, binding, loc, fmt, cid)
+        # Quality rules a Snowflake data metric function measures, on each plain table.
+        snowflake_quality.emit_quality(resources, contract, cid)
         _emit_grants(resources, contract, cid, granted)
         # Streams / tasks / views / procedures / functions — the planner
         # already interpreted the `streams[]`, `views[]`, `build` and
@@ -699,15 +713,27 @@ class SnowflakeIacPlugin:
     def plan_notices(self, contract: Mapping[str, Any]) -> List[str]:
         """What a product with no schema of its own is told: its labels and classification
         are not applied as Snowflake tags there; a declared region the region tables do not
-        know (``snowflake_region.region_notices``); and a table, schema or database whose name
-        differs quoted and unquoted (``snowflake_identifiers.lower_case_name_notices``)."""
+        know (``snowflake_region.region_notices``); a table, schema or database whose name
+        differs quoted and unquoted (``snowflake_identifiers.lower_case_name_notices``); and the
+        quality rules attached as data metric functions or left to dbt and ``fluid test``
+        (``snowflake_quality.notices``)."""
         from .snowflake_region import region_notices
 
         return (
             snowflake_tags.notices(contract)
             + region_notices(contract)
             + snowflake_identifiers.lower_case_name_notices(contract)
+            + snowflake_quality.notices(contract)
         )
+
+    def retired_definitions(self, removals: Iterable[Tuple[str, str]]) -> List[str]:
+        """The removals that hold no data, which the data-loss gate does not count: each entry
+        of :data:`_RETIRED_DEFINITIONS` names its own module's, each once."""
+        listed = list(removals)
+        found: List[str] = []
+        for entry in _RETIRED_DEFINITIONS:
+            found.extend(address for address in entry(listed) if address not in found)
+        return found
 
     def check_host(self, module: str, tofu_platform: Callable[[], Optional[str]]) -> None:
         """Refuse a ``tofu`` built for a 32-bit platform when a row filter binds two or more
