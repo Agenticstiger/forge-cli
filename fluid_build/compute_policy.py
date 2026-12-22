@@ -389,9 +389,7 @@ def unapplied_class_notes(contract: Mapping[str, Any]) -> List[str]:
 
 def _class_name_problem(value: Any) -> Optional[str]:
     if isinstance(value, str) and value and value == value.strip():
-        import re
-
-        if re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,62}", value):
+        if _CLASS_NAME.fullmatch(value):
             return None
     return "is not a class name (letters, digits, - and _, starting with a letter)"
 
