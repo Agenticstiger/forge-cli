@@ -108,6 +108,7 @@ class ShipOptions:
     allow_data_loss: bool = False
     adopt_tables: bool = False
     allow_iceberg_update: bool = False
+    allow_policy_removal: bool = False
     no_verify_digest: bool = False
     no_verify_strict: bool = False
     # False: --no-generate-artifacts, or RUN_STAGE_3_GENERATE_ARTIFACTS=false (stage 3
@@ -321,6 +322,8 @@ def resolve_options(args: object, contract: str, env: Mapping[str, str]) -> Ship
         # A flag only too: no environment variable or .env file updates a live Iceberg
         # table in place.
         allow_iceberg_update=bool(get("allow_iceberg_update")),
+        # A flag only: no environment variable takes a policy off a table.
+        allow_policy_removal=bool(get("allow_policy_removal")),
         no_verify_digest=_truth(bool(get("no_verify_digest")), env, "NO_VERIFY_DIGEST"),
         no_verify_strict=not _on_unless_false(get("verify_strict"), env, "VERIFY_STRICT"),
         generate_artifacts=not get("no_generate_artifacts") and 3 not in switched_off,
@@ -836,6 +839,8 @@ def _apply(a: StageAction, o: ShipOptions, ws: Workspace) -> None:
         argv.append("--adopt-tables")
     if o.allow_iceberg_update:
         argv.append("--allow-iceberg-update")
+    if o.allow_policy_removal:
+        argv.append("--allow-policy-removal")
     if o.no_verify_digest:
         argv += ["--no-verify-plan-binding", "--no-verify-federation"]
     a.argv = argv

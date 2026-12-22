@@ -84,8 +84,9 @@ _LINE_CAP_OVERRIDES: dict[str, int] = {
     # a few flags that say who signs (sealed-release signing). `apply --help` was exactly at the
     # cap, so no flag fits. Move the signer flags (and the other release flags) to a
     # ``--help-detailed`` page and drop these entries. 114 is the apply measure with
-    # FLUID_LOG_LEVEL=DEBUG, which prints four lines before the help.
-    "apply": 114,
+    # FLUID_LOG_LEVEL=DEBUG, which prints four lines before the help. 115 since
+    # --allow-policy-removal, the flag that lets an apply take a table's policy off.
+    "apply": 115,
     # TODO(release signing, standards versions): `ship` was exactly at 108 with the signer
     # flags; `--odps-lf-version`, `--odps-bitol-version` and `--odcs-version` add one line each.
     # Move them with the signer flags to the ``--help-detailed`` page and drop this entry.

@@ -740,6 +740,16 @@ class SnowflakeIacPlugin:
         found = snowflake_apply_hints.diagnostics_of(address, detail, diagnostics)
         return snowflake_apply_hints.chain_hints(_APPLY_FAILURE_HINTS, found)
 
+    def plan_policy_removals(
+        self, plan: Mapping[str, Any], contract: Mapping[str, Any]
+    ) -> List[str]:
+        """The row access and masking policies the saved plan takes off a table that stays
+        (``snowflake_policy_removal``); any line stops the apply unless
+        ``--allow-policy-removal``."""
+        from .snowflake_policy_removal import plan_policy_removals
+
+        return plan_policy_removals(plan, contract)
+
     def plan_notices(self, contract: Mapping[str, Any]) -> List[str]:
         """What a product with no schema of its own is told: its labels and classification
         are not applied as Snowflake tags there; a declared region the region tables do not

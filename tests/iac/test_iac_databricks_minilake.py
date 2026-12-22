@@ -166,9 +166,9 @@ def test_a_grant_revoke_is_not_gated(workspace, catalog, capfd):
         capfd,
         write_contract(workspace, make_contract(catalog=catalog, readers=("group:analysts",))),
     )
-    if "not gated" in out and _TBLPROPERTIES_ERROR in out:
+    if "the data-loss gate does not count them" in out and _TBLPROPERTIES_ERROR in out:
         raise MinilakeGap(out)
-    assert rc == 0 and "not gated" in out, out
+    assert rc == 0 and "the data-loss gate does not count them" in out, out
 
 
 @pytest.mark.usefixtures("untagged")
