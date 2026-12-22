@@ -30,7 +30,8 @@ read, it is parsed with the bounded loader (no aliases beyond a small budget, no
 twice) and validated against ``schemas/compute-policy-1.json`` before anything reads a value. The
 text of a refusal names the file and the field, and holds no more of the file than a name.
 
-Standard library, ``yaml`` and ``jsonschema`` only, so any layer may import it.
+Standard library and ``yaml`` only at import, so any layer may import it; the schema check
+loads ``schema_manager`` when a policy is read.
 """
 
 from __future__ import annotations
@@ -171,9 +172,11 @@ def locate(contract_path: Any) -> Tuple[Path, Optional[Path]]:
     try:
         if not (candidate.exists() or candidate.is_symlink()):
             return root, None
-        real = candidate.resolve()
+        real = candidate.resolve()  # RuntimeError for a link that leads back to itself, before 3.13
+        if real.is_symlink():  # from 3.13 on, such a link resolves to a link
+            raise OSError("a link that leads back to itself")
         inside = is_within(real, root.resolve())
-    except (OSError, RuntimeError):  # a link that leads back to itself (RuntimeError before 3.13)
+    except (OSError, RuntimeError):
         raise ComputePolicyError(
             "compute-policy-unreadable",
             f"{POLICY_FILENAME} at the workspace root is a link that cannot be followed.",
@@ -205,7 +208,7 @@ def parse_policy(data: bytes, *, source: str = POLICY_FILENAME) -> ComputePolicy
     valid against the schema, or valid but inconsistent (a default class or environment that is
     not defined, a class mapped for an environment the policy does not list).
     """
-    import jsonschema
+    from fluid_build.schema_manager import schema_validator
 
     if len(data) > MAX_POLICY_BYTES:
         raise ComputePolicyError(
@@ -235,7 +238,7 @@ def parse_policy(data: bytes, *, source: str = POLICY_FILENAME) -> ComputePolicy
             "See the compute policy format: fluidComputePolicy: 1, environments: [...].",
         )
     problems = sorted(
-        jsonschema.Draft202012Validator(policy_schema()).iter_errors(document),
+        schema_validator(policy_schema()).iter_errors(document),
         key=lambda error: [str(part) for part in error.absolute_path],
     )
     if problems:

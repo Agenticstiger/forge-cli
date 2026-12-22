@@ -22,7 +22,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import pytest
 import yaml
@@ -143,8 +143,43 @@ def _valid() -> Dict[str, Any]:
     return doc
 
 
+def _snowflake_build(**resources: Any) -> Dict[str, Any]:
+    """A contract with one Snowflake build, whose id holds a password."""
+    doc = _contract()
+    doc["fluidVersion"] = "0.7.7"
+    doc["builds"] = [
+        {
+            "id": "load " + _url("build"),
+            "execution": {"runtime": {"platform": "snowflake", "resources": resources}},
+        }
+    ]
+    return doc
+
+
+def _unknown_class() -> Dict[str, Any]:
+    """A build that names a compute class no policy defines, which is itself the URL."""
+    return _snowflake_build(computeClass=_url("class", ENCODED))
+
+
+def _compute_policy(warehouse: str) -> str:
+    """The compute policy ``fluid compute`` reads, with a password in its free text."""
+    small = {
+        "description": "Front desk loads. " + _url("policy"),
+        "warehouses": {"dev": warehouse, "prod": "FRONT_DESK_WH"},
+    }
+    policy = {
+        "fluidComputePolicy": 1,
+        "environments": ["dev", "prod"],
+        "defaultEnvironment": "dev",
+        "snowflake": {"defaultClass": "small", "classes": {"small": small}},
+    }
+    return yaml.safe_dump(policy, sort_keys=False)
+
+
 VARIANTS = {
     "contract": _contract,
+    "snowflake-build": _snowflake_build,
+    "unknown-class": _unknown_class,
     "valid": _valid,
     "rejected": _rejected,
     "ids": _ids,
@@ -273,6 +308,7 @@ _YAML_ERRORS: List[Case] = [
         ("odps", "validate", C),
         ("odps", "import", C),
         ("odps-bitol", "validate", C),
+        ("compute", "resolve", C),
     )
 ] + [
     _case("yaml-ide-validate", "unparsable-meta", "ide", "validate", C),
@@ -307,6 +343,7 @@ _REFUSED_REFS: List[Case] = [
     _case("ref-doctor", "refused-ref", "doctor", "--contract", C),
     _case("ref-ship", "refused-ref", "ship", C, "--yes", "--until", "validate"),
     _case("ref-generate-iac", "refused-ref", "generate", "iac", C),
+    _case("ref-compute-resolve", "refused-ref", "compute", "resolve", C),
 ]
 
 #: Output that still carries the password, each with where it comes from. Strict: a case
@@ -324,7 +361,37 @@ _RETENTION: List[Case] = [
     _case("retention-sweep-keys-json", "unknown-keys", "retention", "sweep", C, "--json"),
 ]
 
-CASES = _REPORTS + _YAML_ERRORS + _REFUSED_REFS + _RETENTION
+#: ``compute`` reads the policy beside the contract and prints its free text, a value it
+#: refuses, and the build ids and class names of the contract.
+_COMPUTE: List[Case] = [
+    _case("compute-classes", "ids", "compute", "classes"),
+    _case("compute-classes-json", "ids", "compute", "classes", C, "--json"),
+    _case("compute-classes-refused", "ids", "compute", "classes"),
+    _case("compute-resolve", "snowflake-build", "compute", "resolve", C),
+    _case("compute-resolve-json", "snowflake-build", "compute", "resolve", C, "--json"),
+    _case("compute-resolve-unknown-class", "unknown-class", "compute", "resolve", C),
+]
+
+CASES = _REPORTS + _YAML_ERRORS + _REFUSED_REFS + _RETENTION + _COMPUTE
+
+#: What a case must print: it would otherwise pass by failing before it reads the policy.
+_PRINTS = {
+    "compute-classes": "snowflake classes (default: small)",
+    "compute-classes-json": '"description": "Front desk loads. ',
+    "compute-classes-refused": "warehouses.dev",
+    "compute-resolve": "small (policy default) -> FRONT_DESK_WH in dev",
+    "compute-resolve-json": '"warehouse": "FRONT_DESK_WH"',
+    "compute-resolve-unknown-class": "computeClass",
+}
+
+
+def _beside(name: str, argv: Sequence[str]) -> Dict[str, str]:
+    """The files a case reads beside the contract: ``compute`` reads the policy at the root."""
+    if argv[0] != "compute":
+        return {}
+    refused = name == "compute-classes-refused"
+    return {"fluid.compute.yaml": _compute_policy(_url("wh") if refused else "FRONT_DESK_WH")}
+
 
 #: Cases that must write the report file their option names: the case would otherwise pass
 #: by failing before the file is written. The plan is built from the contract and applied
@@ -353,14 +420,19 @@ def _run(
     argv: Sequence[str],
     text: str,
     before: Sequence[Sequence[str]] = (),
+    beside: Optional[Dict[str, str]] = None,
 ) -> Tuple[str, Dict[str, str]]:
-    """``(stdout and stderr, files written)`` of ``fluid argv`` in a directory holding ``text``,
-    after the ``before`` commands have run there."""
+    """``(stdout and stderr, files written)`` of ``fluid argv`` in a directory holding ``text``
+    and the files ``beside`` it, after the ``before`` commands have run there."""
     work, home = tmp_path / "work", tmp_path / "home"
     work.mkdir()
     home.mkdir()
     (work / C).write_text(text, encoding="utf-8")
     (work / "suggestion.json").write_text('{"contract_id": "x", "fields": []}', encoding="utf-8")
+    given = [work / C, work / "suggestion.json"]
+    for name, content in (beside or {}).items():
+        (work / name).write_text(content, encoding="utf-8")
+        given.append(work / name)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("FLUID_", "AWS_", "DMM_"))}
     env.update(HOME=str(home), COLUMNS="400", TERM="dumb", NO_COLOR="1")
 
@@ -383,7 +455,7 @@ def _run(
     written = {}
     for root in (work, home):
         for path in root.rglob("*"):
-            if path.is_file() and path not in (work / C, work / "suggestion.json"):
+            if path.is_file() and path not in given:
                 written[path.relative_to(root).as_posix()] = path.read_bytes().decode(
                     "utf-8", "replace"
                 )
@@ -407,7 +479,7 @@ def test_no_output_holds_the_password(tmp_path: Path, case: Case) -> None:
     _name, variant, argv, copies = case
     made = VARIANTS[variant]()
     text = made if isinstance(made, str) else yaml.safe_dump(made, sort_keys=False)
-    printed, written = _run(tmp_path, argv, text, _BEFORE.get(_name, ()))
+    printed, written = _run(tmp_path, argv, text, _BEFORE.get(_name, ()), _beside(_name, argv))
 
     assert not _holds_password(printed), f"standard output or error of {argv}:\n{printed}"
     holding = [
@@ -418,6 +490,8 @@ def test_no_output_holds_the_password(tmp_path: Path, case: Case) -> None:
     assert not holding, f"{argv} wrote the password into {holding}"
     if _name in _WRITES:
         assert _WRITES[_name] in written, f"{argv} wrote {sorted(written)}"
+    if _name in _PRINTS:
+        assert _PRINTS[_name] in _ANSI.sub("", printed), f"{argv} printed:\n{printed}"
 
 
 def test_the_marker_finds_a_password_a_table_folded() -> None:

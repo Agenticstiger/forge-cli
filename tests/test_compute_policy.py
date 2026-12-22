@@ -491,9 +491,18 @@ def test_a_timeout_written_as_a_float_is_a_whole_number() -> None:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symbolic links")
-def test_a_policy_that_links_to_itself_is_refused_as_a_policy_problem(tmp_path: Path) -> None:
+@pytest.mark.parametrize("through", [None, "other.yaml"], ids=["itself", "another link"])
+def test_a_policy_that_links_to_itself_is_refused_as_a_policy_problem(
+    tmp_path: Path, through: Optional[str]
+) -> None:
+    """On every Python version: ``Path.resolve`` raises for such a link before 3.13 only."""
     root = _workspace(tmp_path, policy=None)
-    (root / cp.POLICY_FILENAME).symlink_to(root / cp.POLICY_FILENAME)
+    policy = root / cp.POLICY_FILENAME
+    if through is None:
+        policy.symlink_to(policy)
+    else:
+        policy.symlink_to(root / through)
+        (root / through).symlink_to(policy)
     with pytest.raises(cp.ComputePolicyError) as caught:
         cp.locate(root / "products" / "loans" / "contract.fluid.yaml")
     assert caught.value.kind == "compute-policy-unreadable"
