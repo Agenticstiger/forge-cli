@@ -28,7 +28,7 @@ from fractions import Fraction
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from fluid_build.profiler import _duck_measure
+from fluid_build.profiler import _duck_measure, sources
 
 __all__ = ["measure_declared"]
 
@@ -556,7 +556,9 @@ def _grouped_quantiles(
         for threshold in listed_
     ):
         return None
-    moved = held.hold_rows(["HUGEINT", "HUGEINT", "HUGEINT", "HUGEINT", "INTEGER"], thresholds)
+    moved = sources.hold_rows(
+        held, ["HUGEINT", "HUGEINT", "HUGEINT", "HUGEINT", "INTEGER"], thresholds
+    )
     counted = held.query(
         f"SELECT s.g, count(*) FILTER (WHERE s.v < {moved}.m0), "
         f"count(*) FILTER (WHERE s.v < {moved}.m1), count(*) FILTER (WHERE s.v < {moved}.m2), "

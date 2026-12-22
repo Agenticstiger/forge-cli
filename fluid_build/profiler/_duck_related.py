@@ -14,7 +14,7 @@ with every value read by the registry. For a read held in DuckDB
   keys, which the contract fixes), with the joins it needs; a row in no group has none;
 - a link joins the child's rows to a relation formed in the parent's read, each parent key with
   the one group its rows agree on (none when they disagree), and moved into the child's read
-  (:meth:`HeldColumns.hold_rows`);
+  (:func:`fluid_build.profiler.sources.hold_rows`);
 - children per parent joins the parent's rows to the child rows counted per key, moved the same
   way, and counts the parents of each group in each bin.
 
@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from fluid_build.profiler import _duck_declared, _duck_measure, _lazy
+from fluid_build.profiler import _duck_declared, _duck_measure, _lazy, sources
 
 __all__ = [
     "Children",
@@ -138,7 +138,8 @@ def level_group(held: Any, name: str, domain: str, levels: Sequence[str]) -> Opt
         ]
         if any(_spelled(value) not in slots for value in present):
             return None
-        moved = held.hold_rows(
+        moved = sources.hold_rows(
+            held,
             [_category_type(held, name), "INTEGER"],
             [present, [slots[_spelled(value)] for value in present]],
         )
@@ -205,8 +206,6 @@ def exact_keys(held: Any, names: Sequence[str], plan: Any) -> bool:
     """Whether each key part over *names* of the read *held* (a table read by *plan*, its
     :class:`~fluid_build.profiler.runner.ExposePlan`) reads in DuckDB exactly as the registry
     reads it, so that the registry can refuse none of them."""
-    from fluid_build.profiler import sources
-
     if not isinstance(held, sources.HeldColumns):
         return False
     try:
@@ -266,7 +265,8 @@ def link_group(
             f"GROUP BY {listed}"
         )
         width = len(parent_plans)
-        moved = child.hold_rows(
+        moved = sources.hold_rows(
+            child,
             [kind for _, kind in parent_plans] + ["INTEGER"],
             [[row[at] for row in rows] for at in range(width + 1)],
         )
@@ -336,7 +336,8 @@ def children(
             f"WHERE {_keys_known(child_plans)}) GROUP BY {listed}"
         )
         width = len(child_plans)
-        moved = parent.hold_rows(
+        moved = sources.hold_rows(
+            parent,
             [kind for _, kind in parent_plans] + ["BIGINT"],
             [[row[at] for row in rows] for at in range(width + 1)],
         )

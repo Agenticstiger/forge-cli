@@ -660,24 +660,19 @@ class HeldColumns(Mapping[str, List[Any]]):
         """Whether *other* is a view of the same held records (:meth:`converting` makes more)."""
         return isinstance(other, HeldColumns) and other._owner is self._owner
 
-    def hold_rows(self, types: Sequence[str], lists: Sequence[Sequence[Any]]) -> str:
-        """Hold a relation formed elsewhere (another read's counts) beside the held table.
-
-        *lists* are its columns, one list each, of equal length, typed *types* (each one of
-        :data:`_MOVED_TYPES`). They are bound as parameters, never written into SQL. Returns the
-        name of the table, whose columns are ``m0``, ``m1``, ...; it lives as long as the read.
-        """
-        return _hold_moved(self._owner, self._subject, types, lists)
-
     def close(self) -> None:
         """Close the connection now. A column already in Python stays; no other can be asked."""
         self._owner.close()
 
 
-def _hold_moved(
-    owner: "_Owner", subject: str, types: Sequence[str], lists: Sequence[Sequence[Any]]
-) -> str:
-    """:meth:`HeldColumns.hold_rows` on the read's connection, held by *owner*."""
+def hold_rows(held: HeldColumns, types: Sequence[str], lists: Sequence[Sequence[Any]]) -> str:
+    """Hold a relation formed elsewhere (another read's counts) beside the held read *held*.
+
+    *lists* are its columns, one list each, of equal length, typed *types* (each one of
+    :data:`_MOVED_TYPES`). They are bound as parameters, never written into SQL. Returns the name
+    of the table, whose columns are ``m0``, ``m1``, ...; it lives as long as the read.
+    """
+    owner, subject = held._owner, held._subject
     if len(types) != len(lists) or not types:
         raise ValueError("one type for each column, and at least one column")
     refused = [kind for kind in types if kind not in _MOVED_TYPES]
@@ -780,7 +775,7 @@ class _Owner:
         self._moved = 0
 
     def next_moved(self) -> str:
-        """The name of the next relation held beside the read (:meth:`HeldColumns.hold_rows`)."""
+        """The name of the next relation held beside the read (:func:`hold_rows`)."""
         name = f"{_HELD}_moved_{self._moved}"
         self._moved += 1
         return name

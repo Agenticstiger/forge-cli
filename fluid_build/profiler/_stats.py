@@ -1013,7 +1013,220 @@ def _held_reading_kind(statistic: DeclaredStatistic, keyed: bool) -> Optional[bo
     return by_registry
 
 
-class _FluxStatsBackend:
+class _HeldForms:
+    """The statistics a backend forms from counts made where the records are held (DuckDB).
+
+    Part of :class:`_FluxStatsBackend`, which gives it the registry (:meth:`_fidelity`), the
+    measuring of a group from rows (:meth:`_measured`) and the registry's refusal (``_refused``).
+    """
+
+    _refused: Any
+
+    def _fidelity(self) -> Any:
+        raise NotImplementedError
+
+    def _measured(self, *args: Any) -> MeasuredGroup:
+        raise NotImplementedError
+
+    def rank_group_counted(
+        self, identifier: str, cells: Sequence[Tuple[int, int, int]]
+    ) -> Dict[str, Any]:
+        try:
+            from flux_stats.rank_correlation import KENDALL_TAU_ID, RANK_DEFINITIONS
+            from flux_stats.registry import GroupStatistic
+        except ImportError:
+            raise _needs_newer("a rank correlation") from None
+
+        from fluid_build.profiler import _duck_ranks
+
+        definition = RANK_DEFINITIONS[identifier]
+        k = sum(count for _, _, count in cells)
+        if identifier == KENDALL_TAU_ID:
+            state = GroupStatistic(group="", k=k, rank_s=_duck_ranks.kendall_s_cells(cells))
+        else:
+            state = GroupStatistic(group="", k=k, rank_a4=_duck_ranks.spearman_a4_cells(cells))
+        spelled: Dict[str, Any] = state.to_document(definition)
+        return spelled
+
+    def declared_reading(
+        self, block: DeclaredBlock, statistic: DeclaredStatistic, *, keyed: bool = False
+    ) -> Optional[DeclaredReading]:
+        """How *statistic* reads its column, when it is one a held read can be measured for.
+
+        ``None`` for a grouped statistic, one the profiler groups or reads with records outside
+        its levels, one that reads two columns, and every kind but a marginal histogram, a
+        quantile and a level histogram: those are measured from rows (:meth:`measure`). With
+        *keyed*, the statistic is one the profiler groups (:attr:`DeclaredStatistic.grouping`,
+        measured by :meth:`measure_keyed`) and how it reads its column in every group is given.
+        """
+        by_registry = _held_reading_kind(statistic, keyed)
+        if by_registry is None:
+            return None
+        grammar = self._fidelity()
+        parsed = block._block
+        declaration = statistic._declaration
+        if declaration is None or (
+            declaration.group_by_bins is not None
+            if by_registry
+            else declaration.grouped  # grouped by bins, say
+        ):
+            return None
+        column = parsed.columns[statistic.column]
+        refuse_null = column.null_policy is grammar.reading.NullPolicy.FAIL
+        bits = parsed.grid.fractional_bits
+        if statistic.kind == "levelHistogram":
+            return DeclaredReading(
+                kind=statistic.kind,
+                domain="category",
+                refuse_null=refuse_null,
+                fractional_bits=bits,
+                levels=tuple(grammar.reading.level_cells(column)),
+            )
+        domain = column.domain.value
+        if domain not in ("number", "timestamp") or (
+            statistic.kind == "mean" and domain != "number"
+        ):
+            return None
+        interval = column.interval
+        edges = tuple(parsed.grid.quantise(edge, subject="bin edge") for edge in declaration.bins)
+        binned = statistic.kind == "quantile" and bool(declaration.bins)
+        if statistic.kind == "marginalHistogram" or binned:
+            if len(edges) < 2:
+                return None
+        return DeclaredReading(
+            kind=statistic.kind,
+            domain=domain,
+            refuse_null=refuse_null,
+            fractional_bits=bits,
+            lo=Fraction(interval.lo),
+            hi=Fraction(interval.hi),
+            edges=edges,
+            level=None if declaration.level is None else Fraction(declaration.level),
+            binned=binned,
+        )
+
+    def declared_groups(
+        self, block: DeclaredBlock, statistic: DeclaredStatistic
+    ) -> Optional[Tuple[str, Tuple[str, ...], bool, bool]]:
+        """How the registry groups *statistic* by a column of the block (``groupBy``): that
+        column, its declared levels, whether it refuses a null, and whether every declared
+        level is a group (:attr:`DeclaredBlock.every_declared_group`); ``None`` for any other.
+        """
+        if statistic.group_by is None or statistic.grouping is not None:
+            return None
+        declaration = statistic._declaration
+        if declaration is None or declaration.group_by_bins is not None:
+            return None
+        grammar = self._fidelity()
+        by = block._block.columns[statistic.group_by]
+        refuse_null = by.null_policy is grammar.reading.NullPolicy.FAIL
+        return (
+            statistic.group_by,
+            tuple(by.support_values),
+            refuse_null,
+            bool(block.every_declared_group),
+        )
+
+    def measured_from_counts(
+        self,
+        block: DeclaredBlock,
+        statistic: DeclaredStatistic,
+        fields: Mapping[str, Any],
+        listed: Optional[Callable[[], MeasuredStatistic]] = None,
+    ) -> MeasuredStatistic:
+        """The ungrouped *statistic* whose one group holds *fields*, as :meth:`measure` forms it.
+
+        *fields* are the registry's group quantities (``k``, ``bin_counts``, ``level_counts``, a
+        quantile's witness and ranks, a ``quantile/2``'s bin and its two counts, a mean's
+        ``sum_x`` with ``sums``, the shapes of its sums), counted where the records are held;
+        the group is spelled and read here as :meth:`_measured` does. *listed* measures the
+        statistic from rows, for a mean's values should anything read them.
+        """
+        return MeasuredStatistic((self._counted_group(statistic, "", fields, listed),))
+
+    def measured_keyed_from_counts(
+        self,
+        block: DeclaredBlock,
+        statistic: DeclaredStatistic,
+        groups: Sequence[Tuple[str, Optional[Mapping[str, Any]]]],
+        left_out: Optional[Mapping[str, Any]],
+        listed: Optional[Callable[[], MeasuredStatistic]] = None,
+    ) -> MeasuredStatistic:
+        """The profiler-grouped *statistic* as :meth:`measure_keyed` forms it, from counts.
+
+        *groups* holds each group key, in key order, with its quantities as
+        :meth:`measured_from_counts` takes them, or ``None`` for a group no record is in.
+        *left_out* holds the quantities of the records that hold a value and are in no group,
+        or ``None`` when there are none. A mean's quantities hold ``sums``, the shapes of its
+        sums, and *listed* measures the statistic from rows, for its values and grid points
+        should anything read them.
+        """
+        grammar = self._fidelity()
+        parsed = block._block
+        declaration = statistic._declaration
+        measured: List[MeasuredGroup] = []
+        try:
+            for key, fields in groups:
+                if fields is None:  # as the registry measures a group of no record
+                    measured.append(
+                        self._measured(grammar, parsed, declaration, statistic, (), key, ())
+                    )
+                else:
+                    measured.append(self._counted_group(statistic, key, fields, listed))
+        except self._refused as error:
+            raise MeasureRefused(error.code.code, error.detail or error.code.title) from None
+        if left_out is None:
+            return MeasuredStatistic(tuple(measured))
+        hidden = self._counted_group(statistic, "", left_out, listed, left_out=True)
+        return MeasuredStatistic(tuple(measured), hidden)
+
+    def _counted_group(
+        self,
+        statistic: DeclaredStatistic,
+        key: str,
+        fields: Mapping[str, Any],
+        listed: Optional[Callable[[], MeasuredStatistic]] = None,
+        *,
+        left_out: bool = False,
+    ) -> MeasuredGroup:
+        """One group, keyed *key*, of *statistic* holding the quantities *fields*."""
+        from flux_stats.registry import GroupStatistic
+
+        grammar = self._fidelity()
+        definition = grammar.fidelity.definition_for_property(statistic._declaration)
+        quantities = dict(fields)
+        sums = quantities.pop("sums", None)
+        state = GroupStatistic(group=key, **quantities)
+        spelled: Dict[str, Any] = state.to_document(definition)
+        group = MeasuredGroup(key=key, document=spelled, k=state.k, statistic=state)
+        if sums is not None:
+            if listed is None:
+                raise ValueError("a mean counted where it is held needs its rows to fall back to")
+            from fluid_build.profiler._lazy import ReadWhenAsked
+
+            def listed_group() -> MeasuredGroup:
+                measured = listed()
+                if left_out:
+                    if measured.left_out is None:
+                        raise AssertionError("the records left out were counted where held")
+                    return measured.left_out
+                return next(each for each in measured.groups if each.key == key)
+
+            return replace(
+                group,
+                values=ReadWhenAsked(lambda: listed_group().values),  # type: ignore[arg-type]
+                encoded=ReadWhenAsked(lambda: listed_group().encoded),  # type: ignore[arg-type]
+                sums=sums,
+            )
+        if statistic.kind in ("marginalHistogram", "levelHistogram"):
+            group = replace(group, cells=tuple(state.cell_counts(statistic.kind)))
+        elif statistic.kind == "quantile" and not definition.binned:
+            ranks = (state.quantile_witness, state.quantile_below, state.quantile_at_or_below)
+            group = replace(group, quantile=ranks)
+        return group
+
+
+class _FluxStatsBackend(_HeldForms):
     """The :class:`StatisticsBackend` over ``flux-stats``."""
 
     def __init__(self) -> None:
@@ -1497,183 +1710,6 @@ class _FluxStatsBackend:
             owners = tuple(rows[at][ROW_KEY] for at in read_at)
         return replace(group, values=tuple(values), encoded=tuple(encoded), owners=owners)
 
-    def declared_reading(
-        self, block: DeclaredBlock, statistic: DeclaredStatistic, *, keyed: bool = False
-    ) -> Optional[DeclaredReading]:
-        """How *statistic* reads its column, when it is one a held read can be measured for.
-
-        ``None`` for a grouped statistic, one the profiler groups or reads with records outside
-        its levels, one that reads two columns, and every kind but a marginal histogram, a
-        quantile and a level histogram: those are measured from rows (:meth:`measure`). With
-        *keyed*, the statistic is one the profiler groups (:attr:`DeclaredStatistic.grouping`,
-        measured by :meth:`measure_keyed`) and how it reads its column in every group is given.
-        """
-        by_registry = _held_reading_kind(statistic, keyed)
-        if by_registry is None:
-            return None
-        grammar = self._fidelity()
-        parsed = block._block
-        declaration = statistic._declaration
-        if declaration is None or (
-            declaration.group_by_bins is not None
-            if by_registry
-            else declaration.grouped  # grouped by bins, say
-        ):
-            return None
-        column = parsed.columns[statistic.column]
-        refuse_null = column.null_policy is grammar.reading.NullPolicy.FAIL
-        bits = parsed.grid.fractional_bits
-        if statistic.kind == "levelHistogram":
-            return DeclaredReading(
-                kind=statistic.kind,
-                domain="category",
-                refuse_null=refuse_null,
-                fractional_bits=bits,
-                levels=tuple(grammar.reading.level_cells(column)),
-            )
-        domain = column.domain.value
-        if domain not in ("number", "timestamp") or (
-            statistic.kind == "mean" and domain != "number"
-        ):
-            return None
-        interval = column.interval
-        edges = tuple(parsed.grid.quantise(edge, subject="bin edge") for edge in declaration.bins)
-        binned = statistic.kind == "quantile" and bool(declaration.bins)
-        if statistic.kind == "marginalHistogram" or binned:
-            if len(edges) < 2:
-                return None
-        return DeclaredReading(
-            kind=statistic.kind,
-            domain=domain,
-            refuse_null=refuse_null,
-            fractional_bits=bits,
-            lo=Fraction(interval.lo),
-            hi=Fraction(interval.hi),
-            edges=edges,
-            level=None if declaration.level is None else Fraction(declaration.level),
-            binned=binned,
-        )
-
-    def declared_groups(
-        self, block: DeclaredBlock, statistic: DeclaredStatistic
-    ) -> Optional[Tuple[str, Tuple[str, ...], bool, bool]]:
-        """How the registry groups *statistic* by a column of the block (``groupBy``): that
-        column, its declared levels, whether it refuses a null, and whether every declared
-        level is a group (:attr:`DeclaredBlock.every_declared_group`); ``None`` for any other.
-        """
-        if statistic.group_by is None or statistic.grouping is not None:
-            return None
-        declaration = statistic._declaration
-        if declaration is None or declaration.group_by_bins is not None:
-            return None
-        grammar = self._fidelity()
-        by = block._block.columns[statistic.group_by]
-        refuse_null = by.null_policy is grammar.reading.NullPolicy.FAIL
-        return (
-            statistic.group_by,
-            tuple(by.support_values),
-            refuse_null,
-            bool(block.every_declared_group),
-        )
-
-    def measured_from_counts(
-        self,
-        block: DeclaredBlock,
-        statistic: DeclaredStatistic,
-        fields: Mapping[str, Any],
-        listed: Optional[Callable[[], MeasuredStatistic]] = None,
-    ) -> MeasuredStatistic:
-        """The ungrouped *statistic* whose one group holds *fields*, as :meth:`measure` forms it.
-
-        *fields* are the registry's group quantities (``k``, ``bin_counts``, ``level_counts``, a
-        quantile's witness and ranks, a ``quantile/2``'s bin and its two counts, a mean's
-        ``sum_x`` with ``sums``, the shapes of its sums), counted where the records are held;
-        the group is spelled and read here as :meth:`_measured` does. *listed* measures the
-        statistic from rows, for a mean's values should anything read them.
-        """
-        return MeasuredStatistic((self._counted_group(statistic, "", fields, listed),))
-
-    def measured_keyed_from_counts(
-        self,
-        block: DeclaredBlock,
-        statistic: DeclaredStatistic,
-        groups: Sequence[Tuple[str, Optional[Mapping[str, Any]]]],
-        left_out: Optional[Mapping[str, Any]],
-        listed: Optional[Callable[[], MeasuredStatistic]] = None,
-    ) -> MeasuredStatistic:
-        """The profiler-grouped *statistic* as :meth:`measure_keyed` forms it, from counts.
-
-        *groups* holds each group key, in key order, with its quantities as
-        :meth:`measured_from_counts` takes them, or ``None`` for a group no record is in.
-        *left_out* holds the quantities of the records that hold a value and are in no group,
-        or ``None`` when there are none. A mean's quantities hold ``sums``, the shapes of its
-        sums, and *listed* measures the statistic from rows, for its values and grid points
-        should anything read them.
-        """
-        grammar = self._fidelity()
-        parsed = block._block
-        declaration = statistic._declaration
-        measured: List[MeasuredGroup] = []
-        try:
-            for key, fields in groups:
-                if fields is None:  # as the registry measures a group of no record
-                    measured.append(
-                        self._measured(grammar, parsed, declaration, statistic, (), key, ())
-                    )
-                else:
-                    measured.append(self._counted_group(statistic, key, fields, listed))
-        except self._refused as error:
-            raise MeasureRefused(error.code.code, error.detail or error.code.title) from None
-        if left_out is None:
-            return MeasuredStatistic(tuple(measured))
-        hidden = self._counted_group(statistic, "", left_out, listed, left_out=True)
-        return MeasuredStatistic(tuple(measured), hidden)
-
-    def _counted_group(
-        self,
-        statistic: DeclaredStatistic,
-        key: str,
-        fields: Mapping[str, Any],
-        listed: Optional[Callable[[], MeasuredStatistic]] = None,
-        *,
-        left_out: bool = False,
-    ) -> MeasuredGroup:
-        """One group, keyed *key*, of *statistic* holding the quantities *fields*."""
-        from flux_stats.registry import GroupStatistic
-
-        grammar = self._fidelity()
-        definition = grammar.fidelity.definition_for_property(statistic._declaration)
-        quantities = dict(fields)
-        sums = quantities.pop("sums", None)
-        state = GroupStatistic(group=key, **quantities)
-        spelled: Dict[str, Any] = state.to_document(definition)
-        group = MeasuredGroup(key=key, document=spelled, k=state.k, statistic=state)
-        if sums is not None:
-            if listed is None:
-                raise ValueError("a mean counted where it is held needs its rows to fall back to")
-            from fluid_build.profiler._lazy import ReadWhenAsked
-
-            def listed_group() -> MeasuredGroup:
-                measured = listed()
-                if left_out:
-                    if measured.left_out is None:
-                        raise AssertionError("the records left out were counted where held")
-                    return measured.left_out
-                return next(each for each in measured.groups if each.key == key)
-
-            return replace(
-                group,
-                values=ReadWhenAsked(lambda: listed_group().values),  # type: ignore[arg-type]
-                encoded=ReadWhenAsked(lambda: listed_group().encoded),  # type: ignore[arg-type]
-                sums=sums,
-            )
-        if statistic.kind in ("marginalHistogram", "levelHistogram"):
-            group = replace(group, cells=tuple(state.cell_counts(statistic.kind)))
-        elif statistic.kind == "quantile" and not definition.binned:
-            ranks = (state.quantile_witness, state.quantile_below, state.quantile_at_or_below)
-            group = replace(group, quantile=ranks)
-        return group
-
     def count_cells(
         self, cells: Sequence[int], edges: Sequence[int], fractional_bits: int, group: str = ""
     ) -> MeasuredGroup:
@@ -1739,26 +1775,6 @@ class _FluxStatsBackend:
 
         definition = RANK_DEFINITIONS[identifier]
         state = definition.measure("", list(pairs), self._parameters())
-        spelled: Dict[str, Any] = state.to_document(definition)
-        return spelled
-
-    def rank_group_counted(
-        self, identifier: str, cells: Sequence[Tuple[int, int, int]]
-    ) -> Dict[str, Any]:
-        try:
-            from flux_stats.rank_correlation import KENDALL_TAU_ID, RANK_DEFINITIONS
-            from flux_stats.registry import GroupStatistic
-        except ImportError:
-            raise _needs_newer("a rank correlation") from None
-
-        from fluid_build.profiler import _duck_ranks
-
-        definition = RANK_DEFINITIONS[identifier]
-        k = sum(count for _, _, count in cells)
-        if identifier == KENDALL_TAU_ID:
-            state = GroupStatistic(group="", k=k, rank_s=_duck_ranks.kendall_s_cells(cells))
-        else:
-            state = GroupStatistic(group="", k=k, rank_a4=_duck_ranks.spearman_a4_cells(cells))
         spelled: Dict[str, Any] = state.to_document(definition)
         return spelled
 
