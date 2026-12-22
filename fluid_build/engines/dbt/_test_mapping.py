@@ -678,6 +678,12 @@ def forward_model_rule(rule: Mapping[str, Any], *, field: str | None = None) -> 
     kind = rule_type(rule)
 
     if kind == "freshness":
+        from ...providers.quality_engine import is_column_list
+
+        if field and is_column_list(field):
+            # One clock per rule: the quality engine runs no check for a list ("write one rule per
+            # column"), so the dbt test is a named failure too, never a ``field: a,b``.
+            return sentinel_test("freshness_columns")
         if field:
             # A missing window keeps ``recency_test``'s documented day/1
             # default; only the *column* is non-negotiable.
@@ -847,7 +853,7 @@ def partition_rules(
         if dbt_test is not None:
             by_column.setdefault(selector, []).append(dbt_test)
 
-    return by_column, model_tests
+    return _each_once(by_column, model_tests)
 
 
 # ── De-duplication (merge dq-rule tests with constraint-derived tests) ─────
@@ -867,20 +873,41 @@ def test_identity(test: Any) -> Any:
     return repr(test)
 
 
-def merge_tests(primary: list[Any], extra: list[Any]) -> list[Any]:
-    """Concatenate two test lists, dropping duplicates by test identity.
+def without_repeats(tests: list[Any]) -> list[Any]:
+    """``tests`` with each entry once, at the place of its first occurrence.
 
-    ``primary`` wins on collision so an explicitly-tuned dq rule isn't clobbered
-    by the generic constraint-derived form.
+    Two rules that ask for the same test give dbt the same test twice, and dbt then refuses the
+    whole project. Entries that differ in any argument (a second bound, another window) stay.
     """
-    merged: list[Any] = []
-    taken: set[Any] = set()
-    for test in (*primary, *extra):
+    return list({repr(test): test for test in tests}.values())
+
+
+def _each_once(
+    by_column: dict[str, list[Any]], model_tests: list[Any]
+) -> tuple[dict[str, list[Any]], list[Any]]:
+    """The routed tests of :func:`partition_rules` with each entry once per list."""
+    return (
+        {name: without_repeats(tests) for name, tests in by_column.items()},
+        without_repeats(model_tests),
+    )
+
+
+def merge_tests(primary: list[Any], extra: list[Any]) -> list[Any]:
+    """The rule-derived tests ``primary``, then those of ``extra`` that ``primary`` does not
+    already name.
+
+    Within ``primary`` an entry is identified by the whole entry: a second bound on one column
+    stays, and two equal entries become one. A test of ``extra`` is dropped when ``primary``
+    holds a test of the same name (:func:`test_identity`), so an explicitly tuned dq rule is not
+    clobbered by the generic constraint-derived form.
+    """
+    merged = without_repeats(primary)
+    taken = {test_identity(test) for test in merged}
+    for test in without_repeats(extra):
         identity = test_identity(test)
-        if identity in taken:
-            continue
-        taken.add(identity)
-        merged.append(test)
+        if identity not in taken:
+            taken.add(identity)
+            merged.append(test)
     return merged
 
 
