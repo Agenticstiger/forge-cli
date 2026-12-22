@@ -566,6 +566,7 @@ def _open_engine(
     if target.encryption is not None:
         cprint(f"  encryption:  {target.encryption.describe()}")
     cprint(_credentials_line(present))
+    _refuse_other_account(eng, logger, say=with_report)
 
     # The Command Center hears about the run now that the product, the
     # provider and the environment are known (best effort; see
@@ -608,6 +609,42 @@ def _refuse_unsupported_host(eng: _Engine) -> None:
         check(eng.module, runner.tofu_platform)
     except UnsupportedBindingError as exc:
         raise _binding_error(exc)
+
+
+def _refuse_other_account(eng: _Engine, logger: logging.Logger, *, say: bool) -> None:
+    """Refuse a contract that names an account other than the one ``tofu`` is given, before
+    ``tofu init``.
+
+    Optional plugin capability ``check_session(contract, env)``: it raises
+    :class:`UnsupportedBindingError` when a declared account cannot be the one the provider
+    connects to, and returns the declared accounts it could not compare (each has a ``label``
+    and a ``reason``). The plan's own check covers what ``tofu`` can read; this covers what only
+    the provider's settings hold (Snowflake: an organization-account name). A plan, an apply, its
+    dry run, an apply of a saved plan and the apply after a build all open the engine here.
+
+    What could not be compared is said in one plain line (``say`` is false for the apply after a
+    build, which said it already) and in the ``opentofu_account_not_compared`` event. Both name
+    the fields and the reason, never an account.
+    """
+    check = getattr(eng.plugin, "check_session", None)
+    if not callable(check):
+        return
+    try:
+        skipped = list(check(eng.contract, eng.env) or [])
+    except UnsupportedBindingError as exc:
+        raise _binding_error(exc)
+    if not skipped:
+        return
+    labels = [str(item.label) for item in skipped]
+    info(logger, "opentofu_account_not_compared", fields=labels, reason=str(skipped[0].reason))
+    if say:
+        from fluid_build._errors import spell
+
+        fields = ", ".join(spell(label, "  ") for label in labels)
+        cprint_literal(
+            f"\n  Note: {fields} names an account that was not checked "
+            f"against the account the provider is given: {spell(skipped[0].reason)}."
+        )
 
 
 def _guard_before_plan(eng: _Engine, args, logger: logging.Logger) -> None:
