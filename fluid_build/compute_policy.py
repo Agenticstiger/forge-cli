@@ -44,6 +44,7 @@ from importlib import resources as importlib_resources
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
+from fluid_build._errors import spell
 from fluid_build.util.ref_confinement import is_within
 from fluid_build.util.safe_yaml import (
     DuplicateKeyError,
@@ -63,6 +64,7 @@ __all__ = [
     "build_decisions",
     "contract_findings",
     "declared_classes",
+    "unapplied_class_notes",
     "validation_findings",
     "locate",
     "load_policy",
@@ -369,6 +371,19 @@ def declared_classes(contract: Mapping[str, Any]) -> List[Tuple[str, str, Any]]:
         (build_id, where, resources["computeClass"])
         for build_id, where, _platform, resources in _snowflake_resources(contract)
         if "computeClass" in resources
+    ]
+
+
+def unapplied_class_notes(contract: Mapping[str, Any]) -> List[str]:
+    """One note for each Snowflake build that names a ``computeClass``. ``fluid validate``
+    checks the class; ``fluid plan`` and ``fluid apply`` do not choose the warehouse from it
+    yet, so the note says which settings still do."""
+    return [
+        f"Build {spell(build_id)}: compute class {spell(resources['computeClass'])} is checked "
+        "by fluid validate but not applied yet. The build's warehouse still comes from the "
+        "binding's warehouse, SNOWFLAKE_WAREHOUSE, your dbt profile or your saved sign-in."
+        for build_id, _where, platform, resources in _snowflake_resources(contract)
+        if "computeClass" in resources and str(platform or "").lower() == "snowflake"
     ]
 
 

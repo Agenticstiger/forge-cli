@@ -16,6 +16,9 @@
   run on Snowflake, a build that sets both `computeClass` and `warehouse`, and a class with no
   policy file. A contract that names no class reads no file.
 - The 0.7.7 schema documents `computeClass` under a build's `runtime.resources`.
+- `fluid plan` and `fluid apply` print a note for each Snowflake build that names a class: the class
+  is checked by `fluid validate` but not applied yet, and the build's warehouse still comes from its
+  other settings.
 
 ### Upgrade notes
 
