@@ -43,7 +43,7 @@ from fluid_build._errors import spell
 from fluid_build.util.project_location import project_location
 
 from ..observability.tracing import traced_stage
-from . import _ci_output, _standards_versions
+from . import _ci_output, _signing_notice, _standards_versions
 from . import _ship_journal as journal
 from . import _ship_release as release
 from . import _ship_report as report
@@ -307,9 +307,8 @@ def _add_signing_options(g: argparse._ArgumentGroup) -> None:
         default=False,
         help=(
             "Sign release.json with cosign into release.json.sigstore.json beside it (with "
-            "--release-dir); fluid apply --require-signed checks it. With --sign-key nothing is "
-            "published. Keyless signing uses the public Sigstore, which records the signer's "
-            "identity and release.json's digest for good."
+            "--release-dir); fluid apply --require-signed checks it. "
+            + _signing_notice.help_text(own_sigstore=True)
         ),
     )
     g.add_argument(

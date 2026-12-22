@@ -24,6 +24,7 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from fluid_build.cli import _signing_notice
 from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.util.masked_values import mask_emitted
 
@@ -269,7 +270,10 @@ def _register_receipt(sub: argparse._SubParsersAction) -> None:
     rec.add_argument(
         "--sign",
         action="store_true",
-        help="Also store an in-toto Statement of the receipt, signed with cosign (keyless)",
+        help=(
+            "Also store an in-toto Statement of the receipt, signed with cosign. "
+            + _signing_notice.help_text()
+        ),
     )
     rec.add_argument(
         "--sign-key",
@@ -445,7 +449,9 @@ def _register_deploy(sub: argparse._SubParsersAction) -> None:
         help="Check everything and say what would be copied; write nothing",
     )
     dep.add_argument(
-        "--sign", action="store_true", help="Also sign the deploy receipt with cosign (keyless)"
+        "--sign",
+        action="store_true",
+        help=("Also sign the deploy receipt with cosign. " + _signing_notice.help_text()),
     )
     dep.add_argument("--sign-key", metavar="REF", help="With --sign: a cosign key")
     _add_actor_flags(dep)
@@ -577,6 +583,12 @@ def _run_verify_release(args: argparse.Namespace, logger: logging.Logger) -> int
     return result.exit_code
 
 
+def _print_signing_notice(args: argparse.Namespace, signed: bool) -> None:
+    """After a write with ``--sign``: what the signature published (``signed``: one was made)."""
+    if signed and args.sign:
+        cprint_literal(_signing_notice.notice(args.sign_key), soft_wrap=True)
+
+
 def _run_receipt_record(args: argparse.Namespace, logger: logging.Logger) -> int:
     """``fluid runs receipt record SRC --report R``: 0 PASSED, 1 FAILED or refused, 2 undecided."""
     from fluid_build.cli import _release_receipt as receipts
@@ -614,6 +626,7 @@ def _run_receipt_record(args: argparse.Namespace, logger: logging.Logger) -> int
             cprint_literal(f"  - {done.reason}", soft_wrap=True)
         for key in ("code_digest", "identity_digest", "environment"):
             cprint_literal(f"  {key:<16} {done.receipt[key]}", soft_wrap=True)
+        _print_signing_notice(args, True)
     return receipts.PASS if done.result == "PASSED" else receipts.FAIL
 
 
@@ -756,6 +769,7 @@ def _run_deploy(args: argparse.Namespace, logger: logging.Logger) -> int:
         cprint_literal(f"  {t['action']:<11} {t['to']}{version}", soft_wrap=True)
     if done.receipt:
         cprint_literal(f"  receipt  {done.receipt}", soft_wrap=True)
+    _print_signing_notice(args, bool(done.receipt))
     return done.exit_code
 
 
