@@ -7,8 +7,8 @@ pyproject.toml takes ``duckdb>=1.5.0,<3``, and that job is the only one that
 installs the floor itself, and the newest 1.5.x beside the newest 2.x. Its test list is written out, and a written-out
 list drifts: the MCP SDK job's had come to name 3 of the 12 MCP test files
 when it was replaced by ``-k mcp``. So the list must hold every file the
-DuckDB end-to-end job runs, and every test file that branches on the
-installed DuckDB version.
+DuckDB end-to-end job runs, every test file that branches on the installed
+DuckDB version, and every profiler test that holds its records in DuckDB.
 """
 
 from __future__ import annotations
@@ -48,6 +48,17 @@ def test_the_floor_runs_every_test_that_branches_on_the_duckdb_version():
     branching = files_matching(_READS_THE_VERSION, besides=Path(__file__))
     assert branching, "found no test that reads the DuckDB version; the scan is broken"
     missing = sorted(branching - _files_run_by("duckdb-floor"))
+    assert not missing, f"add to the duckdb-floor job in ci.yml: {missing}"
+
+
+#: The columns of a read the profiler holds in DuckDB (``profiler/sources.py``), by name.
+_HOLDS_RECORDS = re.compile(r"\bHeldColumns\b")
+
+
+def test_the_floor_runs_every_profiler_test_that_holds_its_records_in_duckdb():
+    holding = files_matching(_HOLDS_RECORDS, besides=Path(__file__))
+    assert holding, "found no profiler test that holds its records in DuckDB; the scan is broken"
+    missing = sorted(holding - _files_run_by("duckdb-floor"))
     assert not missing, f"add to the duckdb-floor job in ci.yml: {missing}"
 
 
