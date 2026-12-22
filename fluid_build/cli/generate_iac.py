@@ -15,7 +15,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from fluid_build._errors import FluidUserError
 from fluid_build.attribution.keys import command_environment, environment_scoped
@@ -32,8 +32,10 @@ from fluid_build.iac import (
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.module import plugin_removed, required_providers_for, write_dependency_lock
 from fluid_build.iac.packaging import resolve_packaging
+from fluid_build.iac.provider_match import canonical_cloud, first_bound_cloud
 from fluid_build.iac.registry import iac_plugin_unavailable_reason
 from fluid_build.iac.source import contract_source, source_contract_file
+from fluid_build.util.excerpt import excerpt
 
 from ._common import CLIError, load_contract_with_overlay, resolve_env_templates_in_contract
 from ._logging import info
@@ -428,8 +430,11 @@ def native_actions(contract, logger: logging.Logger, *, offline: bool = False) -
     The OpenTofu emitter consumes these to translate the schedule /
     orchestration ops the planner interprets (see ``iac.base``); shadow-
     compare diffs them against the emitter's output. Returns ``[]`` when
-    the native provider cannot be constructed (e.g. no credentials) — the
-    emitter then falls back to the ``exposes[]`` data-plane only.
+    the native provider is not available (not installed, not allowed, no
+    credentials) — the emitter then falls back to the ``exposes[]``
+    data-plane only. A contract that cannot be planned for AWS raises
+    ``PlannerFailedError``: the refusals that read the plan would otherwise
+    have nothing to read.
 
     Container-creation ops for containers the contract declares ``shared``
     are dropped here (RFC-packaging-modes.md file 8, "a plan that lists
@@ -447,16 +452,23 @@ def native_actions(contract, logger: logging.Logger, *, offline: bool = False) -
     refuses a module that would carry the placeholder. ``fluid apply`` leaves
     it unset and resolves the account as before.
     """
+    provider = None  # until the contract's provider is read
+    planning = False
     try:
         from ._common import build_provider, resolve_provider_from_contract
 
         name, loc = resolve_provider_from_contract(contract)
-        account = loc.get("project")
         # The provider name as ``build_provider`` resolves it.
         provider = (name or os.getenv("FLUID_PROVIDER") or "").strip().lower().replace("-", "_")
+        if canonical_cloud(provider) == "aws":
+            # ``platform: glue`` (or ``athena``, ``s3``) is AWS to the emitter, so it is AWS to
+            # the planner and its refusals too; no provider is registered by that name.
+            name = provider = "aws"
+        account = loc.get("project")
         if offline and provider == "aws" and not account and not os.getenv("AWS_ACCOUNT_ID"):
             account = UNSET_AWS_ACCOUNT
         native = build_provider(name, account, loc.get("region"), logger)
+        planning = True
         if hasattr(native, "plan"):
             return _drop_referenced_container_actions(contract, list(native.plan(contract)), logger)
     except Exception as exc:  # noqa: BLE001 — native planner is best-effort
@@ -478,8 +490,70 @@ def native_actions(contract, logger: logging.Logger, *, offline: bool = False) -
             or _is_schedule_refusal(exc)
         ):
             raise
+        if _is_failed_aws_plan(contract, provider, planning, exc):
+            raise _planner_failed(contract, exc) from exc
         logger.debug("shadow: native planner unavailable: %s", exc)
     return []
+
+
+#: ``build_provider``'s errors for a provider that is not there to plan.
+_NO_PROVIDER_EVENTS = frozenset(
+    {
+        "provider_not_specified",
+        "provider_retired",
+        "provider_blocked_by_policy",
+        "provider_load_failed",
+        "provider_unknown",
+    }
+)
+
+
+def _is_failed_aws_plan(contract, provider: Optional[str], planning: bool, exc: Exception) -> bool:
+    """True when the AWS planner failed on the contract, so no plan was checked.
+
+    ``provider`` is the one that was planning, or ``None`` when the contract is too
+    malformed to say; it is then the cloud of the first expose that names one, which is the
+    one that would have planned. ``planning`` is True once the provider was built. Not a
+    failure: a provider that is not installed or not allowed, an account that did not
+    resolve, and an unknown Iceberg catalog, which the emitter refuses itself with the field
+    and the remedy.
+    """
+    from fluid_build.providers._iceberg_catalog import UnknownIcebergCatalogError
+    from fluid_build.providers._plan_validation import PlannerUnavailableError
+
+    if (first_bound_cloud(contract) if provider is None else provider) != "aws":
+        return False
+    if not planning and (
+        isinstance(exc, ImportError)
+        or (isinstance(exc, CLIError) and exc.event in _NO_PROVIDER_EVENTS)
+    ):
+        return False
+    return not _in_cause_chain(exc, (PlannerUnavailableError, UnknownIcebergCatalogError))
+
+
+def _planner_failed(contract, exc: Exception) -> Exception:
+    """The error that stops the command: the product, and what to change.
+
+    The error's own text is not repeated, since it can quote a contract value; its class is.
+    When the planner had started, its text is in the ``plan_failed`` log line, behind the
+    log's redactor.
+    """
+    from fluid_build.providers._plan_validation import PlannerFailedError
+
+    cause = exc.__cause__ or exc  # AwsProvider.plan wraps what its planner raised
+    product = contract.get("id")
+    if not product:
+        return PlannerFailedError(
+            "the contract has no `id`, which the AWS planner names resources from, so nothing "
+            "was planned or checked. Add an `id` to the contract."
+        )
+    return PlannerFailedError(
+        f"product {excerpt(str(product))} could not be planned for AWS "
+        f"({type(cause).__name__}), so what the AWS planner refuses was not checked. Usually a "
+        "field holds a list where the schema takes one value or a mapping: run `fluid validate "
+        "<contract>` and correct the fields it names. If it names none, report this as a "
+        "forge-cli bug."
+    )
 
 
 def _is_schedule_refusal(exc: BaseException) -> bool:

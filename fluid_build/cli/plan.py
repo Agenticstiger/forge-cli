@@ -1547,16 +1547,21 @@ def _gate_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger) 
 
 def _refused_whatever_the_environment(exc: BaseException) -> bool:
     """A refusal no operator list or variable clears, which apply raises too: a Spark policy
-    refusal naming what no list admits, a plan the provider's own validator rejected, or a
-    schedule or trigger AWS would fire with no build behind it (``native_actions`` re-raises
-    both, and ``fluid generate iac`` fails on them)."""
+    refusal naming what no list admits, a plan the provider's own validator rejected, a
+    contract its planner could not plan, or a schedule or trigger AWS would fire with no build
+    behind it (``native_actions`` raises all three, and ``fluid generate iac`` fails on them)."""
+    from fluid_build.providers._plan_validation import PlannerFailedError
     from fluid_build.spark.policy import SparkPolicyError
 
     from .generate_iac import _is_plan_validation_refusal, _is_schedule_refusal
 
     if isinstance(exc, SparkPolicyError):
         return not exc.listable
-    return _is_plan_validation_refusal(exc) or _is_schedule_refusal(exc)
+    return (
+        isinstance(exc, PlannerFailedError)
+        or _is_plan_validation_refusal(exc)
+        or _is_schedule_refusal(exc)
+    )
 
 
 def _quiet_logger() -> logging.Logger:
