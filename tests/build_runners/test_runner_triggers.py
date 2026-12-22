@@ -14,13 +14,16 @@ does not name, a non-string one included, is an error naming the ones it does.
 
 from __future__ import annotations
 
+import argparse
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import pytest
 
+from fluid_build.build_runners import base as build_base
 from fluid_build.build_runners.dbt import runner as dbt_runner
 from fluid_build.build_runners.python import runner as python_runner
 from fluid_build.util.contract import SCHEDULER_TRIGGER_TYPES, trigger_type_of
@@ -184,3 +187,193 @@ class TestPythonRunner:
         build = {"id": "py", "execution": {"trigger": {"type": "event"}}}
         assert python_runner.execute_build(build, script, tmp_path) == 0
         assert "a scheduler or an event starts a trigger.type event build" in _out(capsys)
+
+
+#: Contract text a line quotes: bracketed words, a lone closing tag, a link escape sequence.
+_CONTRACT_TEXT = ["[bold]x[/]", "[/]", "a\x1b]8;;https://example.org\x07link"]
+
+
+def _as_shown(text: str) -> str:
+    """``text`` as the build output shows it: control characters spelled, nothing parsed."""
+    return text.encode("unicode_escape").decode()
+
+
+def _shown(capsys: pytest.CaptureFixture) -> str:
+    """The captured output with whitespace dropped (a long path folds at any column); it
+    holds no control character."""
+    out = capsys.readouterr().out
+    assert "\x1b" not in out
+    return "".join(out.split())
+
+
+@pytest.mark.parametrize("text", _CONTRACT_TEXT)
+def test_a_trigger_type_is_printed_as_written(
+    text: str, tmp_path: Path, dbt_runs: List[List[str]], script: Path, capsys
+) -> None:
+    refused = [
+        dbt_runner.execute_dbt_build(_build({"type": text}), tmp_path, tmp_path, force_run=True),
+        python_runner.execute_build(
+            {"id": "py", "execution": {"trigger": {"type": text}}}, script, tmp_path, force_run=True
+        ),
+    ]
+    assert refused == [1, 1]
+    shown = _shown(capsys)
+    assert shown.count(f"Trigger:{_as_shown(text)}") == 2
+    assert shown.count(f"Unknowntriggertype:{_as_shown(text)}") == 2
+
+
+@pytest.mark.parametrize("text", _CONTRACT_TEXT)
+def test_the_dbt_runner_prints_names_paths_and_commands_as_written(
+    text: str, tmp_path: Path, dbt_runs: List[List[str]], monkeypatch, capsys
+) -> None:
+    project = tmp_path / text.replace("/", "_")
+    project.mkdir()
+    monkeypatch.setattr(dbt_runner, "build_dbt_command", lambda *_a, **_k: ["dbt", "--m", text])
+    build = {"id": text, "engine": "dbt-duckdb", "execution": {"trigger": {"type": "manual"}}}
+    assert dbt_runner.execute_dbt_build(build, project, tmp_path, delay=0) == 0
+    shown = _shown(capsys)
+    assert f"Build:{_as_shown(text)}" in shown
+    assert f"dbtproject:{_as_shown(str(project))}" in shown
+    assert f"--m{_as_shown(text)}" in shown
+    assert f"ExecutionSummaryfor{_as_shown(text)}:" in shown
+
+
+@pytest.mark.parametrize("text", _CONTRACT_TEXT)
+def test_the_python_runner_prints_names_and_paths_as_written(
+    text: str, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    folder = tmp_path / text.replace("/", "_")
+    folder.mkdir()
+    path = folder / "ingest.py"
+    path.write_text("print('ran')\n", encoding="utf-8")
+    monkeypatch.setattr(
+        python_runner.subprocess,
+        "run",
+        lambda *_a, **_k: SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    build = {"id": text, "execution": {"trigger": {"type": "manual"}}}
+    assert python_runner.execute_build(build, path, tmp_path, delay=0) == 0
+    shown = _shown(capsys)
+    assert f"Build:{_as_shown(text)}" in shown
+    assert f"Script:{_as_shown(str(path))}" in shown
+    assert f"ExecutionSummaryfor{_as_shown(text)}:" in shown
+
+
+@pytest.mark.parametrize("text", _CONTRACT_TEXT)
+def test_a_cron_and_an_unknown_type_are_printed_as_written(text: str, capsys) -> None:
+    assert build_base.leave_to_its_scheduler("b", "schedule", text) == 0
+    assert build_base.unknown_trigger(text) == 1
+    shown = _shown(capsys)
+    assert f"Cron:{_as_shown(text)}" in shown
+    assert f"Unknowntriggertype:{_as_shown(text)}" in shown
+
+
+def test_a_credential_in_a_printed_trigger_type_stays_masked(capsys) -> None:
+    build_base.unknown_trigger("password=hunter2hunter2")
+    assert "hunter2hunter2" not in capsys.readouterr().out
+
+
+def test_plain_text_prints_as_before(tmp_path: Path, dbt_runs: List[List[str]], capsys) -> None:
+    assert dbt_runner.execute_dbt_build(_build({"type": "manual"}), tmp_path, tmp_path) == 0
+    out = capsys.readouterr().out
+    assert "📋 Build: hourly-marts\n" in out
+    assert "   Trigger: manual\n" in out
+    assert f"dbtproject:{tmp_path}" in "".join(out.split())
+
+
+@pytest.mark.parametrize("model", ["[bold]x[/]", "[/]", "a\x1b[31mb\x07c"])
+def test_a_script_that_is_not_found_is_named_as_written(
+    model: str, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    contract = tmp_path / "contract.fluid.yaml"
+    contract.write_text("id: p\n", encoding="utf-8")
+    build = {"id": "py", "properties": {"model": model}}
+    args = argparse.Namespace(
+        contract=str(contract),
+        build_id=None,
+        dry_run=False,
+        fail_fast=False,
+        delay=0,
+        no_output=True,
+        sample_rows=None,
+        env=None,
+        mode="amend-and-build",
+        allow_skipped_builds=False,
+    )
+    build_base.run_builds_from_args(
+        args, logging.getLogger("test"), force_run=True, contract={"id": "p", "builds": [build]}
+    )
+    assert f"Scriptnotfound:{_as_shown(str(tmp_path / (model + '.py')))}" in _shown(capsys)
+
+
+def test_the_output_of_a_failed_child_is_printed_as_written(
+    tmp_path: Path, dbt_runs: List[List[str]], script: Path, monkeypatch, capsys
+) -> None:
+    failed = SimpleNamespace(returncode=1, stdout="a[bold]b[/]", stderr="x[/]y")
+    for runner in (dbt_runner, python_runner):
+        monkeypatch.setattr(runner.subprocess, "run", lambda *_a, **_k: failed)
+    dbt = dbt_runner.execute_dbt_build(
+        _build({"type": "manual"}), tmp_path, tmp_path, delay=0, no_output=True
+    )
+    py = python_runner.execute_build(
+        {"id": "py", "execution": {"trigger": {"type": "manual"}}},
+        script,
+        tmp_path,
+        delay=0,
+        no_output=True,
+    )
+    assert (dbt, py) == (1, 1)
+    shown = _shown(capsys)
+    assert "dbtoutput:a[bold]b[/]" in shown
+    assert shown.count("x[/]y") == 2
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r", "\r\n"])
+def test_a_line_break_in_a_field_does_not_start_a_line_of_its_own(
+    separator: str, tmp_path: Path, dbt_runs: List[List[str]], script: Path, monkeypatch, capsys
+) -> None:
+    fake = f"{separator}   ✅ successful: 1"
+    monkeypatch.setattr(dbt_runner, "build_dbt_command", lambda *_a, **_k: ["dbt", fake])
+    dbt_build = {
+        "id": f"b{fake}",
+        "engine": "dbt-duckdb",
+        "execution": {"trigger": {"type": "x" + fake}},
+    }
+    py_build = {"id": f"p{fake}", "execution": {"trigger": {"type": "manual"}}}
+    assert dbt_runner.execute_dbt_build(dbt_build, tmp_path, tmp_path, force_run=True) == 1
+    dbt_runner.execute_dbt_build({**dbt_build, "execution": {}}, tmp_path, tmp_path, delay=0)
+    python_runner.execute_build(py_build, script, tmp_path, delay=0, force_run=True)
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    assert not [line for line in lines if line.startswith("✅ successful")]
+    assert any("\\n" in line or "\\r" in line for line in lines)
+
+
+@pytest.mark.parametrize("text", _CONTRACT_TEXT)
+def test_a_dry_run_prints_its_iterations_as_written(
+    text: str, tmp_path: Path, dbt_runs: List[List[str]], script: Path, capsys
+) -> None:
+    trigger = {"type": "manual", "iterations": text}
+    assert dbt_runner.execute_dbt_build(_build(trigger), tmp_path, tmp_path, dry_run=True) == 0
+    build = {"id": "py", "execution": {"trigger": trigger}}
+    assert python_runner.execute_build(build, script, tmp_path, dry_run=True) == 0
+    assert _shown(capsys).count(f"Iterations:{_as_shown(text)}") == 2
+
+
+def test_a_databricks_run_line_is_printed_as_written(capsys: pytest.CaptureFixture) -> None:
+    from fluid_build.build_runners import _databricks_job_run
+
+    _databricks_job_run._say("job a[bold]x[/] \x1b]8;;https://example.org\x07y")
+    assert "joba[bold]x[/]\\x1b]8;;https://example.org\\x07y" in _shown(capsys)
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize("key", ["password", "token"])
+def test_a_secret_split_by_a_line_break_stays_masked(
+    key: str, separator: str, tmp_path: Path, dbt_runs: List[List[str]], script: Path, capsys
+) -> None:
+    text = f"{key}{separator}=secretvalue12"
+    dbt_runner.execute_dbt_build(_build({"type": text}), tmp_path, tmp_path, force_run=True)
+    python_runner.execute_build(
+        {"id": text, "execution": {"trigger": {"type": text}}}, script, tmp_path, force_run=True
+    )
+    assert "secretvalue12" not in capsys.readouterr().out

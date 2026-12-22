@@ -180,7 +180,7 @@ class LandedPublish:
                 during this run (nothing is published then, for any expose), or the
                 sandbox's refusal of a path that resolves outside what the contract may name.
         """
-        from fluid_build._console import cprint
+        from fluid_build._console import cprint, literal_error_text, one_line
         from fluid_build._errors import doc_url
         from fluid_build.providers._duckdb_sandbox import confine_declared
         from fluid_build.providers.local.planner import LocalPlanError
@@ -199,9 +199,10 @@ class LandedPublish:
             elif nothing_new and self._table_holds(index, source):
                 target = self.actions[index]["payload"]["target"]
                 cprint(
-                    f"   Build '{self.build_id}' landed no new rows, so Iceberg table "
-                    f"{target['namespace']}.{target['table']} keeps its last publish.",
-                    markup=False,
+                    literal_error_text(
+                        f"   Build '{one_line(self.build_id)}' landed no new rows, so Iceberg table "
+                        f"{one_line(target['namespace'])}.{one_line(target['table'])} keeps its last publish.",
+                    )
                 )
             elif self.declared:
                 raise LocalPlanError(
@@ -233,8 +234,9 @@ class LandedPublish:
             except Exception:
                 if published:
                     cprint(
-                        f"   Published before this failure: {', '.join(published)}.",
-                        markup=False,
+                        literal_error_text(
+                            f"   Published before this failure: {one_line(', '.join(published))}.",
+                        )
                     )
                 raise
             published.append(str(result.get("table")))
