@@ -3,7 +3,7 @@
 # docker ecosystem can move the two together. The Flink tag must match
 # flink.version in pom.xml.
 # maven:3.9-eclipse-temurin-17
-FROM maven:3.10.0-eclipse-temurin-27@sha256:a83dca2f65c72ace081f55a63231adbd6d88741caa4fdc68f7d5c9e450d1070c AS build
+FROM maven:3.10.2-eclipse-temurin-27@sha256:f290c21ed5f807f94c4d9cb4bfd7d73fa2be3b3905ee508130352935eea0e23f AS build
 WORKDIR /build
 COPY pom.xml .
 COPY src src

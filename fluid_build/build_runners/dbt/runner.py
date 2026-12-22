@@ -35,7 +35,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 import yaml
 
-from fluid_build._console import cprint, success
+from fluid_build._console import cprint, literal_error_text, one_line, success
 from fluid_build._console import error as console_error
 from fluid_build.util.contract import (
     SCHEDULER_TRIGGER_TYPES,
@@ -1525,12 +1525,12 @@ def execute_dbt_build(
     scheduled = trigger_type in SCHEDULER_TRIGGER_TYPES
 
     cprint(f"\n{'=' * 80}")
-    cprint(f"📋 Build: {build_id}")
-    cprint(f"   dbt project: {project_dir}")
+    cprint(literal_error_text(f"📋 Build: {one_line(build_id)}"))
+    cprint(literal_error_text(f"   dbt project: {one_line(project_dir)}"))
     trigger_label = trigger_type
     if scheduled and force_run:
         trigger_label = f"{trigger_type} (manual apply override)"
-    cprint(f"   Trigger: {trigger_label}")
+    cprint(literal_error_text(f"   Trigger: {one_line(trigger_label)}"))
 
     # trigger.type continuous (schema 0.7.6) says the job's platform keeps it
     # running, and a dbt run ends: refused before a profile is prepared.
@@ -1578,7 +1578,7 @@ def execute_dbt_build(
         cprint(f"{'=' * 80}")
         return 1
 
-    cprint(f"   Command: {_render_command_for_log(command)}")
+    cprint(literal_error_text(f"   Command: {one_line(_render_command_for_log(command))}"))
 
     if trigger_type == "manual" or (scheduled and force_run):
         iterations = 1 if scheduled else trigger.get("iterations", 1)
@@ -1586,12 +1586,14 @@ def execute_dbt_build(
         if delay_from_contract is not None:
             delay = delay_from_contract
 
-        cprint(f"   Iterations: {iterations}")
+        cprint(literal_error_text(f"   Iterations: {one_line(iterations)}"))
         if delay > 0:
             cprint(f"   Delay: {delay}s between runs")
 
         if dry_run:
-            cprint(f"   🔍 [DRY RUN] Would execute {iterations} time(s)")
+            cprint(
+                literal_error_text(f"   🔍 [DRY RUN] Would execute {one_line(iterations)} time(s)")
+            )
             cprint(f"{'=' * 80}")
             return 0
 
@@ -1643,9 +1645,11 @@ def execute_dbt_build(
 
                         if no_output:
                             if result.stdout:
-                                cprint(f"dbt output:\n{result.stdout}")
+                                cprint(f"dbt output:\n{result.stdout}", markup=False, emoji=False)
                             if result.stderr:
-                                cprint(f"dbt error output:\n{result.stderr}")
+                                cprint(
+                                    f"dbt error output:\n{result.stderr}", markup=False, emoji=False
+                                )
 
                         if fail_fast:
                             cprint("\n⚠️  Stopping execution (--fail-fast enabled)")
@@ -1664,7 +1668,7 @@ def execute_dbt_build(
                     time.sleep(delay)
 
             cprint(f"\n{'=' * 80}")
-            cprint(f"📊 Execution Summary for {build_id}:")
+            cprint(literal_error_text(f"📊 Execution Summary for {one_line(build_id)}:"))
             cprint(f"   Total runs: {iterations}")
             cprint(f"   ✅ Successful: {successful_runs}")
             cprint(f"   ❌ Failed: {failed_runs}")

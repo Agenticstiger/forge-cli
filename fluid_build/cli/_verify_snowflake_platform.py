@@ -579,11 +579,18 @@ def for_expose(
     table: str,
 ) -> Dict[str, Dict[str, Any]]:
     """``{"iceberg": ...}`` for a Snowflake Iceberg expose, ``{"region": ...}`` for one that
-    declares a region, ``{"data_metric_functions": ...}`` for a table that gets them and
-    ``{"time_travel": ...}`` for one that declares a Time Travel retention; ``{}`` for any
-    other expose, or when the caller gave none (it verifies the table's shape only)."""
+    declares a region, ``{"data_metric_functions": ...}`` for a table that gets them,
+    ``{"time_travel": ...}`` for one that declares a Time Travel retention and
+    ``{"semantic_view": ...}`` for one whose semantics get a semantic view
+    (``_verify_snowflake_semantics``); ``{}`` for any other expose, or when the caller gave none
+    (it verifies the table's shape only)."""
     if not expose:
         return {}
+    from fluid_build.cli._verify_snowflake_semantics import (
+        SEMANTIC_VIEW_DIMENSION,
+        semantic_view_dimension,
+    )
+
     found = {
         ICEBERG_DIMENSION: iceberg_dimension(
             query, expose, contract or {}, database, schema, table
@@ -591,6 +598,9 @@ def for_expose(
         REGION_DIMENSION: region_dimension(query, expose),
         QUALITY_DIMENSION: quality_dimension(query, expose, database, schema, table, contract),
         TIME_TRAVEL_DIMENSION: time_travel_dimension(query, expose, database, schema, table),
+        SEMANTIC_VIEW_DIMENSION: semantic_view_dimension(
+            query, expose, contract or {}, database, schema, table
+        ),
     }
     out: Dict[str, Dict[str, Any]] = {}
     for name, dimension in found.items():

@@ -154,6 +154,8 @@ CANNOT_CARRY: Dict[str, Dict[str, str]] = {
         "snowflake_procedure_sql": _NO_TAG_API,
         "snowflake_execute": "runs SQL on a table the module creates (its data metric functions); "
         "the table carries the keys",
+        "snowflake_semantic_view": "a definition over tables that carry the keys; it holds no data "
+        "and is not billed on its own",
         "terraform_data": "holds a value that replaces other resources and is not a cloud resource",
     },
     "databricks": {
