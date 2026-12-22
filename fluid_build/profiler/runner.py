@@ -5552,7 +5552,7 @@ def _listed_declared(
     for each, found in kept:
         if each is statistic:
             return found
-    measured = _measure_declared(declared, statistic, _statistic_rows(read, statistic), backend)
+    measured = _measured_from_rows(declared, statistic, _statistic_rows(read, statistic), backend)
     kept.append((statistic, measured))
     return measured
 

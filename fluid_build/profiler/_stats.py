@@ -1210,7 +1210,10 @@ class _HeldForms:
                     if measured.left_out is None:
                         raise AssertionError("the records left out were counted where held")
                     return measured.left_out
-                return next(each for each in measured.groups if each.key == key)
+                for each in measured.groups:
+                    if each.key == key:
+                        return each
+                raise AssertionError("a group counted where held is a group measured from rows")
 
             return replace(
                 group,

@@ -479,6 +479,8 @@ def _grouped_fields(
         return _mean_groups(held, column, reading, source, rule)
     if reading.kind == "marginalHistogram":
         inner = [column.threshold(edge, bits) for edge in reading.edges[1:-1]]
+        if any(abs(threshold) >= _duck_measure._SAFE for threshold in inner):
+            return None  # a threshold past 128-bit integers: measured from rows
         rows = held.query(
             f"SELECT g, {_binned('v', inner, 0, len(inner))} AS cell, count(*) {source} "
             "WHERE v IS NOT NULL GROUP BY g, cell"

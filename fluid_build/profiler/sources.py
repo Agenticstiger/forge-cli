@@ -727,19 +727,23 @@ def held_beside(read: SourceColumns) -> SourceColumns:
         if found is None:
             return read
         types[name] = found
-    from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+    from fluid_build.providers._duckdb_sandbox import (
+        DuckDBAllowlist,
+        confine_connection_sql,
+        secure_duckdb_connect,
+    )
 
     con = secure_duckdb_connect(
         ":memory:", allow=DuckDBAllowlist.none(), config={"threads": MEASURE_THREADS}
     )
+
     try:
         columns = ", ".join(
             f"unnest(?::{types[name]}[]) AS {_held_name(at)}" for at, name in enumerate(names)
         )
-        con.execute(
-            f"CREATE TEMP TABLE {_HELD} AS SELECT {columns}",
-            [list(read.values[name]) for name in names],
-        )
+        sql = f"CREATE TEMP TABLE {_HELD} AS SELECT {columns}"
+        confine_connection_sql(con, sql)
+        con.execute(sql, [list(read.values[name]) for name in names])
     except Exception:  # noqa: BLE001 - kept in Python, as it was read
         con.close()
         return read
