@@ -617,9 +617,11 @@ def _source(function) -> str:
 
 
 def test_the_engine_runs_the_hooks_around_tofu_apply_in_this_order():
-    # The plan is reviewed (data-loss gate) before anything outside OpenTofu runs.
+    # The plan is reviewed (its gates, the data-loss gate one of them) before anything outside
+    # OpenTofu runs.
     review = _source(engine._review_plan)
-    assert review.index("_enforce_data_loss_gate(") < review.index("_planned_destroys(")
+    assert review.index("_enforce_gates(") < review.index("_planned_destroys(")
+    assert "_enforce_data_loss_gate(" in _source(engine._enforce_gates)
     dry_source = _source(engine._preview_outside_opentofu)
     dry = dry_source.index('_enforce_access(eng.plugin, "pre_apply", eng.contract, dry_run=True)')
     dry_prepare = dry_source.index(
