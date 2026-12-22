@@ -84,7 +84,10 @@ def test_a_build_on_snowflake_applies_the_module_again_with_the_gate_on(
     assert ran.applied[0].allow_data_loss is False
     assert ran.kwargs == [{"redeclare": True}]
     out = " ".join(capsys.readouterr().out.split())
-    assert "grants, masking policies, row access policy and tags: applying them again" in out
+    assert (
+        "grants, masking policies, row access policy, tags and data metric functions: applying them again"
+        in out
+    )
 
 
 @pytest.mark.parametrize(

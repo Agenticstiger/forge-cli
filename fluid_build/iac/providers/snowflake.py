@@ -57,10 +57,12 @@ from ..provider_match import is_cloud
 from ..versions import required_providers
 from . import (
     snowflake_adoption,
-    snowflake_brownfield,
+    snowflake_apply_hints,
     snowflake_columns,
     snowflake_governance,
     snowflake_identifiers,
+    snowflake_quality,
+    snowflake_retention,
     snowflake_tags,
     snowflake_tasks,
 )
@@ -393,8 +395,37 @@ def _placed_and_provisioned(binding: Mapping[str, Any]) -> Tuple[bool, bool]:
     return placed, creates
 
 
+#: The removals that hold no data, one entry per module (``retired_definitions``): the data
+#: metric function steps a table created again replaces (``snowflake_quality``). The plugin's
+#: ``retired_definitions_label`` says what they are: a new kind of entry is named there too.
+_RETIRED_DEFINITIONS: Tuple[Callable[[List[Tuple[str, str]]], List[str]], ...] = (
+    snowflake_quality.quality_definitions,
+)
+
+#: The notice functions of :meth:`SnowflakeIacPlugin.refreshed_notices`, one per module, each
+#: ``(contract, read_prior) -> lines``: a table that keeps more than a day of Time Travel and that
+#: is transient (``snowflake_retention``). A module that adds notes adds its function here.
+_REFRESHED_NOTICES = (snowflake_retention.transient_notices,)
+
+#: The entries of :meth:`SnowflakeIacPlugin.apply_failure_hints`, one per module, each
+#: ``(diagnostic) -> hint or None`` for one diagnostic of a failed ``tofu apply``
+#: (``snowflake_apply_hints``): an object of a type forge does not adopt that already exists, a
+#: Time Travel retention Snowflake refused, an object the applying role cannot see, and a data
+#: metric function step that failed (``snowflake_quality``). Each matches only its own resource
+#: types and errors. A module that adds a hint adds its entry here.
+_APPLY_FAILURE_HINTS: Tuple[snowflake_apply_hints.Entry, ...] = (
+    snowflake_apply_hints.brownfield_hint,
+    snowflake_retention.failure_hint,
+    snowflake_retention.ownership_hint,
+    snowflake_quality.apply_failure_hint,
+)
+
+
 class SnowflakeIacPlugin:
     """``IacProviderPlugin`` for Snowflake."""
+
+    #: What :meth:`retired_definitions` names, in the line the data-loss gate prints for them.
+    retired_definitions_label = "Snowflake data metric function steps that a rebuilt table replaces"
 
     name = "snowflake"
     required_providers = required_providers("snowflake")
@@ -485,6 +516,8 @@ class SnowflakeIacPlugin:
             )
             _emit_warehouse(resources, loc, cid, placement=placement)
             _emit_iceberg_prereqs(resources, contract, binding, loc, fmt, cid)
+        # Quality rules a Snowflake data metric function measures, on each plain table.
+        snowflake_quality.emit_quality(resources, contract, cid)
         _emit_grants(resources, contract, cid, granted)
         # Streams / tasks / views / procedures / functions — the planner
         # already interpreted the `streams[]`, `views[]`, `build` and
@@ -522,6 +555,7 @@ class SnowflakeIacPlugin:
             emit_account_data(contract),
             _role_checks(contract),
             snowflake_columns.guards(contract),
+            snowflake_retention.kind_reads(contract),
         )
 
     def credential_env(self, env: Mapping[str, str]) -> Dict[str, str]:
@@ -710,23 +744,62 @@ class SnowflakeIacPlugin:
         )
         return blocks
 
-    def apply_failure_hints(self, address: str, detail: str = "") -> List[str]:
-        """The way on when tofu apply failed because an object of a type forge does not
-        adopt already exists (snowflake_brownfield.failure_hints); [] otherwise."""
-        return snowflake_brownfield.failure_hints(address, detail)
+    def apply_failure_hints(
+        self,
+        address: str,
+        detail: str = "",
+        *,
+        diagnostics: Optional[Iterable[Mapping[str, str]]] = None,
+    ) -> List[str]:
+        """The way on when ``tofu apply`` failed: for each diagnostic, the hint of the first
+        entry of :data:`_APPLY_FAILURE_HINTS` that matches it, in order, each hint once
+        (``snowflake_apply_hints.chain_hints``); ``[]`` when none matches. ``diagnostics``
+        holds each diagnostic of the failure as ``address``, ``summary`` and ``detail``;
+        without it, ``address`` and ``detail`` describe the one."""
+        found = snowflake_apply_hints.diagnostics_of(address, detail, diagnostics)
+        return snowflake_apply_hints.chain_hints(_APPLY_FAILURE_HINTS, found)
 
     def plan_notices(self, contract: Mapping[str, Any]) -> List[str]:
         """What a product with no schema of its own is told: its labels and classification
         are not applied as Snowflake tags there; a declared region the region tables do not
-        know (``snowflake_region.region_notices``); and a table, schema or database whose name
-        differs quoted and unquoted (``snowflake_identifiers.lower_case_name_notices``)."""
+        know (``snowflake_region.region_notices``); a table, schema or database whose name
+        differs quoted and unquoted (``snowflake_identifiers.lower_case_name_notices``); the
+        quality rules attached as data metric functions or left to dbt and ``fluid test``
+        (``snowflake_quality.notices``); and what a table that keeps more than a day of Time
+        Travel and that a dbt project rebuilds costs
+        (``snowflake_retention.retention_notices``)."""
         from .snowflake_region import region_notices
 
         return (
             snowflake_tags.notices(contract)
             + region_notices(contract)
             + snowflake_identifiers.lower_case_name_notices(contract)
+            + snowflake_quality.notices(contract)
+            + snowflake_retention.retention_notices(contract)
         )
+
+    def retired_definitions(self, removals: Iterable[Tuple[str, str]]) -> List[str]:
+        """The removals that hold no data, which the data-loss gate does not count: each entry
+        of :data:`_RETIRED_DEFINITIONS` names its own module's, each once."""
+        listed = list(removals)
+        found: List[str] = []
+        for entry in _RETIRED_DEFINITIONS:
+            found.extend(address for address in entry(listed) if address not in found)
+        return found
+
+    def refreshed_notices(
+        self,
+        contract: Mapping[str, Any],
+        read_prior: Callable[[], List[Mapping[str, Any]]],
+    ) -> List[str]:
+        """What the plan found on Snowflake that the module leaves as it is, from each module's
+        own notice function in :data:`_REFRESHED_NOTICES`, in order. Each reads the plan's
+        refreshed state through ``read_prior`` only when the contract needs it, and only the
+        data sources it emitted."""
+        lines: List[str] = []
+        for notices in _REFRESHED_NOTICES:
+            lines.extend(notices(contract, read_prior))
+        return lines
 
     def check_host(self, module: str, tofu_platform: Callable[[], Optional[str]]) -> None:
         """Refuse a ``tofu`` built for a 32-bit platform when a row filter binds two or more
@@ -1173,6 +1246,8 @@ def _emit_snowflake(
         }
         for col in schema_cols
     ]
+    # Time Travel retention: written only when declared (``snowflake_retention.py``).
+    retention = snowflake_retention.declared_days(properties, f"exposes[{expose_id}]")
     if iceberg:
         return _emit_iceberg_table(
             resources,
@@ -1185,6 +1260,7 @@ def _emit_snowflake(
             tbl_res=tbl_res,
             table_comment=table_comment,
             cluster_by=_cluster_by(properties),
+            retention=retention,
             db_ref=db_ref,
             sc_ref=sc_ref,
             placement=placement,
@@ -1212,6 +1288,10 @@ def _emit_snowflake(
     cluster_by = _cluster_by(properties)
     if cluster_by:
         table_body["cluster_by"] = cluster_by
+    if retention is not None:
+        table_body[snowflake_retention.PROPERTY] = snowflake_retention.written_value(
+            tbl_res, database, schema_name, table, retention
+        )
     resources.setdefault("snowflake_table", {})[tbl_res] = table_body
     return _Emitted(
         "snowflake_table",
@@ -1243,6 +1323,7 @@ def _emit_iceberg_table(
     db_res: str,
     sc_res: str,
     expose_id: str,
+    retention: Optional[int] = None,
 ) -> Optional[_Emitted]:
     """The ``snowflake_iceberg_table`` of an Iceberg expose in Snowflake's own catalog, or
     ``None`` for a Glue or REST catalog.
@@ -1330,6 +1411,8 @@ def _emit_iceberg_table(
         body["comment"] = table_comment
     if cluster_by:
         body["cluster_by"] = cluster_by
+    if retention is not None:
+        body[snowflake_retention.PROPERTY] = retention
     # Each attribute here is rewritten by the build (see ``_emit_snowflake``); without
     # the list every plan after an apply would replace the table.
     body["lifecycle"] = {

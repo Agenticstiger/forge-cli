@@ -1222,6 +1222,22 @@ def _unpublishable_reason(contract: Dict[str, Any], expose_config: Dict[str, Any
     return ""
 
 
+def _no_verifier(
+    contract: Dict[str, Any], expose_config: Dict[str, Any], expose_name: str, format_type: str
+) -> Dict[str, Any]:
+    """The skipped result for an expose forge has no verifier for: a local Iceberg table another
+    engine writes (a Spark build, through its catalog) says why, any other names its format."""
+    from fluid_build.providers.local.planner import local_iceberg_written_elsewhere
+
+    why = local_iceberg_written_elsewhere(contract, expose_config)
+    return {
+        "status": "unsupported",
+        "error": (
+            f"Not checked: {expose_name} is {why}" if why else f"Unsupported format: {format_type}"
+        ),
+    }
+
+
 def _landed_by_a_runner(contract: Dict[str, Any], expose_config: Dict[str, Any]) -> bool:
     """Whether a build runner lands the file of this local Iceberg expose, so that it is
     published by a build mode of ``fluid apply`` and not by the default one."""
@@ -1838,6 +1854,8 @@ _FINDINGS_DIMENSIONS = (
     ("row_access_policy", "\n   🔍 Row access policy (Snowflake rowFilters)"),
     ("tags", "\n   🔍 Attribution tags (Snowflake)"),
     ("covered_roles", "\n   🔍 Roles the masks and row filters cover (Snowflake session)"),
+    ("data_metric_functions", "\n   🔍 Data metric functions (Snowflake quality rules)"),
+    ("time_travel", "\n   🔍 Time Travel retention (Snowflake)"),
 )
 
 
@@ -2717,10 +2735,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             # ``error`` became fatal — a contract with, say, a kafka_topic
             # expose would have started failing `fluid verify` for a check that
             # was never attempted.
-            results[expose_name] = {
-                "status": "unsupported",
-                "error": f"Unsupported format: {format_type}",
-            }
+            results[expose_name] = _no_verifier(contract, expose_config, expose_name, format_type)
 
     # Display results with dimensional analysis
     match_count = 0

@@ -211,6 +211,7 @@ def generate_schema_yml(
         declared_snowflake_table,
         governs_snowflake_table,
     )
+    from fluid_build.iac.providers.snowflake_retention import keeps_more_than_a_day
 
     resolved_tests_key = normalize_tests_key(tests_key)
     exposes = get_exposes(contract)
@@ -348,6 +349,7 @@ def generate_schema_yml(
             governed=sf_governed,
             version=version,
             caps=capabilities,
+            permanent=keeps_more_than_a_day(expose),
         ):
             snowflake_pinned.append(model_def["name"])
 
@@ -468,6 +470,7 @@ def snowflake_layout_pins(
         declared_snowflake_table,
         governs_snowflake_table,
     )
+    from fluid_build.iac.providers.snowflake_retention import keeps_more_than_a_day
 
     by_upper = {name.upper(): name for name in emitted_models}
     pins: Dict[str, Dict[str, Any]] = {}
@@ -499,7 +502,9 @@ def snowflake_layout_pins(
             continue
         pins[model] = {
             f"+{key.replace('_', '-')}": value
-            for key, value in snowflake_pins(database, schema, table).items()
+            for key, value in snowflake_pins(
+                database, schema, table, permanent=keeps_more_than_a_day(expose)
+            ).items()
         }
     return pins
 
@@ -694,6 +699,7 @@ def _build_snowflake_table(
     governed: bool,
     version: Any,
     caps: Optional["DbtCapabilities"],
+    permanent: bool = False,
 ) -> bool:
     """Make the model build the Snowflake table the OpenTofu module declares.
 
@@ -704,7 +710,8 @@ def _build_snowflake_table(
     dbt writes names unquoted, which Snowflake reads in upper case: the two are one table only
     when each part is an upper-case unquoted name (:func:`unquoted_name_problem`). Where one is
     not, a governed table is refused and another is warned about, and the model keeps dbt's
-    own names. Returns whether the model was pinned."""
+    own names. ``permanent``: the expose keeps more than a day of Time Travel, which a
+    transient table cannot (:func:`snowflake_pins`). Returns whether the model was pinned."""
     from fluid_build.iac.providers.snowflake_bindings import UNQUOTED_NAME_RULE
 
     unaddressable = _first_unaddressable_part(location)
@@ -736,7 +743,7 @@ def _build_snowflake_table(
             raise
         logger.warning("dbt_snowflake_relation_unaddressable: %s", exc)
         return False
-    pins = snowflake_pins(database, schema, table)
+    pins = snowflake_pins(database, schema, table, permanent=permanent)
     if version:
         # The model has one version, the declared table. Its names go on the version; the check
         # goes on the model: dbt renders a version's config while it parses the project, where
@@ -751,16 +758,27 @@ def _build_snowflake_table(
     return True
 
 
-def snowflake_pins(database: str, schema: str, table: str) -> Dict[str, Any]:
+def snowflake_pins(
+    database: str, schema: str, table: str, *, permanent: bool = False
+) -> Dict[str, Any]:
     """The config that builds a model in a declared Snowflake table: its database and schema,
     the table as its alias (always, so the identifier never depends on a quoting setting), and
-    the run-time check of the names as dbt fills them in."""
-    return {
+    the run-time check of the names as dbt fills them in.
+
+    ``permanent`` adds ``transient: false``: dbt-snowflake builds a table model as a transient
+    table by default, which keeps 1 day of Time Travel at most, so an expose that declares more
+    (``binding.properties.data_retention_time_in_days``, ``snowflake_retention.py``) would lose
+    it, and the module could not set it again (Snowflake refuses the value on a transient
+    table)."""
+    pins: Dict[str, Any] = {
         "database": database,
         "schema": schema,
         "alias": table,
         "pre_hook": [GeneratedJinja(_GUARD_HOOK)],
     }
+    if permanent:
+        pins["transient"] = False
+    return pins
 
 
 #: A shell placeholder, ``$NAME`` or ``${NAME}``. dbt could read it as ``env_var``, but apply
