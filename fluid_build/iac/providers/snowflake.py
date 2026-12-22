@@ -34,6 +34,7 @@ import re
 import shutil
 import tempfile
 from dataclasses import dataclass
+from functools import cached_property
 from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
@@ -516,6 +517,8 @@ class SnowflakeIacPlugin:
         refusals = snowflake_governance.contract_refusals(contract)
         if refusals:
             raise refusals[0]
+        # Every table comment of this build shares the contract's YAML and secret values.
+        comment = _ContractComment(contract)
         for index, exposure in enumerate(contract.get("exposes") or []):
             binding = exposure.get("binding") or {}
             if not is_cloud(binding, "snowflake"):
@@ -540,6 +543,7 @@ class SnowflakeIacPlugin:
                 properties=binding.get("properties") or {},
                 expose_id=_expose_id(exposure) or "?",
                 binding=binding,
+                comment=comment,
             )
             _emit_governance(
                 resources, contract, exposure, index, cid, emitted, fmt, claimed, granted
@@ -1292,6 +1296,7 @@ def _emit_snowflake(
     properties: Mapping[str, Any] = MappingProxyType({}),
     expose_id: str = "?",
     binding: Mapping[str, Any] = MappingProxyType({}),
+    comment: Optional[_ContractComment] = None,
 ) -> Optional[_Emitted]:
     """Emit a Snowflake exposure — its database, schema, and table (or view).
 
@@ -1365,7 +1370,10 @@ def _emit_snowflake(
     table_comment = snowflake_ownership.with_marker(
         (
             _build_horizon_table_comment(
-                contract, pool=placement.pool, description=properties.get("comment")
+                contract,
+                pool=placement.pool,
+                description=properties.get("comment"),
+                shared=comment,
             )
             if contract and not snowflake_adoption.is_reading_addresses()
             else ""
@@ -1891,11 +1899,72 @@ def _description_text(description: Any) -> str:
     return "\n".join(lines)
 
 
+class _ContractComment:
+    """What every table comment of one module build takes from the whole contract: the
+    ``FLUID contract`` section, the secret values the contract holds inline, and each comment
+    once it has been through the redactor.
+
+    All three read the whole contract, and a build writes one comment per table, so working them
+    out per table made a build grow with the square of its exposes. Each is worked out on first
+    use and then shared by every table of the build; the comments are the same bytes as before.
+
+    The section is held before redaction and is never published on its own: a comment leaves
+    only through :meth:`redacted`, which runs the redactor over the whole comment, the section
+    included, with these secret values. Tables whose comments read the same (most of them: only
+    a binding's own comment and its pool tell them apart) share that one pass.
+    """
+
+    def __init__(self, contract: Mapping[str, Any]) -> None:
+        self.contract = contract
+        self._redacted: Dict[str, str] = {}
+
+    def redacted(self, text: str) -> str:
+        """``text`` through the redactor with the contract's secret values, once per text."""
+        done = self._redacted.get(text)
+        if done is None:
+            done = mask_record_text(text, self.secrets)
+            self._redacted[text] = done
+        return done
+
+    @cached_property
+    def section(self) -> Optional[str]:
+        """The ``FLUID contract`` section, or ``None`` when the YAML is too long or fails."""
+        try:
+            # ``sort_keys=True`` is load-bearing, not cosmetic. This YAML is
+            # written into the table COMMENT, and `tofu` diffs the COMMENT
+            # attribute on every apply. The contract dict's insertion order
+            # differs by apply input: a ``.fluid.yaml`` preserves author order,
+            # a ``plan.json`` round-trips through the plan writer's sorted JSON,
+            # so with insertion order the SAME contract produced two different
+            # comment strings and alternating `apply c.yaml` / `apply plan.json`
+            # re-issued ``ALTER TABLE … SET COMMENT`` forever, never converging.
+            # Canonical key order makes the embedded contract byte-identical for
+            # both documented inputs, so a re-apply of an unchanged product is a
+            # true no-op and drift detection stays quiet.
+            fluid_yaml = contract_record_yaml(self.contract, sort_keys=True)
+        except Exception:  # noqa: BLE001 - best-effort, drop on yaml error
+            return None
+        # Snowflake's table comment is unbounded but Snowsight renders
+        # long comments awkwardly; cap at ~50 KB which fits a fairly
+        # large contract verbatim.
+        if len(fluid_yaml) > 50_000:
+            return None
+        return "FLUID contract:\n```yaml\n" + fluid_yaml + "\n```"
+
+    @cached_property
+    def secrets(self) -> Tuple[str, ...]:
+        """The contract's own credential literals, masked by exact value in every comment, the
+        longest first: one that is part of another must not be masked before it."""
+        held = {*collect_secret_values(self.contract), *contract_secrets(self.contract)}
+        return tuple(sorted(held, key=lambda secret: (-len(secret), secret)))
+
+
 def _build_horizon_table_comment(
     contract: Mapping[str, Any],
     *,
     pool: Optional[str] = None,
     description: Any = None,
+    shared: Optional[_ContractComment] = None,
 ) -> str:
     """Render the markdown table COMMENT that Snowsight + DESC TABLE expose
     to analysts. Mirrors the retired ``SnowflakeHorizonRegistrar._build_payload``
@@ -1908,6 +1977,9 @@ def _build_horizon_table_comment(
 
     ``description`` is the binding's own ``properties.comment``: it describes this
     table, so when it is set it takes the place of the product's description.
+
+    ``shared`` is the build's :class:`_ContractComment`; one made for another contract is not
+    used, so the section always comes from ``contract``.
     """
     meta = contract.get("metadata") or {}
     sections: List[str] = []
@@ -1930,26 +2002,11 @@ def _build_horizon_table_comment(
         meta_lines.append(f"- fluid_pool: {pool}")
     if meta_lines:
         sections.append("FLUID classification:\n" + "\n".join(meta_lines))
-    try:
-        # ``sort_keys=True`` is load-bearing, not cosmetic. This YAML is
-        # written into the table COMMENT, and `tofu` diffs the COMMENT
-        # attribute on every apply. The contract dict's insertion order
-        # differs by apply input — a ``.fluid.yaml`` preserves author order,
-        # a ``plan.json`` round-trips through the plan writer's sorted JSON —
-        # so with insertion order the SAME contract produced two different
-        # comment strings and alternating `apply c.yaml` / `apply plan.json`
-        # re-issued ``ALTER TABLE … SET COMMENT`` forever, never converging.
-        # Canonical key order makes the embedded contract byte-identical for
-        # both documented inputs, so a re-apply of an unchanged product is a
-        # true no-op and drift detection stays quiet.
-        fluid_yaml = contract_record_yaml(contract, sort_keys=True)
-        # Snowflake's table comment is unbounded but Snowsight renders
-        # long comments awkwardly; cap at ~50 KB which fits a fairly
-        # large contract verbatim.
-        if len(fluid_yaml) <= 50_000:
-            sections.append("FLUID contract:\n```yaml\n" + fluid_yaml + "\n```")
-    except Exception:  # noqa: BLE001 — best-effort, drop on yaml error
-        pass
+    whole = shared if shared is not None and shared.contract is contract else None
+    if whole is None:
+        whole = _ContractComment(contract)
+    if whole.section is not None:
+        sections.append(whole.section)
     # This string is a PUBLISHED sink: it lands in main.tf.json, in the
     # OpenTofu state file, and in the live Snowflake COMMENT that every role
     # with schema access can read (SHOW TABLES / INFORMATION_SCHEMA /
@@ -1964,9 +2021,7 @@ def _build_horizon_table_comment(
     # truncated at a ``;`` / ``"`` / space inside the password the way the
     # pattern layer would. Scoping them to this call keeps one contract's
     # inline strings from altering redaction anywhere else in the run.
-    held = {*collect_secret_values(contract), *contract_secrets(contract)}
-    longest_first = tuple(sorted(held, key=lambda secret: (-len(secret), secret)))
-    return mask_record_text("\n\n".join(sections), longest_first)
+    return whole.redacted("\n\n".join(sections))
 
 
 # Snowflake object types granted via ``on_account_object``; every other
