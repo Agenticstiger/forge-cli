@@ -1996,6 +1996,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_compute_class": (
+        [
+            "Name a compute class that fluid.compute.yaml (at the workspace root) defines and "
+            + "maps to a warehouse in each environment, or remove computeClass",
+        ],
+        "validate",
+    ),
     "contract_vector_binding": (
         [
             "Fix the pgvector binding field the message names (binding.vectorConfig and the "
@@ -2295,6 +2302,7 @@ _EXAMPLES: Dict[str, str] = {
         "  project: acme-analytics\n  dataset: sales_raw\n  table: orders\n"
     ),
     "contract_governance": _VERBOSE,
+    "contract_compute_class": _VERBOSE,
     "contract_storage_layout": (
         "# exposes[].binding\nplatform: aws\nformat: parquet\nlocation:\n"
         "  database: sales\n  table: orders\n  partitionBy: [order_date]\n"

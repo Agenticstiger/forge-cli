@@ -1325,6 +1325,35 @@ def _run_contract_rules(
                     fix="Report it as a forge-cli bug, with the contract if you can share it.",
                 )
 
+        # --- Compute classes: the policy file a computeClass names -----------
+        # A contract that names no class reads no file. A class needs fluid.compute.yaml at
+        # the workspace root, which defines it and maps it to a warehouse in each environment.
+        try:
+            from fluid_build.compute_policy import validation_findings
+
+            _add_findings(
+                validation_result,
+                contract,
+                "contract_compute_class",
+                validation_findings(contract, args.contract, getattr(args, "env", None)),
+                [],
+                anchor="builds",
+            )
+        except Exception as exc:  # noqa: BLE001 - reported below, never skipped
+            if not _has_schema_errors(validation_result):
+                _add_findings(
+                    validation_result,
+                    contract,
+                    "contract_check_failed",
+                    [
+                        "The compute class check stopped with "
+                        f"{type(exc).__name__}, so the computeClass this contract names was not "
+                        "checked, and the contract is not reported valid."
+                    ],
+                    anchor="builds",
+                    fix="Report it as a forge-cli bug, with the contract if you can share it.",
+                )
+
         # --- Masking no build applies: a note, never a warning ---------------
         # AWS, GCP and Snowflake accept `policy.privacy.masking`; only a DuckDB acquisition
         # build applies it. The contract is right as written, so a note: `--strict`, which

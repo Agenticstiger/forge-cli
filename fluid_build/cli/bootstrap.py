@@ -817,6 +817,16 @@ CORE_COMMANDS: Tuple[CoreCommand, ...] = (
         (_cmd("bundle", "Resolve $ref pointers and emit a single bundled contract"),),
     ),
     CoreCommand(
+        "compute",
+        "compute",
+        (
+            _cmd(
+                "compute",
+                "Compute classes: which warehouse a computeClass is in each environment",
+            ),
+        ),
+    ),
+    CoreCommand(
         "validate_artifacts",
         "validate-artifacts",
         (

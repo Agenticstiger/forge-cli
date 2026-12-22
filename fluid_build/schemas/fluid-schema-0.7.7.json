@@ -7053,6 +7053,14 @@
             },
             "disk": {
               "type": "string"
+            },
+            "computeClass": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,62}$",
+              "not": {
+                "pattern": "\\n"
+              },
+              "description": "Snowflake builds: the compute class the build runs in, a name defined in fluid.compute.yaml at the workspace root (the platform team's mapping of classes to warehouses, per environment). Not used together with resources.warehouse."
             }
           }
         },
