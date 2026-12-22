@@ -811,6 +811,15 @@ class StatisticsBackend(Protocol):
         exact, with no ``status``.
         """
 
+    def rank_group_counted(
+        self, identifier: str, cells: Sequence[Tuple[int, int, int]]
+    ) -> Dict[str, Any]:
+        """:meth:`rank_group` over the records *cells* hold, each ``(x, y, records)``.
+
+        The same group :meth:`rank_group` forms over the pairs the cells stand for, each pair
+        of grid points as many times as its records.
+        """
+
     def rank_value(self, identifier: str, pairs: Sequence[Tuple[int, int]], floor: int) -> Fraction:
         """The value ``tau`` or ``rho`` of ``kendallTau/1`` or ``spearmanRho/1`` over *pairs*, exact.
 
@@ -1601,6 +1610,26 @@ class _FluxStatsBackend:
 
         definition = RANK_DEFINITIONS[identifier]
         state = definition.measure("", list(pairs), self._parameters())
+        spelled: Dict[str, Any] = state.to_document(definition)
+        return spelled
+
+    def rank_group_counted(
+        self, identifier: str, cells: Sequence[Tuple[int, int, int]]
+    ) -> Dict[str, Any]:
+        try:
+            from flux_stats.rank_correlation import KENDALL_TAU_ID, RANK_DEFINITIONS
+            from flux_stats.registry import GroupStatistic
+        except ImportError:
+            raise _needs_newer("a rank correlation") from None
+
+        from fluid_build.profiler import _duck_ranks
+
+        definition = RANK_DEFINITIONS[identifier]
+        k = sum(count for _, _, count in cells)
+        if identifier == KENDALL_TAU_ID:
+            state = GroupStatistic(group="", k=k, rank_s=_duck_ranks.kendall_s_cells(cells))
+        else:
+            state = GroupStatistic(group="", k=k, rank_a4=_duck_ranks.spearman_a4_cells(cells))
         spelled: Dict[str, Any] = state.to_document(definition)
         return spelled
 
