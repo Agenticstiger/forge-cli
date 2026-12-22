@@ -3963,8 +3963,14 @@ _BUILD_DEFINITIONS = "what a removed build ran with (its artifacts, role, log gr
 def _no_data_line(plugin: Any, addresses: List[str]) -> str:
     """The line for the removals a provider plugin says hold no data (:func:`_build_definitions`),
     which the data-loss gate does not count. The plugin's ``retired_definitions_label`` says
-    what they are; a plugin without one names what a removed build ran with."""
+    what they are: a text, or a callable given these addresses; a plugin without one (or with
+    one that gives no text) names what a removed build ran with."""
     label = getattr(plugin, "retired_definitions_label", None)
+    if callable(label):  # names only the kinds among these addresses
+        try:
+            label = label(list(addresses))
+        except Exception:  # noqa: BLE001 - a label that fails is no label
+            label = None
     if not isinstance(label, str) or not label.strip():
         label = _BUILD_DEFINITIONS
     listed = ", ".join(addresses)
