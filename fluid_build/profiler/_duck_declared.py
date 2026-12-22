@@ -591,15 +591,13 @@ def _mean_groups(
     As :func:`fluid_build.profiler._duck_measure.summarise` forms them for a column's
     ``mean/1``: a value ``m / 10^s`` lies at ``e = floor(m * 2^b / 10^s)`` and leaves the residue
     ``m * 2^b - e * 10^s``, all exact integers; a column whose sums could leave DuckDB's 128-bit
-    integers (``count * max|m| * 2^b``) is measured from rows.
+    integers (:func:`fluid_build.profiler._duck_measure.sums_fit`) is measured from rows.
     """
     from fluid_build.profiler import disclosure
 
     bits = reading.fractional_bits
     largest = max(abs(column.low or 0), abs(column.high or 0))
-    if (column.count * largest) << bits >= _duck_measure._SAFE or 10**column.plan.scale >= (
-        _duck_measure._SAFE
-    ):
+    if not _duck_measure.sums_fit(column.count, largest, column.plan.scale, bits, True):
         return None
     keep = disclosure.shape_keeps(rule)
     unit = f"{10**column.plan.scale}::HUGEINT"

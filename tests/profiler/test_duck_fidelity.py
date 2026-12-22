@@ -181,3 +181,47 @@ def test_a_small_read_beside_a_held_one_is_held_with_it(tmp_path, monkeypatch, s
     assert held == listed
     assert held_beside and all(held_beside)
     assert spy.counted["children"] == 2 and spy.counted["link_group"] == 2, spy.counted
+
+
+def test_the_residues_of_a_mean_bound_its_sums_as_well():
+    """A residue is below 10^s, whatever the value: twenty negative values of scale 37 leave
+    residues near 10^37 each, whose sum passes 2^126 though every value is tiny."""
+    from fluid_build.profiler import _duck_measure
+
+    assert _duck_measure.sums_fit(20, 1, 0, 16, True)
+    assert not _duck_measure.sums_fit(20, 1, 37, 16, True)
+    assert _duck_measure.sums_fit(20, 1, 37, 16, False)  # no mean: no residue is summed
+    assert not _duck_measure.sums_fit(2, 2**126, 0, 0, False)
+
+
+def test_a_mean_whose_residues_would_leave_128_bit_integers_is_measured_in_python(
+    tmp_path, monkeypatch
+):
+    """DuckDB 1.5 wraps a HUGEINT sum past its range without a word: such a mean must not be
+    formed in DuckDB, or its check would read a wrapped total."""
+    import duckdb
+
+    from fluid_build.profiler import _duck_measure, disclosure, runner
+
+    path = tmp_path / "tiny.parquet"
+    con = duckdb.connect()
+    try:
+        # -0.000...00k, the digit k (1 to 9) the 37th after the point
+        con.execute(
+            "COPY (SELECT range AS a, ('-0.' || repeat('0', 36) || (1 + range % 9)::VARCHAR)"
+            f"::DECIMAL(38,37) AS b FROM range(30)) TO '{path}'"
+        )
+    finally:
+        con.close()
+    monkeypatch.setattr(sources, "HOLD_FROM_ROWS", 0)
+    read = sources.read_columns(str(path), ["a", "b"])
+    assert isinstance(read.values, sources.HeldColumns)
+    found = _duck_measure.summarise(
+        read.values,
+        [("a", "number"), ("b", "number")],
+        levels=runner.DEFAULT_QUANTILE_LEVELS,
+        fractional_bits=16,
+        rule=disclosure.ACRO_DEFAULT,
+        means=["b"],
+    )
+    assert "a" in found and "b" not in found

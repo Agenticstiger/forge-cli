@@ -2438,16 +2438,20 @@ def _held_beside_related(
 ) -> List[sources.SourceColumns]:
     """*reads*, with each small read that a relationship joins to a read held in DuckDB held
     there too (:func:`fluid_build.profiler.sources.held_beside`), so that the relationship's
-    statistics are counted where both tables are held."""
+    statistics are counted where both tables are held. A read is small below the line a file's
+    read is held from (:data:`fluid_build.profiler.sources.HOLD_FROM_ROWS`): a larger one that
+    stays in Python (a CSV file's, a database table's) is not copied into DuckDB."""
+    line = sources.HOLD_FROM_ROWS
     at = {plan.expose_id: position for position, plan in enumerate(plans)}
     found = list(reads)
     for each in relationships:
         sides = (at.get(each.parent), at.get(each.child))
-        if None in sides:
+        if None in sides or line is None:
             continue
         for one, other in (sides, sides[::-1]):
             assert one is not None and other is not None
-            if isinstance(found[other].values, sources.HeldColumns):
+            small = found[one].row_count < line
+            if small and isinstance(found[other].values, sources.HeldColumns):
                 found[one] = sources.held_beside(found[one])
     return found
 
@@ -5491,7 +5495,7 @@ def _measured_where_held(
         return None
     by: Optional[Tuple[Any, Sequence[str]]] = None
     if statistic.grouping is None:
-        by = _registry_groups(declared, statistic, read.values, backend)
+        by = _registry_groups(declared, statistic, read.values, backend, read.decoded)
         if by is None:
             return None
     elif statistic.grouping.held is None:
@@ -5508,11 +5512,29 @@ def _measured_where_held(
     return measured
 
 
+def _held_levels(
+    held: sources.HeldColumns, name: str, levels: Sequence[str], refuse_null: bool
+) -> Optional[Tuple[Any, List[str]]]:
+    """The held groups of the levels of column *name*, and the levels some record holds, or
+    ``None`` wherever the registry would refuse a record of the column (a null it refuses, a
+    value none of its levels) or DuckDB cannot answer."""
+    try:
+        if refuse_null and _duck_measure.non_null(held, name) != _duck_measure.row_count(held):
+            return None
+        group = _duck_related.level_group(held, name, "category", levels)
+        if group is None:
+            return None
+        return group, group.present()
+    except Exception:  # noqa: BLE001 - anything DuckDB cannot answer is measured from rows
+        return None
+
+
 def _registry_groups(
     declared: DeclaredBlock,
     statistic: DeclaredStatistic,
     held: sources.HeldColumns,
     backend: StatisticsBackend,
+    decoded: Dict[Any, Any],
 ) -> Optional[Tuple[Any, Sequence[str]]]:
     """The held groups of a statistic the registry groups by a column of the block, and their
     keys as the registry lists them: the levels some record holds (every declared level when the
@@ -5526,15 +5548,12 @@ def _registry_groups(
     if found is None:
         return None
     name, levels, refuse_null, every = found
-    try:
-        if refuse_null and _duck_measure.non_null(held, name) != _duck_measure.row_count(held):
-            return None
-        group = _duck_related.level_group(held, name, "category", levels)
-        if group is None:
-            return None
-        present = group.present()
-    except Exception:  # noqa: BLE001 - anything DuckDB cannot answer is measured from rows
+    kept = ("held groups", name, tuple(levels), refuse_null)
+    if kept not in decoded:
+        decoded[kept] = _held_levels(held, name, levels, refuse_null)
+    if decoded[kept] is None:
         return None
+    group, present = decoded[kept]
     keys = sorted(set(present) | set(levels)) if every else sorted(present)
     return group, keys
 

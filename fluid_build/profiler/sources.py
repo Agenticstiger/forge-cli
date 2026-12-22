@@ -733,10 +733,12 @@ def held_beside(read: SourceColumns) -> SourceColumns:
         secure_duckdb_connect,
     )
 
-    con = secure_duckdb_connect(
-        ":memory:", allow=DuckDBAllowlist.none(), config={"threads": MEASURE_THREADS}
-    )
-
+    try:
+        con = secure_duckdb_connect(
+            ":memory:", allow=DuckDBAllowlist.none(), config={"threads": MEASURE_THREADS}
+        )
+    except Exception:  # noqa: BLE001 - kept in Python, as it was read
+        return read
     try:
         columns = ", ".join(
             f"unnest(?::{types[name]}[]) AS {_held_name(at)}" for at, name in enumerate(names)

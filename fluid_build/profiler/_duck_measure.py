@@ -18,9 +18,9 @@ the way the statistics registry reads them:
 
 A column outside those types, or whose values fall outside them, is not measured here: the
 caller measures it in Python, where the reader reads or refuses it as before. So is a column
-whose sums could leave DuckDB's 128-bit integers (``count * max|m| * 2^b`` at or above
-``2^126``): DuckDB raises on such an overflow, which would send every column of the table to
-Python.
+whose sums could leave DuckDB's 128-bit integers (``count * max|m| * 2^b``, or for a mean's
+residues ``count * 10^s``, at or above ``2^126``): DuckDB 2 raises on such an overflow, which
+would send every column of the table to Python, and DuckDB 1.5 wraps around without a word.
 
 A quantile is DuckDB's ``quantile_disc`` at a level ``k / 2^j``: there it is the
 ``ceil(level * n)``-th order statistic the registry takes (checked for every ``n`` up to 400 at
@@ -65,9 +65,19 @@ _INTEGERS = frozenset(
 )
 _DECIMAL = re.compile(r"DECIMAL\((\d+),(\d+)\)\Z")
 _TIMES = frozenset({"TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS", "TIMESTAMP_NS"})
-#: The sums below are formed in DuckDB's HUGEINT, which raises on an overflow; a column whose sums
-#: could reach this is measured in Python alone.
+#: The sums below are formed in DuckDB's HUGEINT. DuckDB 2 raises on an overflow, and DuckDB 1.5
+#: wraps around without a word, so a column whose sums could reach this is measured in Python.
 _SAFE = 2**126
+
+
+def sums_fit(count: int, largest: int, scale: int, fractional_bits: int, mean: bool) -> bool:
+    """Whether every sum over *count* values of at most *largest* in size (``|m|``, the whole
+    number ``x * 10^s``) stays below :data:`_SAFE`: the values', and for a ``mean/1`` their grid
+    points' (each at most ``|m| * 2^b``) and their residues' (each below ``10^s``)."""
+    if not mean:
+        return count * largest < _SAFE
+    return (count * largest) << fractional_bits < _SAFE and count * 10**scale < _SAFE
+
 
 #: How many columns one pair of queries measures. A query's working memory grows faster than its
 #: columns (a distinct count and the value lists of each, on every thread): measured on 200,000
@@ -319,8 +329,10 @@ def _second_pass(
         if plan.domain == "number" and first["count"]:
             # Every sum below is at most count * max|m| * 2^b in size: within HUGEINT's range
             # with room for its sign, or the column is measured in Python.
-            shift = fractional_bits if plan.name in means else 0
-            if (first["count"] * int(first["max_abs"])) << shift >= _SAFE:
+            mean = plan.name in means
+            if not sums_fit(
+                first["count"], int(first["max_abs"]), plan.scale, fractional_bits, mean
+            ):
                 continue
         at = len(projection)
         v = f"p{at}"
