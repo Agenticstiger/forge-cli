@@ -73,8 +73,10 @@ from itertools import combinations
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Dict,
     FrozenSet,
+    Iterator,
     List,
     Mapping,
     MutableMapping,
@@ -1204,9 +1206,47 @@ class _Sides:
         return self.relationship.child
 
 
-def _sides(stage: DateStage, relationship: "Relationship") -> _Sides:
-    from fluid_build.profiler import runner
+class _ReadWhenAsked(Sequence[Tuple[Any, ...]]):
+    """A table's keys, read by the registry the first time one is asked for."""
 
+    def __init__(self, read: Callable[[], Sequence[Tuple[Any, ...]]]) -> None:
+        self._read = read
+        self._keys: Optional[Sequence[Tuple[Any, ...]]] = None
+
+    def _found(self) -> Sequence[Tuple[Any, ...]]:
+        if self._keys is None:
+            self._keys = self._read()
+        return self._keys
+
+    def __getitem__(self, at: Any) -> Any:
+        return self._found()[at]
+
+    def __iter__(self) -> Iterator[Tuple[Any, ...]]:
+        return iter(self._found())
+
+    def __len__(self) -> int:
+        return len(self._found())
+
+
+def _side_keys(
+    stage: DateStage, expose_id: str, columns: Sequence[str]
+) -> Sequence[Tuple[Any, ...]]:
+    """Each row's key over *columns* of one table, as the registry reads it.
+
+    Read now, where a value the registry refuses refuses the profile, unless the records are held
+    in DuckDB with every key part of a type and of values it reads exactly
+    (:func:`fluid_build.profiler._duck_related.exact_keys`): no part can be refused there, so
+    the keys are read only if the dates or the exposure ask for them.
+    """
+    from fluid_build.profiler import _duck_related, runner
+
+    table = stage.by_expose[expose_id]
+    if _duck_related.exact_keys(table[1].values, columns, table[0]):
+        return _ReadWhenAsked(partial(runner._keys, table, columns, stage.backend))
+    return runner._keys(table, columns, stage.backend)
+
+
+def _sides(stage: DateStage, relationship: "Relationship") -> _Sides:
     parent_id, child_id = relationship.parent, relationship.child
     parent_plan, parent_read = stage.by_expose[parent_id]
     child_plan, child_read = stage.by_expose[child_id]
@@ -1214,8 +1254,8 @@ def _sides(stage: DateStage, relationship: "Relationship") -> _Sides:
         relationship,
         table_dates(stage.shared, parent_plan, parent_read, stage.backend),
         table_dates(stage.shared, child_plan, child_read, stage.backend),
-        runner._keys(stage.by_expose[parent_id], relationship.parent_columns, stage.backend),
-        runner._keys(stage.by_expose[child_id], relationship.child_columns, stage.backend),
+        _side_keys(stage, parent_id, relationship.parent_columns),
+        _side_keys(stage, child_id, relationship.child_columns),
         f"{child_id}({', '.join(relationship.child_columns)}) to {parent_id}",
     )
 
