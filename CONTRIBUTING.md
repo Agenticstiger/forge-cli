@@ -49,7 +49,7 @@ All PRs to `main` must pass these checks before merge:
 | **Lint & Format** | `ruff check` + `black --check` (Python 3.12) |
 | **Test Matrix** | `pytest` on Python 3.10, 3.11, 3.12, 3.13, 3.14 (randomized order) |
 | **DuckDB Integration** | Full `fluid init → validate → plan` end-to-end against the local DuckDB provider — runs on every PR including from forks (free, no secrets). See [`docs/INTEGRATION_TESTING.md`](docs/INTEGRATION_TESTING.md). |
-| **Coverage Gates** | Core 80%, local providers 50%, cloud providers 20% (Python 3.12) |
+| **Coverage Gates** | Core 80%, staged forge modules 80%, local providers 50%, cloud providers 20% (Python 3.14) |
 | **Security Scan** | `bandit` with medium severity threshold |
 | **Build Smoke Test** | Wheel build + install verification |
 | **License Headers** | All maintained `.py` files except `examples/**` must carry the two-line header, `# Copyright 2025 Agentics Transformation Limited` and `# SPDX-License-Identifier: Apache-2.0` |
@@ -218,11 +218,12 @@ When you add a **new** user-facing error, complete this checklist:
 
 ### Coverage Gates
 
-CI enforces a **three-tier coverage strategy**:
+CI enforces four coverage gates, on Python 3.14:
 
 | Gate | Threshold | What's included |
 |------|-----------|-----------------|
 | **Core framework** | 80% | All `fluid_build/` except providers and `provider_action_executor.py` |
+| **Staged forge modules** | 80% | `fluid_build/copilot/` and `fluid_build/forge_datamodel/`, except the deprecated scaffold and conceptual agents, the Postgres store backend, and the Snowflake dumper and profiler |
 | **Local providers** | 50% | Providers that don't need cloud credentials (local, catalogs, ODCS, etc.) |
 | **Cloud providers** | 20% | Providers requiring cloud credentials (AWS, GCP, Snowflake, etc.) |
 
@@ -236,6 +237,14 @@ pytest --cov=fluid_build --cov-report=term-missing -q
 coverage report --fail-under=80 \
   --omit="fluid_build/providers/*,fluid_build/cli/provider_action_executor.py"
 ```
+
+### Known failures
+
+Mark a known failure `@pytest.mark.xfail(reason=...)` and say in the reason what
+has to change before the mark comes off. xfail is strict here
+(`xfail_strict = true`), so a test that starts passing fails the run and its
+mark comes off in the same change. `tests/test_no_non_strict_xfail.py` rejects
+`strict=False`.
 
 ### Tests that run `tofu`
 

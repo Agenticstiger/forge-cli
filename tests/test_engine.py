@@ -811,49 +811,62 @@ async def test_concurrent_calls_do_not_cross_contaminate_output(tmp_path, monkey
 @pytest.mark.asyncio
 @pytest.mark.xfail(
     reason=(
-        "Phase 1 limit: asyncio.to_thread dispatches to a thread, and "
-        "Python threads cannot be cancelled. The awaiter sees "
-        "CancelledError but the underlying stage keeps running. This "
-        "test documents the broken behaviour as an XFAIL until Phase 2 "
-        "adds a proper CancellationToken mechanism."
+        "cancelling apply does not stop the stage: asyncio.to_thread runs it "
+        "on a thread, which Python cannot cancel, so the awaiter sees "
+        "CancelledError while the stage keeps running. Remove this mark when "
+        "cancelling apply stops the stage."
     ),
-    strict=False,
+    raises=AssertionError,
+    strict=True,
 )
 async def test_apply_cancellation_stops_underlying_work(tmp_path, monkeypatch):
-    """Document the cancellation gap. When this test stops xfailing,
-    cancellation has been fixed — flip strict to True or remove the
-    xfail and update the test to assert the stage was cancelled."""
+    """Document the cancellation gap. The mark is strict, so when this test
+    starts passing, cancellation has been fixed: remove the mark."""
     import asyncio as _asyncio
+    import threading
     import time
 
     contract = tmp_path / "c.fluid.yaml"
     contract.write_text("apiVersion: fluid.dev/v1\nkind: DataContract\n")
 
+    started = threading.Event()
+    release = threading.Event()
     work_done = {"completed": False}
 
     def fake_run(ns, logger):
-        # Simulate a long-running apply.
-        time.sleep(0.5)
+        started.set()
+        # A long-running apply: it goes on only after the cancel below, so it
+        # cannot finish first on a slow machine.
+        release.wait(10)
         work_done["completed"] = True
         return 0
 
     monkeypatch.setattr("fluid_build.cli.apply.run", fake_run)
 
     task = _asyncio.create_task(engine.apply(contract))
-    await _asyncio.sleep(0.05)
+    # Cancel only once the stage runs: a cancel that lands before the thread
+    # picks the stage up stops it from ever starting, and the test would pass
+    # without testing anything. The strict mark would turn that into a failure.
+    deadline = time.monotonic() + 5.0
+    while not started.is_set() and time.monotonic() < deadline:
+        await _asyncio.sleep(0.01)
+    if not started.is_set():
+        # Not the known gap: pytest.fail is outside raises=, so this is a failure.
+        pytest.fail("the stage never started")
     task.cancel()
     with pytest.raises(_asyncio.CancelledError):
         await task
+    release.set()
 
-    # Wait for the underlying thread to finish before asserting — this
-    # is what makes the test XFAIL: the work completes despite cancellation.
-    await _asyncio.sleep(0.6)
-    # With cancellation working correctly, this would be False.
-    # Currently True because threads can't be cancelled.
-    assert work_done["completed"] is False, (
-        "Cancellation is now propagating to the underlying thread — "
-        "remove the xfail and update the docstring accordingly"
-    )
+    # Give the stage up to 5 s to finish. Today it always does, since a
+    # thread cannot be cancelled, so the assertion fails as the mark expects.
+    # A fixed sleep here let a slow machine pass the test by luck.
+    deadline = time.monotonic() + 5.0
+    while not work_done["completed"] and time.monotonic() < deadline:
+        await _asyncio.sleep(0.05)
+    assert (
+        work_done["completed"] is False
+    ), "cancelling apply now stops the stage: remove the xfail mark and update the docstring"
 
 
 # ── Publish coverage (none existed before second-pass review) ─────────

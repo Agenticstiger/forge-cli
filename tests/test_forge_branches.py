@@ -170,11 +170,6 @@ class TestRunFunction:
 
 
 class TestLegacyBootstrapperRemoved:
-    @pytest.mark.xfail(
-        strict=False,
-        reason="create_legacy_bootstrapper deletion lands with cli/forge.py "
-        "rewrite in PR-7 (copilot UX). This pin will pass once that PR merges.",
-    )
     def test_create_legacy_bootstrapper_is_gone(self):
         """``create_legacy_bootstrapper`` was deleted along with the
         non-existent ``forge_legacy`` module it tried to import. The

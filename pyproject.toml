@@ -1184,6 +1184,9 @@ python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 addopts = "-v --tb=short --strict-markers --disable-warnings -m 'not live_llm and not agent_eval'"
+# An xfail is strict: a test that starts passing fails the run, so its mark
+# comes off. tests/test_no_non_strict_xfail.py rejects strict=False.
+xfail_strict = true
 # Backstop: bound any single test at 10 min (pytest-timeout, thread
 # method). If a test ever DEADLOCKS in isolation it then FAILS FAST with
 # a thread-stack dump of exactly where it's stuck, instead of silently

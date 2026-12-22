@@ -91,7 +91,7 @@ A V1 coverage gate at ≥80% lands in CI for
 `fluid_build/copilot/*` + `fluid_build/forge_datamodel/*` (excluding
 deprecated/optional modules — see
 `.github/workflows/ci.yml` for the full omit list). The pre-existing
-70% core gate is unchanged.
+70% core gate did not change in v1.0. It is 80% now.
 
 ### Banner auto-expiry
 

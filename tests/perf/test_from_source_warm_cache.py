@@ -33,8 +33,8 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Any, List
-from unittest.mock import MagicMock, patch
+from typing import Any, Callable, List
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -47,6 +47,13 @@ from fluid_build.copilot.catalog.models import (
 )
 from fluid_build.copilot.schemas.stage_outputs import StructuredOutputModel
 from fluid_build.copilot.store.backends.file import FileBackend
+from tests.perf._offline_stage import (  # noqa: F401  (no_outbound_network is a fixture)
+    OFFLINE_CAPABILITIES,
+    no_outbound_network,
+    slow_call_llm,
+)
+
+pytestmark = pytest.mark.usefixtures("no_outbound_network")
 
 # Same gate values as the general warm-cache test.
 _LLM_SLEEP_SECONDS = 0.1
@@ -59,6 +66,9 @@ class _StubOutput(StructuredOutputModel):
 
     name: str = "stub_from_catalog"
     technique: str = "data_vault_2"
+
+
+_STUB_REPLY = json.dumps(_StubOutput().model_dump(mode="json"))
 
 
 class _SlowStubAdapter:
@@ -112,26 +122,6 @@ class _SlowStubAdapter:
         return {"catalog_name": self.name}
 
 
-def _slow_llm_response_factory(sleep_seconds: float = _LLM_SLEEP_SECONDS):
-    def _post(*_args, **_kwargs):
-        time.sleep(sleep_seconds)
-        response = MagicMock()
-        response.raise_for_status.return_value = None
-        response.json.return_value = {
-            "choices": [
-                {
-                    "message": {
-                        "content": json.dumps(_StubOutput().model_dump(mode="json")),
-                    }
-                }
-            ],
-            "usage": {"prompt_tokens": 100, "completion_tokens": 50},
-        }
-        return response
-
-    return _post
-
-
 @pytest.fixture
 def perf_session(tmp_path: Path) -> StageSession:
     """Hermetic StageSession with a real FileBackend over tmp_path."""
@@ -146,6 +136,7 @@ def perf_session(tmp_path: Path) -> StageSession:
             api_key="test-key",
         ),
         active_provider="openai",
+        capability_matrix=dict(OFFLINE_CAPABILITIES),
     )
 
 
@@ -153,13 +144,15 @@ def _measure_pipeline(
     session: StageSession,
     *,
     adapter: _SlowStubAdapter,
+    call_llm: Callable[..., str] | None = None,
 ) -> float:
     """Single forward pass through the catalog → modeler → cache
     flow. Returns wall-clock seconds.
 
     Uses :class:`BaseStageAgent` directly with a per-test stage name
     so each test invocation gets its own cache namespace
-    (``llm/perf_from_source_test``)."""
+    (``llm/perf_from_source_test``). ``call_llm`` replaces the default
+    stub, for a caller that counts the calls."""
     agent = BaseStageAgent(stage="perf_from_source_test", tier="balanced")
 
     # Step 1 — catalog adapter dispatch (the part that's NEW for V1.5).
@@ -169,7 +162,10 @@ def _measure_pipeline(
     prompt_blob = json.dumps([t.model_dump(mode="json") for t in full_tables], sort_keys=True)
 
     # Step 2 — staged LLM call (cached on warm runs).
-    with patch("httpx.post", side_effect=_slow_llm_response_factory()):
+    with patch(
+        "fluid_build.llm.providers.call_llm",
+        call_llm or slow_call_llm(_STUB_REPLY, _LLM_SLEEP_SECONDS),
+    ):
         start = time.perf_counter()
         agent.call(
             session,
@@ -181,12 +177,6 @@ def _measure_pipeline(
     return elapsed
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="Stubs LLM at the httpx layer; litellm (core dep via PR-7) bypasses "
-    "httpx with its own transport. Cache behaviour is still covered by unit "
-    "tests; this latency test needs a rewrite for the litellm path.",
-)
 def test_warm_cache_reduces_from_source_latency(perf_session):
     """Cold run pays the LLM stub's full sleep; warm run hits the
     on-disk cache and skips the LLM. Catalog adapter dispatch
@@ -210,11 +200,6 @@ def test_warm_cache_reduces_from_source_latency(perf_session):
     )
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="Same fixture as test_warm_cache_reduces_from_source_latency — needs "
-    "a litellm-aware rewrite.",
-)
 def test_cache_key_stable_across_catalog_runs(perf_session):
     """Two consecutive runs with identical catalog state must produce
     the same cache key — otherwise the warm-cache test would never
@@ -224,11 +209,12 @@ def test_cache_key_stable_across_catalog_runs(perf_session):
     # Run twice; second invocation should hit cache (no LLM call).
     _measure_pipeline(perf_session, adapter=adapter)
 
-    with patch("httpx.post") as mock_post:
-        # If the cache hit, httpx.post is NOT called.
-        _measure_pipeline(perf_session, adapter=adapter)
-        assert mock_post.call_count == 0, (
-            f"warm-pass made {mock_post.call_count} HTTP call(s); cache miss "
-            f"means the from-source cache key is non-deterministic across "
-            f"identical catalog reads."
-        )
+    # The counting stub goes in through the helper: the helper patches
+    # call_llm itself, so a patch around it would never see a call.
+    counting = Mock(side_effect=slow_call_llm(_STUB_REPLY, 0))
+    _measure_pipeline(perf_session, adapter=adapter, call_llm=counting)
+    assert counting.call_count == 0, (
+        f"warm-pass made {counting.call_count} LLM call(s); cache miss "
+        f"means the from-source cache key is non-deterministic across "
+        f"identical catalog reads."
+    )

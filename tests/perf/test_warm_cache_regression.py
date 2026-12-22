@@ -17,14 +17,15 @@ plumbing — would no longer be caught by the existing test suite.
 
 This test is **hermetic**: no real LLM, no network, no clock-walltime
 sensitivity. It uses ``unittest.mock.patch`` to substitute
-``httpx.post`` with a stub that:
+``fluid_build.llm.providers.call_llm`` (which a stage call goes through
+when streaming is off) with a stub that:
 
 * Sleeps a fixed ``_SLEEP_SECONDS`` per call (100 ms by default).
-* Returns a canned OpenAI-compat JSON envelope that parses cleanly
-  through every provider's ``extract_text`` and the Pydantic
+* Returns the JSON text of a ``_StubOutput``, which parses cleanly
+  through ``safe_json_parse`` and the Pydantic
   ``output_schema.model_validate`` path.
 
-The cold-run time is dominated by the stub sleep (one HTTP call →
+The cold-run time is dominated by the stub sleep (one LLM call →
 ~100 ms). The warm-run time is the cache-read path (one filesystem
 JSON open → sub-millisecond). The ratio is therefore overwhelming
 (>99% reduction in practice); the 70% gate is a deliberately loose
@@ -42,7 +43,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -51,6 +52,13 @@ from fluid_build.copilot.agents.base import BaseStageAgent, StageSession
 from fluid_build.copilot.schemas.stage_outputs import StructuredOutputModel
 from fluid_build.copilot.store.backends.file import FileBackend
 from fluid_build.copilot.store.backends.null import NullBackend
+from tests.perf._offline_stage import (  # noqa: F401  (no_outbound_network is a fixture)
+    OFFLINE_CAPABILITIES,
+    no_outbound_network,
+    slow_call_llm,
+)
+
+pytestmark = pytest.mark.usefixtures("no_outbound_network")
 
 # How long the stubbed network call sleeps. 100 ms is well above
 # filesystem-cache-read latency (sub-ms) so the cold/warm gap is huge
@@ -67,39 +75,14 @@ class _StubOutput(StructuredOutputModel):
     technique: str = "dimensional"
 
 
-def _slow_response_factory(sleep_seconds: float = _SLEEP_SECONDS):
-    """Return a function that simulates one slow HTTP call.
-
-    Sleeps for ``sleep_seconds`` then returns a MagicMock shaped like
-    an ``httpx.Response`` whose ``.json()`` matches the OpenAI Chat
-    Completions envelope. The Pydantic content is ``_StubOutput``
-    serialized as JSON inside ``choices[0].message.content`` so
-    ``extract_text`` + ``safe_json_parse`` + ``model_validate``
-    round-trip cleanly without a real provider.
-    """
-
-    def _post(*_args, **_kwargs):
-        time.sleep(sleep_seconds)
-        response = MagicMock()
-        response.raise_for_status.return_value = None
-        response.json.return_value = {
-            "choices": [
-                {
-                    "message": {
-                        "content": json.dumps(_StubOutput().model_dump(mode="json")),
-                    }
-                }
-            ],
-            "usage": {"prompt_tokens": 1, "output_tokens": 1, "total_tokens": 2},
-        }
-        return response
-
-    return _post
+#: What the stubbed ``call_llm`` returns: the JSON text of a ``_StubOutput``, so
+#: ``safe_json_parse`` and ``model_validate`` round-trip it without a provider.
+_STUB_REPLY = json.dumps(_StubOutput().model_dump(mode="json"))
 
 
 def _build_session(store, *, no_cache: bool = False) -> StageSession:
     """Construct a session whose ``llm_config`` points at a fake
-    OpenAI endpoint — the stubbed ``httpx.post`` swallows the URL."""
+    OpenAI endpoint: the stubbed ``call_llm`` never uses the URL."""
     config = LlmConfig(
         provider="openai",
         model="gpt-4.1-mini",
@@ -111,6 +94,7 @@ def _build_session(store, *, no_cache: bool = False) -> StageSession:
         llm_config=config,
         active_provider="openai",
         no_cache=no_cache,
+        capability_matrix=dict(OFFLINE_CAPABILITIES),
     )
 
 
@@ -119,13 +103,6 @@ def _build_session(store, *, no_cache: bool = False) -> StageSession:
 # ---------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="Tests mock httpx.AsyncClient.post but litellm (now a core dep "
-    "via PR-7) bypasses httpx with its own transport. Cache behaviour is "
-    "still pinned by the unit tests in tests/copilot/; this latency-target "
-    "test needs a rewrite to mock at the litellm layer instead.",
-)
 class TestWarmCacheLatencyReduction:
     def test_warm_run_meets_70_pct_reduction_target(self, tmp_path: Path) -> None:
         """The headline pin: a second invocation against the same
@@ -141,8 +118,8 @@ class TestWarmCacheLatencyReduction:
         agent = BaseStageAgent(stage="logical", tier="balanced")
 
         with patch(
-            "fluid_build.copilot.agents.base.httpx.post",
-            side_effect=_slow_response_factory(),
+            "fluid_build.llm.providers.call_llm",
+            side_effect=slow_call_llm(_STUB_REPLY, _SLEEP_SECONDS),
         ):
             # Cold cache run
             cold_start = time.perf_counter()
@@ -183,7 +160,7 @@ class TestWarmCacheLatencyReduction:
 
     def test_warm_call_does_not_hit_network(self, tmp_path: Path) -> None:
         """Stricter complement to the timing pin: count actual
-        ``httpx.post`` invocations. The warm call must make zero —
+        ``call_llm`` invocations. The warm call must make zero,
         otherwise the time-based gate is hiding a regression where
         the cache hits but ALSO the network is being called."""
         store = FileBackend(root=tmp_path, workspace_root=tmp_path)
@@ -191,9 +168,9 @@ class TestWarmCacheLatencyReduction:
         agent = BaseStageAgent(stage="logical", tier="balanced")
 
         with patch(
-            "fluid_build.copilot.agents.base.httpx.post",
-            side_effect=_slow_response_factory(sleep_seconds=0.0),
-        ) as mock_post:
+            "fluid_build.llm.providers.call_llm",
+            side_effect=slow_call_llm(_STUB_REPLY, 0.0),
+        ) as mock_llm:
             # Cold (1 call)
             agent.call(
                 session,
@@ -201,7 +178,7 @@ class TestWarmCacheLatencyReduction:
                 user_prompt="user",
                 output_schema=_StubOutput,
             )
-            assert mock_post.call_count == 1
+            assert mock_llm.call_count == 1
             # Warm (no additional calls)
             agent.call(
                 session,
@@ -209,10 +186,10 @@ class TestWarmCacheLatencyReduction:
                 user_prompt="user",
                 output_schema=_StubOutput,
             )
-            assert mock_post.call_count == 1, (
+            assert mock_llm.call_count == 1, (
                 f"expected exactly one network call (cold only); "
-                f"warm cache should short-circuit before httpx.post. "
-                f"got {mock_post.call_count} total calls."
+                f"warm cache should short-circuit before call_llm. "
+                f"got {mock_llm.call_count} total calls."
             )
 
     def test_no_cache_session_always_hits_network(self, tmp_path: Path) -> None:
@@ -226,9 +203,9 @@ class TestWarmCacheLatencyReduction:
         agent = BaseStageAgent(stage="logical", tier="balanced")
 
         with patch(
-            "fluid_build.copilot.agents.base.httpx.post",
-            side_effect=_slow_response_factory(sleep_seconds=0.0),
-        ) as mock_post:
+            "fluid_build.llm.providers.call_llm",
+            side_effect=slow_call_llm(_STUB_REPLY, 0.0),
+        ) as mock_llm:
             agent.call(
                 session,
                 system_prompt="s",
@@ -242,8 +219,8 @@ class TestWarmCacheLatencyReduction:
                 output_schema=_StubOutput,
             )
             assert (
-                mock_post.call_count == 2
-            ), "no_cache=True must skip cache reads/writes — both calls must reach httpx.post."
+                mock_llm.call_count == 2
+            ), "no_cache=True must skip cache reads/writes, so both calls must reach call_llm."
 
     def test_null_backend_session_always_hits_network(self, tmp_path: Path) -> None:
         """``NullBackend`` is the documented "no-op store" — every
@@ -255,9 +232,9 @@ class TestWarmCacheLatencyReduction:
         agent = BaseStageAgent(stage="logical", tier="balanced")
 
         with patch(
-            "fluid_build.copilot.agents.base.httpx.post",
-            side_effect=_slow_response_factory(sleep_seconds=0.0),
-        ) as mock_post:
+            "fluid_build.llm.providers.call_llm",
+            side_effect=slow_call_llm(_STUB_REPLY, 0.0),
+        ) as mock_llm:
             agent.call(
                 session,
                 system_prompt="s",
@@ -270,7 +247,7 @@ class TestWarmCacheLatencyReduction:
                 user_prompt="u",
                 output_schema=_StubOutput,
             )
-            assert mock_post.call_count == 2
+            assert mock_llm.call_count == 2
 
     def test_distinct_prompts_do_not_collide(self, tmp_path: Path) -> None:
         """Cache-key derivation must include the prompt; two distinct
@@ -283,9 +260,9 @@ class TestWarmCacheLatencyReduction:
         agent = BaseStageAgent(stage="logical", tier="balanced")
 
         with patch(
-            "fluid_build.copilot.agents.base.httpx.post",
-            side_effect=_slow_response_factory(sleep_seconds=0.0),
-        ) as mock_post:
+            "fluid_build.llm.providers.call_llm",
+            side_effect=slow_call_llm(_STUB_REPLY, 0.0),
+        ) as mock_llm:
             agent.call(
                 session,
                 system_prompt="A",
@@ -305,4 +282,4 @@ class TestWarmCacheLatencyReduction:
                 output_schema=_StubOutput,
             )
             # alpha cold, beta cold, alpha warm → exactly 2 calls.
-            assert mock_post.call_count == 2
+            assert mock_llm.call_count == 2

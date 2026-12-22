@@ -102,18 +102,15 @@ class TestCompositionConsumesShape:
 
 @pytest.mark.xfail(
     reason=(
-        "Plan 2.1 future extension: the composition pipeline should "
-        "auto-capture each upstream contract's bundleDigest into "
-        "``consumes[i].upstreamDigest`` and the upstream contract's "
-        "version into ``consumes[i].version``. Today the operator must "
-        "set these manually (and only the federation gate validates "
-        "them — for ``upstreamWorkspace``-tagged rows). When this "
-        "auto-capture lands, remove the xfail marker."
+        "composition does not write each upstream contract's bundleDigest into "
+        "consumes[i].upstreamDigest or its version into consumes[i].version; "
+        "the operator sets both by hand, and only the federation gate checks "
+        "them. Remove this mark when composition writes both."
     ),
-    strict=False,
+    strict=True,
 )
 class TestCompositionEmitsDigest:
-    """xfail until the auto-capture feature lands."""
+    """Pins that composition writes each upstream's digest and version into consumes."""
 
     def test_consumes_row_carries_upstream_digest(self):
         from fluid_build.forge_datamodel.from_data_products.pipeline import (
