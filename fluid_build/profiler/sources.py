@@ -667,27 +667,34 @@ class HeldColumns(Mapping[str, List[Any]]):
         :data:`_MOVED_TYPES`). They are bound as parameters, never written into SQL. Returns the
         name of the table, whose columns are ``m0``, ``m1``, ...; it lives as long as the read.
         """
-        if len(types) != len(lists) or not types:
-            raise ValueError("one type for each column, and at least one column")
-        refused = [kind for kind in types if kind not in _MOVED_TYPES]
-        if refused:
-            raise ValueError(f"no relation of type {refused[0]!r} is held")
-        from fluid_build.providers._duckdb_sandbox import confine_connection_sql
-
-        self._owner.check_open()
-        name = self._owner.next_moved()
-        columns = ", ".join(f"unnest(?::{kind}[]) AS m{at}" for at, kind in enumerate(types))
-        sql = f"CREATE TEMP TABLE {name} AS SELECT {columns}"
-        confine_connection_sql(self._owner.con, sql)
-        try:
-            self._owner.con.execute(sql, [list(values) for values in lists])
-        except Exception as exc:  # noqa: BLE001 - as a read's failure: it can depend on a record
-            raise _read_error(exc, self._subject) from None
-        return name
+        return _hold_moved(self._owner, self._subject, types, lists)
 
     def close(self) -> None:
         """Close the connection now. A column already in Python stays; no other can be asked."""
         self._owner.close()
+
+
+def _hold_moved(
+    owner: "_Owner", subject: str, types: Sequence[str], lists: Sequence[Sequence[Any]]
+) -> str:
+    """:meth:`HeldColumns.hold_rows` on the read's connection, held by *owner*."""
+    if len(types) != len(lists) or not types:
+        raise ValueError("one type for each column, and at least one column")
+    refused = [kind for kind in types if kind not in _MOVED_TYPES]
+    if refused:
+        raise ValueError(f"no relation of type {refused[0]!r} is held")
+    from fluid_build.providers._duckdb_sandbox import confine_connection_sql
+
+    owner.check_open()
+    name = owner.next_moved()
+    columns = ", ".join(f"unnest(?::{kind}[]) AS m{at}" for at, kind in enumerate(types))
+    sql = f"CREATE TEMP TABLE {name} AS SELECT {columns}"
+    confine_connection_sql(owner.con, sql)
+    try:
+        owner.con.execute(sql, [list(values) for values in lists])
+    except Exception as exc:  # noqa: BLE001 - as a read's failure: it can depend on a record
+        raise _read_error(exc, subject) from None
+    return name
 
 
 def _held_name(at: int) -> str:

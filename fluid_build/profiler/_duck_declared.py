@@ -23,6 +23,7 @@ A quantile's witness is the ``ceil(level * k)``-th smallest (``quantile_disc`` a
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from fractions import Fraction
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -58,10 +59,9 @@ def measure_declared(
             wanted.append((position, statistic, reading))
     if not wanted:
         return {}
-    if rule is None or listed is None:
-        wanted = [each for each in wanted if each[2].kind != "mean"]
+    means = None if rule is None or listed is None else _Means(rule, listed)
     try:
-        return _measured(held, block, backend, wanted, rule, listed)
+        return _measured(held, block, backend, wanted, means)
     except Exception:  # noqa: BLE001 - anything DuckDB cannot answer is measured from rows
         return {}
 
@@ -97,14 +97,20 @@ class _Column:
         return not (reading.hi is not None and Fraction(self.high, unit) > reading.hi)
 
 
-def _measured(
-    held: Any,
-    block: Any,
-    backend: Any,
-    wanted: Sequence[Tuple[int, Any, Any]],
-    rule: Any = None,
-    listed: Optional[Callable[[Any], Any]] = None,
-) -> Dict[int, Any]:
+@dataclass(frozen=True)
+class _Means:
+    """What a ``mean/1`` counted here needs: the disclosure rule whose shapes its check reads, and
+    what measures a statistic from rows, should anything read its values."""
+
+    rule: Any
+    listed: Callable[[Any], Any]
+
+
+def _planned(
+    held: Any, wanted: Sequence[Tuple[int, Any, Any]]
+) -> Tuple[Dict[str, _Column], Dict[str, Any], List[Tuple[int, Any, Any, str]]]:
+    """The number and timestamp columns, the category columns, and each statistic DuckDB can read
+    its column for, with that column's name."""
     columns: Dict[str, _Column] = {}
     categories: Dict[str, Any] = {}
     ordered: List[Tuple[int, Any, Any, str]] = []
@@ -120,6 +126,17 @@ def _measured(
         elif name not in columns:
             columns[name] = _Column(plan)
         ordered.append((position, statistic, reading, name))
+    return columns, categories, ordered
+
+
+def _measured(
+    held: Any,
+    block: Any,
+    backend: Any,
+    wanted: Sequence[Tuple[int, Any, Any]],
+    means: Optional[_Means] = None,
+) -> Dict[int, Any]:
+    columns, categories, ordered = _planned(held, wanted)
     _first_pass(held, list(columns.values()))
     counted = _counted_levels(held, categories)
     usable = [
@@ -131,25 +148,42 @@ def _measured(
     counts = _counts(held, usable, witnesses)
     found: Dict[int, Any] = {}
     for position, statistic, reading, name in ordered:
-        rows = None
         if reading.domain == "category":
             fields = _level_fields(reading, counted.get(name))
         elif not columns[name].usable(reading):
             fields = None
         elif reading.kind == "mean":
-            source = (
-                f"FROM (SELECT 0 AS g, {columns[name].plan.value} AS v FROM fluid_profile_read)"
-            )
-            means = _mean_groups(held, columns[name], reading, source, rule)
-            fields = None if means is None else means.get(0)
-            rows = partial(listed, statistic) if listed is not None else None
-            if means is not None and fields is None:
-                continue  # no record: measured from rows, as a group of none
+            if means is not None:
+                mean = _ungrouped_mean(
+                    held, block, backend, statistic, reading, columns[name], means
+                )
+                if mean is not None:
+                    found[position] = mean
+            continue
         else:
             fields = _fields(reading, columns[name], witnesses, counts, position)
         if fields is not None:
-            found[position] = backend.measured_from_counts(block, statistic, fields, rows)
+            found[position] = backend.measured_from_counts(block, statistic, fields)
     return found
+
+
+def _ungrouped_mean(
+    held: Any,
+    block: Any,
+    backend: Any,
+    statistic: Any,
+    reading: Any,
+    column: _Column,
+    means: _Means,
+) -> Optional[Any]:
+    """An ungrouped ``mean/1`` from its column's grid sums, or ``None`` to measure it from rows
+    (a column of no record, or sums past 128-bit integers)."""
+    source = f"FROM (SELECT 0 AS g, {column.plan.value} AS v FROM fluid_profile_read)"
+    found = _mean_groups(held, column, reading, source, means.rule)
+    fields = None if found is None else found.get(0)
+    if fields is None:
+        return None
+    return backend.measured_from_counts(block, statistic, fields, partial(means.listed, statistic))
 
 
 def _first_pass(held: Any, columns: Sequence[_Column]) -> None:

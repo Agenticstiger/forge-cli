@@ -31,9 +31,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, overload
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from fluid_build.profiler import _duck_declared, _duck_measure
+from fluid_build.profiler import _duck_declared, _duck_measure, _lazy
 
 __all__ = [
     "Children",
@@ -69,42 +69,15 @@ class HeldGroup:
         )
         return [self.labels[int(slot)] for (slot,) in rows]
 
-    def assigned(self) -> "Assigned":
+    def assigned(self) -> Sequence[Optional[str]]:
         """Each row's group key, or ``None``, in the read's order, brought into Python when asked."""
-        return Assigned(self)
-
-
-class Assigned(Sequence[Optional[str]]):
-    """The group key of each row of a :class:`HeldGroup`, fetched the first time one is asked."""
-
-    def __init__(self, group: HeldGroup) -> None:
-        self._group = group
-        self._keys: Optional[Tuple[Optional[str], ...]] = None
+        return _lazy.ReadWhenAsked(self._fetched)
 
     def _fetched(self) -> Tuple[Optional[str], ...]:
-        if self._keys is None:
-            group = self._group
-            rows = group.held.query(
-                f"SELECT {group.index} FROM {_TABLE}{group.joins} ORDER BY {_TABLE}.rowid"
-            )
-            labels = group.labels
-            self._keys = tuple(None if at is None else labels[int(at)] for (at,) in rows)
-        return self._keys
-
-    @overload
-    def __getitem__(self, at: int) -> Optional[str]: ...
-
-    @overload
-    def __getitem__(self, at: slice) -> Sequence[Optional[str]]: ...
-
-    def __getitem__(self, at: Any) -> Any:
-        return self._fetched()[at]
-
-    def __iter__(self) -> Iterator[Optional[str]]:
-        return iter(self._fetched())
-
-    def __len__(self) -> int:
-        return len(self._fetched())
+        rows = self.held.query(
+            f"SELECT {self.index} FROM {_TABLE}{self.joins} ORDER BY {_TABLE}.rowid"
+        )
+        return tuple(None if slot is None else self.labels[int(slot)] for (slot,) in rows)
 
 
 # ---------------------------------------------------------------------------
@@ -318,7 +291,7 @@ class Counted:
     unkeyed: int
 
     @property
-    def parents(self) -> int:
+    def parents(self) -> int:  # the parents of the group, null keys included
         return sum(self.cells)
 
 

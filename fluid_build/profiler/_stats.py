@@ -42,7 +42,6 @@ from typing import (
     Callable,
     Dict,
     FrozenSet,
-    Iterator,
     List,
     Mapping,
     Optional,
@@ -565,47 +564,6 @@ class MeasuredGroup:
     sums: Optional[Tuple[Any, Any, Any]] = field(default=None, compare=False)
 
 
-class _Deferred(Sequence[Any]):
-    """A mean group's values or grid points, measured from rows the first time they are read.
-
-    *listed* measures the whole statistic from rows (memoised by its caller); the group keyed
-    *key* (the records left out with *left_out*) gives the field *name*.
-    """
-
-    def __init__(
-        self, listed: Callable[[], "MeasuredStatistic"], key: str, name: str, left_out: bool
-    ) -> None:
-        self._listed = listed
-        self._key = key
-        self._name = name
-        self._left_out = left_out
-
-    def _found(self) -> Tuple[Any, ...]:
-        measured = self._listed()
-        if self._left_out:
-            if measured.left_out is None:
-                raise AssertionError("the records left out were counted where they are held")
-            group = measured.left_out
-        else:
-            group = next(each for each in measured.groups if each.key == self._key)
-        found: Tuple[Any, ...] = getattr(group, self._name)
-        return found
-
-    def __getitem__(self, at: Any) -> Any:
-        return self._found()[at]
-
-    def __iter__(self) -> Iterator[Any]:
-        return iter(self._found())
-
-    def __len__(self) -> int:
-        return len(self._found())
-
-    def __eq__(self, other: object) -> bool:
-        return tuple(self) == (tuple(other) if isinstance(other, Sequence) else other)
-
-    __hash__ = None  # type: ignore[assignment]
-
-
 @dataclass(frozen=True)
 class MeasuredStatistic:
     """A declared statistic over one table: its groups, and the rows no group holds.
@@ -1033,6 +991,26 @@ class _Statistic:
         state = self._definition.measure(group, values, self._parameters)
         spelled: Dict[str, Any] = state.to_document(self._definition.kind)
         return spelled
+
+
+def _held_reading_kind(statistic: DeclaredStatistic, keyed: bool) -> Optional[bool]:
+    """Whether a held read can measure *statistic* (:meth:`StatisticsBackend.declared_reading`):
+    ``None`` when it cannot, else whether the registry groups it by a column of its block
+    (``groupBy``), which it then reads beside the statistic's own."""
+    by_registry = keyed and statistic.grouping is None and statistic.group_by is not None
+    grouped = (
+        statistic.grouping is None and statistic.group_by is None
+        if keyed
+        else statistic.group_by is not None or statistic.grouping is not None
+    )
+    if (
+        grouped
+        or statistic.outside is not None
+        or statistic.kind not in ("marginalHistogram", "quantile", "levelHistogram", "mean")
+        or len(statistic.columns) != (2 if by_registry else 1)
+    ):
+        return None
+    return by_registry
 
 
 class _FluxStatsBackend:
@@ -1530,19 +1508,8 @@ class _FluxStatsBackend:
         *keyed*, the statistic is one the profiler groups (:attr:`DeclaredStatistic.grouping`,
         measured by :meth:`measure_keyed`) and how it reads its column in every group is given.
         """
-        # The registry's own groupBy (a column of the block) reads that column too.
-        by_registry = keyed and statistic.grouping is None and statistic.group_by is not None
-        grouped = (
-            statistic.grouping is None and statistic.group_by is None
-            if keyed
-            else statistic.group_by is not None or statistic.grouping is not None
-        )
-        if (
-            grouped
-            or statistic.outside is not None
-            or statistic.kind not in ("marginalHistogram", "quantile", "levelHistogram", "mean")
-            or len(statistic.columns) != (2 if by_registry else 1)
-        ):
+        by_registry = _held_reading_kind(statistic, keyed)
+        if by_registry is None:
             return None
         grammar = self._fidelity()
         parsed = block._block
@@ -1684,10 +1651,20 @@ class _FluxStatsBackend:
         if sums is not None:
             if listed is None:
                 raise ValueError("a mean counted where it is held needs its rows to fall back to")
+            from fluid_build.profiler._lazy import ReadWhenAsked
+
+            def listed_group() -> MeasuredGroup:
+                measured = listed()
+                if left_out:
+                    if measured.left_out is None:
+                        raise AssertionError("the records left out were counted where held")
+                    return measured.left_out
+                return next(each for each in measured.groups if each.key == key)
+
             return replace(
                 group,
-                values=_Deferred(listed, key, "values", left_out),  # type: ignore[arg-type]
-                encoded=_Deferred(listed, key, "encoded", left_out),  # type: ignore[arg-type]
+                values=ReadWhenAsked(lambda: listed_group().values),  # type: ignore[arg-type]
+                encoded=ReadWhenAsked(lambda: listed_group().encoded),  # type: ignore[arg-type]
                 sums=sums,
             )
         if statistic.kind in ("marginalHistogram", "levelHistogram"):

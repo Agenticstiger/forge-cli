@@ -5389,36 +5389,14 @@ def _declare_statistics(
         else {}
     )
     for position, statistic in enumerate(declared.statistics):
-        if position in held:
-            formed.append((statistic, held[position]))
-            continue
-        keyed = _measured_where_held(declared, statistic, read, backend, rule, listed)
-        if keyed is not None:
-            if keyed.groups:
-                formed.append((statistic, keyed))
-            else:
-                left_out.append((statistic.description, "no record forms a group of it"))
-            continue
-        which = (statistic.columns, statistic.outside is not None)
-        if which not in rows:
-            rows[which] = _statistic_rows(read, statistic)
-        try:
-            measured = _measure_declared(declared, statistic, rows[which], backend)
-        except MeasureRefused as exc:
-            if declared.every_declared_group:  # the block the contract's declarations give
-                raise ProfileError(
-                    "profile_record_outside_declared_domain",
-                    f"{statistic.description}: {exc}",
-                    {"written": "nothing", "next": _OUTSIDE_DECLARED_DOMAIN},
-                ) from None
-            raise ProfileError(
-                "profile_bundle_record_refused",
-                f"{statistic.description}: {exc}",
-                {
-                    "written": "nothing",
-                    "next": "the data and the fidelity block disagree: fix either, then profile",
-                },
-            ) from None
+        measured = held.get(position) or _measured_where_held(
+            declared, statistic, read, backend, rule, listed
+        )
+        if measured is None:
+            which = (statistic.columns, statistic.outside is not None)
+            if which not in rows:
+                rows[which] = _statistic_rows(read, statistic)
+            measured = _measured_from_rows(declared, statistic, rows[which], backend)
         if not measured.groups:
             left_out.append((statistic.description, "no record forms a group of it"))
             continue
@@ -5448,6 +5426,32 @@ def _declare_statistics(
         ):
             read.owners.note(statistic.description)
     return left_out
+
+
+def _measured_from_rows(
+    declared: DeclaredBlock,
+    statistic: DeclaredStatistic,
+    rows: Sequence[Mapping[str, Any]],
+    backend: StatisticsBackend,
+) -> MeasuredStatistic:
+    """*statistic* measured from *rows*; a record the block refuses refuses the profile."""
+    try:
+        return _measure_declared(declared, statistic, rows, backend)
+    except MeasureRefused as exc:
+        if declared.every_declared_group:  # the block the contract's declarations give
+            raise ProfileError(
+                "profile_record_outside_declared_domain",
+                f"{statistic.description}: {exc}",
+                {"written": "nothing", "next": _OUTSIDE_DECLARED_DOMAIN},
+            ) from None
+        raise ProfileError(
+            "profile_bundle_record_refused",
+            f"{statistic.description}: {exc}",
+            {
+                "written": "nothing",
+                "next": "the data and the fidelity block disagree: fix either, then profile",
+            },
+        ) from None
 
 
 def _measured_where_held(

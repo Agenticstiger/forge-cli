@@ -73,10 +73,8 @@ from itertools import combinations
 from typing import (
     TYPE_CHECKING,
     Any,
-    Callable,
     Dict,
     FrozenSet,
-    Iterator,
     List,
     Mapping,
     MutableMapping,
@@ -1206,28 +1204,6 @@ class _Sides:
         return self.relationship.child
 
 
-class _ReadWhenAsked(Sequence[Tuple[Any, ...]]):
-    """A table's keys, read by the registry the first time one is asked for."""
-
-    def __init__(self, read: Callable[[], Sequence[Tuple[Any, ...]]]) -> None:
-        self._read = read
-        self._keys: Optional[Sequence[Tuple[Any, ...]]] = None
-
-    def _found(self) -> Sequence[Tuple[Any, ...]]:
-        if self._keys is None:
-            self._keys = self._read()
-        return self._keys
-
-    def __getitem__(self, at: Any) -> Any:
-        return self._found()[at]
-
-    def __iter__(self) -> Iterator[Tuple[Any, ...]]:
-        return iter(self._found())
-
-    def __len__(self) -> int:
-        return len(self._found())
-
-
 def _side_keys(
     stage: DateStage, expose_id: str, columns: Sequence[str]
 ) -> Sequence[Tuple[Any, ...]]:
@@ -1238,11 +1214,11 @@ def _side_keys(
     (:func:`fluid_build.profiler._duck_related.exact_keys`): no part can be refused there, so
     the keys are read only if the dates or the exposure ask for them.
     """
-    from fluid_build.profiler import _duck_related, runner
+    from fluid_build.profiler import _duck_related, _lazy, runner
 
     table = stage.by_expose[expose_id]
     if _duck_related.exact_keys(table[1].values, columns, table[0]):
-        return _ReadWhenAsked(partial(runner._keys, table, columns, stage.backend))
+        return _lazy.ReadWhenAsked(partial(runner._keys, table, columns, stage.backend))
     return runner._keys(table, columns, stage.backend)
 
 
