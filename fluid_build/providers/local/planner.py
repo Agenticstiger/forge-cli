@@ -1310,6 +1310,50 @@ def local_iceberg_refused(contract: Mapping[str, Any]) -> List[Tuple[int, Mappin
     return [writes[index] for index, _problem in local_refusals([e for _, e in writes])]
 
 
+def local_iceberg_written_elsewhere(contract: Mapping[str, Any], expose: Mapping[str, Any]) -> str:
+    """Why this provider does not write ``expose``, a local binding of an Iceberg format, or ``""``
+    for any other binding and for an expose it writes (:func:`local_iceberg_exposes`).
+
+    A Spark build on ``runtime: local`` writes its table through a catalog, not to the file this
+    provider lands, so the checks that read the landed file (``fluid test``, ``fluid verify``)
+    have no file to read for it. The text names the engine of the builds outside the local writer
+    that write the expose. An expose written only by builds the local writer runs, or by no build,
+    is left to the binding: another engine may write its file.
+    """
+    from ...util.binding_paths import asks_local_provider_for_iceberg
+
+    if not asks_local_provider_for_iceberg(expose.get("binding")):
+        return ""
+    expose_id = get_expose_id(expose)
+    # A copy of an expose that carries only the ``id`` alias still names its original.
+    named = expose_id or expose.get("id")
+    try:
+        for _position, written in local_iceberg_exposes(contract):
+            if written is expose or (
+                named is not None and (get_expose_id(written) or written.get("id")) == named
+            ):
+                return ""
+        builds = contract.get("builds")
+        producers = builds_writing_expose(expose_id, builds if isinstance(builds, list) else [])
+        outside = [
+            build
+            for build in producers
+            if isinstance(build, Mapping)
+            and not (_writes_locally(build) or lands_local_file(build))
+        ]
+    except (TypeError, AttributeError, ValueError):
+        # A contract the schema refuses is reported by the checks that own it.
+        return ""
+    engines = sorted({_engine(build) or "unnamed" for build in outside})
+    if not engines:
+        # No build outside the local writer names it: the binding decides.
+        return ""
+    if engines == ["spark"]:
+        return "written by the Spark build through its catalog; forge reads no schema from it"
+    plural = "builds" if len(engines) > 1 else "build"
+    return f"written by the {' and '.join(engines)} {plural} outside the local writer; forge reads no schema from it"
+
+
 def _engine(build: Mapping[str, Any]) -> str:
     return str(get_build_engine(build) or "").strip().lower()
 
