@@ -68,6 +68,14 @@ NOT_OWNER_SCHEDULE = (
     "Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 6 : SQL access control "
     "error: Insufficient privileges to operate on table 'LOANS'."
 )
+#: A policy a table still uses, which the provider cannot drop to replace it: the drop's
+#: diagnostic carries no address, and the message sits in the summary.
+ATTACHED = {
+    "address": "",
+    "summary": "003531 (23001): SQL compilation error: Policy BRANCH_ONLY cannot be "
+    "dropped/replaced as it is associated with one or more entities.",
+    "detail": "",
+}
 #: An error no entry knows.
 OTHER = {
     "address": "snowflake_table.library_loans",
@@ -255,6 +263,16 @@ def test_the_same_error_on_the_table_gets_no_hint() -> None:
     assert _hints(on_table) == []
 
 
+def test_a_policy_in_use_with_no_address_gets_its_hint_through_the_chain() -> None:
+    """A diagnostic with no address still reaches every entry: the ones scoped by address
+    answer nothing, and the brownfield entry names the policy from the text."""
+    hint = snowflake_apply_hints.brownfield_hint(ATTACHED)
+    assert hint is not None and "The policy BRANCH_ONLY cannot be dropped" in hint
+    assert all(ENTRIES[name](ATTACHED) is None for name in ENTRIES if name != "brownfield")
+    assert _hints(ATTACHED) == [hint]
+    assert _hints(ATTACHED, RETENTION) == [hint, snowflake_retention.failure_hint(RETENTION)]
+
+
 def test_an_exact_duplicate_is_given_once() -> None:
     assert len(_hints(RETENTION, RETENTION)) == 1
     second = dict(RETENTION, address="snowflake_table.library_returns")
@@ -359,6 +377,17 @@ def test_a_failed_data_metric_function_step_shows_as_before_with_its_hint() -> N
         snowflake_quality.apply_failure_hint(QUALITY),
         snowflake_retention.failure_hint(RETENTION),
     ]
+
+
+def test_a_policy_in_use_with_no_address_shows_as_before_with_its_hint() -> None:
+    assert _added(_result(ATTACHED)) == [snowflake_apply_hints.brownfield_hint(ATTACHED)]
+
+
+def test_a_hook_without_the_keyword_gets_a_diagnostic_with_no_address_by_its_text() -> None:
+    plugin = _OldStyle()
+    err = engine._apply_failure(_result(ATTACHED), "/work", plugin)
+    assert plugin.calls == [("", ATTACHED["summary"])]
+    assert "old" in err.suggestions
 
 
 def test_a_failure_no_entry_knows_shows_as_before_with_no_hint() -> None:

@@ -309,11 +309,16 @@ def test_an_attached_policy_error_that_names_no_policy_and_has_no_address_gets_n
     "detail",
     [
         _DETAIL,
-        _NOT_VISIBLE,
         "003001 (42501): Insufficient privileges to operate on schema 'CIRC'",
         "",
     ],
-    ids=["already-exists", "not-visible", "privileges", "empty"],
+    ids=["already-exists", "privileges", "empty"],
 )
 def test_another_error_on_a_row_access_policy_gets_no_hint(detail: str) -> None:
     assert _hints(_POLICY, detail) == []
+
+
+def test_a_row_access_policy_the_role_cannot_see_gets_the_ownership_hint_alone() -> None:
+    (hint,) = _hints(_POLICY, _NOT_VISIBLE)
+    assert "cannot see it" in hint
+    assert "cannot be dropped" not in hint and "forge does not adopt" not in hint
