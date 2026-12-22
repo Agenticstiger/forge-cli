@@ -252,7 +252,13 @@ def test_a_relation_moved_beside_a_held_read_comes_back_exactly_and_in_order():
 
 @pytest.mark.parametrize(
     "kind, values",
-    [("HUGEINT", [2**64]), ("BIGINT", [True]), ("VARCHAR", [1]), ("BOOLEAN", [1])],
+    [
+        ("HUGEINT", [2**64]),
+        ("BIGINT", [True]),
+        ("VARCHAR", [1]),
+        ("VARCHAR", ["a\ud800b"]),  # a lone surrogate: no UTF-8 holds it
+        ("BOOLEAN", [1]),
+    ],
 )
 def test_a_value_that_does_not_fit_its_type_is_not_moved(kind, values):
     with pytest.raises(sources.NotMoved):

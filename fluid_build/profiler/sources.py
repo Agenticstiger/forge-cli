@@ -697,6 +697,17 @@ _MOVED_LAYOUT: Dict[str, Tuple[str, Any]] = {
 }
 
 
+def _utf8(value: Any) -> bool:
+    """Whether *value* is a string UTF-8 holds as it is: not one with a lone surrogate."""
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 class NotMoved(ValueError):
     """A value that does not fit the type it would be moved into DuckDB as: kept in Python."""
 
@@ -723,8 +734,8 @@ def _move(con: Any, table: str, columns: Sequence[Tuple[str, str, Sequence[Any]]
         dtype, filler = _MOVED_LAYOUT[kind]
         present = [value is not None for value in values]
         filled = [filler if value is None else value for value in values]
-        if kind == "VARCHAR" and not all(isinstance(value, str) for value in filled):
-            raise NotMoved("text moved into DuckDB is strings only")
+        if kind == "VARCHAR" and not all(_utf8(value) for value in filled):
+            raise NotMoved("text moved into DuckDB is strings that UTF-8 holds only")
         if kind == "BOOLEAN" and not all(isinstance(value, bool) for value in filled):
             raise NotMoved("booleans moved into DuckDB are booleans only")
         if dtype == "int64" and not all(
