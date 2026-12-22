@@ -191,6 +191,11 @@ def check_env_name(what: str, value: str) -> str:
             f"{what} {value!r} is not an environment name fluid publish --env accepts: "
             f"{ENV_NAME_RULE}"
         )
+    from fluid_build.preview_env import is_reserved_env, reserved_env_refusal
+
+    if is_reserved_env(value):
+        # Every stage reads a contract for FLUID_ENV, and pr-<number> is refused there.
+        raise ValueError(reserved_env_refusal(value, what))
     return value
 
 

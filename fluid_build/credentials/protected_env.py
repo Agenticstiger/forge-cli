@@ -1310,6 +1310,10 @@ NOT_PROCESS_ENV: FrozenSet[str] = frozenset(
         "FLUID_CONTRACT_NAME",
         "FLUID_DOMAIN",
         "FLUID_LAYER",
+        "FLUID_PREVIEW",
+        "FLUID_PREVIEW_EXPIRES_AT",
+        "FLUID_PREVIEW_PR",
+        "FLUID_PREVIEW_SOURCE",
         "FLUID_PRODUCT_TYPE",
         "FLUID_TEAM",
         # Snowflake masking and row-filter policy name prefixes

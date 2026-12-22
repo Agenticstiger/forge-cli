@@ -1,0 +1,63 @@
+### Added
+
+- **`fluid preview create|list|destroy|sweep` makes private Snowflake copies of a product,
+  one per pull request.** `create --pr <n> --from-env <env>` clones each schema the product
+  owns into a new TRANSIENT database `<SOURCE>__PR_<n>` (retention 0, tagged
+  `FLUID_PREVIEW`, `FLUID_PREVIEW_PR`, `FLUID_PREVIEW_SOURCE` and
+  `FLUID_PREVIEW_EXPIRES_AT` as it is created), revokes every grant the copy carries and
+  checks that none is left. A `--reviewer-role` then gets USAGE on the preview, and SELECT
+  only on the objects whose source it can already read and whose copy carries every policy of
+  the source, unchanged, so it reads what it reads on the source and no more: masks and row
+  filters are cloned and stay enforced. A `create` that fails after its first change revokes
+  again what the preview carries, USAGE on its database and schemas first, and reads it back.
+  Its error then says that only the running role can read the preview or, when a grant is left
+  or cannot be checked, names the preview that a role given access before may still read and
+  says to run `destroy`. The record, `.fluid/previews/<product>/pr-<n>.json`, says that the
+  privacy step failed. `create` refuses a contract that no longer binds a database or schema of
+  the pull request's earlier preview: run `destroy` first. `destroy` and `sweep --expired` drop a database
+  only when the guard holds, read live: the preview tags in the product's tag home, the
+  `<SOURCE>__PR_<n>` name, TRANSIENT, and not a source database. `create` refuses
+  ACCOUNTADMIN, ORGADMIN and SECURITYADMIN, and, unless `--allow-governance-role`, a role
+  with account-level APPLY MASKING POLICY, APPLY ROW ACCESS POLICY or APPLY TAG. It writes nothing
+  outside the preview: when the four preview tags are missing from the product's tag home,
+  it refuses and prints the `CREATE TAG` statements to run once. Plans, applies and builds
+  against a preview are not part of this release.
+
+### Upgrade notes
+
+- **Environment names of the form `pr-<number>` are reserved for previews; rename such an
+  environment.** An environment named `pr-<number>`, in any case and with or without an
+  overlay file of that name, including one passed by a tool that runs fluid, is refused by
+  every command that reads a contract for an environment, with `contract_env_reserved`, and
+  by `fluid generate ci --fluid-env-default`. Before, an `--env pr-7` with no overlay loaded
+  the base contract and the databases it binds.
+
+### Known issues
+
+- A preview clones the schemas the product owns. A product bound to a shared or pooled
+  database or schema cannot be previewed, and objects in schemas the contract does not bind
+  are not copied.
+- A product bound to a schema named PUBLIC cannot be previewed: every new database has one from
+  the start, so Snowflake refuses to clone the product's into it.
+- A cloned view, task or procedure keeps its text: one that names the source database reads
+  (or writes) the source. `create` lists the views that do. Tasks are cloned suspended.
+- A semantic view is cloned with its schema and still reads the source's tables, so a change made
+  in the preview does not show in it: `create` and `list` name it. Reviewers get no SELECT on it.
+  A grant another role holds on it stays on the copy and opens nothing without USAGE on the
+  preview.
+- The preview's copies of masking and row access policies are owned by the role that owns
+  them in the source. When that is the running role, `create` warns: that role could change
+  them in the preview.
+- External functions, and functions and procedures with an external access integration, are
+  cloned and still call the same endpoint; `create` lists them.
+- Without the preview's record (a fresh checkout), `create` cannot know of a preview database whose
+  source the contract no longer binds. That database keeps its grants until `destroy` or `sweep`
+  runs with a contract that still binds the source.
+- A role that owns the preview can read it too. When the running role holds such a role, `create`
+  does not count it in saying that only the running role can read the preview.
+- A preview is the source as it was when it was made. A policy or a grant changed on the
+  source afterwards is not followed: `create --reuse` checks again, and a reviewer keeps SELECT
+  only on objects whose copy still matches.
+- A reviewer gets no SELECT in a schema whose tags differ from its source's, nor at all when the
+  source database carries tags of its own: a tag-based policy that hangs on them would not apply
+  in the preview.
