@@ -42,10 +42,16 @@ _LOG = logging.getLogger("fluid.build_runners._state")
 MAX_RECORD_BYTES = 4 << 20
 
 
-def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
+def _atomic_write_json(
+    path: Path, payload: Dict[str, Any], *, default: Any = None, end: str = ""
+) -> None:
+    """Write ``payload`` beside ``path`` and move it into place, so a link at ``path`` is
+    replaced and never written through."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + f".tmp-{uuid.uuid4().hex}")
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    tmp.write_text(
+        json.dumps(payload, indent=2, sort_keys=True, default=default) + end, encoding="utf-8"
+    )
     os.replace(tmp, path)
 
 

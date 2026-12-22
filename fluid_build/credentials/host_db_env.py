@@ -119,7 +119,7 @@ def host_credential_env_suppressed(also: Tuple[str, ...] = ()) -> Iterator[None]
       window is open;
     * ``os.environ.copy()`` in another thread, which can race the pop and the
       restore (and raise ``KeyError``);
-    * an ``engine._run_sync_stage(env_snapshot=True)`` whose snapshot and
+    * an engine call (``engine._isolated_environment``) whose snapshot and
       restore overlap a window, which can delete the variables for good or
       bring them back inside the window;
     * same-thread windows that do not close in LIFO order, where the first to

@@ -259,6 +259,23 @@ class ValidationReport:
         return summary
 
 
+def _report_iceberg_written_elsewhere(
+    report: "ValidationReport", contract: Any, expose: Dict[str, Any], path: str
+) -> bool:
+    """Report a local Iceberg expose that another engine writes as not checked.
+
+    The local provider reads the file it lands. A table a Spark build writes through its catalog
+    has no such file, so looking for one would report the table as missing.
+    """
+    from ..providers.local.planner import local_iceberg_written_elsewhere
+
+    why = local_iceberg_written_elsewhere(contract, expose)
+    if why:
+        expose_id = expose.get("id") or expose.get("exposeId") or "unknown"
+        report.add_issue("info", "binding", f"Table not checked: {expose_id} is {why}", path)
+    return bool(why)
+
+
 class ContractValidator:
     """Validates FLUID contracts against actual deployed resources."""
 
@@ -600,7 +617,12 @@ class ContractValidator:
             from ..providers.local_validation import LocalValidationProvider
 
             self.validation_provider = LocalValidationProvider(
-                {"base_dir": base_dir, "env": self.env, "reference_scope": self._reference_scope()}
+                {
+                    "base_dir": base_dir,
+                    "env": self.env,
+                    "reference_scope": self._reference_scope(),
+                    "contract": self.contract,
+                }
             )
         elif self.provider_name == "databricks":
             if not DATABRICKS_VALIDATION_AVAILABLE:
@@ -1415,6 +1437,10 @@ class ContractValidator:
             props = {key: value for key, value in named.items() if value}
             return self._validate_bigquery_resource(expose, path, props)
         elif self.provider_name == "aws" and self._iceberg_outside_glue(expose, path):
+            return False
+        elif self.provider_name == "local" and _report_iceberg_written_elsewhere(
+            self.report, self.contract, expose, path
+        ):
             return False
         elif self.provider_name in ("snowflake", "aws", "local", "databricks"):
             return self._validate_generic_resource(expose, path)

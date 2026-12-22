@@ -501,3 +501,27 @@ class TestExecuteDbtBuildHook:
         assert records[0]["facets"]["tests_failed"] == 3
         names = {s["name"] for s in records[0]["streams"]}
         assert "test.acme.unique_orders_order_id.def456" in names
+
+
+def test_a_contract_id_that_is_not_a_valid_identifier_gets_no_run_record(tmp_path):
+    contract_dir = tmp_path / "ws"
+    contract_dir.mkdir()
+    (contract_dir / "orders.fluid.yaml").write_text(
+        "id: ../other\nbuilds:\n  - id: orders_build\n    engine: dbt\n", encoding="utf-8"
+    )
+    project_dir = contract_dir / "dbt"
+    project_dir.mkdir()
+    _write_run_results(project_dir, _load_fixture())
+    assert (
+        runner._persist_dbt_run_record(
+            {"id": "orders_build"},
+            project_dir,
+            contract_dir,
+            returncode=0,
+            started_at="s",
+            finished_at="f",
+            duration_seconds=0.0,
+        )
+        is None
+    )
+    assert not (contract_dir / ".fluid").exists()

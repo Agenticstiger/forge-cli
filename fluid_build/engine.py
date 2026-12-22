@@ -69,10 +69,22 @@ all-in-one summary.
    keeps running — possibly for hours against a real cloud. Callers
    must assume side-effects continue after ``CancelledError``.
 
-3. **``apply`` mutates ``os.environ``**: the CLI's apply stage loads
-   process-CWD dotenv files into the process environment. The engine
-   snapshots ``os.environ`` before the call and restores it after, but
-   this is only safe under ``_STAGE_LOCK`` — don't bypass it.
+3. **A call leaves ``os.environ`` as it found it**: a stage may load
+   the process-CWD dotenv files into the process environment, or add,
+   change or remove a name while it runs. Every wrapper, ``publish``
+   included, runs with python-dotenv's ``load_dotenv`` switched off, as
+   the command line does, takes a snapshot of ``os.environ`` before the
+   call and puts it back when the call ends, also when the call raises.
+   The lock serialises engine calls only, so a change a host thread or
+   task makes to ``os.environ`` while a call runs can be undone, and
+   python-dotenv's ``load_dotenv`` does nothing in the whole process
+   while a call runs, unless the operator exported the switch with a
+   value that leaves loading on (``publish`` awaits with both in place). A stage that
+   stops being awaited because of a timeout or a cancelled task keeps running
+   in its thread and restores when it ends; ``publish`` restores when it
+   is cancelled. A host changes ``os.environ`` between engine calls and,
+   after a timeout, once that stage has ended (taking ``_STAGE_LOCK``
+   waits for it).
 
 4. **Kwarg names are stable from this PR forward**: the engine surface
    is now a public API. Adding new optional kwargs is fine; renaming or
@@ -144,11 +156,11 @@ import logging
 import os
 import re
 import threading
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Callable, ClassVar, Mapping, Optional
+from typing import Any, Callable, ClassVar, Iterator, Mapping, Optional
 
 __all__ = [
     # Exceptions
@@ -257,16 +269,59 @@ def _truncate(text: str, limit: int = 200) -> str:
 # ``CancellationToken`` mechanism (Pulumi automation API style) is part of
 # Phase 2's pure-function refactor.
 #
-# Multi-tenant env mutation in apply()
+# Multi-tenant env mutation by a stage
 # ------------------------------------
 #
-# ``fluid_build.cli.apply.run`` calls ``hydrate_dotenv(<invocation dir>, ...)``
-# which writes the **process's** working-directory dotenv into ``os.environ``. In a
-# server consumer (CC backend) running multiple tenants' applies, this
-# would leak credentials across tenants. The engine's ``apply`` wrapper
-# snapshots ``os.environ`` before the call and restores it after — safe
-# under the process-wide lock above, racy if the lock is bypassed.
+# A stage such as ``fluid_build.cli.apply.run`` or ``fluid_build.cli.verify.run``
+# calls ``hydrate_dotenv(<invocation dir>, ...)``, which writes the **process's**
+# working-directory dotenv into ``os.environ``. In a server consumer running
+# multiple tenants' calls, that would carry one tenant's values into the next
+# call. Every engine call therefore runs inside :func:`_isolated_environment`,
+# which switches python-dotenv's loading off, takes a snapshot of ``os.environ``
+# first and puts it back at the end. The lock above serialises engine calls and
+# nothing else, so the restore can undo a change that a host thread makes to
+# ``os.environ`` while a stage runs.
 _STAGE_LOCK = threading.Lock()
+
+
+@contextmanager
+def _isolated_environment() -> Iterator[None]:
+    """Run one engine call with python-dotenv's loading off, then undo what the call did.
+
+    The call runs with the switch that stops ``load_dotenv`` on, as the command
+    line does, from its first line: a library the stage runs (dbt, litellm) cannot
+    read a project's ``.env`` without the protected-name filter. An operator's own
+    value for the switch is kept.
+
+    When the call ends, also when it raises, ``os.environ`` is exactly as it was when
+    the call began: names the call added are removed, and names it changed or
+    removed are put back. The restore works name by name, as ``pytest``'s
+    ``monkeypatch`` does, and never empties the mapping (``unittest.mock.patch.dict``
+    clears it and fills it again), so a reader in another thread never sees an
+    environment with nothing in it. What ``dotenv_store`` recorded about the call is
+    put back with it. A name the call took out on purpose is not put back: the store
+    token ``fluid ship`` hands a stage (``secrets._ship_token.TAKEN_NAMES``) is read
+    once and its pipe closed, and neither the token nor the number of the closed pipe
+    may return to an environment that later children inherit.
+
+    Use it inside :data:`_STAGE_LOCK`: it is not safe against another thread that
+    writes ``os.environ`` at the same time.
+    """
+    from fluid_build.credentials.dotenv_store import dotenv_loading_switched_off
+    from fluid_build.secrets._ship_token import TAKEN_NAMES
+
+    before = os.environ.copy()
+    try:
+        with dotenv_loading_switched_off():
+            yield
+    finally:
+        for name in set(os.environ) - set(before):
+            os.environ.pop(name, None)
+        for name, value in before.items():
+            if name in TAKEN_NAMES and name not in os.environ:
+                continue
+            if os.environ.get(name) != value:
+                os.environ[name] = value
 
 
 # ── Result types ──────────────────────────────────────────────────────
@@ -739,7 +794,6 @@ async def _run_sync_stage(
     ns: argparse.Namespace,
     result_cls: type[StageResult] = StageResult,
     *,
-    env_snapshot: bool = False,
     read_artifacts: Optional[Callable[[int, argparse.Namespace], dict[str, Any]]] = None,
     timeout: Optional[float] = None,
 ) -> StageResult:
@@ -763,13 +817,20 @@ async def _run_sync_stage(
     miss everything the stage emits through ``logger.info / .warning /
     .error``. The handler is detached in a ``finally`` so it doesn't leak.
 
-    Env snapshot
-    ------------
+    Environment
+    -----------
 
-    When ``env_snapshot=True`` (set by :func:`apply`), takes a snapshot of
-    ``os.environ`` before the call and restores it after. The ``apply``
-    stage mutates ``os.environ`` via ``hydrate_dotenv``; without this
-    restore, a tenant's dotenv leaks into subsequent calls.
+    Every stage runs inside :func:`_isolated_environment`: python-dotenv's
+    ``load_dotenv`` is switched off from the first line, as it is on the
+    command line, and ``os.environ`` is snapshotted before the call and put
+    back after it, also when the stage raises. A stage may load the working
+    directory's dotenv into ``os.environ`` (``verify`` and ``apply`` do, and so
+    does a credential lookup that reads the project's ``.env``); without the
+    restore, one call's values would be there for every later call. The lock
+    serialises engine calls only, so a change that a host thread makes to
+    ``os.environ`` while a stage runs can be undone. A call that stops
+    waiting (``timeout``, a cancelled task) is still running, and restores
+    when its stage ends.
 
     Artifact readback (race-free)
     -----------------------------
@@ -794,8 +855,11 @@ async def _run_sync_stage(
     When ``timeout`` is set, the stage call is bounded by
     ``asyncio.wait_for``. On timeout, the awaiter receives
     ``TimeoutError`` — but the underlying thread keeps running (Python
-    threads aren't cancellable, see module docstring). Use this as a
-    soft signal that something's stuck, not a hard kill.
+    threads aren't cancellable, see module docstring), so the stage's
+    changes to ``os.environ`` stay in place until it ends and are undone
+    then, together with any change the host made to ``os.environ`` in
+    between. Use this as a soft signal that something's stuck, not a hard
+    kill.
     """
     stdout_buf = io.StringIO()
     stderr_buf = io.StringIO()
@@ -815,11 +879,8 @@ async def _run_sync_stage(
         # Restored in the ``finally`` so we don't leave the logger noisy.
         previous_level = stage_logger.level
         stage_logger.setLevel(logging.DEBUG)
-        env_backup: dict[str, str] | None = None
-        if env_snapshot:
-            env_backup = os.environ.copy()
         try:
-            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+            with _isolated_environment(), redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
                 exit_code = stage_module.run(ns, engine_log)
                 # Run the readback INSIDE the lock+redirect so concurrent
                 # calls can't race on shared artifact paths (the
@@ -838,15 +899,6 @@ async def _run_sync_stage(
         finally:
             stage_logger.setLevel(previous_level)
             stage_logger.removeHandler(capture_handler)
-            if env_backup is not None:
-                # Restore env atomically: clear new keys the stage added
-                # then re-apply the snapshot.
-                added = set(os.environ) - set(env_backup)
-                for key in added:
-                    os.environ.pop(key, None)
-                for key, value in env_backup.items():
-                    if os.environ.get(key) != value:
-                        os.environ[key] = value
 
     def _locked_invoke() -> int:
         with _STAGE_LOCK:
@@ -1075,10 +1127,10 @@ async def apply(
 
     The wrapped ``cli.apply.run`` calls ``hydrate_dotenv(<invocation dir>, ...)``
     which writes the process working directory's dotenv into ``os.environ``. In a
-    multi-tenant server this would leak credentials across tenants. The
-    engine snapshots ``os.environ`` before the call and restores it on
-    exit — safe under the process-wide stage lock, racy if that lock is
-    bypassed (don't).
+    multi-tenant server this would carry one tenant's values into the next
+    call. Like every engine call, ``apply`` takes a snapshot of ``os.environ``
+    before the stage and puts it back when the call ends; see the module
+    docstring for the limit of that under concurrent host threads.
 
     Additional CLI flags (``--config-override``, ``--timeout``,
     ``--parallel-phases``, ``--notify``, ``--metrics-export``,
@@ -1119,7 +1171,6 @@ async def apply(
         _apply,
         ns,
         ApplyStageResult,
-        env_snapshot=True,
         timeout=timeout,
     )
 
@@ -1245,7 +1296,8 @@ async def publish(
     ``CancelledError`` propagates cleanly through this wrapper IF
     ``publish_contract`` itself observes cancellation in its inner
     awaits. Other wrappers (which dispatch via ``asyncio.to_thread``)
-    cannot be cancelled cleanly — see module docstring.
+    cannot be cancelled cleanly (see the module docstring). A cancelled publish
+    puts ``os.environ`` back at once; the module docstring has the rest.
     """
     from fluid_build.cli import publish as _publish
 
@@ -1256,12 +1308,12 @@ async def publish(
 
         config = FluidConfig()
 
-    # Note: publish does NOT acquire ``_STAGE_LOCK`` because it bypasses
-    # the to_thread dispatch and ``publish_contract`` is natively async.
+    # Note: publish skips the to_thread dispatch because ``publish_contract``
+    # is natively async, and it takes ``_STAGE_LOCK`` inside ``_do_publish``.
     # Concurrent publish calls in the same process would still hit the
     # stdout-redirect contamination issue, so we use a fd-scoped capture
     # via per-call buffers but document that concurrent publishes share
-    # process-global stdout/stderr.
+    # process-global stdout/stderr. The environment scope adds no await.
     stdout_buf = io.StringIO()
     stderr_buf = io.StringIO()
     stage_logger = logging.getLogger(_publish.__name__)
@@ -1272,7 +1324,7 @@ async def publish(
 
     async def _do_publish() -> Any:
         with _STAGE_LOCK:
-            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+            with _isolated_environment(), redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
                 return await _publish.publish_contract(
                     contract_path=Path(contract),
                     catalog_name=catalog or "default",

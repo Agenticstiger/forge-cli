@@ -245,9 +245,14 @@ def _json_name_clash(document: Any) -> Optional[Tuple[str, List[Any], str]]:
 def _json_name_clash_message(pointer: str, keys: List[Any], name: str) -> str:
     """Why ``--format json`` refuses a contract (:func:`_json_name_clash`), for stderr."""
     from ..util.excerpt import excerpt
+    from ..util.masked_values import mask_pointer
 
     written = " and ".join(excerpt(repr(k) if isinstance(k, str) else json.dumps(k)) for k in keys)
-    where = f"the mapping at JSON pointer '{excerpt(pointer)}'" if pointer else "the root mapping"
+    where = (
+        f"the mapping at JSON pointer '{excerpt(mask_pointer(pointer))}'"
+        if pointer
+        else "the root mapping"
+    )
     return (
         f"❌ --format json cannot write this contract: {where} has the keys {written}, "
         f"which JSON writes as one name, {excerpt(json.dumps(name))}; a reader keeps only "

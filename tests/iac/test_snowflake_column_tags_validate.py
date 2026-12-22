@@ -246,6 +246,8 @@ def test_the_bundled_snowflake_example_validates_clean_and_tags_its_lower_case_c
     )
     contract = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert validate_snowflake_tags(contract) == ([], [])
-    assert get_iac_plugin("snowflake").plan_notices(contract) == []
+    notices = get_iac_plugin("snowflake").plan_notices(contract)
+    # Its quality rule is attached as a data metric function, which the plan names too.
+    assert [n for n in notices if "data metric function" not in n] == []
     tagged = [name for columns in snowflake_tags.plan(contract).columns for name in columns]
     assert "CUSTOMER_ID" in tagged, tagged

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Any, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 from .. import packaging
 from ..base import UnsupportedBindingError
@@ -102,6 +102,13 @@ def identifier_problem(name: Any) -> Optional[str]:
     return None
 
 
+def quoted_path(*names: str) -> str:
+    """The import id the provider takes for a named object: each name between double quotes,
+    joined by dots (``"DB"."SCHEMA"."NAME"``). Each name must be one :func:`identifier_problem`
+    accepts, so none holds a double quote; a dot, a space or ``$`` is part of the name."""
+    return ".".join(f'"{name}"' for name in names)
+
+
 def _refusal(where: str, problem: str) -> UnsupportedBindingError:
     return UnsupportedBindingError(
         REFUSAL_KIND,
@@ -173,6 +180,22 @@ def _expose_names(
         yield f"{base}.icebergConfig.properties.{volume_key}", volume
 
 
+def _policy_names(contract: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
+    """``(where, name)`` of each masking and row access policy the contract names
+    (``security.policies``): the name is the contract author's text, written into a resource body
+    and, for a row access policy, into an import id. A policy the access declarations derive gets
+    a name of the module's making."""
+    security = contract.get("security") if isinstance(contract, Mapping) else None
+    policies = security.get("policies") if isinstance(security, Mapping) else None
+    if not isinstance(policies, Mapping):
+        return
+    for kind in ("masking", "row_access"):
+        entries = policies.get(kind)
+        for index, policy in enumerate(entries if isinstance(entries, (list, tuple)) else []):
+            if isinstance(policy, Mapping):
+                yield f"security.policies.{kind}[{index}].name", policy.get("name")
+
+
 def _action_names(actions: List[Any]) -> Iterator[Tuple[str, Any]]:
     for index, action in enumerate(actions):
         fields = _ACTION_NAMES.get(action.get("op")) if isinstance(action, Mapping) else None
@@ -186,23 +209,30 @@ def _action_names(actions: List[Any]) -> Iterator[Tuple[str, Any]]:
                 yield f"actions[{index}] ({action['op']}).after[{position}]", task
 
 
+def _refusals(names: Iterable[Tuple[str, Any]]) -> List[UnsupportedBindingError]:
+    """A refusal for each ``(where, name)`` whose name cannot be quoted; a name that is not set
+    is skipped."""
+    found: List[UnsupportedBindingError] = []
+    for where, name in names:
+        problem = identifier_problem(name) if name else None
+        if problem is not None:
+            found.append(_refusal(where, problem))
+    return found
+
+
 def identifier_findings(
     contract: Mapping[str, Any], actions: Any = ()
 ) -> List[UnsupportedBindingError]:
     """A refusal for each name the module writes that cannot be quoted: the database, schema,
     table or view of every Snowflake expose, the warehouse the module creates, an external
-    volume the binding names, and the names a planned stream, task, view, procedure or function
-    carries. A name that is not set is left to the binding-shape checks."""
+    volume the binding names, the masking and row access policies the contract names, and the
+    names a planned stream, task, view, procedure or function carries. A name that is not set
+    is left to the binding-shape checks."""
     found: List[UnsupportedBindingError] = []
     for index, exposure in _snowflake_exposes(contract):
-        for where, name in _expose_names(contract, index, exposure):
-            problem = identifier_problem(name) if name else None
-            if problem is not None:
-                found.append(_refusal(where, problem))
-    for where, name in _action_names(list(actions or ())):
-        problem = identifier_problem(name) if name else None
-        if problem is not None:
-            found.append(_refusal(where, problem))
+        found.extend(_refusals(_expose_names(contract, index, exposure)))
+    found.extend(_refusals(_policy_names(contract)))
+    found.extend(_refusals(_action_names(list(actions or ()))))
     return found
 
 

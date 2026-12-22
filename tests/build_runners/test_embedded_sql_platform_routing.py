@@ -205,3 +205,21 @@ class TestLocalPlatformIsUnchanged:
             )
         assert rc == 0
         sf_conn_cls.assert_not_called()
+
+
+class TestPrintedAsWritten:
+    """A line that quotes the build's SQL or platform prints it as written."""
+
+    def test_a_dry_run_shows_the_sql_with_its_brackets(self, tmp_path, capsys):
+        sql = "select a[1], '[bold]x[/]' from t"
+        assert (
+            _execute_embedded_sql_build(_build("snowflake", sql), _contract(), tmp_path, True) == 0
+        )
+        assert sql in capsys.readouterr().out
+
+    def test_a_platform_name_is_shown_with_its_control_characters_spelled(self, tmp_path, capsys):
+        platform = "x\x1b]8;;https://example.org\x07y"
+        assert _execute_embedded_sql_build(_build(platform), _contract(), tmp_path) == 1
+        out = capsys.readouterr().out
+        assert "\x1b" not in out
+        assert "x\\x1b]8;;https://example.org\\x07y" in out

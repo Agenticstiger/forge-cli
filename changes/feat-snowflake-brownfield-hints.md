@@ -1,0 +1,3 @@
+### Added
+
+- **An apply that stops because a Snowflake object of a type forge does not adopt already exists now says why, and the way on.** For a stream, masking policy, procedure, function, warehouse, external volume, Glue catalog integration or column masking policy, the failure names the object, says why forge does not adopt its type (the provider re-creates a stream after an import, which drops the changes it has not delivered, and replaces a masking policy, for example) and what to do next. Nothing is changed by forge. An object the applying role cannot see (Snowflake error 003041, "already exists, but current role has no privileges on it") gets no such advice, since adopting it would fail too.

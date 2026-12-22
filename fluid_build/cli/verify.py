@@ -1131,6 +1131,34 @@ def _object_error_text(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {text[:300]}"
 
 
+def _read_error_text(shown: str, text: str, file_path: Path, declared: str) -> str:
+    """The message for a failed read of a local file, with a URL password in the path masked.
+
+    A path declared as a URL is read by ``Path`` folded (``scheme:/user:password@host``), which no
+    mask reads as a URL, and the reader quotes it so: the declared spelling takes its place, and
+    wherever the text holds it, it reads as the masked path does. The declared ``user:password@``
+    segment is masked wherever else the text holds it. The segment goes whole, never the bare
+    password, so a short one cannot blank other words of the text. The rest of the reader's text,
+    and any path that is not a URL, is left as it is.
+    """
+    if "://" not in declared:
+        return f"DuckDB could not read {shown}: {text}"
+    from fluid_build.util.masked_values import mask_printed
+
+    masked = mask_printed(shown)
+    folded = str(file_path)
+    if folded != declared:
+        text = text.replace(folded, declared)
+    text = text.replace(declared, masked)
+    authority = declared.split("://", 1)[1]
+    for end in "/?#":
+        authority = authority.split(end, 1)[0]
+    userinfo, at, _ = authority.rpartition("@")
+    if at and ":" in userinfo:
+        text = text.replace(f"{userinfo}@", f"{userinfo.split(':', 1)[0]}:***REDACTED***@")
+    return f"DuckDB could not read {masked}: {text}"
+
+
 def _unpublished_table(
     expose_config: Dict[str, Any], anchor_dir: Optional[Path], *, needs_build: bool = False
 ) -> Optional[Dict[str, Any]]:
@@ -1192,6 +1220,22 @@ def _unpublishable_reason(contract: Dict[str, Any], expose_config: Dict[str, Any
         if expose is expose_config:
             return f"{why} {fix}"
     return ""
+
+
+def _no_verifier(
+    contract: Dict[str, Any], expose_config: Dict[str, Any], expose_name: str, format_type: str
+) -> Dict[str, Any]:
+    """The skipped result for an expose forge has no verifier for: a local Iceberg table another
+    engine writes (a Spark build, through its catalog) says why, any other names its format."""
+    from fluid_build.providers.local.planner import local_iceberg_written_elsewhere
+
+    why = local_iceberg_written_elsewhere(contract, expose_config)
+    return {
+        "status": "unsupported",
+        "error": (
+            f"Not checked: {expose_name} is {why}" if why else f"Unsupported format: {format_type}"
+        ),
+    }
 
 
 def _landed_by_a_runner(contract: Dict[str, Any], expose_config: Dict[str, Any]) -> bool:
@@ -1300,8 +1344,11 @@ def _verify_local_file(
     except Exception as exc:
         return {
             "status": "error",
-            "error": f"DuckDB could not read {shown}: "
-            + (_object_error_text(exc) if remote else str(exc)),
+            "error": (
+                f"DuckDB could not read {shown}: " + _object_error_text(exc)
+                if remote
+                else _read_error_text(shown, str(exc), file_path, file_path_str)
+            ),
             # An object read that failed does not say whether the object exists.
             "exists": None if remote else True,
             "path": shown,
@@ -1807,6 +1854,9 @@ _FINDINGS_DIMENSIONS = (
     ("row_access_policy", "\n   🔍 Row access policy (Snowflake rowFilters)"),
     ("tags", "\n   🔍 Attribution tags (Snowflake)"),
     ("covered_roles", "\n   🔍 Roles the masks and row filters cover (Snowflake session)"),
+    ("data_metric_functions", "\n   🔍 Data metric functions (Snowflake quality rules)"),
+    ("time_travel", "\n   🔍 Time Travel retention (Snowflake)"),
+    ("semantic_view", "\n   🔍 Semantic view (Snowflake semantics)"),
 )
 
 
@@ -2686,10 +2736,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             # ``error`` became fatal — a contract with, say, a kafka_topic
             # expose would have started failing `fluid verify` for a check that
             # was never attempted.
-            results[expose_name] = {
-                "status": "unsupported",
-                "error": f"Unsupported format: {format_type}",
-            }
+            results[expose_name] = _no_verifier(contract, expose_config, expose_name, format_type)
 
     # Display results with dimensional analysis
     match_count = 0

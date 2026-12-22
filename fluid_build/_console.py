@@ -347,6 +347,23 @@ def cprint_literal(text: Any, **kwargs: Any) -> None:
     cprint(_show_controls(_redact_error_str(text)), **kwargs)
 
 
+_LINE_BREAKS = {ord("\r"): "\\r", ord("\n"): "\\n"}
+
+
+def one_line(value: Any) -> str:
+    """``value`` as the text of a one-line field: a secret in it is masked, then a carriage
+    return or a line feed is spelled ``\\r`` or ``\\n``, so a contract value cannot start a
+    line of its own in the output.
+
+    Masking comes first: a keyword and its value split by a line break (``password`` then a
+    line feed then ``=...``) are one assignment to the masking patterns, and not once the
+    break is spelled out. For a name, an id, a path or a trigger type quoted inside a line.
+    Text that is meant to run over several lines (a SQL preview, an exception message) is not
+    passed through it.
+    """
+    return _redact_error_str(value).translate(_LINE_BREAKS)
+
+
 def info(msg: str) -> None:
     """Informational message (cyan prefix)."""
     cprint(f"[cyan]ℹ[/cyan]  {msg}")

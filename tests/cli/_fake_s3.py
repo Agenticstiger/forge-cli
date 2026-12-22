@@ -59,6 +59,8 @@ class FakeS3:
         #: Lock fields as some other store answers them: replace the mode, the retain-until
         #: date, or the default rule's period (``{"Days": True}``).
         self.head_lock: Dict[str, Any] = {}
+        #: A key's retain-until as a later change left it (a lock set, or shortened, by hand).
+        self.locks: Dict[str, datetime] = {}
         self.rule_period: Optional[Dict[str, Any]] = None
         #: What a write is stamped with (``LastModified``) and a default retention counted from:
         #: the real time, unless a test fixes it.
@@ -139,6 +141,8 @@ class FakeS3:
             until = modified + timedelta(days=days)
             head.update(ObjectLockMode=self.retention[0], ObjectLockRetainUntilDate=until)
             head.update(self.head_lock)
+            if Key in self.locks:
+                head["ObjectLockRetainUntilDate"] = self.locks[Key]
         return head
 
     def get_object(self, *, Bucket: str, Key: str, VersionId: str = "") -> Dict[str, Any]:
