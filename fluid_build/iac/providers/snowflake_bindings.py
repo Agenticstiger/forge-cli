@@ -5,11 +5,11 @@
 
 The Snowflake emitter reads a small part of ``exposes[].binding``: the database,
 schema and table of ``location``, the format (table, view, Iceberg table), and the
-``cluster_by`` and ``comment`` properties. Anything else a binding carries used to
-validate and then make no difference to the module: a table with no name wrote only
-its database and schema, a ``delta_table`` was created as a plain table, and a typed
-property such as ``change_tracking`` was dropped. This module says so, before
-``generate iac`` writes anything.
+``cluster_by``, ``comment`` and ``data_retention_time_in_days`` properties. Anything else
+a binding carries used to validate and then make no difference to the module: a table
+with no name wrote only its database and schema, a ``delta_table`` was created as a plain
+table, and a typed property such as ``change_tracking`` was dropped. This module says so,
+before ``generate iac`` writes anything.
 
 ``fluid validate`` reads :func:`binding_shape_findings`; the emitter calls
 :func:`refuse_binding_shape`. Both judge the same contract the same way.
@@ -54,8 +54,9 @@ _ICEBERG_LOCATION_KEYS = frozenset(
 )
 #: The names an older contract shape nests under ``location.properties``.
 _NESTED_NAME_KEYS = ("database", "schema", "table")
-#: ``binding.properties`` keys the module maps.
-_TABLE_PROPERTY_KEYS = ("cluster_by", "comment")
+#: ``binding.properties`` keys the module maps (``data_retention_time_in_days``:
+#: ``snowflake_retention.py``).
+_TABLE_PROPERTY_KEYS = ("cluster_by", "comment", "data_retention_time_in_days")
 #: ``binding.properties`` keys other commands read: the table ``fluid verify`` checks.
 _READ_PROPERTY_KEYS = frozenset({"table"}) | _CONNECTION_KEYS
 #: ``binding.icebergConfig.properties`` keys a Snowflake path reads: the volume override,
@@ -237,7 +238,9 @@ def _property_findings(
                 f"{label} sets {joined}. forge does not map {_them(names)} to the Snowflake "
                 f"table, so the table would be created without {_them(names)}.",
                 "Remove the key or fix its spelling. forge maps "
-                + " and ".join(_TABLE_PROPERTY_KEYS)
+                + ", ".join(_TABLE_PROPERTY_KEYS[:-1])
+                + " and "
+                + _TABLE_PROPERTY_KEYS[-1]
                 + ", and reads the connection settings "
                 + ", ".join(sorted(_CONNECTION_KEYS))
                 + ".",
@@ -265,6 +268,9 @@ def _property_findings(
                         "[LOAN_ID, BORROWED_ON].",
                     )
                 )
+    from .snowflake_retention import refusals as retention_refusals
+
+    refusals.extend(_refusal(*found) for found in retention_refusals(label, binding, fmt))
     return refusals
 
 

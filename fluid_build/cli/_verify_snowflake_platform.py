@@ -23,6 +23,11 @@ An expose that declares ``binding.location.region`` also gets a ``region`` dimen
 account's ``CURRENT_REGION()`` against the declared region, matched as the module's plan-time
 check matches it (:func:`fluid_build.iac.providers.snowflake_region.account_region_ids`), so a
 product moved to an account in another region is reported.
+
+An expose that declares ``binding.properties.data_retention_time_in_days`` gets a
+``time_travel`` dimension: the ``retention_time`` ``SHOW TABLES`` gives the table against the
+declared days (``iac/providers/snowflake_retention.py``). A build that recreated the table
+resets it, and a transient table keeps one day at most, so both are reported.
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ Query = Callable[..., Any]
 ICEBERG_DIMENSION = "iceberg"
 REGION_DIMENSION = "region"
 QUALITY_DIMENSION = "data_metric_functions"
+TIME_TRAVEL_DIMENSION = "time_travel"
 
 
 def _like_pattern(table: str) -> str:
@@ -47,9 +53,11 @@ def _like_pattern(table: str) -> str:
     return table.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _iceberg_rows(query: Query, database: str, schema: str, table: str) -> List[Mapping[str, Any]]:
-    """The ``SHOW ICEBERG TABLES`` row of ``table``: ``name``, ``external_volume_name``,
-    ``catalog_name`` and ``base_location``, as dicts.
+def _show_rows(
+    query: Query, objects: str, columns: Tuple[str, ...], database: str, schema: str, table: str
+) -> List[Mapping[str, Any]]:
+    """The row of ``table`` in ``SHOW <objects>`` of its schema, as a dict of ``columns``
+    (``name`` first).
 
     The columns are read by name through ``RESULT_SCAN`` of the SHOW, as a position in a SHOW
     result is not a contract.
@@ -58,25 +66,21 @@ def _iceberg_rows(query: Query, database: str, schema: str, table: str) -> List[
 
     scope = f'"{validate_ident(database)}"."{validate_ident(schema)}"'
     validate_ident(table)
-    query(
-        f"SHOW ICEBERG TABLES LIKE {quote_string_literal(_like_pattern(table))} IN SCHEMA {scope}"
-    )
+    query(f"SHOW {objects} LIKE {quote_string_literal(_like_pattern(table))} IN SCHEMA {scope}")
+    selected = ", ".join(f'"{column}"' for column in columns)
     rows = query(
-        'SELECT "name", "external_volume_name", "catalog_name", "base_location" '
-        'FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE "name" = %s',
+        f'SELECT {selected} FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE "name" = %s',
         [table],
     )
-    found = [
-        dict(
-            zip(
-                ("name", "external_volume_name", "catalog_name", "base_location"),
-                tuple(r),
-                strict=False,
-            )
-        )
-        for r in rows or []
-    ]
+    found = [dict(zip(columns, tuple(r), strict=False)) for r in rows or []]
     return [r for r in found if str(r["name"]) == table]
+
+
+def _iceberg_rows(query: Query, database: str, schema: str, table: str) -> List[Mapping[str, Any]]:
+    """The ``SHOW ICEBERG TABLES`` row of ``table``: ``name``, ``external_volume_name``,
+    ``catalog_name`` and ``base_location``, as dicts."""
+    columns = ("name", "external_volume_name", "catalog_name", "base_location")
+    return _show_rows(query, "ICEBERG TABLES", columns, database, schema, table)
 
 
 def iceberg_dimension(
@@ -144,6 +148,89 @@ def iceberg_dimension(
             fix="Run fluid apply, then rebuild the table",
         )
     return dimension
+
+
+def _days(count: int) -> str:
+    return f"{count} day" if count == 1 else f"{count} days"
+
+
+def time_travel_dimension(
+    query: Query, expose: Mapping[str, Any], database: str, schema: str, table: str
+) -> Optional[Dict[str, Any]]:
+    """The ``time_travel`` dimension of a Snowflake expose that declares
+    ``binding.properties.data_retention_time_in_days``, else ``None``.
+
+    A declaration ``fluid validate`` refuses (no whole number of days from 0 to 90, or set on a
+    table the module does not create) is an ``error`` dimension that names it, never a pass.
+    """
+    from fluid_build.iac.providers.snowflake_retention import PROPERTY, refusals
+
+    binding = expose.get("binding")
+    if not isinstance(binding, Mapping):
+        return None
+    properties = binding.get("properties")
+    if not isinstance(properties, Mapping) or properties.get(PROPERTY) is None:
+        return None
+    expose_id = expose.get("exposeId") or expose.get("id")
+    refused = refusals(f"exposes[{expose_id}]", binding, binding.get("format"))
+    if refused:
+        return {"status": "error", "message": refused[0][0]}
+    declared = int(properties[PROPERTY])
+    try:
+        columns = ("name", "kind", "retention_time")
+        rows = _show_rows(query, "TABLES", columns, database, schema, table)
+    except Exception as exc:  # noqa: BLE001 - the refusal is the result, its text is not shown
+        return {
+            "status": "error",
+            "message": f"could not read the Time Travel retention of {table}{_error_number(exc)}",
+        }
+    if not rows:
+        return {"status": "error", "message": f"SHOW TABLES does not list {table}"}
+    kind = str(rows[0]["kind"] or "").upper()
+    try:
+        actual = int(str(rows[0]["retention_time"]).strip())
+    except ValueError:
+        return {"status": "error", "message": f"SHOW TABLES gives no retention time for {table}"}
+    dimension: Dict[str, Any] = {"expected": declared, "actual": actual, "kind": kind}
+    if actual == declared:
+        dimension.update(
+            status="pass", message=f"{table} keeps {_days(actual)} of Time Travel history"
+        )
+    else:
+        dimension.update(_retention_difference(table, declared, actual, kind))
+    return dimension
+
+
+def _retention_difference(table: str, declared: int, actual: int, kind: str) -> Dict[str, Any]:
+    """What a failed ``time_travel`` dimension says: the two retentions, and the causes
+    ``SHOW TABLES`` points at (a transient table, an account minimum)."""
+    from fluid_build.iac.providers.snowflake_retention import PROPERTY
+
+    why: List[str] = []
+    fix = "Run fluid apply, which sets the declared retention again"
+    if kind == "TRANSIENT" and declared > 1:
+        why.append(
+            f"it is a transient table, which keeps 1 day at most, so {_days(declared)} "
+            "cannot hold"
+        )
+        fix = (
+            "Add +transient: false to the dbt model that builds it (a project fluid generate "
+            "transformation writes from now on has it), then run fluid apply --mode "
+            "amend-and-build; or declare 1 or less"
+        )
+    if actual > declared:
+        why.append(
+            "an account minimum (MIN_DATA_RETENTION_TIME_IN_DAYS) above the declared value "
+            "also raises it"
+        )
+    return {
+        "status": "fail",
+        "message": (
+            f"{table} keeps {_days(actual)} of Time Travel history, the contract declares "
+            f"{_days(declared)} (binding.properties.{PROPERTY})" + "".join(f"; {w}" for w in why)
+        ),
+        "fix": fix,
+    }
 
 
 def _error_number(exc: BaseException) -> str:
@@ -492,9 +579,9 @@ def for_expose(
     table: str,
 ) -> Dict[str, Dict[str, Any]]:
     """``{"iceberg": ...}`` for a Snowflake Iceberg expose, ``{"region": ...}`` for one that
-    declares a region and ``{"data_metric_functions": ...}`` for a table that gets them; ``{}``
-    for any other expose, or when the caller gave none (it verifies
-    the table's shape only)."""
+    declares a region, ``{"data_metric_functions": ...}`` for a table that gets them and
+    ``{"time_travel": ...}`` for one that declares a Time Travel retention; ``{}`` for any
+    other expose, or when the caller gave none (it verifies the table's shape only)."""
     if not expose:
         return {}
     found = {
@@ -503,6 +590,7 @@ def for_expose(
         ),
         REGION_DIMENSION: region_dimension(query, expose),
         QUALITY_DIMENSION: quality_dimension(query, expose, database, schema, table, contract),
+        TIME_TRAVEL_DIMENSION: time_travel_dimension(query, expose, database, schema, table),
     }
     out: Dict[str, Dict[str, Any]] = {}
     for name, dimension in found.items():
@@ -539,9 +627,11 @@ __all__ = [
     "ICEBERG_DIMENSION",
     "QUALITY_DIMENSION",
     "REGION_DIMENSION",
+    "TIME_TRAVEL_DIMENSION",
     "for_expose",
     "iceberg_dimension",
     "merge_into",
     "quality_dimension",
     "region_dimension",
+    "time_travel_dimension",
 ]
