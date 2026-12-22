@@ -56,6 +56,7 @@ from ..packaging import ContainerDecision, PackagingResolution, resolve_packagin
 from ..provider_match import is_cloud
 from ..versions import required_providers
 from . import (
+    snowflake_adoption,
     snowflake_apply_hints,
     snowflake_columns,
     snowflake_governance,
@@ -78,6 +79,15 @@ from .snowflake_platform import (
 )
 
 _logger = logging.getLogger(__name__)
+
+
+def _emit_warning(message: str, *args: Any) -> None:
+    """Log a warning of :meth:`SnowflakeIacPlugin.emit`, unless the module is being emitted only
+    to read its addresses (``snowflake_adoption.reading_addresses``), which would repeat it once
+    for each read."""
+    if not snowflake_adoption.is_reading_addresses():
+        _logger.warning(message, *args)
+
 
 _EMPTY_PROVIDER_CONFIG: List[str] = []
 
@@ -654,6 +664,11 @@ class SnowflakeIacPlugin:
         since then importing a table that does not exist fails instead of
         recording an empty one.
 
+        A planned task and a row access policy in a database and a schema the module
+        creates are read from what :meth:`emit` returns (:mod:`snowflake_adoption`, which
+        says what is left out and why), so neither gets a block when the product only
+        references its database or its schema.
+
         **REFERENCED containers are never import candidates** (RFC file 5).
         ``_adopt_existing`` runs on every apply; left ungated it would
         ``tofu import`` a platform-owned pool database into *this* product's
@@ -719,6 +734,10 @@ class SnowflakeIacPlugin:
                 else:
                     _add(f"snowflake_table.{tkey}", f'"{database}"."{schema}"."{table}"')
                     tagged.append(exposure)
+        # The task and row access policy in a database and a schema the module creates, at the
+        # addresses the emitter writes.
+        for address, resource_id in snowflake_adoption.imports_of(self.emit, contract, planned):
+            _add(address, resource_id)
         # A tag that already exists is adopted once its schema is in state.
         blocks.extend(
             snowflake_tags.import_blocks(contract, cid, schema_keys, tagged, bool(planned))
@@ -1154,11 +1173,13 @@ def _emit_snowflake(
 
     tbl_res = safe_ident(f"{cid}_{database}_{schema_name}_{table}")
 
+    # A table's comment holds nothing an address or an import id reads, and it dumps the whole
+    # contract: it is left out when the module is emitted only to read its addresses.
     table_comment = (
         _build_horizon_table_comment(
             contract, pool=placement.pool, description=properties.get("comment")
         )
-        if contract
+        if contract and not snowflake_adoption.is_reading_addresses()
         else ""
     )
 
@@ -1174,7 +1195,7 @@ def _emit_snowflake(
             # (dbt for a view-materialized model) owns view bodies; the same
             # rule already governs the ``views[]`` path — see
             # ``_emit_planned_view``, which skips a view with no ``query``.
-            _logger.warning(
+            _emit_warning(
                 "snowflake: expose view %s.%s.%s declares no view body — "
                 "not provisioned. Its definition belongs to the build engine "
                 "that materialises it (e.g. dbt); `fluid apply` only "
