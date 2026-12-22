@@ -50,7 +50,7 @@ import json
 import unicodedata
 import uuid
 import weakref
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -695,6 +695,61 @@ def _hold_moved(
     except Exception as exc:  # noqa: BLE001 - as a read's failure: it can depend on a record
         raise _read_error(exc, subject) from None
     return name
+
+
+def _listed_type(values: Sequence[Any]) -> Optional[str]:
+    """The DuckDB type that holds every one of *values* as it is, or ``None``: whole numbers,
+    text or booleans only, so a value comes back out exactly as it went in."""
+    present = [value for value in values if value is not None]
+    if not present or all(isinstance(value, str) for value in present):
+        return "VARCHAR"
+    if all(isinstance(value, bool) for value in present):
+        return "BOOLEAN"
+    if all(isinstance(value, int) and not isinstance(value, bool) for value in present) and all(
+        -(2**63) <= value < 2**63 for value in present
+    ):
+        return "BIGINT"
+    return None
+
+
+def held_beside(read: SourceColumns) -> SourceColumns:
+    """*read*, already in Python, held in DuckDB as well, or *read* itself.
+
+    For a small read that a relationship joins to a read held in DuckDB, so that the two are
+    counted there together. Held only when every column holds whole numbers, text or booleans
+    alone (what comes back out of DuckDB is then the very values that went in) and the read
+    declares no contributor: anything else stays as it is. Held on a connection of its own, as a
+    file's read is, with no file or network.
+    """
+    if isinstance(read.values, HeldColumns) or read.owners is not None:
+        return read
+    names = list(read.values)
+    if not names:
+        return read
+    types: Dict[str, str] = {}
+    for name in names:
+        found = _listed_type(read.values[name])
+        if found is None:
+            return read
+        types[name] = found
+    from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+
+    con = secure_duckdb_connect(
+        ":memory:", allow=DuckDBAllowlist.none(), config={"threads": MEASURE_THREADS}
+    )
+    try:
+        columns = ", ".join(
+            f"unnest(?::{types[name]}[]) AS {_held_name(at)}" for at, name in enumerate(names)
+        )
+        con.execute(
+            f"CREATE TEMP TABLE {_HELD} AS SELECT {columns}",
+            [list(read.values[name]) for name in names],
+        )
+    except Exception:  # noqa: BLE001 - kept in Python, as it was read
+        con.close()
+        return read
+    held = HeldColumns(con, names, types, read.description)
+    return replace(read, values=held)
 
 
 def _held_name(at: int) -> str:

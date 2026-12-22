@@ -1955,6 +1955,7 @@ def _profile_once(
                     hidden.held(read, plan.expose_id, extra),
                 )
             )
+    reads = _held_beside_related(reads, plans, relationships)
     spans, no_span = _date_spans(
         contract, plans, reads, blocks, held, _grouping_columns(request, relationships),
         asked, backend, rule, timings,
@@ -2428,6 +2429,27 @@ def _held(
     )
     values = {name: column for name, column in read.values.items() if name not in extra}
     return replace(read, values=values, owners=owners)
+
+
+def _held_beside_related(
+    reads: Sequence[sources.SourceColumns],
+    plans: Sequence[ExposePlan],
+    relationships: Sequence[Relationship],
+) -> List[sources.SourceColumns]:
+    """*reads*, with each small read that a relationship joins to a read held in DuckDB held
+    there too (:func:`fluid_build.profiler.sources.held_beside`), so that the relationship's
+    statistics are counted where both tables are held."""
+    at = {plan.expose_id: position for position, plan in enumerate(plans)}
+    found = list(reads)
+    for each in relationships:
+        sides = (at.get(each.parent), at.get(each.child))
+        if None in sides:
+            continue
+        for one, other in (sides, sides[::-1]):
+            assert one is not None and other is not None
+            if isinstance(found[other].values, sources.HeldColumns):
+                found[one] = sources.held_beside(found[one])
+    return found
 
 
 def _refuse_tier_asks(

@@ -24,7 +24,7 @@ pytest.importorskip("flux_stats.rank_correlation")
 
 from flux_stats.rank_correlation import kendall_s, spearman_a4  # noqa: E402
 
-from fluid_build.profiler import _duck_declared, _duck_ranks, _duck_related  # noqa: E402
+from fluid_build.profiler import _duck_declared, _duck_ranks, _duck_related, sources  # noqa: E402
 from tests.profiler import _duck_world as world  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -139,7 +139,8 @@ def test_a_record_the_contract_refuses_is_refused_alike(tmp_path, monkeypatch, c
     held = world.profile(monkeypatch, tmp_path, held=True)
     said_held = capsys.readouterr()
     assert listed.startswith("exit") and held == listed
-    assert said_held == said_listed
+    # what the profile says; stderr also carries a once-a-process note about the DuckDB release
+    assert said_held.out == said_listed.out
 
 
 @pytest.mark.parametrize("shape", ["plain", "nulls", "hall-nulls", "huge"])
@@ -156,3 +157,27 @@ def test_a_fidelity_block_held_writes_the_bytes_of_one_read_in_python(tmp_path, 
     if shape == "huge":
         # the grid sums of 'weight' would leave 128-bit integers: formed in Python
         assert {name for name, _ in spy.listed} == {"_mean_groups", "measure_grouped"}
+
+
+@pytest.mark.parametrize("shape", ["plain", "nulls", "orphans", "ties"])
+def test_a_small_read_beside_a_held_one_is_held_with_it(tmp_path, monkeypatch, shape):
+    """Only the visits are many enough to be held; the members and lockers a relationship joins
+    to them are held beside them, so their statistics are counted in DuckDB, with the bytes of a
+    profile read in Python."""
+    world.write_tables(tmp_path, members=240, seed=8, shape=shape)
+    world.write_contract(tmp_path)
+    listed = world.profile(monkeypatch, tmp_path, held=False)
+    held_beside = []
+    real = sources.held_beside
+
+    def holding(read):
+        found = real(read)
+        held_beside.append(isinstance(found.values, sources.HeldColumns))
+        return found
+
+    monkeypatch.setattr(sources, "held_beside", holding)
+    spy = _Spy(monkeypatch)
+    held = world.profile(monkeypatch, tmp_path, held=True, hold_from=300)
+    assert held == listed
+    assert held_beside and all(held_beside)
+    assert spy.counted["children"] == 2 and spy.counted["link_group"] == 2, spy.counted

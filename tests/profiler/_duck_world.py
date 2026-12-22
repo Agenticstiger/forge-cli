@@ -293,16 +293,18 @@ def argv(folder: Path, out: Path) -> List[str]:
     ]
 
 
-def profile(monkeypatch: Any, folder: Path, *, held: bool, name: Optional[str] = None) -> str:
-    """The document ``fluid profile`` writes, every read held in DuckDB or none, as text.
+def profile(monkeypatch: Any, folder: Path, *, held: bool, hold_from: Optional[int] = None) -> str:
+    """The document ``fluid profile`` writes, every read held in DuckDB or none, as text; with
+    *hold_from*, the reads of at least that many records are held and the others are not.
 
-    A refusal is returned as its exit code and output instead, so a refused profile compares too.
+    A refusal is returned as its exit code instead, so a refused profile compares too.
     """
     from fluid_build.cli import main
 
-    out = folder / f"{name or ('held' if held else 'listed')}.profile.json"
+    out = folder / f"{'held' if held else 'listed'}.profile.json"
+    threshold = (hold_from if hold_from is not None else 0) if held else None
     with monkeypatch.context() as patched:
-        patched.setattr(sources, "HOLD_FROM_ROWS", 0 if held else None)
+        patched.setattr(sources, "HOLD_FROM_ROWS", threshold)
         patched.chdir(folder)
         code = main(argv(folder, out))
     if code != 0 or not out.exists():
