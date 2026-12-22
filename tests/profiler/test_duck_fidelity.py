@@ -24,7 +24,7 @@ pytest.importorskip("flux_stats.rank_correlation")
 
 from flux_stats.rank_correlation import kendall_s, spearman_a4  # noqa: E402
 
-from fluid_build.profiler import _duck_ranks  # noqa: E402
+from fluid_build.profiler import _duck_declared, _duck_ranks, _duck_related  # noqa: E402
 from tests.profiler import _duck_world as world  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -54,20 +54,37 @@ def test_s_and_a4_from_cells_equal_the_registrys_over_random_data_sets():
         assert _duck_ranks.spearman_a4_cells(_cells(pairs)) == spearman_a4(pairs)
 
 
+#: What a held profile counts in DuckDB, each by the function that counts it.
+_COUNTED = (
+    (_duck_ranks, "pair_cells"),
+    (_duck_related, "level_group"),
+    (_duck_related, "bin_group"),
+    (_duck_related, "link_group"),
+    (_duck_related, "children"),
+    (_duck_declared, "measure_grouped"),
+    (_duck_declared, "_mean_groups"),
+)
+
+
 class _Spy:
-    """Which column pairs the held profile counted in DuckDB, and which it read in Python."""
+    """What the held profile counted in DuckDB, and what it formed in Python instead."""
 
     def __init__(self, monkeypatch: Any) -> None:
-        self.counted: List[tuple] = []
-        self.read: List[tuple] = []
-        real = _duck_ranks.pair_cells
+        self.counted: Counter = Counter()
+        self.listed: List[tuple] = []
+        for module, name in _COUNTED:
+            monkeypatch.setattr(module, name, self._spying(name, getattr(module, name)))
 
-        def spying(held, first, second, *args, **kwargs):
-            found = real(held, first, second, *args, **kwargs)
-            (self.read if found is None else self.counted).append((first, second))
+    def _spying(self, name: str, real: Any) -> Any:
+        def spying(*args: Any, **kwargs: Any) -> Any:
+            found = real(*args, **kwargs)
+            if found is None:
+                self.listed.append((name, args[1:3]))
+            else:
+                self.counted[name] += 1
             return found
 
-        monkeypatch.setattr(_duck_ranks, "pair_cells", spying)
+        return spying
 
 
 @pytest.mark.parametrize("shape", world.SHAPES)
@@ -79,12 +96,15 @@ def test_a_held_profile_writes_the_bytes_of_one_read_in_python(tmp_path, monkeyp
     held = world.profile(monkeypatch, tmp_path, held=True)
     assert not listed.startswith("exit"), listed
     assert held == listed
-    assert spy.counted, "the held profile counted no pair in DuckDB"
+    # a request's means are a column's metrics, not a fidelity block's: no grid sum here
+    assert set(spy.counted) == {name for _, name in _COUNTED} - {"_mean_groups"}, spy.counted
     if shape == "huge":
-        # grid points past 128-bit integers: read in Python, with the same bytes
-        assert all("big" in pair for pair in spy.read) and spy.read
+        # grid points past 128-bit integers: formed in Python, with the same bytes
+        assert spy.listed and all(
+            name == "pair_cells" and "big" in pair for name, pair in spy.listed
+        ), spy.listed
     else:
-        assert not spy.read
+        assert not spy.listed
 
 
 def test_the_pair_counts_leave_nothing_in_the_working_directory(tmp_path, monkeypatch):
@@ -94,3 +114,45 @@ def test_the_pair_counts_leave_nothing_in_the_working_directory(tmp_path, monkey
     before = sorted(path.name for path in work.iterdir())
     world.profile(monkeypatch, work, held=True)
     assert sorted(path.name for path in work.iterdir()) == before
+
+
+def test_keys_read_alike_only_in_python_are_counted_there(tmp_path, monkeypatch):
+    """A child key typed decimal(10,2) reaches a parent key typed INT where the registry reads the
+    two equal; DuckDB compares them at different scales, so they are counted in Python."""
+    world.write_tables(tmp_path, members=120, seed=4, shape=world.DECIMAL_KEYS)
+    world.write_contract(tmp_path, {"locker": {"member_id": "decimal(10,2)"}})
+    listed = world.profile(monkeypatch, tmp_path, held=False)
+    spy = _Spy(monkeypatch)
+    held = world.profile(monkeypatch, tmp_path, held=True)
+    assert not listed.startswith("exit"), listed
+    assert held == listed
+    assert ("children", ("locker",)) not in spy.counted
+    assert any(name in ("children", "link_group") for name, _ in spy.listed), spy.listed
+
+
+def test_a_record_the_contract_refuses_is_refused_alike(tmp_path, monkeypatch, capsys):
+    world.write_tables(tmp_path, members=120, seed=2, shape=world.REFUSED)
+    world.write_contract(tmp_path)
+    capsys.readouterr()
+    listed = world.profile(monkeypatch, tmp_path, held=False)
+    said_listed = capsys.readouterr()
+    held = world.profile(monkeypatch, tmp_path, held=True)
+    said_held = capsys.readouterr()
+    assert listed.startswith("exit") and held == listed
+    assert said_held == said_listed
+
+
+@pytest.mark.parametrize("shape", ["plain", "nulls", "hall-nulls", "huge"])
+def test_a_fidelity_block_held_writes_the_bytes_of_one_read_in_python(tmp_path, monkeypatch, shape):
+    """A Simulation's block: means (their grid sums), histograms and quantiles, ungrouped and
+    grouped by a column of the block, counted where the records are held."""
+    world.write_bundle(tmp_path, rows=360, seed=6, shape=shape)
+    listed = world.bundle_profile(monkeypatch, tmp_path, held=False)
+    spy = _Spy(monkeypatch)
+    held = world.bundle_profile(monkeypatch, tmp_path, held=True)
+    assert not listed.startswith("exit"), listed
+    assert held == listed
+    assert spy.counted["_mean_groups"] and spy.counted["measure_grouped"], spy.counted
+    if shape == "huge":
+        # the grid sums of 'weight' would leave 128-bit integers: formed in Python
+        assert {name for name, _ in spy.listed} == {"_mean_groups", "measure_grouped"}

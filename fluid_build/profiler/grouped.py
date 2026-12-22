@@ -51,6 +51,7 @@ __all__ = [
     "MOST_PAIR_COLUMNS",
     "assignment",
     "child_groupings",
+    "held_assignment",
     "histogram_of",
     "link_assignment",
     "pair_statistics",
@@ -153,8 +154,58 @@ def assignment(
     return tuple(placed)
 
 
+def held_assignment(
+    structure: DeclaredStatistic,
+    domain: str,
+    read: sources.SourceColumns,
+    *,
+    name: str,
+    fractional_bits: int,
+) -> Optional[Any]:
+    """:func:`assignment` as SQL over a read held in DuckDB, or ``None`` to form it in Python.
+
+    ``None`` too whenever :func:`assignment` would refuse a record, so that it does, naming it.
+    """
+    if not isinstance(read.values, sources.HeldColumns):
+        return None
+    from fluid_build.profiler import _duck_related
+
+    if structure.kind == "levelHistogram":
+        return _duck_related.level_group(read.values, name, domain, structure.shape["levels"])
+    return _duck_related.bin_group(
+        read.values, name, domain, structure.shape["bins"], fractional_bits
+    )
+
+
+def _assigned(
+    structure: DeclaredStatistic,
+    domain: str,
+    read: sources.SourceColumns,
+    *,
+    name: str,
+    backend: StatisticsBackend,
+    fractional_bits: int,
+) -> Tuple[Sequence[Optional[str]], Optional[Any]]:
+    """Each row's group by column *name*, and the same as SQL when the records are held."""
+    held = held_assignment(structure, domain, read, name=name, fractional_bits=fractional_bits)
+    if held is not None:
+        return held.assigned(), held
+    assigned = assignment(
+        structure,
+        domain,
+        read.values[name],
+        name=name,
+        backend=backend,
+        fractional_bits=fractional_bits,
+    )
+    return assigned, None
+
+
 def _grouping(
-    structure: DeclaredStatistic, column: str, assigned: Sequence[Optional[str]]
+    structure: DeclaredStatistic,
+    column: str,
+    assigned: Sequence[Optional[str]],
+    held: Optional[Any] = None,
 ) -> Grouping:
     """The :class:`Grouping` by *column*, whose public structure is *structure*."""
     if structure.kind == "levelHistogram":
@@ -163,7 +214,9 @@ def _grouping(
     else:
         document = {"groupByBins": {"column": column, "bins": list(structure.shape["bins"])}}
         form = "groupByBins"
-    return Grouping(form, document, _keys(structure), tuple(assigned))
+    if held is None:
+        assigned = tuple(assigned)
+    return Grouping(form, document, _keys(structure), assigned, held)
 
 
 def pair_statistics(
@@ -194,7 +247,7 @@ def pair_statistics(
         for name in listed[MOST_PAIR_COLUMNS:]
     ]
     used = listed[:MOST_PAIR_COLUMNS]
-    assigned: Dict[str, Tuple[Optional[str], ...]] = {}
+    assigned: Dict[str, Tuple[Sequence[Optional[str]], Optional[Any]]] = {}
     cells: Dict[str, int] = {}
     found: List[DeclaredStatistic] = []
     for position, first in enumerate(used):
@@ -221,16 +274,16 @@ def pair_statistics(
                 continue
             cells[first] = held_cells
             if second not in assigned:
-                assigned[second] = assignment(
+                assigned[second] = _assigned(
                     by,
                     domains[second],
-                    read.values[second],
+                    read,
                     name=second,
                     backend=backend,
                     fractional_bits=fractional_bits,
                 )
             found.append(
-                replace(base, group_by=second, grouping=_grouping(by, second, assigned[second]))
+                replace(base, group_by=second, grouping=_grouping(by, second, *assigned[second]))
             )
     return found, left_out
 
@@ -298,15 +351,15 @@ def parent_groupings(
         elif structure is None:
             left_out.append((what, f"{name}: {_NO_STRUCTURE}"))
         else:
-            assigned = assignment(
+            placed, held = _assigned(
                 structure,
                 domains[name],
-                read.values[name],
+                read,
                 name=name,
                 backend=backend,
                 fractional_bits=fractional_bits,
             )
-            found.append((name, _grouping(structure, name, assigned)))
+            found.append((name, _grouping(structure, name, placed, held)))
     return found, left_out
 
 
@@ -341,6 +394,7 @@ def child_groupings(
     parent_columns: Sequence[str],
     child_columns: Sequence[str],
     assigned: Sequence[Optional[str]],
+    held: Optional[Any] = None,
 ) -> DeclaredStatistic:
     """*structure*, the child column's histogram, grouped by *parent_column* through a link."""
     document = {
@@ -354,5 +408,11 @@ def child_groupings(
     return replace(
         structure,
         group_by=label,
-        grouping=Grouping("groupByLink", document, _keys(parent_structure), tuple(assigned)),
+        grouping=Grouping(
+            "groupByLink",
+            document,
+            _keys(parent_structure),
+            assigned if held is not None else tuple(assigned),
+            held,
+        ),
     )

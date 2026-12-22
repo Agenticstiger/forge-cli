@@ -523,6 +523,9 @@ HELD_AS_INSTANTS = frozenset({"DATE", "TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS"
 #: The name of the table a read is held in, on the read's own connection.
 _HELD = "fluid_profile_read"
 
+#: The types of a relation formed from another read and held beside this one: keys and counts.
+_MOVED_TYPES = frozenset({"BIGINT", "HUGEINT", "INTEGER", "VARCHAR", "BOOLEAN"})
+
 #: From how many records a Parquet file's read is held in DuckDB (:class:`HeldColumns`) and its
 #: columns measured there; ``None`` holds no read. A CSV file is never held: it is read as text,
 #: which DuckDB does not measure as the reader reads it. A smaller read runs as it always has: every column comes
@@ -653,6 +656,35 @@ class HeldColumns(Mapping[str, List[Any]]):
             raise _read_error(exc, self._subject) from None
         return rows
 
+    def same_records(self, other: object) -> bool:
+        """Whether *other* is a view of the same held records (:meth:`converting` makes more)."""
+        return isinstance(other, HeldColumns) and other._owner is self._owner
+
+    def hold_rows(self, types: Sequence[str], lists: Sequence[Sequence[Any]]) -> str:
+        """Hold a relation formed elsewhere (another read's counts) beside the held table.
+
+        *lists* are its columns, one list each, of equal length, typed *types* (each one of
+        :data:`_MOVED_TYPES`). They are bound as parameters, never written into SQL. Returns the
+        name of the table, whose columns are ``m0``, ``m1``, ...; it lives as long as the read.
+        """
+        if len(types) != len(lists) or not types:
+            raise ValueError("one type for each column, and at least one column")
+        refused = [kind for kind in types if kind not in _MOVED_TYPES]
+        if refused:
+            raise ValueError(f"no relation of type {refused[0]!r} is held")
+        from fluid_build.providers._duckdb_sandbox import confine_connection_sql
+
+        self._owner.check_open()
+        name = self._owner.next_moved()
+        columns = ", ".join(f"unnest(?::{kind}[]) AS m{at}" for at, kind in enumerate(types))
+        sql = f"CREATE TEMP TABLE {name} AS SELECT {columns}"
+        confine_connection_sql(self._owner.con, sql)
+        try:
+            self._owner.con.execute(sql, [list(values) for values in lists])
+        except Exception as exc:  # noqa: BLE001 - as a read's failure: it can depend on a record
+            raise _read_error(exc, self._subject) from None
+        return name
+
     def close(self) -> None:
         """Close the connection now. A column already in Python stays; no other can be asked."""
         self._owner.close()
@@ -683,6 +715,13 @@ class _Owner:
         self.con = con
         self._columns: Dict[str, List[Any]] = {}
         self._closer = weakref.finalize(self, _close_quietly, con)
+        self._moved = 0
+
+    def next_moved(self) -> str:
+        """The name of the next relation held beside the read (:meth:`HeldColumns.hold_rows`)."""
+        name = f"{_HELD}_moved_{self._moved}"
+        self._moved += 1
+        return name
 
     def cached(self, alias: str) -> Optional[List[Any]]:
         """The column held as *alias*, if it is in Python already."""

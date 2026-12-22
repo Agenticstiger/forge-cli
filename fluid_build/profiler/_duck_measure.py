@@ -40,7 +40,15 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from fluid_build.profiler import disclosure
 
-__all__ = ["ColumnSummary", "day_counts", "number_ends", "summarise", "unit_counts"]
+__all__ = [
+    "ColumnSummary",
+    "day_counts",
+    "non_null",
+    "row_count",
+    "number_ends",
+    "summarise",
+    "unit_counts",
+]
 
 _INTEGERS = frozenset(
     {
@@ -423,6 +431,24 @@ def _counter(held: Any, value: str) -> Callable[[int, int], int]:
         return int(found[0][0])
 
     return count_between
+
+
+def row_count(held: Any) -> int:
+    """The records of the held read."""
+    (count,) = held.query("SELECT count(*) FROM fluid_profile_read")[0]
+    return int(count)
+
+
+def non_null(held: Any, name: str) -> Optional[int]:
+    """The records whose value of column *name* is not null, or ``None`` to count them in
+    Python. A null is a null however the column is read, so any column held as it is counts."""
+    if held.converts(name) or name not in held.types:
+        return None
+    try:
+        (count,) = held.query(f"SELECT count({held.sql(name)}) FROM fluid_profile_read")[0]
+    except Exception:  # noqa: BLE001 - counted in Python instead
+        return None
+    return int(count)
 
 
 def number_ends(held: Any, name: str) -> Optional[Tuple[Optional[Fraction], Optional[Fraction]]]:

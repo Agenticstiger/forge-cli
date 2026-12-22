@@ -24,17 +24,26 @@ A quantile's witness is the ``ceil(level * k)``-th smallest (``quantile_disc`` a
 from __future__ import annotations
 
 from fractions import Fraction
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from functools import partial
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from fluid_build.profiler import _duck_measure
 
 __all__ = ["measure_declared"]
 
 
-def measure_declared(held: Any, block: Any, backend: Any) -> Dict[int, Any]:
+def measure_declared(
+    held: Any,
+    block: Any,
+    backend: Any,
+    rule: Any = None,
+    listed: Optional[Callable[[Any], Any]] = None,
+) -> Dict[int, Any]:
     """The statistics of *block* measured over the held read *held*, by their position.
 
-    A position missing from the result is measured from rows, as before.
+    A position missing from the result is measured from rows, as before. A ``mean/1`` is
+    measured here only with the disclosure *rule* its check reads the shapes of its sums for,
+    and *listed*, which measures a statistic from rows should anything read its values.
     """
     reading_of = getattr(backend, "declared_reading", None)
     if reading_of is None:
@@ -49,8 +58,10 @@ def measure_declared(held: Any, block: Any, backend: Any) -> Dict[int, Any]:
             wanted.append((position, statistic, reading))
     if not wanted:
         return {}
+    if rule is None or listed is None:
+        wanted = [each for each in wanted if each[2].kind != "mean"]
     try:
-        return _measured(held, block, backend, wanted)
+        return _measured(held, block, backend, wanted, rule, listed)
     except Exception:  # noqa: BLE001 - anything DuckDB cannot answer is measured from rows
         return {}
 
@@ -87,7 +98,12 @@ class _Column:
 
 
 def _measured(
-    held: Any, block: Any, backend: Any, wanted: Sequence[Tuple[int, Any, Any]]
+    held: Any,
+    block: Any,
+    backend: Any,
+    wanted: Sequence[Tuple[int, Any, Any]],
+    rule: Any = None,
+    listed: Optional[Callable[[Any], Any]] = None,
 ) -> Dict[int, Any]:
     columns: Dict[str, _Column] = {}
     categories: Dict[str, Any] = {}
@@ -109,20 +125,30 @@ def _measured(
     usable = [
         (position, statistic, reading, columns[name])
         for position, statistic, reading, name in ordered
-        if reading.domain != "category" and columns[name].usable(reading)
+        if reading.domain != "category" and reading.kind != "mean" and columns[name].usable(reading)
     ]
     witnesses = _witnesses(held, usable)
     counts = _counts(held, usable, witnesses)
     found: Dict[int, Any] = {}
     for position, statistic, reading, name in ordered:
+        rows = None
         if reading.domain == "category":
             fields = _level_fields(reading, counted.get(name))
-        elif columns[name].usable(reading):
-            fields = _fields(reading, columns[name], witnesses, counts, position)
-        else:
+        elif not columns[name].usable(reading):
             fields = None
+        elif reading.kind == "mean":
+            source = (
+                f"FROM (SELECT 0 AS g, {columns[name].plan.value} AS v FROM fluid_profile_read)"
+            )
+            means = _mean_groups(held, columns[name], reading, source, rule)
+            fields = None if means is None else means.get(0)
+            rows = partial(listed, statistic) if listed is not None else None
+            if means is not None and fields is None:
+                continue  # no record: measured from rows, as a group of none
+        else:
+            fields = _fields(reading, columns[name], witnesses, counts, position)
         if fields is not None:
-            found[position] = backend.measured_from_counts(block, statistic, fields)
+            found[position] = backend.measured_from_counts(block, statistic, fields, rows)
     return found
 
 
@@ -339,3 +365,224 @@ def _fields(
             bin_through=k if last else counts[(position, "bin-through", index)],
         )
     return fields
+
+
+# ---------------------------------------------------------------------------
+# Statistics the profiler groups (cliques, groupBy and linked asks)
+# ---------------------------------------------------------------------------
+
+#: The group id of the records in no group (a null grouping value, a child no parent reaches).
+_NO_GROUP = -1
+
+
+def measure_grouped(
+    held: Any,
+    block: Any,
+    statistic: Any,
+    backend: Any,
+    rule: Any = None,
+    listed: Optional[Callable[[], Any]] = None,
+    by: Optional[Tuple[Any, Sequence[str]]] = None,
+) -> Optional[Any]:
+    """*statistic*, which the profiler groups by a held grouping, measured over the held read
+    *held*, or ``None`` to measure it from rows. *by* gives, for a statistic the registry groups
+    by a column of the block (``groupBy``), that column's held grouping and the group keys.
+
+    Each group is counted as :func:`measure_declared` counts the one group of an ungrouped
+    statistic, with the records of every group read together: a group's id is its grouping's SQL
+    (:class:`fluid_build.profiler._duck_related.HeldGroup`), ``-1`` for a record in no group,
+    measured as the records left out. A statistic is measured here only when every value of its
+    column reads without a refusal, so that no group, and no record left out, could refuse one.
+    """
+    grouping, labels = (
+        (getattr(statistic.grouping, "held", None), getattr(statistic.grouping, "keys", ()))
+        if by is None
+        else by
+    )
+    reading_of = getattr(backend, "declared_reading", None)
+    if grouping is None or reading_of is None or not hasattr(backend, "measured_keyed_from_counts"):
+        return None
+    if not held.same_records(grouping.held):
+        return None
+    try:
+        reading = reading_of(block, statistic, keyed=True)
+        if reading is None or held.converts(statistic.column):
+            return None
+        if reading.kind == "mean" and (rule is None or listed is None):
+            return None
+        fields = _grouped_fields(held, statistic, reading, grouping, rule)
+        if fields is None:
+            return None
+        by_label = {label: at for at, label in enumerate(grouping.labels)}
+        asked = {by_label.get(label) for label in labels}
+        if None in asked or any(at not in asked for at in fields if at != _NO_GROUP):
+            return None  # a group the statistic does not list: measured from rows
+        groups = [(label, fields.get(by_label[label])) for label in labels]
+        return backend.measured_keyed_from_counts(
+            block, statistic, groups, fields.get(_NO_GROUP), listed
+        )
+    except Exception:  # noqa: BLE001 - anything DuckDB cannot answer is measured from rows
+        return None
+
+
+def _grouped_fields(
+    held: Any, statistic: Any, reading: Any, grouping: Any, rule: Any = None
+) -> Optional[Dict[int, Dict[str, Any]]]:
+    """Each group's quantities by group id (only groups with a record), or ``None``."""
+    plan = _duck_measure._plan(held, statistic.column, reading.domain)
+    if plan is None:
+        return None
+    g = f"coalesce({grouping.index}, {_NO_GROUP})"
+    if reading.domain == "category":
+        return _grouped_levels(held, plan, reading, g, grouping.joins)
+    column = _Column(plan)
+    _first_pass(held, [column])
+    if not column.usable(reading):
+        return None
+    source = f"FROM (SELECT {g} AS g, {plan.value} AS v FROM fluid_profile_read{grouping.joins})"
+    bits = reading.fractional_bits
+    if reading.kind == "mean":
+        return _mean_groups(held, column, reading, source, rule)
+    if reading.kind == "marginalHistogram":
+        inner = [column.threshold(edge, bits) for edge in reading.edges[1:-1]]
+        rows = held.query(
+            f"SELECT g, {_binned('v', inner, 0, len(inner))} AS cell, count(*) {source} "
+            "WHERE v IS NOT NULL GROUP BY g, cell"
+        )
+        cells: Dict[int, List[int]] = {}
+        for group, cell, count in rows:
+            cells.setdefault(int(group), [0] * (len(reading.edges) - 1))[int(cell)] += int(count)
+        return {group: {"k": sum(each), "bin_counts": tuple(each)} for group, each in cells.items()}
+    if reading.kind != "quantile" or reading.level is None:
+        return None
+    return _grouped_quantiles(held, column, reading, source)
+
+
+def _grouped_levels(
+    held: Any, plan: Any, reading: Any, g: str, joins: str
+) -> Optional[Dict[int, Dict[str, Any]]]:
+    if plan.probe is not None:
+        (fired,) = held.query(
+            f"SELECT coalesce(bool_or({plan.probe}), false) FROM fluid_profile_read"
+        )[0]
+        if fired:
+            return None
+    (nulls,) = held.query(f"SELECT count(*) - count({plan.value}) FROM fluid_profile_read")[0]
+    if reading.refuse_null and nulls:
+        return None
+    rows = held.query(
+        f"SELECT {g} AS g, {plan.value} AS v, count(*) FROM fluid_profile_read{joins} "
+        f"WHERE {plan.value} IS NOT NULL GROUP BY g, v"
+    )
+    slots = {level: slot for slot, level in enumerate(reading.levels)}
+    cells: Dict[int, List[int]] = {}
+    for group, value, count in rows:
+        spelled = ("true" if value else "false") if isinstance(value, bool) else str(value)
+        if spelled not in slots:
+            return None  # a value outside the declared levels is refused, naming its record
+        cells.setdefault(int(group), [0] * len(slots))[slots[spelled]] += int(count)
+    return {group: {"k": sum(each), "level_counts": tuple(each)} for group, each in cells.items()}
+
+
+def _grouped_quantiles(
+    held: Any, column: _Column, reading: Any, source: str
+) -> Optional[Dict[int, Dict[str, Any]]]:
+    """Each group's quantile: its witness, the grid point of the ``ceil(level * k)``-th value of
+    the group, and the group's records below it, at or below it, and below and through its bin."""
+    if not _is_binary_fraction(reading.level):
+        return None
+    bits = reading.fractional_bits
+    listed = _duck_measure.level_list([reading.level])
+    rows = held.query(
+        f"SELECT g, count(v), quantile_disc(v, {listed}) {source} WHERE v IS NOT NULL GROUP BY g"
+    )
+    found: Dict[int, Dict[str, Any]] = {}
+    thresholds: List[List[Optional[int]]] = [[], [], [], [], []]
+    for group, k, (value,) in rows:
+        witness = column.grid(int(value), bits)
+        index = _bin_index(witness, reading.edges) if reading.binned else 0
+        through = (
+            column.threshold(reading.edges[index + 1], bits)
+            if reading.binned and index != len(reading.edges) - 2
+            else None
+        )
+        below_bin = column.threshold(reading.edges[index], bits) if reading.binned else 0
+        for at, threshold in enumerate(
+            (column.threshold(witness, bits), column.threshold(witness + 1, bits), below_bin)
+        ):
+            thresholds[at].append(threshold)
+        thresholds[3].append(through)
+        thresholds[4].append(int(group))
+        found[int(group)] = {"k": int(k), "quantile_witness": witness, "_bin": index}
+    if not found:
+        return found
+    if any(
+        threshold is not None and abs(threshold) >= _duck_measure._SAFE
+        for listed_ in thresholds[:4]
+        for threshold in listed_
+    ):
+        return None
+    moved = held.hold_rows(["HUGEINT", "HUGEINT", "HUGEINT", "HUGEINT", "INTEGER"], thresholds)
+    counted = held.query(
+        f"SELECT s.g, count(*) FILTER (WHERE s.v < {moved}.m0), "
+        f"count(*) FILTER (WHERE s.v < {moved}.m1), count(*) FILTER (WHERE s.v < {moved}.m2), "
+        f"count(*) FILTER (WHERE s.v < {moved}.m3) "
+        f"FROM (SELECT * {source} WHERE v IS NOT NULL) s JOIN {moved} ON {moved}.m4 = s.g "
+        "GROUP BY s.g"
+    )
+    for group, below, at_or_below, bin_below, bin_through in counted:
+        fields = found[int(group)]
+        index = fields.pop("_bin")
+        fields.update(quantile_below=int(below), quantile_at_or_below=int(at_or_below))
+        if reading.binned:
+            last = index == len(reading.edges) - 2
+            fields.update(
+                quantile_bin=index,
+                bin_below=int(bin_below),
+                bin_through=fields["k"] if last else int(bin_through),
+            )
+    return found
+
+
+def _mean_groups(
+    held: Any, column: _Column, reading: Any, source: str, rule: Any
+) -> Optional[Dict[int, Dict[str, Any]]]:
+    """Each group's ``mean/1``: ``k``, ``Sx`` (the sum of its values' grid points) and the shapes
+    of the sums its check reads, of the values, the grid points and the residues, or ``None``.
+
+    As :func:`fluid_build.profiler._duck_measure.summarise` forms them for a column's
+    ``mean/1``: a value ``m / 10^s`` lies at ``e = floor(m * 2^b / 10^s)`` and leaves the residue
+    ``m * 2^b - e * 10^s``, all exact integers; a column whose sums could leave DuckDB's 128-bit
+    integers (``count * max|m| * 2^b``) is measured from rows.
+    """
+    from fluid_build.profiler import disclosure
+
+    bits = reading.fractional_bits
+    largest = max(abs(column.low or 0), abs(column.high or 0))
+    if (column.count * largest) << bits >= _duck_measure._SAFE or 10**column.plan.scale >= (
+        _duck_measure._SAFE
+    ):
+        return None
+    keep = disclosure.shape_keeps(rule)
+    unit = f"{10**column.plan.scale}::HUGEINT"
+    num = f"(v::HUGEINT * (1::HUGEINT << {bits}))"
+    grid = (
+        f"(CASE WHEN {num} >= 0 THEN {num} // {unit} "
+        f"ELSE -((-{num} + {unit} - 1) // {unit}) END)"
+    )
+    rows = held.query(
+        "SELECT g, count(v), sum(e), "
+        f"count(v) FILTER (WHERE v <> 0), count(DISTINCT v), sum(abs(v)), max(abs(v), {keep}), "
+        f"count(v) FILTER (WHERE e <> 0), count(DISTINCT e), sum(abs(e)), max(abs(e), {keep}), "
+        f"count(v) FILTER (WHERE r <> 0), count(DISTINCT r), sum(r), max(r, {keep}) "
+        f"FROM (SELECT g, v, {grid} AS e, {num} - {grid} * {unit} AS r "
+        f"FROM (SELECT * {source}) WHERE v IS NOT NULL) GROUP BY g"
+    )
+    found: Dict[int, Dict[str, Any]] = {}
+    for row in rows:
+        group, k, sum_x = row[0], int(row[1]), int(row[2])
+        shapes = tuple(
+            _duck_measure._shape(*row[at : at + 4]) for at in (3, 7, 11)
+        )  # values, grid points, residues
+        found[int(group)] = {"k": k, "sum_x": sum_x, "sums": shapes}
+    return found

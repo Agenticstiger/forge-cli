@@ -43,6 +43,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import date
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 from typing import (
     Any,
@@ -64,6 +65,7 @@ from fluid_build.policy._common import iter_exposes
 from fluid_build.profiler import (
     _duck_declared,
     _duck_measure,
+    _duck_related,
     calendars,
     confidentiality,
     dates,
@@ -3482,19 +3484,23 @@ def _linked_statistic(
     ) <= set(domains[parent]):
         return "a key column of the relationship is not a column the profile holds"
     parent_read = by_expose[parent][1]
-    parent_groups = grouped.assignment(
-        by,
-        domains[parent][parent_column],
-        parent_read.values[parent_column],
-        name=parent_column,
-        backend=backend,
-        fractional_bits=fractional_bits,
-    )
-    assigned = grouped.link_assignment(
-        _keys(by_expose[child], relationship.child_columns, backend),
-        _keys(by_expose[parent], relationship.parent_columns, backend),
-        parent_groups,
-    )
+    held = _held_link(relationship, parent_column, by, by_expose, domains, fractional_bits)
+    if held is not None:
+        assigned: Sequence[Optional[str]] = held.assigned()
+    else:
+        parent_groups = grouped.assignment(
+            by,
+            domains[parent][parent_column],
+            parent_read.values[parent_column],
+            name=parent_column,
+            backend=backend,
+            fractional_bits=fractional_bits,
+        )
+        assigned = grouped.link_assignment(
+            _keys(by_expose[child], relationship.child_columns, backend),
+            _keys(by_expose[parent], relationship.parent_columns, backend),
+            parent_groups,
+        )
     return grouped.child_groupings(
         base,
         by,
@@ -3503,6 +3509,43 @@ def _linked_statistic(
         parent_columns=relationship.parent_columns,
         child_columns=relationship.child_columns,
         assigned=assigned,
+        held=held,
+    )
+
+
+def _held_link(
+    relationship: Relationship,
+    parent_column: str,
+    by: DeclaredStatistic,
+    by_expose: Mapping[str, Tuple[ExposePlan, sources.SourceColumns]],
+    domains: Mapping[str, Mapping[str, str]],
+    fractional_bits: int,
+) -> Optional[Any]:
+    """The groups of a link as SQL over the child's held read, or ``None`` to form them in
+    Python (:func:`fluid_build.profiler._duck_related.link_group`)."""
+    child_read, parent_read = by_expose[relationship.child][1], by_expose[relationship.parent][1]
+    if not (
+        isinstance(child_read.values, sources.HeldColumns)
+        and isinstance(parent_read.values, sources.HeldColumns)
+    ):
+        return None
+    parent_group = grouped.held_assignment(
+        by,
+        domains[relationship.parent][parent_column],
+        parent_read,
+        name=parent_column,
+        fractional_bits=fractional_bits,
+    )
+    if parent_group is None:
+        return None
+    return _duck_related.link_group(
+        child_read.values,
+        relationship.child_columns,
+        domains[relationship.child],
+        parent_read.values,
+        relationship.parent_columns,
+        domains[relationship.parent],
+        parent_group,
     )
 
 
@@ -4044,21 +4087,6 @@ def _children_counted(
     """
     if follows_key(relationship, followed):
         return _children_withheld(relationship, groupings, rule, tallies)
-    parents, counts = _parent_counts(relationship, tables, backend)
-    if relationship.entity:
-        # A grouping by a parent column is placed by the entity's versions: a group when they
-        # all agree, none when they do not.
-        rows = _keys(tables[relationship.parent], relationship.parent_columns, backend)
-        groupings = [
-            (
-                name,
-                replace(
-                    grouping,
-                    assigned=grouped.link_assignment(parents, rows, grouping.assigned),
-                ),
-            )
-            for name, grouping in groupings
-        ]
     encode = backend.encoder(fractional_bits)
     statistic = DeclaredStatistic(
         identifier="marginalHistogram/1",
@@ -4070,20 +4098,12 @@ def _children_counted(
         read_as={},
         edges=tuple(encode(Fraction(edge)) for edge in CHILDREN_EDGES),
     )
-    formed: List[Tuple[DeclaredStatistic, MeasuredStatistic]] = [
-        (
-            statistic,
-            MeasuredStatistic(
-                groups=(backend.count_histogram(counts, CHILDREN_EDGES, fractional_bits),)
-            ),
+    found = _children_held(relationship, tables, backend, fractional_bits, groupings, statistic)
+    if found is None:
+        found = _children_listed(
+            relationship, tables, backend, fractional_bits, groupings, statistic
         )
-    ]
-    members: List[Dict[str, List[int]]] = [{}]
-    for name, grouping in groupings:
-        formed.append(
-            _grouped_children(statistic, name, grouping, counts, backend, fractional_bits)
-        )
-        members.append(_members(grouping))
+    formed, audits, records = found
     try:
         with _timed(timings, "check", relationship.child):
             decisions = backend.check_edge_counts(
@@ -4100,26 +4120,14 @@ def _children_counted(
             f"parents: {exc}",
             {"written": "nothing", "next": "report this: the output check refused its input"},
         ) from None
-    childless_at = [position for position, key in enumerate(parents) if None in key]
     entries: List[Dict[str, Any]] = []
-    for (each, measured), decision, held in zip(formed, decisions, members, strict=True):
-        if each.grouping is None:
-            decision = _audited_children(
-                decision, measured.groups[0], sum(counts), len(childless_at), rule
-            )
-        else:
-            for group in measured.groups:
-                at = held[group.key]
-                decision = _audited_children(
-                    decision,
-                    group,
-                    sum(counts[position] for position in at),
-                    sum(1 for position in at if None in parents[position]),
-                    rule,
-                )
+    for (each, measured), decision, audit in zip(formed, decisions, audits, strict=True):
+        for group in measured.groups:
+            children, unkeyed = audit[group.key]
+            decision = _audited_children(decision, group, children, unkeyed, rule)
         entries.append(
             _declared_entry(
-                each, measured, rule, tallies, fractional_bits, decision, records=len(parents)
+                each, measured, rule, tallies, fractional_bits, decision, records=records
             )
         )
     (group,) = entries[0]["groups"]
@@ -4136,6 +4144,132 @@ def _children_counted(
     return document_entry, RelationshipResult(
         relationship, published=published, cells=len(CHILDREN_EDGES) - 1, shown=shown
     )
+
+
+#: A relationship's statistics as measured, each group's children and parents with a null key
+#: part (by group key), and the number of parents.
+_ChildrenMeasured = Tuple[
+    List[Tuple[DeclaredStatistic, MeasuredStatistic]], List[Dict[str, Tuple[int, int]]], int
+]
+
+
+def _children_listed(
+    relationship: Relationship,
+    tables: Mapping[str, Tuple[ExposePlan, sources.SourceColumns]],
+    backend: StatisticsBackend,
+    fractional_bits: int,
+    groupings: Sequence[Tuple[str, Grouping]],
+    statistic: DeclaredStatistic,
+) -> _ChildrenMeasured:
+    """The children per parent, counted from each parent's and each child's key in Python."""
+    parents, counts = _parent_counts(relationship, tables, backend)
+    if relationship.entity:
+        # A grouping by a parent column is placed by the entity's versions: a group when they
+        # all agree, none when they do not.
+        rows = _keys(tables[relationship.parent], relationship.parent_columns, backend)
+        groupings = [
+            (
+                name,
+                replace(
+                    grouping,
+                    assigned=grouped.link_assignment(parents, rows, grouping.assigned),
+                    held=None,
+                ),
+            )
+            for name, grouping in groupings
+        ]
+    formed: List[Tuple[DeclaredStatistic, MeasuredStatistic]] = [
+        (
+            statistic,
+            MeasuredStatistic(
+                groups=(backend.count_histogram(counts, CHILDREN_EDGES, fractional_bits),)
+            ),
+        )
+    ]
+    unkeyed = [None in key for key in parents]
+    audits: List[Dict[str, Tuple[int, int]]] = [{"": (sum(counts), sum(unkeyed))}]
+    for name, grouping in groupings:
+        formed.append(
+            _grouped_children(statistic, name, grouping, counts, backend, fractional_bits)
+        )
+        audits.append(
+            {
+                key: (sum(counts[at] for at in held), sum(1 for at in held if unkeyed[at]))
+                for key, held in _members(grouping).items()
+            }
+        )
+    return formed, audits, len(parents)
+
+
+def _children_held(
+    relationship: Relationship,
+    tables: Mapping[str, Tuple[ExposePlan, sources.SourceColumns]],
+    backend: StatisticsBackend,
+    fractional_bits: int,
+    groupings: Sequence[Tuple[str, Grouping]],
+    statistic: DeclaredStatistic,
+) -> Optional[_ChildrenMeasured]:
+    """The children per parent, counted where both tables' records are held, or ``None``.
+
+    Not for a relationship that reaches an entity (whose parents are its distinct keys), and
+    not when a grouping is formed in Python: those are counted by :func:`_children_listed`.
+    """
+    (parent_plan, parent_read), (child_plan, child_read) = (
+        tables[relationship.parent],
+        tables[relationship.child],
+    )
+    held_groups = [grouping.held for _, grouping in groupings]
+    if (
+        relationship.entity
+        or not isinstance(parent_read.values, sources.HeldColumns)
+        or not isinstance(child_read.values, sources.HeldColumns)
+        or any(each is None for each in held_groups)
+    ):
+        return None
+    counted = _duck_related.children(
+        parent_read.values,
+        relationship.parent_columns,
+        {column.name: column.domain for column in parent_plan.columns},
+        child_read.values,
+        relationship.child_columns,
+        {column.name: column.domain for column in child_plan.columns},
+        CHILDREN_EDGES,
+        held_groups,
+    )
+    if counted is None:
+        return None
+    edges = statistic.edges
+    formed: List[Tuple[DeclaredStatistic, MeasuredStatistic]] = [
+        (
+            statistic,
+            MeasuredStatistic(
+                groups=(backend.count_cells(counted.whole.cells, edges, fractional_bits),)
+            ),
+        )
+    ]
+    audits: List[Dict[str, Tuple[int, int]]] = [
+        {"": (counted.whole.children, counted.whole.unkeyed)}
+    ]
+    for (name, grouping), (labelled, outside) in zip(groupings, counted.groups, strict=True):
+        groups = tuple(
+            backend.count_cells(labelled[key].cells, edges, fractional_bits, key)
+            for key in grouping.keys
+        )
+        left_out = (
+            backend.count_cells(outside.cells, edges, fractional_bits)
+            if outside is not None and outside.parents
+            else None
+        )
+        formed.append(
+            (
+                replace(statistic, group_by=name, grouping=grouping),
+                MeasuredStatistic(groups, left_out),
+            )
+        )
+        audits.append(
+            {key: (labelled[key].children, labelled[key].unkeyed) for key in grouping.keys}
+        )
+    return formed, audits, counted.whole.parents
 
 
 def follows_key(relationship: Relationship, followed: FrozenSet[Tuple[str, str]]) -> bool:
@@ -5248,14 +5382,22 @@ def _declare_statistics(
     left_out: List[Tuple[str, str]] = []
     formed: List[Tuple[DeclaredStatistic, MeasuredStatistic]] = []
     # What DuckDB counts where the records are held; the rest is measured from rows.
+    listed = partial(_listed_declared, declared, read, backend, [])
     held = (
-        _duck_declared.measure_declared(read.values, declared, backend)
+        _duck_declared.measure_declared(read.values, declared, backend, rule, listed)
         if isinstance(read.values, sources.HeldColumns) and read.owners is None
         else {}
     )
     for position, statistic in enumerate(declared.statistics):
         if position in held:
             formed.append((statistic, held[position]))
+            continue
+        keyed = _measured_where_held(declared, statistic, read, backend, rule, listed)
+        if keyed is not None:
+            if keyed.groups:
+                formed.append((statistic, keyed))
+            else:
+                left_out.append((statistic.description, "no record forms a group of it"))
             continue
         which = (statistic.columns, statistic.outside is not None)
         if which not in rows:
@@ -5308,11 +5450,97 @@ def _declare_statistics(
     return left_out
 
 
+def _measured_where_held(
+    declared: DeclaredBlock,
+    statistic: DeclaredStatistic,
+    read: sources.SourceColumns,
+    backend: StatisticsBackend,
+    rule: disclosure.DisclosureRule,
+    listed: Callable[[DeclaredStatistic], MeasuredStatistic],
+) -> Optional[MeasuredStatistic]:
+    """A statistic the profiler groups, measured where its records are held, or ``None`` to
+    measure it from rows (:func:`fluid_build.profiler._duck_declared.measure_grouped`).
+    *listed* measures a statistic from rows, once."""
+    if read.owners is not None or not isinstance(read.values, sources.HeldColumns):
+        return None
+    by: Optional[Tuple[Any, Sequence[str]]] = None
+    if statistic.grouping is None:
+        by = _registry_groups(declared, statistic, read.values, backend)
+        if by is None:
+            return None
+    elif statistic.grouping.held is None:
+        return None
+    measured: Optional[MeasuredStatistic] = _duck_declared.measure_grouped(
+        read.values,
+        declared,
+        statistic,
+        backend,
+        rule,
+        partial(listed, statistic),
+        by,
+    )
+    return measured
+
+
+def _registry_groups(
+    declared: DeclaredBlock,
+    statistic: DeclaredStatistic,
+    held: sources.HeldColumns,
+    backend: StatisticsBackend,
+) -> Optional[Tuple[Any, Sequence[str]]]:
+    """The held groups of a statistic the registry groups by a column of the block, and their
+    keys as the registry lists them: the levels some record holds (every declared level when the
+    block lists them all), sorted; ``None`` to measure it from rows.
+
+    ``None`` too wherever the registry would refuse a record of the column: a null it refuses,
+    a value that is none of its levels.
+    """
+    groups_of = getattr(backend, "declared_groups", None)
+    found = groups_of(declared, statistic) if groups_of is not None else None
+    if found is None:
+        return None
+    name, levels, refuse_null, every = found
+    try:
+        if refuse_null and _duck_measure.non_null(held, name) != _duck_measure.row_count(held):
+            return None
+        group = _duck_related.level_group(held, name, "category", levels)
+        if group is None:
+            return None
+        present = group.present()
+    except Exception:  # noqa: BLE001 - anything DuckDB cannot answer is measured from rows
+        return None
+    keys = sorted(set(present) | set(levels)) if every else sorted(present)
+    return group, keys
+
+
+def _listed_declared(
+    declared: DeclaredBlock,
+    read: sources.SourceColumns,
+    backend: StatisticsBackend,
+    kept: List[Tuple[DeclaredStatistic, MeasuredStatistic]],
+    statistic: DeclaredStatistic,
+) -> MeasuredStatistic:
+    """*statistic* measured from rows, once (*kept* holds each one measured): what a mean
+    counted where it is held gives when something reads its values or grid points, which the
+    counts do not hold."""
+    for each, found in kept:
+        if each is statistic:
+            return found
+    measured = _measure_declared(declared, statistic, _statistic_rows(read, statistic), backend)
+    kept.append((statistic, measured))
+    return measured
+
+
 def _records_grouped(statistic: DeclaredStatistic, read: sources.SourceColumns) -> Optional[int]:
     """The records a grouped *statistic*'s column holds a value in, or ``None`` if not grouped."""
     if statistic.group_by is None:
         return None
-    return sum(1 for value in read.values[statistic.column] if value is not None)
+    values = read.values
+    if isinstance(values, sources.HeldColumns) and not values.in_python(statistic.column):
+        counted = _duck_measure.non_null(values, statistic.column)
+        if counted is not None:
+            return counted
+    return sum(1 for value in values[statistic.column] if value is not None)
 
 
 def _group_cells_shown(
@@ -5994,6 +6222,9 @@ def _check_group(
     published["k"] = disclosure.round_count(group.k, rule)
     if kind == "mean":
         by = None if keyless else group.owners or None
+        if by is None and group.sums is not None:
+            # counted where the records are held: the same check, on the shapes of its sums
+            return disclosure.check_mean_shapes(group.k, *group.sums, rule), published
         return (
             disclosure.check_mean(group.values, group.encoded, fractional_bits, rule, by),
             published,
