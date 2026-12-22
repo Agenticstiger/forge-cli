@@ -50,7 +50,7 @@ import json
 import unicodedata
 import uuid
 import weakref
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -523,6 +523,9 @@ HELD_AS_INSTANTS = frozenset({"DATE", "TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS"
 #: The name of the table a read is held in, on the read's own connection.
 _HELD = "fluid_profile_read"
 
+#: The types of a relation formed from another read and held beside this one: keys and counts.
+_MOVED_TYPES = frozenset({"BIGINT", "HUGEINT", "INTEGER", "VARCHAR", "BOOLEAN"})
+
 #: From how many records a Parquet file's read is held in DuckDB (:class:`HeldColumns`) and its
 #: columns measured there; ``None`` holds no read. A CSV file is never held: it is read as text,
 #: which DuckDB does not measure as the reader reads it. A smaller read runs as it always has: every column comes
@@ -653,9 +656,163 @@ class HeldColumns(Mapping[str, List[Any]]):
             raise _read_error(exc, self._subject) from None
         return rows
 
+    def same_records(self, other: object) -> bool:
+        """Whether *other* is a view of the same held records (:meth:`converting` makes more)."""
+        return isinstance(other, HeldColumns) and other._owner is self._owner
+
     def close(self) -> None:
         """Close the connection now. A column already in Python stays; no other can be asked."""
         self._owner.close()
+
+
+def hold_rows(held: HeldColumns, types: Sequence[str], lists: Sequence[Sequence[Any]]) -> str:
+    """Hold a relation formed elsewhere (another read's counts) beside the held read *held*.
+
+    *lists* are its columns, one list each, of equal length, typed *types* (each one of
+    :data:`_MOVED_TYPES`). They reach DuckDB as data (:func:`_move`), never as SQL. Returns the
+    name of the table, whose columns are ``m0``, ``m1``, ...; it lives as long as the read.
+    """
+    owner, subject = held._owner, held._subject
+    if len(types) != len(lists) or not types:
+        raise ValueError("one type for each column, and at least one column")
+    owner.check_open()
+    name = owner.next_moved()
+    try:
+        _move(owner.con, name, [(f"m{at}", kind, lists[at]) for at, kind in enumerate(types)])
+    except NotMoved:
+        raise
+    except Exception as exc:  # noqa: BLE001 - as a read's failure: it can depend on a record
+        raise _read_error(exc, subject) from None
+    return name
+
+
+#: How the values of each type moved into DuckDB are laid out for it: a NumPy dtype, and what
+#: stands in for a null (the null itself travels in a mask beside the values).
+_MOVED_LAYOUT: Dict[str, Tuple[str, Any]] = {
+    "BIGINT": ("int64", 0),
+    "HUGEINT": ("int64", 0),  # values beyond 64 bits are refused: not moved this way
+    "INTEGER": ("int64", 0),
+    "BOOLEAN": ("bool", False),
+    "VARCHAR": ("object", ""),
+}
+
+
+def _utf8(value: Any) -> bool:
+    """Whether *value* is a string UTF-8 holds as it is: not one with a lone surrogate."""
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+class NotMoved(ValueError):
+    """A value that does not fit the type it would be moved into DuckDB as: kept in Python."""
+
+
+def _move(con: Any, table: str, columns: Sequence[Tuple[str, str, Sequence[Any]]]) -> None:
+    """Create the temporary *table* on *con* from *columns*: ``(name, type, values)`` each.
+
+    The values travel as NumPy arrays registered on the connection for one statement, a null as
+    a mask beside them, so none is written into SQL and none is bound as a list parameter
+    (DuckDB 1.5 binds a list of a few hundred thousand values in minutes; this takes
+    milliseconds on 1.5 and 2.0 alike). The registered arrays are dropped as soon as the table
+    holds the values. A value that does not fit its type exactly (a whole number past 64 bits,
+    text that is not a string) raises :class:`NotMoved`, so the caller keeps it in Python.
+    """
+    import numpy as np
+
+    from fluid_build.providers._duckdb_sandbox import confine_connection_sql
+
+    arrays: Dict[str, Any] = {}
+    selected: List[str] = []
+    for at, (name, kind, values) in enumerate(columns):
+        if kind not in _MOVED_TYPES:
+            raise NotMoved(f"no relation of type {kind!r} is held")
+        dtype, filler = _MOVED_LAYOUT[kind]
+        present = [value is not None for value in values]
+        filled = [filler if value is None else value for value in values]
+        if kind == "VARCHAR" and not all(_utf8(value) for value in filled):
+            raise NotMoved("text moved into DuckDB is strings that UTF-8 holds only")
+        if kind == "BOOLEAN" and not all(isinstance(value, bool) for value in filled):
+            raise NotMoved("booleans moved into DuckDB are booleans only")
+        if dtype == "int64" and not all(
+            isinstance(value, int) and not isinstance(value, bool) and -(2**63) <= value < 2**63
+            for value in filled
+        ):
+            raise NotMoved("whole numbers moved this way fit 64 bits")
+        arrays[f"v{at}"] = np.array(filled, dtype=dtype)
+        arrays[f"n{at}"] = np.array([not each for each in present], dtype="bool")
+        selected.append(f"CASE WHEN n{at} THEN NULL ELSE v{at}::{kind} END AS {name}")
+    source = f"{table}_source"
+    sql = f"CREATE TEMP TABLE {table} AS SELECT {', '.join(selected)} FROM {source}"
+    confine_connection_sql(con, sql)
+    con.register(source, arrays)
+    try:
+        con.execute(sql)
+    finally:
+        con.unregister(source)
+
+
+def _listed_type(values: Sequence[Any]) -> Optional[str]:
+    """The DuckDB type that holds every one of *values* as it is, or ``None``: whole numbers,
+    text or booleans only, so a value comes back out exactly as it went in."""
+    present = [value for value in values if value is not None]
+    if not present or all(isinstance(value, str) for value in present):
+        return "VARCHAR"
+    if all(isinstance(value, bool) for value in present):
+        return "BOOLEAN"
+    if all(isinstance(value, int) and not isinstance(value, bool) for value in present) and all(
+        -(2**63) <= value < 2**63 for value in present
+    ):
+        return "BIGINT"
+    return None
+
+
+def held_beside(read: SourceColumns) -> SourceColumns:
+    """*read*, already in Python, held in DuckDB as well, or *read* itself.
+
+    For a small read that a relationship joins to a read held in DuckDB, so that the two are
+    counted there together. Held only when every column holds whole numbers, text or booleans
+    alone (what comes back out of DuckDB is then the very values that went in) and the read
+    declares no contributor: anything else stays as it is. Held on a connection of its own, as a
+    file's read is, with no file or network.
+    """
+    if isinstance(read.values, HeldColumns) or read.owners is not None:
+        return read
+    names = list(read.values)
+    if not names:
+        return read
+    types: Dict[str, str] = {}
+    for name in names:
+        found = _listed_type(read.values[name])
+        if found is None:
+            return read
+        types[name] = found
+    from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+
+    try:
+        con = secure_duckdb_connect(
+            ":memory:", allow=DuckDBAllowlist.none(), config={"threads": MEASURE_THREADS}
+        )
+    except Exception:  # noqa: BLE001 - kept in Python, as it was read
+        return read
+    try:
+        _move(
+            con,
+            _HELD,
+            [(_held_name(at), types[name], read.values[name]) for at, name in enumerate(names)],
+        )
+    except Exception:  # noqa: BLE001 - kept in Python, as it was read
+        con.close()
+        return read
+    held = HeldColumns(con, names, types, read.description)
+    for at, name in enumerate(names):
+        # the values already in Python are the ones a fetch would give back: kept, not fetched
+        held._owner.keep(_held_name(at), list(read.values[name]))
+    return replace(read, values=held)
 
 
 def _held_name(at: int) -> str:
@@ -683,6 +840,17 @@ class _Owner:
         self.con = con
         self._columns: Dict[str, List[Any]] = {}
         self._closer = weakref.finalize(self, _close_quietly, con)
+        self._moved = 0
+
+    def next_moved(self) -> str:
+        """The name of the next relation held beside the read (:func:`hold_rows`)."""
+        name = f"{_HELD}_moved_{self._moved}"
+        self._moved += 1
+        return name
+
+    def keep(self, alias: str, values: List[Any]) -> None:
+        """Keep *values* as the column held as *alias*, in Python already."""
+        self._columns[alias] = values
 
     def cached(self, alias: str) -> Optional[List[Any]]:
         """The column held as *alias*, if it is in Python already."""
