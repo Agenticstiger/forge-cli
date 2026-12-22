@@ -56,6 +56,7 @@ from fluid_build.profiler.holding import ROW_KEY
 if TYPE_CHECKING:
     from packaging.version import Version
 
+    from fluid_build.profiler._duck_related import HeldGroup
     from fluid_build.profiler.defaults import DeclaredRange
 
 __all__ = [
@@ -430,7 +431,7 @@ class Grouping:
     #: The same groups as SQL over a read held in DuckDB
     #: (:class:`fluid_build.profiler._duck_related.HeldGroup`), when the records are held there;
     #: ``assigned`` is then brought into Python only if something reads it.
-    held: Any = field(default=None, compare=False, repr=False)
+    held: Optional["HeldGroup"] = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -583,10 +584,10 @@ class MeasuredStatistic:
 
 @dataclass(frozen=True)
 class DeclaredReading:
-    """What one ungrouped declared statistic reads of its one column, and how.
+    """What one declared statistic reads of its column, and how, in each of its groups.
 
     For measuring the statistic where the records are held (DuckDB): ``kind`` is its kind
-    (``marginalHistogram``, ``quantile`` or ``levelHistogram``), ``domain`` how the block
+    (``marginalHistogram``, ``quantile``, ``levelHistogram`` or ``mean``), ``domain`` how the block
     reads the column (``number``, ``timestamp`` or ``category``), ``refuse_null`` whether the
     block refuses a null in it, ``lo`` and ``hi`` the declared range every value must lie in
     (a number's, or a timestamp's in milliseconds), ``fractional_bits`` the block's grid,
@@ -1055,9 +1056,10 @@ class _HeldForms:
 
         ``None`` for a grouped statistic, one the profiler groups or reads with records outside
         its levels, one that reads two columns, and every kind but a marginal histogram, a
-        quantile and a level histogram: those are measured from rows (:meth:`measure`). With
-        *keyed*, the statistic is one the profiler groups (:attr:`DeclaredStatistic.grouping`,
-        measured by :meth:`measure_keyed`) and how it reads its column in every group is given.
+        quantile, a level histogram and a mean: those are measured from rows (:meth:`measure`).
+        With *keyed*, the statistic is a grouped one instead, grouped by the profiler
+        (:attr:`DeclaredStatistic.grouping`, measured by :meth:`measure_keyed`) or by a column of
+        its block (``groupBy``), and how it reads its column in every group is given.
         """
         by_registry = _held_reading_kind(statistic, keyed)
         if by_registry is None:

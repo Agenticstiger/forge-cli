@@ -2440,7 +2440,9 @@ def _held_beside_related(
     there too (:func:`fluid_build.profiler.sources.held_beside`), so that the relationship's
     statistics are counted where both tables are held. A read is small below the line a file's
     read is held from (:data:`fluid_build.profiler.sources.HOLD_FROM_ROWS`): a larger one that
-    stays in Python (a CSV file's, a database table's) is not copied into DuckDB."""
+    stays in Python (a CSV file's, a database table's) is not copied into DuckDB. A small read
+    held for one relationship is held for the next as well, so which small reads are held follows
+    the order of the relationships; the profile is the same either way."""
     line = sources.HOLD_FROM_ROWS
     at = {plan.expose_id: position for position, plan in enumerate(plans)}
     found = list(reads)
@@ -3546,7 +3548,7 @@ def _held_link(
     by_expose: Mapping[str, Tuple[ExposePlan, sources.SourceColumns]],
     domains: Mapping[str, Mapping[str, str]],
     fractional_bits: int,
-) -> Optional[Any]:
+) -> Optional["_duck_related.HeldGroup"]:
     """The groups of a link as SQL over the child's held read, or ``None`` to form them in
     Python (:func:`fluid_build.profiler._duck_related.link_group`)."""
     child_read, parent_read = by_expose[relationship.child][1], by_expose[relationship.parent][1]
@@ -4244,12 +4246,12 @@ def _children_held(
         tables[relationship.parent],
         tables[relationship.child],
     )
-    held_groups = [grouping.held for _, grouping in groupings]
+    held_groups = [grouping.held for _, grouping in groupings if grouping.held is not None]
     if (
         relationship.entity
         or not isinstance(parent_read.values, sources.HeldColumns)
         or not isinstance(child_read.values, sources.HeldColumns)
-        or any(each is None for each in held_groups)
+        or len(held_groups) != len(groupings)
     ):
         return None
     counted = _duck_related.children(

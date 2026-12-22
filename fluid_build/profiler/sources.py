@@ -750,6 +750,9 @@ def held_beside(read: SourceColumns) -> SourceColumns:
         con.close()
         return read
     held = HeldColumns(con, names, types, read.description)
+    for at, name in enumerate(names):
+        # the values already in Python are the ones a fetch would give back: kept, not fetched
+        held._owner.keep(_held_name(at), list(read.values[name]))
     return replace(read, values=held)
 
 
@@ -785,6 +788,10 @@ class _Owner:
         name = f"{_HELD}_moved_{self._moved}"
         self._moved += 1
         return name
+
+    def keep(self, alias: str, values: List[Any]) -> None:
+        """Keep *values* as the column held as *alias*, in Python already."""
+        self._columns[alias] = values
 
     def cached(self, alias: str) -> Optional[List[Any]]:
         """The column held as *alias*, if it is in Python already."""
