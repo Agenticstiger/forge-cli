@@ -149,3 +149,22 @@ class TestSetCursorRewindIntegration:
         assert len(markers) == 2
         product_dirs = {m.parent.parent.name for m in markers}
         assert product_dirs == {"silver.crm", "gold.crm_summary"}
+
+
+def test_a_rewind_marks_no_product_whose_id_is_not_a_valid_identifier(tmp_path: Path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    store = _make_store(ws)
+    _write_consumer(ws, product_id="silver.crm", upstream_id="bronze.crm")
+    (ws / "bad.fluid.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "id": "../../other/named",
+                "consumes": [{"productId": "bronze.crm", "exposeId": "default"}],
+            }
+        )
+    )
+    for value in ("2026-04-15T00:00:00Z", "2026-04-01T00:00:00Z"):
+        store.set_cursor("bronze.crm", "main", Cursor(stream="default", value=value, updated_at=""))
+    assert [m.parent.parent.name for m in tmp_path.rglob("replay-pending.json")] == ["silver.crm"]
+    assert not (tmp_path / "other").exists()
