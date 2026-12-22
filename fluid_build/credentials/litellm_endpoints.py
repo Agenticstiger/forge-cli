@@ -15,8 +15,8 @@ name-shape rule.
 
 Vendored because importing litellm takes seconds and dotenv hydration runs on
 every command. Generated from the litellm 1.83.14, 1.97.0, 1.105.0, 1.106.0,
-1.108.0, 1.109.0, 1.110.0, 1.112.0, 1.113.0 and 1.114.0 wheels (FLUID's floor, the last
-release Python 3.10 can import, and the newest), as the union of:
+1.108.0, 1.109.0, 1.110.0, 1.112.0, 1.113.0, 1.114.0 and 1.115.0 wheels (FLUID's floor,
+the last release Python 3.10 can import, and the newest), as the union of:
 
 * ``<PROVIDER>_API_BASE`` for every ``litellm.provider_list`` entry (``-``
   read as ``_``);
@@ -350,6 +350,11 @@ LITELLM_NOT_PROVIDER_ENDPOINTS: FrozenSet[str] = frozenset(
         # only proxy/spend_tracking/spend_capture_rate.py calls it
         # (cost/billing/openai.py, litellm 1.114.0)
         "OPENAI_ADMIN_API_BASE",
+        # the same check against Anthropic's bill: the request carries
+        # ANTHROPIC_ADMIN_KEY, never a key a caller passes, and only
+        # proxy/spend_tracking/spend_capture_rate.py calls it
+        # (cost/billing/anthropic.py, litellm 1.115.0)
+        "ANTHROPIC_ADMIN_API_BASE",
         # account ids that fill a path under the vendor's fixed host
         # (https://api.cloudflare.com/client/v4/accounts/<id>/...,
         # <FIREWORKS_API_BASE>/v1/accounts/<id>/models)
