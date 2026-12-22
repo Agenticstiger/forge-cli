@@ -242,6 +242,10 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         # (Airflow's own AIRFLOW_CTX_* names are protected by prefix)
         "FLUID_SCHEDULER_JOB",
         "FLUID_SCHEDULER_RUN_ID",
+        # the sealed release ``fluid apply`` is meant to apply (cli/_release_signature.py): the
+        # operator names it. It is compared before a project .env is read, so this is defence in
+        # depth
+        "FLUID_EXPECT_RELEASE_DIGEST",
         # marks a change-request build (util/change_request.py): the pipeline says which
         # build it runs, never the checkout (fluid ship and generate artifacts, which read
         # it, load no project .env anyway)

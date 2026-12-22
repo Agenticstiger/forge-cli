@@ -12,6 +12,10 @@ as expressions), before it reads anything else of the release. The signature cov
 ``release.json``, which pins every other file, so the artifacts are checked next against that
 signed file. Off by default: without the flag a release is applied exactly as before.
 
+A signature proves who signed, not which release was meant, so ``--require-signed`` also needs
+``--expect-release-digest``: the helpers here name the digest of the release they apply, and
+``test_apply_release_pin.py`` holds the tests of the pin itself.
+
 The tests stand in for the cosign binary (``_signing.sign_blob`` and ``verify_blob``), which
 needs the Sigstore services: the stand-in signs by writing the file's sha256 and the signer, and
 verifies when both match.
@@ -151,6 +155,10 @@ _BY_CI = ["--certificate-identity", SIGNER[0], "--certificate-oidc-issuer", SIGN
 
 
 def _args(release: Path, *extra: str) -> Any:
+    index = release / "release.json"
+    if "--require-signed" in extra and index.is_file():
+        # The digest --require-signed also needs: the one of the release that is applied here.
+        extra += ("--expect-release-digest", json.loads(index.read_text())["identity_digest"])
     return build_parser().parse_args(["apply", str(release), "--env", "dev", "--yes", *extra])
 
 
@@ -434,6 +442,7 @@ def test_the_flags_default_to_off() -> None:
         "certificate_oidc_issuer",
         "identity_regexp",
         "oidc_issuer_regexp",
+        "expect_release_digest",
     ):
         assert getattr(args, name) is None
 

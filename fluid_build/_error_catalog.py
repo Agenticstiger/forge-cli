@@ -553,6 +553,35 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "apply_expect_release_digest": (
+        [
+            "--expect-release-digest, or FLUID_EXPECT_RELEASE_DIGEST, is sha256: and 64 lowercase "
+            + "hex digits. --require-signed needs it: a signature proves who signed a release, not "
+            + "that it is the one you mean",
+            "Take the digest from the run that sealed the release ('fluid ship --release-dir' "
+            + "prints it) or from its approval, not from the folder you apply",
+        ],
+        None,
+    ),
+    "apply_expect_release_digest_input": (
+        [
+            "--expect-release-digest and FLUID_EXPECT_RELEASE_DIGEST name a sealed release; a "
+            + "contract, a plan, a bundle or a folder without release.json is none",
+            "Apply the release folder 'fluid ship --release-dir <dir>' wrote, or unset the one the "
+            + "message names",
+        ],
+        None,
+    ),
+    "apply_release_unexpected": (
+        [
+            "The release is not the one --expect-release-digest (or FLUID_EXPECT_RELEASE_DIGEST) "
+            + "names, so nothing was unpacked or applied. An older release of the same signer has "
+            + "a good signature too",
+            "Apply the release that was approved, or take the digest again from the run that sealed "
+            + "this one, not from the folder you apply",
+        ],
+        None,
+    ),
     "apply_release_archive_refused": (
         [
             "The release's bundle holds something fluid apply does not unpack (a link, a "
