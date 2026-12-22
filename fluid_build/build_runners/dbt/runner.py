@@ -1319,6 +1319,14 @@ def _persist_dbt_run_record(
             )
             return None
 
+        from .._ids import IdentifierViolation, validate_identifier
+
+        try:
+            validate_identifier(pid, kind="contract.id")
+        except IdentifierViolation:
+            LOG.debug("contract id %r is not a valid identifier; skipping run record", pid)
+            return None
+
         run_id = generate_run_id()
         record = build_dbt_run_record(
             results,
