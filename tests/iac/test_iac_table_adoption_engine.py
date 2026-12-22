@@ -203,6 +203,8 @@ def test_without_the_flag_an_existing_table_is_refused_and_nothing_stays_in_stat
     assert error.event == "table_adoption_requires_flag"
     assert error.context["tables"] == ["sales.orders"]
     assert "--adopt-tables" in json.dumps(error.context)
+    # The suggestions are the catalog's, which a plugin that words its own refusal replaces.
+    assert [x for x in error.suggestions if "Glue table parameter" in x]
     assert tofu["plans"] == [] and tofu["apply"] == 0
     # Everything the look-up imported goes back: the bucket as well as the table.
     assert sorted(sum(tofu["state_rm"], [])) == sorted([TABLE, BUCKET])

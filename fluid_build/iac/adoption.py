@@ -38,6 +38,10 @@ ADOPT_TABLES_FLAG = "--adopt-tables"
 #: The second argument is the resource's body as the module declares it.
 Comparison = Callable[[Mapping[str, Any], Mapping[str, Any]], Tuple[List[str], List[str]]]
 
+#: What a replace costs, in the words of the first provider that adopts tables; a plugin
+#: words its own (``replace_consequence``).
+REPLACE_CONSEQUENCE = "which drops the table and its Lake Formation permissions"
+
 #: ``action_reason`` of a replace (opentofu.org/docs/internals/json-format), in words.
 _REPLACE_REASONS = {
     "replace_by_triggers": "a replace_triggered_by trigger fires",
@@ -111,11 +115,13 @@ def review_tables(
     tables: Mapping[str, str],
     declared: Mapping[str, Mapping[str, Any]],
     review: Comparison,
+    consequence: str = REPLACE_CONSEQUENCE,
 ) -> List[TableReview]:
     """One :class:`TableReview` per table in ``tables`` (``{address: name}``), sorted.
 
     A table the plan does not import, or replaces, differs whatever the comparison says:
-    replacing a Glue table drops it and the Lake Formation permissions granted on it.
+    replacing a Glue table drops it and the Lake Formation permissions granted on it
+    (``consequence`` says what a replace costs for another provider).
     """
     imports = planned_imports(shown)
     reviews: List[TableReview] = []
@@ -128,7 +134,7 @@ def review_tables(
         differences: List[str] = []
         actions = [str(action) for action in change.get("actions") or []]
         if "delete" in actions:
-            differences.append(_replaced(resource, change, actions))
+            differences.append(_replaced(resource, change, actions, consequence))
         found, updates = review(change, declared.get(address) or {})
         differences.extend(found)
         reviews.append(TableReview(address, name, tuple(differences), tuple(updates)))
@@ -136,7 +142,10 @@ def review_tables(
 
 
 def _replaced(
-    resource: Mapping[str, Any], change: Mapping[str, Any], actions: Sequence[str]
+    resource: Mapping[str, Any],
+    change: Mapping[str, Any],
+    actions: Sequence[str],
+    consequence: str = REPLACE_CONSEQUENCE,
 ) -> str:
     if "create" not in actions:
         return "OpenTofu would delete it"
@@ -149,11 +158,7 @@ def _replaced(
             if isinstance(path, list)
         ]
         why = (", ".join(paths) + " cannot change in place") if paths else ""
-    return (
-        "OpenTofu would replace it"
-        + (f" ({why})" if why else "")
-        + ", which drops the table and its Lake Formation permissions"
-    )
+    return "OpenTofu would replace it" + (f" ({why})" if why else "") + f", {consequence}"
 
 
 def difference_lines(reviews: Sequence[TableReview]) -> List[str]:
