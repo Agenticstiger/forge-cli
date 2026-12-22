@@ -26,6 +26,9 @@
     name, a format string), one the parser reads otherwise than it is written (`IS TRUE`, two
     string literals side by side, a declared name read as a unit or a keyword), or one longer than
     2000 characters or nested too deeply: rewrite it over the expose's columns;
+  - a dimension or measure over a column that `contract.schema` does not declare, or a metric that
+    reads a name its model does not have, such as an earlier period of another metric: declare the
+    column, or remove the dimension, measure or metric;
   - an `hour` or `minute` grain on a `DATE` column: use a coarser grain or a timestamp column;
   - a key or relationship column whose name holds a double quote or a control character, a view
     name another table of the product already takes, and two tables whose names differ only in
@@ -49,4 +52,5 @@
   - a backslash or a control character in a description or a synonym: remove it.
 
   Descriptive parts the view does not carry (an owner, tags, example questions) are named by
-  `fluid plan` and refused nowhere.
+  `fluid plan` and refused nowhere. A contract that `fluid import dbt` writes from a Snowflake
+  project keeps the project's semantics, so it can hold parts from this list.

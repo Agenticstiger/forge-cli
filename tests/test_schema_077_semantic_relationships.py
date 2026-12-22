@@ -42,10 +42,12 @@ def _expose(expose_id: str, columns: List[str], semantics: Dict[str, Any]) -> Di
     return {
         "exposeId": expose_id,
         "kind": "table",
+        # Not Snowflake: a semantic view is built from the relationships there, and one to a
+        # table with a validity window is refused.
         "binding": {
-            "platform": "snowflake",
-            "format": "snowflake_table",
-            "location": {"database": "SALES", "schema": "CDP", "table": expose_id.upper()},
+            "platform": "gcp",
+            "format": "bigquery_table",
+            "location": {"project": "sales-cdp", "dataset": "cdp", "table": expose_id},
         },
         "contract": {"schema": [{"name": c, "type": "string"} for c in columns]},
         "semantics": semantics,
