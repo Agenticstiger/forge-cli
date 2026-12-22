@@ -17,6 +17,7 @@ from typing import Any, Dict, List
 
 import pytest
 
+from fluid_build.iac import get_iac_plugin
 from fluid_build.iac.module import render_tofu_json
 from fluid_build.iac.providers import snowflake_quality as sq
 from fluid_build.iac.providers.snowflake import SnowflakeIacPlugin
@@ -720,35 +721,34 @@ def test_this_modules_steps_are_spared_each_once(address: str, kind: str) -> Non
     assert SnowflakeIacPlugin().retired_definitions([(address, kind), (address, kind)]) == [address]
 
 
+class _Labelled:
+    def __init__(self, label: Any) -> None:
+        self.retired_definitions_label = label
+
+
+_STEPS = "Snowflake data metric function steps that a rebuilt table replaces"
+_BUILD = "what a removed build ran with (its artifacts, role, log group and job)"
+
+
 @pytest.mark.parametrize(
-    ("removals", "kinds"),
+    ("plugin", "kinds"),
     [
-        (
-            [(f"snowflake_execute.{TABLE_KEY}_dmf_schedule", "snowflake_execute")],
-            "Snowflake data metric function steps that a rebuilt table replaces",
-        ),
-        (
-            [("aws_glue_job.loans_build", "aws_glue_job")],
-            "what a removed build ran with (its artifacts, role, log group and job)",
-        ),
-        (
-            [
-                ("aws_glue_job.loans_build", "aws_glue_job"),
-                (f"snowflake_execute.{TABLE_KEY}_dmf_schedule", "snowflake_execute"),
-            ],
-            "what a removed build ran with (its artifacts, role, log group and job), and "
-            "Snowflake data metric function steps that a rebuilt table replaces",
-        ),
+        (SnowflakeIacPlugin(), _STEPS),
+        (get_iac_plugin("aws"), _BUILD),
+        (object(), _BUILD),
+        (_Labelled(""), _BUILD),
+        (_Labelled(None), _BUILD),
+        (_Labelled(3), _BUILD),
     ],
 )
-def test_the_steps_the_gate_spares_are_named_plainly(removals: Any, kinds: str) -> None:
-    """Only the kinds among them."""
+def test_the_steps_the_gate_spares_are_named_by_the_plugin(plugin: Any, kinds: str) -> None:
+    """The plugin says what its spared removals are; without a label of its own (blank or not
+    text) they are named as what a removed build ran with."""
     from fluid_build.cli._apply_opentofu_engine import _no_data_line
 
-    addresses = [address for address, _kind in removals]
-    assert _no_data_line(addresses, removals) == (
-        f"  Not gated: {len(addresses)} resource(s) that hold no data: {kinds}: "
-        + ", ".join(addresses)
+    addresses = [f"snowflake_execute.{TABLE_KEY}_dmf_schedule", "aws_glue_job.loans_build"]
+    assert _no_data_line(plugin, addresses) == (
+        f"  Not gated: 2 resource(s) that hold no data: {kinds}: " + ", ".join(addresses)
     )
 
 

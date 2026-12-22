@@ -385,7 +385,8 @@ def _placed_and_provisioned(binding: Mapping[str, Any]) -> Tuple[bool, bool]:
 
 
 #: The removals that hold no data, one entry per module (``retired_definitions``): the data
-#: metric function steps a table created again replaces (``snowflake_quality``).
+#: metric function steps a table created again replaces (``snowflake_quality``). The plugin's
+#: ``retired_definitions_label`` says what they are: a new kind of entry is named there too.
 _RETIRED_DEFINITIONS: Tuple[Callable[[List[Tuple[str, str]]], List[str]], ...] = (
     snowflake_quality.quality_definitions,
 )
@@ -393,6 +394,9 @@ _RETIRED_DEFINITIONS: Tuple[Callable[[List[Tuple[str, str]]], List[str]], ...] =
 
 class SnowflakeIacPlugin:
     """``IacProviderPlugin`` for Snowflake."""
+
+    #: What :meth:`retired_definitions` names, in the line the data-loss gate prints for them.
+    retired_definitions_label = "Snowflake data metric function steps that a rebuilt table replaces"
 
     name = "snowflake"
     required_providers = required_providers("snowflake")
