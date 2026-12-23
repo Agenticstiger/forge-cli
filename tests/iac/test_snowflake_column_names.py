@@ -558,7 +558,10 @@ def test_an_all_upper_case_contract_gives_the_bytes_the_previous_code_gave() -> 
     """The fixture is the module the code before this change wrote for ``_upper()``: generated
     by running that code's ``build_module`` on this contract under the ``prod`` environment. The
     one difference is the provider block, which now also enables ``snowflake_tables_datasource``,
-    the preview feature of the data source the plan-time guards read."""
+    the preview feature of the data source the plan-time guards read, and the first line of the
+    comment of the database, the schema and the table, which names the product
+    (``snowflake_ownership``), and, on the database and the schema, a lifecycle that leaves
+    that comment as it is once they exist."""
     text = build_module(get_iac_plugin("snowflake"), _upper())
     assert text == _FIXTURE.read_text(encoding="utf-8")
 

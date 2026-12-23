@@ -166,14 +166,15 @@ def test_apply_engine_data_loss_gate_blocks_then_allows(live_db, sf_connection, 
 def test_apply_engine_adopts_brownfield_resources(live_db, sf_connection, tmp_path):
     """A database that already exists is adopted via ``tofu import`` — the
     apply reconciles brownfield infrastructure instead of failing
-    'object already exists'."""
+    'object already exists'. Nothing marks it as this product's, so the run
+    passes ``--adopt-tables``."""
     # Pre-create the database + schema out of band.
     create_container(sf_connection, live_db, "S1")
 
     contract = table_contract(live_db, "S1", "EVENTS", cid="iac.engine.brownfield")
     plan = _write_plan(tmp_path / "plan.json", contract)
 
-    rc = engine.apply_via_opentofu(_apply_args(plan, tmp_path), _LOG)
+    rc = engine.apply_via_opentofu(_apply_args(plan, tmp_path, adopt_tables=True), _LOG)
 
     assert rc == 0  # pre-existing database adopted, not a fatal "already exists"
     assert sf_exists(sf_connection, "TABLES", "EVENTS", in_clause=f'IN SCHEMA "{live_db}"."S1"')

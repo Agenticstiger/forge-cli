@@ -237,8 +237,10 @@ def test_snowflake_live_happy_path(tmp_path: Path):
             assert plan_result.returncode == 0, plan_result.stdout + plan_result.stderr
             assert plan_file.exists()
 
+            # The database and the schema above were made by hand and nothing marks them as this
+            # product's, so apply takes them over only with --adopt-tables.
             apply_result = _run_cli(
-                ["apply", str(contract_file), "--yes"],
+                ["apply", str(contract_file), "--yes", "--adopt-tables"],
                 cwd=tmp_path,
                 env=cli_env,
             )

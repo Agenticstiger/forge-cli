@@ -131,7 +131,7 @@ def test_the_review_prints_the_notice_before_the_data_loss_gate(
     order: List[str] = []
     monkeypatch.setattr(engine, "cprint_literal", lambda text: order.append(text))
     monkeypatch.setattr(engine, "cprint", lambda *a, **k: None)
-    monkeypatch.setattr(engine, "_shown_for_review", lambda *a, **k: [])
+    monkeypatch.setattr(engine, "_shown_for_review", lambda *a, **k: {})
     monkeypatch.setattr(engine, "_in_place_changes", lambda *a, **k: [])
     monkeypatch.setattr(engine, "_report_suppressed_drift", lambda *a, **k: None)
     monkeypatch.setattr(engine._table_hold, "review", lambda *a, **k: [])
@@ -155,7 +155,7 @@ def test_the_review_prints_the_notice_before_the_data_loss_gate(
     args = SimpleNamespace(allow_data_loss=False)
     try:
         engine._review_plan(
-            eng, args, logging.getLogger("t"), changes, removals, enforce=enforce, shown=[]
+            eng, args, logging.getLogger("t"), changes, removals, enforce=enforce, shown={}
         )
     except SystemExit:
         pass

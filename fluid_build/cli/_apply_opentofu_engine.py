@@ -78,6 +78,7 @@ from fluid_build.iac.state_migration import (
 from fluid_build.iac.state_migration import reconcile_state_key as _reconcile_state
 from fluid_build.observability.secret_redactor import redact_secret_text
 
+from . import _apply_policy_removal as policy_removal
 from . import _apply_table_adoption as _table_adoption
 from . import _apply_table_hold as _table_hold
 from ._apply_cc_report import current_report
@@ -291,7 +292,7 @@ def _tables_through_import_blocks(
     imports, a table forge made among them, stay in state for the apply, as before.
     """
     found = _table_adoption.foreign_tables(eng.plugin, adopted, eng.workdir, eng.env, eng.contract)
-    _table_adoption.refuse_unless_asked(args, found, eng.contract)
+    _table_adoption.refuse_unless_asked(args, found, eng.contract, eng.plugin)
     tables = found.tables
     if not tables:
         return []
@@ -695,7 +696,8 @@ def _review_plan(
     if revoked:
         cprint(
             f"  {len(revoked)} access grant(s), policy tag(s) or tag assignment(s) removed "
-            "(access or metadata only, no data lost; not gated): " + ", ".join(revoked)
+            "(access or metadata only, no data lost; the data-loss gate does not count them): "
+            + ", ".join(revoked)
         )
     retired = _retired_definitions(changes, removals)
     if retired:
@@ -714,7 +716,7 @@ def _review_plan(
     # In-place updates that delete data — a dropped column — which the destroy
     # count above never sees (``~`` in the summary, not ``-``).
     lost_in_place = _in_place_changes(eng.plugin, changes, eng.workdir, eng.env, shown)
-
+    removed_policies = policy_removal.policy_removals(eng, changes, shown)
     # Report what the plan's ``lifecycle.ignore_changes`` deliberately hides.
     # Without this, a contract whose column types no longer match the live
     # table plans clean and applies with exit 0 — including under the
@@ -727,9 +729,46 @@ def _review_plan(
     )
     if not enforce:
         _say_data_loss_ahead(data_changes, lost_in_place)
+        policy_removal.stop_for_policy_removal(args, logger, removed_policies, enforce=False)
         return [], updated
-    _enforce_data_loss_gate(args, logger, eng.provider, changes, data_changes, lost_in_place)
+    _enforce_gates(
+        args, logger, eng.provider, changes, data_changes, lost_in_place, removed_policies
+    )
     return _planned_destroys(eng.plugin, changes, eng.workdir, eng.env), updated
+
+
+def _enforce_gates(
+    args,
+    logger: logging.Logger,
+    provider: str,
+    changes: Mapping[str, int],
+    data_changes: Mapping[str, int],
+    lost_in_place: List[str],
+    removed_policies: List[str],
+) -> None:
+    """The data-loss gate, and the stop for the policies the plan takes off a table
+    (``_apply_policy_removal``): the stop is raised before the gate when the gate would let the
+    plan through, so no override is announced for an apply that stops; when both refuse, one
+    error says both; the flag's notice comes once both have passed."""
+    stopped = policy_removal.stop_for_policy_removal(args, logger, removed_policies)
+    if stopped is not None and not _data_loss_refused(args, data_changes, lost_in_place):
+        raise stopped
+    try:
+        _enforce_data_loss_gate(args, logger, provider, changes, data_changes, lost_in_place)
+    except CLIError as refused:
+        if stopped is None:
+            raise
+        raise policy_removal.with_data_loss(refused, stopped) from refused
+    if stopped is not None:  # the gate passed a plan it should refuse: the stop still holds
+        raise stopped
+    policy_removal.announce(args, logger, removed_policies)
+
+
+def _data_loss_refused(args, data_changes: Mapping[str, int], lost_in_place: List[str]) -> bool:
+    """Whether :func:`_enforce_data_loss_gate` refuses the plan."""
+    if getattr(args, "allow_data_loss", False):
+        return False
+    return _data_loss_blocked(data_changes, False) or bool(lost_in_place)
 
 
 def _say_data_loss_ahead(data_changes: Mapping[str, int], lost_in_place: List[str]) -> None:
@@ -888,7 +927,7 @@ def _plan_with_opentofu(
         found = _table_adoption.foreign_tables(
             eng.plugin, adopted, eng.workdir, eng.env, eng.contract
         )
-        _table_adoption.refuse_unless_asked(args, found, eng.contract)
+        _table_adoption.refuse_unless_asked(args, found, eng.contract, eng.plugin)
         tables = found.tables
     _refuse_unreleased_imports(eng, adopted)
     if adopted:
@@ -1860,17 +1899,21 @@ def apply_again_after_build(
 ) -> int:
     """Apply the module a second time after the build phase, planned afresh (``redeclare``),
     with the data-loss gate on whatever the run passed. A replacement the gate refuses is
-    raised as ``apply_governance_after_build_refused``, its error ``refused(losses)``."""
-    again = replace_namespace(args, allow_data_loss=False)
+    raised as ``apply_governance_after_build_refused``, its error ``refused(losses)``. The stop
+    for a row access or masking policy (``_apply_policy_removal``) is on too, whatever the run
+    passed: a build can attach a policy the contract does not declare, and the flag given for
+    the plan before the build does not reach this new one. It says the build ran."""
+    again = replace_namespace(args, allow_data_loss=False, allow_policy_removal=False)
     try:
         return apply_via_opentofu(again, logger, contract=contract, redeclare=True)
     except CLIError as exc:
+        if exc.event == policy_removal.EVENT:  # its own event, said as the build has run
+            raise policy_removal.after_build(exc) from exc
         if exc.event != "opentofu_data_loss_gate":
             raise
         losses = str(exc.context.get("error", "")).split("; `tofu`", 1)[0]
-        raise CLIError(
-            1, "apply_governance_after_build_refused", {"error": refused(losses)}
-        ) from exc
+        error = refused(losses) + policy_removal.after_build_also(exc)
+        raise CLIError(1, "apply_governance_after_build_refused", {"error": error}) from exc
 
 
 def replace_namespace(args: Any, **changes: Any) -> Any:
@@ -3402,6 +3445,18 @@ def _hand_back(
 _IMPORT_ABSENT = "Cannot import non-existent remote object"
 
 
+def _plugin_says_absent(plugin: Any, block: Any, output: str) -> bool:
+    """Whether the plugin reads the output of the failed import of ``block`` as "no such object"
+    (``import_is_absent``), for a provider that does not say it as OpenTofu does."""
+    says = getattr(plugin, "import_is_absent", None)
+    if not callable(says):
+        return False
+    try:
+        return bool(says(block, output))
+    except Exception:  # noqa: BLE001 - an answer that cannot be had is no answer: refuse
+        return False
+
+
 def _refuse_unadopted(
     plugin: Any,
     contract: Mapping[str, Any],
@@ -3418,7 +3473,7 @@ def _refuse_unadopted(
     the fix-it the plan would give.
     """
     output = (result.stderr or "") + (result.stdout or "")
-    if _IMPORT_ABSENT in output:
+    if _IMPORT_ABSENT in output or _plugin_says_absent(plugin, block, output):
         return
     explained = _explained_failure(plugin, contract, output, workdir, env)
     if explained is not None:
@@ -3428,9 +3483,11 @@ def _refuse_unadopted(
         "applying now could replace it, with the plan showing a plain create"
     )
     if getattr(block, "table", None) and not getattr(plugin, "strict_adoption", False):
+        noun = _table_adoption.noun_of(plugin)
+        article = "an" if noun[:1].lower() in "aeiou" else "a"
         why = (
-            "--adopt-tables adopts a table only once it is known to exist; planned as new, "
-            "an existing table would fail the apply after the resources before it"
+            f"--adopt-tables adopts {article} {noun} only once it is known to exist; planned as "
+            f"new, an existing {noun} would fail the apply after the resources before it"
         )
     raise CLIError(
         1,
@@ -3963,8 +4020,14 @@ _BUILD_DEFINITIONS = "what a removed build ran with (its artifacts, role, log gr
 def _no_data_line(plugin: Any, addresses: List[str]) -> str:
     """The line for the removals a provider plugin says hold no data (:func:`_build_definitions`),
     which the data-loss gate does not count. The plugin's ``retired_definitions_label`` says
-    what they are; a plugin without one names what a removed build ran with."""
+    what they are: a text, or a callable given these addresses; a plugin without one (or with
+    one that gives no text) names what a removed build ran with."""
     label = getattr(plugin, "retired_definitions_label", None)
+    if callable(label):  # names only the kinds among these addresses
+        try:
+            label = label(list(addresses))
+        except Exception:  # noqa: BLE001 - a label that fails is no label
+            label = None
     if not isinstance(label, str) or not label.strip():
         label = _BUILD_DEFINITIONS
     listed = ", ".join(addresses)

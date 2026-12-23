@@ -35,6 +35,7 @@ from fluid_build.cli.console import cprint_literal
 from fluid_build.iac import runner
 from fluid_build.iac.adoption import (
     ADOPT_TABLES_FLAG,
+    REPLACE_CONSEQUENCE,
     TableReview,
     declared_resources,
     difference_lines,
@@ -44,6 +45,8 @@ from fluid_build.iac.importer import ImportBlock, import_section
 from fluid_build.iac.module import render_tofu_json, write_module
 
 from ._logging import warn
+
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -66,6 +69,29 @@ class Foreign:
 
     tables: List[Any] = field(default_factory=list)
     unnamed: Tuple[str, ...] = ()
+    #: ``{address: product}`` of the found tables whose marker names another product
+    #: (``table_marked_for``), for a plugin that says whose a table is.
+    owners: Mapping[str, str] = field(default_factory=dict)
+
+
+#: The way on the catalog gives a refusal for tables (``_error_catalog``), without the part about
+#: Glue tables, for a plugin that words its own refusal.
+_REVIEW_FIRST = (
+    "Review the take-over first: 'fluid plan <contract> --tofu --adopt-tables' checks each "
+    "object and saves the plan",
+    "Then apply that plan with 'fluid apply plan.json', or re-run this apply with "
+    f"{ADOPT_TABLES_FLAG}",
+)
+
+
+#: The suggestion of a mismatch refusal in the words of a plugin that words its own.
+_NOTHING_APPLIED = "Nothing was imported or applied: the objects are as they were"
+
+
+def noun_of(plugin: Any) -> str:
+    """What a plugin calls what it adopts (``adoption_noun``): ``table`` unless it says."""
+    noun = getattr(plugin, "adoption_noun", None)
+    return noun if isinstance(noun, str) and noun else "table"
 
 
 def asked(args: Any) -> bool:
@@ -103,20 +129,44 @@ def foreign_tables(
         for resource in runner.tofu_state_resources(workdir, env=env)
         if isinstance(resource, Mapping)
     }
-    foreign = [block for block in tables if not made_by_forge(values.get(block.to) or {}, contract)]
+    foreign = [
+        block
+        for block in tables
+        if not _answer(made_by_forge, values.get(block.to) or {}, contract, default=False)
+    ]
     names_no_product = getattr(plugin, "table_names_no_product", None)
     unnamed = (
         tuple(
             sorted(
                 str(block.table)
                 for block in foreign
-                if names_no_product(values.get(block.to) or {})
+                if _answer(names_no_product, values.get(block.to) or {}, default=False)
             )
         )
         if callable(names_no_product)
         else ()
     )
-    return Foreign(foreign, unnamed)
+    marked_for = getattr(plugin, "table_marked_for", None)
+    owners = (
+        {
+            str(block.to): named
+            for block in foreign
+            if (named := _answer(marked_for, values.get(block.to) or {}, default=None))
+        }
+        if callable(marked_for)
+        else {}
+    )
+    return Foreign(foreign, unnamed, owners)
+
+
+def _answer(hook: Any, *args: Any, default: Any) -> Any:
+    """What a plugin's hook says about one found table, or ``default`` when it raises: an object
+    whose owner cannot be read is foreign, and the run is refused as for any foreign one."""
+    try:
+        return hook(*args)
+    except Exception:  # noqa: BLE001 - fail closed, whatever the hook did
+        _LOG.debug("a plugin hook of the table adoption check failed", exc_info=True)
+        return default
 
 
 def before_lookup(
@@ -154,7 +204,9 @@ def before_lookup(
     )
 
 
-def refuse_unless_asked(args: Any, found: Foreign, contract: Mapping[str, Any]) -> None:
+def refuse_unless_asked(
+    args: Any, found: Foreign, contract: Mapping[str, Any], plugin: Any = None
+) -> None:
     """Stop a run that found existing tables the state does not hold, unless it asked
     to adopt them. Raised inside ``_imports_kept_only_by_an_apply``, or after it, so
     nothing the look-up imported stays in state.
@@ -162,11 +214,45 @@ def refuse_unless_asked(args: Any, found: Foreign, contract: Mapping[str, Any]) 
     A table that carries forge's marker but names no product gets a message of its own,
     under the same event: forge cannot tell whose it is, and the remedy is to record the
     product id on it once (a run that keeps no state meets it again on every run, and
-    adopting it does not write the id).
+    adopting it does not write the id). A plugin that words its own refusal
+    (``adoption_refusal(blocks, unnamed, contract, owners)``: the error and the way on) is not told
+    this one.
     """
     if not found.tables or asked(args):
         return
     names = sorted(str(block.table) for block in found.tables)
+    worded = _plugin_refusal(plugin, found, contract)
+    error, remediation = worded or _table_refusal(names, found.unnamed, contract)
+    context: Dict[str, Any] = {"error": error, "tables": names}
+    if found.unnamed:
+        context["unnamed"] = list(found.unnamed)
+    context["remediation"] = list(remediation)
+    err = CLIError(1, "table_adoption_requires_flag", context)
+    if worded:
+        err.suggestions = list(_REVIEW_FIRST)
+    raise err
+
+
+def _plugin_refusal(
+    plugin: Any, found: Foreign, contract: Mapping[str, Any]
+) -> Optional[Tuple[str, List[str]]]:
+    """The plugin's own words for the refusal (``adoption_refusal``), ``None`` when it has none
+    or they cannot be had: the refusal then stands in the engine's words."""
+    words = getattr(plugin, "adoption_refusal", None)
+    if not callable(words):
+        return None
+    try:
+        error, remediation = words(found.tables, found.unnamed, contract, found.owners)
+        return str(error), [str(line) for line in remediation]
+    except Exception:  # noqa: BLE001 - the run is refused whatever the words are
+        _LOG.debug("adoption_refusal of the plugin failed", exc_info=True)
+        return None
+
+
+def _table_refusal(
+    names: Sequence[str], unnamed: Sequence[str], contract: Mapping[str, Any]
+) -> Tuple[str, List[str]]:
+    """The error and the way on for tables forge did not make for this product."""
     error = (
         f"{len(names)} table(s) the contract names already exist, and this OpenTofu state "
         f"does not manage them: {', '.join(names)}. forge takes over an existing table only "
@@ -179,9 +265,9 @@ def refuse_unless_asked(args: Any, found: Foreign, contract: Mapping[str, Any]) 
         "If a state that manages them was lost or moved, point --state-backend at it",
         "To leave a table outside forge, remove it from the contract's exposes",
     ]
-    if found.unnamed:
+    if unnamed:
         error += (
-            f". forge made {', '.join(found.unnamed)} but recorded no product id on it "
+            f". forge made {', '.join(unnamed)} but recorded no product id on it "
             "(a table made from a contract over 50 KB before forge recorded one), so it "
             "cannot tell whether it is this product's"
         )
@@ -191,11 +277,7 @@ def refuse_unless_asked(args: Any, found: Foreign, contract: Mapping[str, Any]) 
             f"{ADOPT_TABLES_FLAG}: the table is adopted only if it matches the contract",
             *remediation[1:],
         ]
-    context: Dict[str, Any] = {"error": error, "tables": names}
-    if found.unnamed:
-        context["unnamed"] = list(found.unnamed)
-    context["remediation"] = remediation
-    raise CLIError(1, "table_adoption_requires_flag", context)
+    return error, remediation
 
 
 def _record_the_product_id(product: str) -> str:
@@ -247,29 +329,51 @@ def check_plan(
         return Adoption()
     named: Dict[str, str] = {block.to: str(block.table) for block in tables}
     review = getattr(plugin, "review_table_adoption", None)
+    noun = noun_of(plugin)
+    own = getattr(plugin, "adoption_mismatch_remediation", None)
+    own_lines = [str(line) for line in own] if isinstance(own, (list, tuple)) else None
+    words_its_own = own_lines is not None
     if shown is None:
-        raise _unchecked(named, "`tofu show -json` could not read the saved plan")
+        raise _unchecked(
+            named, "`tofu show -json` could not read the saved plan", noun, words_its_own
+        )
     if not callable(review):
-        raise _unchecked(named, "the provider plugin cannot compare them with the contract")
+        raise _unchecked(
+            named, "the provider plugin cannot compare them with the contract", noun, words_its_own
+        )
     declared = declared_resources(module)
-    reviews = review_tables(shown, named, declared, review)
+    consequence = getattr(plugin, "replace_consequence", None)
+    reviews = review_tables(
+        shown,
+        named,
+        declared,
+        review,
+        consequence if isinstance(consequence, str) and consequence else REPLACE_CONSEQUENCE,
+    )
     refused = [entry for entry in reviews if not entry.matches]
     if refused:
-        raise CLIError(
+        err = CLIError(
             1,
             "table_adoption_mismatch",
             {
-                "error": f"{len(refused)} of the {len(reviews)} table(s) to adopt differ from "
+                "error": f"{len(refused)} of the {len(reviews)} {noun}(s) to adopt differ from "
                 "the contract, so none was adopted and nothing was applied:\n"
                 + "\n".join(difference_lines(refused)),
                 "tables": [entry.as_event() for entry in refused],
-                "remediation": [
-                    "Change the contract to describe each table as it is (its schema and "
-                    f"binding), or change the table, then re-run with {ADOPT_TABLES_FLAG}",
-                    "To leave a table outside forge, remove it from the contract's exposes",
-                ],
+                "remediation": (
+                    own_lines
+                    if own_lines is not None
+                    else [
+                        "Change the contract to describe each table as it is (its schema and "
+                        f"binding), or change the table, then re-run with {ADOPT_TABLES_FLAG}",
+                        "To leave a table outside forge, remove it from the contract's exposes",
+                    ]
+                ),
             },
         )
+        if words_its_own:
+            err.suggestions = [_NOTHING_APPLIED]
+        raise err
     for entry in reviews:
         # soft_wrap: a piped run (a CI log) keeps each line whole, as Rich would cut it at 80.
         cprint_literal(
@@ -294,17 +398,22 @@ def audit_take_over(logger: logging.Logger, tables: Sequence[Any]) -> None:
     warn(logger, "table_adoption_accepted", tables=described)
 
 
-def _unchecked(named: Mapping[str, str], why: str) -> CLIError:
+def _unchecked(
+    named: Mapping[str, str], why: str, noun: str = "table", words_its_own: bool = False
+) -> CLIError:
     """The tables could not be compared with the contract, so none is adopted."""
-    return CLIError(
+    err = CLIError(
         1,
         "table_adoption_mismatch",
         {
-            "error": f"{why}, so the tables to adopt ({', '.join(sorted(named.values()))}) "
+            "error": f"{why}, so the {noun}s to adopt ({', '.join(sorted(named.values()))}) "
             "could not be checked against the contract; nothing was adopted",
             "tables": [{"table": name, "address": a} for a, name in sorted(named.items())],
         },
     )
+    if words_its_own:
+        err.suggestions = [_NOTHING_APPLIED]
+    return err
 
 
 def say_bound(record: Mapping[str, Any]) -> None:

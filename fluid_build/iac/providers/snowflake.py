@@ -10,7 +10,7 @@ resources. A pure function of the contract; no credentials, no network.
 decides, per container kind, whether this contract owns a container or
 merely writes into a platform-owned pool:
 
-* ``LEGACY`` (no ``packaging`` block) — today's exact emit, byte-for-byte.
+* ``LEGACY`` (no ``packaging`` block): the emit of a contract that owns every container.
 * ``OWNED``  — the container is a managed resource (same shape as LEGACY),
   plus, for ``warehouse``, a dedicated ``snowflake_warehouse``.
 * ``REFERENCED`` — **no resource, and no data source either**. Snowflake's
@@ -61,8 +61,10 @@ from . import (
     snowflake_columns,
     snowflake_governance,
     snowflake_identifiers,
+    snowflake_ownership,
     snowflake_quality,
     snowflake_retention,
+    snowflake_semantics,
     snowflake_tags,
     snowflake_tasks,
     snowflake_view_reads,
@@ -88,6 +90,18 @@ def _emit_warning(message: str, *args: Any) -> None:
     for each read."""
     if not snowflake_adoption.is_reading_addresses():
         _logger.warning(message, *args)
+
+
+def _marker_comment(contract: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """The ``comment`` of a database or a schema the module creates: the line that says whose it
+    is (:mod:`snowflake_ownership`), so a later run that finds it without state can tell it from
+    another product's. It is written when the object is created and never changed after: a
+    database or a schema that exists keeps its comment, and its owner may be another role, which
+    could not set it. ``{}`` for a contract with no id that line can hold."""
+    line = snowflake_ownership.marker_line((contract or {}).get("id"))
+    if not line:
+        return {}
+    return {"comment": line, "lifecycle": {"ignore_changes": ["comment"]}}
 
 
 _EMPTY_PROVIDER_CONFIG: List[str] = []
@@ -230,6 +244,10 @@ def validate_snowflake_column_types(contract: Mapping[str, Any]) -> Tuple[List[s
     refusals.extend(snowflake_tasks.task_findings(contract))
     for refusal in refusals + snowflake_identifiers.identifier_findings(contract):
         errors.append(f"{refusal} {' '.join(refusal.remediation)}".strip())
+    # What a semantic view refuses (``snowflake_semantics``); what it does not carry is
+    # descriptive only, and the plan names it.
+    semantic_errors, _none = snowflake_semantics.validate_findings(contract)
+    errors.extend(semantic_errors)
     return errors, lossy + warnings
 
 
@@ -293,7 +311,7 @@ def _literal_ident(name: Any) -> str:
     identifier fails loudly at emit time instead of reaching the provider.
 
     **Deliberately verbatim, not upper-cased.** The owned path configures
-    ``snowflake_database`` with ``{"name": <location.database>}``, so the
+    ``snowflake_database`` with ``name: <location.database>``, so the
     reference it replaces resolved to exactly this string. Upper-casing here
     would make the ``shared`` form of a contract address a *different*
     database than the ``isolated`` form of the same contract — and a
@@ -397,10 +415,18 @@ def _placed_and_provisioned(binding: Mapping[str, Any]) -> Tuple[bool, bool]:
 
 
 #: The removals that hold no data, one entry per module (``retired_definitions``): the data
-#: metric function steps a table created again replaces (``snowflake_quality``). The plugin's
-#: ``retired_definitions_label`` says what they are: a new kind of entry is named there too.
+#: metric function steps a table created again replaces (``snowflake_quality``), and the
+#: semantic views and their definition digests a changed definition replaces
+#: (``snowflake_semantics``). The plugin's ``retired_definitions_label`` names the kinds present.
 _RETIRED_DEFINITIONS: Tuple[Callable[[List[Tuple[str, str]]], List[str]], ...] = (
     snowflake_quality.quality_definitions,
+    snowflake_semantics.semantic_view_definitions,
+)
+
+#: What each entry of :data:`_RETIRED_DEFINITIONS` spares, in the gate's line.
+_RETIRED_LABELS = (
+    "data metric function steps that a rebuilt table replaces",
+    "semantic views and their definitions, which the contract creates again",
 )
 
 #: The notice functions of :meth:`SnowflakeIacPlugin.refreshed_notices`, one per module, each
@@ -424,9 +450,6 @@ _APPLY_FAILURE_HINTS: Tuple[snowflake_apply_hints.Entry, ...] = (
 
 class SnowflakeIacPlugin:
     """``IacProviderPlugin`` for Snowflake."""
-
-    #: What :meth:`retired_definitions` names, in the line the data-loss gate prints for them.
-    retired_definitions_label = "Snowflake data metric function steps that a rebuilt table replaces"
 
     name = "snowflake"
     required_providers = required_providers("snowflake")
@@ -520,6 +543,9 @@ class SnowflakeIacPlugin:
         # Quality rules a Snowflake data metric function measures, on each plain table.
         snowflake_quality.emit_quality(resources, contract, cid)
         _emit_grants(resources, contract, cid, granted)
+        # The semantic view of each expose that declares semantics, beside its table; after the
+        # grants, since SELECT on the view waits for the masks and table grants it rests on.
+        snowflake_semantics.emit_semantic_views(resources, contract, cid)
         # Streams / tasks / views / procedures / functions — the planner
         # already interpreted the `streams[]`, `views[]`, `build` and
         # `orchestration.tasks[]` sections into structured `sf.*.ensure` ops.
@@ -674,6 +700,10 @@ class SnowflakeIacPlugin:
         says what is left out and why), so neither gets a block when the product only
         references its database or its schema.
 
+        The block of a database, a schema, a table or a view names the object it would take over
+        (``ImportBlock.table``): the engine re-attaches it when its comment names this product,
+        and takes it over only on ``--adopt-tables`` otherwise (:mod:`snowflake_ownership`).
+
         **REFERENCED containers are never import candidates** (RFC file 5).
         ``_adopt_existing`` runs on every apply; left ungated it would
         ``tofu import`` a platform-owned pool database into *this* product's
@@ -692,10 +722,12 @@ class SnowflakeIacPlugin:
         tagged: List[Mapping[str, Any]] = []  # exposes whose table or view the emitter writes
         planned = list(actions)
 
-        def _add(address: str, resource_id: str) -> None:
+        def _add(address: str, resource_id: str, taken: Optional[str] = None) -> None:
+            # ``taken``: the object this import would take over, for one that is adopted only
+            # when forge made it for this product or when asked (:mod:`snowflake_ownership`).
             if address not in seen:
                 seen.add(address)
-                blocks.append(ImportBlock(to=address, id=resource_id))
+                blocks.append(ImportBlock(to=address, id=resource_id, table=taken))
 
         for exposure in contract.get("exposes") or []:
             binding = exposure.get("binding") or {}
@@ -708,16 +740,23 @@ class SnowflakeIacPlugin:
                 continue
             placement = _placement(packaging, exposure)
             if not placement.database_referenced:
-                _add(f"snowflake_database.{_db_key(cid, database)}", str(database))
+                _add(
+                    f"snowflake_database.{_db_key(cid, database)}",
+                    str(database),
+                    snowflake_identifiers.quoted_path(str(database)),
+                )
             if not placement.schema_referenced:
+                schema_path = snowflake_identifiers.quoted_path(str(database), str(schema))
                 _add(
                     f"snowflake_schema.{_schema_key(cid, database, schema)}",
-                    f'"{database}"."{schema}"',
+                    schema_path,
+                    schema_path,
                 )
                 schema_keys.append(_schema_key(cid, database, schema))
             table = loc.get("table") or loc.get("view")
             if table:
                 tkey = safe_ident(f"{cid}_{database}_{schema}_{table}")
+                path = snowflake_identifiers.quoted_path(str(database), str(schema), str(table))
                 if binding.get("format") == "snowflake_view":
                     # Only adopt a view the emitter actually declares. A view
                     # expose with no body is reference-only (see
@@ -725,19 +764,16 @@ class SnowflakeIacPlugin:
                     # resource address absent from the config fails `tofu`
                     # with "Configuration for import target does not exist".
                     if _expose_view_statement(loc) is not None:
-                        _add(f"snowflake_view.{tkey}", f'"{database}"."{schema}"."{table}"')
+                        _add(f"snowflake_view.{tkey}", path, path)
                         tagged.append(exposure)
                 elif is_snowflake_iceberg(binding):
                     # A Glue or REST table is created by the build, through the
                     # catalog-linked database: the module has no address for it.
                     if is_snowflake_cataloged(binding):
-                        _add(
-                            f"snowflake_iceberg_table.{tkey}",
-                            f'"{database}"."{schema}"."{table}"',
-                        )
+                        _add(f"snowflake_iceberg_table.{tkey}", path, path)
                         tagged.append(exposure)
                 else:
-                    _add(f"snowflake_table.{tkey}", f'"{database}"."{schema}"."{table}"')
+                    _add(f"snowflake_table.{tkey}", path, path)
                     tagged.append(exposure)
         # The task and row access policy in a database and a schema the module creates, at the
         # addresses the emitter writes.
@@ -748,6 +784,63 @@ class SnowflakeIacPlugin:
             snowflake_tags.import_blocks(contract, cid, schema_keys, tagged, bool(planned))
         )
         return blocks
+
+    #: What ``--adopt-tables`` takes over, what a replace of it costs, and the way on when the
+    #: plan would replace it (``cli/_apply_table_adoption.py``).
+    adoption_noun = "object"
+    replace_consequence = snowflake_ownership.REPLACE_CONSEQUENCE
+    adoption_mismatch_remediation = snowflake_ownership.MISMATCH_REMEDIATION
+
+    def adoptable_tables(self, contract: Mapping[str, Any]) -> Dict[str, str]:
+        """``{address: quoted path}`` of each database, schema, table and view the contract
+        names that an import would take over (``ImportBlock.table``): what ``--adopt-tables``
+        is about. An object forge made for this product (:meth:`table_made_by_forge`) is
+        re-attached without it."""
+        return {
+            block.to: str(block.table) for block in self.discover_imports(contract) if block.table
+        }
+
+    def table_made_by_forge(self, values: Mapping[str, Any], contract: Mapping[str, Any]) -> bool:
+        """Did forge make this object for this product? The first line of its comment, as the
+        look-up imported it, names the product (:mod:`snowflake_ownership`); a table or a view
+        made before that line names it by the contract its comment records. Any other object
+        needs the flag."""
+        product = str(contract.get("id") or "")
+        return bool(product) and snowflake_ownership.product_of(values.get("comment")) == product
+
+    def table_names_no_product(self, values: Mapping[str, Any]) -> bool:
+        """Did forge write this object's comment without naming a product? The refusal then
+        says so (:func:`snowflake_ownership.names_no_product`)."""
+        return snowflake_ownership.names_no_product(values.get("comment"))
+
+    def review_table_adoption(
+        self, change: Mapping[str, Any], declared: Mapping[str, Any]
+    ) -> Tuple[List[str], List[str]]:
+        """``(differences, updates)`` of adopting the object one saved-plan change imports
+        (:func:`snowflake_ownership.review_adoption`)."""
+        return snowflake_ownership.review_adoption(change, declared)
+
+    def import_is_absent(self, block: Any, output: str) -> bool:
+        """Does the output of the failed import of ``block`` say that no such object exists?
+        The provider reports it in its own words (:func:`snowflake_ownership.import_is_absent`),
+        which a look-up made strict by ``--adopt-tables`` must not take for another failure."""
+        return snowflake_ownership.import_is_absent(block, output)
+
+    def table_marked_for(self, values: Mapping[str, Any]) -> Optional[str]:
+        """The product this object's comment names, when it names one: the refusal says whose
+        an object is, so the way on is clear (:func:`snowflake_ownership.product_of`)."""
+        return snowflake_ownership.product_of(values.get("comment"))
+
+    def adoption_refusal(
+        self,
+        blocks: Sequence[Any],
+        unnamed: Sequence[str],
+        contract: Mapping[str, Any],
+        owners: Optional[Mapping[str, str]] = None,
+    ) -> Tuple[str, List[str]]:
+        """The error and the way on for objects that exist and that this product did not make
+        (:func:`snowflake_ownership.refusal`)."""
+        return snowflake_ownership.refusal(blocks, unnamed, contract, owners)
 
     def apply_failure_hints(
         self,
@@ -764,15 +857,25 @@ class SnowflakeIacPlugin:
         found = snowflake_apply_hints.diagnostics_of(address, detail, diagnostics)
         return snowflake_apply_hints.chain_hints(_APPLY_FAILURE_HINTS, found)
 
+    def plan_policy_removals(
+        self, plan: Mapping[str, Any], contract: Mapping[str, Any]
+    ) -> List[str]:
+        """The row access and masking policies the saved plan takes off a table that stays
+        (``snowflake_policy_removal``); any line stops the apply unless
+        ``--allow-policy-removal``."""
+        from .snowflake_policy_removal import plan_policy_removals
+
+        return plan_policy_removals(plan, contract)
+
     def plan_notices(self, contract: Mapping[str, Any]) -> List[str]:
         """What a product with no schema of its own is told: its labels and classification
         are not applied as Snowflake tags there; a declared region the region tables do not
         know (``snowflake_region.region_notices``); a table, schema or database whose name
         differs quoted and unquoted (``snowflake_identifiers.lower_case_name_notices``); the
         quality rules attached as data metric functions or left to dbt and ``fluid test``
-        (``snowflake_quality.notices``); and what a table that keeps more than a day of Time
-        Travel and that a dbt project rebuilds costs
-        (``snowflake_retention.retention_notices``)."""
+        (``snowflake_quality.notices``); what a table that keeps more than a day of Time Travel
+        and that a dbt project rebuilds costs (``snowflake_retention.retention_notices``); and
+        each semantic view, its readers and what it does not carry (``snowflake_semantics``)."""
         from .snowflake_region import region_notices
 
         return (
@@ -781,7 +884,20 @@ class SnowflakeIacPlugin:
             + snowflake_identifiers.lower_case_name_notices(contract)
             + snowflake_quality.notices(contract)
             + snowflake_retention.retention_notices(contract)
+            + snowflake_semantics.notices(contract)
         )
+
+    def retired_definitions_label(self, addresses: Iterable[str]) -> str:
+        """What the spared ``addresses`` are, in the line the data-loss gate prints for them: the
+        kind of each entry of :data:`_RETIRED_DEFINITIONS` that names one of them, and only those;
+        ``""`` (the gate's own wording) when none does."""
+        removals = [(address, str(address).partition(".")[0]) for address in addresses]
+        kinds = [
+            label
+            for entry, label in zip(_RETIRED_DEFINITIONS, _RETIRED_LABELS, strict=True)
+            if entry(removals)
+        ]
+        return f"Snowflake {', and '.join(kinds)}" if kinds else ""
 
     def retired_definitions(self, removals: Iterable[Tuple[str, str]]) -> List[str]:
         """The removals that hold no data, which the data-loss gate does not count: each entry
@@ -815,7 +931,7 @@ class SnowflakeIacPlugin:
         """Enable the v2 provider's preview resources the emitter relies on.
 
         ``snowflake_table``, ``snowflake_iceberg_table``, the column masking policy
-        application, the SQL ``procedure`` / ``function`` resources and the
+        application, the SQL ``procedure`` / ``function`` resources, the semantic view and the
         ``snowflake_current_account`` and ``snowflake_tables`` data sources (the region check
         and the column guard) are still preview-gated in the ``snowflakedb/snowflake`` v2
         provider;
@@ -829,6 +945,7 @@ class SnowflakeIacPlugin:
                 "snowflake_function_sql_resource",
                 "snowflake_iceberg_table_resource",
                 "snowflake_procedure_sql_resource",
+                snowflake_semantics.PREVIEW_FEATURE,
                 "snowflake_table_column_masking_policy_application_resource",
                 "snowflake_table_resource",
                 "snowflake_tables_datasource",
@@ -1140,7 +1257,9 @@ def _emit_snowflake(
     if placement.database_referenced:
         db_ref: Any = _literal_ident(database)
     else:
-        resources.setdefault("snowflake_database", {}).setdefault(db_res, {"name": database})
+        resources.setdefault("snowflake_database", {}).setdefault(
+            db_res, {"name": database, **_marker_comment(contract)}
+        )
         db_ref = tofu_ref(f"snowflake_database.{db_res}.name")
 
     # --- schema: owned resource (inside whichever database), or literal ---
@@ -1158,6 +1277,7 @@ def _emit_snowflake(
                 # every re-apply (and every brownfield import) plan a destructive
                 # replace. Pin it to a standard permanent schema.
                 "is_transient": "false",
+                **_marker_comment(contract),
             },
         )
         sc_ref = tofu_ref(f"snowflake_schema.{sc_res}.name")
@@ -1170,12 +1290,15 @@ def _emit_snowflake(
 
     # A table's comment holds nothing an address or an import id reads, and it dumps the whole
     # contract: it is left out when the module is emitted only to read its addresses.
-    table_comment = (
-        _build_horizon_table_comment(
-            contract, pool=placement.pool, description=properties.get("comment")
-        )
-        if contract and not snowflake_adoption.is_reading_addresses()
-        else ""
+    table_comment = snowflake_ownership.with_marker(
+        (
+            _build_horizon_table_comment(
+                contract, pool=placement.pool, description=properties.get("comment")
+            )
+            if contract and not snowflake_adoption.is_reading_addresses()
+            else ""
+        ),
+        contract.get("id") if contract else None,
     )
 
     if fmt == "snowflake_view":

@@ -31,7 +31,8 @@ from __future__ import annotations
 
 from collections import Counter
 from fractions import Fraction
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+from functools import partial
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 from fluid_build.profiler import disclosure, sources
 from fluid_build.profiler._stats import RequestTable, StatisticsBackend
@@ -71,18 +72,7 @@ def column_pairs(
     """
     entries: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     left_out: List[Tuple[str, str]] = []
-    encoded: Dict[str, List[Optional[int]]] = {}
-    encode = backend.encoder(fractional_bits)
-
-    def grid_points(name: str) -> List[Optional[int]]:
-        if name not in encoded:
-            values = [
-                backend.read_value(domains[name], value, column=name, row_index=index)
-                for index, value in enumerate(read.values[name])
-            ]
-            encoded[name] = [None if value is None else encode(Fraction(value)) for value in values]
-        return encoded[name]
-
+    pairs = _Pairs(read, domains, backend, fractional_bits)
     for ask in table.rank_correlations:
         for position, first in enumerate(ask.columns):
             for second in ask.columns[position + 1 :]:
@@ -90,13 +80,9 @@ def column_pairs(
                 if reason is not None:
                     left_out.append((_what(ask.definition, table.expose_id, first, second), reason))
                     continue
-                pairs = [
-                    (x, y)
-                    for x, y in zip(grid_points(first), grid_points(second), strict=True)
-                    if x is not None and y is not None
-                ]
+                records, form = pairs.formed(ask.definition, first, second)
                 entries.setdefault((first, second), []).append(
-                    _statistic(ask.definition, pairs, backend, rule, tally, row_floor)
+                    _statistic(ask.definition, records, form, rule, tally, row_floor)
                 )
     found = [
         {
@@ -157,21 +143,87 @@ def _unavailable(
     return None
 
 
+class _Pairs:
+    """The column pairs of one table, each formed from its records once.
+
+    A pair is formed from its cells where its records are held in DuckDB
+    (:func:`fluid_build.profiler._duck_ranks.pair_cells`), else from each value read and floored
+    onto the grid, every column read once.
+    """
+
+    def __init__(
+        self,
+        read: sources.SourceColumns,
+        domains: Mapping[str, str],
+        backend: StatisticsBackend,
+        fractional_bits: int,
+    ) -> None:
+        self._read = read
+        self._domains = domains
+        self._backend = backend
+        self._bits = fractional_bits
+        self._encode = backend.encoder(fractional_bits)
+        self._encoded: Dict[str, List[Optional[int]]] = {}
+        self._cells: Dict[Tuple[str, str], Optional[List[Tuple[int, int, int]]]] = {}
+
+    def formed(
+        self, definition: str, first: str, second: str
+    ) -> Tuple[int, Callable[[], Dict[str, Any]]]:
+        """The records whose two values are known, and what forms the pair's group."""
+        if (first, second) not in self._cells:
+            self._cells[(first, second)] = self._held_cells(first, second)
+        cells = self._cells[(first, second)]
+        if cells is not None:
+            records = sum(count for _, _, count in cells)
+            return records, partial(self._backend.rank_group_counted, definition, cells)
+        pairs = [
+            (x, y)
+            for x, y in zip(self._grid_points(first), self._grid_points(second), strict=True)
+            if x is not None and y is not None
+        ]
+        return len(pairs), partial(self._backend.rank_group, definition, pairs)
+
+    def _grid_points(self, name: str) -> List[Optional[int]]:
+        if name not in self._encoded:
+            read_value, domain = self._backend.read_value, self._domains[name]
+            values = [
+                read_value(domain, value, column=name, row_index=index)
+                for index, value in enumerate(self._read.values[name])
+            ]
+            self._encoded[name] = [
+                None if value is None else self._encode(Fraction(value)) for value in values
+            ]
+        return self._encoded[name]
+
+    def _held_cells(self, first: str, second: str) -> Optional[List[Tuple[int, int, int]]]:
+        """The pair's cells counted where its records are held, or ``None`` to read its values."""
+        held = self._read.values
+        if not isinstance(held, sources.HeldColumns) or not hasattr(
+            self._backend, "rank_group_counted"
+        ):
+            return None
+        from fluid_build.profiler import _duck_ranks
+
+        return _duck_ranks.pair_cells(held, first, second, dict(self._domains), self._bits)
+
+
 def _statistic(
     definition: str,
-    pairs: Sequence[Tuple[int, int]],
-    backend: StatisticsBackend,
+    records: int,
+    form: Callable[[], Dict[str, Any]],
     rule: disclosure.DisclosureRule,
     tally: "Counter[str]",
     row_floor: Optional[int],
 ) -> Dict[str, Any]:
-    """One rank correlation of a pair, its one group published or withheld."""
-    records = len(pairs)
+    """One rank correlation of a pair over its *records*, its one group published or withheld.
+
+    *form* forms the published group, from the records' values or from their cells.
+    """
     verdict = disclosure.check_count(records, rule)
     if verdict.published and records < 2:
         verdict = disclosure.Verdict(disclosure.SMALL_COUNT, "fewer than two records")
     if verdict.published:
-        group = {**backend.rank_group(definition, pairs), "status": disclosure.FREE}
+        group = {**form(), "status": disclosure.FREE}
     else:
         group = {"group": "", "status": verdict.status}
     tally[verdict.status] += 1

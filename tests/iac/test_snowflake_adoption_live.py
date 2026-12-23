@@ -119,14 +119,14 @@ def test_live_a_lost_state_reapply_adopts_the_row_access_policy_and_replans_clea
             _drop_database(sf_connection, database)
 
 
-def _policy_state(conn: Any, database: str) -> Any:
-    """The row access policies of the schema and the ones the loans table uses."""
+def _policy_state(conn: Any, database: str, table: str) -> Any:
+    """The row access policies of the schema and the ones ``table`` uses."""
     shown = sf_rows(conn, f'SHOW ROW ACCESS POLICIES IN SCHEMA "{database}"."{_SCHEMA}"')
     used = sf_rows(
         conn,
         "SELECT POLICY_NAME, TO_VARCHAR(REF_ARG_COLUMN_NAMES) FROM TABLE("
         f'"{database}".INFORMATION_SCHEMA.POLICY_REFERENCES('
-        f"REF_ENTITY_NAME => '{database}.{_SCHEMA}.LOANS', REF_ENTITY_DOMAIN => 'table'))",
+        f"REF_ENTITY_NAME => '{database}.{_SCHEMA}.{table}', REF_ENTITY_DOMAIN => 'table'))",
     )
     return [[str(c) for c in row] for row in shown], [[str(c) for c in row] for row in used]
 
@@ -136,7 +136,8 @@ def test_live_a_policy_with_another_signature_that_a_table_uses_fails_with_the_h
 ) -> None:
     """A policy of the declared name, made by hand with another signature and used by a table:
     the plan replaces it, the provider refuses (003531), the failure says how to go on, and the
-    policy and the table's use of it are as they were."""
+    policy and the table's use of it are as they were. The contract does not declare that table:
+    an apply that takes a policy off a declared table stops before it reaches the provider."""
     requires_governance_policies(sf_connection)
     database = LIVE_NAMES.snowflake_database("ADOPT")
     q = f'"{database}"."{_SCHEMA}"'
@@ -150,10 +151,11 @@ def test_live_a_policy_with_another_signature_that_a_table_uses_fails_with_the_h
             cur.execute(
                 f'CREATE ROW ACCESS POLICY {q}."BRANCH_ONLY" AS (VAL NUMBER) RETURNS BOOLEAN -> TRUE'
             )
+            cur.execute(f'CREATE TABLE {q}."RETURNS" ("ID" NUMBER)')
             cur.execute(
-                f'ALTER TABLE {q}."LOANS" ADD ROW ACCESS POLICY {q}."BRANCH_ONLY" ON ("ID")'
+                f'ALTER TABLE {q}."RETURNS" ADD ROW ACCESS POLICY {q}."BRANCH_ONLY" ON ("ID")'
             )
-        before = _policy_state(sf_connection, database)
+        before = _policy_state(sf_connection, database, "RETURNS")
         assert before[1], "the table does not use the policy"
 
         second = tmp_path / "second"
@@ -169,7 +171,7 @@ def test_live_a_policy_with_another_signature_that_a_table_uses_fails_with_the_h
             if "The policy BRANCH_ONLY cannot be dropped or replaced" in x
         ]
         assert hints, failed.value.suggestions
-        assert _policy_state(sf_connection, database) == before
+        assert _policy_state(sf_connection, database, "RETURNS") == before
     finally:
         with contextlib.suppress(Exception):
             _drop_database(sf_connection, database)

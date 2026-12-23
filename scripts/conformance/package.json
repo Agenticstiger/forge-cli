@@ -4,10 +4,10 @@
   "private": true,
   "description": "Pinned toolchain for the TypeScript MCP conformance harness; install with npm ci.",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2"
+    "@modelcontextprotocol/sdk": "1.32.3"
   },
   "devDependencies": {
-    "tsx": "4.23.15",
-    "typescript": "7.0.2"
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
   }
 }

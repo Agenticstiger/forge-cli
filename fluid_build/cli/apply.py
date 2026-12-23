@@ -716,6 +716,12 @@ def register(subparsers: argparse._SubParsersAction):
         help="Update live Iceberg tables in place (pause their writers first).",
     )
     mode_group.add_argument(
+        "--allow-policy-removal",
+        action="store_true",
+        default=False,
+        help="Let a plan take off a policy the contract does not declare.",
+    )
+    mode_group.add_argument(
         "--adopt-shared-container",
         action="store_true",
         default=False,
@@ -748,7 +754,7 @@ def register(subparsers: argparse._SubParsersAction):
         "--no-verify-plan-binding",
         action="store_true",
         default=False,
-        help="Skip plan/bundle digest checks (DR escape hatch; logged at WARNING).",
+        help="Skip the plan and bundle digest checks (recovery only; logged at WARNING).",
     )
     _add_signature_arguments(mode_group)
     mode_group.add_argument(
