@@ -32,6 +32,8 @@ DATABASE = "snowflake_database.library_loans_LIBRARY_DB"
 SCHEMA = "snowflake_schema.library_loans_LIBRARY_DB_CIRC"
 TABLE = "snowflake_table.library_loans_LIBRARY_DB_CIRC_LOANS"
 TABLE_NAME = '"LIBRARY_DB"."CIRC"."LOANS"'
+_BRANCH_ONLY = '"LIBRARY_DB"."CIRC"."BRANCH_ONLY"'
+_NIGHTLY = '"LIBRARY_DB"."CIRC"."NIGHTLY"'
 
 CONTRACT: Dict[str, Any] = {
     "id": PRODUCT,
@@ -288,8 +290,33 @@ def test_with_the_flag_an_object_nobody_marked_is_planned_through_an_import_bloc
     assert block["to"] == TABLE
     assert tofu["state_rm"] == [[TABLE]] and tofu["apply"] == 1
     out = " ".join(capfd.readouterr().out.split())
-    assert f"{TABLE_NAME} matches the contract: the plan imports it" in out
+    said = f"{TABLE_NAME}: the plan imports it without replacing it, and nothing of it is compared"
+    assert said in out and "matches the contract" not in out
+    assert "names another product" not in out
     assert "and changes in place: comment" in out
+
+
+def test_with_the_flag_the_run_names_the_product_the_object_is_marked_for(tofu, tmp_path, capfd):
+    _marked(tofu, TABLE, product="garden.plots")
+
+    assert engine.apply_via_opentofu(_args(tmp_path, adopt_tables=True), _LOG) == 0
+
+    out = " ".join(capfd.readouterr().out.split())
+    assert "Its comment names another product: garden.plots" in out
+
+
+def test_a_refused_database_and_schema_name_the_way_to_declare_them_referenced(tofu, tmp_path):
+    tofu["exists"] = {DATABASE, SCHEMA}
+
+    with pytest.raises(CLIError) as raised:
+        engine.apply_via_opentofu(_args(tmp_path), _LOG)
+
+    text = " ".join(raised.value.context["remediation"])
+    assert "packaging.containers.database or packaging.containers.schema to shared" in text
+    assert "packaging.pool" in text
+    # A block isolates what it does not list, and an isolated warehouse is created.
+    assert "Give database, schema and warehouse an entry each" in text
+    assert "looks it up" not in text
 
 
 def test_with_the_flag_an_object_the_plan_replaces_is_refused_in_the_words_of_snowflake(
@@ -397,26 +424,63 @@ def test_a_policy_or_a_task_behind_a_database_and_schema_nobody_marked_is_not_ad
     with pytest.raises(CLIError) as raised:
         engine.apply_via_opentofu(_args(tmp_path, contract=contract), _LOG)
 
+    name = _BRANCH_ONLY if kind == "policy" else _NIGHTLY
     assert raised.value.event == "table_adoption_requires_flag"
-    assert raised.value.context["tables"] == sorted(['"LIBRARY_DB"', '"LIBRARY_DB"."CIRC"'])
-    assert (address, "x") not in tofu["import"]
+    assert raised.value.context["tables"] == sorted(['"LIBRARY_DB"', '"LIBRARY_DB"."CIRC"', name])
     assert address in {a for a, _ in tofu["import"]}  # it was looked up ...
     assert address in sum(tofu["state_rm"], [])  # ... and handed back
     assert tofu["apply"] == 0
 
 
 @pytest.mark.parametrize("kind", ["policy", "task"])
-def test_a_policy_or_a_task_in_a_database_and_schema_this_product_made_is_adopted_on_sight(
+def test_a_policy_or_a_task_that_carries_this_products_marker_is_re_attached(
     tofu, tmp_path, monkeypatch, kind
 ):
     contract, address = _behind_the_container(kind, monkeypatch)
     tofu["exists"] = {DATABASE, SCHEMA, address}
-    _marked(tofu, DATABASE, SCHEMA)
+    _marked(tofu, DATABASE, SCHEMA, address)
 
     assert engine.apply_via_opentofu(_args(tmp_path, contract=contract), _LOG) == 0
 
     assert address in {a for a, _ in tofu["import"]}
     assert tofu["state_rm"] == [] and tofu["apply"] == 1
+
+
+@pytest.mark.parametrize("product", ["garden.plots", None], ids=["another-product", "no-marker"])
+@pytest.mark.parametrize("kind", ["policy", "task"])
+def test_a_policy_or_a_task_in_containers_the_state_holds_is_looked_at_itself(
+    tofu, tmp_path, monkeypatch, kind, product
+):
+    """The database and schema are in state, so nothing asks about them: the object that exists
+    under the declared name is asked, and one that is not this product's is left as it is."""
+    contract, address = _behind_the_container(kind, monkeypatch)
+    tofu["in_state"] = [DATABASE, SCHEMA]
+    tofu["exists"] = {address}
+    _marked(tofu, address, product=product)
+
+    with pytest.raises(CLIError) as raised:
+        engine.apply_via_opentofu(_args(tmp_path, contract=contract), _LOG)
+
+    name = _BRANCH_ONLY if kind == "policy" else _NIGHTLY
+    statement = "ALTER ROW ACCESS POLICY" if kind == "policy" else "ALTER TASK"
+    error = raised.value
+    assert error.event == "table_adoption_requires_flag"
+    assert error.context["tables"] == [name]
+    assert (f"{name} is marked for garden.plots" in error.context["error"]) is bool(product)
+    assert statement in json.dumps(error.context["remediation"])
+    assert sum(tofu["state_rm"], []) == [address]
+    assert tofu["plans"] == [] and tofu["apply"] == 0
+
+
+@pytest.mark.parametrize("kind", ["policy", "task"])
+def test_a_policy_or_a_task_the_module_makes_carries_the_marker(kind, monkeypatch):
+    contract, address = _behind_the_container(kind, monkeypatch)
+    actions = _planned() if kind == "task" else []
+
+    module = get_iac_plugin("snowflake").emit(contract, actions)
+
+    section, _, key = address.partition(".")
+    assert module[section][key]["comment"] == f"FLUID product: {PRODUCT}"
 
 
 # ── the other paths of the same check ───────────────────────────────────────
@@ -494,19 +558,28 @@ def test_a_plugin_hook_that_raises_makes_the_object_foreign_not_the_run_crash(mo
 # ── a first apply with the flag, and an object nobody can see ───────────────
 
 _PROVIDER_ABSENT = (
-    'Error: failed to import {kind} with id "{quoted}": object does not exist\n\n\n'
+    'Error: failed to import {kind} with id "{quoted}": {reason}\n\n\n'
     '{kind}.x: Importing from ID "{quoted}"...\n'
 )
 
 
-def _provider_words(address: str, resource_id: str) -> str:
-    """What ``tofu import`` prints when nothing is there: OpenTofu's words for a database, the
-    provider's for the rest."""
+def _provider_words(address: str, resource_id: str, reason: str = "object does not exist") -> str:
+    """What ``tofu import`` prints when the object is not there: OpenTofu's words for a
+    database, the provider's for the rest."""
     kind = address.split(".", 1)[0]
     if kind == "snowflake_database":
         return "Error: Cannot import non-existent remote object"
     quoted = resource_id.replace('"', '\\"')
-    return _PROVIDER_ABSENT.format(kind=kind, quoted=quoted)
+    return _PROVIDER_ABSENT.format(kind=kind, quoted=quoted, reason=reason)
+
+
+def _provider_words_with_no_database(address: str, resource_id: str) -> str:
+    """The same on a first apply: the database and the schema around the object are missing."""
+    if address.split(".", 1)[0] in ("snowflake_task", "snowflake_row_access_policy"):
+        reason = "[errors.go:23] object does not exist or not authorized"
+    else:
+        reason = "[errors.go:22] object does not exist, or operation cannot be performed"
+    return _provider_words(address, resource_id, reason)
 
 
 def test_a_first_apply_with_the_flag_reads_the_providers_missing_object_as_absent(tofu, tmp_path):
@@ -522,6 +595,25 @@ def test_a_first_apply_with_the_flag_reads_the_providers_missing_object_as_absen
         "snowflake_schema",
         "snowflake_table",
     }
+
+
+@pytest.mark.parametrize("words", [_provider_words, _provider_words_with_no_database])
+@pytest.mark.parametrize("kind", ["policy", "task"])
+def test_a_first_apply_with_the_flag_creates_a_policy_or_a_task_that_is_not_there(
+    tofu, tmp_path, monkeypatch, kind, words
+):
+    contract, address = _behind_the_container(kind, monkeypatch)
+    tofu["exists"] = set()
+    tofu["import_error"] = words
+    tofu["summary"] = {"add": 4, "change": 0, "remove": 0}
+
+    assert (
+        engine.apply_via_opentofu(_args(tmp_path, contract=contract, adopt_tables=True), _LOG) == 0
+    )
+
+    assert address in {a for a, _ in tofu["import"]}  # it was looked up ...
+    (module,) = tofu["plans"]
+    assert _imports(module) == [] and tofu["apply"] == 1  # ... and left for the apply to create
 
 
 def test_an_object_the_role_cannot_see_is_never_adopted_and_the_apply_fails_with_the_hint(

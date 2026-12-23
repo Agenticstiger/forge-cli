@@ -515,3 +515,55 @@ def test_every_type_the_module_writes_is_adopted_hinted_or_left_out_with_a_reaso
         emitted |= set(_plugin().emit(copy.deepcopy(contract), planned))
     assert emitted - decided == set(), sorted(emitted - decided)
     assert not set(ADOPTED_TYPES) & set(HINTED)  # a type is adopted or hinted, not both
+
+
+def test_the_marker_goes_ahead_of_a_comment_a_task_or_a_policy_holds() -> None:
+    resources = {
+        "snowflake_task": {"t": {"name": "NIGHTLY", "comment": "Nightly totals."}},
+        "snowflake_row_access_policy": {"p": {"name": "BRANCH_ONLY"}},
+    }
+    snowflake_adoption.mark_adopted(resources, "library.loans")
+    marker = "FLUID product: library.loans"
+    assert resources["snowflake_task"]["t"]["comment"] == f"{marker}\n\nNightly totals."
+    assert resources["snowflake_row_access_policy"]["p"]["comment"] == marker
+
+
+def test_an_id_that_cannot_be_a_marker_leaves_the_comment_alone() -> None:
+    resources = {"snowflake_task": {"t": {"name": "NIGHTLY"}}}
+    snowflake_adoption.mark_adopted(resources, "library loans")
+    assert "comment" not in resources["snowflake_task"]["t"]
+
+
+# ── the tasks of a graph, each of which the marker updates ──────────────────
+
+
+def _graph(**after: List[str]) -> Dict[str, List[str]]:
+    """The tasks each task waits for in the module ``emit`` writes, by name, for tasks that run
+    ``after`` others in a database and a schema the module creates."""
+    task = _planned()[0]
+    actions = [{**task, "name": name, "after": before} for name, before in after.items()]
+    resources = _plugin().emit(_contract(), actions)
+    assert "snowflake_database" in resources and "snowflake_schema" in resources
+    tasks = resources["snowflake_task"]
+    names = {f"snowflake_task.{key}": body["name"] for key, body in tasks.items()}
+    return {
+        body["name"]: [names[d] for d in body.get("depends_on", []) if d in names]
+        for body in tasks.values()
+    }
+
+
+@pytest.mark.parametrize("root", ["LIBRARY_DB.CIRC.NIGHTLY", "NIGHTLY"], ids=["path", "name"])
+def test_the_tasks_of_one_graph_are_changed_one_after_the_other(root: str) -> None:
+    """The provider suspends a graph's root to change one of its tasks and starts it again, so
+    two of them changed at once can meet a running root. A task outside a graph waits for none."""
+    waits = _graph(REPORT=[root], CLEANUP=[root], NIGHTLY=[], ALONE=[])
+    assert waits == {"REPORT": ["NIGHTLY"], "CLEANUP": ["REPORT"], "NIGHTLY": [], "ALONE": []}
+
+
+def test_the_tasks_after_one_the_module_does_not_write_are_one_graph() -> None:
+    outside = ["OTHER_DB.CIRC.NIGHTLY"]
+    assert _graph(REPORT=outside, CLEANUP=outside) == {"REPORT": [], "CLEANUP": ["REPORT"]}
+
+
+def test_the_tasks_of_a_cycle_wait_for_none() -> None:
+    assert _graph(FIRST=["SECOND"], SECOND=["FIRST"]) == {"FIRST": [], "SECOND": []}

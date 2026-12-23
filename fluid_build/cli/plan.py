@@ -280,8 +280,8 @@ transformations, access grants, and orchestration tasks.
         action="store_true",
         default=False,
         help=(
-            "with --tofu: as on apply (take over the existing tables the contract names, "
-            "each only if it matches the contract; the saved plan imports them)"
+            "with --tofu: as on apply (take over the existing objects the contract names; on "
+            "AWS, only a Glue table that matches the contract; the saved plan imports them)"
         ),
     )
     p.add_argument(

@@ -317,13 +317,16 @@ def check_plan(
     shown: Optional[Mapping[str, Any]],
     logger: logging.Logger,
     held: Collection[str] = (),
+    owners: Optional[Mapping[str, str]] = None,
 ) -> Adoption:
     """Review each table the saved plan adopts; refuse the run on any difference.
 
     ``shown`` is the saved plan as ``tofu show -json`` prints it, ``module`` the module
     text the tables are declared in, ``held`` the addresses the run leaves as they are
-    (``_apply_table_hold``), which say what they keep themselves. Returns what a run that
-    goes on adopts.
+    (``_apply_table_hold``), which say what they keep themselves. A plugin whose review
+    compares nothing with the contract words the line of each itself
+    (``adoption_review_line(name, other)``, ``other`` the product ``owners`` names for it by
+    address). Returns what a run that goes on adopts.
     """
     if not tables:
         return Adoption()
@@ -374,12 +377,15 @@ def check_plan(
         if words_its_own:
             err.suggestions = [_NOTHING_APPLIED]
         raise err
+    words = getattr(plugin, "adoption_review_line", None)
     for entry in reviews:
+        if callable(words):
+            other = (owners or {}).get(entry.address)
+            said = _answer(words, entry.table, other, default=f"{entry.table}: imported")
+        else:
+            said = f"{entry.table} matches the contract: the plan imports it"
         # soft_wrap: a piped run (a CI log) keeps each line whole, as Rich would cut it at 80.
-        cprint_literal(
-            f"  adoption:    {entry.table} matches the contract: the plan imports it",
-            soft_wrap=True,
-        )
+        cprint_literal(f"  adoption:    {said}", soft_wrap=True)
         if entry.updates and entry.address not in held:
             cprint_literal(
                 "               and changes in place: " + "; ".join(entry.updates), soft_wrap=True

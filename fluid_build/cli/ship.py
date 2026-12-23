@@ -165,7 +165,7 @@ def _add_apply_options(g: argparse._ArgumentGroup) -> None:
     g.add_argument(
         "--adopt-tables",
         action="store_true",
-        help="Pass --adopt-tables to apply (take over existing tables that match).",
+        help="Pass --adopt-tables to apply (take over existing objects the contract names).",
     )
     g.add_argument(
         "--allow-iceberg-update",

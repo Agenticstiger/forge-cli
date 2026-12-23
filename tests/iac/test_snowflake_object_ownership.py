@@ -145,7 +145,13 @@ def test_only_the_objects_forge_can_make_for_a_product_are_named() -> None:
     for to, block in blocks.items():
         named = block.table is not None
         assert named == to.startswith(
-            ("snowflake_database.", "snowflake_schema.", "snowflake_table.", "snowflake_view.")
+            (
+                "snowflake_database.",
+                "snowflake_schema.",
+                "snowflake_table.",
+                "snowflake_view.",
+                "snowflake_row_access_policy.",
+            )
         )
 
 
@@ -357,7 +363,11 @@ def test_a_lookalike_letter_in_the_product_another_marker_names_is_written_as_it
 def test_the_flag_line_says_what_goes_with_a_container_and_that_its_comment_stays() -> None:
     _, remediation = _plugin().adoption_refusal(_foreign(), (), _contract())
     (line,) = [x for x in remediation if "--adopt-tables" in x]
-    assert "a task, a row access policy or a tag" in line.lower()
+    assert "a tag the contract declares in a database or a schema taken over goes with it" in (
+        line.lower()
+    )
+    # A task and a row access policy are asked themselves, so they do not go with it.
+    assert "task" not in line and "row access policy" not in line
     assert "keeps its comment" in line
 
 

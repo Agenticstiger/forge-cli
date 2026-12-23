@@ -132,6 +132,7 @@
           }
         ],
         "body": "NOT (IS_ROLE_IN_SESSION('\"VOLUNTEER\"')) OR ((IS_ROLE_IN_SESSION('\"VOLUNTEER\"')) AND (COL_1 = 'NORTH'))",
+        "comment": "FLUID product: library.loans",
         "database": "${snowflake_database.library_loans_LIBRARY_DB.name}",
         "lifecycle": {
           "create_before_destroy": true

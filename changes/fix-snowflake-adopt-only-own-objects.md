@@ -19,7 +19,7 @@
 ### Known issues
 
 - The marker is a comment line. It tells products apart and does not prove who wrote it: a role that can create or comment on objects in a schema can write it, so grant those rights in a shared schema only to the products that share it.
-- A task, a row access policy or a tag is adopted when the database and the schema around it are this product's (marked, or taken over with the flag). It is not reviewed itself.
+- A tag is adopted when the database and the schema around it are this product's (marked, taken over with the flag, or already in the state). It is not reviewed itself.
 - Setting the comment needs ownership of the object, or the MODIFY or APPLY COMMENT privilege on it, as Snowflake's documentation lists them. The statements the refusal prints fail for a role without it.
 - A build that creates a table or a view again drops its comment, and the marker with it. A run that keeps no state then needs the statement or `--adopt-tables` until an apply that has the state writes the marker again: keep the state with `--state-backend`.
 - Changing the contract's `id` makes the objects marked with the old one another product's: they need the statements or `--adopt-tables`. In a run that keeps no state, run the statement once for a database or a schema; the flag would be needed every time.

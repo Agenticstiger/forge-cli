@@ -7,8 +7,8 @@
 it to the contract. For an object this product made earlier and lost the state of, that is
 the way back. For an object another product made, it is a take-over. forge tells the two
 apart by the first line of the object's comment, which it writes when it creates a database,
-a schema, a table or a view (``FLUID product: <contract id>``) and reads from the state the
-look-up imported. An object whose comment names this product is re-attached as before; any
+a schema, a table, a view, a task or a row access policy (``FLUID product: <contract id>``)
+and reads from the state the look-up imported. An object whose comment names this product is re-attached as before; any
 other is taken over only when asked (``--adopt-tables``, :mod:`fluid_build.iac.adoption`).
 
 A table or a view made before the marker has no such line. Its comment holds the contract's
@@ -46,6 +46,9 @@ _TOP_LEVEL_ID = re.compile(r"^id:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 #: The sections only forge writes into a comment, each at the start of a line.
 _FORGE_SECTION = re.compile(r"^FLUID (?:contract|classification):", re.MULTILINE)
 
+#: The containers a contract can declare as referenced instead (``packaging``).
+_CONTAINER_KINDS = frozenset({"snowflake_database", "snowflake_schema"})
+
 #: The kinds of object a build can create again, which then has no comment.
 _BUILT_KINDS = frozenset({"snowflake_table", "snowflake_view", "snowflake_iceberg_table"})
 
@@ -57,6 +60,8 @@ _KINDS = {
     "snowflake_table": "TABLE",
     "snowflake_iceberg_table": "ICEBERG TABLE",
     "snowflake_view": "VIEW",
+    "snowflake_task": "TASK",
+    "snowflake_row_access_policy": "ROW ACCESS POLICY",
 }
 
 
@@ -180,19 +185,21 @@ def review_adoption(
     return [], updates
 
 
-#: The kinds of import the provider reports as ``failed to import <kind> with id <id>: <why>``
-#: when the object is not there, as measured (a database does not: OpenTofu says it itself,
-#: which the engine reads).
-_IMPORT_KINDS = frozenset(
-    {"snowflake_schema", "snowflake_table", "snowflake_view", "snowflake_iceberg_table"}
-)
-
-#: The reasons the provider gives for an object that is not there, as measured: the object is
-#: missing from its database, or its database is missing too.
-_ABSENT_REASONS = (
-    "object does not exist",
-    "[errors.go:22] object does not exist, or operation cannot be performed",
-)
+#: What the provider says of an object that is not there, after ``failed to import <kind> with
+#: id <id>: ``, as measured. A database is not here: OpenTofu says it itself, which the engine
+#: reads.
+_GONE = "object does not exist"
+#: What it says when the schema or the database around it is missing too, as measured, by kind.
+_GONE_WITH_ITS_PARENT = {
+    **dict.fromkeys(
+        ("snowflake_schema", "snowflake_table", "snowflake_view", "snowflake_iceberg_table"),
+        "[errors.go:22] object does not exist, or operation cannot be performed",
+    ),
+    **dict.fromkeys(
+        ("snowflake_task", "snowflake_row_access_policy"),
+        "[errors.go:23] object does not exist or not authorized",
+    ),
+}
 
 
 def _go_quoted(text: str) -> str:
@@ -205,16 +212,19 @@ def import_is_absent(block: Any, output: str) -> bool:
     """Does the output of the ``tofu import`` of ``block`` say that no such object exists, in
     the provider's own words for the kind? Only those exact words, with the id the engine
     imported, count. The provider says the same when the object exists and the applying role
-    cannot see it, since it lists only what a role sees: such an object is then created over,
-    and Snowflake refuses (a database, a schema and a table are never replaced, a view only by
-    the role that owns it), so it is neither adopted nor replaced."""
+    cannot see it, since it lists only what a role sees (and says "not authorized" with it for a
+    task or a row access policy): such an object is then created over, and Snowflake refuses (a
+    database, a schema, a table, a task and a row access policy are never created with ``OR
+    REPLACE``, a view is replaced only by the role that owns it), so it is neither adopted nor
+    replaced."""
     kind = str(block.to).split(".", 1)[0]
-    if kind not in _IMPORT_KINDS:
+    with_its_parent = _GONE_WITH_ITS_PARENT.get(kind)
+    if with_its_parent is None:
         return False
     said = f"failed to import {kind} with id {_go_quoted(str(block.id))}: "
     return any(
         re.search(re.escape(said + reason) + r"(?:\r?\n|\Z)", output) is not None
-        for reason in _ABSENT_REASONS
+        for reason in (_GONE, with_its_parent)
     )
 
 
@@ -229,6 +239,25 @@ def _shown(text: Any, limit: int = 80, ascii_only: bool = False) -> str:
     if ascii_only and not shown.isascii():
         shown = ascii(shown)[1:-1]
     return spell(shown if len(shown) <= limit else shown[: limit - 3] + "...")
+
+
+def _other_product(named: Any) -> str:
+    """The product another object's marker names, as a message may quote it: spelled, and in
+    quotes when it is no contract id, so that text in a comment does not read as forge's."""
+    shown = _shown(named, ascii_only=True)
+    return shown if _SAFE_ID.match(str(named)) else f"'{shown}'"
+
+
+def review_line(name: Any, other: Optional[str]) -> str:
+    """What the run says of an object it takes over: nothing of it is compared with the
+    contract, and ``other`` is the product its comment names, when it names another."""
+    line = (
+        f"{_shown(name, 255)}: the plan imports it without replacing it, and nothing of it is "
+        "compared with the contract"
+    )
+    if other:
+        line += f". Its comment names another product: {_other_product(other)}"
+    return line
 
 
 def refusal(
@@ -250,7 +279,7 @@ def refusal(
         "comment of any of them, and takes over an existing object only when asked"
     )
     named = [
-        f"{_shown(block.table, 255)} is marked for {_shown(owners[str(block.to)], ascii_only=True)}"
+        f"{_shown(block.table, 255)} is marked for {_other_product(owners[str(block.to)])}"
         for block in sorted(blocks, key=lambda b: str(b.table))
         if str(block.to) in owners
     ]
@@ -273,7 +302,7 @@ def refusal(
         statement = mark_statement(str(block.to), str(block.table), product)
         if statement:
             other = owners.get(str(block.to))
-            whose = f" although its comment names {_shown(other, ascii_only=True)}" if other else ""
+            whose = f" although its comment names {_other_product(other)}" if other else ""
             remediation.append(
                 f"If {_shown(block.table, 255)} is this product's{whose}, mark it once, as a "
                 "role that owns it or may change its comment, and run again (the statement "
@@ -282,16 +311,23 @@ def refusal(
     flag_line = (
         f"To take them over as they are, run again with {ADOPT_TABLES_FLAG}: each is adopted "
         "only if the plan imports it without replacing it, and the apply then changes it to "
-        "the contract. A task, a row access policy or a tag the contract declares in a database "
-        "or a schema taken over goes with it, and a database or a schema taken over keeps its "
-        "comment"
+        "the contract. A tag the contract declares in a database or a schema taken over goes "
+        "with it, and a database or a schema taken over keeps its comment"
     )
     if marker_line(product) is not None:
         flag_line += ": run its statement above to mark it"
-    remediation += [
-        "If an object is another product's, give the contract's object another name",
-        flag_line,
-    ]
+    remediation.append("If an object is another product's, give the contract's object another name")
+    if any(str(block.to).split(".", 1)[0] in _CONTAINER_KINDS for block in blocks):
+        remediation.append(
+            "If this product should write into a database or a schema that it does not own, "
+            "declare it as referenced: set packaging.containers.database or "
+            "packaging.containers.schema to shared, with packaging.pool naming the pool. forge "
+            "then uses its name as the contract writes it, and neither creates it nor takes it "
+            "over. Give database, schema and warehouse an entry each: one without an entry is "
+            "isolated unless packaging.mode is shared, and forge creates an isolated warehouse "
+            "that a binding names"
+        )
+    remediation.append(flag_line)
     state_line = "If a state that manages them was lost or moved, point --state-backend at it"
     if any(str(block.to).split(".", 1)[0] in _BUILT_KINDS for block in blocks):
         state_line += (
