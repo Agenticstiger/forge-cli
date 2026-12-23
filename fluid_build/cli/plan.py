@@ -1778,7 +1778,8 @@ def note_tasks_left_out_before(plugin: Any, actions: List[Any]) -> None:
     creates: it starts by itself, and each run costs compute. Only for the Snowflake module: the
     first expose's cloud plans, whatever cloud ``plugin`` builds for."""
     if getattr(plugin, "name", None) != "snowflake" or not any(
-        isinstance(action, dict) and action.get("quoted_names") for action in actions
+        isinstance(action, dict) and (action.get("quoted_names") or action.get("open_length_types"))
+        for action in actions
     ):
         return
     from fluid_build._console import one_line
@@ -1787,7 +1788,7 @@ def note_tasks_left_out_before(plugin: Any, actions: List[Any]) -> None:
     _print_notes(
         [
             f"the Snowflake task {one_line(task)} is part of this plan. Earlier releases left it "
-            f"out without a word, because of the name {one_line(table)}. fluid apply creates "
+            f"out without a word, because {one_line(why)}. fluid apply creates "
             "it if it does not exist yet, "
             + (
                 "and it starts by itself: each run costs compute. Set enabled: false on the task "
@@ -1795,7 +1796,7 @@ def note_tasks_left_out_before(plugin: Any, actions: List[Any]) -> None:
                 if starts
                 else "suspended, as enabled: false asks."
             )
-            for task, table, starts in tasks_left_out_before(actions)
+            for task, why, starts in tasks_left_out_before(actions)
         ]
     )
 

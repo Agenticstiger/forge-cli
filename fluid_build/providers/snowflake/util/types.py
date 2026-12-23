@@ -27,7 +27,7 @@ When dbt-snowflake's defaults change in a future release, update
 
 from __future__ import annotations
 
-from typing import Dict, FrozenSet
+from typing import Any, Dict, FrozenSet
 
 from ..._sql_safety import SqlTypeError, validate_sql_type_param_payload
 
@@ -83,6 +83,18 @@ _TYPE_MAP: Dict[str, str] = {
     "geography": "GEOGRAPHY",
     "geometry": "GEOMETRY",
 }
+
+
+def has_an_open_length(fluid_type: Any) -> bool:
+    """Whether ``fluid_type`` has ``max`` or nothing in its brackets (``varchar(max)``,
+    ``decimal()``), which :func:`map_fluid_type_to_snowflake` refused up to 0.54."""
+    if not isinstance(fluid_type, str) or not fluid_type.strip().endswith(")"):
+        return False
+    base, _bracket, rest = fluid_type.strip().lower().partition("(")
+    inner = rest[:-1].strip()
+    return base.strip() in _PARAMETERIZED_PREFIXES and (
+        not inner or (inner == "max" and base.strip() in _LENGTH_TYPES)
+    )
 
 
 def map_fluid_type_to_snowflake(fluid_type: str) -> str:

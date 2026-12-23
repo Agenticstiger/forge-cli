@@ -36,7 +36,7 @@ from fluid_build.util.contract import is_externally_run_build
 
 from ..util.config import resolve_env_templates as _resolve_env_templates
 from ..util.metadata import extract_snowflake_tags
-from ..util.types import map_fluid_type_to_snowflake
+from ..util.types import has_an_open_length, map_fluid_type_to_snowflake
 
 _SAFE_POLICY_SIGNATURE = re.compile(
     r"^\(\s*[A-Za-z_][A-Za-z0-9_]*\s+[A-Za-z_][A-Za-z0-9_(),\s]*\)"
@@ -906,18 +906,24 @@ def _quoted_names(*build_target: Any) -> Dict[str, List[str]]:
 
 
 def tasks_left_out_before(actions: Iterable[Mapping[str, Any]]) -> List[Tuple[str, str, bool]]:
-    """``(task, table name, starts by itself)`` for each task that an earlier release left out.
+    """``(task, why, starts by itself)`` for each task that an earlier release left out.
 
-    A table's name that is no plain identifier (``LOAN-EVENTS``) used to end the whole plan, and
-    the module was built without the tasks of ``orchestration.tasks``. An apply creates them now,
-    so ``fluid plan`` names them. A name whose placeholder is not filled in here says nothing."""
+    A table's name that is no plain identifier (``LOAN-EVENTS``), or a column's type with ``max``
+    or nothing in its brackets (``varchar(max)``), used to end the whole plan, and the module was
+    built without the tasks of ``orchestration.tasks``. An apply creates them now, so ``fluid
+    plan`` names them. A name whose placeholder is not filled in here says nothing."""
     ops = [action for action in actions if isinstance(action, Mapping)]
-    names = [n for op in ops for n in op.get("quoted_names") or [] if "{{" not in n]
-    if not names:
+    whys = [
+        f"of the name {name}"
+        for op in ops
+        for name in op.get("quoted_names") or []
+        if "{{" not in name
+    ] + [f"of the column type {t}" for op in ops for t in op.get("open_length_types") or []]
+    if not whys:
         return []
     started = {op.get("name") for op in ops if op.get("op") == "sf.task.resume"}
     tasks = [str(op.get("name")) for op in ops if op.get("op") == "sf.task.ensure"]
-    return [(task, names[0], task in started) for task in tasks]
+    return [(task, whys[0], task in started) for task in tasks]
 
 
 def _wrap_sql_for_target(
@@ -1065,9 +1071,11 @@ def _plan_expose(
 
                 columns.append(col_def)
 
+            open_types = [f.get("type") for f in fields if has_an_open_length(f.get("type"))]
             # Create table action with tags
             actions.append(
                 {
+                    **({"open_length_types": open_types} if open_types else {}),
                     "id": f"table_{db_name}_{schema_name}_{table_name}",
                     "op": "sf.table.ensure",
                     "phase": "expose",

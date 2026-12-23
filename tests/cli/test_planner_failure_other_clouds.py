@@ -14,6 +14,7 @@ from typing import Any, Dict, List
 import pytest
 import yaml
 
+from fluid_build.cli import _apply_opentofu_engine as engine
 from fluid_build.cli import generate_iac, main
 from fluid_build.cli._apply_opentofu_engine import emit_module
 from fluid_build.iac import get_iac_plugin
@@ -21,6 +22,7 @@ from fluid_build.iac.governance_validation import check_planner
 from fluid_build.providers._plan_validation import PlannerFailedError
 from fluid_build.providers.snowflake.plan.planner import plan_actions, tasks_left_out_before
 from fluid_build.providers.snowflake.util.types import map_fluid_type_to_snowflake
+from fluid_build.schema_manager import FluidSchemaManager
 
 pytestmark = [pytest.mark.unit]
 
@@ -279,6 +281,16 @@ class TestABigQueryName:
         assert _sql().startswith("INSERT INTO `library-1.library.loans`\n")
         assert _sql(table="loan`s").startswith("INSERT INTO `library-1`.`library`.`loan\\`s`\n")
 
+    def test_the_plan_adds_nothing_to_its_module(self, monkeypatch):
+        """So nothing new appears where an earlier release went on without the plan."""
+        contract = _with_a_sql_build(_contract("gcp", table="loan-events"))
+        contract["orchestration"] = {"engine": "airflow", "schedule": "0 6 * * *"}
+        assert FluidSchemaManager().validate_contract(contract, offline_only=True).is_valid
+        planned, actions = emit_module(get_iac_plugin("gcp"), contract, None, LOG)
+        monkeypatch.setattr(engine, "native_actions", lambda *_a, **_k: [])
+        unplanned, _none = emit_module(get_iac_plugin("gcp"), contract, None, LOG)
+        assert actions and planned == unplanned
+
     @pytest.mark.parametrize("value", [None, "library-2"])
     def test_validate_reads_a_placeholder_as_apply_does(self, tmp_path, monkeypatch, capsys, value):
         monkeypatch.delenv("LIBRARY_PROJECT", raising=False)
@@ -352,7 +364,6 @@ class TestPlanNamesTheTask:
     @pytest.mark.parametrize("command", [("apply", "--dry-run"), ("plan", "--tofu")])
     def test_and_so_does_what_opens_the_engine(self, tmp_path, monkeypatch, capsys, command):
         """``apply`` and ``plan --tofu`` build the module there; stopped before ``tofu init``."""
-        from fluid_build.cli import _apply_opentofu_engine as engine
         from fluid_build.cli._common import CLIError
         from fluid_build.iac import runner
 
@@ -366,6 +377,20 @@ class TestPlanNamesTheTask:
         code, shown = _run(capsys, verb, _write(tmp_path, _contract(table="LOAN-EVENTS")), flag)
         assert code == 1 and "stopped_by_the_test" in shown, shown
         assert "the Snowflake task ROLLUP is part of this plan" in " ".join(shown.split())
+
+    @pytest.mark.parametrize("declared", ["varchar(max)", "VARBINARY(MAX)", "decimal( )"])
+    def test_that_a_column_s_type_had_cost(self, tmp_path, capsys, declared):
+        contract = _contract()
+        contract["exposes"][0]["contract"]["schema"][0]["type"] = declared
+        shown = self._plan(tmp_path, capsys, contract)
+        assert "the Snowflake task ROLLUP is part of this plan" in shown
+        assert f"because of the column type {declared}" in shown
+
+    @pytest.mark.parametrize("declared", ["varchar(20)", "decimal(18, 2)", "string"])
+    def test_and_no_other_type_does(self, tmp_path, capsys, declared):
+        contract = _contract()
+        contract["exposes"][0]["contract"]["schema"][0]["type"] = declared
+        assert "ROLLUP" not in self._plan(tmp_path, capsys, contract)
 
     def test_one_that_is_not_enabled_does_not_start(self, tmp_path, capsys):
         contract = _contract(table="LOAN-EVENTS")
