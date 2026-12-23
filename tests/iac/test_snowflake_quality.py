@@ -270,6 +270,72 @@ def test_two_value_lists_for_one_column_attach_the_first() -> None:
     assert "one ACCEPTED_VALUES per column" in table.unmapped[0][1]
 
 
+# ------------------------------------------------------------------------------ column types
+
+
+def _typed(column_type: str) -> List[Dict[str, Any]]:
+    """The schema and a required ``FLAG`` column of ``column_type`` with values listed."""
+    values = [{"type": "enum", "constraint": "a | b"}]
+    flag = {"name": "FLAG", "type": column_type, "required": True, "validationRules": values}
+    return _schema() + [flag]
+
+
+@pytest.mark.parametrize(
+    "column_type",
+    ["boolean", "variant", "time", "binary", "array", "object", "geography", "geometry"],
+)
+@pytest.mark.parametrize(
+    ("rule", "function"),
+    [
+        (_rule("completeness", "FLAG", id="r"), "NULL_COUNT"),
+        (_rule("completeness", "FLAG", id="r", threshold=0.5), "NULL_PERCENT"),
+        (_rule("uniqueness", "FLAG", id="r"), "DUPLICATE_PERCENT"),
+        (_rule("uniqueness", "LOAN_ID,FLAG", id="r"), "DUPLICATE_COUNT"),
+        (_rule("valid_values", "FLAG", id="r"), "ACCEPTED_VALUES"),
+    ],
+    ids=["null-count", "null-percent", "duplicate-percent", "duplicate-count", "accepted-values"],
+)
+def test_a_rule_over_a_type_the_function_does_not_take_is_named_and_not_attached(
+    rule: Dict[str, Any], function: str, column_type: str
+) -> None:
+    """Snowflake refuses the function on such a column, so the apply would fail at its step."""
+    contract = _contract(rule, schema=_typed(column_type))
+    assert not _executes(_emit(contract))
+    notes = SnowflakeIacPlugin().plan_notices(contract)
+    assert any(
+        "rule r is not attached as a data metric function" in note
+        and f"Snowflake's {function} takes a DATE, FLOAT, NUMBER" in note
+        for note in notes
+    ), notes
+
+
+@pytest.mark.parametrize(
+    "column_type",
+    [
+        "string",
+        "integer",
+        "decimal(10,2)",
+        "float",
+        "date",
+        "timestamp",
+        "timestamp_ltz",
+        "timestamp_tz",
+    ],
+)
+def test_a_rule_over_a_type_the_function_takes_is_attached(column_type: str) -> None:
+    contract = _contract(_rule("completeness", "FLAG", id="r"), schema=_typed(column_type))
+    assert _adds(_emit(contract)) == [
+        _add('SNOWFLAKE.CORE.NULL_COUNT ON ("FLAG")', "R (VALUE = 0)")
+    ]
+
+
+def test_the_columns_a_function_takes_are_still_attached_beside_one_it_does_not() -> None:
+    rule = _rule("completeness", "MEMBER_ID,FLAG", id="known")
+    table = _table(_contract(rule, schema=_typed("boolean")))
+    assert [a.columns for a in table.associations] == [("MEMBER_ID",)]
+    assert "BOOLEAN" in table.unmapped[0][1]
+
+
 # --------------------------------------------------------------------------------- freshness
 
 

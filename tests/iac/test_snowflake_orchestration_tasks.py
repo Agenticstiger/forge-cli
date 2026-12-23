@@ -240,6 +240,26 @@ def test_a_task_as_snowflake_runs_it_passes(schedule: Any) -> None:
     assert _errors(_contract(entry)) == []
 
 
+@pytest.mark.parametrize(
+    "schedule",
+    ["{{ env.TASK_SCHEDULE }}", "0 {{ env.HOUR }} * * * UTC", "{{ env.TASK-SCHEDULE }}"],
+)
+def test_a_schedule_with_a_variable_is_left_to_the_emitter(schedule: str) -> None:
+    """``fluid validate`` reads the contract as written; the emitter reads it filled in, and
+    refuses a variable that nothing filled in."""
+    contract = _contract(_task(schedule=schedule))
+    assert _errors(contract) == []
+    (refusal,) = task_findings(contract, on_snowflake=True)
+    assert "orchestration.tasks[ROLLUP_LOANS].schedule" in str(refusal)
+
+
+@pytest.mark.parametrize("wrong", ["every hour", ["{{ env.TASK_SCHEDULE }}"]])
+def test_a_wrong_schedule_beside_one_with_a_variable_is_still_refused(wrong: Any) -> None:
+    held = {**_task(schedule="{{ env.TASK_SCHEDULE }}"), "name": "HELD"}
+    (error,) = _errors(_contract(held, _task(schedule=wrong)))
+    assert "orchestration.tasks[ROLLUP_LOANS].schedule" in error
+
+
 def test_airflow_tasks_without_sql_are_left_to_airflow() -> None:
     airflow = {"taskId": "load", "type": "provider_action", "action": "sf.table.ensure"}
     assert _errors(_contract(airflow)) == []

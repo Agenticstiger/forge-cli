@@ -19,6 +19,8 @@ What each rule becomes, measured on a Snowflake account:
   every value to be unique;
 * ``valid_values`` with listed values (and nothing else to check): ``ACCEPTED_VALUES`` = 0,
   with a NULL accepted as ``fluid test`` skips it (``c -> c IS NULL OR c IN (...)``);
+* the three kinds above are attached on a DATE, FLOAT, NUMBER, TIMESTAMP_LTZ, TIMESTAMP_NTZ,
+  TIMESTAMP_TZ or VARCHAR column only, as Snowflake refuses those functions on other types;
 * ``freshness`` with a window: ``FRESHNESS`` <= the window in seconds, on a DATE,
   TIMESTAMP_LTZ or TIMESTAMP_TZ column (Snowflake refuses TIMESTAMP_NTZ), or on the table,
   which measures its last change, when the rule names no column. Both read the latest value
@@ -82,6 +84,14 @@ _NOTHING_TO_DROP = (510110, 2003)
 
 #: The column types Snowflake's FRESHNESS takes.
 _FRESHNESS_TYPES = frozenset({"DATE", "TIMESTAMP_LTZ", "TIMESTAMP_TZ"})
+
+#: The column types NULL_COUNT, NULL_PERCENT, DUPLICATE_COUNT, DUPLICATE_PERCENT and
+#: ACCEPTED_VALUES take. Snowflake refuses each of them on every other type the module writes
+#: (measured: BOOLEAN, VARIANT, TIME, BINARY, which VARBINARY names too, ARRAY, OBJECT,
+#: GEOGRAPHY and GEOMETRY).
+_VALUE_TYPES = frozenset(
+    {"DATE", "FLOAT", "NUMBER", "TIMESTAMP_LTZ", "TIMESTAMP_NTZ", "TIMESTAMP_TZ", "VARCHAR"}
+)
 
 #: ``fluid test``'s operator, read the other way round for the share of NULLs.
 _NULL_SHARE_OPERATOR = {">=": "<=", ">": "<", "<=": ">=", "<": ">", "==": "=", "!=": "!="}
@@ -347,6 +357,24 @@ def _named(selector: Any) -> List[str]:
     return [] if names == ["*"] else names
 
 
+def _column_type(column: _Column) -> str:
+    """The Snowflake type of the column as the module writes it, without its arguments."""
+    from .snowflake import _sf_type
+
+    return _sf_type(column.declared.get("type")).split("(")[0]
+
+
+def _not_taken(function: str, column: _Column) -> Optional[str]:
+    """Why ``function`` cannot measure ``column``, or ``None`` when its type is one it takes."""
+    sf_type = _column_type(column)
+    if sf_type in _VALUE_TYPES:
+        return None
+    return (
+        f"its column is a {sf_type}, and Snowflake's {function} takes a DATE, FLOAT, NUMBER, "
+        "TIMESTAMP_LTZ, TIMESTAMP_NTZ, TIMESTAMP_TZ or VARCHAR"
+    )
+
+
 def _completeness(
     table: TableQuality, rule: Mapping[str, Any], columns: Sequence[Mapping[str, Any]]
 ) -> List[str]:
@@ -364,12 +392,15 @@ def _completeness(
         column = _column(columns, name)
         if isinstance(column, str):
             reasons.append(column)
-        elif number is None or (number == 1 and operator in (">=", "==")):
-            reasons += _some(table.attach("NULL_COUNT", (column.written,), "VALUE = 0", rule))
+            continue
+        if number is None or (number == 1 and operator in (">=", "==")):
+            function, condition = "NULL_COUNT", "VALUE = 0"
         else:
             # fluid test's share of non-NULL values, as Snowflake's share of NULLs in percent.
+            function = "NULL_PERCENT"
             condition = f"VALUE {_NULL_SHARE_OPERATOR[operator]} {_plain((1 - number) * 100)}"
-            reasons += _some(table.attach("NULL_PERCENT", (column.written,), condition, rule))
+        refused = _not_taken(function, column)
+        reasons += _some(refused or table.attach(function, (column.written,), condition, rule))
     return reasons
 
 
@@ -394,14 +425,16 @@ def _uniqueness(
     resolved = [c for c in found if isinstance(c, _Column)]
     # A key's order does not change what repeats: one order, so two rules on one key share it.
     written = tuple(sorted(c.written for c in resolved))
-    if len(written) == 1:
-        return _some(table.attach("DUPLICATE_PERCENT", written, "VALUE = 0", rule))
-    if not all(bool(c.declared.get("required", False)) for c in resolved):
+    function = "DUPLICATE_PERCENT" if len(written) == 1 else "DUPLICATE_COUNT"
+    refused = [reason for reason in (_not_taken(function, c) for c in resolved) if reason]
+    if refused:
+        return refused
+    if len(written) > 1 and not all(bool(c.declared.get("required", False)) for c in resolved):
         return [
             "its key has a column that is not required, and Snowflake's DUPLICATE_COUNT "
             "counts NULL as a value where fluid test leaves the row out"
         ]
-    return _some(table.attach("DUPLICATE_COUNT", written, "VALUE = 0", rule))
+    return _some(table.attach(function, written, "VALUE = 0", rule))
 
 
 def _valid_values(
@@ -415,8 +448,9 @@ def _valid_values(
     reasons: List[str] = []
     for name in names:
         column = _column(columns, name)
-        if isinstance(column, str):
-            reasons.append(column)
+        refused = column if isinstance(column, str) else _not_taken("ACCEPTED_VALUES", column)
+        if refused:
+            reasons.append(refused)
             continue
         domain = value_domain(dict(rule), [dict(c) for c in columns], name)
         if not domain.values:
@@ -439,8 +473,6 @@ def _freshness(
 ) -> List[str]:
     from fluid_build.providers.quality_engine import parse_duration_seconds
 
-    from .snowflake import _sf_type
-
     window = rule.get("window", rule.get("freshness"))
     if window is None:
         return ["it has no window, so fluid test only reports the age"]
@@ -456,7 +488,7 @@ def _freshness(
     column = _column(columns, names[0])
     if isinstance(column, str):
         return [column]
-    sf_type = _sf_type(column.declared.get("type")).split("(")[0]
+    sf_type = _column_type(column)
     if sf_type not in _FRESHNESS_TYPES:
         return [
             f"its column is a {sf_type}, and Snowflake's FRESHNESS takes a DATE, "

@@ -35,7 +35,9 @@
   without a time zone, `?`, `#` or `W` in a cron field, a weekday of 7, a range that runs
   backwards, a day no listed month has, a value out of its field's range, a time zone not spelled
   as IANA spells it, more than 11520 minutes, a schedule in seconds). Write the schedule in a
-  form the message names.
+  form the message names. `fluid validate` reads the contract as written, so it leaves a schedule
+  that holds a `{{ env.NAME }}` placeholder to `fluid apply`, which reads it filled in and
+  refuses the same schedules.
 - `fluid apply` and `fluid generate iac` stop on a Snowflake product with tasks when the run's
   Snowflake settings name no database or schema, where the tasks were left out before. Set
   `SNOWFLAKE_DATABASE` and `SNOWFLAKE_SCHEMA`, or remove the entries.

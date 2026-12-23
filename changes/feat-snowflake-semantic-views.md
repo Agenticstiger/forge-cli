@@ -6,9 +6,9 @@
   dimensions (a time dimension at its grain), its measures and its simple, ratio and derived
   metrics as metrics (a metric's filter is applied inside its aggregate), and a relationship to
   another Snowflake table of the product as a join, with that table's dimensions. `SELECT` on the
-  view goes to the roles that read every table it names. A changed definition replaces the view and its grants, and
-  neither that nor taking the semantics out needs `--allow-data-loss`. `fluid plan` names each
-  view and who reads it.
+  view goes to the roles that read every table it names. A changed definition replaces the view
+  and its grants, and neither that nor taking the semantics out needs `--allow-data-loss`.
+  `fluid plan --tofu` names each view and who reads it.
 - **`fluid verify` checks the semantic view.** A `semantic_view` dimension fails when the view is
   missing, when its tables, dimensions or metrics differ from the contract (a change made outside
   `fluid apply`), when it no longer answers (a column it reads is gone from its table), or
@@ -52,5 +52,17 @@
   - a backslash or a control character in a description or a synonym: remove it.
 
   Descriptive parts the view does not carry (an owner, tags, example questions) are named by
-  `fluid plan` and refused nowhere. A contract that `fluid import dbt` writes from a Snowflake
-  project keeps the project's semantics, so it can hold parts from this list.
+  `fluid plan --tofu` and refused nowhere. A contract that `fluid import dbt` writes from a
+  Snowflake project keeps the project's semantics, so it can hold parts from this list.
+
+### Known issues
+
+- A new column of a table that already exists, declared in the same change as a dimension, a
+  measure or a key that reads it, stops `fluid apply`. The module is applied before the build
+  adds the column, so Snowflake refuses the new semantic view (`invalid identifier`) after the
+  old one is dropped. After such a run the view and the grants on it are gone, the build has not
+  run, and later runs stop the same way. To go on, take out what reads the column, keep the
+  column, and apply with the build (`fluid apply --mode amend-and-build`): the view and its
+  grants come back, and the build adds the column. Then add what reads it and apply again.
+  To avoid the stop, declare the column alone, apply with the build, and add what reads it in a
+  second change.

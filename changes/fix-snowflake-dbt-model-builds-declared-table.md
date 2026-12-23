@@ -30,8 +30,13 @@
     Name the model after the expose, or the table after the model.
 
   A table without grants or policies keeps dbt's own names in these cases, with a warning.
-  `fluid plan` and `fluid apply` show a notice for each name the first rule refuses, stating
-  the same rule, since a dbt project generated before builds another table.
+  `fluid plan --tofu` and `fluid apply` show a notice for each name the first rule refuses,
+  stating the same rule, since a dbt project generated before builds another table.
+- A generated model names the declared database, schema and table, so a run with another dbt
+  target, such as a developer's own profile, writes the declared table too. Before, it wrote a
+  table in that target's database and schema. To keep a development run apart, write the names
+  in `binding.location` as `{{ env.NAME }}` placeholders, generate the project again, and set
+  the variables for that run: dbt reads them each time it runs.
 - A dbt project that defines its own `generate_schema_name` macro beside the generated one does
   not parse. Keep one of the two.
 
