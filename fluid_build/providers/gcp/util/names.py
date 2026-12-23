@@ -10,6 +10,7 @@ for GCP services with proper character restrictions and length limits.
 """
 
 import re
+import unicodedata
 from typing import List, Optional
 
 
@@ -17,6 +18,75 @@ class NamingError(ValueError):
     """Exception raised for invalid resource names."""
 
     pass
+
+
+#: A project id: 6 to 30 lowercase letters, digits and hyphens, a letter first, no hyphen last
+#: (Resource Manager, "Creating and managing projects").
+_BQ_PROJECT_ID = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
+
+#: One label of the domain in a domain-scoped project id (``example.com:my-project``).
+_DOMAIN_LABEL = re.compile(r"[a-z0-9-]{1,63}")
+
+#: "Letters (uppercase or lowercase), numbers, and underscores" (BigQuery, "Create datasets").
+_BQ_DATASET = re.compile(r"[A-Za-z0-9_]{1,1024}")
+
+#: What a table name may hold besides letters, marks and numbers: connectors (the underscore),
+#: dashes and spaces (BigQuery, "Create and use tables", Table naming).
+_BQ_TABLE_CATEGORIES = frozenset({"Pc", "Pd", "Zs"})
+
+
+def validate_bq_project(project: str) -> str:
+    """``project`` unchanged when it is a project id, or a domain-scoped one.
+
+    A domain-scoped id keeps its colon in GoogleSQL ("Migrating to GoogleSQL", Project-qualified
+    table names). Raises ``NamingError``, a ``ValueError``, for anything else: the value goes
+    into SQL text and into request paths.
+    """
+    domain, colon, name = project.rpartition(":") if isinstance(project, str) else ("", "", "")
+    labels = domain.split(".")
+    scoped = len(domain) <= 253 and len(labels) > 1 and all(map(_DOMAIN_LABEL.fullmatch, labels))
+    if not _BQ_PROJECT_ID.fullmatch(name) or (colon and not scoped):
+        raise NamingError(f"Invalid BigQuery project id: {project!r}")
+    return project
+
+
+def validate_bq_dataset(dataset: str) -> str:
+    """``dataset`` unchanged when BigQuery takes it as a dataset name, else ``NamingError``."""
+    if not isinstance(dataset, str) or not _BQ_DATASET.fullmatch(dataset):
+        raise NamingError(f"Invalid BigQuery dataset name: {dataset!r}")
+    return dataset
+
+
+def validate_bq_table(table: str) -> str:
+    """``table`` unchanged when BigQuery takes it as a table name, else ``NamingError``.
+
+    The list is closed: Unicode letters, marks, numbers, connectors, dashes and spaces, up to
+    1,024 UTF-8 bytes. So a backtick, a quote, a backslash, a dot, a control or a format
+    character, a wildcard's ``*`` and a partition's ``$`` are all refused. A name may begin
+    with a dash: never pass one to a program as an argument of its own.
+    """
+    if (
+        not isinstance(table, str)
+        or not table
+        or len(table) > 1024
+        or not all(
+            (category := unicodedata.category(char))[0] in "LMN" or category in _BQ_TABLE_CATEGORIES
+            for char in table
+        )
+        or len(table.encode("utf-8")) > 1024
+    ):
+        raise NamingError(f"Invalid BigQuery table name: {table!r}")
+    return table
+
+
+def validated_bq_fqn(project: str, dataset: str, table: str) -> str:
+    """The quoted ``project.dataset.table`` for a statement, every part validated.
+
+    One pair of backticks holds the whole path. A domain-scoped project has a pair of its own,
+    as its colon and dots belong to one identifier.
+    """
+    parts = validate_bq_project(project), validate_bq_dataset(dataset), validate_bq_table(table)
+    return "`" + ("`.`" if ":" in project else ".").join(parts) + "`"
 
 
 def normalize_dataset_name(name: str) -> str:

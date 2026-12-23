@@ -176,9 +176,9 @@ class TestBuildBqTableRef:
             bq._build_bq_table_ref(bad, "fallback-proj")
 
     @pytest.mark.parametrize("bad", ["pr'oj", "proj`x", "x", "-leading", "trailing-"])
-    def test_quote_project_rejects(self, bad):
-        with pytest.raises(ValueError):
-            bq._quote_bq_project(bad)
+    def test_a_bad_project_is_refused(self, bad):
+        with pytest.raises(ValueError, match="Invalid BigQuery project id"):
+            bq._build_bq_table_ref("ds.tbl", bad)
 
 
 # ---------------------------------------------------------------------------

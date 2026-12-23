@@ -10,11 +10,10 @@ against actual BigQuery resources.
 
 from __future__ import annotations
 
-import re
+import shlex
 import sys
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-from fluid_build.providers._sql_safety import validate_ident
 from fluid_build.providers.quality_engine import (
     QualityCheckResult,
     execute_quality_checks,
@@ -56,47 +55,39 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-# GCP project ids allow hyphens (which ``validate_ident`` rejects), so they
-# need a dedicated allowlist: 6–30 chars, lowercase-or-mixed letter start,
-# letters/digits/hyphens in the middle, and a letter/digit terminator.
-# See https://cloud.google.com/resource-manager/docs/creating-managing-projects.
-_BQ_PROJECT_ID = re.compile(r"^[A-Za-z][A-Za-z0-9-]{4,28}[A-Za-z0-9]\Z")
-
-
-def _quote_bq_project(project: str) -> str:
-    """Validate a BigQuery project id and return it backtick-quoted.
-
-    Raises ``ValueError`` (fail-closed) on anything outside the GCP
-    project-id allowlist so a malicious ``project`` can never reach SQL.
-    """
-    if not isinstance(project, str) or not _BQ_PROJECT_ID.match(project):
-        raise ValueError(f"Invalid BigQuery project id: {project!r}")
-    return f"`{project}`"
+def _split_table_id(table_id: str) -> List[str]:
+    """The parts of ``[project.]dataset.table``. The dots before the colon of a domain-scoped
+    project (``example.com:my-project``) belong to the project."""
+    domain, colon, rest = table_id.rpartition(":")
+    parts = rest.split(".")
+    return [domain + colon + parts[0], *parts[1:]]
 
 
 def _build_bq_table_ref(fqn: str, default_project: Optional[str]) -> str:
     """Build a per-part backtick-quoted ``project.dataset.table`` reference.
 
-    The FQN is split on ``.`` and each component is validated independently
-    (project via :data:`_BQ_PROJECT_ID`, dataset/table via
-    :func:`validate_ident`) then quoted individually — ```project`.`dataset`.`table```
-    — so a backtick smuggled into any single part can never break out of its
-    own quote pair. Raises ``ValueError`` (fail-closed) on a malformed FQN.
+    Each part is validated on its own (``gcp/util/names.py``, the rule the planner and
+    ``fluid rollback`` use) and quoted on its own, ```project`.`dataset`.`table```. Raises
+    ``ValueError`` (fail-closed) on a malformed FQN.
     """
-    parts = fqn.split(".")
+    from fluid_build.providers.gcp.util.names import (
+        validate_bq_dataset,
+        validate_bq_project,
+        validate_bq_table,
+    )
+
+    parts = _split_table_id(fqn)
     if len(parts) == 2:
         if default_project is None:
             raise ValueError(f"Cannot resolve project for BigQuery table reference: {fqn!r}")
-        project, dataset, table = default_project, parts[0], parts[1]
-    elif len(parts) == 3:
-        project, dataset, table = parts[0], parts[1], parts[2]
-    else:
+        parts = [default_project, *parts]
+    if len(parts) != 3:
         raise ValueError(f"Invalid BigQuery table reference: {fqn!r}")
-
+    project, dataset, table = parts
     return (
-        f"{_quote_bq_project(project)}."
-        f"`{validate_ident(dataset)}`."
-        f"`{validate_ident(table)}`"
+        f"`{validate_bq_project(project)}`."
+        f"`{validate_bq_dataset(dataset)}`."
+        f"`{validate_bq_table(table)}`"
     )
 
 
@@ -260,7 +251,7 @@ class BigQueryValidationProvider(ValidationProvider):
                     path="exposes[].binding.resource",
                     expected=table_fqn,
                     actual=None,
-                    suggestion=f"Create the table using: bq mk --table {table_fqn}",
+                    suggestion=f"Create the table using: bq mk --table {shlex.quote(str(table_fqn))}",
                     documentation_url="https://cloud.google.com/bigquery/docs/tables",
                 )
             )
