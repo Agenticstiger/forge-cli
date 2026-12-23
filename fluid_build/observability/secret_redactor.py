@@ -24,9 +24,8 @@ that — it only moves the leak and costs precision elsewhere. Registering the
 literal does fix it.
 
 Layer 2's terminator set is therefore deliberately left at the long-shipped
-one. Callers that hold a credential MUST register it (see
-:func:`register_secret` / :func:`register_secrets_from_environ`) rather than
-rely on the pattern layer.
+one. Callers that hold a credential MUST register it (see :func:`register_secret` /
+:func:`register_secrets_from_environ`) rather than rely on the pattern layer.
 
 Both layers read a text that holds ESC or a C1 control four ways
 (:func:`redact_through_terminal_readings`): as written, as a terminal shows it,
