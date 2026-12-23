@@ -149,7 +149,7 @@ def run(args, logger: logging.Logger) -> int:
             refusal = refuse(contract) if callable(refuse) else None
             if refusal is not None:
                 raise refusal
-            actions = native_actions(contract, logger, offline=True)
+            actions = native_actions(contract, logger, offline=True, target=provider)
             resources = plugin.emit(contract, actions)
             data = plugin.emit_data(contract, actions)
             removed = plugin_removed(plugin, contract, actions)
@@ -424,7 +424,9 @@ def _require_plugin(provider: str):
     )
 
 
-def native_actions(contract, logger: logging.Logger, *, offline: bool = False) -> list:
+def native_actions(
+    contract, logger: logging.Logger, *, offline: bool = False, target: Optional[str] = None
+) -> list:
     """Best-effort native ``provider.plan()`` actions for the contract.
 
     The OpenTofu emitter consumes these to translate the schedule /
@@ -451,6 +453,11 @@ def native_actions(contract, logger: logging.Logger, *, offline: bool = False) -
     the planner (and its sovereignty check) still runs, and :func:`run`
     refuses a module that would carry the placeholder. ``fluid apply`` leaves
     it unset and resolves the account as before.
+
+    ``target`` is the cloud the module is for (the IaC plugin's name). The first expose's
+    provider plans whatever ``--provider`` names, so on a multi-cloud contract the AWS
+    planner may fail while another cloud's module is asked for. That module takes nothing
+    from its plan, so the failure stops only a run for AWS, or one that names no target.
     """
     provider = None  # until the contract's provider is read
     planning = False
@@ -490,7 +497,7 @@ def native_actions(contract, logger: logging.Logger, *, offline: bool = False) -
             or _is_schedule_refusal(exc)
         ):
             raise
-        if _is_failed_aws_plan(contract, provider, planning, exc):
+        if target in (None, "aws") and _is_failed_aws_plan(contract, provider, planning, exc):
             raise _planner_failed(contract, exc) from exc
         logger.debug("shadow: native planner unavailable: %s", exc)
     return []
@@ -642,7 +649,7 @@ def _print_shadow_report(contract, plugin, logger: logging.Logger) -> None:
     """Run shadow-compare and print the native↔OpenTofu parity report."""
     from fluid_build.iac import shadow_compare
 
-    actions = native_actions(contract, logger, offline=True)
+    actions = native_actions(contract, logger, offline=True, target=plugin.name)
     if not actions:
         cprint(
             "\nShadow-compare: native planner produced no actions "

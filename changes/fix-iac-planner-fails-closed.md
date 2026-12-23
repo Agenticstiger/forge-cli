@@ -28,7 +28,10 @@
   in it, such as a number for a bucket in an `orchestration.tasks` entry. Correct the value.
   Write `orchestration.tasks` as a list whose entries are tasks or names, not as a mapping
   or a single name, and with no empty entry. A `provider_action` task may depend only on
-  another `provider_action` task, not on a name. A contract that binds AWS first is refused
-  for every `--provider` until its AWS part can be planned.
+  another `provider_action` task, not on a name.
+- `fluid plan` refuses such a contract too, and writes no `plan.json`. While an `{{ env.* }}`
+  the contract uses is not set, it still writes the plan with a warning.
+- `--provider` with another cloud still gets that cloud's module when the contract's AWS part
+  cannot be planned.
 - `fluid validate` now exits 1 when its AWS plan check stops on an error, on a contract
   whose schema is valid.

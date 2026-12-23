@@ -25,6 +25,7 @@ import yaml
 from fluid_build.cli import generate_iac, main
 from fluid_build.cli._apply_opentofu_engine import emit_module
 from fluid_build.cli._common import CLIError
+from fluid_build.iac import get_iac_plugin
 from fluid_build.iac.governance_validation import aws_plan_errors, validate_governance
 from fluid_build.iac.provider_match import binds_cloud, first_bound_cloud
 from fluid_build.providers._plan_validation import PlannerFailedError, PlannerUnavailableError
@@ -274,6 +275,51 @@ class TestAContractTheSchemaAccepts:
         assert main(["plan", str(path), "--out", str(out)]) != 0
         assert "could not be planned for AWS" in " ".join(capsys.readouterr().out.split())
         assert not out.exists()
+
+
+class TestAnotherCloudAskedFor:
+    """AWS comes first and cannot be planned; ``--provider gcp`` gets GCP's own answer, on
+    each command that builds a module."""
+
+    @staticmethod
+    def _contract() -> Dict[str, Any]:
+        location = {"project": "library-prod", "dataset": "library", "table": "fines"}
+        location["region"] = "europe-west1"
+        fines = _expose("fines", platform="gcp", format="bigquery_table", location=location)
+        contract = TestAContractTheSchemaAccepts()._unplannable()
+        contract["exposes"].append(fines)
+        return contract
+
+    def _run(self, tmp_path: Path, monkeypatch: Any, *argv: str) -> int:
+        monkeypatch.chdir(tmp_path)
+        path = tmp_path / "contract.fluid.yaml"
+        path.write_text(yaml.safe_dump(self._contract(), sort_keys=False), encoding="utf-8")
+        return main([argv[0], *argv[1:-2], str(path), *argv[-2:]])
+
+    @pytest.mark.parametrize(("cloud", "code"), [("gcp", 0), ("aws", 1)])
+    def test_generate_iac(self, tmp_path, monkeypatch, cloud, code):
+        out = tmp_path / "out"
+        argv = ("generate", "iac", "--provider", cloud, "--out", str(out))
+        assert self._run(tmp_path, monkeypatch, *argv) == code
+        assert (out / "main.tf.json").exists() is (code == 0)
+        if code == 0:
+            module = json.loads((out / "main.tf.json").read_text(encoding="utf-8"))
+            assert all(kind.startswith(("google_", "terraform_")) for kind in module["resource"])
+
+    @pytest.mark.parametrize(("cloud", "written"), [("gcp", True), ("aws", False)])
+    def test_plan(self, tmp_path, monkeypatch, cloud, written):
+        out = tmp_path / "plan.json"
+        code = self._run(tmp_path, monkeypatch, "plan", "--provider", cloud, "--out", str(out))
+        assert (code == 0) is written
+        assert out.exists() is written
+
+    def test_apply(self):
+        """``fluid apply`` and ``fluid diff`` build their module with ``emit_module``."""
+        module, actions = emit_module(get_iac_plugin("gcp"), self._contract(), None, LOG)
+        assert actions == []
+        assert "google_bigquery_table" in json.loads(module)["resource"]
+        with pytest.raises(PlannerFailedError):
+            emit_module(get_iac_plugin("aws"), self._contract(), None, LOG)
 
 
 class TestValidate:
