@@ -382,3 +382,20 @@ class TestMarkerIds:
         assert mark_downstream_dirty(workspace_root=ws, **_REWOUND) == ["silver.crm.customer_360"]
         assert (state / "silver.crm.customer_360" / "runtime" / REPLAY_MARKER_FILENAME).is_file()
         assert clear_dirty_marker(ws, "silver.crm.customer_360") is True
+
+
+class TestAContractWithNoConsumesList:
+    def test_the_walk_passes_over_it(self, tmp_path: Path):
+        """A workspace root of its own, so the walk reads these contracts and no others."""
+        ws = tmp_path / "ws"
+        _make_contract(
+            ws,
+            "silver.crm.customer_360",
+            [{"productId": "bronze.crm.customers", "exposeId": "customers"}],
+        )
+        _make_contract(ws, "silver.a_string", "bronze.crm.customers", folder="a_string")
+        _make_contract(ws, "silver.nothing", None, folder="nothing")
+
+        matches = find_downstream_products(ws, "bronze.crm.customers")
+
+        assert [match["product_id"] for match in matches] == ["silver.crm.customer_360"]
