@@ -43,8 +43,8 @@ on:
   pull_request:
     paths:
       - "fluid_build/iac/**"
-      - "fluid_build/cli/_apply_opentofu_engine.py"
-      - "fluid_build/cli/_apply_kept_parameters.py"
+      # Every module of the apply: a list of single files missed three of them.
+      - "fluid_build/cli/_apply_*.py"
       - "fluid_build/cli/_diff_state.py"
       - "fluid_build/cli/diff.py"
       - "fluid_build/build_runners/dbt/**"

@@ -9,8 +9,8 @@ proves nothing: eleven files stood like that. ``scripts/ci/assert_lane_coverage.
 lane that only skipped, and cannot see a file that no lane names.
 
 A job with OpenTofu runs a file when it names it, by path or by glob, or when it selects the
-``unit`` marker and the file carries it. Read from the workflows and from each file's syntax
-tree; nothing is collected or run.
+``unit`` marker and the file carries it. Read from the workflows and from the syntax trees of
+the files and of the test modules they take names from; nothing is collected or run.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import ast
 import re
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Set
+from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 import pytest
 import yaml
@@ -42,11 +42,12 @@ _RUN_BY_HAND = {
 #: The fixtures of ``tests/iac/conftest.py`` that give a test the binary, or a project it
 #: applies.
 _TOFU_FIXTURES = {"tofu_binary", "tofu_env", "localstack_project", "gcp_emulator_project"}
-#: The fixtures that sign in to a Snowflake account. No job has one, so a test that takes one
-#: of them (the ``*_live`` files) is run by hand.
-_ACCOUNT_FIXTURES = {"sf_connection", "live_db"}
+#: The fixtures that sign in to a Snowflake account, and what ``conftest.py`` says of having one.
+#: No job has one, so a test that takes one of them (the ``*_live`` files) is run by hand.
+_ACCOUNT = {"sf_connection", "live_db", "LIVE_SNOWFLAKE_ENABLED", "LIVE_SKIP_REASON"}
 
 _TEST_PATH = re.compile(r"tests/[\w./*-]+\.py")
+_FROM = re.compile(r"^from (\.*)([\w.]*) import (.*)", re.MULTILINE)
 #: What the unit job of ``iac-tests.yml`` selects.
 _UNIT_SELECTION = '-m "unit and not slow"'
 
@@ -93,10 +94,9 @@ def _named(jobs: Iterable[Dict[str, Any]]) -> Set[str]:
     return {path for job in jobs for line in _commands(job) for path in _TEST_PATH.findall(line)}
 
 
-def _needs_tofu(tree: ast.Module) -> bool:
-    """Whether a test file looks for the binary: it calls ``tofu_path()`` or
-    ``which("tofu")``, takes the answer (``_TOFU``) from another test module, or has a
-    function that takes one of ``_TOFU_FIXTURES`` and no account."""
+def _looks_for_tofu(tree: ast.AST) -> bool:
+    """Whether *tree* looks for the binary itself: it calls ``tofu_path()`` or ``which("tofu")``,
+    or has a function that takes one of ``_TOFU_FIXTURES`` and no account."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             name = getattr(node.func, "attr", getattr(node.func, "id", ""))
@@ -104,14 +104,126 @@ def _needs_tofu(tree: ast.Module) -> bool:
                 return True
             if name == "which" and node.args and getattr(node.args[0], "value", None) == "tofu":
                 return True
-        elif isinstance(node, ast.ImportFrom):
-            if any(alias.name.strip("_").lower() == "tofu" for alias in node.names):
-                return True
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             takes = {arg.arg for arg in ast.walk(node.args) if isinstance(arg, ast.arg)}
-            if takes & _TOFU_FIXTURES and not takes & _ACCOUNT_FIXTURES:
+            if takes & _TOFU_FIXTURES and not takes & _ACCOUNT:
                 return True
     return False
+
+
+class _Module(NamedTuple):
+    """What the top level of a test module names."""
+
+    tree: ast.Module
+    #: The statements that give a name its value here.
+    given: Dict[str, List[ast.stmt]]
+    #: The names taken from another test module: its file, and the name there.
+    taken: Dict[str, Tuple[Path, str]]
+    #: The test modules imported whole.
+    modules: Dict[str, Path]
+
+
+class _Reader:
+    """Which test files need the binary, by their own text or by a name from another test module.
+
+    A skip mark is often shared: ``from .test_fern import _SKIP``, or ``test_fern._SKIP``, says
+    nothing of ``tofu``, and what ``_SKIP`` is there does. So a name is followed to the statement
+    that gives it its value, and on through the names that statement reads."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._modules: Dict[Path, _Module] = {}
+        self._mention: Dict[Path, bool] = {}
+
+    def needs_tofu(self, path: Path) -> bool:
+        if not self._mentions(path):
+            return False
+        module = self._module(path)
+        taken = [(path, name) for name in module.taken]
+        whole = [read for read in self._reads(path, module.tree) if read[0] != path]
+        return _looks_for_tofu(module.tree) or self._come_from_tofu([*taken, *whole])
+
+    def tree(self, path: Path) -> ast.Module:
+        return self._module(path).tree
+
+    def _mentions(self, path: Path) -> bool:
+        """Whether the text of *path*, or of a test module it takes names from, says ``tofu``.
+
+        Only such a file is parsed: parsing them all takes most of a minute."""
+        if path not in self._mention:
+            text = path.read_text(encoding="utf-8")
+            self._mention[path] = "tofu" in text.lower()
+            for dots, module, names in () if self._mention[path] else _FROM.findall(text):
+                whole = [f"{module}.{name}".strip(".") for name in re.findall(r"\w+", names)]
+                sources = {self._file_of(path, len(dots), each) for each in [module, *whole]}
+                if any(self._mentions(source) for source in sources if source is not None):
+                    self._mention[path] = True
+        return self._mention[path]
+
+    def _reads(self, path: Path, tree: ast.AST) -> Iterator[Tuple[Path, str]]:
+        """The names *tree*, of the module *path*, reads: each with the module that gives it."""
+        module = self._module(path)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and (node.id in module.given or node.id in module.taken):
+                yield path, node.id
+            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                if node.value.id in module.modules:
+                    yield module.modules[node.value.id], node.attr
+
+    def _come_from_tofu(self, names: Iterable[Tuple[Path, str]]) -> bool:
+        """Whether one of *names*, each with its module, gets its value, however far back, from a
+        look for the binary."""
+        left, seen = list(names), set()
+        while left:
+            path, name = left.pop()
+            if name in _ACCOUNT or (path, name) in seen:
+                continue
+            seen.add((path, name))
+            module = self._module(path)
+            if name in module.taken:
+                left.append(module.taken[name])
+            for statement in module.given.get(name, ()):
+                if _looks_for_tofu(statement):
+                    return True
+                left.extend(self._reads(path, statement))
+        return False
+
+    def _module(self, path: Path) -> _Module:
+        if path not in self._modules:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            given: Dict[str, List[ast.stmt]] = {}
+            taken: Dict[str, Tuple[Path, str]] = {}
+            modules: Dict[str, Path] = {}
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    given.setdefault(node.name, []).append(node)
+                elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                    for each in ast.walk(node):
+                        if isinstance(each, ast.Name) and isinstance(each.ctx, ast.Store):
+                            given.setdefault(each.id, []).append(node)
+                elif isinstance(node, ast.ImportFrom):
+                    source = self._file_of(path, node.level, node.module or "")
+                    for alias in node.names:
+                        whole = f"{node.module or ''}.{alias.name}".strip(".")
+                        imported = self._file_of(path, node.level, whole)
+                        if imported is not None:
+                            modules[alias.asname or alias.name] = imported
+                        elif source is not None:
+                            taken[alias.asname or alias.name] = (source, alias.name)
+            self._modules[path] = _Module(tree, given, taken, modules)
+        return self._modules[path]
+
+    def _file_of(self, path: Path, level: int, module: str) -> Optional[Path]:
+        """The test module that ``from`` *level* dots *module* names in *path*, if it is one."""
+        parts = module.split(".") if module else []
+        if level:
+            folder = path.parents[level - 1]
+        elif parts[:1] == ["tests"]:
+            folder = self._root
+        else:
+            return None
+        found = folder.joinpath(*parts).with_suffix(".py") if parts else folder / "__init__.py"
+        return found if found.is_file() else None
 
 
 def _marks(node: ast.AST) -> Set[str]:
@@ -139,16 +251,13 @@ def _run_nowhere(root: Path, workflows: Iterable[Path]) -> List[str]:
     jobs = _jobs_with_tofu(workflows)
     named = _named(jobs)
     unit = any(_UNIT_SELECTION in line for job in jobs for line in _commands(job))
+    reader = _Reader(root)
     missing = []
     for path in sorted((root / "tests").rglob("test_*.py")):
         name = path.relative_to(root).as_posix()
-        text = path.read_text(encoding="utf-8")
-        if "tofu" not in text.lower():
-            continue  # parsing every test file takes seconds
-        tree = ast.parse(text)
-        if not _needs_tofu(tree) or any(fnmatch(name, pattern) for pattern in named):
+        if any(fnmatch(name, pattern) for pattern in named):
             continue
-        if not (unit and _selected_as_unit(tree)):
+        if reader.needs_tofu(path) and not (unit and _selected_as_unit(reader.tree(path))):
             missing.append(name)
     return missing
 
@@ -227,7 +336,6 @@ def test_the_unit_selection_runs_the_files_marked_unit(repo, test, run, missing)
 @pytest.mark.parametrize(
     "test, needs",
     [
-        ("from tests.iac.test_fern import _TOFU\n", True),
         ("from fluid_build.iac.runner import tofu_path\nFOUND = tofu_path()\n", True),
         ("monkeypatch.setattr(runner, 'tofu_path', lambda: '/usr/bin/tofu')\n", False),
         ("shutil.which('git')\nshutil.which('tofu-tool')\n", False),
@@ -240,4 +348,49 @@ def test_the_unit_selection_runs_the_files_marked_unit(repo, test, run, missing)
     ],
 )
 def test_a_file_needs_tofu_when_it_looks_for_it(test: str, needs: bool) -> None:
-    assert _needs_tofu(ast.parse(test)) is needs
+    assert _looks_for_tofu(ast.parse(test)) is needs
+
+
+_FERN = """
+from fluid_build.iac import runner
+from .conftest import LIVE_SNOWFLAKE_ENABLED
+_TOFU = runner.tofu_path()
+_SKIP = pytest.mark.skipif(_TOFU is None, reason="tofu not on PATH")
+_LIVE = pytest.mark.skipif(not LIVE_SNOWFLAKE_ENABLED, reason="no account")
+NAMES = ["fern"]
+def soil(): return NAMES
+def init_or_skip(): return _TOFU or pytest.skip("tofu not on PATH")
+"""
+
+
+@pytest.mark.parametrize(
+    "test, needs",
+    [
+        ("from .test_fern import _SKIP\n", True),
+        ("from tests.iac.test_fern import _TOFU as FOUND\n", True),
+        ("from .test_fern import init_or_skip\n", True),
+        ("from .test_moss import MARK\n", True),
+        ("from ._stand_in import SKIP_REASON\n", True),
+        ("from . import test_fern\npytestmark = test_fern._SKIP\n", True),
+        ("from tests.iac import _stand_in as here\nREADY = here.READY\n", True),
+        ("from . import test_fern as fern\nNAMES = fern.NAMES\n", False),
+        ("from .test_fern import NAMES, soil\n", False),
+        ("from .test_fern import _LIVE\n", False),
+        ("from .test_gone import _SKIP\nfrom somewhere import _SKIP as OTHER\n", False),
+    ],
+)
+def test_a_name_from_another_test_module_is_followed(repo: Path, test: str, needs: bool) -> None:
+    folder = repo / "tests" / "iac"
+    (folder / "test_fern.py").write_text(_FERN, encoding="utf-8")
+    (folder / "test_moss.py").write_text("from .test_fern import _SKIP as MARK\n", encoding="utf-8")
+    (folder / "_stand_in.py").write_text(
+        "READY, SKIP_REASON = ready()\ndef ready(): return shutil.which('tofu'), ''\n",
+        encoding="utf-8",
+    )
+    (folder / "conftest.py").write_text(
+        "LIVE_SNOWFLAKE_ENABLED = tofu_path() is not None\n", encoding="utf-8"
+    )
+    garden = folder / "test_garden.py"
+    garden.write_text(test, encoding="utf-8")
+    assert _Reader(repo).needs_tofu(garden) is needs
+    assert (_MISSING[0] in _run(repo, test)) is needs
