@@ -58,8 +58,6 @@ from typing import (
     Tuple,
 )
 
-import yaml
-
 from ...attribution.carriers import FIELD_PARAMETERS, LEGACY_EXEMPT, carrier_field
 from ...attribution.keys import KEY_DOMAIN, KEY_PRODUCT_ID, LEGACY_SPELLINGS, tags_for
 from ...providers._iceberg_catalog import (
@@ -74,6 +72,7 @@ from ...providers._sql_safety import quote_string_literal, validate_ident
 from ...providers.aws.util import warehouse as _warehouse
 from .. import column_access, column_types
 from ..base import UnsupportedBindingError
+from ..contract_record import contract_record_yaml
 from ..credentials import AWS_ENV_PREFIXES
 from ..governance_labels import governance_labels
 from ..governance_notes import refuse_row_level_policy
@@ -1594,11 +1593,12 @@ def _emit_glue(
                 parameters[f"forge.pii.{col.get('name')}"] = ",".join(str(t) for t in col_tags)
         # ``fluid_contract`` carries the canonical FLUID YAML so the
         # AWS console + boto3 GetTable callers see the full contract
-        # without leaving the catalog. Truncated at 50KB which is
+        # without leaving the catalog: as its author wrote it, and
+        # masked (``iac/contract_record.py``). Left out over 50KB, which is
         # well under Glue's ``Parameters`` value limit (512KB per
         # value, 8 MB per map).
         try:
-            fluid_yaml = yaml.safe_dump(dict(contract), sort_keys=False)
+            fluid_yaml = contract_record_yaml(contract, sort_keys=False)
             if len(fluid_yaml) <= 50_000:
                 parameters[CONTRACT_RECORD_PARAMETER] = fluid_yaml
         except Exception:  # noqa: BLE001 — best-effort, drop on yaml error

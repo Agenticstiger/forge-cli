@@ -749,15 +749,15 @@ class TestComputeContractDigest:
         b = {"exposes": [{"id": "b"}, {"id": "a"}]}
         assert compute_contract_digest(a) != compute_contract_digest(b)
 
-    def test_unicode_equivalent_strings_agree(self):
-        """NFC vs NFD encodings of the same accented text must not read
-        as upstream drift."""
+    def test_unicode_equivalent_strings_are_two_texts(self):
+        """A contract digest covers the text as written
+        (``tests/forge/test_contract_text_digest.py``)."""
         composed = {"description": "caf\u00e9"}  # e-acute, one codepoint
         decomposed = {"description": "cafe\u0301"}  # e + combining acute
         # Escapes, not literals: a source-file normaliser must not be
         # able to silently collapse these into one another.
         assert composed != decomposed
-        assert compute_contract_digest(composed) == compute_contract_digest(decomposed)
+        assert compute_contract_digest(composed) != compute_contract_digest(decomposed)
 
     def test_yaml_magic_word_keys_do_not_crash(self):
         """PyYAML parses bare ``on``/``off``/``yes``/``no`` as bools, and

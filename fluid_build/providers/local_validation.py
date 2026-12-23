@@ -21,6 +21,8 @@ from fluid_build.providers._duckdb_compat import first_row, pin_session_zone_to_
 from fluid_build.providers._duckdb_sandbox import (
     DuckDBAllowlist,
     confine_connection_sql,
+    declaration_roots,
+    declared_output,
     secure_duckdb_connect,
 )
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, validate_ident
@@ -40,6 +42,7 @@ from fluid_build.providers.validation_provider import (
 )
 from fluid_build.util.binding_paths import (
     asks_local_provider_for_iceberg,
+    is_remote_uri,
     local_provider_landing,
     resolve_binding_path,
 )
@@ -197,6 +200,8 @@ class LocalValidationProvider(ValidationProvider):
         self.base_dir = config.get("base_dir", ".")
         #: The overlay this run reads the other products' contracts with (reference rules).
         self.env = config.get("env")
+        #: Where the contract may declare an output (:meth:`_output_file`), looked up once.
+        self._roots: Optional[List[Any]] = None
         self._duckdb = None
 
     def _get_duckdb(self):
@@ -266,19 +271,19 @@ class LocalValidationProvider(ValidationProvider):
     def get_resource_schema(self, resource_spec: Dict[str, Any]) -> Optional[ResourceSchema]:
         """Introspect a local file using DuckDB's auto-detection."""
         try:
-            file_path = self._resolve_path(resource_spec)
-            if not file_path:
+            file_path, abs_path, refused = self._output_file(resource_spec)
+            if refused is not None:
+                raise ValueError(refused)
+            if not file_path or not abs_path or not Path(abs_path).exists():
                 return None
 
             path = Path(file_path)
-            if not path.exists():
-                return None
-
             ext = path.suffix.lower()
-            abs_path = str(path.resolve())
             # The one file this introspects; a .duckdb file is opened read-only
             # below, and the sandbox grants a read-only database file itself.
-            conn = self._connect(allow=DuckDBAllowlist.none().with_paths(abs_path))
+            conn = self._connect(
+                allow=DuckDBAllowlist.none().with_one_file(abs_path, within=self._roots or ())
+            )
 
             try:
                 # DuckDB native database file — connect and query the table directly
@@ -302,7 +307,7 @@ class LocalValidationProvider(ValidationProvider):
                         fields.append(FieldSchema(name=row[0], type=row[1], mode="NULLABLE"))
                     count_row = first_row(conn.execute(f"SELECT COUNT(*) FROM {table_ref}"))
                     row_count = count_row[0] if count_row else None
-                    size_bytes = path.stat().st_size
+                    size_bytes = Path(abs_path).stat().st_size
                     conn.close()
                     return ResourceSchema(
                         resource_type=ResourceType.TABLE,
@@ -348,7 +353,7 @@ class LocalValidationProvider(ValidationProvider):
                 row_count = count_row[0] if count_row else None
 
                 # File size
-                size_bytes = path.stat().st_size
+                size_bytes = Path(abs_path).stat().st_size
 
                 return ResourceSchema(
                     resource_type=ResourceType.TABLE,
@@ -356,7 +361,7 @@ class LocalValidationProvider(ValidationProvider):
                     fields=fields,
                     row_count=row_count,
                     size_bytes=size_bytes,
-                    last_modified=str(path.stat().st_mtime),
+                    last_modified=str(Path(abs_path).stat().st_mtime),
                     metadata={
                         "format": ext.lstrip("."),
                         "read_function": read_fn,
@@ -378,12 +383,13 @@ class LocalValidationProvider(ValidationProvider):
         resource_name = contract_spec.get("id") or contract_spec.get("exposeId") or "unknown"
 
         if actual_schema is None:
-            file_path = self._resolve_path(contract_spec) or "unknown"
+            file_path, _, refused = self._output_file(contract_spec)
+            file_path = file_path or "unknown"
             issues.append(
                 ValidationIssue(
                     severity="error",
                     category="missing_resource",
-                    message=f"File '{file_path}' does not exist",
+                    message=refused or f"File '{file_path}' does not exist",
                     path="exposes[].binding.location",
                     expected=file_path,
                     actual=None,
@@ -457,8 +463,10 @@ class LocalValidationProvider(ValidationProvider):
     # Helpers
     # ------------------------------------------------------------------
 
-    def _resolve_path(self, resource_spec: Dict[str, Any]) -> Optional[str]:
-        """Resolve the local file path from a resource spec."""
+    def _resolve_path(
+        self, resource_spec: Dict[str, Any], anchor: Optional[str] = None
+    ) -> Optional[str]:
+        """Resolve the local file path from a resource spec, against ``anchor`` or ``base_dir``."""
         binding = resource_spec.get("binding", {})
         location = binding.get("location", {})
 
@@ -481,11 +489,37 @@ class LocalValidationProvider(ValidationProvider):
         # Resolve relative to base_dir, after ``{{ env.NAME }}`` is resolved the
         # way the build runner resolves it before it writes (see
         # ``fluid_build.util.binding_paths``); an absolute result is kept as is.
-        resolved = str(resolve_binding_path(str(path), self.base_dir))
+        resolved = str(resolve_binding_path(str(path), anchor or self.base_dir))
         # An Iceberg expose's rows are landed as Parquet, whatever its path's suffix.
         if lands:
             return local_provider_landing(resolved, binding.get("format"))[0]
         return resolved
+
+    def _output_file(
+        self, resource_spec: Dict[str, Any]
+    ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+        """``(path, file, why)``: the output's path (:meth:`_resolve_path`), the file to open for
+        it, and why it may not be read. Every read of an output's rows or columns goes through
+        here, before anything looks whether a file is there.
+
+        A contract may read an output where it may write one, as ``fluid verify`` reads it
+        (``_duckdb_sandbox.declared_output``). ``file`` is ``None`` for a URL, which this
+        provider does not read, and for a path that is refused.
+        """
+        path = self._resolve_path(resource_spec)
+        if not path or is_remote_uri(path):
+            return path, None, None
+        # The real folder of the contract, as ``fluid verify`` anchors it: one reached through a
+        # link has the parent the file system gives it, and a ``~`` in a folder's name is a name.
+        folder = os.path.realpath(self.base_dir)
+        if self._roots is None:
+            self._roots = declaration_roots(folder)
+        location = self._resolve_path(resource_spec, folder) or path
+        return (path, *declared_output(location, within=self._roots))
+
+    def resource_refusal(self, resource_spec: Dict[str, Any]) -> Optional[str]:
+        """Why the output may not be read (:meth:`_output_file`), or ``None``."""
+        return self._output_file(resource_spec)[2]
 
     def _publish_issue(self, contract_spec: Dict[str, Any]) -> Optional[ValidationIssue]:
         """For a local Iceberg expose: an error when its last publish failed or sent
@@ -634,7 +668,16 @@ class LocalValidationProvider(ValidationProvider):
         or, when the file cannot be read at all, the generic ``ValidationIssue`` for it."""
         if skipped := _quality_not_run(self.config, resource_spec):
             return skipped
-        file_path = self._resolve_path(resource_spec)
+        file_path, abs_path, refused = self._output_file(resource_spec)
+        if refused is not None:
+            return [
+                ValidationIssue(
+                    severity="error",
+                    category="quality",
+                    message=f"Cannot run quality checks: {refused}",
+                    path="contract.dq.rules",
+                )
+            ]
         if not file_path:
             return [
                 ValidationIssue(
@@ -644,8 +687,7 @@ class LocalValidationProvider(ValidationProvider):
                     path="contract.dq.rules",
                 )
             ]
-        path = Path(file_path)
-        if not path.exists():
+        if not abs_path or not Path(abs_path).exists():
             return [
                 ValidationIssue(
                     severity="warning",
@@ -654,8 +696,7 @@ class LocalValidationProvider(ValidationProvider):
                     path="contract.dq.rules",
                 )
             ]
-        ext = path.suffix.lower()
-        abs_path = str(path.resolve())
+        ext = Path(file_path).suffix.lower()
 
         # DuckDB native database: connect directly and query the bound table
         if ext in (".duckdb", ".db"):
@@ -732,7 +773,9 @@ class LocalValidationProvider(ValidationProvider):
         table_ref = "{fn}({p})".format(fn=read_fn, p=quote_ansi_string_literal(abs_path))
         # The rules are contract input: they reach the file they check, no other.
         allow, resolver = self._with_references(
-            DuckDBAllowlist.none().with_paths(abs_path), resource_spec, rules
+            DuckDBAllowlist.none().with_one_file(abs_path, within=self._roots or ()),
+            resource_spec,
+            rules,
         )
         conn = self._connect(allow=allow, config=_expression_config(rules))
         try:
@@ -787,10 +830,10 @@ class LocalValidationProvider(ValidationProvider):
             if _written_elsewhere(self.config, expose):
                 continue  # not read: a rule that reads this expose is not executed
             try:
-                path = self._resolve_path(expose)
+                path, file, _ = self._output_file(expose)
                 reader = self._VIEW_READERS.get(Path(path).suffix.lower()) if path else None
-                if reader and Path(path).is_file():
-                    files[expose["exposeId"]] = (str(Path(path).resolve()), reader)
+                if reader and file and Path(file).is_file():
+                    files[expose["exposeId"]] = (file, reader)
             except Exception:  # noqa: BLE001 - one odd expose has no view; the others still run
                 continue
         # Each file is granted only inside the roots a contract may declare files in (the
@@ -802,7 +845,7 @@ class LocalValidationProvider(ValidationProvider):
         allow = DuckDBAllowlist.none()
         for expose_id, (path, reader) in list(files.items()):
             try:
-                allow = allow.with_declared(path, within=within)
+                allow = allow.with_one_file(path, within=within)
             except (DuckDBSandboxError, OSError, ValueError):
                 del files[expose_id]
         conn = self._connect(

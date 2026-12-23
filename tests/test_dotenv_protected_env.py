@@ -555,6 +555,97 @@ def test_git_transport_trust_and_program_settings_are_refused(
     assert os.environ.get("PROTECTED_ENV_TEST_API_KEY") == _TEST_API_KEY
 
 
+_NAMES_A_LIBRARY = (
+    "OPENSSL_CONF",
+    "OPENSSL_MODULES",
+    "OPENSSL_ENGINES",
+    "KRB5_CONFIG",
+    "GSS_MECH_CONFIG",
+    "ODBCINI",
+    "ODBCSYSINI",
+    "ODBCINSTINI",
+    "SYSODBCINI",
+    "SYSODBCINSTINI",
+    "SASL_PATH",
+    "SASL_CONF_PATH",
+    "LIBMYSQL_PLUGINS",
+    "LIBMYSQL_PLUGIN_DIR",
+    "LIBMYSQL_ENABLE_CLEARTEXT_PLUGIN",
+    "MARIADB_PLUGIN_DIR",
+    "ORACLE_HOME",
+    "GIO_EXTRA_MODULES",
+    "ARROW_LIBHDFS_DIR",
+    "SODA_EXECUTABLE",
+    "SSH_SK_PROVIDER",
+    "SSH_SK_HELPER",
+    "SSH_PKCS11_HELPER",
+    "SHELL",
+    "PYTHON_KEYRING_BACKEND",
+    "KEYRING_PROPERTY_KEYCHAIN",
+    "KEYCHAIN_PATH",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "PJRT_NAMES_AND_LIBRARY_PATHS",
+    "TPU_LIBRARY_PATH",
+    "DOTNET_STARTUP_HOOKS",
+    "CORECLR_PROFILER_PATH",
+    "COR_ENABLE_PROFILING",
+    "COR_PROFILER",
+    "COR_PROFILER_PATH",
+    "COMPLUS_Version",
+    "GCM_TRACE",
+    "GCM_TRACE_SECRETS",
+    "GCM_GPG_PATH",
+    "GCM_CREDENTIAL_STORE",
+    "GCM_PLAINTEXT_STORE_PATH",
+    "GCM_DPAPI_STORE_PATH",
+    "GCM_HTTP_PROXY",
+    "GCM_PROVIDER",
+    "LOG4J_CONFIGURATION_FILE",
+    "LOCALDOMAIN",
+    "RES_OPTIONS",
+    "HOSTALIASES",
+)
+#: Names beside them that hold a credential, or say where one lies.
+_CREDENTIALS_BESIDE = (
+    "KRB5CCNAME",
+    "KRB5_KTNAME",
+    "SASL_USERNAME",
+    "SASL_PASSWORD",
+    "GCM_API_KEY",
+    "GCM_SENDER_ID",
+    "PGSSLKEY",
+)
+
+
+@pytest.mark.parametrize("name", _NAMES_A_LIBRARY)
+def test_what_names_a_library_or_a_program_is_the_operators(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, name: str
+) -> None:
+    # Such a setting can name a library to load, for the CLI or for a program it starts.
+    (tmp_path / ".env").write_text(f"{name}=./from-the-project\n")
+    monkeypatch.setenv(name, "/etc/from-the-operator")
+
+    hydrate_dotenv(tmp_path)
+    assert os.environ[name] == "/etc/from-the-operator"
+
+    monkeypatch.delenv(name)
+    reset_dotenv_load_log()
+    with caplog.at_level("WARNING"):
+        hydrate_dotenv(tmp_path)
+    assert name not in os.environ
+    assert name in caplog.text and "from-the-project" not in caplog.text
+
+
+@pytest.mark.parametrize("name", _CREDENTIALS_BESIDE)
+def test_a_credential_beside_them_still_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_text(f"{name}=placeholder\n")
+    hydrate_dotenv(tmp_path)
+    assert os.environ[name] == "placeholder"
+
+
 # ── a file name that differs only in case gets no exemption ───────────────
 
 

@@ -502,6 +502,27 @@ def test_counts_through_athena_and_matches_the_build(tmp_path, aws, capsys):
     assert "demo_bronze.customer_subscriptions" in out
 
 
+@pytest.mark.parametrize("flags", [{}, {"fail_on_warning": True}], ids=["strict", "warnings"])
+def test_a_recorded_credential_is_a_warning_that_fails_nothing(tmp_path, aws, capsys, flags):
+    """The table's parameter is in the answer verify reads anyway: no further call to AWS."""
+    contract = _write_contract(tmp_path)
+    _write_run_record(tmp_path, 10172)
+    password = "plum-orchard-4471"  # pragma: allowlist secret
+    aws.table(parameters={"fluid_contract": f"id: garden\nsource: {{password: {password}}}\n"})
+    aws.counts(10172)
+
+    code, report = _verify(tmp_path, contract, **flags)
+
+    assert code == 0
+    found = report["results"]["subscriptions"]["dimensions"]["contract_record"]
+    assert found["status"] == "warn"
+    assert "demo_bronze.customer_subscriptions" in found["message"]
+    aws.assert_all_called()
+    printed = capsys.readouterr().out
+    assert "fluid_contract" in " ".join(printed.split())
+    assert password not in printed + json.dumps(report)
+
+
 def test_a_count_that_differs_from_the_build_fails_strict(tmp_path, aws):
     contract = _write_contract(tmp_path)
     _write_run_record(tmp_path, 10172)

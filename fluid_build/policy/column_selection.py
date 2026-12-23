@@ -33,7 +33,7 @@ This module imports nothing from ``fluid_build``, so light readers stay light.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterator, List, Mapping, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple
 
 #: A column tag, as ``$defs/tags`` in the FLUID schema writes one: lower-case letters, digits
 #: and inner hyphens.
@@ -222,6 +222,48 @@ def selected_columns(exposure: Any, entry: Any) -> Tuple[str, ...]:
     if "tag" in entry:
         found.update(dict.fromkeys(_by_tag(exposure, entry.get("tag"))))
     return tuple(found)
+
+
+#: What separates the parts of a nested field's path: ``a.b``, ``a:b``, ``a->b``, ``a[b]``. The
+#: step into an array or a map (``a[element]``, ``a[]``, ``a[0]``) is no part of its own.
+_PATH_SEPARATOR = re.compile(r"\[\s*(?:element|key|value|\*|\d*)\s*\]|\.|:+|->>?|\[|\]", re.I)
+_QUOTES = " \t\r\n\"'`"
+
+
+def top_level_columns(exposure: Any, name: str) -> Optional[Tuple[str, ...]]:
+    """The top-level columns that ``name``, as a rule writes it, covers, compared without case.
+
+    A column covers itself, and the path of a nested field (``address.city``,
+    ``orders[element].sku``, ``"address"."city"``) the column it starts with. A single name that
+    is no column covers each column that holds a nested field of that name. ``None`` for any
+    other name, for a path whose field its column does not declare, and, where the column
+    declares no fields, for one that may start with a table's name (``customer.email`` beside a
+    column ``email``): a guess would leave the column that was meant unprotected. ``()`` for an
+    expose that declares no column, where nothing can be compared."""
+    columns = {_named(c).casefold(): c for c in _schema(exposure) if _named(c) != "?"}
+    if not columns:
+        return ()
+    for exact in (name.casefold(), name.strip(_QUOTES).casefold()):
+        if exact in columns:
+            return (_named(columns[exact]),)
+    parts = [part.strip(_QUOTES).casefold() for part in _PATH_SEPARATOR.split(name)]
+    parts = [part for part in parts if part]
+    # The longest start that is a column: ``user.id.x`` belongs to a column ``user.id``.
+    for end in range(len(parts), 0, -1):
+        column = columns.get(".".join(parts[:end]))
+        if column is not None:
+            rest = parts[end:]
+            fields = _nested_names(column)
+            doubtful = rest and (rest[0] not in fields if fields else set(rest) & set(columns))
+            return None if doubtful else (_named(column),)
+    if len(parts) != 1:
+        return None
+    return tuple(_named(c) for c in columns.values() if parts[0] in _nested_names(c)) or None
+
+
+def _nested_names(column: Mapping[str, Any]) -> Set[str]:
+    """The names, in one case, of the fields nested in ``column`` at any depth."""
+    return {_named(nested).casefold() for _path, nested in _nested_columns(column)}
 
 
 def declared_restrictions(exposure: Any) -> List[Any]:

@@ -613,8 +613,18 @@ class ContractValidator:
                     suggestion="Install it with: pip install 'duckdb>=1.5,<3'",
                 )
                 return
-            base_dir = str(self.contract_path.parent) if self.contract_path else "."
+            # The folder ``fluid verify`` and ``fluid diff`` anchor a local output at: the source
+            # contract's, also for a bundle and for a contract file that is a link.
+            from .._contract_loader import source_contract_dir
             from ..providers.local_validation import LocalValidationProvider
+
+            base_dir = "."
+            if self.contract_path:
+                folder = self.contract_path.parent
+                source = source_contract_dir(self.contract_path, LOG)
+                # The same folder is named as the caller named it, so a report shows the path the
+                # contract gives and not the machine's.
+                base_dir = str(folder if folder.resolve() == source.resolve() else source)
 
             self.validation_provider = LocalValidationProvider(
                 {
@@ -1648,6 +1658,10 @@ class ContractValidator:
         expose_id = expose.get("id") or expose.get("exposeId") or "unknown"
 
         try:
+            refused = self.validation_provider.resource_refusal(expose)
+            if isinstance(refused, str):
+                self.report.add_issue("error", "binding", refused, f"{path}.binding.location")
+                return False
             actual_schema = self._resource_schema(
                 expose, self._resource_cache_key(expose, expose_id), path
             )

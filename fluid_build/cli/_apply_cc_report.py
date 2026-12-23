@@ -104,6 +104,8 @@ class ApplyRunReport:
         self._finished = False
         #: Why the build phase failed (``build_failed:<id>``), when it did.
         self._build_event: Optional[str] = None
+        #: The contract of the plan the run accepted, empty when it holds none (:meth:`describe`).
+        self._accepted: Any = None
 
     # -- filled by the apply engine ------------------------------------
 
@@ -204,6 +206,11 @@ class ApplyRunReport:
         if not self._build_event:
             self._build_event = str(event)
 
+    def describe(self, contract: Any) -> None:
+        """Keep the contract of the accepted plan, for a run that ends before the engine names it:
+        the report then says which product it was for without opening the plan again."""
+        self._accepted = contract if isinstance(contract, Mapping) else {}
+
     # -- the run's end -------------------------------------------------
 
     def finish(self, status: str, *, event: Optional[str] = None, exit_code: int = 0) -> None:
@@ -217,7 +224,7 @@ class ApplyRunReport:
                     # Refused before the engine read the contract (plan
                     # binding, a declared env with no overlay): the base
                     # document still says which product this run was for.
-                    self.metadata.update(_base_contract_facts(self.contract_path))
+                    self.metadata.update(_base_contract_facts(self.contract_path, self._accepted))
                 self._register()
             reporter = self._reporter
             if reporter is None:
@@ -375,19 +382,22 @@ def _contract_facts(contract: Mapping[str, Any]) -> Dict[str, Any]:
     return facts
 
 
-def _base_contract_facts(contract_path: Optional[str]) -> Dict[str, Any]:
+def _base_contract_facts(contract_path: Optional[str], accepted: Any = None) -> Dict[str, Any]:
     """Identity facts from the base contract (or a plan's embedded one), no overlay.
 
     For a run that failed before the engine loaded the contract, possibly
     because its overlay could not be applied. The product id and versions
     are the base's (an overlay rebinds, it does not rename). No contract
     hash: the Command Center keys versions by the hash of the compiled
-    contract, which this run never produced.
+    contract, which this run never produced. ``accepted`` is the contract of the
+    plan the run accepted; it is used instead of reading ``contract_path``.
     """
     if not contract_path:
         return {}
     try:
-        if contract_path.endswith(".json"):
+        if accepted is not None:
+            contract = accepted
+        elif contract_path.endswith(".json"):
             import json
 
             with open(contract_path, encoding="utf-8") as handle:

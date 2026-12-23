@@ -168,6 +168,27 @@ def test_an_expose_that_is_not_a_readable_file_has_no_view_and_is_not_executed(
     assert _invariants(report)["plot_named"].passed is True
 
 
+@pytest.mark.parametrize("allowed", [False, True], ids=["elsewhere", "allowed"])
+def test_an_expose_that_may_not_be_read_answers_like_one_that_is_not_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, allowed: bool
+) -> None:
+    project, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
+    project.mkdir()
+    elsewhere.mkdir()
+    monkeypatch.setenv("FLUID_DUCKDB_ALLOWED_DIRS", str(elsewhere) if allowed else "")
+    contract = garden()
+    contract["exposes"][0]["binding"]["location"]["path"] = str(elsewhere / "beds.parquet")
+    _write_files(project)
+    without = _invariants(_validate(project, contract))["bed_is_tall"]
+    (project / "beds.parquet").rename(elsewhere / "beds.parquet")
+    tall = _invariants(_validate(project, contract))["bed_is_tall"]
+    assert without.actual == "not executed"
+    if allowed:
+        assert tall.actual != "not executed"
+    else:
+        assert (tall.actual, tall.message) == (without.actual, without.message)
+
+
 def test_the_view_connection_reads_only_the_declared_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -37,8 +37,6 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
-import yaml
-
 from ...observability.secret_redactor import collect_secret_values, redact_secret_text
 from ...providers._iceberg_catalog import (
     FAMILY_GLUE,
@@ -50,6 +48,7 @@ from ...providers._iceberg_catalog import (
 from ...providers._sql_safety import validate_ident
 from .. import column_types
 from ..base import UnsupportedBindingError
+from ..contract_record import contract_record_yaml
 from ..importer import ImportBlock
 from ..naming import safe_ident, tofu_ref
 from ..packaging import ContainerDecision, PackagingResolution, resolve_packaging
@@ -1888,7 +1887,7 @@ def _build_horizon_table_comment(
         # Canonical key order makes the embedded contract byte-identical for
         # both documented inputs, so a re-apply of an unchanged product is a
         # true no-op and drift detection stays quiet.
-        fluid_yaml = yaml.safe_dump(dict(contract), sort_keys=True)
+        fluid_yaml = contract_record_yaml(contract, sort_keys=True)
         # Snowflake's table comment is unbounded but Snowsight renders
         # long comments awkwardly; cap at ~50 KB which fits a fairly
         # large contract verbatim.
@@ -1899,10 +1898,10 @@ def _build_horizon_table_comment(
     # This string is a PUBLISHED sink: it lands in main.tf.json, in the
     # OpenTofu state file, and in the live Snowflake COMMENT that every role
     # with schema access can read (SHOW TABLES / INFORMATION_SCHEMA /
-    # Snowsight). The contract body is embedded verbatim, so route the whole
-    # comment through the central redactor before it leaves — a contract that
-    # spells a credential inline (``password: hunter2`` in a connection block)
-    # must not publish it to the catalog.
+    # Snowsight). The contract body is masked already, the texts above it are
+    # not, so route the whole comment through the central redactor before it
+    # leaves — a contract that spells a credential inline (``password:
+    # hunter2`` in a connection block) must not publish it to the catalog.
     #
     # The contract's own credential literals are passed as ``extra_secrets``
     # rather than being registered process-wide: we HOLD them (they are right

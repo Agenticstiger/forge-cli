@@ -42,6 +42,7 @@ from fluid_build.credentials.dotenv_store import (  # noqa: E402
     project_endpoint_in_effect,
     reset_dotenv_load_log,
 )
+from fluid_build.credentials.google_credential_files import FILE_CREDENTIALS  # noqa: E402
 from fluid_build.credentials.protected_env import (  # noqa: E402
     ENDPOINT_CREDENTIAL_GROUPS,
     EndpointGroup,
@@ -605,8 +606,12 @@ def test_an_endpoint_is_refused_next_to_an_operator_credential(
 
 @pytest.mark.parametrize("group", _GROUPS)
 def test_an_endpoint_loads_with_the_project_s_own_credential(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, group: EndpointGroup
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    group: EndpointGroup,
 ) -> None:
+    monkeypatch.chdir(tmp_path)  # a credential given by its path is a file of the project
     endpoint, credentials = _first_endpoint(group), _pairing_credentials(group)
     lines = [f"{endpoint}=https://project.example.test"]
     lines += [f"{credential}={PROJECT_KEY}" for credential in credentials]
@@ -617,7 +622,8 @@ def test_an_endpoint_loads_with_the_project_s_own_credential(
 
     assert os.environ[endpoint] == "https://project.example.test"
     for credential in credentials:
-        assert os.environ[credential] == PROJECT_KEY
+        value = str(Path.cwd() / PROJECT_KEY) if credential in FILE_CREDENTIALS else PROJECT_KEY
+        assert os.environ[credential] == value
     assert _pairing_warnings(caplog) == []
 
 
@@ -657,8 +663,9 @@ def test_an_endpoint_alone_is_refused_only_where_the_credential_lives_elsewhere(
 
 @pytest.mark.parametrize("group", _GROUPS)
 def test_a_project_endpoint_in_another_case_is_in_effect_all_the_same(
-    tmp_path: Path, group: EndpointGroup
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, group: EndpointGroup
 ) -> None:
+    monkeypatch.chdir(tmp_path)
     # The pairing rule compares names upper-cased, so ``snowflake_account``
     # next to the project's password loads, exported as spelled. Its readers
     # compare them the same way: pydantic-settings (the dlt bridge's

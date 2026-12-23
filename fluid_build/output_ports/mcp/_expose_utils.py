@@ -78,7 +78,8 @@ def resolve_expose_paths(
 
     Lets example contracts ship a ``path: ./customers.csv`` next to
     the YAML without forcing operators to author absolute paths.
-    Absolute paths and missing paths pass through unchanged.
+    Absolute paths and missing paths pass through unchanged. Links are left
+    for the driver to follow, which checks where they lead.
     """
     if contract_dir is None:
         return expose
@@ -90,9 +91,8 @@ def resolve_expose_paths(
     candidate = Path(raw_path).expanduser()
     if candidate.is_absolute():
         return expose
-    resolved = (contract_dir / candidate).resolve()
     new_location = dict(location)
-    new_location["path"] = str(resolved)
+    new_location["path"] = str(contract_dir / candidate)
     new_binding = dict(binding)
     new_binding["location"] = new_location
     new_expose = dict(expose)

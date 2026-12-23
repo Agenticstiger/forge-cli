@@ -133,9 +133,9 @@ def resolve_env_templates_in_contract(
     default is the OpenTofu emit path's sinks (``fluid plan`` passes its own). ``stage``
     names the command, for the error.
     """
-    from fluid_build.util.env_templates import render_contract
+    from fluid_build.util.env_templates import remember_filled, render_contract
 
-    return _render_keeping_job_vars(
+    rendered = _render_keeping_job_vars(
         render_contract,
         contract,
         unset=unset,
@@ -150,6 +150,8 @@ def resolve_env_templates_in_contract(
         stage=stage,
         logger=logging.getLogger("fluid.cli"),
     )
+    remember_filled(contract, rendered)
+    return rendered
 
 
 def _render_keeping_job_vars(render_contract: Any, contract: Any, **options: Any) -> Any:

@@ -22,7 +22,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import re
-from typing import Any, Callable, Dict, Optional, Tuple, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
 
 _T = TypeVar("_T")
 Mask = Callable[[str], str]
@@ -134,6 +134,129 @@ def mask_emitted(value: _T) -> _T:
     return _walk(  # type: ignore[no-any-return]
         value, lambda text: redact_secret_text(text, short_values=False)
     )
+
+
+#: A placeholder names a value and holds none. One with a default in it holds the default.
+_PLACEHOLDER = re.compile(r"\{\{\s*(?:env|secrets?)\.[A-Za-z_][A-Za-z0-9_.\-]*\s*\}\}")
+#: What stands for a placeholder while the text around it is judged.
+_STAND_IN = "fluidplaceholder"
+#: The last word of a credential's key that holds the credential itself, whatever type it was
+#: written as (``password: 4471``), and not a count or a list of them (``max_tokens``).
+_SECRET_WORDS = frozenset(
+    {"key", "pass", "passphrase", "passwd", "password", "passwords", "pwd", "secret", "token"}
+)
+#: The name of a thing in AWS, whole: a secret's own name says ``secret:``, as a credential would.
+_ARN = re.compile(r"arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:[0-9]*:[^\s:]+(?::[\w/.*+=@-]+)*")
+#: The last word of a key that names a person or a body, though it begins like ``auth``.
+_PARTY_WORDS = frozenset({"author", "authority", "authors"})
+#: Keys that hold the value of the block they are in (``password: {value: ...}``).
+_VALUE_KEYS = frozenset({"default", "literal", "text", "value"})
+
+
+def mask_published(value: _T) -> _T:
+    """``value``, a contract, masked for a place others can read (a catalog entry, a table comment).
+
+    As :func:`mask_stored`, and each value the contract holds under a credential's key is masked
+    wherever else it stands. A placeholder stays, and so does the text around one unless that holds
+    a credential itself. A key that says where a secret is kept, or which mode of authentication
+    is used, keeps its value. ``value`` itself is returned when there is nothing to mask."""
+    from fluid_build.observability.secret_redactor import collect_secret_values, redact_secret_text
+
+    judged = _map_strings(value, lambda _key, text: _PLACEHOLDER.sub(_STAND_IN, text))
+    held = _map_strings(judged, lambda key, text: text if _is_secret_text(key, text) else "")
+    secrets = collect_secret_values(held)
+
+    @functools.lru_cache(maxsize=None)  # for this call: a contract repeats most of its texts
+    def mask(text: str) -> str:
+        return redact_secret_text(text, extra_secrets=secrets)
+
+    masked = _published(value, _walk(judged, mask), mask, None)
+    return value if masked == value else masked  # type: ignore[no-any-return]
+
+
+def _map_strings(value: Any, change: Callable[[Optional[str], str], str], key: Any = None) -> Any:
+    """``value`` with ``change(key, text)`` for each string; the keys stay as they are."""
+    if isinstance(value, str):
+        return change(key if isinstance(key, str) else None, value)
+    if isinstance(value, dict):
+        return {name: _map_strings(item, change, name) for name, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_map_strings(item, change, key) for item in value)
+    return value
+
+
+def _is_secret_text(key: Optional[str], text: str) -> bool:
+    """Whether ``text`` is a credential for its ``key``, and so one wherever else it stands."""
+    from fluid_build.observability.secret_redactor import is_auth_mode_key_name
+
+    if text == _STAND_IN or _refers(key, text):
+        return False
+    if _is_credential_field(key, text) or _last_word(key) == "authentication":
+        return True
+    return is_auth_mode_key_name(key) and _last_word(key) not in _PARTY_WORDS
+
+
+def _refers(key: Optional[str], text: str) -> bool:
+    """Whether ``text`` under ``key`` says where a secret is kept (``secretKeyring``,
+    ``maskKeySecretArn``) or how one signs in (``auth: none``)."""
+    from fluid_build.observability.secret_redactor import is_auth_mode_word
+
+    last = _last_word(key)
+    return (
+        last == "keyring"
+        or _ARN.fullmatch(text) is not None
+        or (last in ("auth", "authentication") and is_auth_mode_word(text.removeprefix("msk-")))
+    )
+
+
+def _published(value: Any, masked: Any, mask: Mask, key: Optional[str]) -> Any:
+    """``value`` with what ``masked`` hides of it, its placeholders and references kept."""
+    if isinstance(value, dict) and isinstance(masked, dict):
+        # Masking keeps the entries and their order, and may change a key.
+        out = {}
+        # ``{name: DB_PASSWORD, value: ...}``, as a list of variables is written.
+        entry = value.get("name") if _holds_secret(value.get("name")) else None
+        for (name, item), (shown, hidden) in zip(value.items(), masked.items(), strict=True):
+            inner = key if name in _VALUE_KEYS and _holds_secret(key) else name
+            if name == "value" and entry:
+                inner = entry
+            out[shown] = _published(item, hidden, mask, inner if isinstance(inner, str) else None)
+        return out
+    if isinstance(value, (list, tuple)) and isinstance(masked, (list, tuple)):
+        return type(value)(_published(v, m, mask, key) for v, m in zip(value, masked, strict=True))
+    if not isinstance(value, str):
+        # A count under such a key (``first_pass: 1``) is shorter than a password or a PIN.
+        number = isinstance(value, (int, float)) and abs(value) >= 1000
+        return REDACTED if number and _holds_secret(key) else masked
+    if value.strip() and _holds_secret(key):
+        masked = REDACTED
+    parts = _PLACEHOLDER.split(value)
+    # Judged with the stand-in and as it is: next to a word, ``password=`` is not read as a key.
+    if len(parts) > 1 and _in_order(parts, str(masked)) and _in_order(parts, mask(value)):
+        return value  # only a placeholder was hidden, or nothing
+    if len(parts) == 1 and _refers(key, value):
+        return value if _ARN.fullmatch(value) else mask(value)
+    return REDACTED if _STAND_IN in str(masked) else masked
+
+
+def _last_word(key: Any) -> str:
+    words = _KEY_WORDS.findall(key) if isinstance(key, str) else []
+    return words[-1].lower() if words else ""
+
+
+def _holds_secret(key: Any) -> bool:
+    return _last_word(key) in _SECRET_WORDS and _is_credential_key(key)
+
+
+def _in_order(parts: List[str], text: str) -> bool:
+    """Whether every one of ``parts`` still stands in ``text``, one after the other."""
+    position = 0
+    for part in parts:
+        found = text.find(part.strip(), position)
+        if found < 0:
+            return False
+        position = found + len(part.strip())
+    return True
 
 
 def mask_stored_bytes(data: bytes) -> bytes:
@@ -259,7 +382,7 @@ def _walk_mapping(value: Dict[Any, Any], mask: Mask) -> Dict[Any, Any]:
                 count += 1
             shown, next_suffix[base] = f"{base} ({count})", count + 1
         if _is_credential_field(key, item):
-            out[shown] = _MARKER
+            out[shown] = REDACTED
             continue
         if isinstance(item, (list, tuple)) and (
             _is_credential_key(key) or is_password_entry(key, item)
@@ -267,7 +390,7 @@ def _walk_mapping(value: Dict[Any, Any], mask: Mask) -> Dict[Any, Any]:
             # A list of strings under a credential key holds credentials: each string is masked,
             # the other items are walked as they are elsewhere.
             items = [
-                _MARKER if _is_credential_field(key, entry) else _walk(entry, mask, key)
+                REDACTED if _is_credential_field(key, entry) else _walk(entry, mask, key)
                 for entry in item
             ]
             out[shown] = items if isinstance(item, list) else tuple(items)
@@ -277,7 +400,7 @@ def _walk_mapping(value: Dict[Any, Any], mask: Mask) -> Dict[Any, Any]:
 
 
 #: What a string under a credential-named key is replaced with: the redactor's own placeholder.
-_MARKER = "***REDACTED***"
+REDACTED = "***REDACTED***"
 
 
 def _is_credential_value(value: Any) -> bool:

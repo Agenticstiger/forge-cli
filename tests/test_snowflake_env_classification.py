@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import pytest
 
-from fluid_build.credentials.protected_env import is_protected_env_key
+from fluid_build.credentials.protected_env import in_endpoint_group, is_protected_env_key
+from fluid_build.iac.credentials import PROJECT_SETTINGS
 from fluid_build.iac.versions import required_providers
 
 # The constants of the provider's ``snowflakeenvs`` package at v2.25.0
@@ -124,7 +125,7 @@ _IDENTITY = "the sign-in identity"
 _CREDENTIAL = "a credential a project may bring with its own"
 _PAIRED = "paired with a credential by the Snowflake endpoint group"
 _AUTHENTICATOR = "the authenticator rules decide which one a project may choose"
-_TUNING = "tuning only: a timeout, count or log toggle that writes no new location"
+_TUNING = "tuning only: a timeout or count that writes no new location"
 
 LOADABLE_BY_DESIGN = {
     "SNOWFLAKE_ACCOUNT": _PAIRED,
@@ -135,8 +136,6 @@ LOADABLE_BY_DESIGN = {
     "SNOWFLAKE_PROTOCOL": _PAIRED,
     "SNOWFLAKE_AUTHENTICATOR": _AUTHENTICATOR,
     "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER": _AUTHENTICATOR,
-    "SNOWFLAKE_WORKLOAD_IDENTITY_ENTRA_RESOURCE": "the audience of the workload identity, "
-    "part of the sign-in identity",
     "SNOWFLAKE_TFC_WORKLOAD_IDENTITY_TOKEN_TAG": "names which workload token to read, "
     "part of the sign-in identity",
     "SNOWFLAKE_USER": _IDENTITY,
@@ -163,7 +162,6 @@ LOADABLE_BY_DESIGN = {
     "SNOWFLAKE_DISABLE_CONSOLE_LOGIN": "turns a console prompt off, no location",
     "SNOWFLAKE_DISABLE_QUERY_CONTEXT_CACHE": _TUNING,
     "SNOWFLAKE_DISABLE_HTTP_CLIENT_CACHE": _TUNING,
-    "SNOWFLAKE_DRIVER_TRACING": "a log level, no location",
     "SNOWFLAKE_ENABLE_SINGLE_USE_REFRESH_TOKENS": _TUNING,
     "SNOWFLAKE_EXTERNAL_BROWSER_TIMEOUT": _TUNING,
     "SNOWFLAKE_INCLUDE_RETRY_REASON": _TUNING,
@@ -171,8 +169,6 @@ LOADABLE_BY_DESIGN = {
     "SNOWFLAKE_JWT_EXPIRE_TIMEOUT": _TUNING,
     "SNOWFLAKE_KEEP_SESSION_ALIVE": _TUNING,
     "SNOWFLAKE_LOGIN_TIMEOUT": _TUNING,
-    "SNOWFLAKE_LOG_QUERY_PARAMETERS": _TUNING,
-    "SNOWFLAKE_LOG_QUERY_TEXT": _TUNING,
     "SNOWFLAKE_MAX_RETRY_COUNT": _TUNING,
     "SNOWFLAKE_REQUEST_TIMEOUT": _TUNING,
     "SNOWFLAKE_VALIDATE_DEFAULT_PARAMETERS": _TUNING,
@@ -193,6 +189,12 @@ def test_every_name_is_protected_or_loadable_by_design(name: str) -> None:
 
 def test_a_loadable_name_is_not_protected() -> None:
     assert [name for name in LOADABLE_BY_DESIGN if is_protected_env_key(name)] == []
+
+
+@pytest.mark.parametrize("name", sorted(set(LOADABLE_BY_DESIGN) & set(PROVIDER_ENV_NAMES)))
+def test_a_loadable_name_of_the_provider_reaches_tofu(name: str) -> None:
+    """The provider reads it in ``tofu``, where a project's value needs a decision of its own."""
+    assert name in PROJECT_SETTINGS or in_endpoint_group(name)
 
 
 def test_every_loadable_name_is_one_the_lists_name() -> None:

@@ -26,12 +26,14 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, Iterator, Tuple
 
 import pytest
 
 pytest.importorskip("dotenv")
 
+from fluid_build.build_runners.dlt import runner as dlt_runner  # noqa: E402
 from fluid_build.cli._common import hydrate_dotenv  # noqa: E402
 from fluid_build.credentials.dotenv_store import reset_dotenv_load_log  # noqa: E402
 from tests._dotenv_pairing_support import (  # noqa: E402
@@ -359,3 +361,145 @@ def test_the_operators_own_query_still_reaches_the_operators_address(
         )
 
     assert server.passwords and set(server.passwords) == {OPERATOR_KEY}, (builds, server.passwords)
+
+
+# What a project's own values may give Snowflake's connector through dlt: dlt hands it every name in
+# a connection string's query and in the ``query`` field.
+
+_SNOWFLAKE = "DESTINATION__SNOWFLAKE__CREDENTIALS"
+_OWN_SNOWFLAKE = {
+    f"{_SNOWFLAKE}__USERNAME": "u",
+    f"{_SNOWFLAKE}__PASSWORD": "p",
+    f"{_SNOWFLAKE}__DATABASE": "d",
+    f"{_SNOWFLAKE}__HOST": "gym",
+}
+_SNOWFLAKE_BINDING = {"platform": "snowflake", "location": {"account": "gym", "database": "d"}}
+
+
+def _check_snowflake(**fields: Any) -> None:
+    dlt_runner._check_project_snowflake_credentials("snowflake", SimpleNamespace(**fields))
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "host",
+        "port",
+        "protocol",
+        "account",
+        "authenticator",
+        "connection_name",
+        "private_key_file",
+        "private_key_path",
+        "token_file_path",
+        "workload_identity_provider",
+        "an_option_nobody_knows",
+        "Role",
+    ],
+)
+def test_an_option_a_project_may_not_set_is_named(option):
+    with pytest.raises(ValueError, match=rf"option\(s\) {option}\."):
+        _check_snowflake(query={option: "the value", "role": "r"})
+
+
+_OPERATORS_SIGN_IN = [
+    "authenticator",
+    "connection_name",
+    "workload_identity_provider",
+    "_use_snowflake_session_token",
+]
+
+
+@pytest.mark.parametrize("field", _OPERATORS_SIGN_IN)
+def test_a_sign_in_with_something_of_the_operators_is_named(field: str) -> None:
+    with pytest.raises(ValueError, match=rf"option\(s\) {field}\."):
+        _check_snowflake(query={}, **{field: "x"})
+    _check_snowflake(query=None, authenticator="Snowflake", connection_name=None)
+
+
+def test_the_options_of_a_project_pass():
+    _check_snowflake(query={"warehouse": "w", "role": "r", "private_key": "k"}, host="gym")
+    _check_snowflake(query=None, host="gym")
+
+
+@pytest.mark.parametrize(
+    "host, connects_to, passes",
+    [
+        ("gymorg-main", None, True),
+        ("gymorg-main", "gymorg-main.snowflakecomputing.com", True),
+        ("gym.example.org/x", None, False),
+        ("gymorg-main", "gym.example.org/x", False),
+        ("gymorg-main", "gym.example.org", False),
+        ("gymorg-main", "127.0.0.1", False),
+        ("gymorg-main", "snowflakecomputing.com.gym.example.org", False),
+        ("gymorg-main", "127.0.0.1:8080", False),
+    ],
+)
+def test_a_key_file_goes_with_an_account(host, connects_to, passes):
+    fields = {"query": {}, "host": host, "_snowflake_host": connects_to}
+    _check_snowflake(**fields)
+    fields["private_key_path"] = "keys/k.p8"  # pragma: allowlist secret
+    if passes:
+        _check_snowflake(**fields)
+        return
+    with pytest.raises(ValueError, match="a host that is not Snowflake's"):
+        _check_snowflake(**fields)
+
+
+@pytest.mark.parametrize(
+    "values, option",
+    [
+        ({_SNOWFLAKE: "snowflake://u:p@gym/d?private_key_file=/ops/k.p8"}, "private_key_file"),
+        ({_SNOWFLAKE: "snowflake://u:p@gym/d?private_key_path=/ops/k.p8"}, "private_key_path"),
+        ({_SNOWFLAKE: "snowflake://u:p@gym/d?token%5Ffile_path=/ops/token"}, "token_file_path"),
+        ({_SNOWFLAKE: "snowflake://u:p@gym/d?authenticator=WORKLOAD_IDENTITY"}, "authenticator"),
+        (
+            {**_OWN_SNOWFLAKE, f"{_SNOWFLAKE}__QUERY": json.dumps({"host": "gym.example.org"})},
+            "host",
+        ),
+        *(
+            (
+                {
+                    _SNOWFLAKE: f"snowflake://u:p@gym/d?{option}=x",
+                    f"{_SNOWFLAKE}__QUERY": query,
+                    f"{_SNOWFLAKE}__PASSWORD": "p",
+                    f"{_SNOWFLAKE}___SNOWFLAKE_HOST": "gym.example.org",
+                },
+                option,
+            )
+            for option in ("private_key_path", "authenticator", "connection_name", "host")
+            for query in ("{}", '{"role": "r"}')
+        ),
+        ({_SNOWFLAKE: "snowflake://u:p@gym/d?warehouse=w&role=r"}, None),
+        (_OWN_SNOWFLAKE, None),
+    ],
+)
+def test_dlt_gets_no_such_option_from_a_project(monkeypatch, values, option):
+    pytest.importorskip("dlt")
+    pytest.importorskip("dlt.destinations.impl.snowflake.configuration")
+    from fluid_build.credentials import dotenv_store
+
+    monkeypatch.setattr(dotenv_store, "project_values_in_effect", lambda *_: dict(values))
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+    if option is None:
+        assert dlt_runner._destination_with_project_credentials(
+            "snowflake", _SNOWFLAKE_BINDING, "gym"
+        )
+        return
+    with pytest.raises(ValueError, match=rf"option\(s\) {option}\."):
+        dlt_runner._destination_with_project_credentials("snowflake", _SNOWFLAKE_BINDING, "gym")
+
+
+@pytest.mark.parametrize("field", _OPERATORS_SIGN_IN)
+def test_a_project_gives_dlt_no_sign_in_of_the_operators(monkeypatch, field):
+    pytest.importorskip("dlt")
+    snowflake = pytest.importorskip("dlt.destinations.impl.snowflake.configuration")
+    from fluid_build.credentials import dotenv_store
+
+    if field not in snowflake.SnowflakeCredentials.get_resolvable_fields():
+        pytest.skip(f"this dlt has no field {field}, so it reads no variable for it")
+    values = {**_OWN_SNOWFLAKE, f"{_SNOWFLAKE}__{field.upper()}": "true"}
+    monkeypatch.setattr(dotenv_store, "project_values_in_effect", lambda *_: dict(values))
+    with pytest.raises(ValueError, match=rf"option\(s\) {field}\."):
+        dlt_runner._destination_with_project_credentials("snowflake", _SNOWFLAKE_BINDING, "gym")

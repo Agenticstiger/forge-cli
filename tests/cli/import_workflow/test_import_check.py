@@ -1165,3 +1165,15 @@ def test_the_exit_codes_are_the_process_exit_codes(project):
     sub(project / "dags/orders_daily.py", "0 2 * * *", "0 3 * * *")
     assert exit_code() == 1
     assert exit_code("--force") == 2
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{"labels": {"caf\u00e9": "a", "cafe\u0301": "b"}}, ["cut \ud83d"]],
+    ids=["two-keys-that-become-one", "half-a-surrogate-pair"],
+)
+def test_a_committed_value_with_no_canonical_form_is_compared_and_shown(value: Any) -> None:
+    """The committed contract is the repository's: the report must not stop on it."""
+    assert _drift._same(value, value)
+    assert not _drift._same(value, {"labels": {}})
+    assert _drift._display(value)

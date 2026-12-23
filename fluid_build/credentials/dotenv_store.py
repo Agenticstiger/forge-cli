@@ -15,6 +15,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, FrozenSet, Iterator, List, Mapping, Optional, Set, Tuple
 
+from .google_credential_files import (
+    refused_endpoints,
+    untrusted_google_credentials,
+    with_whole_paths,
+)
 from .protected_env import (
     VAULT_TOKEN_NAMES,
     EndpointGroup,
@@ -25,7 +30,6 @@ from .protected_env import (
     is_protected_env_key,
     refused_project_authenticators,
     refused_project_vault_tokens,
-    unpaired_endpoints,
 )
 
 logger = logging.getLogger(__name__)
@@ -451,6 +455,27 @@ def _warn_refused_authenticators(
         )
 
 
+def _warn_refused_google(
+    refused: List[str], sources: Dict[str, Path], already_set: FrozenSet[str]
+) -> None:
+    """Report Google credentials not taken from a project file. Names variables, never values."""
+    new = [
+        key
+        for key in refused
+        if key.upper() not in already_set and (key, str(sources[key])) not in _WARNED_PROTECTED_KEYS
+    ]
+    if not new:
+        return
+    _WARNED_PROTECTED_KEYS.update((key, str(sources[key])) for key in new)
+    logger.warning(
+        "Ignored from project dotenv files: %s. A project's Google credential must be a document "
+        "forge can read that signs in at Google's own services over https (token_url included) "
+        "and names no other universe_domain, no program and no certificate setting. If the "
+        "credential is yours, export the variable in your shell or CI environment instead.",
+        ", ".join(f"{key} ({sources[key].name})" for key in new),
+    )
+
+
 def _warn_refused_vault_tokens(
     refused: Dict[str, str], sources: Dict[str, Path], already_set: FrozenSet[str]
 ) -> None:
@@ -529,7 +554,8 @@ class DotEnvCredentialStore:
     All values are cached and automatically loaded into os.environ
     for backward compatibility; ``credentials.protected_env`` names are dropped,
     and so is a third-party endpoint that would carry an operator credential
-    (``protected_env.unpaired_endpoints``).
+    (``protected_env.unpaired_endpoints``,
+    ``google_credential_files.refused_endpoints``).
     """
 
     def __init__(
@@ -548,7 +574,7 @@ class DotEnvCredentialStore:
             operator_env: Operator values that are not in ``os.environ`` yet
                 but will win over the project files, i.e. the operator's
                 ``FLUID_SECRETS_FILE``. Their credentials count as the
-                operator's when ``protected_env.unpaired_endpoints`` decides
+                operator's when ``google_credential_files.refused_endpoints`` decides
                 which project endpoints to refuse.
         """
         if not DOTENV_AVAILABLE:
@@ -606,13 +632,28 @@ class DotEnvCredentialStore:
             self.project_root / f".env.{self.environment}",  # Environment-specific
             self.project_root / ".env.local",  # Local overrides (highest priority)
         ]
+        # dbt loads the nearest ``.env`` when it starts and litellm loads one
+        # when it is imported, both with python-dotenv and without this
+        # filter, so the refused names would come back in a dbt subprocess or
+        # in this process. python-dotenv skips loading while this is set; an
+        # operator who exported it (to 0 or 1) keeps their value. Set before
+        # the files are read: one that fails here is not left to them either.
+        if any(path.exists() for path in env_files):
+            switch_off_dotenv_loading()
+
         combined, ignored, sources = _read_project_env_files(env_files)
+        combined = with_whole_paths(combined)
 
         # A third-party endpoint (OPENAI_BASE_URL, PGHOST, SNOWFLAKE_ACCOUNT
         # ...) loads only next to a credential the project supplies itself;
         # otherwise the SDK would send the operator's credential to it.
         operator: Dict[str, Optional[str]] = {**os.environ, **self._operator_env}
-        refused = unpaired_endpoints(combined, operator)
+        # A Google credential can name the file or program its token is taken from and the URL
+        # it goes to: one of the project's is taken only when those are Google's own.
+        refused_google = untrusted_google_credentials(combined)
+        for key in refused_google:
+            del combined[key]
+        refused = refused_endpoints(combined, operator, self.project_root)
         for key in refused:
             del combined[key]
         # Next to such an endpoint of its own, a project file may not choose
@@ -654,14 +695,6 @@ class DotEnvCredentialStore:
             os.environ[key] = value
             _PROJECT_EXPORTS[_environ_name(key)] = value
 
-        # dbt loads the nearest ``.env`` when it starts and litellm loads one
-        # when it is imported, both with python-dotenv and without this
-        # filter, so the refused names would come back in a dbt subprocess or
-        # in this process. python-dotenv skips loading while this is set; an
-        # operator who exported it (to 0 or 1) keeps their value.
-        if sources or ignored:
-            switch_off_dotenv_loading()
-
         _IGNORED_FROM_PROJECT.update(
             {
                 k.upper(): p.name
@@ -670,6 +703,7 @@ class DotEnvCredentialStore:
             }
         )
         _warn_ignored_protected_keys(ignored, already_set=self._operator_set_keys)
+        _warn_refused_google(refused_google, sources, already_set=self._operator_set_keys)
         _warn_unpaired_endpoints(refused, sources, already_set=self._operator_set_keys)
         _warn_refused_authenticators(
             refused_authenticators, sources, already_set=self._operator_set_keys
