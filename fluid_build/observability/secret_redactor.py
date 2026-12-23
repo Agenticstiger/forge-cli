@@ -646,7 +646,8 @@ _PWD_ASSIGNMENT_RE = re.compile(
     + r"(?P<quote>['\"]?)(?![^\s,;}\]]{258})(?P<value>(?!(?<!['\"])[\s,;}\]]).{1,256}?)(?P=quote)"
     r"(?=(?:[\s,;}\]]|$))"
 )
-# Two more readings of a key by the same rules, each made right before its rule. ``dbPwd=``, whose value
+# Two more readings of a key by the same rules, made before a rule when the text has a line break or
+# a key like ``dbPwd`` (:func:`_mask_pwd_keys`). ``dbPwd=``, whose value
 # stands on its own line and opens no mapping or list. And a key over another one (``db_pwd:``
 # over ``pwd: ...``) is passed over, so the value of the key below it is masked: the rules above
 # take the lower key itself for the value.
@@ -665,8 +666,8 @@ _LOWER_PWD_KEY = (
 
 def _holds_pwd(text: str) -> bool:
     """Whether ``text`` holds the three letters every reading of a ``pwd`` key needs. Asked before
-    each reading but the two rules above, which always run: few texts do, so a command that prints
-    none compiles and runs none of the others."""
+    each reading: few texts do, so a command that prints none runs none of them, and compiles
+    none but the two rules above."""
     return "pwd" in text.lower()
 
 
@@ -699,6 +700,29 @@ def _first_pwd_rules(rule: re.Pattern[str]) -> tuple[re.Pattern[str], ...]:
     return tuple(
         re.compile(rule.pattern.replace(_PWD_KEY, key)) for key in (_LOWER_PWD_KEY, _CAMEL_PWD_KEY)
     )
+
+
+@functools.lru_cache(maxsize=None)
+def _camel_pwd_re() -> re.Pattern[str]:
+    """What a key such as ``dbPwd`` or ``db2Pwd`` needs in the text."""
+    return re.compile(r"[a-z0-9]P[Ww][Dd]")
+
+
+def _mask_pwd_keys(text: str, rule: re.Pattern[str], mask: Callable[[re.Match[str]], str]) -> str:
+    """``text`` with the value of each ``pwd`` key masked by ``rule``, after the two more readings.
+
+    With no line break in the text and no key like ``dbPwd``, one of the two finds nothing and the
+    other reads as ``rule`` does. So ``rule`` alone is run, and a second time only when the first
+    changed the text: a long value that holds another key may fit once that key's value is masked.
+    """
+    if not _holds_pwd(text):
+        return text
+    if "\n" in text or "\r" in text or _camel_pwd_re().search(text):
+        for first in _first_pwd_rules(rule):
+            text = first.sub(mask, text)
+        return rule.sub(mask, text)
+    once = rule.sub(mask, text)
+    return once if once == text else rule.sub(mask, once)
 
 
 # ``sasl.jaas.config`` carries the SASL login secret inside the value, often in a
@@ -1797,15 +1821,9 @@ def _redact_secret_text(
     redacted = _CLI_FLAG_SECRET_RE.sub(lambda m: _mask_value_after(m, "flag", mark), redacted)
     redacted = _mask_container_members(redacted, mark)
     redacted = _QUOTED_ASSIGNMENT_RE.sub(lambda m: _mask_quoted_value(m, mark), redacted)
-    if _holds_pwd(redacted):
-        for first in _first_pwd_rules(_QUOTED_PWD_RE):
-            redacted = first.sub(lambda m: _mask_quoted_value(m, mark), redacted)
-    redacted = _QUOTED_PWD_RE.sub(lambda m: _mask_quoted_value(m, mark), redacted)
+    redacted = _mask_pwd_keys(redacted, _QUOTED_PWD_RE, lambda m: _mask_quoted_value(m, mark))
     redacted = _ASSIGNMENT_RE.sub(lambda m: _mask_assignment(m, mark), redacted)
-    if _holds_pwd(redacted):
-        for first in _first_pwd_rules(_PWD_ASSIGNMENT_RE):
-            redacted = first.sub(lambda m: _mask_assignment(m, mark), redacted)
-    redacted = _PWD_ASSIGNMENT_RE.sub(lambda m: _mask_assignment(m, mark), redacted)
+    redacted = _mask_pwd_keys(redacted, _PWD_ASSIGNMENT_RE, lambda m: _mask_assignment(m, mark))
     # A connection string's unbraced attribute after them: it reads on past the space or the
     # ``,`` an assignment stops at, to the ``;`` that ends the attribute, so the rest of a
     # value they masked the start of goes too, and the quote around the string stays.

@@ -195,6 +195,30 @@ def test_the_readings_are_compiled_for_a_text_that_needs_them() -> None:
     assert rules.cache_info().misses == 2
 
 
+def test_a_line_the_rule_reads_alone_runs_no_other_reading() -> None:
+    """Each more reading costs as much as the rule, on a text that is nothing but such keys."""
+    rules = secret_redactor._first_pwd_rules
+    rules.cache_clear()
+    assert VALUE not in redact_secret_text(
+        f"login failed db_pwd={VALUE}; PWD='{VALUE}' table=loans"
+    )
+    assert rules.cache_info().misses == 0
+
+
+@pytest.mark.parametrize("mark", ["[REDACTED]", "***REDACTED***"])
+def test_a_key_right_after_a_masked_value_is_read_as_a_key(mark: str) -> None:
+    text = f"pwd={VALUE} Pwd={VALUE}"
+    shown = secret_redactor._redact_secret_text(text, extra_secrets=(), placeholder=mark)
+    assert shown == f"pwd={mark} Pwd={mark}"
+
+
+def test_a_value_that_fits_once_the_key_inside_it_is_masked_is_masked() -> None:
+    first, second = "a" * 200, "b" * 200
+    shown = redact_secret_text(f"pwd={first}-pwd={second} table=loans")
+    assert first not in shown and second not in shown
+    assert shown.endswith(" table=loans")
+
+
 @pytest.mark.parametrize("key", ["db_p\u200bwd", "db_P\u00adwd", "dbPw\u2060d"])
 def test_a_character_that_shows_nothing_does_not_hide_the_name(key: str) -> None:
     assert is_password_entry(key, VALUE)
