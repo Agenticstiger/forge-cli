@@ -1679,13 +1679,20 @@ def _masked_document(document: Dict[str, Any]) -> Dict[str, Any]:
     """``document`` with every string in it masked as the console masks what it prints, for a
     document that quotes the text of the errors of the files and stores it asked, and the values
     of the environment. The one fixed value that reads like a credential (``token:BAO_TOKEN``
-    names the variable the token comes from) is kept as it is: the document keeps its shape."""
+    names the variable the token comes from) is kept as it is, and what is said about the Vault
+    token (its policies, why it could not be looked up) is masked as any other text: the document
+    keeps its shape."""
     from fluid_build.util.masked_values import mask_emitted
 
     masked = mask_emitted(document)
     vault = (document.get("secrets") or {}).get("vault")
-    if isinstance(vault, dict) and vault.get("auth_method") in _AUTH_METHODS:
-        masked["secrets"]["vault"]["auth_method"] = vault["auth_method"]
+    if isinstance(vault, dict):
+        shown = masked["secrets"]["vault"]
+        if vault.get("auth_method") in _AUTH_METHODS:
+            shown["auth_method"] = vault["auth_method"]
+        for name in ("token_policies", "token_error"):
+            if name in vault:
+                shown[name] = mask_emitted({"text": vault[name]})["text"]
     return masked
 
 
