@@ -114,7 +114,7 @@ class TestNonSchemaShapesDoNotCrash:
     """Shapes that exist in the wild must degrade, never raise ``TypeError``.
 
     A list was this module's own docstring example and one stale fixture; a
-    dict is what ``cli/init_scan.py`` emits. Neither is schema-valid, but a
+    dict is what an earlier ``fluid import`` wrote. Neither is schema-valid, but a
     governance control must not fall over on them — and, for the list, must not
     silently drop a stated constraint either.
     """
