@@ -45,8 +45,10 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from fluid_build.providers._duckdb_compat import NO_ROWS_TO_WRITE, one_row, query_relation
 from fluid_build.providers._duckdb_sandbox import (
+    BROAD_ROOT_REASONS,
     DuckDBAllowlist,
     DuckDBSandboxError,
+    broad_root_reason,
     copy_tmp_paths,
     is_sandbox_refusal,
     sandbox_refusal_message,
@@ -127,14 +129,17 @@ def _action_allowlist(inputs: Dict[str, Any], outputs: Dict[str, Any]) -> DuckDB
     Each must resolve inside the working directory (where the action's
     relative paths resolve) or a directory the operator lists in
     ``FLUID_DUCKDB_ALLOWED_DIRS``: a declared file is granted to the action's
-    SQL, so declaring ``~/.aws/credentials`` must not make it readable.
+    SQL, so declaring ``~/.aws/credentials`` must not make it readable. A
+    working directory that is the host rather than a project (``$HOME``,
+    ``/tmp``, ``/``: ``broad_root_reason``) does not count, as in the local
+    provider; the operator can list one, or the project's directory, but not ``/``.
 
     An output also gets the ``tmp_`` sibling that a ``COPY ... TO`` over an
     existing file writes first (:func:`copy_tmp_paths`), beside the resolved
     path :func:`_write_output` copies to, and confined the same way. An input
     gets none, nor does a directory output (written in place).
     """
-    within = [Path.cwd()]
+    within = [None if broad_root_reason(Path.cwd()) else Path.cwd()]
     allow = DuckDBAllowlist.none()
     for cfg in inputs.values():
         if isinstance(cfg, dict) and cfg.get("path"):
@@ -146,6 +151,17 @@ def _action_allowlist(inputs: Dict[str, Any], outputs: Dict[str, Any]) -> DuckDB
             sibling = copy_tmp_paths(out.resolve())
             allow = allow.with_declared(str(out.absolute()), *sibling, within=within)
     return allow
+
+
+def _not_a_project() -> str:
+    """Why the working directory did not count as the action's root, or ``""``."""
+    reason = broad_root_reason(Path.cwd())
+    if reason is None:
+        return ""
+    return (
+        f" The working directory is {BROAD_ROOT_REASONS.get(reason, reason)}, which does not "
+        "count as a project: run from the project's own directory."
+    )
 
 
 def _register_input(con, alias: str, cfg: Dict[str, Any]) -> str:
@@ -406,7 +422,7 @@ def apply_action(action: Dict[str, Any], ctx) -> None:
     try:
         allow = _action_allowlist(inputs, outputs)
     except DuckDBSandboxError as e:
-        raise LocalProviderError(f"Action '{rid}': {e}") from e
+        raise LocalProviderError(f"Action '{rid}': {e}{_not_a_project()}") from e
     con = _connect_duckdb(allow)
     # Closed on every path: with FLUID_LOCAL_DUCKDB_PATH set, a connection left
     # open by a failure holds the file's locked instance and refuses the next.
