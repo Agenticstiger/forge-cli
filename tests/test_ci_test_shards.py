@@ -1,16 +1,16 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""The test matrix runs each Python version as two shards, and nothing falls between them.
+"""The test matrix runs each Python version as three shards, and nothing falls between them.
 
 ``scripts/ci_test_shard.py`` says which tests a shard runs, ``ci.yml`` runs the shards as the
-jobs ``Test shard (Python X, first|rest)``, and the jobs ``Test (Python X)`` (the checks that
-branch protection requires) pass only when both shards of their version did. What this file
+jobs ``Test shard (Python X, first|second|rest)``, and the jobs ``Test (Python X)`` (the checks
+that branch protection requires) pass only when every shard of their version did. What this file
 holds:
 
-* the split is complete: the node ids that ``first`` and ``rest`` collect together are exactly
-  the node ids of the whole tree, none twice (collects three times, so CI asks for it in one job
-  with ``FLUID_SHARD_UNION_CHECK=1``; run it by hand the same way);
+* the split is complete: the node ids that ``first``, ``second`` and ``rest`` collect together
+  are exactly the node ids of the whole tree, none twice (collects four times, so CI asks for it
+  in one job with ``FLUID_SHARD_UNION_CHECK=1``; run it by hand the same way);
 * the workflow and the script agree on the shards, the required names are still carried, and the
   perf budgets and the release-tag fetch are where they have to be;
 * the ``Test (Python X)`` script fails when a shard of its version failed, was cancelled, was
@@ -68,30 +68,31 @@ def _step(job: Dict[str, Any], name: str) -> Dict[str, Any]:
 
 def test_every_listed_directory_exists_and_is_listed_once() -> None:
     assert shards.missing_dirs() == []
-    listed = list(shards.FIRST_SHARD_DIRS)
+    for listed in (list(shards.FIRST_SHARD_DIRS), list(shards.SECOND_SHARD_DIRS)):
+        assert listed == sorted(listed), "keep the list sorted, so a diff shows one line"
+    listed = [*shards.FIRST_SHARD_DIRS, *shards.SECOND_SHARD_DIRS]
     assert len(listed) == len(set(listed)), "a directory is listed twice"
-    assert listed == sorted(listed), "keep the list sorted, so a diff shows one line"
     for path in shards.NEVER_IN_A_SHARD:
         assert not any(path == f"tests/{name}" for name in listed), f"{path} is in no shard"
 
 
 def test_each_entry_of_tests_is_selected_by_exactly_one_shard() -> None:
     first = shards.pytest_args("first")
+    second = shards.pytest_args("second")
     rest = shards.pytest_args("rest")
     entries = sorted(
         entry.name
         for entry in (REPO_ROOT / "tests").iterdir()
         if entry.name != "__pycache__" and f"tests/{entry.name}" not in shards.NEVER_IN_A_SHARD
     )
-    assert "tests" in rest and "tests" not in first
+    assert "tests" in rest and "tests" not in first and "tests" not in second
     for name in entries:
         path = f"tests/{name}"
-        in_first = path in first
-        in_rest = f"--ignore={path}" not in rest
-        assert in_first != in_rest, f"{path} is run by {'both shards' if in_first else 'neither'}"
+        runs = [path in first, path in second, f"--ignore={path}" not in rest]
+        assert sum(runs) == 1, f"{path} is run by {sum(runs)} shards"
 
 
-def test_both_shards_leave_out_what_runs_on_its_own() -> None:
+def test_every_shard_leaves_out_what_runs_on_its_own() -> None:
     # Written out, not read from the script: the perf budgets are serial and the import-cycle
     # check starts one interpreter per module, and neither belongs in a parallel shard.
     for shard in shards.SHARDS:
@@ -185,7 +186,11 @@ def test_the_union_check_runs_in_the_shard_that_collects_its_test() -> None:
     """The check lives in this file, and a shard only collects what the script gives it: if
     the job that sets the variable were the other shard, the check would be skipped for ever."""
     here = Path(__file__).resolve().relative_to(REPO_ROOT / "tests")
-    owner = "first" if here.parts[0] in shards.FIRST_SHARD_DIRS else "rest"
+    owner = "rest"
+    if here.parts[0] in shards.FIRST_SHARD_DIRS:
+        owner = "first"
+    elif here.parts[0] in shards.SECOND_SHARD_DIRS:
+        owner = "second"
     union = _step(_jobs()["test"], "Run tests")["env"]["FLUID_SHARD_UNION_CHECK"]
     assert "matrix.python-version == '3.12'" in union
     assert f"matrix.shard == '{owner}'" in union
@@ -283,7 +288,7 @@ def _run_check(
         "GITHUB_REPOSITORY": "owner/repo",
         "GITHUB_RUN_ID": "4242",
         "PY": py,
-        "SHARDS": "first rest",
+        "SHARDS": " ".join(shards.SHARDS),
         "JOBS_RETRY_PAUSE": "0",
     }
     if fail:
@@ -298,12 +303,16 @@ def _run_check(
 
 
 def _shard_jobs(
-    py: str, first: Optional[str] = "success", rest: Optional[str] = "success", attempt: int = 1
+    py: str,
+    first: Optional[str] = "success",
+    second: Optional[str] = "success",
+    rest: Optional[str] = "success",
+    attempt: int = 1,
 ) -> List[List[Any]]:
-    """The jobs the API lists for the two shards of ``py``: ``[name, conclusion, status,
+    """The jobs the API lists for the shards of ``py``: ``[name, conclusion, status,
     run_attempt]``. A conclusion of ``"-"`` means the job never started (no entry)."""
     jobs: List[List[Any]] = []
-    for shard, conclusion in (("first", first), ("rest", rest)):
+    for shard, conclusion in (("first", first), ("second", second), ("rest", rest)):
         if conclusion == "-":
             continue
         status = "completed" if conclusion else "in_progress"
@@ -311,7 +320,7 @@ def _shard_jobs(
     return jobs
 
 
-def test_the_check_passes_when_both_shards_passed(tmp_path: Path) -> None:
+def test_the_check_passes_when_every_shard_passed(tmp_path: Path) -> None:
     done = _run_check(tmp_path, _shard_jobs("3.10"))
     assert done.returncode == 0, done.stdout + done.stderr
     calls = [json.loads(line) for line in (tmp_path / "calls.log").read_text().splitlines()]
@@ -321,11 +330,11 @@ def test_the_check_passes_when_both_shards_passed(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("bad", ["failure", "cancelled", "skipped", "timed_out", None, "-"])
-@pytest.mark.parametrize("which", ["first", "rest"])
+@pytest.mark.parametrize("which", list(shards.SHARDS))
 def test_the_check_fails_for_a_shard_that_did_not_pass(
     tmp_path: Path, which: str, bad: Optional[str]
 ) -> None:
-    ok = {"first": "success", "rest": "success", which: bad}
+    ok = {**{shard: "success" for shard in shards.SHARDS}, which: bad}
     done = _run_check(tmp_path, _shard_jobs("3.10", **ok))
     assert done.returncode == 1, done.stdout + done.stderr
     assert f"Test shard (Python 3.10, {which})" in done.stdout
@@ -381,7 +390,7 @@ def test_two_jobs_of_one_name_in_the_latest_attempt_fail_the_check(tmp_path: Pat
 def test_the_check_fails_when_the_run_lists_no_job_of_the_version(tmp_path: Path) -> None:
     done = _run_check(tmp_path, [["Lint & Format", "success", "completed", 1]])
     assert done.returncode == 1
-    assert done.stdout.count("missing") == 2
+    assert done.stdout.count("missing") == len(shards.SHARDS)
 
 
 def test_the_check_fails_when_the_jobs_cannot_be_listed(tmp_path: Path) -> None:
@@ -426,19 +435,18 @@ def _collect(args: List[str]) -> "collections.Counter[str]":
     )
 
 
-def _assert_union(
-    whole: "collections.Counter[str]",
-    first: "collections.Counter[str]",
-    rest: "collections.Counter[str]",
-) -> None:
-    assert first and rest and whole
-    both = sorted(set(first) & set(rest))
-    assert not both, f"{len(both)} tests run in both shards, for example {both[:10]}"
-    missing = sorted(set(whole) - set(first) - set(rest))
+def _assert_union(whole: "collections.Counter[str]", *parts: "collections.Counter[str]") -> None:
+    assert whole and parts and all(parts)
+    seen: "collections.Counter[str]" = collections.Counter()
+    for part in parts:
+        both = sorted(set(seen) & set(part))
+        assert not both, f"{len(both)} tests run in both shards, for example {both[:10]}"
+        seen += part
+    missing = sorted(set(whole) - set(seen))
     assert not missing, f"{len(missing)} tests run in neither shard, for example {missing[:10]}"
-    extra = sorted((set(first) | set(rest)) - set(whole))
+    extra = sorted(set(seen) - set(whole))
     assert not extra, f"{len(extra)} tests only a shard collects, for example {extra[:10]}"
-    assert first + rest == whole, "a node id is collected a different number of times"
+    assert seen == whole, "a node id is collected a different number of times"
 
 
 def _ids(*names: str) -> "collections.Counter[str]":
@@ -459,14 +467,79 @@ def test_the_comparison_accepts_a_split_and_names_what_goes_wrong() -> None:
 
 @pytest.mark.skipif(
     os.environ.get("FLUID_SHARD_UNION_CHECK") != "1",
-    reason="collects the suite three times (minutes); CI sets FLUID_SHARD_UNION_CHECK=1 in one job",
+    reason="collects the suite four times (minutes); CI sets FLUID_SHARD_UNION_CHECK=1 in one job",
 )
 @pytest.mark.timeout(1800)
-def test_the_two_shards_collect_exactly_the_tests_of_the_whole_tree() -> None:
+def test_the_shards_collect_exactly_the_tests_of_the_whole_tree() -> None:
     """A test directory added tomorrow lands in ``rest``; one that is renamed or listed twice
     shows here. The whole tree is collected as CI did before the split: no path, so
     ``testpaths``, with the two things no parallel run takes left out."""
     whole = _collect([f"--ignore={path}" for path in shards.NEVER_IN_A_SHARD])
-    first = _collect(shards.pytest_args("first"))
-    rest = _collect(shards.pytest_args("rest"))
-    _assert_union(whole, first, rest)
+    _assert_union(whole, *[_collect(shards.pytest_args(shard)) for shard in shards.SHARDS])
+
+
+# ── coverage comes from the 3.14 shards ──────────────────────────────────────────────────────
+
+
+def test_only_the_shards_of_the_coverage_python_measure() -> None:
+    step = _step(_jobs()["test"], "Run tests")
+    assert step["env"]["MEASURE"] == "${{ matrix.python-version == '3.14' && '1' || '' }}"
+    guard = _step(_jobs()["test"], "Coverage measures with sysmon")
+    assert guard["if"] == "matrix.python-version == '3.14'"
+    upload = _step(_jobs()["test"], "Upload coverage data")
+    assert upload["with"]["name"] == "coverage-shard-${{ matrix.shard }}"
+    assert upload["with"]["include-hidden-files"] is True
+    assert upload["with"]["if-no-files-found"] == "error"
+
+
+def test_the_gates_read_the_union_of_the_shards() -> None:
+    job = _jobs()["coverage-and-audit"]
+    assert job["name"] == "Coverage & Audit (Python 3.14)"
+    assert job["needs"] == "test"
+    combine = _step(job, "Combine the shards' coverage data")
+    assert combine["env"]["SHARDS"].split() == list(shards.SHARDS)
+    assert not any("pytest" in str(step.get("run", "")) for step in job["steps"])
+
+
+@pytest.mark.parametrize("absent", [*shards.SHARDS, None], ids=[*shards.SHARDS, "none missing"])
+def test_the_combine_step_fails_when_a_shard_left_no_data(
+    tmp_path: Path, absent: Optional[str]
+) -> None:
+    """A missing file would only lower the figures, which the gates may still pass."""
+    for shard in shards.SHARDS:
+        if shard != absent:
+            (tmp_path / f".coverage.shard-{shard}").write_text("data")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stand_in = bin_dir / "python"
+    stand_in.write_text('#!/bin/bash\necho "$@" >> "$STUB_LOG"\n')
+    stand_in.chmod(stand_in.stat().st_mode | stat.S_IXUSR)
+    log = tmp_path / "calls.log"
+    done = subprocess.run(
+        [
+            "bash",
+            "--noprofile",
+            "--norc",
+            "-e",
+            "-o",
+            "pipefail",
+            "-c",
+            _step(_jobs()["coverage-and-audit"], "Combine the shards' coverage data")["run"],
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "STUB_LOG": str(log),
+            "SHARDS": " ".join(shards.SHARDS),
+        },
+        timeout=60,
+    )
+    if absent is None:
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "-m coverage combine" in log.read_text()
+    else:
+        assert done.returncode == 1, done.stdout + done.stderr
+        assert f"from the {absent} shard" in done.stdout
+        assert not log.exists(), "nothing is combined or reported"
