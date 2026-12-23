@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict
 import pytest
 
 from fluid_build._console import _redact_json_text
+from fluid_build.observability import secret_redactor
 from fluid_build.observability.secret_redactor import (
     SecretRedactingFilter,
     is_password_entry,
@@ -173,3 +174,22 @@ def test_a_long_run_of_letters_is_read_in_linear_time(text: str) -> None:
     half = min(cost(text[: len(text) // 2]) for _ in range(3))
     whole = min(cost(text) for _ in range(3))
     assert whole < max(half, 0.05) * 6
+
+
+def test_the_readings_are_compiled_for_a_text_that_needs_them() -> None:
+    """Most commands print no such name, and pay nothing for the rule."""
+    rules, patterns = secret_redactor._first_pwd_rules, secret_redactor._compiled
+    rules.cache_clear()
+    patterns.cache_clear()
+    assert VALUE not in redact_secret_text(f"password={VALUE} in cwd")
+    assert mask_emitted({"owner": VALUE, "cwd": VALUE}) == {"owner": VALUE, "cwd": VALUE}
+    assert not secret_redactor._scan_sensitive_placeholders("%s rows in %s", (3, VALUE))[0]
+    assert rules.cache_info().misses == patterns.cache_info().misses == 0
+    assert VALUE not in redact_secret_text(f"dbPwd={VALUE}")
+    assert rules.cache_info().misses == 2
+
+
+@pytest.mark.parametrize("key", ["db_p\u200bwd", "db_P\u00adwd", "dbPw\u2060d"])
+def test_a_character_that_shows_nothing_does_not_hide_the_name(key: str) -> None:
+    assert is_password_entry(key, VALUE)
+    assert VALUE not in redact_secret_text(f"{key}={VALUE}")

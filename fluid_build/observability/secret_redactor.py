@@ -38,6 +38,7 @@ shows is masked; every other byte, control sequences included, stays as written.
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import re
@@ -632,8 +633,7 @@ _PWD_KEY = r"(?P<key>\b(?:[A-Za-z0-9_]{,128}_)?pwd\b)(?P<sep>['\"]?\s{,8}[:=]\s{
 _NOT_A_PATH = r"(?!\s{0,8}['\"]?(?:[/~]|\.{1,2}[/\\]|[A-Za-z]:[\\/]))"
 # A mapping key whose last word is ``pwd`` (``db_pwd``, ``DB-PWD``, ``dbPwd``), and a value that is
 # no path: what the assignment rule above reads, for :func:`is_password_entry`.
-_PWD_NAME_RE = re.compile(r"(?i)(?:^|[^a-z0-9]|(?-i:(?<=[a-z0-9])(?=P)))pwd\s{,8}\Z")
-_NO_PATH_RE = re.compile(_NOT_A_PATH)
+_PWD_NAME = r"(?i)(?:^|[^a-z0-9]|(?-i:(?<=[a-z0-9])(?=P)))pwd\s{,8}\Z"
 _QUOTED_PWD_RE = re.compile(
     r"(?i)"
     + _PWD_KEY
@@ -665,12 +665,29 @@ _LOWER_PWD_KEY = (
     + _CAMEL_PWD
     + r")?pwd['\"]?\s{0,8}[:=])(?P<sep>['\"]?\s{,8}[:=]\s{,8})"
 )
-_FIRST_QUOTED_PWD_RES, _FIRST_PWD_ASSIGNMENT_RES = (
-    tuple(
+
+
+def _holds_pwd(text: str) -> bool:
+    """Whether ``text`` holds the three letters every reading of a ``pwd`` key needs. Asked before
+    each reading but the two rules above, which always run: few texts do, so a command that prints
+    none compiles and runs none of the others."""
+    return "pwd" in text.lower()
+
+
+@functools.lru_cache(maxsize=None)
+def _compiled(pattern: str) -> re.Pattern[str]:
+    """A pattern compiled at its first use, not when this module is imported."""
+    return re.compile(pattern)
+
+
+@functools.lru_cache(maxsize=None)
+def _first_pwd_rules(rule: re.Pattern[str]) -> tuple[re.Pattern[str], ...]:
+    """The two more readings of a key by ``rule``."""
+    return tuple(
         re.compile(rule.pattern.replace(_PWD_KEY, key)) for key in (_LOWER_PWD_KEY, _CAMEL_PWD_KEY)
     )
-    for rule in (_QUOTED_PWD_RE, _PWD_ASSIGNMENT_RE)
-)
+
+
 # ``sasl.jaas.config`` carries the SASL login secret inside the value, often in a
 # field the generic assignment regex does NOT recognize (OAuthBearer
 # ``clientSecret=``, custom ``rawCredentialBlob=``). The dict-key path masks it
@@ -698,9 +715,7 @@ _PRECEDING_SENSITIVE_KEY_RE = re.compile(
     r"(?ix)\b(?:[A-Za-z0-9_]*_)?(?:" + _CREDENTIAL_KEY_WORDS + r")\b\s*[:=]\s*$"
 )
 # The same for a key that ends in the word ``pwd``, whose argument is masked unless it is a path.
-_PRECEDING_PWD_RE = re.compile(
-    r"(?i)(?:^|[^a-z0-9]|(?-i:(?<=[a-z0-9])(?=P)))pwd['\"]?\s{,8}[:=]\s{,8}['\"]?$"
-)
+_PRECEDING_PWD = r"(?i)(?:^|[^a-z0-9]|(?-i:(?<=[a-z0-9])(?=P)))pwd['\"]?\s{,8}[:=]\s{,8}['\"]?$"
 # The C1 controls (``\x9b`` is the 8-bit CSI, ``\x9d`` the OSC). With ESC they open every
 # terminal sequence; a text holding neither takes exactly the path it always took, at the cost
 # of one ``in`` scan (and ``isascii``, which needs no scan, for the C1 range).
@@ -1764,12 +1779,14 @@ def _redact_secret_text(
     redacted = _CLI_FLAG_SECRET_RE.sub(lambda m: _mask_value_after(m, "flag", mark), redacted)
     redacted = _mask_container_members(redacted, mark)
     redacted = _QUOTED_ASSIGNMENT_RE.sub(lambda m: _mask_quoted_value(m, mark), redacted)
-    for first in _FIRST_QUOTED_PWD_RES:
-        redacted = first.sub(lambda m: _mask_quoted_value(m, mark), redacted)
+    if _holds_pwd(redacted):
+        for first in _first_pwd_rules(_QUOTED_PWD_RE):
+            redacted = first.sub(lambda m: _mask_quoted_value(m, mark), redacted)
     redacted = _QUOTED_PWD_RE.sub(lambda m: _mask_quoted_value(m, mark), redacted)
     redacted = _ASSIGNMENT_RE.sub(lambda m: _mask_assignment(m, mark), redacted)
-    for first in _FIRST_PWD_ASSIGNMENT_RES:
-        redacted = first.sub(lambda m: _mask_assignment(m, mark), redacted)
+    if _holds_pwd(redacted):
+        for first in _first_pwd_rules(_PWD_ASSIGNMENT_RE):
+            redacted = first.sub(lambda m: _mask_assignment(m, mark), redacted)
     redacted = _PWD_ASSIGNMENT_RE.sub(lambda m: _mask_assignment(m, mark), redacted)
     # A connection string's unbraced attribute after them: it reads on past the space or the
     # ``,`` an assignment stops at, to the ``;`` that ends the attribute, so the rest of a
@@ -1952,9 +1969,12 @@ def is_password_entry(key: Any, value: Any) -> bool:
     variable is judged by its name before it has a value
     (:func:`is_sensitive_key_name`), and there these names stay out.
     """
-    if not isinstance(key, str) or _PWD_NAME_RE.search(_INVISIBLE_RE.sub("", key)) is None:
+    if not isinstance(key, str):
         return False
-    return not isinstance(value, str) or _NO_PATH_RE.match(value) is not None
+    name = key if key.isascii() else _INVISIBLE_RE.sub("", key)
+    if not _holds_pwd(name) or _compiled(_PWD_NAME).search(name) is None:
+        return False
+    return not isinstance(value, str) or _compiled(_NOT_A_PATH).match(value) is not None
 
 
 def is_auth_mode_key_name(name: str) -> bool:
@@ -2152,7 +2172,11 @@ def _scan_sensitive_placeholders(msg: str, args: Any) -> tuple[set[int], set[str
             _PRECEDING_SENSITIVE_KEY_RE.search(reading.before(match.start(), 64))
             for reading in readings
         )
-        if not is_sensitive and _PRECEDING_PWD_RE.search(preceding):
+        if (
+            not is_sensitive
+            and _holds_pwd(preceding)
+            and _compiled(_PRECEDING_PWD).search(preceding)
+        ):
             is_sensitive = is_password_entry("pwd", _argument(args, positional_index, name))
         if name is None:
             if is_sensitive:
