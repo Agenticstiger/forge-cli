@@ -451,6 +451,11 @@ def _run_serve(args, logger: logging.Logger) -> int:
         sys.stderr.write(mask_printed(rows_unsatisfiable))
         sys.stderr.flush()
         return 2
+    columns_unreadable = _column_policy_refusal(expose)
+    if columns_unreadable is not None:
+        sys.stderr.write(mask_printed(columns_unreadable))
+        sys.stderr.flush()
+        return 2
     policy = _build_policy(args, contract_path=contract_path, expose=expose, contract=contract)
     tool_refusal = _tool_name_refusal(policy)
     if tool_refusal is not None:
@@ -1064,6 +1069,19 @@ def _row_filter_gate_unsatisfiable(
         "    FLUID_MCP_JWT_CLAIM_MAPPING=<claim>=principal \\\n"
         "      fluid mcp output-port serve <contract> --transport http\n"
     )
+
+
+def _column_policy_refusal(expose: Mapping[str, Any]) -> Optional[str]:
+    """Why the expose cannot be served with its column restrictions, or ``None``. Each driver
+    computes them as it is built, on the first call; said here, the server does not start."""
+    from fluid_build.output_ports.mcp.drivers.base import EngineDriver
+    from fluid_build.policy.column_selection import ColumnSelectionError
+
+    try:
+        EngineDriver._compute_restricted_columns(expose)
+    except ColumnSelectionError as exc:
+        return f"fluid mcp output-port: {exc}. {exc.fix}\n"
+    return None
 
 
 def _tool_name_refusal(policy: OutputPortPolicy) -> Optional[str]:

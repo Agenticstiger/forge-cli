@@ -326,16 +326,23 @@ def test_a_caller_with_no_principal_the_target_names_is_refused(world: Any) -> N
 # -- column policy of the target -----------------------------------------------------------
 
 
-def test_a_restricted_target_column_cannot_be_read(world: Any) -> None:
-    w = world(
-        target_policy={"authz": {"columnRestrictions": [{"columns": ["status"], "access": "deny"}]}}
-    )
+@pytest.mark.parametrize("access", ["deny", "mask", "allow"])
+def test_a_restricted_target_column_cannot_be_read(world: Any, access: str) -> None:
+    restriction = {"principal": "p:other", "columns": ["status"], "access": access}
+    w = world(target_policy={"authz": {"columnRestrictions": [restriction]}})
     with pytest.raises(QueryValidationError, match="restricted"):
         w.query(measure="reading_count", dimensions=["station_on_date.status"], limit=5)
     ok = w.query(measure="reading_count", dimensions=["station_on_date.sensor_model"], limit=50)
     assert _grouped(ok, "reading_count") == _expect(UNFILTERED, "reading_count")
     # The denied column is not in the projection the statement reads.
     assert "sensor_model, status" not in ok["compiled"]["sql"]
+
+
+def test_a_target_whose_restriction_names_no_column_is_not_read(world: Any) -> None:
+    restriction = {"principal": "p:other", "columns": ["statsu"], "access": "deny"}
+    w = world(target_policy={"authz": {"columnRestrictions": [restriction]}})
+    with pytest.raises(QueryValidationError, match="cannot be read"):
+        w.query(measure="reading_count", dimensions=["station_on_date.sensor_model"], limit=5)
 
 
 def test_a_pii_target_column_is_redacted(world: Any) -> None:
