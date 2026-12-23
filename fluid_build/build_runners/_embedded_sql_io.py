@@ -1212,7 +1212,7 @@ def _refuse_unlandable(expose: Mapping[str, Any], path: Any, platform: str, wher
     binding: Mapping[str, Any] = raw_binding if isinstance(raw_binding, Mapping) else {}
     fmt = _normalize_format(binding.get("format")) or "unset"
     _refuse_local_iceberg(expose, where)
-    _refuse_partitioned_table(binding, where)
+    _refuse_partitioned_table({**binding, "platform": platform}, where)  # as this run reads it
     text = str(path or "")
     scheme = text.split("://", 1)[0].lower() if is_remote_uri(text) else ""
     if scheme and scheme != "s3":

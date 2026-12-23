@@ -165,6 +165,22 @@ class TestATemplatedPlatform:
         landing = object_store_landing(contract, contract["builds"][0])
         assert landing is not None and "s3://library-shelves/" in str(landing)
 
+    @pytest.mark.parametrize("platform", ["aws", "{{ env.LOANS_PLATFORM }}", "glue"])
+    def test_a_partitioned_table_is_refused_however_aws_is_written(self, monkeypatch, platform):
+        monkeypatch.setenv("LOANS_PLATFORM", "aws")
+        contract = _contract(platform)
+        contract["exposes"][0]["binding"].update(
+            format="parquet",
+            location={
+                **BUCKET,
+                "database": "library",
+                "table": "loans",
+                "partitionBy": ["loan_id"],
+            },
+        )
+        with pytest.raises(EmbeddedSqlLandingError, match="partitioned by"):
+            object_store_landing(contract, contract["builds"][0])
+
     def test_an_unset_variable_is_named(self, monkeypatch):
         monkeypatch.delenv("LOANS_PLATFORM", raising=False)
         contract = _contract("{{ env.LOANS_PLATFORM }}")
