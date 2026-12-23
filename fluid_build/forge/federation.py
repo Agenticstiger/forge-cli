@@ -1980,6 +1980,10 @@ def _git_config_parameters(entries: Sequence[Tuple[str, str]]) -> str:
     return f"{inherited} {ours}" if inherited else ours
 
 
+#: Where a refresh keeps the commit the upstream's ``HEAD`` names.
+_UPSTREAM_REF = "refs/fluid/upstream"
+
+
 def _git_clone_or_pull_via_shellout(
     *,
     remote_url: str,
@@ -2032,15 +2036,26 @@ def _git_clone_or_pull_via_shellout(
             )
             return False
     else:
-        # ``fetch`` and ``reset --hard`` read from the remote name
-        # (``origin``), which :func:`_git_repair_origin` just pointed at
-        # the validated endpoint. A failed step fails the read: the files
-        # left in the cache are the last upstream state that was fetched,
-        # and returning them would report a stale contract as live.
+        # ``fetch`` reads from the remote name (``origin``), which
+        # :func:`_git_repair_origin` just pointed at the validated
+        # endpoint. It asks for the remote's ``HEAD``, the branch that is
+        # the default now: a clone made with ``--depth 1`` follows the one
+        # that was the default when it was made, and its ``origin/HEAD``
+        # does not follow a later change. It is written to a ref of its own,
+        # not read from ``FETCH_HEAD``: another run that refreshes this clone
+        # empties that file first. A failed step fails the read: the
+        # files left in the cache are the last upstream state that was
+        # fetched, and returning them would report a stale contract as live.
         steps: Tuple[Tuple[str, List[str], Optional[Mapping[str, str]]], ...] = (
-            ("fetch", _git_in_cache(cache_dir, "fetch", "--depth", "1", "origin"), run_env),
+            (
+                "fetch",
+                _git_in_cache(
+                    cache_dir, "fetch", "--depth", "1", "origin", f"+HEAD:{_UPSTREAM_REF}"
+                ),
+                run_env,
+            ),
             # No credential needed: reset is local.
-            ("reset", _git_in_cache(cache_dir, "reset", "--hard", "origin/HEAD"), None),
+            ("reset", _git_in_cache(cache_dir, "reset", "--hard", _UPSTREAM_REF), None),
         )
         for step, argv, step_env in steps:
             try:
