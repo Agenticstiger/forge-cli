@@ -260,9 +260,14 @@ def run(args: Any, logger: logging.Logger) -> int:
     demo-specific UX (intro panel, retention-focused success panel,
     friendly recovery).
     """
-    name = getattr(args, "name", None) or DEFAULT_NAME
-
+    from fluid_build._errors import FluidUserError
+    from fluid_build.cli._common import CLIError
     from fluid_build.cli._init_modes import _cd_target, _product_dir, _shown
+    from fluid_build.util.contract import slugify_identifier
+
+    # The folder demo_mode makes: "My Demo" is written to my-demo, and every message and
+    # the receipt must name that one.
+    name = slugify_identifier(getattr(args, "name", None) or DEFAULT_NAME, fallback=DEFAULT_NAME)
 
     target = _product_dir(name)
     shown = _shown(target)
@@ -315,6 +320,8 @@ def run(args: Any, logger: logging.Logger) -> int:
 
     try:
         rc = demo_mode(shim, logger)
+    except (CLIError, FluidUserError):
+        raise  # the CLI prints the cause and the fix, and exits with the error's code
     except Exception as exc:  # noqa: BLE001 — we want friendly recovery for any failure
         logger.exception("fluid demo: demo_mode raised")
         _print_failure_panel(_cd_target(target, markup=False), exc)
