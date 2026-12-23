@@ -277,8 +277,12 @@ def detect_ownership_transitions(
     state_addresses: Iterable[str],
     *,
     import_candidates: Iterable[str] = (),
+    known_container_types: Iterable[str] = (),
 ) -> Tuple[OwnershipTransition, ...]:
     """Diff prior state against the contract's resolved ownership model.
+
+    ``known_container_types`` are resource types whose absence from the state says nothing of
+    a former shared pool: a plugin only looked such containers up.
 
     A contract with no ``packaging`` block resolves to the LEGACY sentinel
     and can never transition — every container stays exactly as owned as it
@@ -336,7 +340,7 @@ def detect_ownership_transitions(
     # among them. Together they are the footprint test signal 2 needs — see
     # the loop below.
     managed_names: Set[str] = set()
-    managed_container_types: Set[str] = set()
+    managed_container_types: Set[str] = set(known_container_types)
     for address in state_addresses or ():
         parsed = parse_state_address(address)
         if parsed is None:
@@ -444,6 +448,7 @@ def guard_ownership_transitions(
     workdir: Optional[str] = None,
     adopt_shared_container: bool = False,
     import_candidates: Iterable[str] = (),
+    known_container_types: Iterable[str] = (),
     logger: Optional[logging.Logger] = None,
 ) -> Tuple[OwnershipTransition, ...]:
     """Fail closed on any ownership flip; return the adoptions allowed through.
@@ -456,7 +461,10 @@ def guard_ownership_transitions(
     forgets.
     """
     transitions = detect_ownership_transitions(
-        contract, state_addresses, import_candidates=import_candidates
+        contract,
+        state_addresses,
+        import_candidates=import_candidates,
+        known_container_types=known_container_types,
     )
     if not transitions:
         return ()

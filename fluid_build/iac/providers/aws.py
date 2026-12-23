@@ -106,6 +106,7 @@ from . import (
     aws_ingest,
     aws_layout,
     aws_lf_addresses,
+    aws_maintained,
     aws_storage,
     aws_table_parameters,
 )
@@ -759,6 +760,8 @@ class AwsIacPlugin:
     """``IacProviderPlugin`` for Amazon Web Services (Glue catalog + S3)."""
 
     name = "aws"
+    #: The engine names what a plan forgets for this plugin's ``removed`` blocks.
+    says_forgotten = True
     #: Refusals that depend on the environment alone: ``fluid plan`` warns about these.
     environment_refusals = {
         "spark-glue-jars-unset": f"{aws_glue_jars.JARS_URL_ENV} names the jar prefix",
@@ -941,6 +944,8 @@ class AwsIacPlugin:
         # the planner's build & orchestration ops.
         _emit_from_actions(resources, actions, cid, contract)
         aws_ingest.merge(resources, spark.resources)
+        # A table forge only maintains, its database and its bucket: looked up, not managed.
+        aws_maintained.reference(resources, aws_maintained.unmanaged(contract))
         # Lake Formation grants on a table its layout trigger replaces go with it.
         _replace_grants_with_partitioned_tables(resources)
         # Second pass — wire ordering edges that the literal-string fields
@@ -951,6 +956,23 @@ class AwsIacPlugin:
         # An unset operator setting is refused last, after every refusal the contract decides.
         spark.raise_deferred()
         return resources, lf_names
+
+    def emit_removed(
+        self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
+    ) -> List[str]:
+        """The addresses of the bucket, database and table of a table forge only maintains,
+        which earlier modules managed: forgotten, so that nothing is destroyed."""
+        found = aws_maintained.unmanaged(contract)
+        if not found:
+            return []
+        declared = {f"{k}.{n}" for k, v in self.emit(contract, actions).items() for n in v}
+        return [a for a in aws_maintained.former_addresses(found) if a not in declared]
+
+    def explain_plan_failure(
+        self, output: str, contract: Mapping[str, Any], state: Sequence[Mapping[str, Any]]
+    ) -> Optional[UnsupportedBindingError]:
+        """forge's words for a table or bucket it only maintains and did not find."""
+        return aws_maintained.explain(output or "", aws_maintained.unmanaged(contract))
 
     def emit_data(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
@@ -980,6 +1002,7 @@ class AwsIacPlugin:
         if archives:
             data["archive_file"] = archives
         _emit_referenced_containers(data, contract, cid)
+        aws_maintained.lookups(data, aws_maintained.unmanaged(contract), _emulator_catalog_id())
         # Lake Formation data-cells filters (and other LF resources) need
         # the calling AWS account ID as ``catalog_id``. Emit the
         # ``aws_caller_identity`` data source when any LF feature is used
@@ -1162,7 +1185,8 @@ class AwsIacPlugin:
                     state.bucket,
                 )
 
-        return blocks
+        skipped = aws_maintained.unmanaged(contract).addresses()
+        return [block for block in blocks if block.to not in skipped]
 
     #: Why a Glue table could not be looked for, when ``discover_imports`` offers none for
     #: a table the contract names: its import id needs the account.
@@ -1189,7 +1213,8 @@ class AwsIacPlugin:
             if database and table and _glue_cataloged(binding, binding.get("format") or "parquet"):
                 key = safe_ident(f"{cid}_{database}_{table}")
                 tables[f"aws_glue_catalog_table.{key}"] = f"{database}.{table}"
-        return tables
+        skipped = aws_maintained.unmanaged(contract).addresses()
+        return {address: name for address, name in tables.items() if address not in skipped}
 
     def table_made_by_forge(self, values: Mapping[str, Any], contract: Mapping[str, Any]) -> bool:
         """Did forge make this Glue table, for this product? Its module sets ``managed_by:
@@ -1294,10 +1319,45 @@ class AwsIacPlugin:
         and the contract does not write (``aws_table_parameters.unwritten_parameters``)."""
         return aws_table_parameters.unwritten_parameters(plan)
 
+    def dropped_projections(
+        self, plan: Mapping[str, Any], declared: Mapping[str, Mapping[str, Any]]
+    ) -> Dict[str, TableHold]:
+        """The Glue tables whose partition keys the saved plan drops while a live projection
+        stays (``aws_table_parameters.dropped_projections``)."""
+        return aws_table_parameters.dropped_projections(plan, declared)
+
+    def unowned_table_writes(
+        self, contract: Mapping[str, Any], read_plan: Callable[[], Any]
+    ) -> List["aws_maintained.UnownedWrite"]:
+        """The maintained tables of another owner that the saved plan would govern
+        (``aws_maintained.unowned_writes``), by the marker :meth:`table_made_by_forge` reads."""
+
+        def owner(values: Mapping[str, Any]) -> Optional[str]:
+            parameters = _forge_parameters(values)
+            return None if parameters is None else _named_product(parameters)
+
+        return aws_maintained.unowned_writes(
+            contract,
+            read_plan,
+            lambda values: self.table_made_by_forge(values, contract),
+            owner,
+        )
+
+    def without_lookups(
+        self, contract: Mapping[str, Any], state: Sequence[str], candidates: Sequence[str]
+    ) -> Tuple[List[str], Tuple[str, ...]]:
+        """``state`` without what is only looked up for a maintained table, and the container
+        types that says nothing of (``aws_maintained.without_lookups``)."""
+        return aws_maintained.without_lookups(contract, state, candidates)
+
     def plan_notices(self, contract: Mapping[str, Any]) -> List[str]:
         """The partitioned Glue tables Athena does not project, whose partitions need
-        registering (``aws_layout.partition_registration_notes``)."""
-        return aws_layout.partition_registration_notes(contract)
+        registering (``aws_layout.partition_registration_notes``), and the maintained tables
+        a build without outputs keeps managed (``aws_maintained.silent_build_notes``)."""
+        return [
+            *aws_layout.partition_registration_notes(contract),
+            *aws_maintained.silent_build_notes(contract),
+        ]
 
     def retired_definitions(self, removals: Iterable[Tuple[str, str]]) -> List[str]:
         """The removals that hold no data, which the data-loss gate does not count: what a
@@ -4810,6 +4870,7 @@ def _storage_by_bucket(
     is set by the emit only, so a shared bucket's notice is logged once.
     """
     packaging = resolve_packaging(contract)
+    unmanaged = aws_maintained.unmanaged(contract).buckets
     owned: Dict[str, _BucketStorage] = {}
     policies: Optional[Dict[str, _LfBucketPolicy]] = None
     for index, exposure in enumerate(contract.get("exposes") or []):
@@ -4827,6 +4888,25 @@ def _storage_by_bucket(
         placement = _placement(packaging, exposure)
         if placement.bucket_referenced:
             _shared_bucket_storage(label, str(bucket), retention, encryption, log=log)
+            continue
+        if safe_ident(f"{cid}_{bucket}") in unmanaged:
+            if log and (retention is not None or encryption is not None):
+                LOG.warning(
+                    "aws_maintained_bucket_settings_not_emitted bucket=%s expose=%s: forge "
+                    "only maintains this table, so its bucket's lifecycle rules and default "
+                    "encryption stay its team's; fluid verify checks them",
+                    bucket,
+                    label,
+                )
+                if encryption is not None and encryption.product_key:
+                    LOG.warning(
+                        "aws_maintained_bucket_settings_not_emitted bucket=%s expose=%s: the "
+                        "product key forge made stays, and its policy no longer follows the "
+                        "contract: a new grantee gets no decrypt and a removed one keeps it. "
+                        "Change the key's policy by hand",
+                        bucket,
+                        label,
+                    )
             continue
         state = owned.setdefault(
             str(bucket),

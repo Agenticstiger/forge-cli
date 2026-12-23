@@ -396,17 +396,21 @@ def _plan_as_the_apply(
     would remove live table parameters the apply keeps (``_apply_kept_parameters``), or
     destroy a live object another address declares (``_apply_same_objects``), so it shows
     what the apply will do. A plan that cannot be made or read is a ``CLIError``."""
+    from . import _apply_dropped_projection as _dropped_projection
     from . import _apply_kept_parameters as _kept_parameters
     from . import _apply_same_objects as _same_objects
     from . import _apply_table_hold as _table_hold
 
     plan, shown = _saved_plan(plugin, contract, module_path.parent, env)
     pairs = _same_objects.found(plugin, shown)
+    dropped = _dropped_projection.found(plugin, module_path, shown)
     ignores = _table_hold.hold_still(module_path, _kept_parameters.kept(plugin, shown))
-    if _same_objects.follow(module_path, pairs) or ignores:
+    removing = _dropped_projection.follow(module_path, dropped)
+    if _same_objects.follow(module_path, pairs) or ignores or removing:
         plan, shown = _saved_plan(plugin, contract, module_path.parent, env)
         _kept_parameters.check_kept(plugin, shown)
         _same_objects.check(plugin, shown)
+        _dropped_projection.check(shown, dropped)
     return plan, shown
 
 
