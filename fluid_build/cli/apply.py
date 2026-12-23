@@ -743,10 +743,7 @@ def register(subparsers: argparse._SubParsersAction):
         "--adopt-tables",
         action="store_true",
         default=False,
-        help=(
-            "Take over existing objects the contract names; on AWS, only a Glue table that "
-            "matches the contract."
-        ),
+        help="Take over existing objects the contract names.",
     )
     mode_group.add_argument(
         "--bundle",
