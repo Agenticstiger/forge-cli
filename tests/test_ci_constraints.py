@@ -272,7 +272,7 @@ def test_the_scan_accepts_a_held_install(tmp_path: Path) -> None:
 
 def test_the_scan_reads_no_install_out_of_a_comment(tmp_path: Path) -> None:
     script = "- run: |\n    # It ended in `|| pip install -e .`; In run 1 that hid a failure.\n    true\n"
-    assert _planted(tmp_path, _USE + script) == []
+    assert _planted(tmp_path, script) == []  # read as a command, it would be an unheld install
 
 
 @pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="needs bash")

@@ -68,9 +68,10 @@ until a pull request moves that file. A job takes them with
 fails on one that does not. Some installs have their own versions: the hash-locked files under
 `requirements/`, the legs that exist to install something else (named in that test), the Lakekeeper
 job, the Security Scan job, and the dry run of `release.yml`, which installs what a release does.
-A new release can also still reach a pull request through three things that are not installs under
-that file: the dependency budget's resolution (`dep-budget.yml`), the `localstack:latest` image of
-`iac-tests.yml`, and the one source build of the `credential-pairing` job.
+A new release can also still reach a pull request through what is not an install under that file:
+the dependency budget's resolution (`dep-budget.yml`), the `:latest` emulator images of
+`iac-tests.yml` (LocalStack and the GCP ones), and the one source build of the `credential-pairing`
+job.
 
 `ci.yml` also runs once a day, and there the recorded versions do not apply: jobs without a
 hash-locked file take the newest releases the ranges in `pyproject.toml` allow. A manual run can ask

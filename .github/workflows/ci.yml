@@ -787,15 +787,15 @@ jobs:
               echo "The MCP-touching tests pass against mcp $(pip show mcp | sed -n 's/^Version: //p')."
             } >> "$GITHUB_STEP_SUMMARY"
           else
-            # Canary tripped: newest mcp on PyPI breaks the MCP surfaces.
-            # Users are shielded by the pyproject ceiling; the port is
-            # tracked work. Warn loudly, exit green — never a red row.
-            echo "::warning title=MCP SDK drift (latest)::MCP-touching tests FAIL against the mcp this run installed. User installs are shielded by the pyproject.toml ceiling; the next-major port is due. See the step summary and log."
+            # Canary tripped: the mcp this run installed breaks the MCP surfaces. In the
+            # daily run that is the newest on PyPI: users are shielded by the pyproject
+            # ceiling and the port is tracked work. Warn loudly, exit green — never a red row.
+            echo "::warning title=MCP SDK drift (latest)::MCP-touching tests FAIL against the mcp this run installed. In the daily run that is the newest on PyPI, which user installs are shielded from by the pyproject.toml ceiling; the next-major port is due. See the step summary and log."
             {
               echo "## ⚠️ MCP SDK drift canary TRIPPED"
               echo ""
               echo "The \`mcp\` release this run installed breaks the MCP-touching test files."
-              echo "User installs are shielded by the \`pyproject.toml\` version ceiling."
+              echo "In the daily run that is the newest on PyPI, above the \`pyproject.toml\` version ceiling."
               echo ""
               echo "Last 40 log lines:"
               echo '```'

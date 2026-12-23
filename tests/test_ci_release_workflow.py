@@ -577,9 +577,11 @@ const github = { rest: {
       return { data: { status: fx.compare[basehead] } };
     },
   },
-  actions: { listWorkflowRuns: async ({ head_sha }) => {
+  actions: { listWorkflowRuns: async ({ head_sha, event, per_page = 30 }) => {
     calls.push(["listWorkflowRuns", head_sha]);
-    return { data: { workflow_runs: fx.runs } };
+    // As GitHub answers: filtered by event when asked, newest first, one page.
+    const runs = fx.runs.filter((run) => !event || run.event === event).slice(0, per_page);
+    return { data: { workflow_runs: runs } };
   } },
 } };
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -661,7 +663,7 @@ def _run_gate(
     start: str,
     ref: str = "refs/heads/main",
     missing: tuple[int, str] = (404, "Not Found"),
-    runs: tuple[tuple[str, str], ...] = (("push", "success"),),
+    runs: tuple[tuple[str, str | None], ...] = (("push", "success"),),
 ) -> dict:
     """Run the real quality-gate `commit` step. `start` is the commit the run
     starts from (context.sha): main's head for `--ref main`, the tag's own
@@ -1514,6 +1516,7 @@ def test_an_image_check_with_nothing_pushed_fails(tmp_path) -> None:
         ((("push", "failure"), ("merge_group", "success")), False),
         ((("workflow_dispatch", "success"),), True),
         ((("schedule", "success"), ("pull_request", "success")), False),
+        ((("push", None), ("merge_group", "success")), False),
     ],
     ids=[
         "a red daily run does not block",
@@ -1524,10 +1527,11 @@ def test_an_image_check_with_nothing_pushed_fails(tmp_path) -> None:
         "the push run wins over the queue's",
         "a manual run where there is no other",
         "a daily run and a pull request run are not enough",
+        "a push run still going",
     ],
 )
 def test_the_gate_rests_on_a_run_on_the_recorded_versions(
-    history, tmp_path, runs: tuple[tuple[str, str], ...], accepted: bool
+    history, tmp_path, runs: tuple[tuple[str, str | None], ...], accepted: bool
 ) -> None:
     got = _run_gate(
         history,
