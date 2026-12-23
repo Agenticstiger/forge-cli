@@ -66,8 +66,10 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Tuple
 
 from fluid_build._errors import FluidUserError, doc_url
 
@@ -277,6 +279,97 @@ def render_contract(
     if missing and unset == UNSET_ERROR:
         raise _missing_error(missing, stage)
     return rendered_value
+
+
+#: Each text of the contract of each product, as it was rendered and in which field, to the text
+#: as written: the product's id to ``(field, rendered text)`` to the author's text. Kept for the
+#: process, not for a thread or a context: a module may be written in another one than the
+#: contract was rendered in. By product, so that one contract is never written with a placeholder
+#: of another.
+_FILLED: Dict[str, Dict[Tuple[str, str], str]] = {}
+_FILLED_LOCK = threading.Lock()
+#: A filled-in text of this length or more is put back wherever it stands. A shorter one
+#: (``dev``) stays where the author wrote the same word.
+_PUT_BACK_ANYWHERE = 8
+
+
+def remember_filled(written: Any, rendered: Any) -> None:
+    """Keep what stands in ``rendered``, a contract, for what stands in ``written``, for
+    :func:`as_written`."""
+    if not isinstance(rendered, dict):
+        return
+    product = str(rendered.get("id"))
+    with _FILLED_LOCK:
+        known = dict(_FILLED.get(product, {}))
+
+        def compare(before: Any, after: Any, where: str) -> None:
+            if isinstance(before, dict) and isinstance(after, dict):
+                for key, item in before.items():
+                    if key in after:
+                        compare(item, after[key], f"{where}.{key}" if where else str(key))
+            elif isinstance(before, list) and isinstance(after, list):
+                for index, (old, new) in enumerate(zip(before, after, strict=False)):
+                    compare(old, new, f"{where}[{index}]")
+            elif isinstance(before, str) and isinstance(after, str):
+                text = before if ENV_TEMPLATE_RE.search(before) else after
+                # A contract that was rendered before: the text its author wrote.
+                known[(where, after)] = known.get((where, text), text)
+
+        compare(written, rendered, "")
+        _FILLED[product] = known
+
+
+@contextmanager
+def forget_filled_after() -> Iterator[None]:
+    """Forget at the end what was filled in meanwhile: one caller's values are not another's."""
+    with _FILLED_LOCK:
+        before = dict(_FILLED)
+    try:
+        yield
+    finally:
+        with _FILLED_LOCK:
+            _FILLED.clear()
+            _FILLED.update(before)
+
+
+def as_written(contract: Mapping[str, Any]) -> Any:
+    """``contract``, as it was rendered, with its placeholders put back (:func:`remember_filled`).
+
+    For a copy of the contract that others can read: what an environment variable held is the
+    operator's, and its name does not say whether it is a secret (``DATABASE_URL``). A contract
+    no variable was filled into is returned as it is. For a product this process has rendered no
+    contract of, what was filled into any contract is put back: a wrong placeholder there is
+    better than a value."""
+    with _FILLED_LOCK:
+        mine = _FILLED.get(str(contract.get("id")))
+        texts = dict(mine) if mine is not None else {}
+        if mine is None:
+            for others in _FILLED.values():
+                texts.update({key: text for key, text in others.items() if key[1] != text})
+    written: Dict[str, str] = {}
+    for (_where, rendered), text in texts.items():
+        if text != rendered:
+            # Two variables with one value: always the same one, in whatever order they stand.
+            written[rendered] = min(text, written.get(rendered, text))
+    if not written:
+        return contract
+
+    def put_back(node: Any, where: str) -> Any:
+        if isinstance(node, dict):
+            return {
+                key: put_back(item, f"{where}.{key}" if where else str(key))
+                for key, item in node.items()
+            }
+        if isinstance(node, list):
+            return [put_back(item, f"{where}[{index}]") for index, item in enumerate(node)]
+        if not isinstance(node, str) or node not in written:
+            return node
+        own = texts.get((where, node))
+        if own is not None and (own != node or len(node) < _PUT_BACK_ANYWHERE):
+            return own
+        return written[node]
+
+    return put_back(contract, "")
 
 
 #: The last word of a field name that holds a host, or a URL whose authority is one

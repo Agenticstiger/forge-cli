@@ -1601,6 +1601,29 @@ def _freshness(
     return dimension, None
 
 
+def _contract_record_dimension(
+    glue_table: Mapping[str, Any], contract: Mapping[str, Any], table_id: str
+) -> Optional[Dict[str, Any]]:
+    """A warning when the contract an earlier version recorded in the table may hold a credential or
+    a filled-in variable, else ``None``. It never fails verify and never shows the value."""
+    from fluid_build.iac.contract_record import record_holds_more
+    from fluid_build.iac.providers.aws import CONTRACT_RECORD_PARAMETER
+
+    recorded = (glue_table.get("Parameters") or {}).get(CONTRACT_RECORD_PARAMETER)
+    if not record_holds_more(recorded, contract):
+        return None
+    return {
+        "status": "warn",
+        "message": f"the contract recorded in {table_id} (table parameter "
+        f"{CONTRACT_RECORD_PARAMETER}) may hold a credential or the value of a variable, which "
+        "everyone who can read the table's entry can read",
+        "warnings": [
+            "Change each password and key it holds. fluid apply leaves the record of an existing "
+            "table as it is, and Glue keeps earlier versions of a table."
+        ],
+    }
+
+
 def verify_athena_expose(
     expose_id: str,
     expose: Mapping[str, Any],
@@ -1681,6 +1704,9 @@ def verify_athena_expose(
     schema = _compare_schema(glue_table, _declared_fields(expose))
     actual_location = str((glue_table.get("StorageDescriptor") or {}).get("Location") or "")
     dimensions = _catalogue_dimensions(schema, actual_location, expected_location, region)
+    recorded = _contract_record_dimension(glue_table, contract, table_id)
+    if recorded is not None:
+        dimensions["contract_record"] = recorded
     # Retention and encryption at rest, when the expose declares them.
     from fluid_build.cli._verify_storage_policy import storage_policy
 

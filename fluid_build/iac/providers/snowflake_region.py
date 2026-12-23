@@ -34,9 +34,8 @@ and only when the region tables know it (:func:`shown_region`): a region name, w
 source. Any other region is named by its field (``fluid validate`` shows it as written), and the
 module compares it with the account's region by the SHA-256 digests of its region ids
 (:func:`_region_postcondition`), so the check, and what ``tofu`` prints when the check fails,
-hold none of its text. The table COMMENT carries the rendered contract, as it does every field
-(``_build_horizon_table_comment``); a placeholder whose variable name reads as a secret's is never
-filled in.
+hold none of its text. The table COMMENT carries the contract as its author wrote it, placeholders
+and all (``iac/contract_record.py``).
 """
 
 from __future__ import annotations

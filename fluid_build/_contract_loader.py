@@ -773,9 +773,9 @@ def resolve_contract_env_templates(value: Any) -> Any:
     """
     # Lazy import keeps the CLI startup graph lean — this helper is only
     # called from publish/apply/verify paths, not from `fluid --help`.
-    from fluid_build.util.env_templates import UNSET_DEFER, render_contract
+    from fluid_build.util.env_templates import UNSET_DEFER, remember_filled, render_contract
 
-    return render_contract(
+    rendered = render_contract(
         value,
         unset=UNSET_DEFER,
         # The line is part of what publish and the exports print: byte for byte as it was.
@@ -789,3 +789,5 @@ def resolve_contract_env_templates(value: Any) -> Any:
         ),
         logger=logging.getLogger("fluid.cli.publish"),
     )
+    remember_filled(value, rendered)
+    return rendered

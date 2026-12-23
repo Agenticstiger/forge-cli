@@ -1849,6 +1849,7 @@ _FINDINGS_DIMENSIONS = (
     ("retention", "\n   🔍 Retention (Delta history)"),
     ("jobs", "\n   🔍 Jobs"),
     ("owner_alerts", "\n   🔍 Owner breach alerts (Databricks SQL alerts)"),
+    ("contract_record", "\n   🔍 Recorded contract (Glue table parameter)"),
     ("freshness", "\n   🔍 Freshness (Iceberg snapshots)"),
     ("grants", "\n   🔍 Grants (Snowflake accessPolicy)"),
     ("masking_policies", "\n   🔍 Masking policies (Snowflake columnRestrictions)"),

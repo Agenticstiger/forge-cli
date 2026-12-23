@@ -299,9 +299,9 @@ def _isolated_environment() -> Iterator[None]:
     ``monkeypatch`` does, and never empties the mapping (``unittest.mock.patch.dict``
     clears it and fills it again), so a reader in another thread never sees an
     environment with nothing in it. What ``dotenv_store`` recorded about the call is
-    put back with it. A name the call took out on purpose is not put back: the store
-    token ``fluid ship`` hands a stage (``secrets._ship_token.TAKEN_NAMES``) is read
-    once and its pipe closed, and neither the token nor the number of the closed pipe
+    put back with it, and what it filled into contracts is forgotten. A name the call took
+    out on purpose is not put back: the store token ``fluid ship`` hands a stage
+    (``secrets._ship_token.TAKEN_NAMES``) is read once and its pipe closed, and neither the token nor the number of the closed pipe
     may return to an environment that later children inherit.
 
     Use it inside :data:`_STAGE_LOCK`: it is not safe against another thread that
@@ -309,10 +309,11 @@ def _isolated_environment() -> Iterator[None]:
     """
     from fluid_build.credentials.dotenv_store import dotenv_loading_switched_off
     from fluid_build.secrets._ship_token import TAKEN_NAMES
+    from fluid_build.util.env_templates import forget_filled_after
 
     before = os.environ.copy()
     try:
-        with dotenv_loading_switched_off():
+        with dotenv_loading_switched_off(), forget_filled_after():
             yield
     finally:
         for name in set(os.environ) - set(before):
