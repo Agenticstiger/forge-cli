@@ -67,6 +67,7 @@ from . import (
     snowflake_semantics,
     snowflake_tags,
     snowflake_tasks,
+    snowflake_view_reads,
 )
 from .snowflake_bindings import snowflake_column_name
 from .snowflake_platform import (
@@ -552,6 +553,10 @@ class SnowflakeIacPlugin:
         # Masking / row-access policies live in `security.policies`; they
         # are schema-scoped, so they home in the first exposure's schema.
         _emit_policies(resources, contract, cid, first_loc)
+        # A view waits for the tables and views its body reads, and a grant on it for the
+        # policies of the governed tables it reads (snowflake_view_reads).
+        reads = snowflake_view_reads.depend_on_read_relations(resources)
+        snowflake_view_reads.order_grants(resources, reads)
         # The cost-attribution tags go last: they name every object emitted above.
         _emit_attribution(resources, contract, cid)
         snowflake_columns.attach_guards(resources, contract)
