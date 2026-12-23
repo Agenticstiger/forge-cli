@@ -253,6 +253,24 @@ def deterministic_welcome_scan(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _forget_filled_in_contract_text():
+    """Take back what a test filled into a contract, for the tests after it.
+
+    ``fluid_build.util.env_templates`` keeps for the process which text stands for which
+    ``{{ env.NAME }}``, and a contract nobody rendered gets back what was filled into any other.
+    A command has one contract. A test run has thousands: one that fills in ``snowflake`` for a
+    platform would change the module a later test compares byte for byte. The module is not
+    imported for this, since some tests look at what an import loads."""
+    name = "fluid_build.util.env_templates"
+    before = dict(getattr(sys.modules.get(name), "_FILLED", {}))
+    yield
+    filled = getattr(sys.modules.get(name), "_FILLED", None)
+    if filled is not None:
+        filled.clear()
+        filled.update(before)
+
+
+@pytest.fixture(autouse=True)
 def _stop_leaked_monitoring_threads():
     """Drain every MonitoringSystem's background worker threads after each
     test.
