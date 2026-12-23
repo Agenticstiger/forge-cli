@@ -30,7 +30,11 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, Optional, Sequence, Set, Tuple
 
-from fluid_build.policy.column_selection import ColumnSelectionError, restriction_selections
+from fluid_build.policy.column_selection import (
+    ColumnSelectionError,
+    restriction_selections,
+    top_level_columns,
+)
 from fluid_build.providers._sql_safety import (
     names_duckdb_setting_reader,
     names_refused_duckdb_function,
@@ -194,6 +198,10 @@ class QueryResult:
     ``truncated: false`` on EVERY ``query``, including a GROUP BY clipped
     from thousands of groups down to the sample cap.
     """
+
+
+def _not_served(reason: str, fix: str) -> ColumnSelectionError:
+    return ColumnSelectionError(f"{reason}; the expose is not served until it is fixed", fix)
 
 
 class EngineDriver(ABC):
@@ -363,10 +371,8 @@ class EngineDriver(ABC):
         if not rows_list:
             return tuple(columns or ()), ()
         all_columns = list(columns) if columns else list(rows_list[0].keys())
-        restricted_lower = {c.lower() for c in self._restricted_columns}
-        visible_columns = tuple(
-            column for column in all_columns if column.lower() not in restricted_lower
-        )
+        restricted = {c.casefold() for c in self._restricted_columns}
+        visible_columns = tuple(c for c in all_columns if c.casefold() not in restricted)
         pii_lower = {c.lower() for c in self._pii_columns}
         pii_lower |= {c.lower() for c in extra_redacted if isinstance(c, str) and c}
         masked_rows = tuple(
@@ -604,16 +610,18 @@ class EngineDriver(ABC):
     # Helpers
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _compute_restricted_columns(expose: Mapping[str, Any]) -> Set[str]:
+    @classmethod
+    def _compute_restricted_columns(cls, expose: Mapping[str, Any]) -> Set[str]:
         """Return the set of column names that must never be returned.
 
         Reads ``expose.policy.authz.columnRestrictions`` and the
-        privacy block. Phase-1 strategy: any column listed with
-        ``access: deny`` for ANY principal is dropped wholesale —
-        the consumer-side server doesn't yet know which principal it's
-        serving (Phase-3 OAuth lands that), so the safe default is
-        the union of all denials.
+        privacy block. Every column a restriction names is dropped for
+        every client, whatever its ``access`` and principal. The gateway
+        reads with its own engine account, so the platform's masks and
+        column grants do not stand between a client and the raw values:
+        ``mask`` promises that its principal never reads them, and
+        ``allow`` that nobody else does. Serving masked values, or raw
+        ones to the principal an ``allow`` names, is not implemented.
 
         Every column a privacy ``masking`` rule names is dropped the
         same way, whatever the strategy (``mask`` / ``hash`` /
@@ -628,27 +636,45 @@ class EngineDriver(ABC):
         access, and one whose columns cannot be told (a tag no column carries, a malformed
         entry) raises :class:`~fluid_build.policy.column_selection.ColumnSelectionError`, so
         the expose is not served rather than served with the columns left in.
+
+        A name of a nested field (``address.city``) restricts its top-level column, as rows are
+        projected by top-level columns. A name that is no column of the schema raises the same
+        error, and so does a ``masking`` that cannot be read.
         """
         restricted: Set[str] = set()
         policy = expose.get("policy") or {}
         try:
             selections = restriction_selections(expose)
         except ColumnSelectionError as exc:
-            raise ColumnSelectionError(
-                f"policy.authz.{exc.reason}; the expose is not served until it is fixed",
-                exc.fix,
-            ) from None
-        for restriction, columns in selections:
-            if str(restriction.get("access") or "").lower() == "deny":
-                restricted.update(columns)
+            raise _not_served(f"policy.authz.{exc.reason}", exc.fix) from None
+        for index, (_restriction, columns) in enumerate(selections):
+            at = f"policy.authz.columnRestrictions[{index}]"
+            for name in columns:
+                restricted |= cls._covered(expose, name, at)
         privacy = policy.get("privacy") or {}
-        for masking_rule in privacy.get("masking") or []:
-            if not isinstance(masking_rule, Mapping):
-                continue
-            column = masking_rule.get("column")
-            if isinstance(column, str) and column:
-                restricted.add(column)
+        rules = (privacy.get("masking") if isinstance(privacy, Mapping) else privacy) or []
+        for index, rule in enumerate(rules if isinstance(rules, list) else [None]):
+            column = rule.get("column") if isinstance(rule, Mapping) else None
+            if not isinstance(column, str) or not column:
+                raise _not_served(
+                    "policy.privacy.masking is not a list of rules that each name a column",
+                    "Write masking as a list, each rule with column and strategy.",
+                )
+            restricted |= cls._covered(expose, column, f"policy.privacy.masking[{index}]")
         return restricted
+
+    @staticmethod
+    def _covered(expose: Mapping[str, Any], name: str, at: str) -> Set[str]:
+        """``name`` as the rule ``at`` writes it, and the top-level columns it covers. Refuses a
+        name that covers none: the column it means would be served."""
+        covered = top_level_columns(expose, name)
+        if covered is None:
+            raise _not_served(
+                f"{at} names {name!r}, and which column of the expose's schema it means cannot "
+                "be told",
+                "Write the top-level column as exposes[].contract.schema does.",
+            )
+        return {name, *covered}
 
     @staticmethod
     def _compute_pii_columns(expose: Mapping[str, Any]) -> Set[str]:

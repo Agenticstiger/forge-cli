@@ -270,9 +270,11 @@ def _run_apply_hooks_for_source(
     applies, never a re-read of the file.
     """
     src = str(getattr(args, "contract", "") or "")
+    from fluid_build._contract_loader import applied_input_folder
+
     rc = _run_apply_hooks(
         contract,
-        Path(src).resolve().parent,
+        applied_input_folder(src),
         logger,
         force=bool(getattr(args, "force_pattern_drift", False)),
         env=getattr(args, "env", None),
@@ -456,13 +458,13 @@ def _spark_workspace(args: Any, plan_data: Optional[Dict[str, Any]]) -> Path:
     """The source contract's directory, where local Spark runs (runtime: local) keep their
     state: the build phase anchors there too (``_contract_loader.source_contract_path``),
     so a contract, a bundle and a plan of it find the same runs."""
-    from fluid_build._contract_loader import source_contract_path
+    from fluid_build._contract_loader import applied_input_folder, source_contract_path
 
     try:
         source = source_contract_path(args.contract, plan_data=plan_data)
     except Exception:  # noqa: BLE001 - an unreadable bundle or plan: the input's directory
         source = None
-    return (source or Path(args.contract).resolve()).parent
+    return source.parent if source is not None else applied_input_folder(args.contract)
 
 
 def _gate_selected_build_for_apply(contract: Dict[str, Any], build_id: Optional[str]) -> None:
@@ -1646,9 +1648,10 @@ def _load_verified_plan(args, resolved_mode, logger: logging.Logger) -> Dict[str
     import copy as _copy
 
     logger.info("Loading pre-generated execution plan")
-    from fluid_build._contract_loader import applied_release
+    from fluid_build._contract_loader import applied_release, note_applied_plan
 
     released = applied_release()
+    plan_folder = Path(args.contract).resolve().parent
     try:
         if released is not None and released.reread is not None:
             # ``fluid apply RELEASE_DIR``: the plan and bundle copies are read again against the
@@ -1701,7 +1704,19 @@ def _load_verified_plan(args, resolved_mode, logger: logging.Logger) -> Dict[str
             )
     verified_plan_data = _copy.deepcopy(plan_data)
     _check_plan_mode(verified_plan_data, resolved_mode)
+    # From here on every reader of this run's plan gets the accepted one, never the file again.
+    note_applied_plan(args.contract, plan_folder, plan_data)
+    _report_describes(plan_data)
     return verified_plan_data
+
+
+def _report_describes(plan_data: Dict[str, Any]) -> None:
+    """Tell the report of the run which contract the accepted plan holds."""
+    from fluid_build.cli._apply_cc_report import current_report
+
+    report = current_report()
+    if report is not None:
+        report.describe(plan_data.get("contract"))
 
 
 def _managed_actions(plan_actions: Any, streaming: Any) -> list[Any]:

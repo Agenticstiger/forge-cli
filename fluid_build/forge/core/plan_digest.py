@@ -38,6 +38,11 @@ tree, and :func:`verify_plan_binding` refuses a bundle plan's record that is not
 the bundle's. ``fluid apply`` then compares the checkout with it before anything
 runs (``cli/apply.py``).
 
+Together, the digests cover the text of the plan as written. ``planDigest`` is taken
+over canonical JSON, whose text is in Unicode NFC, so a plan with other text also
+carries ``textDigest``, over the same JSON with its text as written, under
+``planDigest``. :func:`checked_plan_digest` is the one check of both.
+
 Two design decisions baked into the digest algorithm:
 
 1. Sort keys + compact JSON separators when hashing. Deterministic across
@@ -50,11 +55,13 @@ Two design decisions baked into the digest algorithm:
    form computes a stable hash regardless of insertion order.
 
 The same canonicalisation (``_canonical_json``) also backs
-``compute_contract_digest`` — the cross-mesh federation primitive used by
+``compute_contract_digest``, the cross-mesh federation primitive used by
 ``forge/federation.py`` to hash an *upstream* ``contract.fluid.yaml``
-after parsing it. Keeping both digests on one canonicaliser is the point:
-peers that format the same contract differently must still agree, so a
-raw-text hash is never an acceptable substitute.
+after parsing it: peers that format the same contract differently must
+still agree, so a hash of the file is never an acceptable substitute. A
+contract digest is one value with no second one beside it, so it takes the
+text as written, where ``planDigest`` takes it in NFC. For a document whose
+text is all in NFC the two are one form.
 
 What a contract digest covers is the contract as deployed: its ``$ref``
 fragments resolved (:func:`compute_contract_file_digest`), so the same
@@ -66,9 +73,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import unicodedata
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Union
+
+from fluid_build.util.release_record import canonical
 
 # Plan fields excluded from the planDigest hash input.
 #
@@ -89,19 +99,85 @@ _VOLATILE_FIELDS = ("generated_at",)
 _NON_DIGEST_FIELDS = frozenset(_DIGEST_FIELDS + _VOLATILE_FIELDS)
 
 
-def _nfc_normalise(obj: Any) -> Any:
-    """Recursively apply Unicode NFC normalisation to every string in a
-    plan structure. Without it, two Unicode-equivalent encodings of the
-    same text (composed vs decomposed accents) canonicalise to different
-    bytes and produce different digests — a spurious plan-tamper verdict.
+#: The ``plan.json`` field that holds the digest of the plan's text as written. Only a plan whose
+#: text is not all in NFC has one. Not masked out of ``planDigest``.
+TEXT_DIGEST_FIELD = "textDigest"
+
+_Path = List[Union[str, int]]
+_PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+
+
+class CollidingKeysError(ValueError):
+    """Two keys of one mapping are the same key in canonical JSON, so the document has no digest."""
+
+
+def _place(path: _Path) -> str:
+    """``path`` as a reader finds it in the file: ``contract.exposes[0].title``."""
+    shown = ""
+    for step in path:
+        if isinstance(step, int):
+            shown += f"[{step}]"
+        elif _PLAIN_KEY.fullmatch(step):
+            shown += f".{step}" if shown else step
+        else:
+            shown += f"[{json.dumps(step)}]"
+    return shown or "the top level"
+
+
+def _json_data(obj: Any, path: Optional[_Path] = None, *, nfc: bool) -> Any:
+    """``obj`` as canonical JSON holds it: every key made text as :func:`coerce_keys_to_str`
+    does, and, with ``nfc``, every string in Unicode NFC.
+
+    Raises :class:`CollidingKeysError` for two keys that this makes one: keeping the
+    last would leave the other out of the digest.
     """
+    path = [] if path is None else path
     if isinstance(obj, str):
-        return unicodedata.normalize("NFC", obj)
+        return unicodedata.normalize("NFC", obj) if nfc else obj
     if isinstance(obj, dict):
-        return {_nfc_normalise(k): _nfc_normalise(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_nfc_normalise(x) for x in obj]
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            key = k if isinstance(k, str) else str(k)
+            if nfc:
+                key = unicodedata.normalize("NFC", key)
+            if key in out:
+                raise CollidingKeysError(
+                    f"two keys of {_place(path)} are the same key in canonical JSON"
+                )
+            path.append(key)
+            out[key] = _json_data(v, path, nfc=nfc)
+            path.pop()
+        return out
+    if isinstance(obj, (list, tuple)):
+        items = []
+        for n, x in enumerate(obj):
+            path.append(n)
+            items.append(_json_data(x, path, nfc=nfc))
+            path.pop()
+        return items
     return obj
+
+
+def _first_place_not_in_nfc(obj: Any, path: Optional[_Path] = None) -> Optional[str]:
+    """Where the first text of ``obj`` that is not in NFC is, in the order of the file; ``None``
+    when all of it is. The text itself is never part of the answer."""
+    path = [] if path is None else path
+    if isinstance(obj, str):
+        return None if unicodedata.is_normalized("NFC", obj) else _place(path)
+    steps: Iterable[Tuple[Union[str, int], Any]] = ()
+    if isinstance(obj, dict):
+        steps = ((k if isinstance(k, str) else str(k), v) for k, v in obj.items())
+    elif isinstance(obj, (list, tuple)):
+        steps = enumerate(obj)
+    for step, value in steps:
+        if isinstance(step, str) and not unicodedata.is_normalized("NFC", step):
+            return f"a key of {_place(path)}"
+        path.append(step)
+        found = _first_place_not_in_nfc(value, path)
+        path.pop()
+        if found is not None:
+            return found
+    return None
 
 
 def coerce_keys_to_str(obj: Any) -> Any:
@@ -122,26 +198,25 @@ def coerce_keys_to_str(obj: Any) -> Any:
         return {
             (k if isinstance(k, str) else str(k)): coerce_keys_to_str(v) for k, v in obj.items()
         }
-    if isinstance(obj, list):
+    if isinstance(obj, (list, tuple)):
         return [coerce_keys_to_str(x) for x in obj]
     return obj
 
 
-def _canonical_json(obj: Any) -> str:
+def _canonical_json(obj: Any, *, nfc: bool = True) -> str:
     """Canonical JSON serialisation shared by every fluid digest.
 
     One definition, so :func:`compute_plan_digest` and
-    :func:`compute_contract_digest` cannot drift apart: NFC-normalise
-    every string, coerce non-``str`` dict keys (see
-    :func:`coerce_keys_to_str`), then dump with sorted keys and compact
-    separators. Deterministic across runs, machines, and Python
-    versions, and reproducible externally with ``jq -cS``.
+    :func:`compute_contract_digest` cannot drift apart: coerce non-``str``
+    dict keys (see :func:`coerce_keys_to_str`), then dump with sorted keys
+    and compact separators. Deterministic across runs, machines, and Python
+    versions, and reproducible externally with ``jq -cS``. Two keys that
+    this makes one are refused (:class:`CollidingKeysError`).
+
+    Every string is in Unicode NFC, or as written with ``nfc=False``.
     """
     return json.dumps(
-        coerce_keys_to_str(_nfc_normalise(obj)),
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
+        _json_data(obj, nfc=nfc), sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
 
 
@@ -167,6 +242,7 @@ def compute_plan_digest(plan: Dict[str, Any]) -> str:
       (see ``ProviderActionParser.get_execution_order``).
 
     Returns a ``sha256:<hex>`` string (64 hex chars after the prefix).
+    Raises :class:`CollidingKeysError` for two keys that become one.
     """
     stripped = {k: v for k, v in plan.items() if k not in _NON_DIGEST_FIELDS}
     # ``_canonical_json`` NFC-normalises, then coerces non-str keys to str
@@ -174,6 +250,14 @@ def compute_plan_digest(plan: Dict[str, Any]) -> str:
     # key (on/off/yes/no) parses it as a Python bool, and ``sort_keys=True``
     # cannot order a mixed bool/str key set.
     return "sha256:" + hashlib.sha256(_canonical_json(stripped).encode("utf-8")).hexdigest()
+
+
+def _text_as_written(plan: Mapping[str, Any]) -> Tuple[Optional[str], str]:
+    """Where the first text of ``plan`` that is not in NFC is (``None`` when all of it is), and the
+    digest of what ``planDigest`` covers with its text as written."""
+    left_out = _NON_DIGEST_FIELDS | {TEXT_DIGEST_FIELD}
+    body = {k: v for k, v in plan.items() if k not in left_out}
+    return _first_place_not_in_nfc(body), sha256_bytes(canonical(coerce_keys_to_str(body)))
 
 
 def compute_contract_digest(contract: Mapping[str, Any]) -> str:
@@ -187,9 +271,11 @@ def compute_contract_digest(contract: Mapping[str, Any]) -> str:
     anchors, or line endings. Hashing the raw file text instead would
     turn every one of those into a spurious "upstream drifted" verdict.
 
-    Canonicalisation is *exactly* :func:`compute_plan_digest`'s, shared
-    via ``_canonical_json`` so the two cannot drift apart: NFC-normalised
-    strings, ``str``-coerced keys, ``sort_keys=True`` compact JSON.
+    Canonicalisation is shared with :func:`compute_plan_digest` via
+    ``_canonical_json``: ``str``-coerced keys, ``sort_keys=True`` compact
+    JSON. The text is taken as written, not in NFC: two texts that only look
+    the same give two digests. A key that is no text counts as the text
+    ``plan.json`` writes for it (``1`` as ``"1"``).
     For a contract with no ``$ref`` in it, operators can reproduce it
     externally with::
 
@@ -207,6 +293,8 @@ def compute_contract_digest(contract: Mapping[str, Any]) -> str:
     content that happened to be called ``generated_at``.
 
     Returns a ``sha256:<hex>`` string (64 hex chars after the prefix).
+    Raises :class:`CollidingKeysError` for two keys that become one text
+    (``1`` and ``"1"``).
     Raises :class:`TypeError` when handed something that is not a parsed
     mapping — a caller that passes raw YAML text is asking for the
     formatting-sensitive hash this function exists to avoid.
@@ -218,8 +306,8 @@ def compute_contract_digest(contract: Mapping[str, Any]) -> str:
             f"— hashing raw text is formatting-sensitive and not comparable "
             f"across peers."
         )
-    canonical = _canonical_json(dict(contract))
-    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    text = _canonical_json(dict(contract), nfc=False)
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def compute_contract_file_digest(
@@ -467,6 +555,11 @@ def inject_digests(
     # check. ``verify_plan_binding`` rejects a bundleDigest/bindingMode
     # contradiction.
     out["bindingMode"] = "bound" if bundle_path else "raw"
+    # The text as written, when canonical JSON writes some of it in another way.
+    out.pop(TEXT_DIGEST_FIELD, None)
+    place, text_digest = _text_as_written(out)
+    if place is not None:
+        out[TEXT_DIGEST_FIELD] = text_digest
     out["planDigest"] = compute_plan_digest(out)
     return out
 
@@ -513,6 +606,9 @@ class PlanBindingError(ValueError):
     - ``"plan-tamper"``     — plan's ``planDigest`` disagrees with the
       recomputed digest over the plan body. Someone edited ``plan.json``
       between stages 6 and 7.
+    - ``"plan-text-unbound"``: the plan's digests do not cover its text as written: an
+      older fluid made it, it was edited, or two of its keys become one
+      (:func:`checked_plan_digest`).
     - ``"tofu-plan-invalid"`` — the plan's ``opentofuPlan`` record (written by
       ``fluid plan --tofu``) is malformed, or names its saved plan with a path
       rather than a file name next to ``plan.json``.
@@ -534,6 +630,69 @@ class PlanBindingError(ValueError):
     def __init__(self, kind: str, message: str):
         super().__init__(message)
         self.kind = kind
+
+
+#: :class:`PlanBindingError` kind: the plan's digests do not cover its text as written.
+PLAN_TEXT_UNBOUND = "plan-text-unbound"
+#: What to do about it, for a plan and for a sealed release.
+_PLAN_AGAIN = "Run ``fluid plan`` again with this fluid and apply that plan"
+SEAL_AGAIN = "Seal the release again with this fluid (``fluid ship --release-dir``)"
+
+
+def checked_plan_digest(plan: Mapping[str, Any], *, again: str = _PLAN_AGAIN) -> str:
+    """``plan``'s ``planDigest``, once it is known to cover the plan as it is written.
+
+    The one check behind every command that accepts or reports a plan digest. The digest is
+    recomputed and must be the stored one. It is taken over text in NFC, so a plan with other
+    text must also hold the digest of its text as written (``textDigest``), and a ``textDigest``
+    must match wherever there is one. ``again`` is what the refusal tells the reader to do.
+
+    Raises:
+        PlanBindingError: ``"plan-tamper"`` when ``planDigest`` is missing or is another one;
+            ``"plan-text-unbound"`` when the digests do not cover the text as written: text not in
+            NFC without a ``textDigest`` (an older fluid made the plan, or it was edited), another
+            ``textDigest``, or two keys that become one. It never shows the text, and names the
+            place of the first and the last of these.
+    """
+    stored_plan_digest = plan.get("planDigest", "")
+    if not stored_plan_digest:
+        raise PlanBindingError(
+            "plan-tamper",
+            "plan.json has no planDigest field. Re-generate via "
+            "``fluid plan``: this file was either produced by an older "
+            "version of fluid or manually edited.",
+        )
+    try:
+        recomputed = compute_plan_digest(dict(plan))
+    except CollidingKeysError as exc:
+        raise PlanBindingError(
+            PLAN_TEXT_UNBOUND, f"plan.json has no digest: {exc}. {again}."
+        ) from None
+    if recomputed != stored_plan_digest:
+        raise PlanBindingError(
+            "plan-tamper",
+            f"plan.json has been modified since it was generated: stored "
+            f"planDigest={stored_plan_digest!r}, recomputed={recomputed!r}. "
+            f"Re-run ``fluid plan`` to produce a fresh binding, or pass "
+            f"``--no-verify-plan-binding`` to force apply with an unverified "
+            f"plan (emergency hotfix only; logged prominently).",
+        )
+    place, text_digest = _text_as_written(plan)
+    if TEXT_DIGEST_FIELD in plan:
+        if plan[TEXT_DIGEST_FIELD] != text_digest:
+            raise PlanBindingError(
+                PLAN_TEXT_UNBOUND,
+                f"plan.json: its text as written is not the one its {TEXT_DIGEST_FIELD} covers, so "
+                f"it was edited. {again}.",
+            )
+    elif place is not None:
+        raise PlanBindingError(
+            PLAN_TEXT_UNBOUND,
+            f"plan.json: the text at {place} is not in Unicode NFC, and the plan has no "
+            f"{TEXT_DIGEST_FIELD} that covers it as written: an older fluid made the plan, or it "
+            f"was edited. {again}.",
+        )
+    return recomputed
 
 
 def verify_plan_binding(
@@ -558,6 +717,7 @@ def verify_plan_binding(
        stored value. Mismatch → raise ``PlanBindingError("plan-tamper",
        ...)``. Missing or empty ``planDigest`` in the plan is treated as
        a tamper signal — legitimate plans always carry one.
+       The digest must cover the text as written (:func:`checked_plan_digest`).
 
     3. A bound plan's ``packetDigest`` must be the sha256 of the bundle file
        supplied: ``"packet-missing"`` when the plan has none (an older fluid
@@ -630,24 +790,7 @@ def verify_plan_binding(
             )
 
     # 2. Plan-body tamper check (always runs)
-    stored_plan_digest = plan.get("planDigest", "")
-    if not stored_plan_digest:
-        raise PlanBindingError(
-            "plan-tamper",
-            "plan.json has no planDigest field. Re-generate via "
-            "``fluid plan`` — this file was either produced by an older "
-            "version of fluid or manually edited.",
-        )
-    recomputed = compute_plan_digest(plan)
-    if recomputed != stored_plan_digest:
-        raise PlanBindingError(
-            "plan-tamper",
-            f"plan.json has been modified since it was generated: stored "
-            f"planDigest={stored_plan_digest!r}, recomputed={recomputed!r}. "
-            f"Re-run ``fluid plan`` to produce a fresh binding, or pass "
-            f"``--no-verify-plan-binding`` to force apply with an unverified "
-            f"plan (emergency hotfix only; logged prominently).",
-        )
+    checked_plan_digest(plan)
 
     # 3. The packet's bytes, after the tamper check so an edited value reports
     #    plan-tamper.
@@ -774,8 +917,13 @@ def verify_tofu_plan(record: Mapping[str, Any], data: Optional[bytes]) -> None:
 __all__ = [
     "DBT_PROJECTS_FIELD",
     "MAINTENANCE_ACTIONS_CHANGED",
+    "CollidingKeysError",
+    "PLAN_TEXT_UNBOUND",
     "PlanBindingError",
+    "SEAL_AGAIN",
+    "TEXT_DIGEST_FIELD",
     "TOFU_PLAN_FIELD",
+    "checked_plan_digest",
     "dbt_projects_record",
     "coerce_keys_to_str",
     "compute_contract_digest",

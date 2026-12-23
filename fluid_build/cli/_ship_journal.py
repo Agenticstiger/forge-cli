@@ -172,15 +172,18 @@ def bundle_digest(root: Path) -> Optional[str]:
 
 def plan_digests(root: Path) -> Dict[str, str]:
     """``bundleDigest`` and ``planDigest`` of ``runtime/plan.json`` (empty when
-    there is no readable plan)."""
+    there is no readable plan, or its digest is not the plan's)."""
+    from fluid_build.forge.core.plan_digest import checked_plan_digest
+
     path = root / st.PLAN_PATH
     try:
         if path.is_symlink():
             return {}
         plan = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(plan, dict):
+            return {}
+        checked_plan_digest(plan)  # a PlanBindingError is a ValueError
     except (OSError, ValueError, RecursionError):
-        return {}
-    if not isinstance(plan, dict):
         return {}
     return {k: plan[k] for k in ("bundleDigest", "planDigest") if isinstance(plan.get(k), str)}
 

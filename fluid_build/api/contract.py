@@ -168,14 +168,13 @@ class LoadedContract:
 
     @property
     def digest(self) -> str:
-        """``sha256:<hex>`` of the *planned* ``contract``, canonicalised as ``planDigest`` is.
+        """``sha256:<hex>`` of the *planned* ``contract`` as canonical JSON, its text as written.
 
         Computed with ``forge.core.plan_digest.compute_contract_digest`` over
         ``contract``, the normalised, composed and overlaid dict. Two inputs
         with equal digests are one contract to ``fluid plan``: formatting,
-        comments, key order, quoting, Unicode normal form, an alias beside its
-        canonical value and a legacy ``build:`` beside ``builds:`` do not
-        count.
+        comments, key order, quoting, an alias beside its canonical value and a
+        legacy ``build:`` beside ``builds:`` do not count.
 
         It is **not** the value ``fluid contract digest`` prints or a
         federation ``upstreamDigest`` pins: those hash the file's composed

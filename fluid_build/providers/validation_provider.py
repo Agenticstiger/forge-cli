@@ -304,6 +304,14 @@ class ValidationProvider(TypeComparison, ABC):
         """
         pass
 
+    def resource_refusal(self, resource_spec: Dict[str, Any]) -> Optional[str]:
+        """Why this provider may not look at the resource the contract names, or ``None``.
+
+        Only the local provider refuses one, and its caller asks before it looks. The answer must
+        not say whether the resource is there.
+        """
+        return None
+
     @abstractmethod
     def get_resource_schema(self, resource_spec: Dict[str, Any]) -> Optional[ResourceSchema]:
         """

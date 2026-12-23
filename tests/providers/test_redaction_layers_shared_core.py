@@ -307,37 +307,46 @@ def test_the_foundry_credentials_are_registered_from_the_environment_and_their_i
         secret_redactor.forget_known_secrets()
 
 
-HOSTILE = {
-    "many connection string attributes": ";Pwd=" * 20_000,
-    "many password flags": "--password " * 20_000,
-    "many logins with no scheme": "a:b@" * 20_000,
-    "many Oracle logins": "a/b@" * 20_000,
-    "an unclosed quoted value": 'password="' + "a" * 80_000,
-    "a long Basic value": "Basic " + "A" * 80_000,
-    "a long database password": "postgresql://u:" + "a " * 20_000,  # pragma: allowlist secret
-    "many encoded schemes": "a%3A%2F%2F" * 10_000 + "@",
-    "many braces": "Pwd={" + "a" * 80_000,
-    "a key and a long run of spaces": "password=" + " " * 80_000 + "x",
-    "a short key and a long run of spaces": "pwd=" + " " * 80_000 + "x",
-    "many open members": '{"secret": [' * 10_000,
-    "many unclosed braced values": "Pwd={" * 40_000,
-    "many unclosed braced values after a semicolon": ";Pwd={" * 40_000,
-    "unclosed braced values and a terminal sequence": "Pwd={" * 40_000 + "\x1b]0;x",
-    "many short keys and spaces": "x pwd=  " * 25_000,
-    "many short keys with one space": "pwd= " * 40_000,
-    "many encoded schemes and an encoded at sign": "%3A%2F%2F" * 22_000 + "%40",
-    "many camelCase keys": "SecretAccessKey = " * 11_000,
+#: Each text at the length its number gives: 16 is the long one, 1 a sixteenth of it.
+HOSTILE: Dict[str, Callable[[int], str]] = {
+    "many connection string attributes": lambda n: ";Pwd=" * (1_250 * n),
+    "many password flags": lambda n: "--password " * (1_250 * n),
+    "many logins with no scheme": lambda n: "a:b@" * (1_250 * n),
+    "many Oracle logins": lambda n: "a/b@" * (1_250 * n),
+    "an unclosed quoted value": lambda n: 'password="' + "a" * (5_000 * n),
+    "a long Basic value": lambda n: "Basic " + "A" * (5_000 * n),
+    "a long database password": lambda n: "postgresql://u:"  # pragma: allowlist secret
+    + "a " * (1_250 * n),
+    "many encoded schemes": lambda n: "a%3A%2F%2F" * (625 * n) + "@",
+    "many braces": lambda n: "Pwd={" + "a" * (5_000 * n),
+    "a key and a long run of spaces": lambda n: "password=" + " " * (5_000 * n) + "x",
+    "a short key and a long run of spaces": lambda n: "pwd=" + " " * (5_000 * n) + "x",
+    "many open members": lambda n: '{"secret": [' * (625 * n),
+    "many unclosed braced values": lambda n: "Pwd={" * (2_500 * n),
+    "many unclosed braced values after a semicolon": lambda n: ";Pwd={" * (2_500 * n),
+    "unclosed braced values and a terminal sequence": lambda n: "Pwd={" * (2_500 * n) + "\x1b]0;x",
+    "many short keys and spaces": lambda n: "x pwd=  " * (1_600 * n),
+    "many short keys with one space": lambda n: "pwd= " * (2_500 * n),
+    "many encoded schemes and an encoded at sign": lambda n: "%3A%2F%2F" * (1_375 * n) + "%40",
+    "many camelCase keys": lambda n: "SecretAccessKey = " * (700 * n),
 }
+
+
+def _fastest(read: Callable[[str], str], text: str, repeat: int = 3) -> float:
+    """The least processor time of ``repeat`` readings of ``text``. Time spent waiting for a
+    processor on a busy machine is not counted, and ``timeit`` turns the cycle collector off for
+    each reading: a full collection costs what the whole test process holds, not what the reading
+    did."""
+    return min(timeit.repeat(lambda: read(text), timer=time.process_time, repeat=repeat, number=1))
 
 
 @pytest.mark.parametrize("layer", sorted(LAYERS))
 @pytest.mark.parametrize("name", sorted(HOSTILE))
 def test_every_layer_reads_a_long_hostile_line_in_linear_time(layer: str, name: str) -> None:
-    read, text = LAYERS[layer], HOSTILE[name]
-    # Processor time with the cycle collector off, as ``_fastest`` reads it: a wait for a
-    # processor on a busy runner does not count, nor does a collection of the whole process.
-    took = timeit.timeit(lambda: read(text), timer=time.process_time, number=1)
-    assert took < 5, (layer, name, round(took, 3))
+    # The ratio and its bound are those of the test of ``UNCLOSED`` below, which says why.
+    small = _fastest(LAYERS[layer], HOSTILE[name](1))
+    large = _fastest(LAYERS[layer], HOSTILE[name](16), repeat=1)
+    assert large < 0.2 or large < 64 * small, (layer, name, round(small, 4), round(large, 3))
 
 
 #: The start of a shape that a pattern reads on to its closing mark, repeated with no closing
@@ -354,14 +363,6 @@ UNCLOSED = {
     "URL logins": "https://a:b",
     "terminal titles": "\x1b]0;",
 }
-
-
-def _fastest(read: Callable[[str], str], text: str) -> float:
-    """The least processor time of three readings of ``text``. Time spent waiting for a processor
-    on a busy machine is not counted, and ``timeit`` turns the cycle collector off for each
-    reading: a full collection costs what the whole test process holds, not what the reading
-    did."""
-    return min(timeit.repeat(lambda: read(text), timer=time.process_time, repeat=3, number=1))
 
 
 @pytest.mark.parametrize("layer", sorted(LAYERS))

@@ -456,21 +456,31 @@ def _check_plan(
     problems: List[str],
     undecided: List[str],
 ) -> None:
-    from fluid_build.forge.core.plan_digest import compute_plan_digest
+    from fluid_build.forge.core.plan_digest import (
+        PLAN_TEXT_UNBOUND,
+        SEAL_AGAIN,
+        PlanBindingError,
+        checked_plan_digest,
+    )
 
     plan = _read_json_member(reader, "plan.json", files, problems, undecided)
     if plan is None:
         return
     try:
-        recomputed = compute_plan_digest(dict(plan))
-    except (TypeError, ValueError, RecursionError):
+        recomputed: Optional[str] = checked_plan_digest(plan, again=SEAL_AGAIN)
+    except (TypeError, ValueError, RecursionError) as exc:
+        if isinstance(exc, PlanBindingError) and exc.kind == PLAN_TEXT_UNBOUND:
+            problems.append(_clean(exc, 600))
+            return
         recomputed = None
     if (
         plan.get("planDigest") != pinned.get("plan_digest")
         or recomputed != pinned.get("plan_digest")
         or plan.get("bundleDigest") != pinned.get("bundle_digest")
     ):
-        problems.append("plan.json: its digests are not the ones the identity names")
+        problems.append(
+            f"plan.json: its digests are not the ones the identity names. {SEAL_AGAIN}."
+        )
 
 
 def _parse_index(data: bytes) -> Dict[str, Any]:

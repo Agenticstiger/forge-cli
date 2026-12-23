@@ -25,7 +25,11 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fluid_build._console import cprint, cprint_literal, literal_error_text, one_line, success
 from fluid_build._console import error as console_error
-from fluid_build._contract_loader import CLIError, load_contract_with_overlay
+from fluid_build._contract_loader import (
+    CLIError,
+    applied_input_folder,
+    load_contract_with_overlay,
+)
 from fluid_build._errors import spell
 from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE, resolve_env_placeholders
 from fluid_build.util.contract import (
@@ -1710,7 +1714,8 @@ def run_builds_from_args(
     verified_bundle = plan_data.get("bundleDigest") if plan_data is not None else None
     contract_path = Path(args.contract)
 
-    if not contract_path.exists():
+    # A plan the caller hands over is run as it is, also when its file is gone by now.
+    if plan_data is None and not contract_path.exists():
         raise CLIError(1, "contract_not_found", {"path": str(contract_path)})
 
     # Two input shapes are supported:
@@ -1988,7 +1993,7 @@ def run_builds_from_args(
                 contract,
                 build,
                 dry_run=args.dry_run,
-                workspace=contract_path.resolve().parent,
+                workspace=applied_input_folder(contract_path),
                 # stamped on each commit: the contract's digest as written, and a plan's bundle
                 stamp_source=StampSource(contract_as_written, verified_bundle),
             )

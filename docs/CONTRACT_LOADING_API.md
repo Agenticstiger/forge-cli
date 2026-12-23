@@ -65,9 +65,10 @@ if submitted.unresolved_refs:
 same = submitted.digest == compute_contract_digest(plan["contract"])
 ```
 
-Formatting, comments, key order, quoting, Unicode normal form, an alias beside
-its canonical value (`format: bigquery-table` / `bigquery_table`) and a legacy
-`build:` beside `builds:` do not change the digest. Every other value does.
+Formatting, comments, key order, quoting, an alias beside its canonical value
+(`format: bigquery-table` / `bigquery_table`) and a legacy `build:` beside
+`builds:` do not change the digest. Every other change to a value does, also
+between two Unicode forms of one text.
 
 Compare digests rather than dicts. `loaded.contract` keeps a YAML magic-word
 or numeric key (`on:`, `no:`, `1:` in an open block such as `extensions`) as
@@ -76,8 +77,8 @@ key as a string. The digest coerces keys the same way `plan.json` does.
 
 `loaded.digest` is the digest of the **planned** contract: normalised,
 composed and overlaid. It is not the value `fluid contract digest` prints, and
-not what a federation `upstreamDigest` pins: those hash the file as parsed,
-before any alias rewrite, `$ref` or overlay. The two differ whenever the file
+not what a federation `upstreamDigest` pins: those hash the file with its
+`$ref` fragments resolved, before any alias rewrite or overlay. The two differ whenever the file
 uses one of those, so do not pin `upstreamDigest` from `loaded.digest`.
 
 ### Contract text or a parsed dict, without touching the disk
@@ -183,7 +184,7 @@ A frozen dataclass.
 | `overlay` | `Path \| None` | The overlay file merged for `env` (never set for a bundle). A matching overlay is always applied; one that cannot be is a load error. |
 | `files` | `tuple[Path, ...]` | Every file composed: the source, each `$ref` target in first-read order (text files included), the overlay and its `$ref` targets. |
 | `unresolved_refs` | `tuple[str, ...]` | `$ref` values left in `contract`, in document order: only an in-memory load without `base_dir` of a document that names other files leaves any, or a bundle written by hand. A literal `$ref` key (written `$$ref`) is not listed. |
-| `digest` | `str` (property) | `sha256:<hex>` of the planned contract via `compute_contract_digest`, the plan digest's canonicalisation. Not the `fluid contract digest` / `upstreamDigest` value. Raises `contract_not_serialisable` when JSON cannot represent the contract. |
+| `digest` | `str` (property) | `sha256:<hex>` of the planned contract via `compute_contract_digest`, over canonical JSON with its text as written. Not the `fluid contract digest` / `upstreamDigest` value. Raises `contract_not_serialisable` when JSON cannot represent the contract. |
 
 ### `ContractLoadError`
 

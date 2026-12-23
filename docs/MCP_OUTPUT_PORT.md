@@ -47,7 +47,7 @@ For one `expose` block at a time, the server advertises:
 | Tool | Description |
 |---|---|
 | `describe` | Returns the bound expose's contract — schema, semantic model, QoS, classification, lineage hints, binding location. No engine round-trip. |
-| `sample` | Returns up to `--max-sample-rows` rows. Column-level restrictions from `expose.policy.authz.columnRestrictions` are enforced; restricted columns are dropped. |
+| `sample` | Returns up to `--max-sample-rows` rows. Every column that `expose.policy.authz.columnRestrictions` names is dropped, whatever the restriction's `access`. |
 | `query` | Predeclared semantic query — pick a metric or measure from `expose.semantics`, group by zero or more dimensions, optionally filter on dimension keys. Compiled to parameterised SQL; the LLM never authors raw SQL. The measure column is aliased to the **metric** name when you ask for a metric, so two metrics over one measure stay distinguishable. A grouped result is ordered by the measure descending (then by each grouping key) and reports `truncated: true` when the `LIMIT` clipped it — so "revenue by day" gives you a reproducible top-N, not an arbitrary slice labelled complete. |
 | `query_sql` | **Gated** — only advertised when `--allow-sql` is set. Caller-supplied SQL is checked through the SQL-safety allowlist before execution. |
 
@@ -213,20 +213,31 @@ Every `tools/call` is checked against:
 3. **Sample row cap.** `--max-sample-rows N` (default 100)
    bounds every `sample` call. Asking for more than the cap
    silently returns the cap.
-4. **Column-level masking.** Columns listed in
-   `expose.policy.authz.columnRestrictions` with `access: deny`
-   are dropped from `sample` projections, and **rejected outright**
-   on `query` / `query_sql`. Rejecting rather than dropping is
-   deliberate: the semantic layer aliases its projection, so a
-   measure `{name: avg_balance, agg: avg, expr: account_balance}`
-   would otherwise serve statistics over a denied column under a
+4. **Column restrictions.** Columns that
+   `expose.policy.authz.columnRestrictions` names, in a list or by
+   tag, are dropped from `sample` projections, and **rejected
+   outright** on `query` / `query_sql`. That holds for every client
+   and for `access: deny`, `mask` and `allow` alike: the server reads
+   with its own account and serves neither masked values nor raw ones
+   to the principal an `allow` names. A name of a nested field
+   (`address.city`) restricts its top-level column, and the server
+   does not start on a name whose column cannot be told from
+   `contract.schema`. To serve such a column on purpose, bind a second
+   expose to a table that holds what the clients may read. `describe`
+   and the resources still show the contract's own text about a
+   restricted column, so keep values out of it. Rejecting rather than
+   dropping is deliberate: the semantic layer aliases its projection,
+   so a measure `{name: avg_balance, agg: avg, expr: account_balance}`
+   would otherwise serve statistics over a restricted column under a
    name the drop step never recognises, and `filters:
    {account_balance: 9999.99}` is an inference oracle over the
-   column's values even though it never appears in the projection.
-   The denial applies to a measure's `expr`, a dimension's `expr`,
-   a metric's `filter`, and any caller filter key.
+   column's values even though it never appears in the projection. The
+   refusal applies to a measure's `expr`, a dimension's `expr`, a
+   metric's `filter`, any caller filter key, and the join and date
+   columns of an as-of relationship.
 5. **Privacy masking.** Columns listed in
-   `expose.policy.privacy.masking` are dropped today (Phase 1);
+   `expose.policy.privacy.masking` are dropped today (Phase 1),
+   by the same rule for names as column restrictions;
    Phase 2 emits the engine-specific masking expression so
    masked values flow back hashed / tokenised / encrypted.
 6. **PII / PHI redaction.** Columns marked `sensitivity: pii`
@@ -402,7 +413,7 @@ https://github.com/Agenticstiger/forge-cli/issues with the
 `compiledSql` from the JSON-RPC response.
 
 **`sql references column 'X' which is restricted by …`** — the
-caller's `query_sql` references a column denied by
+caller's `query_sql` references a column named by
 `expose.policy.authz.columnRestrictions` or covered by
 `expose.policy.privacy.masking`. Aliasing (`SELECT email AS x`)
 does NOT bypass the rule by design.

@@ -95,7 +95,7 @@ from fluid_build._net import _hostname_is_private
 # A guarded import that degraded to a raw-text hash would let two peers
 # formatting the same contract differently disagree *silently*, which is
 # exactly the drift ``upstreamDigest`` pinning exists to catch. Safe for
-# the light-CLI cold path — ``plan_digest`` imports stdlib only.
+# the light-CLI cold path: ``plan_digest`` imports no package outside stdlib and fluid_build.
 from fluid_build.forge.core.plan_digest import compute_contract_file_digest
 from fluid_build.util.safe_http import MAX_REMOTE_BYTES
 from fluid_build.util.safe_yaml import MAX_YAML_BYTES, UnsafeYamlError, load_yaml_safe
@@ -801,10 +801,11 @@ def _write_cache(path: Path, payload: Mapping[str, Any]) -> None:
         )
 
 
-#: What a digest in the cache hashes. A cache written before the digest covered ``$ref``
-#: fragments holds root-file digests, which no longer match what a pin is made from.
+#: What a digest in the cache hashes. An older cache holds digests that no longer match what a pin
+#: is made from: of the root file without its ``$ref`` fragments (no format at all), or of the
+#: contract with its text in Unicode NFC (``composed-contract``).
 _CACHE_FORMAT_KEY = "__digest_of"
-_CACHE_FORMAT = "composed-contract"
+_CACHE_FORMAT = "composed-contract-text-as-written"
 
 
 def get_cached_digest(
@@ -817,7 +818,7 @@ def get_cached_digest(
     ``workspace_id``, or ``None`` when the cache is empty / stale."""
     cache = _read_cache(_cache_path(workspace_root, workspace_id))
     if cache.get(_CACHE_FORMAT_KEY) != _CACHE_FORMAT:
-        return None  # made by the algorithm that hashed the root file alone
+        return None  # made by an older algorithm
     return cache.get(f"{product_id}@{version}")
 
 

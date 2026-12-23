@@ -99,7 +99,7 @@ class DuckDBDriver(EngineDriver):
             candidate = Path(path_raw).expanduser().resolve()
             if readable_paths and not _path_is_under(candidate, readable_paths):
                 raise UnsupportedBindingError(
-                    f"binding.location.path {candidate} is outside --readable-paths"
+                    f"binding.location.path {_as_declared(path_raw)} is outside --readable-paths"
                 )
             self._path = candidate
         attach_paths_raw = location.get("attach") or []
@@ -119,7 +119,7 @@ class DuckDBDriver(EngineDriver):
             candidate = Path(db_file_raw).expanduser().resolve()
             if readable_paths and not _path_is_under(candidate, readable_paths):
                 raise UnsupportedBindingError(
-                    f"binding.location.dbFile {candidate} is outside --readable-paths"
+                    f"binding.location.dbFile {_as_declared(db_file_raw)} is outside --readable-paths"
                 )
             self._db_file = candidate
         self._connection = None  # lazy
@@ -381,8 +381,16 @@ class DuckDBDriver(EngineDriver):
             raise UnsupportedBindingError("attach entries must be non-empty strings")
         candidate = Path(item).expanduser().resolve()
         if readable_paths and not _path_is_under(candidate, readable_paths):
-            raise UnsupportedBindingError(f"attach path {candidate} is outside --readable-paths")
+            raise UnsupportedBindingError(
+                f"attach path {_as_declared(item)} is outside --readable-paths"
+            )
         return candidate
+
+
+def _as_declared(path: str) -> str:
+    """``path`` made absolute for a message, as it is spelled: where a link leads is not said
+    about a file that may not be read."""
+    return str(Path.cwd() / Path(path).expanduser())
 
 
 def _path_is_under(target: Path, roots: Tuple[Path, ...]) -> bool:

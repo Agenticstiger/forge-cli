@@ -110,7 +110,11 @@ def seal(
     them. ``plan_fields`` are set in the plan before its digest is computed. Returns the index."""
     import fluid_build
     from fluid_build.cli import _ship_release as ship_release
-    from fluid_build.forge.core.plan_digest import compute_plan_digest
+    from fluid_build.forge.core.plan_digest import (
+        TEXT_DIGEST_FIELD,
+        _text_as_written,
+        compute_plan_digest,
+    )
     from fluid_build.util import release_record
 
     directory.mkdir(parents=True)
@@ -143,6 +147,9 @@ def seal(
             for build_id, files in sorted(trees.items())
         }
     plan.update(plan_fields or {})
+    place, text_digest = _text_as_written(plan)
+    if place is not None:
+        plan[TEXT_DIGEST_FIELD] = text_digest
     plan["planDigest"] = compute_plan_digest(plan)
     (directory / "plan.json").write_text(json.dumps(plan, indent=2, sort_keys=True))
     artifacts = {"digest": bundle_mod.merkle_root({}), "files": {}}

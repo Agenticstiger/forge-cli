@@ -439,10 +439,19 @@ def _emit_set(opts: st.ShipOptions) -> List[str]:
 
 
 def _plan_digests(root: Path) -> Dict[str, str]:
+    from fluid_build.forge.core.plan_digest import PLAN_TEXT_UNBOUND, checked_plan_digest
+
     plan = _read_json(root / st.PLAN_PATH)
     digests = {"bundle_digest": plan.get("bundleDigest"), "plan_digest": plan.get("planDigest")}
     if not all(isinstance(v, str) and v for v in digests.values()):
         raise ReleaseError(f"{st.PLAN_PATH} carries no bundleDigest / planDigest")
+    try:
+        checked_plan_digest(plan)
+    except (TypeError, ValueError, RecursionError) as exc:  # a PlanBindingError is a ValueError
+        why = "its planDigest is not the digest of what it holds. Plan again."
+        if getattr(exc, "kind", None) == PLAN_TEXT_UNBOUND:
+            why = str(exc)
+        raise ReleaseError(f"{st.PLAN_PATH} cannot be sealed: {why}") from None
     return {k: str(v) for k, v in digests.items()}
 
 

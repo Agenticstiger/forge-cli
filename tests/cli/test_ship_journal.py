@@ -32,6 +32,7 @@ import yaml
 from fluid_build.cli import _ship_journal as journal
 from fluid_build.cli import _ship_stages as st
 from fluid_build.cli import ship
+from fluid_build.forge.core.plan_digest import compute_plan_digest
 
 LOG = logging.getLogger("test_ship_journal")
 PRODUCT = "example.journal"
@@ -73,6 +74,12 @@ def _bundle_bytes(seed: str = "one") -> bytes:
     return out.getvalue()
 
 
+def _plan(number: int) -> Dict[str, object]:
+    """The plan the ``number``-th plan stage writes, bound to its digest."""
+    plan: Dict[str, object] = {"number": number, "bundleDigest": "sha256:b"}
+    return {**plan, "planDigest": compute_plan_digest(plan)}
+
+
 class FakeStages:
     """``subprocess.run`` for the stages. ``bundle`` writes a bundle named by
     ``seed``; ``plan`` writes a plan whose digest counts the plans written;
@@ -93,8 +100,7 @@ class FakeStages:
             Path(st.BUNDLE_PATH).write_bytes(_bundle_bytes(self.seed))
         elif stage == "plan":
             self.plans += 1
-            plan = {"bundleDigest": "sha256:b", "planDigest": f"sha256:plan{self.plans}"}
-            Path(st.PLAN_PATH).write_text(json.dumps(plan))
+            Path(st.PLAN_PATH).write_text(json.dumps(_plan(self.plans)))
         elif stage == "apply":
             Path("runtime/apply-report.html").write_text("<p>applied</p>")
         outcome = self.outcome.get(stage, 0)
@@ -173,10 +179,12 @@ def test_every_stage_leaves_started_and_finished_with_receipts(
     assert plan_done["status"] == "passed" and plan_done["exit_code"] == 0
     plan_sha = "sha256:" + hashlib.sha256(Path(st.PLAN_PATH).read_bytes()).hexdigest()
     assert plan_done["receipts"]["files"] == {st.PLAN_PATH: plan_sha}
-    assert plan_done["receipts"]["plan"]["planDigest"] == "sha256:plan1"
+    assert plan_done["receipts"]["plan"]["planDigest"] == _plan(1)["planDigest"]
     apply_started, apply_done = events[5], events[6]
     assert apply_started["side_effects"] is True
-    assert apply_started["plan"]["planDigest"] == "sha256:plan1"  # the plan it is about to run
+    assert (
+        apply_started["plan"]["planDigest"] == _plan(1)["planDigest"]
+    )  # the plan it is about to run
     assert apply_done["receipts"]["tofu_states"] == [
         {"path": ".fluid/iac/aws/x/terraform.tfstate", "lineage": "L-1", "serial": 4}
     ]
@@ -369,7 +377,7 @@ def test_only_the_plan_ship_wrote_since_counts_as_new(work: Path, fake: FakeStag
     fake.outcome["apply"] = 1
     assert _ship(*_TO_APPLY) == 1
     fake.outcome.clear()
-    Path(st.PLAN_PATH).write_text(json.dumps({"planDigest": "sha256:other"}))
+    Path(st.PLAN_PATH).write_text(json.dumps(_plan(99)))
     assert _ship("--stage", "apply") == 1
     old = Path(st.PLAN_PATH).read_text()
     assert _ship("--stage", "plan") == 0
