@@ -52,6 +52,7 @@ from fluid_build.build_runners._deployment_host_policy import (
     ALLOWLIST_ENV as HOST_ALLOWLIST_ENV,
 )
 from fluid_build.build_runners._deployment_host_policy import (
+    BAD_NAME,
     HostVerdict,
     host_verdict,
     is_listed,
@@ -178,6 +179,13 @@ def _catalog_reason(verdict: HostVerdict) -> str:
         return f"its scheme is {verdict.scheme or 'missing'}; it must be http:// or https://"
     if verdict.code == "no-host":
         return "it has no host"
+    if verdict.code == "bad-name":
+        return f"{named} {BAD_NAME}"
+    if verdict.code == "not-pinned":
+        return (
+            f"the connection to host {verdict.host!r} was not pinned to an IP address, so where "
+            "it goes cannot be checked"
+        )
     if verdict.code == "link-local":
         return (
             f"{named} is link-local, unspecified or a known cloud metadata endpoint; "
@@ -566,7 +574,11 @@ def refuse_unless_gateway_allowed(
             "it is link-local, unspecified or a known cloud metadata endpoint, which no "
             "Flink gateway is, and no allowlist entry permits it"
             if verdict.code == "link-local"
-            else "it is not an http or https URL with a host"
+            else (
+                f"its host {BAD_NAME}"
+                if verdict.code == "bad-name"
+                else "it is not an http or https URL with a host"
+            )
         )
         raise FlinkPolicyError(
             what=f"the managed Flink session target would send SQL to {host or url!r}",

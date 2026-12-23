@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+from typing import Optional, Tuple
 
 # CIDR ranges ``ipaddress.is_private`` does NOT flag but which are nonetheless
 # non-routable / not safe to fetch from. Borrowed from requests-hardened
@@ -64,6 +65,24 @@ CLOUD_METADATA_ADDRESSES = frozenset(
 
 # RFC 6052: a well-known NAT64 address carries its IPv4 address in the low 32 bits.
 _NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+
+# RFC 8215: a network picks its own translation prefix inside this one, of any length
+# RFC 6052 allows, so where the IPv4 address sits is not known from the address alone.
+_NAT64_LOCAL_USE = ipaddress.ip_network("64:ff9b:1::/48")
+
+
+def _local_use_nat64_addresses(ip: ipaddress.IPv6Address) -> Tuple[ipaddress.IPv4Address, ...]:
+    """The IPv4 address ``ip`` may carry, for each prefix length of 48 bits or more.
+
+    RFC 6052, section 2.2: bits 64 to 71 are skipped, except after a /96 prefix. An address
+    can hold a metadata address at one length and an ordinary one at another; the caller
+    refuses it, since nothing in it says which length its network uses.
+    """
+    raw = ip.packed
+    return tuple(
+        ipaddress.IPv4Address(four)
+        for four in (raw[6:8] + raw[9:11], raw[7:8] + raw[9:12], raw[9:13], raw[12:16])
+    )
 
 
 def is_public_address(addr: str) -> bool:
@@ -117,6 +136,16 @@ def is_public_address(addr: str) -> bool:
 HOST_SCOPES = ("public", "non_public", "mixed", "unresolved")
 
 
+def parsed_address(value: object) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """``value`` as the IP address it spells, without its zone (IPv6 only), or ``None``.
+    No lookup."""
+    text = str(value)
+    try:
+        return ipaddress.ip_address(text.split("%", 1)[0] if ":" in text else text)
+    except ValueError:
+        return None
+
+
 def hostname_scope(hostname: str) -> str:
     """Which of :data:`HOST_SCOPES` ``hostname`` falls into.
 
@@ -136,7 +165,7 @@ def hostname_scope(hostname: str) -> str:
     """
     try:
         addresses = socket.getaddrinfo(hostname, None)
-    except socket.gaierror:
+    except (socket.gaierror, UnicodeError):  # UnicodeError: no lookup can be made for it
         return "unresolved"
     saw_public = False
     saw_non_public = False
@@ -204,9 +233,9 @@ def _is_metadata_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> b
     """Link-local, unspecified or a named metadata endpoint, seen through IPv6 wrappers.
 
     An IPv4-mapped address (``::ffff:169.254.169.254``) reaches the IPv4
-    address from a dual-stack socket, and a NAT64 one (``64:ff9b::a9fe:a9fe``)
-    reaches it through the gateway, so both are judged by the address they
-    carry. ``is_link_local`` unwraps the mapped form only on interpreters with
+    address from a dual-stack socket, and a NAT64 one (``64:ff9b::a9fe:a9fe``,
+    or the local-use ``64:ff9b:1::/48``) reaches it through the gateway, so
+    each is judged by the address it carries. ``is_link_local`` unwraps the mapped form only on interpreters with
     the CPython backport, so it is not relied on.
     """
     if isinstance(ip, ipaddress.IPv6Address):
@@ -214,6 +243,12 @@ def _is_metadata_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> b
             ip = ip.ipv4_mapped
         elif ip in _NAT64_WELL_KNOWN:
             ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        elif ip in _NAT64_LOCAL_USE:
+            # Not ``is_unspecified``: a reading at the wrong length is often all zeros.
+            return any(
+                four.is_link_local or four in CLOUD_METADATA_ADDRESSES
+                for four in _local_use_nat64_addresses(ip)
+            )
     return ip.is_link_local or ip.is_unspecified or ip in CLOUD_METADATA_ADDRESSES
 
 
