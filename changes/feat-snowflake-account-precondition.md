@@ -7,11 +7,17 @@
   the plan, together with its region and cloud when it names them; an account written as an
   `<organization>-<account>` name is compared with the name the provider is given, before
   `tofu init`, in `fluid plan --tofu`, `fluid apply`, its dry run, an apply of a saved plan and the
-  apply after a build. A mismatch stops the run before anything is created, with a line that
-  names the field and the settings and holds no account.
-- When the provider is given no organization and account name that can be read (the settings hold
-  a locator, or the profile it reads cannot be read safely), one plain line says which field was
-  not checked and why, and the run goes on.
+  apply after a build. A mismatch stops the run before anything is imported or created, with a
+  line that names the field and the settings and holds no account.
+- `tofu import` only warns when a check fails, so when existing objects would be taken over,
+  `fluid apply`, its dry run and `fluid plan --tofu` first plan the data source that holds the
+  account and region checks, and stop there. A region that does not match, like an account, is
+  now refused before any refusal to take over an existing object.
+- A plan that fails the account check reports only that, whatever else failed: `tofu`'s own
+  output of the failure holds the account the session is in, so it is not shown, by `fluid apply`,
+  `fluid plan --tofu` or the refresh plan of `fluid diff`.
+- When the settings and the profile do not hold a readable organization and account name, one
+  plain line says which field was not checked and why, and the run goes on.
 - `fluid validate` refuses an account written in a form Snowflake does not use, two different
   locators (or one locator in two regions) and two different organization-account names.
 
@@ -19,6 +25,6 @@
 
 - A contract whose `binding.location.account` names an account other than the one
   `SNOWFLAKE_ACCOUNT` (or `SNOWFLAKE_ORGANIZATION_NAME` and `SNOWFLAKE_ACCOUNT_NAME`, or the
-  profile) names now stops at the plan. An `app-` prefix in `SNOWFLAKE_ACCOUNT` is read as part
-  of the organization by the provider, so it is another account than the one the contract names
-  without the prefix. `{{ env.SNOWFLAKE_ACCOUNT }}` is always the same account.
+  profile) names now stops at the plan. An `app-` prefix in `SNOWFLAKE_ACCOUNT` is read as the
+  organization name by the provider, so it is another account than the one the contract names
+  without the prefix.

@@ -83,7 +83,6 @@ from .snowflake_region import (
     account_data_key,
     has_template,
     names_a_secret,
-    plan_error_count,
     region_digest_condition,
     region_problem,
 )
@@ -471,7 +470,8 @@ def session_name(env: Mapping[str, str]) -> Optional[Account]:
     """The organization-account name the provider is given: ``env`` (``tofu``'s environment,
     after the plugin's overlay) first, field by field, and the profile the provider reads for
     what ``env`` leaves out (:func:`profile_name`). ``None`` when the name is not known: the
-    settings hold a locator, or the profile cannot be read safely."""
+    settings hold no readable organization and account name, or the profile cannot be read
+    safely."""
     org = str(env.get("SNOWFLAKE_ORGANIZATION_NAME") or "").strip()
     name = str(env.get("SNOWFLAKE_ACCOUNT_NAME") or "").strip()
     if not (org and name):
@@ -499,10 +499,7 @@ def _not_compared_reason(env: Mapping[str, str]) -> str:
         str(env.get("SNOWFLAKE_ORGANIZATION_NAME") or "").strip()
         and str(env.get("SNOWFLAKE_ACCOUNT_NAME") or "").strip()
     ):
-        return (
-            "the Snowflake settings name an account locator, which is not an "
-            "organization-account name"
-        )
+        return "the Snowflake settings do not hold a readable organization and account name"
     try:
         has_profile = _profile_path(env).expanduser().is_file()
     except (OSError, RuntimeError):
@@ -552,10 +549,10 @@ _FAILURE_RE = re.compile(
 
 
 def explain_account_failure(output: str) -> Optional[UnsupportedBindingError]:
-    """One clean line for a plan that failed the account check and reported no other error.
-    ``None`` for any other output, and when the plan reported other errors too: the whole output
-    is shown then, the account error with it."""
-    if _FAILURE_RE.search(output or "") is None or plan_error_count(output) > 1:
+    """One clean line for a plan that failed the account check, whatever else it reported, else
+    ``None``. The other results were read from the wrong account, and ``tofu``'s own output of
+    this failure holds the account of the session (``self.account``), so none of it is shown."""
+    if _FAILURE_RE.search(output or "") is None:
         return None
     return _refusal(
         "the contract declares a binding.location.account, but the Snowflake session is "

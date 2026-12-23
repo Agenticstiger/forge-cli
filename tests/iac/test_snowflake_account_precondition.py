@@ -317,10 +317,32 @@ def test_the_plan_failure_is_found_wrapped_and_in_json() -> None:
     assert snowflake_account.explain_account_failure(as_json) is not None
 
 
-def test_another_error_beside_it_shows_the_whole_output() -> None:
-    other = "The contract declares binding.location.region AWS_EU_CENTRAL_1, but the Snowflake"
-    assert snowflake_account.explain_account_failure(_human(_ACCOUNT_MESSAGE, other)) is None
-    assert snowflake_account.explain_account_failure(_human(_ACCOUNT_MESSAGE, "boom")) is None
+@pytest.mark.parametrize(
+    "other",
+    [
+        "The contract declares binding.location.region AWS_EU_CENTRAL_1, but the Snowflake",
+        "boom",
+    ],
+    ids=["region-check", "another-error"],
+)
+def test_it_answers_whatever_else_failed_and_shows_none_of_the_output(other: str) -> None:
+    """``tofu``'s output of a failed account check holds the account of the session, in the
+    values of the diagnostic, so none of it may be what the user is shown."""
+    values = {"traversal": "self.account", "statement": 'is "DEVLOC99"'}
+    errors = [
+        {
+            "@level": "error",
+            "diagnostic": {"severity": "error", "detail": detail, "snippet": {"values": found}},
+        }
+        for detail, found in ((_ACCOUNT_MESSAGE, [values]), (other, []))
+    ]
+    output = "\n".join(json.dumps(error, separators=(",", ":")) for error in errors)
+
+    refusal = SnowflakeIacPlugin().explain_plan_failure(output, {}, [])
+
+    assert refusal is not None and refusal.kind == "snowflake-account"
+    shown = str(refusal) + " ".join(refusal.remediation)
+    assert "DEVLOC99" not in shown and "DEVLOC99" in output
 
 
 @pytest.mark.parametrize(

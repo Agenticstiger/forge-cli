@@ -360,8 +360,8 @@ def test_another_account_written_in_the_settings_is_refused(
 @pytest.mark.parametrize(
     "written, reason",
     [
-        ("xy12345.eu-central-1", "which is not an organization-account name"),
-        ("xy12345.eu-central-2.aws", "which is not an organization-account name"),
+        ("xy12345.eu-central-1", "do not hold a readable organization and account name"),
+        ("xy12345.eu-central-2.aws", "do not hold a readable organization and account name"),
         ("xy12345", "is given no organization and account name"),
     ],
 )

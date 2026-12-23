@@ -3619,6 +3619,9 @@ def _adopt_existing(
     for any reason but "no such object" stops the apply, since the object may
     exist and the plan would then show its replacement as a plain create.
 
+    Before the first import, the plugin's checks of the session run
+    (:func:`_check_session_before_import`).
+
     Each import is appended to ``held``, which the caller hands back when the run
     does not apply (:func:`_imports_kept_only_by_an_apply`). Returns what it imported,
     each an ``ImportBlock`` with its id resolved, for ``fluid plan --tofu`` to render as
@@ -3629,10 +3632,11 @@ def _adopt_existing(
         return []
     strict = bool(getattr(plugin, "strict_adoption", False))
     in_state = set(runner.tofu_state_list(workdir, env=env))
+    pending = [block for block in candidates if block.to not in in_state]
+    if pending:
+        _check_session_before_import(plugin, contract, workdir, env)
     adopted: List[Any] = []
-    for block in candidates:
-        if block.to in in_state:
-            continue
+    for block in pending:
         import_id = _import_id(block, workdir, env)
         if import_id is None:
             continue
@@ -3655,6 +3659,28 @@ def _adopt_existing(
     if adopted:
         cprint(f"  brownfield:  adopted {len(adopted)} pre-existing resource(s) into state")
     return adopted
+
+
+def _check_session_before_import(
+    plugin: Any, contract: Mapping[str, Any], workdir: str, env: Mapping[str, str]
+) -> None:
+    """Fail on the module's checks of the session before anything is imported.
+
+    ``tofu import`` reports a data source's failed postcondition as a warning and goes on, so a
+    session on another account would take over an object that is not the contract's, or have
+    the run say the object needs a flag or a comment. ``tofu plan`` fails on it. Optional plugin
+    capability ``session_check_targets(contract)``: the data sources that hold those checks.
+    The failure is reported as the plan's (:func:`_plan_failure`).
+    """
+    targets_of = getattr(plugin, "session_check_targets", None)
+    if not callable(targets_of):
+        return
+    targets = list(targets_of(contract))
+    if not targets:
+        return
+    checked = runner.tofu_plan_check(workdir, env=env, targets=targets)
+    if not checked.ok:
+        raise _plan_failure(plugin, contract, checked, workdir, env)
 
 
 def _import_id(block: Any, workdir: str, env: Mapping[str, str]) -> Optional[str]:

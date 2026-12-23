@@ -538,12 +538,6 @@ def _error_count(output: str) -> int:
     return len(_JSON_ERROR_RE.findall(output)) + len(_HUMAN_ERROR_RE.findall(output))
 
 
-def plan_error_count(output: str) -> int:
-    """The number of errors a plan's output reports (``-json`` diagnostics, or human ``Error:``
-    headings), for an explainer that answers only when its check is the plan's only error."""
-    return _error_count(output or "")
-
-
 def region_digest_condition(declared: str) -> str:
     """The OpenTofu expression over ``self.region`` that holds when the account is in
     ``declared``, with no text of ``declared`` in it (:func:`_digest_condition`). Raises a
@@ -595,7 +589,6 @@ __all__ = [
     "is_known_region",
     "merge_data",
     "names_a_secret",
-    "plan_error_count",
     "region_digest_condition",
     "region_findings",
     "region_notices",

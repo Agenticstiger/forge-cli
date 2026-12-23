@@ -601,6 +601,18 @@ class SnowflakeIacPlugin:
             snowflake_retention.kind_reads(contract),
         )
 
+    def session_check_targets(self, contract: Mapping[str, Any]) -> List[str]:
+        """The data sources whose postconditions check the session's account and region
+        (:meth:`emit_data`). The engine plans them before it imports anything, as
+        ``tofu import`` only warns when one fails."""
+        from . import snowflake_account
+        from .snowflake_region import emit_account_data, merge_data
+
+        data = merge_data(
+            emit_account_data(contract), snowflake_account.emit_account_data(contract)
+        )
+        return sorted(f"data.{kind}.{name}" for kind, blocks in data.items() for name in blocks)
+
     def credential_env(self, env: Mapping[str, str]) -> Dict[str, str]:
         """Bridge forge-cli's ``SNOWFLAKE_ACCOUNT`` to the v2 provider env.
 
@@ -1021,8 +1033,10 @@ class SnowflakeIacPlugin:
         answer is returned. The region check (``snowflake_region.py``) is the first, the role
         check (:func:`snowflake_governance.missing_role_failure`) the second and the column
         guard (``snowflake_columns.py``) the third and the account check
-        (``snowflake_account.py``) the fourth. Each answers only when its check is the
-        plan's only error, so a plan that failed two of them is shown whole."""
+        (``snowflake_account.py``) the fourth. The first three answer only when their check is
+        the plan's only error, so a plan that failed two of them is shown whole. The account
+        check answers whenever it failed: the rest was read from the wrong account, and the raw
+        output of its failure holds the account of the session."""
         from . import snowflake_account
         from .snowflake_region import explain_region_failure
 

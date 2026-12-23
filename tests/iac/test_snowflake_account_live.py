@@ -19,6 +19,7 @@ Gated like the rest of the live suite (``tofu``, Snowflake credentials and
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import subprocess
 import sys
@@ -181,6 +182,46 @@ def test_another_locator_stops_the_plan_and_makes_nothing(
     # The refusal names the field and the settings, never an account.
     assert other.lower() not in output.lower(), output[-3000:]
     assert facts["locator"].lower() not in output.lower(), output[-3000:]
+    assert not sf_exists(sf_connection, "DATABASES", database)
+
+
+def test_another_locator_is_refused_for_the_account_when_the_database_exists(
+    shelf_db, sf_connection
+) -> None:
+    """``tofu import`` only warns when the account check fails, so the check has to run first:
+    a database made by hand, which the run would have to adopt, is not what it reports, and the
+    state stays empty."""
+    database, workdir = shelf_db
+    with contextlib.closing(sf_connection.cursor()) as cur:
+        cur.execute(f'CREATE DATABASE "{database}"')
+    other = _another(_facts(sf_connection)["locator"])
+    run = _apply(workdir, _contract(database, [other]))
+    output = " ".join((run.stdout + run.stderr).split())
+    assert run.returncode != 0, output[-3000:]
+    assert "connected to a different account" in output, output[-3000:]
+    assert "--adopt-tables" not in output and "SET COMMENT" not in output, output[-3000:]
+    assert list(workdir.rglob("main.tf.json")), "the run wrote no module"
+    held = [
+        resource
+        for path in workdir.rglob("terraform.tfstate*")
+        for resource in json.loads(path.read_text(encoding="utf-8")).get("resources") or []
+    ]
+    assert held == [], [resource.get("type") for resource in held]
+
+
+def test_another_locator_and_region_show_no_account_of_the_session(shelf_db, sf_connection) -> None:
+    """Both checks fail, and ``tofu``'s own output of that holds the session's account: the run
+    says it is another account and prints none of it."""
+    database, workdir = shelf_db
+    facts = _facts(sf_connection)
+    contract = _contract(database, [_another(facts["locator"])])
+    region = "us-west-2" if "EU_CENTRAL_1" in facts["region"].upper() else "eu-central-1"
+    contract["exposes"][0]["binding"]["location"]["region"] = region
+    run = _apply(workdir, contract)
+    output = run.stdout + run.stderr
+    assert run.returncode != 0, output[-3000:]
+    assert "connected to a different account" in " ".join(output.split()), output[-3000:]
+    assert facts["locator"].lower() not in output.lower()
     assert not sf_exists(sf_connection, "DATABASES", database)
 
 
