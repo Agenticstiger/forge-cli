@@ -38,7 +38,9 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import copy
 import logging
+import os
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
@@ -77,17 +79,65 @@ _APPLIED_RELEASE: contextvars.ContextVar[Optional[AppliedRelease]] = contextvars
 )
 
 
+@dataclass(frozen=True)
+class AppliedPlan:
+    """The ``plan.json`` the running ``fluid apply`` accepted."""
+
+    #: Its path as given, made absolute. No link in it is followed.
+    path: str
+    #: The folder the file was in when it was accepted, links followed.
+    folder: Path
+    #: The plan as it was checked. Nothing changes it: a reader gets a copy.
+    plan: Mapping[str, Any]
+
+
+#: The plan the running ``fluid apply`` accepted, or ``None``. Set by :func:`note_applied_plan`,
+#: only inside :func:`applied_bundle_scope`.
+_APPLIED_PLAN: contextvars.ContextVar[Optional[AppliedPlan]] = contextvars.ContextVar(
+    "fluid_applied_plan", default=None
+)
+
+
 @contextlib.contextmanager
 def applied_bundle_scope() -> Iterator[None]:
-    """One ``fluid apply`` run: no verified bundle and no release at its start, none after it
-    returns."""
+    """One ``fluid apply`` run: no accepted plan, no verified bundle and no release at its start,
+    none after it returns."""
     token = _APPLIED_BUNDLE.set(None)
     release_token = _APPLIED_RELEASE.set(None)
+    plan_token = _APPLIED_PLAN.set(None)
     try:
         yield
     finally:
+        _APPLIED_PLAN.reset(plan_token)
         _APPLIED_RELEASE.reset(release_token)
         _APPLIED_BUNDLE.reset(token)
+
+
+def note_applied_plan(path: str | Path, folder: Path, plan: Mapping[str, Any]) -> None:
+    """The plan this apply has just accepted, and the folder its file was in."""
+    _APPLIED_PLAN.set(AppliedPlan(os.path.abspath(path), folder, copy.deepcopy(dict(plan))))
+
+
+def applied_plan(path: Any) -> Optional[Dict[str, Any]]:
+    """A copy of the plan the running ``fluid apply`` accepted when ``path`` names its file, else
+    ``None``. A reader that needs the plan of the run asks here before it opens the file, so what
+    is at that path by then does not matter."""
+    applied = _applied_plan_at(path)
+    return copy.deepcopy(dict(applied.plan)) if applied is not None else None
+
+
+def applied_input_folder(path: Any) -> Path:
+    """The folder of what ``fluid apply`` was given: for the plan it accepted, the folder that
+    file was in then, else the folder ``path`` is in now."""
+    applied = _applied_plan_at(path)
+    return applied.folder if applied is not None else Path(path).resolve().parent
+
+
+def _applied_plan_at(path: Any) -> Optional[AppliedPlan]:
+    applied = _APPLIED_PLAN.get()
+    if applied is None or not path or os.path.abspath(str(path)) != applied.path:
+        return None
+    return applied
 
 
 def note_applied_bundle(bundle: Path) -> None:
@@ -562,7 +612,7 @@ def source_contract_dir(
     resolved, why = resolve_source_contract(path, plan_data=plan_data)
     if resolved is not None:
         return resolved.parent
-    fallback = Path(path).resolve().parent
+    fallback = applied_input_folder(path)
     (logger or logging.getLogger("fluid.loader")).warning(
         "source_contract_unresolved: %s %s; relative binding paths are anchored at %s "
         "instead. Re-create it with the current `fluid bundle` / `fluid plan` from its "

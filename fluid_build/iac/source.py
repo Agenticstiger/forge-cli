@@ -45,18 +45,21 @@ def source_contract_file(path: Any) -> Optional[Path]:
     """The contract file a command was given: ``path`` itself, or the source contract
     a bundle or a ``plan.json`` records (``_contract_loader.resolve_source_contract``),
     so a relative ``repository`` resolves as the dbt runner resolves it. ``None``
-    when ``path`` is empty or its recorded source no longer resolves."""
+    when ``path`` is empty or its recorded source no longer resolves. For the plan a
+    running ``fluid apply`` accepted, what that plan records."""
     if not path:
         return None
-    from fluid_build._contract_loader import resolve_source_contract
+    from fluid_build._contract_loader import applied_plan, resolve_source_contract
 
     file = Path(str(path))
     plan_data = None
     if file.suffix.lower() == ".json":
-        try:
-            loaded = json.loads(file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            loaded = None
+        loaded: Any = applied_plan(file)
+        if loaded is None:
+            try:
+                loaded = json.loads(file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                loaded = None
         if isinstance(loaded, dict) and "contract_metadata" in loaded:
             plan_data = loaded
     resolved, _why = resolve_source_contract(file, plan_data=plan_data)

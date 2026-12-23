@@ -35,6 +35,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from fluid_build._contract_loader import applied_plan
 from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.iac import build_module, data_dir, get_iac_plugin, runner, target_identity
 from fluid_build.iac.backend import (
@@ -3227,9 +3228,10 @@ def _verify_plan_binding_for_opentofu(args, logger: logging.Logger) -> Optional[
     Honours ``--no-verify-plan-binding`` (logged at WARNING). Plans
     without a ``planDigest`` are treated as tamper signals.
 
-    Returns the plan as read (``None`` for a contract input), so the saved
-    OpenTofu plan it may bind is looked up in the same copy
-    (:func:`_bound_tofu_plan`).
+    Returns the plan (``None`` for a contract input), so the saved OpenTofu plan
+    it may bind is looked up in the same copy (:func:`_bound_tofu_plan`). Inside
+    ``fluid apply`` it is the plan the run accepted
+    (``_contract_loader.applied_plan``) and the file is not opened.
     """
     src = str(getattr(args, "contract", "") or "")
     if not src.endswith(".json"):
@@ -3242,15 +3244,17 @@ def _verify_plan_binding_for_opentofu(args, logger: logging.Logger) -> Optional[
             "against a changed or stale plan. Make sure this is recorded "
             "in the change log."
         )
-    try:
-        with open(src, encoding="utf-8") as handle:
-            plan_data = json.load(handle)
-    except (OSError, json.JSONDecodeError) as exc:
-        raise CLIError(
-            1,
-            "opentofu_engine_plan_unreadable",
-            {"error": f"{src}: {exc}"},
-        )
+    plan_data: Any = applied_plan(src)
+    if plan_data is None:
+        try:
+            with open(src, encoding="utf-8") as handle:
+                plan_data = json.load(handle)
+        except (OSError, json.JSONDecodeError) as exc:
+            raise CLIError(
+                1,
+                "opentofu_engine_plan_unreadable",
+                {"error": f"{src}: {exc}"},
+            )
     if not isinstance(plan_data, dict):
         raise CLIError(
             1, "opentofu_engine_plan_unreadable", {"error": f"{src}: root is not an object"}
@@ -3302,8 +3306,10 @@ def _load_contract(
         return resolved
     src = str(args.contract)
     if src.endswith(".json"):
-        with open(src, encoding="utf-8") as handle:
-            plan = json.load(handle)
+        plan: Any = applied_plan(src)
+        if plan is None:
+            with open(src, encoding="utf-8") as handle:
+                plan = json.load(handle)
         contract = plan.get("contract") if isinstance(plan, dict) else None
         if not contract:
             raise CLIError(
