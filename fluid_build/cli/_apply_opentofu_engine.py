@@ -263,7 +263,13 @@ def _apply_via_opentofu(
         )
         _record_planned(eng, changes, dry_run)
         destroyed, updated = _review_plan(
-            eng, args, logger, changes, runner.planned_removals(plan), shown=shown
+            eng,
+            args,
+            logger,
+            changes,
+            runner.planned_removals(plan),
+            shown=shown,
+            after_build=redeclare,
         )
         if dry_run:
             _preview_outside_opentofu(eng, logger, destroyed, changes)
@@ -694,6 +700,7 @@ def _review_plan(
     enforce: bool = True,
     shown: Any = _UNREAD,
     recorded: Optional[List[str]] = None,
+    after_build: bool = False,
 ) -> Tuple[List[Dict[str, Any]], List[Any]]:
     """What the saved plan in the workdir does beyond its counts, then the data-loss gate.
 
@@ -701,6 +708,7 @@ def _review_plan(
     updates of live Iceberg tables the run may make (``_apply_table_hold.review``;
     ``recorded``: those a saved plan's record names). With ``enforce=False`` (``fluid plan
     --tofu``) the gates only say what the apply will refuse: the flags belong to the apply.
+    ``after_build``: the apply that follows a build (:func:`apply_again_after_build`).
     """
     # Revoking a grant destroys a member resource and loses no data: only the
     # removals of data-bearing resources reach the data-loss gate.
@@ -740,14 +748,48 @@ def _review_plan(
     updated = _table_hold.review(
         eng.plugin, eng.module, shown, args, changes, recorded=recorded, enforce=enforce
     )
+    # Before the gates a flag passes: no flag makes this apply work. What it says instead of
+    # stopping comes once every gate has let the apply on.
+    said = _review_new_columns(eng, changes, shown, enforce=enforce, after_build=after_build)
     if not enforce:
+        if said:
+            cprint_literal(said)
         _say_data_loss_ahead(data_changes, lost_in_place)
         policy_removal.stop_for_policy_removal(args, logger, removed_policies, enforce=False)
         return [], updated
     _enforce_gates(
         args, logger, eng.provider, changes, data_changes, lost_in_place, removed_policies
     )
+    if said:
+        cprint_literal(said)
     return _planned_destroys(eng.plugin, changes, eng.workdir, eng.env), updated
+
+
+def _review_new_columns(
+    eng: _Engine, changes: Mapping[str, int], shown: Any, *, enforce: bool, after_build: bool
+) -> str:
+    """Stop for a declared column its table does not have yet and something the plan creates
+    reads (``_apply_new_columns``), from the plugin's optional ``plan_unbuilt_columns``. Returns
+    what to print when the apply goes on, ``""`` when there is nothing to say. A check that
+    cannot be made never holds an apply back, which may be the one that protects a table a build
+    made again: it is said, and what the apply meets is the cloud's own error."""
+    find = getattr(eng.plugin, "plan_unbuilt_columns", None)
+    if not callable(find) or not int(changes.get("add", 0)):
+        return ""
+    if shown is _UNREAD:
+        shown = runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
+    cannot = "so a declared column its table does not have yet cannot be ruled out"
+    if shown is None:
+        return f"  the saved plan could not be read back, {cannot}"
+    try:
+        lines, protected = find(shown, eng.contract)
+    except Exception as exc:  # noqa: BLE001 - the check is not the apply: said, never a stop
+        return f"  the plan's new columns could not be checked ({type(exc).__name__}), {cannot}"
+    if not lines:
+        return ""
+    from . import _apply_new_columns
+
+    return _apply_new_columns.review(lines, protected, enforce=enforce, after_build=after_build)
 
 
 def _enforce_gates(

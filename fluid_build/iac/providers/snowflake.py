@@ -876,6 +876,24 @@ class SnowflakeIacPlugin:
 
         return plan_policy_removals(plan, contract)
 
+    def plan_unbuilt_columns(
+        self, plan: Mapping[str, Any], contract: Mapping[str, Any]
+    ) -> Tuple[List[str], List[str]]:
+        """The declared columns a table does not have yet and a semantic view or a data metric
+        function the saved plan creates reads, and the tables the plan puts a mask or a row
+        filter back on (``snowflake_new_columns``). Its module is read only for a plan that creates
+        such a reader."""
+        if not any(
+            isinstance(entry, Mapping)
+            and entry.get("type") in ("snowflake_semantic_view", "snowflake_execute")
+            and "create" in ((entry.get("change") or {}).get("actions") or [])
+            for entry in plan.get("resource_changes") or []
+        ):
+            return [], []
+        from .snowflake_new_columns import plan_unbuilt_columns
+
+        return plan_unbuilt_columns(plan, contract)
+
     def plan_notices(self, contract: Mapping[str, Any]) -> List[str]:
         """What a product with no schema of its own is told: its labels and classification
         are not applied as Snowflake tags there; a declared region the region tables do not
