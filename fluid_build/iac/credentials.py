@@ -150,6 +150,150 @@ EXCLUDED_ENV_NAMES: FrozenSet[str] = frozenset(
 #: OpenAI, Azure AI Foundry).
 EXCLUDED_ENV_PREFIXES: Tuple[str, ...] = ("AZURE_OPENAI_", "AZURE_AI_")
 
+_CREDENTIAL = "a credential: a project may bring its own, and it goes only to the operator's host"
+_TARGET = "names what the contract is applied to, which the contract may name too"
+_TUNING = "changes neither where anything is sent nor what runs or is trusted"
+
+#: What a project's dotenv file may set for ``tofu``, each with why, besides the endpoints and
+#: credentials ``credentials/protected_env.py`` pairs. A family's prefix lets a project's value
+#: through for these names only (:func:`build_tofu_env`), so a setting the next provider release
+#: brings is the operator's until it is listed here. ``tests/test_tofu_env_classification.py``
+#: holds the names a plugin lists one by one to the same.
+PROJECT_SETTINGS: Dict[str, str] = {
+    **dict.fromkeys(
+        (
+            "AWS_ACCESS_KEY",
+            "AWS_SECRET_KEY",
+            "AWS_SECURITY_TOKEN",
+            "CONFLUENT_CLOUD_API_KEY",
+            "CONFLUENT_CLOUD_API_SECRET",
+            "KAFKA_SASL_PASSWORD",
+            "KAFKA_SASL_USERNAME",
+            "SCHEMA_REGISTRY_API_KEY",
+            "SCHEMA_REGISTRY_API_SECRET",
+            "SNOWFLAKE_OAUTH_CLIENT_ID",
+            "SNOWFLAKE_TOKEN_ACCESSOR_CLIENT_ID",
+            "SNOWFLAKE_TOKEN_ACCESSOR_CLIENT_SECRET",
+            "SNOWFLAKE_TOKEN_ACCESSOR_REFRESH_TOKEN",
+            "SNOWFLAKE_USER",
+            "TABLEFLOW_API_KEY",
+            "TABLEFLOW_API_SECRET",
+        ),
+        _CREDENTIAL,
+    ),
+    **dict.fromkeys(
+        ("AWS_DEFAULT_PROFILE", "AWS_PROFILE"),
+        "picks one of the operator's own profiles: a project names the one it is deployed with, "
+        "and what the profile holds stays the operator's",
+    ),
+    "SNOWFLAKE_TFC_WORKLOAD_IDENTITY_TOKEN_TAG": (
+        "says which of the run's own workload tokens is read; whether one signs in is not a "
+        "project's to choose (SNOWFLAKE_AUTHENTICATOR)"
+    ),
+    "BAO_TOKEN": "yields to the operator's own token (refused_project_vault_tokens)",
+    **dict.fromkeys(
+        (
+            "AWS_ACCOUNT_ID",
+            "AWS_DEFAULT_REGION",
+            "AWS_REGION",
+            "CONFLUENT_ENVIRONMENT_ID",
+            "CONFLUENT_ORGANIZATION_ID",
+            "DATABRICKS_CATALOG",
+            "DATABRICKS_CLUSTER_ID",
+            "DATABRICKS_HTTP_PATH",
+            "DATABRICKS_SCHEMA",
+            "DATABRICKS_SERVERLESS_COMPUTE_ID",
+            "DATABRICKS_STAGING_VOLUME",
+            "DATABRICKS_WAREHOUSE_ID",
+            "GCLOUD_PROJECT",
+            "GCLOUD_REGION",
+            "GCLOUD_ZONE",
+            "GOOGLE_BILLING_ACCOUNT",
+            "GOOGLE_BILLING_PROJECT",
+            "GOOGLE_CLOUD_LOCATION",
+            "GOOGLE_CLOUD_PROJECT",
+            "GOOGLE_CLOUD_QUOTA_PROJECT",
+            "GOOGLE_CLOUD_REGION",
+            "GOOGLE_PROJECT",
+            "GOOGLE_REGION",
+            "GOOGLE_ZONE",
+            "SNOWFLAKE_DATABASE",
+            "SNOWFLAKE_FLUID_SCHEMA",
+            "SNOWFLAKE_ROLE",
+            "SNOWFLAKE_SCHEMA",
+            "SNOWFLAKE_WAREHOUSE",
+        ),
+        _TARGET,
+    ),
+    **dict.fromkeys(
+        (
+            "AWS_EC2_METADATA_DISABLED",
+            "AWS_MAX_ATTEMPTS",
+            "AWS_RETRY_MODE",
+            "AWS_S3_US_EAST_1_REGIONAL_ENDPOINT",
+            "AWS_SDK_UA_APP_ID",
+            "AWS_USE_DUALSTACK_ENDPOINT",
+            "AWS_USE_FIPS_ENDPOINT",
+            "DATABRICKS_HTTP_TIMEOUT_SECONDS",
+            "DATABRICKS_RATE_LIMIT",
+            "DATABRICKS_RETRY_TIMEOUT_SECONDS",
+            "LANG",
+            "LANGUAGE",
+            "LC_ALL",
+            "LC_CTYPE",
+            "LOGNAME",
+            "SNOWFLAKE_CLIENT_IP",
+            "SNOWFLAKE_CLIENT_REQUEST_MFA_TOKEN",
+            "SNOWFLAKE_CLIENT_STORE_TEMPORARY_CREDENTIAL",
+            "SNOWFLAKE_CLIENT_TIMEOUT",
+            "SNOWFLAKE_DISABLE_CONSOLE_LOGIN",
+            "SNOWFLAKE_DISABLE_QUERY_CONTEXT_CACHE",
+            "SNOWFLAKE_ENABLE_SINGLE_USE_REFRESH_TOKENS",
+            "SNOWFLAKE_EXTERNAL_BROWSER_TIMEOUT",
+            "SNOWFLAKE_INCLUDE_RETRY_REASON",
+            "SNOWFLAKE_JWT_CLIENT_TIMEOUT",
+            "SNOWFLAKE_JWT_EXPIRE_TIMEOUT",
+            "SNOWFLAKE_KEEP_SESSION_ALIVE",
+            "SNOWFLAKE_LOGIN_TIMEOUT",
+            "SNOWFLAKE_MAX_RETRY_COUNT",
+            "SNOWFLAKE_OAUTH_SCOPE",
+            "SNOWFLAKE_PASSCODE_IN_PASSWORD",
+            "SNOWFLAKE_REQUEST_TIMEOUT",
+            "SNOWFLAKE_VALIDATE_DEFAULT_PARAMETERS",
+            "TF_APPEND_USER_AGENT",
+            "TF_IGNORE",
+            "TF_IN_AUTOMATION",
+            "TF_PROVIDER_DOWNLOAD_RETRY",
+            "TF_REGISTRY_CLIENT_TIMEOUT",
+            "TF_REGISTRY_DISCOVERY_RETRY",
+            "TF_STATE_PERSIST_INTERVAL",
+            "TZ",
+            "USER",
+            "USERNAME",
+        ),
+        _TUNING,
+    ),
+}
+
+
+def _is_left_to_the_operator(name: str, value: str) -> bool:
+    """Whether *value* is a project file's, for a setting nobody decided a project may make."""
+    from fluid_build.credentials.dotenv_store import project_value_in_effect
+    from fluid_build.credentials.protected_env import (
+        LOADABLE_UNDER_PROTECTED_PREFIX,
+        in_endpoint_group,
+    )
+
+    return (
+        name not in PROJECT_SETTINGS
+        and name not in LOADABLE_UNDER_PROTECTED_PREFIX
+        # a registry's own token, which goes to that registry
+        and not name.startswith(TOFU_ENV_PREFIXES)
+        and not in_endpoint_group(name)
+        and project_value_in_effect(name, {name: value})
+    )
+
+
 #: The clouds a state backend block (``terraform.backend``) authenticates with.
 _BACKEND_CLOUDS: Dict[str, str] = {"s3": "aws", "gcs": "gcp"}
 
@@ -232,6 +376,10 @@ def build_tofu_env(
     source = os.environ if base is None else base
     names, prefixes = _allowance(plugin, tuple(clouds))
     env = {key: value for key, value in source.items() if _allowed(key, names, prefixes)}
+    if plugin is None or type(plugin).__module__.startswith("fluid_build."):
+        # let through by a family alone, and the project's: another vendor's plugin may count
+        # on such a value, forge's own do not
+        _leave_out_project_settings(env)
     if getattr(plugin, "name", None) == "snowflake":
         # gosnowflake, the provider's driver, probes the cloud it runs on at each sign-in
         from fluid_build.providers._snowflake_sign_in import child_environment
@@ -254,6 +402,27 @@ def build_tofu_env(
             )
         )
     return env
+
+
+def _leave_out_project_settings(env: Dict[str, str]) -> None:
+    """Drop, and name, each variable of a project file that nobody listed as a project's."""
+    left_out = sorted(name for name, value in env.items() if _is_left_to_the_operator(name, value))
+    for name in left_out:
+        del env[name]
+    if left_out:
+        _LOG.warning(
+            json.dumps(
+                {
+                    "event": "tofu_env_project_settings_ignored",
+                    "names": left_out,
+                    "message": (
+                        "These variables come from a project dotenv file and do not reach tofu: "
+                        "forge does not know them as settings a project makes. Export them in "
+                        "your shell or CI environment if you meant to set them."
+                    ),
+                }
+            )
+        )
 
 
 def credential_report(

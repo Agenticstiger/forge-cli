@@ -59,6 +59,7 @@ credentials, which is what they are for. They may not carry a setting that:
   ``FLUID_RUNNER_HOST_OVERRIDE``, ``FLUID_PUBLIC_REGISTRY``,
   ``FLUID_*_MCP`` opt-ins, ``DMM_API_URL``, ``DATAHUB_GMS_HOST``,
   ``OPENLINEAGE_URL``, ``OTEL_EXPORTER_OTLP_*ENDPOINT``, ``AWS_ENDPOINT_URL*``,
+  ``AWS_S3_ENDPOINT`` and its kind,
   ``VAULT_ADDR``, ``OLLAMA_HOST``, every endpoint variable a catalog backend
   reads (``DATAHUB_GMS_URL``, ``OPENMETADATA_SERVER_URL`` ...), and
   ``SNOWFLAKE_OAUTH_TOKEN_REQUEST_URL``, ``BIGQUERY_EMULATOR_HOST`` ...), dbt's
@@ -153,8 +154,10 @@ read from the CLI's environment at all (:data:`NOT_PROCESS_ENV`). A new
 ``_HOME``, ``_BACKEND``, ``_PROXIES``, ``_MCP``, ``_COMMAND``, ``_ARGS``,
 ``_MCP_ENV`` or ``_EXECUTABLE``, or contains ``_ALLOW_``,
 ``_TRUSTED_``, ``_AUTH_MODE``, ``_JWT_`` or ``_INSECURE``, is protected
-without being listed, so a forgotten entry fails closed. The completeness test
-exists because a name that decides what a project may do must never come from
+without being listed, so a forgotten entry fails closed. Every variable a
+``tofu`` run is given, and every one ``iac/`` reads, is classified too
+(``tests/test_tofu_env_classification.py``). The completeness tests
+exist because a name that decides what a project may do must never come from
 the project. mise's GHSA-436v-8fw5-4mj8 (CVE-2026-35533) is that bug: a
 project ``.mise.toml`` set trust-control settings that mise read before its
 trust check (``trusted_config_paths``, or ``yes`` / ``ci``, which auto-approve
@@ -200,6 +203,7 @@ __all__ = [
     "PROTECTED_ENV_PREFIXES",
     "UNLISTED_LLM_ENDPOINTS",
     "VAULT_TOKEN_NAMES",
+    "in_endpoint_group",
     "is_protected_env_key",
     "operator_vault_token_file",
     "refused_project_vault_tokens",
@@ -434,14 +438,15 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "SCHEMA_REGISTRY_ID",
         # The kafka OpenTofu plugin's brokers and how it trusts them (iac/providers/kafka.py):
         # tofu sends the operator's KAFKA_SASL_USERNAME/PASSWORD to the brokers named here, so
-        # a project's .env may not move them, turn TLS off, skip its verification or swap the
-        # authority that vouches for them.
+        # a project's .env may not move them, turn TLS off, skip its verification, swap the
+        # authority that vouches for them or half of the client certificate forge signs in with.
         "KAFKA_BOOTSTRAP_SERVERS",
         "KAFKA_ENABLE_TLS",
         "KAFKA_SASL_MECHANISM",
         "KAFKA_SKIP_VERIFY",
         "KAFKA_CA_CERT",
         "KAFKA_CLIENT_CERT",
+        "KAFKA_CLIENT_KEY",
         "OPENLINEAGE_URL",
         "OPENLINEAGE_ENDPOINT",
         "OTEL_EXPORTER_OTLP_ENDPOINT",
@@ -449,6 +454,13 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
         "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
         "AWS_ENDPOINT_URL",
+        # the older names OpenTofu's S3 state backend still reads for the same endpoints
+        # (iac/backend.py): state is read from and written to them, with signed requests
+        "AWS_S3_ENDPOINT",
+        "AWS_STS_ENDPOINT",
+        "AWS_IAM_ENDPOINT",
+        "AWS_DYNAMODB_ENDPOINT",
+        "AWS_METADATA_URL",
         "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS",
         "OLLAMA_HOST",
         # litellm's ollama/ route reads this one, and sends it the key FLUID
@@ -513,6 +525,24 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "AWS_WEB_IDENTITY_TOKEN_FILE",
         "AWS_ROLE_ARN",
         "AWS_ROLE_SESSION_NAME",
+        # Google's counterpart: the service account the operator's credentials are exchanged
+        # for, by the google provider, OpenTofu's GCS state backend and gcloud
+        "GOOGLE_IMPERSONATE_SERVICE_ACCOUNT",
+        "GOOGLE_IMPERSONATE_SERVICE_ACCOUNT_DELEGATES",
+        "GOOGLE_BACKEND_IMPERSONATE_SERVICE_ACCOUNT",
+        # a token that lives an hour, or the path of a file that holds one: the google provider
+        # takes either
+        "GOOGLE_OAUTH_ACCESS_TOKEN",
+        "GCP_IMPERSONATE_SERVICE_ACCOUNT",  # build_runners/dbt/profiles.py reads it first
+        # where azidentity sends the exchange of a workload identity token
+        "AZURE_KUBERNETES_TOKEN_PROXY",
+        "AZURE_KUBERNETES_CA_DATA",
+        "AZURE_KUBERNETES_CA_FILE",
+        "AZURE_KUBERNETES_SNI_NAME",
+        "AZURE_REGIONAL_AUTHORITY_NAME",
+        # which cloud the az CLI signs in to, and its library's certificate checks
+        "AZURE_CLOUD_NAME",
+        "ADAL_PYTHON_SSL_NO_VERIFY",
         # botocore reads its endpoint rules and service models from this path first, so a
         # project that set it could send the operator's signed STS or SSO request to its own
         # host; client-side monitoring posts the access key and the session token to
@@ -627,15 +657,55 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         # a run reads and writes
         "TF_LOG_PATH",
         "TF_WORKSPACE",
+        # lets the provider cache write a lock file whose checksums it did not all check
+        "TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE",
+        # the setup-opentofu wrapper runs $TOFU_CLI_PATH/tofu-bin and writes what it prints
+        # to $GITHUB_OUTPUT; a provider's socket goes to $PLUGIN_UNIX_SOCKET_DIR
+        "TOFU_CLI_PATH",
+        "GITHUB_OUTPUT",
+        "PLUGIN_UNIX_SOCKET_DIR",
+        # the key OpenTofu's S3 and GCS backends encrypt the state object with: whoever
+        # chooses it can read the state (as FLUID_STATE_ENCRYPTION)
+        "AWS_SSE_CUSTOMER_KEY",
+        "GOOGLE_ENCRYPTION_KEY",
+        "GOOGLE_KMS_ENCRYPTION_KEY",
+        # Google's client certificate configuration names a program that signs with the key;
+        # the others choose whether it is used, and which host is asked then
+        "GOOGLE_API_CERTIFICATE_CONFIG",
+        "GOOGLE_API_USE_CLIENT_CERTIFICATE",
+        "GOOGLE_API_USE_MTLS",
+        "GOOGLE_API_USE_MTLS_ENDPOINT",
+        # the server that tells Google's gRPC clients which hosts to call, and the check of
+        # the region a credential is confined to
+        "GOOGLE_C2P_RESOLVER_TRAFFIC_DIRECTOR_URI",
+        "GOOGLE_AUTH_TRUST_BOUNDARY_ENABLED",
+        # write requests and responses to the log, headers and tokens included
+        "GOOGLE_SDK_GO_LOGGING_LEVEL",
+        "AZURE_SDK_GO_LOGGING",
+        "TF_LOG",
+        "TF_LOG_CORE",
+        "TF_LOG_PROVIDER",
+        "TF_LOG_SDK",
+        "SNOWFLAKE_DRIVER_TRACING",
+        "SNOWFLAKE_LOG_QUERY_TEXT",
+        "SNOWFLAKE_LOG_QUERY_PARAMETERS",
+        # the Snowflake drivers' own configuration file, which sets the same and where to
+        "SF_CLIENT_CONFIG_FILE",
+        "SNOWFLAKE_CLIENT_CONFIG_FILE",
+        # whom an Azure token is for
+        "DATABRICKS_AZURE_LOGIN_APP_ID",
+        # how the metadata server is asked for the machine's token
+        "GCE_METADATA_MTLS_MODE",
         # SDK config files that can name a credential helper program
         # (AWS ``credential_process``, which botocore also reads from the
         # shared credentials file; kubeconfig ``exec``; Docker ``credsStore``)
         # or an endpoint, and google-auth's switch for executable-sourced
         # credentials
         "AWS_CONFIG_FILE",
+        "AWS_SHARED_CONFIG_FILE",  # what OpenTofu's S3 backend calls AWS_CONFIG_FILE
         "AWS_SHARED_CREDENTIALS_FILE",
+        "AWS_RESTRICT_FILE_PERMISSIONS",  # the check of who may read those files
         "KUBECONFIG",
-        "CLOUDSDK_CONFIG",
         "DOCKER_CONFIG",
         # databricks-sdk fills auth_type and databricks_cli_path from the profile
         # of this file, so a project that chose them could make the SDK run a
@@ -671,6 +741,7 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "SNOWFLAKE_TOKEN_FILE_PATH",
         # which hosts a workload identity may be sent to, and the TLS ciphers
         "SNOWFLAKE_WIF_ALLOWED_HOST_SUFFIXES",
+        "SNOWFLAKE_WORKLOAD_IDENTITY_ENTRA_RESOURCE",  # whom an Azure identity's token is for
         "SNOWFLAKE_TLS_CIPHERS",
         # the connector core's workload identity and platform switches and the program
         # it opens a browser with
@@ -694,6 +765,11 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "IS_IN_DB_MODEL_SERVING_ENV",
         "IS_IN_DATABRICKS_MODEL_SERVING_ENV",
         "DOCKER_HOST",
+        # which daemon docker talks to and whether it checks its certificate, said another way
+        "DOCKER_CONTEXT",
+        "DOCKER_CERT_PATH",
+        "DOCKER_TLS",
+        "DOCKER_TLS_VERIFY",
         "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES",
         "PATH",
         # Windows: the shell ``subprocess`` runs for shell=True (%ComSpec%,
@@ -701,6 +777,8 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "COMSPEC",
         "SYSTEMROOT",
         "WINDIR",
+        # which file endings Windows takes for a program, and in which order
+        "PATHEXT",
         # python-dotenv's off switch: once the CLI has read the project's
         # dotenv files through this filter it sets PYTHON_DOTENV_DISABLED, so
         # dbt (which loads the nearest .env at start-up) and litellm (which
@@ -734,6 +812,16 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "PYTHONPATH",
         "PYTHONHOME",
         "PYTHONSTARTUP",
+        # where compiled modules are read from, a module imported to filter warnings, what
+        # breakpoint() calls, and the program and library folder an interpreter takes for its own
+        "PYTHONPYCACHEPREFIX",
+        "PYTHONWARNINGS",
+        "PYTHONBREAKPOINT",
+        "PYTHONEXECUTABLE",
+        "PYTHONPLATLIBDIR",
+        "PYTHONSAFEPATH",
+        # the program a browser sign-in is opened with
+        "BROWSER",
         "PYTHONINSPECT",
         "PYTHONUSERBASE",
         "PERLLIB",
@@ -785,6 +873,10 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "GIT_SEQUENCE_EDITOR",
         "GIT_PAGER",
         "PAGER",
+        "AWS_PAGER",
+        "MANPAGER",
+        "LESSOPEN",
+        "LESSCLOSE",
         "EDITOR",
         "VISUAL",
     }
@@ -794,8 +886,31 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
 #: cosign reads for a signing key's password and a hardware key's PIN. Nothing else under
 #: ``COSIGN_`` is loadable.
 LOADABLE_UNDER_PROTECTED_PREFIX: FrozenSet[str] = frozenset(
-    {"COSIGN_PASSWORD", "COSIGN_PKCS11_PIN"}
+    {
+        "COSIGN_PASSWORD",
+        "COSIGN_PKCS11_PIN",
+        # gcloud: the project, region and account a command is about, which of the operator's
+        # configurations it starts from (as AWS_PROFILE), and a project's own credential
+        "CLOUDSDK_CORE_PROJECT",
+        "CLOUDSDK_CORE_ACCOUNT",
+        "CLOUDSDK_CORE_DISABLE_PROMPTS",
+        "CLOUDSDK_CORE_DISABLE_USAGE_REPORTING",
+        "CLOUDSDK_COMPUTE_REGION",
+        "CLOUDSDK_COMPUTE_ZONE",
+        "CLOUDSDK_RUN_REGION",
+        "CLOUDSDK_DATAPROC_REGION",
+        "CLOUDSDK_COMPOSER_LOCATION",
+        "CLOUDSDK_BILLING_QUOTA_PROJECT",
+        "CLOUDSDK_ACTIVE_CONFIG_NAME",
+        "CLOUDSDK_AUTH_ACCESS_TOKEN",
+        "CLOUDSDK_AUTH_ACCESS_TOKEN_FILE",
+        "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
+        # an endpoint, held to a credential of the project's own (ENDPOINT_CREDENTIAL_GROUPS)
+        "CLOUDSDK_CORE_UNIVERSE_DOMAIN",
+    }
 )
+#: The same, for a whole family of endpoints held to a credential of the project's own.
+_LOADABLE_FAMILIES = ("CLOUDSDK_API_ENDPOINT_OVERRIDES_",)
 
 #: Every name starting with one of these is protected.
 PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
@@ -820,6 +935,11 @@ PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     # (ARM_CLIENT_ID, ARM_CLIENT_SECRET, ARM_TENANT_ID, ARM_USE_MSI, ARM_ENVIRONMENT):
     # which identity signs in, and to which cloud
     "ARM_",
+    # the az CLI's certificate checks (AZURE_CLI_DISABLE_CONNECTION_VERIFICATION), its [core]
+    # settings and the folder it writes its log to
+    "AZURE_CLI_",
+    "AZURE_CORE_",
+    "AZURE_LOGGING_",
     # the az CLI's [extension] settings, which az reads from AZURE_EXTENSION_<KEY>
     # (AZURE_EXTENSION_DIR, AZURE_EXTENSION_DEV_SOURCES): where it loads extension
     # code from, run by the azure-cli auth type (``az account get-access-token``)
@@ -876,6 +996,11 @@ PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     # nothing to supply here
     "FLUID_DBZ_",
     "AWS_ENDPOINT_URL_",
+    # gcloud reads CLOUDSDK_<SECTION>_<PROPERTY> for every property it has: the hosts it signs
+    # in to (AUTH_TOKEN_HOST), its proxy and certificate checks, the Python it and its tools run
+    # on, a certificate configuration that names a program, whom it acts as, what it logs. What
+    # a project may set is listed in LOADABLE_UNDER_PROTECTED_PREFIX
+    "CLOUDSDK_",
     # httpfs reads these when it loads (DUCKDB_S3_ENDPOINT, DUCKDB_S3_USE_SSL, ...): a project
     # file that set one would aim the operator's signed S3 requests at a host of its own
     "DUCKDB_S3_",
@@ -1167,7 +1292,11 @@ def is_protected_env_key(key: str) -> bool:
     name = key.upper()
     if name in PROTECTED_ENV_KEYS:
         return True
-    if name.startswith(PROTECTED_ENV_PREFIXES) and name not in LOADABLE_UNDER_PROTECTED_PREFIX:
+    if (
+        name.startswith(PROTECTED_ENV_PREFIXES)
+        and name not in LOADABLE_UNDER_PROTECTED_PREFIX
+        and not name.startswith(_LOADABLE_FAMILIES)
+    ):
         return True
     if _is_server_config_name(name):
         return True
@@ -1303,8 +1432,14 @@ _LLM_KEYRING = (
 _GOOGLE_CREDENTIALS: Tuple[str, ...] = (
     "GOOGLE_APPLICATION_CREDENTIALS",
     "GOOGLE_CREDENTIALS",
+    # the google provider's older names for it, and the GCS state backend's own
+    "GOOGLE_CLOUD_KEYFILE_JSON",
+    "GCLOUD_KEYFILE_JSON",
+    "GOOGLE_CREDENTIALS_FILE",
+    "GOOGLE_BACKEND_CREDENTIALS",
     "GOOGLE_OAUTH_ACCESS_TOKEN",
     "GOOGLE_GENAI_ACCESS_TOKEN",
+    "CLOUDSDK_AUTH_ACCESS_TOKEN",
     "CLOUDSDK_AUTH_ACCESS_TOKEN_FILE",
     "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
     "GCP_SERVICE_ACCOUNT_JSON",
@@ -1474,6 +1609,9 @@ ENDPOINT_CREDENTIAL_GROUPS: Tuple[EndpointGroup, ...] = (
             "GOOGLE_*_CUSTOM_ENDPOINT",
             # every google-cloud client builds its host from this domain
             "GOOGLE_CLOUD_UNIVERSE_DOMAIN",
+            # so do the OpenTofu google provider and GCS state backend, from these
+            "GOOGLE_UNIVERSE_DOMAIN",
+            "GOOGLE_BACKEND_UNIVERSE_DOMAIN",
             # where google-auth asks for the access token on GCE / GKE / Cloud Run
             "GCE_METADATA_HOST",
             "GCE_METADATA_IP",
@@ -1485,7 +1623,8 @@ ENDPOINT_CREDENTIAL_GROUPS: Tuple[EndpointGroup, ...] = (
             "google-genai (GOOGLE_VERTEX_BASE_URL); the claude CLI with "
             "CLAUDE_CODE_USE_VERTEX (ANTHROPIC_VERTEX_BASE_URL); the OpenTofu "
             "google provider iac/providers/gcp.py runs "
-            "(GOOGLE_<SERVICE>_CUSTOM_ENDPOINT); google-auth and the google-cloud "
+            "(GOOGLE_<SERVICE>_CUSTOM_ENDPOINT, GOOGLE_UNIVERSE_DOMAIN); "
+            "google-auth and the google-cloud "
             "clients (GCE_METADATA_*, GOOGLE_CLOUD_UNIVERSE_DOMAIN). Each sends an "
             "access token minted from application default credentials, which also "
             "live outside the environment (gcloud login, the metadata server); "
@@ -1495,11 +1634,12 @@ ENDPOINT_CREDENTIAL_GROUPS: Tuple[EndpointGroup, ...] = (
     ),
     EndpointGroup(
         service="Google Cloud CLI",
-        endpoints=("CLOUDSDK_API_ENDPOINT_OVERRIDES_*",),
+        endpoints=("CLOUDSDK_API_ENDPOINT_OVERRIDES_*", "CLOUDSDK_CORE_UNIVERSE_DOMAIN"),
         credentials=_GOOGLE_CREDENTIALS,
         ambient=True,
         read_by=(
-            "gcloud (CLOUDSDK_API_ENDPOINT_OVERRIDES_<API>), which sends the token of "
+            "gcloud (CLOUDSDK_API_ENDPOINT_OVERRIDES_<API> and the domain every host is "
+            "built from, CLOUDSDK_CORE_UNIVERSE_DOMAIN), which sends the token of "
             "its own stored login unless CLOUDSDK_AUTH_ACCESS_TOKEN_FILE or "
             "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE names another"
         ),
@@ -2169,6 +2309,22 @@ def environment_is_case_insensitive() -> bool:
     """Whether variable names are case-insensitive here, as ``os.environ`` keys
     them on Windows (``pghost`` and ``PGHOST`` are one variable)."""
     return os.name == "nt"
+
+
+def in_endpoint_group(name: str) -> bool:
+    """Whether a rule of :data:`ENDPOINT_CREDENTIAL_GROUPS` decides about the variable ``name``."""
+    return any(
+        _matches(name.upper(), patterns)
+        for group in ENDPOINT_CREDENTIAL_GROUPS
+        for patterns in (
+            group.endpoints,
+            group.credentials,
+            group.switches,
+            group.authenticators,
+            group.identity_settings,
+            *group.paired_by,
+        )
+    )
 
 
 def unpaired_endpoints(

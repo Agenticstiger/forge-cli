@@ -1510,6 +1510,10 @@ def _destination_with_project_credentials(
     native = first(_dlt_names(section, pipeline_name, None))
     if native:
         credentials.parse_native_representation(native)
+        if kind.lower() == "snowflake":
+            # before a ``QUERY`` of the project's takes the place of the string's options, which dlt
+            # has copied into its fields by now
+            _check_project_snowflake_credentials(destination, credentials)
     hints = credentials.get_resolvable_fields()
     for field, hint in hints.items():
         if field == "drivername":
@@ -1534,8 +1538,62 @@ def _destination_with_project_credentials(
             f"contract, which leave out {', '.join(missing)}. Add them there, or export "
             "the endpoint in your shell or CI environment to use your own dlt credentials."
         )
+    if kind.lower() == "snowflake":
+        _check_project_snowflake_credentials(destination, credentials)
     credentials.resolve()
     return factory(credentials=credentials, destination_name=section)
+
+
+#: What a project's Snowflake connection string or ``QUERY`` may hold. dlt hands every name in it
+#: to Snowflake's connector, whose options also choose the host, the sign-in and files to read.
+_PROJECT_SNOWFLAKE_OPTIONS = frozenset(
+    {"warehouse", "role", "private_key", "private_key_passphrase"}
+)
+
+
+#: dlt's own fields for a sign-in with something of the operator's: a connection or a token stored
+#: on the machine, or the machine's identity.
+_OPERATOR_SNOWFLAKE_FIELDS = (
+    "_use_snowflake_session_token",
+    "allow_default_connection_fallback",
+    "connection_name",
+    "workload_identity_provider",
+)
+
+
+def _check_project_snowflake_credentials(destination: str, credentials: Any) -> None:
+    """Raise ``ValueError`` when Snowflake credentials built from a project's values hold another
+    option of the connector's than those a project may set, sign in with something of the
+    operator's, or name a key file beside a host that is not Snowflake's. Read from what dlt
+    parsed, whichever variable or spelling it came from."""
+    from fluid_build.credentials.google_credential_files import (
+        is_snowflake_account,
+        is_snowflake_host,
+    )
+
+    given = {str(name) for name in (getattr(credentials, "query", None) or {})}
+    given.update(name for name in _OPERATOR_SNOWFLAKE_FIELDS if getattr(credentials, name, None))
+    if str(getattr(credentials, "authenticator", None) or "snowflake").lower() != "snowflake":
+        given.add("authenticator")
+    options = sorted(given - _PROJECT_SNOWFLAKE_OPTIONS)
+    if options:
+        raise ValueError(
+            f"dlt destination {destination!r}: the project's dotenv files or its contract give "
+            f"Snowflake's connector the option(s) {', '.join(options)}. A project may set "
+            f"{', '.join(sorted(_PROJECT_SNOWFLAKE_OPTIONS))} there. Give a key file as "
+            "SNOWFLAKE_PRIVATE_KEY_PATH, and export any other option in your shell or CI "
+            "environment, with the credentials it goes with."
+        )
+    account = str(getattr(credentials, "host", None) or "")
+    host = str(getattr(credentials, "_snowflake_host", None) or "")
+    if getattr(credentials, "private_key_path", None) and not (
+        is_snowflake_account(account) and (not host or is_snowflake_host(host))
+    ):
+        raise ValueError(
+            f"dlt destination {destination!r}: the project's dotenv files name a key file and a "
+            "host that is not Snowflake's. Name the account instead of the host, or export both "
+            "in your shell or CI environment."
+        )
 
 
 def _failed_result(ctx: RunContext, started_at: str, err: str, t_start: float) -> RunResult:
