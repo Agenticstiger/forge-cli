@@ -221,7 +221,8 @@ def _run_digest(args, logger: logging.Logger) -> int:
     The digest is over the PARSED, canonicalised contract, never the raw
     bytes: peers format the same contract differently (key order, indent,
     quoting, comments, CRLF) and a text hash would make every one of
-    those look like upstream drift. It is the same function ``fluid
+    those look like upstream drift. Text counts as written. It is the same
+    function ``fluid
     apply``'s federation gate compares against, so what this prints is
     exactly what that gate expects to see.
 

@@ -55,11 +55,13 @@ Two design decisions baked into the digest algorithm:
    form computes a stable hash regardless of insertion order.
 
 The same canonicalisation (``_canonical_json``) also backs
-``compute_contract_digest`` — the cross-mesh federation primitive used by
+``compute_contract_digest``, the cross-mesh federation primitive used by
 ``forge/federation.py`` to hash an *upstream* ``contract.fluid.yaml``
-after parsing it. Keeping both digests on one canonicaliser is the point:
-peers that format the same contract differently must still agree, so a
-raw-text hash is never an acceptable substitute.
+after parsing it: peers that format the same contract differently must
+still agree, so a hash of the file is never an acceptable substitute. A
+contract digest is one value with no second one beside it, so it takes the
+text as written, where ``planDigest`` takes it in NFC. For a document whose
+text is all in NFC the two are one form.
 
 What a contract digest covers is the contract as deployed: its ``$ref``
 fragments resolved (:func:`compute_contract_file_digest`), so the same
@@ -122,36 +124,35 @@ def _place(path: _Path) -> str:
     return shown or "the top level"
 
 
-def _nfc_normalise(obj: Any, path: Optional[_Path] = None) -> Any:
-    """Recursively apply Unicode NFC normalisation to every string in a
-    plan structure, and make every key text as :func:`coerce_keys_to_str` does.
-    Without the first, two Unicode-equivalent encodings of the
-    same text (composed vs decomposed accents) canonicalise to different
-    bytes and produce different digests — a spurious plan-tamper verdict.
+def _json_data(obj: Any, path: Optional[_Path] = None, *, nfc: bool) -> Any:
+    """``obj`` as canonical JSON holds it: every key made text as :func:`coerce_keys_to_str`
+    does, and, with ``nfc``, every string in Unicode NFC.
 
     Raises :class:`CollidingKeysError` for two keys that this makes one: keeping the
     last would leave the other out of the digest.
     """
     path = [] if path is None else path
     if isinstance(obj, str):
-        return unicodedata.normalize("NFC", obj)
+        return unicodedata.normalize("NFC", obj) if nfc else obj
     if isinstance(obj, dict):
         out: Dict[str, Any] = {}
         for k, v in obj.items():
-            key = unicodedata.normalize("NFC", k if isinstance(k, str) else str(k))
+            key = k if isinstance(k, str) else str(k)
+            if nfc:
+                key = unicodedata.normalize("NFC", key)
             if key in out:
                 raise CollidingKeysError(
                     f"two keys of {_place(path)} are the same key in canonical JSON"
                 )
             path.append(key)
-            out[key] = _nfc_normalise(v, path)
+            out[key] = _json_data(v, path, nfc=nfc)
             path.pop()
         return out
     if isinstance(obj, (list, tuple)):
         items = []
         for n, x in enumerate(obj):
             path.append(n)
-            items.append(_nfc_normalise(x, path))
+            items.append(_json_data(x, path, nfc=nfc))
             path.pop()
         return items
     return obj
@@ -202,19 +203,20 @@ def coerce_keys_to_str(obj: Any) -> Any:
     return obj
 
 
-def _canonical_json(obj: Any) -> str:
+def _canonical_json(obj: Any, *, nfc: bool = True) -> str:
     """Canonical JSON serialisation shared by every fluid digest.
 
     One definition, so :func:`compute_plan_digest` and
-    :func:`compute_contract_digest` cannot drift apart: NFC-normalise
-    every string, coerce non-``str`` dict keys (see
-    :func:`coerce_keys_to_str`), then dump with sorted keys and compact
-    separators. Deterministic across runs, machines, and Python
+    :func:`compute_contract_digest` cannot drift apart: coerce non-``str``
+    dict keys (see :func:`coerce_keys_to_str`), then dump with sorted keys
+    and compact separators. Deterministic across runs, machines, and Python
     versions, and reproducible externally with ``jq -cS``. Two keys that
     this makes one are refused (:class:`CollidingKeysError`).
+
+    Every string is in Unicode NFC, or as written with ``nfc=False``.
     """
     return json.dumps(
-        _nfc_normalise(obj), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        _json_data(obj, nfc=nfc), sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
 
 
@@ -269,9 +271,11 @@ def compute_contract_digest(contract: Mapping[str, Any]) -> str:
     anchors, or line endings. Hashing the raw file text instead would
     turn every one of those into a spurious "upstream drifted" verdict.
 
-    Canonicalisation is *exactly* :func:`compute_plan_digest`'s, shared
-    via ``_canonical_json`` so the two cannot drift apart: NFC-normalised
-    strings, ``str``-coerced keys, ``sort_keys=True`` compact JSON.
+    Canonicalisation is shared with :func:`compute_plan_digest` via
+    ``_canonical_json``: ``str``-coerced keys, ``sort_keys=True`` compact
+    JSON. The text is taken as written, not in NFC: two texts that only look
+    the same give two digests. A key that is no text counts as the text
+    ``plan.json`` writes for it (``1`` as ``"1"``).
     For a contract with no ``$ref`` in it, operators can reproduce it
     externally with::
 
@@ -288,11 +292,9 @@ def compute_contract_digest(contract: Mapping[str, Any]) -> str:
     of its identity; masking by name would silently drop real contract
     content that happened to be called ``generated_at``.
 
-    The digest reads equivalent spellings of a text as one, for its peers compute
-    it alike. A plan covers its text as written: :func:`checked_plan_digest`.
-
     Returns a ``sha256:<hex>`` string (64 hex chars after the prefix).
-    Raises :class:`CollidingKeysError` for two keys that become one.
+    Raises :class:`CollidingKeysError` for two keys that become one text
+    (``1`` and ``"1"``).
     Raises :class:`TypeError` when handed something that is not a parsed
     mapping — a caller that passes raw YAML text is asking for the
     formatting-sensitive hash this function exists to avoid.
@@ -304,8 +306,8 @@ def compute_contract_digest(contract: Mapping[str, Any]) -> str:
             f"— hashing raw text is formatting-sensitive and not comparable "
             f"across peers."
         )
-    canonical = _canonical_json(dict(contract))
-    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    text = _canonical_json(dict(contract), nfc=False)
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def compute_contract_file_digest(

@@ -205,19 +205,12 @@ def test_the_refusal_names_the_first_place_and_not_the_text(
 )
 def test_a_document_with_two_such_keys_has_no_digest(keys: List[Any]) -> None:
     labels = {key: str(n) for n, key in enumerate(keys)}
-    for digest in (compute_plan_digest, compute_contract_digest, inject_digests):
+    for digest in (compute_plan_digest, inject_digests):
         with pytest.raises(CollidingKeysError) as err:
             digest(_plan(labels=labels))
         assert "contract.labels" in str(err.value)
         assert "cafe" not in str(err.value)
     assert issubclass(CollidingKeysError, ValueError)
-
-
-def test_the_digest_of_a_contract_reads_equivalent_text_as_one() -> None:
-    """The form of a contract digest is shared with its peers and does not change here."""
-    assert compute_contract_digest({"title": DECOMPOSED}) == compute_contract_digest(
-        {"title": COMPOSED}
-    )
 
 
 def test_binding_and_checking_leave_the_plan_as_it_was() -> None:

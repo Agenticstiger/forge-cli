@@ -5,7 +5,8 @@
   written. `fluid apply`, `fluid runs verify-release` and `fluid ship` check both. A plan whose text
   is all in NFC has no new field and keeps its digest.
 - **A document with two keys that are the same key in canonical JSON has no digest.** `fluid plan`
-  refuses such a contract and `fluid contract digest` prints none. The message names the place.
+  refuses such a contract. `fluid contract digest` prints none for one with a number beside the same
+  number in quotes. The message names the place.
 
 ### Upgrade notes
 
