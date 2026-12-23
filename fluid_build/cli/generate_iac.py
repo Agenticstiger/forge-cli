@@ -433,7 +433,7 @@ def native_actions(
     orchestration ops the planner interprets (see ``iac.base``); shadow-
     compare diffs them against the emitter's output. Returns ``[]`` when
     the native provider is not available (not installed, not allowed, no
-    credentials) — the emitter then falls back to the ``exposes[]``
+    credentials); the emitter then falls back to the ``exposes[]``
     data-plane only. A contract that cannot be planned for AWS raises
     ``PlannerFailedError``: the refusals that read the plan would otherwise
     have nothing to read.
