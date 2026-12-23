@@ -131,6 +131,7 @@ def test_postgres_execute_rewrites_named_placeholders_to_psycopg_form():
     fake_cursor.description[0].name = "customer_id"
     fake_cursor.fetchall.return_value = [("C1",)]
     fake_conn.cursor.return_value = fake_cursor
+    fake_conn.closed = False
     driver._connection = fake_conn
 
     sql_in = 'SELECT customer_id FROM "public"."users" WHERE segment = :p_0'
@@ -155,6 +156,7 @@ def test_postgres_a_literal_percent_survives_pyformat_binding():
     fake_cursor.description = []
     fake_cursor.fetchall.return_value = []
     fake_conn.cursor.return_value = fake_cursor
+    fake_conn.closed = False
     driver._connection = fake_conn
 
     sql = "SELECT count(*) FROM t WHERE (region LIKE 'EU%') AND (segment = :p_0)"
@@ -171,6 +173,7 @@ def test_postgres_a_literal_percent_survives_pyformat_binding():
 def test_postgres_close_is_idempotent():
     driver = PostgresDriver(expose=_pg_expose(), contract={})
     fake_conn = MagicMock()
+    fake_conn.closed = False
     driver._connection = fake_conn
     driver.close()
     driver.close()  # second call must not raise
@@ -280,6 +283,7 @@ def test_postgres_runs_each_request_in_a_read_only_transaction_it_rolls_back():
     fake_conn = MagicMock()
     fake_conn.transaction.return_value = transaction
     fake_conn.cursor.return_value = fake_cursor
+    fake_conn.closed = False
     driver._connection = fake_conn
 
     driver.execute(sql="SELECT id FROM t", params=(), timeout_seconds=2)

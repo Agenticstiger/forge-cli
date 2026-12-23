@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib
 import json
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -45,6 +46,12 @@ from ._fixtures import make_expose, write_customer_csv  # noqa: E402
 pytestmark = pytest.mark.asyncio
 
 THRESHOLD = 2
+
+POSTGRES = {
+    "platform": "postgres",
+    "format": "postgres_table",
+    "location": {"database": "gym", "schema": "public", "table": "visits"},
+}
 
 
 class DatabaseError(Exception):
@@ -335,6 +342,7 @@ async def test_every_driver_marks_the_opening_of_its_connection(monkeypatch, eng
     module = importlib.import_module(f"fluid_build.output_ports.mcp.drivers.{engine}")
     cls = getattr(module, driver)
     unopened = cls.__new__(cls)
+    unopened._request = threading.Lock()  # PostgreSQL opens its connection under it
     monkeypatch.setattr(unopened, opens, refused, raising=False)
     with pytest.raises(OperationalError) as failed:
         unopened.execute(sql="SELECT 1")
@@ -366,6 +374,8 @@ async def test_postgres_runs_one_request_at_a_time_on_its_connection():
     overlapped: List[int] = []
 
     class Connection:
+        closed = False
+
         @contextmanager
         def transaction(self, *, force_rollback: bool) -> Any:
             open_now.append(1)
@@ -381,13 +391,53 @@ async def test_postgres_runs_one_request_at_a_time_on_its_connection():
                 execute=lambda *args: time.sleep(0.002), description=[("n",)], fetchall=list
             )
 
-    binding = {
-        "platform": "postgres",
-        "format": "postgres_table",
-        "location": {"database": "gym", "schema": "public", "table": "visits"},
-    }
-    driver = PostgresDriver(expose=make_expose(binding=binding), contract={})
+    driver = PostgresDriver(expose=make_expose(binding=POSTGRES), contract={})
     driver._connection = Connection()
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda _n: driver.execute(sql="SELECT 1"), range(24)))
     assert len(overlapped) == 24 and max(overlapped) == 1
+
+
+async def test_postgres_opens_a_new_connection_after_it_lost_one(monkeypatch):
+    """psycopg never reopens a connection the server dropped: kept, it failed every later
+    call, and the breaker opened again after each cooldown until the gateway restarted."""
+    from fluid_build.output_ports.mcp.drivers import postgres
+
+    opened: List[Any] = []
+
+    class Connection:
+        """Loses the server on its first request when it is the first one opened."""
+
+        def __init__(self) -> None:
+            self.closed, self.role_checks, self.loses = False, 0, not opened
+            opened.append(self)
+
+        @contextmanager
+        def transaction(self, *, force_rollback: bool) -> Any:
+            yield
+
+        @contextmanager
+        def cursor(self) -> Any:
+            yield SimpleNamespace(
+                execute=self.execute, description=[("n",)], fetchall=lambda: [(False, [])]
+            )
+
+        def execute(self, sql: str, *args: Any) -> None:
+            if self.closed:
+                raise _with_state(None)  # "the connection is closed"
+            if sql == postgres._PRIVILEGE_QUERY:
+                self.role_checks += 1
+            elif self.loses:
+                self.closed = True
+                raise _with_state("57P01")
+
+    psycopg = SimpleNamespace(connect=lambda **options: Connection())
+    monkeypatch.setitem(sys.modules, "psycopg", psycopg)
+    driver = postgres.PostgresDriver(expose=make_expose(binding=POSTGRES), contract={})
+    with pytest.raises(OperationalError) as lost:
+        driver.execute(sql="SELECT 1")
+    assert is_engine_failure(lost.value)
+    with ThreadPoolExecutor(8) as pool:
+        served = list(pool.map(lambda _n: driver.execute(sql="SELECT 1"), range(8)))
+    assert all(result.columns == ("n",) for result in served)
+    assert [connection.role_checks for connection in opened] == [1, 1]

@@ -13,6 +13,8 @@
 - **Calls that overlap on a PostgreSQL output port no longer fail each other.** They share one
   connection, and each now waits for the one before it, so a slow statement holds up the calls
   behind it.
+- **A PostgreSQL output port opens a new connection when it has lost the last one.** After a
+  server restart every call failed until the gateway was restarted.
 - **A `limit` too large to be a number (`1e999`) is read as no limit given.** It ended in an
   error.
 
