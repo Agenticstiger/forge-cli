@@ -24,6 +24,7 @@ from fluid_build.cli import generate_schedule
 from fluid_build.cli.validate import _check_orchestration_tasks
 from fluid_build.schedulers import get_scheduler
 from fluid_build.schedulers.base import ScheduleIntent
+from fluid_build.schedulers.synthesis import synthesize_orchestration_from_builds
 from fluid_build.schema_manager import ValidationResult
 
 pytestmark = pytest.mark.unit
@@ -243,4 +244,72 @@ def test_a_big_query_action_keeps_its_code(
 
     assert _generate(tmp_path, monkeypatch, _with_tasks([DATASET_TASK, query], engine)) == 0
 
+    assert "SELECT 42 AS answer" in _written(tmp_path)
+
+
+# ── A dbt build ─────────────────────────────────────────────────────────
+
+ALL_ENGINES = pytest.mark.parametrize("engine", ["airflow", "dagster", "prefect"])
+PROVIDERS = pytest.mark.parametrize("provider", ["gcp", "aws", "snowflake", "local", ""])
+
+
+def _dbt_contract(provider: str, engine: str = "dbt") -> Dict[str, Any]:
+    build = {"id": "transform", "engine": engine, "properties": {"model": "loans"}}
+    return _contract(provider=provider, builds=[build])
+
+
+@PROVIDERS
+@pytest.mark.parametrize("dbt", ["dbt", "dbt-snowflake", "DBT"])
+def test_a_dbt_build_is_a_dbt_action_and_never_an_sql_one(provider: str, dbt: str) -> None:
+    contract = _dbt_contract(provider, dbt)
+
+    (task,) = synthesize_orchestration_from_builds(contract, "airflow")["tasks"]
+
+    assert task["action"] == f"{provider or 'generic'}.dbt.run"
+
+
+@ALL_ENGINES
+@PROVIDERS
+def test_every_engine_refuses_a_dbt_build_by_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    engine: str,
+    provider: str,
+) -> None:
+    """Dagster and Prefect wrote ``SELECT 1`` or a log line for it, which ran green every night."""
+    monkeypatch.delenv("FLUID_AIRFLOW_ALLOW_UNMAPPED", raising=False)
+
+    with caplog.at_level(logging.ERROR):
+        code = _generate(tmp_path, monkeypatch, _dbt_contract(provider), "--scheduler", engine)
+
+    assert code == 1
+    assert "transform" in caplog.text and f"{provider or 'generic'}.dbt.run" in caplog.text
+    assert "fluid apply" in caplog.text
+    assert ("cron trigger" in caplog.text) is (engine == "airflow")
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_next_step_the_refusal_names_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contract = _dbt_contract("gcp")
+    trigger = {"type": "schedule", "cron": "0 3 * * *"}
+    contract["builds"][0]["execution"] = {"trigger": trigger}
+
+    assert _generate(tmp_path, monkeypatch, contract, "--scheduler", "airflow") == 0
+
+    code = _written(tmp_path)
+    assert "fluid apply" in code and "transform" in code
+
+
+@ENGINES
+def test_an_sql_build_keeps_its_sql(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, engine: str
+) -> None:
+    build = {"id": "count", "engine": "sql", "properties": {"sql": "SELECT 42 AS answer"}}
+
+    code = _generate(tmp_path, monkeypatch, _contract(builds=[build]), "--scheduler", engine)
+
+    assert code == 0
     assert "SELECT 42 AS answer" in _written(tmp_path)

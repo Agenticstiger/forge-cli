@@ -224,6 +224,16 @@ def render_dag(
 # ---------------------------------------------------------------------------
 
 
+def _dbt_next_step(unmapped: List[str]) -> str:
+    """What runs a dbt build on a schedule, when one of the ``unmapped`` tasks is one."""
+    if not any(".dbt.run)" in task for task in unmapped):
+        return ""
+    return (
+        " A dbt build runs from the DAG of its own trigger, whose task is `fluid apply`: give it "
+        "a cron trigger (execution.trigger) and declare no orchestration.tasks."
+    )
+
+
 def _render(
     contract_id: str,
     contract_name: str,
@@ -277,6 +287,7 @@ def _render(
                 f"render, so the DAG would run them as a log line and still succeed: {listing}. "
                 f"Fix the action, or set {ALLOW_UNMAPPED_ENV}=1 "
                 "(generate-airflow --allow-unmapped) to render them as log-only tasks."
+                f"{_dbt_next_step(unmapped)}"
             )
         logging.getLogger(__name__).warning(
             "Airflow DAG %s: %d task(s) are log-only, they do not run their action: %s",

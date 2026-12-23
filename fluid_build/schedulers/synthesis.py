@@ -15,6 +15,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from fluid_build.util.contract import is_unscheduled_build, unscheduled_trigger_type
+from fluid_build.util.dbt_engine import is_dbt_engine
 
 # Provider + engine → scheduler action mapping.
 # Keys are (provider, engine) tuples; values are the action string used
@@ -22,18 +23,14 @@ from fluid_build.util.contract import is_unscheduled_build, unscheduled_trigger_
 _ACTION_MAP: Dict[tuple, str] = {
     ("gcp", "sql"): "gcp.bigquery.query",
     ("gcp", "python"): "gcp.dataflow.run",
-    ("gcp", "dbt"): "gcp.bigquery.query",
     ("gcp", "dataform"): "gcp.dataform.run",
     ("aws", "sql"): "aws.athena.run_query",
     ("aws", "python"): "aws.glue.run_job",
-    ("aws", "dbt"): "aws.athena.run_query",
     ("aws", "glue"): "aws.glue.run_job",
     ("snowflake", "sql"): "snowflake.sql.execute_sql",
     ("snowflake", "python"): "snowflake.task.execute",
-    ("snowflake", "dbt"): "snowflake.sql.execute_sql",
     ("local", "sql"): "local.duckdb.query",
     ("local", "python"): "local.python.run",
-    ("local", "dbt"): "local.duckdb.query",
 }
 
 
@@ -49,7 +46,14 @@ def _sanitize_task_id(name: str) -> str:
 
 
 def _resolve_action(provider: str, engine: str) -> str:
-    """Resolve the scheduler action for a provider+engine combination."""
+    """Resolve the scheduler action for a provider+engine combination.
+
+    A dbt build (``dbt`` or ``dbt-<adapter>``) is ``<provider>.dbt.run``. It has models and no SQL
+    text of its own, so an SQL action would carry none. No engine has an operator for it, and each
+    refuses it by name.
+    """
+    if is_dbt_engine(engine):
+        return f"{provider.lower() or 'generic'}.dbt.run"
     key = (provider.lower(), engine.lower())
     if key in _ACTION_MAP:
         return _ACTION_MAP[key]
