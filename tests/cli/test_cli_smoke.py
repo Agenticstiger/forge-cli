@@ -188,18 +188,13 @@ class TestValidateCommand:
         rc = main(["validate", str(contract_file), "--env", "prod", "--offline", "--quiet"])
         assert rc == 0
 
-    @pytest.mark.xfail(
-        reason="`fluid validate` without a contract arg now scans the whole "
-        "workspace and validates every example under examples/. The behavior "
-        "changed at some point and this test still asserts the old contract "
-        "(`should fail`). Test/code drift to repair separately; not a "
-        "release blocker.",
-        strict=False,
-    )
-    def test_validate_no_contract_arg(self, _clean_env):
-        """Running validate without a contract path should fail."""
+    def test_validate_no_contract_arg(self, tmp_path, monkeypatch, capsys, _clean_env):
+        """Running validate without a contract path, in an empty directory, should fail."""
+        monkeypatch.chdir(tmp_path)
         rc = main(["validate", "--quiet"])
+        captured = capsys.readouterr()
         assert rc != 0
+        assert "Contract file is required" in captured.out + captured.err
 
 
 # =====================================================================

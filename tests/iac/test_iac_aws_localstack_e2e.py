@@ -146,10 +146,10 @@ def test_iceberg_on_glue_round_trip(localstack_project, localstack_endpoint):
         "UnrecognizedClientException even for a registered DataLakeAdmin, so "
         "`tofu apply` cannot land aws_lakeformation_permissions. Documented in "
         "docs/upstream-issues/localstack-lakeformation-grant-auth.md. Kept "
-        "unskipped so the day LocalStack fixes it, this reports xpass and we "
-        "notice."
+        "unskipped and strict, so the day LocalStack fixes it this test fails as an "
+        "unexpected pass and the mark comes off."
     ),
-    strict=False,
+    strict=True,
 )
 def test_cross_account_lf_grant_plus_s3_bucket_policy_round_trip(
     localstack_project, localstack_endpoint

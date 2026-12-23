@@ -529,9 +529,12 @@ def test_emu_pubsub_sdk_create_read():
         "via `tofu plan` and the emulators via the Python SDK; full "
         "`tofu apply` round-trips live in Stage 3 (real GCP). Tracked as an "
         "upstream limitation — see goccy/bigquery-emulator and "
-        "hashicorp/terraform-provider-google issues."
+        "hashicorp/terraform-provider-google issues. The Stage 2 emulator "
+        "images (bigquery-emulator, fake-gcs-server and cloud-sdk) run at "
+        ":latest, so an unexpected pass can come from an upstream image "
+        "change: if one does, remove this mark."
     ),
-    strict=False,
+    strict=True,
 )
 def test_emu_tofu_apply_round_trip_xfail(gcp_emulator_project):
     """Known-failing apply round-trip — kept so regressions surface if
