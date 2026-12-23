@@ -282,7 +282,7 @@ class LocalValidationProvider(ValidationProvider):
             # The one file this introspects; a .duckdb file is opened read-only
             # below, and the sandbox grants a read-only database file itself.
             conn = self._connect(
-                allow=DuckDBAllowlist.none().with_declared(abs_path, within=self._roots or ())
+                allow=DuckDBAllowlist.none().with_one_file(abs_path, within=self._roots or ())
             )
 
             try:
@@ -773,7 +773,7 @@ class LocalValidationProvider(ValidationProvider):
         table_ref = "{fn}({p})".format(fn=read_fn, p=quote_ansi_string_literal(abs_path))
         # The rules are contract input: they reach the file they check, no other.
         allow, resolver = self._with_references(
-            DuckDBAllowlist.none().with_declared(abs_path, within=self._roots or ()),
+            DuckDBAllowlist.none().with_one_file(abs_path, within=self._roots or ()),
             resource_spec,
             rules,
         )
@@ -845,7 +845,7 @@ class LocalValidationProvider(ValidationProvider):
         allow = DuckDBAllowlist.none()
         for expose_id, (path, reader) in list(files.items()):
             try:
-                allow = allow.with_declared(path, within=within)
+                allow = allow.with_one_file(path, within=within)
             except (DuckDBSandboxError, OSError, ValueError):
                 del files[expose_id]
         conn = self._connect(

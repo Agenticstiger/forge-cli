@@ -349,6 +349,16 @@ def attach_to_mcp_subparsers(sp: argparse._SubParsersAction) -> None:
         help="Optional environment overlay name.",
     )
     doctor.add_argument(
+        "--readable-paths",
+        default=None,
+        metavar="PATH[,PATH...]",
+        help=(
+            "Comma-separated filesystem roots the files of a local binding "
+            "must lie under, as for serve: give both the same. Defaults to "
+            "the directory of the contract argument."
+        ),
+    )
+    doctor.add_argument(
         "--json",
         action="store_true",
         help="Emit machine-readable JSON instead of the human-friendly report.",
@@ -655,7 +665,11 @@ def _run_doctor(args, logger: logging.Logger) -> int:
         return 1
     report = mask_printed(
         _build_doctor_report(
-            contract_path=contract_path, contract=contract, expose=expose, logger=logger
+            contract_path=contract_path,
+            contract=contract,
+            expose=expose,
+            logger=logger,
+            readable_paths=_readable_paths(args, contract_path),
         )
     )
     if getattr(args, "json", False):
@@ -673,6 +687,7 @@ def _build_doctor_report(
     contract,
     expose,
     logger: logging.Logger,
+    readable_paths: Tuple[Path, ...],
 ):
     from fluid_build.output_ports.mcp.drivers import (
         UnsupportedBindingError,
@@ -701,7 +716,12 @@ def _build_doctor_report(
 
     expose_for_driver = resolve_expose_paths(expose, contract_dir=contract_path.parent)
     try:
-        driver = build_driver(expose=expose_for_driver, contract=contract, logger=logger)
+        driver = build_driver(
+            expose=expose_for_driver,
+            contract=contract,
+            logger=logger,
+            readable_paths=readable_paths,
+        )
         descriptor = driver.descriptor()
         report["checks"].append(
             {"name": "driver_load", "status": "ok", "detail": descriptor.dialect}
@@ -1071,14 +1091,16 @@ def _tool_name_refusal(policy: OutputPortPolicy) -> Optional[str]:
     return "\n".join(lines) + "\n"
 
 
+def _readable_paths(args: Any, contract_path: Path) -> Tuple[Path, ...]:
+    """The directories ``serve`` and ``doctor`` read files from: ``--readable-paths``, else the
+    contract's directory."""
+    given = _csv(getattr(args, "readable_paths", None))
+    if given:
+        return tuple(Path(p).expanduser().resolve() for p in given)
+    return (contract_path.parent.resolve(),)
+
+
 def _build_policy(args, *, contract_path: Path, expose, contract=None) -> OutputPortPolicy:
-    readable_paths_raw = _csv(getattr(args, "readable_paths", None))
-    if readable_paths_raw:
-        readable_paths: Tuple[Path, ...] = tuple(
-            Path(p).expanduser().resolve() for p in readable_paths_raw
-        )
-    else:
-        readable_paths = (contract_path.parent.resolve(),)
     allow_tools = _csv(getattr(args, "allow_tools", None))
     deny_tools = _csv(getattr(args, "deny_tools", None))
     # CLI agentPolicy overrides — None passes through to the
@@ -1098,7 +1120,7 @@ def _build_policy(args, *, contract_path: Path, expose, contract=None) -> Output
         read_only=True,
         allowed_tools=tuple(allow_tools) if allow_tools else None,
         denied_tools=tuple(deny_tools),
-        readable_paths=readable_paths,
+        readable_paths=_readable_paths(args, contract_path),
         allow_free_form_sql=bool(getattr(args, "allow_sql", False)),
         max_sample_rows=int(getattr(args, "max_sample_rows", 100) or 100),
         cli_allowed_models=cli_allow_models,

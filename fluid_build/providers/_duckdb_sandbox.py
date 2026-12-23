@@ -474,6 +474,17 @@ class DuckDBAllowlist:
                 out = out._with_local(written, roots=roots, declared=raw)
         return out
 
+    def with_one_file(
+        self, path: PathLike, *, within: Iterable[Optional[PathLike]]
+    ) -> "DuckDBAllowlist":
+        """Also allow the one file a contract declares at ``path``, inside ``within`` as
+        :meth:`with_declared`, for a read of that file alone. DuckDB takes ``*``, ``?`` and ``[``
+        in a path for a pattern first and opens the path as it is when nothing matches. Only the
+        file is granted, not its directory, so a file the pattern matches instead is refused."""
+        if _first_glob(os.fspath(path)) is None:
+            return self.with_declared(path, within=within)
+        return self.with_paths(confine_declared(path, within=within))
+
     def _with_local(
         self, path: str, *, roots: Optional[Tuple[str, ...]], declared: str
     ) -> "DuckDBAllowlist":

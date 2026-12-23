@@ -1162,8 +1162,9 @@ def _read_error_text(shown: str, text: str, file_path: Path, declared: str) -> s
 def _unpublished_table(
     expose_config: Dict[str, Any], anchor_dir: Optional[Path], *, needs_build: bool = False
 ) -> Optional[Dict[str, Any]]:
-    """The failure of an Iceberg expose whose landed file is not what the table holds
-    (its last publish failed, or sent another file, or none is recorded), else ``None``.
+    """The failure of an Iceberg expose whose landed file the contract may not declare, or is
+    not what the table holds (its last publish failed, or sent another file, or none is
+    recorded), else ``None``.
 
     ``needs_build``: a build runner lands the file, so only a build mode publishes it."""
     from fluid_build.util.binding_paths import asks_local_provider_for_iceberg
@@ -1174,9 +1175,14 @@ def _unpublished_table(
     from fluid_build.util.binding_paths import resolve_binding_path
 
     source = str(resolve_binding_path(landing_file(expose_config), anchor_dir))
-    if not Path(source).is_file():
+    from fluid_build.providers._duckdb_sandbox import declared_output
+
+    file, refused = declared_output(source, within=_declaration_roots(anchor_dir))
+    if file is None:
+        return {"status": "error", "error": refused, "path": source}
+    if not Path(file).is_file():
         return None  # the file check says it is missing
-    state = publish_state(expose_config, anchor_dir or Path.cwd(), source)
+    state = publish_state(expose_config, anchor_dir or Path.cwd(), file)
     if state is None:
         return None
     return {
@@ -1320,7 +1326,10 @@ def _verify_local_file(
     # which no mask reads as a URL, so a password in it would print.
     shown = file_path_str if remote or "://" in file_path_str else str(file_path)
     within = [] if remote else _declaration_roots(anchor_dir)
-    problem = None if remote else _output_problem(file_path_str, file_path, shown, within)
+    # The path the roots were asked about, and the only one that is opened.
+    opened, problem = file_path, None
+    if not remote:
+        opened, problem = _checked_output(file_path_str, shown, within)
     if problem is not None:
         return {**problem, "path": shown}
 
@@ -1334,12 +1343,13 @@ def _verify_local_file(
 
     try:
         row_count, actual_columns, masking = _read_output(
-            file_path_str if remote else file_path,
+            file_path_str if remote else opened,
             remote=remote,
             actual_fmt=actual_fmt,
             region=loc.get("region"),
             expose_config=expose_config,
             within=within,
+            compression=_compression_of(file_path, opened),
         )
     except Exception as exc:
         return {
@@ -1347,7 +1357,9 @@ def _verify_local_file(
             "error": (
                 f"DuckDB could not read {shown}: " + _object_error_text(exc)
                 if remote
-                else _read_error_text(shown, str(exc), file_path, file_path_str)
+                else _read_error_text(
+                    shown, str(exc).replace(str(opened), str(file_path)), file_path, file_path_str
+                )
             ),
             # An object read that failed does not say whether the object exists.
             "exists": None if remote else True,
@@ -1362,7 +1374,7 @@ def _verify_local_file(
             masking,
             product_id,
             str(expose_config.get("exposeId") or expose_name),
-            file_path,
+            opened,
             anchor_dir,
         )
     if masking is not None:
@@ -1498,20 +1510,22 @@ def _declaration_roots(anchor_dir: Optional[Path]) -> List[Any]:
     return declaration_roots(anchor_dir if anchor_dir is not None else Path.cwd())
 
 
-def _output_problem(
-    declared: str, file_path: Path, shown: str, within: Sequence[Any]
-) -> Optional[Dict[str, Any]]:
-    """The error result for an output that may not be read or is not a file, else ``None``.
+def _checked_output(
+    declared: str, shown: str, within: Sequence[Any]
+) -> Tuple[Path, Optional[Dict[str, Any]]]:
+    """``(file, problem)``: the file to open for a declared output, and the error result when it
+    may not be read or is not a file.
 
     The roots are asked first, before anything asks the file system about the file: one the
-    contract may not declare is neither opened nor reported as present or absent.
+    contract may not declare is neither opened nor reported as present or absent. ``file`` is
+    the path they were asked about, so a spelling that leads elsewhere is not opened.
     """
     from fluid_build.providers._duckdb_sandbox import declared_output
 
-    _file, refused = declared_output(declared, within=within)
-    if refused is not None:
-        return {"status": "error", "error": refused}
-    return _output_file_problem(file_path, shown)
+    file, refused = declared_output(declared, within=within)
+    if file is None:
+        return Path(declared), {"status": "error", "error": refused}
+    return Path(file), _output_file_problem(Path(file), shown)
 
 
 def _output_file_problem(file_path: Path, shown: str) -> Optional[Dict[str, Any]]:
@@ -1533,6 +1547,15 @@ def _output_file_problem(file_path: Path, shown: str) -> Optional[Dict[str, Any]
     return None
 
 
+def _compression_of(declared: Path, opened: Path) -> str:
+    """The compression the declared name of a CSV file says, or ``""`` when the name of the
+    opened file says the same: a link and the file it leads to can end differently, and DuckDB
+    goes by the name it opens."""
+    by_suffix = {".gz": "gzip", ".zst": "zstd"}
+    said = by_suffix.get(declared.suffix.lower(), "none")
+    return "" if said == by_suffix.get(opened.suffix.lower(), "none") else said
+
+
 def _read_output(
     target: Any,
     *,
@@ -1541,11 +1564,13 @@ def _read_output(
     region: Any,
     expose_config: Dict[str, Any],
     within: Sequence[Any] = (),
+    compression: str = "",
 ) -> Tuple[int, List[str], Optional[Dict[str, Any]]]:
     """``(row count, column names, masking dimension)`` of the output, read with DuckDB.
 
     ``target`` is the ``s3://`` URI as written when ``remote``, else the file's path, which
     is granted only inside ``within`` (:func:`_declaration_roots`) and the operator's directories.
+    ``compression`` is a CSV file's, when its name does not say it (:func:`_compression_of`).
     """
     from fluid_build.providers._duckdb_compat import one_row
     from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
@@ -1556,7 +1581,7 @@ def _read_output(
         con = _connect_object(target, region)
     else:
         con = secure_duckdb_connect(
-            allow=DuckDBAllowlist.none().with_declared(str(target), within=within)
+            allow=DuckDBAllowlist.none().with_one_file(target, within=within)
         )
     try:
         # A SQL string literal, not Python ``repr``: the path now carries the
@@ -1564,8 +1589,12 @@ def _read_output(
         # DuckDB identifier) or backslash escapes (literal in DuckDB) the
         # moment a directory name holds a quote.
         literal = quote_ansi_string_literal(target if remote else target.as_posix())
-        reader = "read_parquet" if actual_fmt == "parquet" else "read_csv_auto"
-        relation_sql = f"SELECT * FROM {reader}({literal})"
+        if actual_fmt == "parquet":
+            reader, options = "read_parquet", ""
+        else:
+            reader = "read_csv_auto"
+            options = f", compression = '{compression}'" if compression else ""
+        relation_sql = f"SELECT * FROM {reader}({literal}{options})"
         rel = con.sql(relation_sql)
 
         row_count = one_row(rel.aggregate("count(*)"))[0]

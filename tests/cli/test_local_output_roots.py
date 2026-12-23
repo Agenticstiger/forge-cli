@@ -23,7 +23,7 @@ pytest.importorskip("duckdb")
 from fluid_build.cli import main as cli_main  # noqa: E402
 from fluid_build.cli._diff_live import ERROR, compare_live  # noqa: E402
 from fluid_build.cli.contract_validation import ContractValidator  # noqa: E402
-from fluid_build.cli.verify import _output_problem, _verify_local_file  # noqa: E402
+from fluid_build.cli.verify import _checked_output, _verify_local_file  # noqa: E402
 from fluid_build.providers.local_validation import LocalValidationProvider  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -350,5 +350,5 @@ def test_verify_keeps_its_words(
     monkeypatch: pytest.MonkeyPatch, location: str, within: List[Optional[str]], words: str
 ) -> None:
     monkeypatch.delenv(ALLOWED, raising=False)
-    problem = _output_problem(location, Path("loans.csv"), "loans.csv", within)
+    _file, problem = _checked_output(location, "loans.csv", within)
     assert problem is not None and words in problem["error"]
