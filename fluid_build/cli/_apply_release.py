@@ -13,8 +13,9 @@ next one writes anything, so a refusal never leaves a run half applied:
 
 1. the combinations that make no sense (``--bundle``, ``--no-verify-plan-binding``), a mode
    that is no mode and a Python whose ``tarfile`` has no extraction filter;
-2. the release is intact, by the check ``fluid runs verify-release`` makes, and nothing is read
-   from it before that says so;
+2. with ``--require-signed``, the signature of ``release.json``; then the release is intact, by the
+   check ``fluid runs verify-release`` makes, and nothing else is read from it before that says so;
+   then it is the release ``--expect-release-digest`` names, when one is named;
 3. the environment sealed in the release is ``--env`` (another Forge version is a warning);
 4. ``release.json``, ``plan.json`` and ``bundle.tgz`` are each read once, are the bytes the
    verification hashed, the index's identity is the identity digest it states, and the plan and
@@ -59,6 +60,9 @@ from fluid_build._contract_loader import CLIError, check_bundle_env, note_applie
 from fluid_build.cli import _apply_release_archive as arc
 from fluid_build.cli import _apply_release_tree as tree
 
+# Standard library and small; the cosign wrapper behind it is loaded only to check a signature.
+from fluid_build.cli import _release_signature as signature
+
 #: Bytes of ``release.json`` and of ``plan.json`` read (the limits ``verify_release`` reads with).
 _MAX_INDEX_BYTES = 1_048_576
 _MAX_PLAN_BYTES = 64 * 1_048_576
@@ -93,7 +97,8 @@ def prepare(args: Any, logger: logging.Logger) -> Optional[tree.Placed]:
     release = Path(str(args.contract))
     env = getattr(args, "env", None)
     _refuse_combinations(args)
-    signer = _signer(args)
+    signer = signature.signer_from_args(args)
+    expected = signature.expected_release(args)
     mode, dry_run = _resolve_mode(args)
     try:
         arc.require_data_filter()
@@ -109,9 +114,8 @@ def prepare(args: Any, logger: logging.Logger) -> Optional[tree.Placed]:
     signed = _check_signature(release, signer)
     verified = _verified(release)
     if signed is not None:
-        from fluid_build.cli._release_signature import require_signed_index
-
-        require_signed_index(release, verified.objects, signed)
+        signature.require_signed_index(release, verified.objects, signed)
+    signature.require_expected_release(release, verified.identity_digest, expected)
     _check_environment(verified.environment, env, release)
     sealed = _read_sealed(release, verified)
     _warn_on_forge_version(sealed.identity, release, logger)
@@ -284,22 +288,12 @@ def _verified(release: Path) -> Any:
     return verified
 
 
-def _signer(args: Any) -> Optional[Any]:
-    """The signer ``--require-signed`` names, or ``None`` when the check is off. The signature
-    module is standard library and small; the cosign wrapper behind it is loaded only when a
-    signature is checked."""
-    from fluid_build.cli import _release_signature as signature
-
-    return signature.signer_from_args(args) if signature.signer_flags_given(args) else None
-
-
-def _check_signature(release: Path, signer: Optional[Any]) -> Optional[str]:
+def _check_signature(release: Path, signer: Optional[signature.Signer]) -> Optional[str]:
     """The sha256 of the signed ``release.json`` once its signature verifies for ``signer``;
     ``None`` when no signature is required."""
     if signer is None:
         return None
     from fluid_build._console import cprint
-    from fluid_build.cli import _release_signature as signature
 
     signed = signature.verify_signed_index(release, signer)
     cprint(f"The signature of {signature.INDEX_NAME} in {release} verifies for the signer named.")

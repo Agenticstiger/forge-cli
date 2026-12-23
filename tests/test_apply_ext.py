@@ -116,7 +116,7 @@ class TestRun:
         # The release-signature flags, explicit for the same reason: an auto-vivified
         # attribute is truthy and reads as "--require-signed was given".
         args.require_signed = False
-        for _flag in SIGNER_FLAGS:
+        for _flag in (*SIGNER_FLAGS, "expect_release_digest"):
             setattr(args, _flag, None)
         args.state_file = None
         args.verbose = False
@@ -179,7 +179,7 @@ class TestRun:
         # The release-signature flags, explicit for the same reason: an auto-vivified
         # attribute is truthy and reads as "--require-signed was given".
         args.require_signed = False
-        for _flag in SIGNER_FLAGS:
+        for _flag in (*SIGNER_FLAGS, "expect_release_digest"):
             setattr(args, _flag, None)
         args.state_file = None
         args.verbose = False
@@ -250,7 +250,7 @@ class TestRunJsonPlanLoading:
         # The release-signature flags, explicit for the same reason: an auto-vivified
         # attribute is truthy and reads as "--require-signed was given".
         args.require_signed = False
-        for _flag in SIGNER_FLAGS:
+        for _flag in (*SIGNER_FLAGS, "expect_release_digest"):
             setattr(args, _flag, None)
         args.state_file = None
         args.verbose = False
@@ -341,7 +341,7 @@ class TestRunSimpleModeProviderDetection:
         # The release-signature flags, explicit for the same reason: an auto-vivified
         # attribute is truthy and reads as "--require-signed was given".
         args.require_signed = False
-        for _flag in SIGNER_FLAGS:
+        for _flag in (*SIGNER_FLAGS, "expect_release_digest"):
             setattr(args, _flag, None)
         args.state_file = None
         args.verbose = False
@@ -502,7 +502,7 @@ class TestRunSimpleModeDryRunDisplay:
         # The release-signature flags, explicit for the same reason: an auto-vivified
         # attribute is truthy and reads as "--require-signed was given".
         args.require_signed = False
-        for _flag in SIGNER_FLAGS:
+        for _flag in (*SIGNER_FLAGS, "expect_release_digest"):
             setattr(args, _flag, None)
         args.state_file = None
         args.verbose = False
@@ -605,7 +605,7 @@ class TestRunReportGeneration:
         # The release-signature flags, explicit for the same reason: an auto-vivified
         # attribute is truthy and reads as "--require-signed was given".
         args.require_signed = False
-        for _flag in SIGNER_FLAGS:
+        for _flag in (*SIGNER_FLAGS, "expect_release_digest"):
             setattr(args, _flag, None)
         args.state_file = None
         args.verbose = False

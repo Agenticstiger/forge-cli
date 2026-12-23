@@ -17,6 +17,14 @@ verification ``fluid apply`` always makes, so a digest that does not match after
 signature is still a refusal. Both are off by default: a release without the flags is written and
 applied exactly as before.
 
+A signature proves who signed, not which release was meant: an older release of the same signer
+verifies too. So ``--require-signed`` also needs ``--expect-release-digest`` (or
+``FLUID_EXPECT_RELEASE_DIGEST``), the ``identity_digest`` ``fluid ship`` prints when it seals a
+release. :func:`expected_release` reads it before anything of the release, and
+:func:`require_expected_release` compares it with the digest the release verification recomputed.
+It is compared without ``--require-signed`` too, and where there is no release to compare it with,
+the run is refused.
+
 The signature is checked on a private copy of the bytes of ``release.json`` that were read once.
 :func:`require_signed_index` then compares that signed content with the file the release
 verification hashed, so a ``release.json`` replaced after the check is refused.
@@ -35,6 +43,7 @@ release is refused for every ``--env``.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import stat
 import tempfile
@@ -62,6 +71,16 @@ SIGNER_FLAGS = (
     "certificate_oidc_issuer",
     "identity_regexp",
     "oidc_issuer_regexp",
+)
+
+#: The flag and the variable that name the release ``fluid apply`` is meant to apply; the flag wins.
+PIN_FLAG = "--expect-release-digest"
+PIN_VARIABLE = "FLUID_EXPECT_RELEASE_DIGEST"
+_RELEASE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+#: Where the digest comes from. Never the folder that is applied: that one names itself.
+_PIN_SOURCE = (
+    "Take the digest from the run that sealed the release ('fluid ship --release-dir' prints it) "
+    "or from its approval, not from the folder you apply. Nothing was unpacked or applied."
 )
 
 
@@ -476,12 +495,94 @@ def require_signed_index(release: Path, objects: Sequence[Mapping[str, Any]], si
         )
 
 
+# ---------------------------------------------------------------------------
+# The release that is meant: fluid apply --expect-release-digest
+# ---------------------------------------------------------------------------
+
+
+def _pin_given(args: Any) -> Tuple[Optional[str], str]:
+    """The expected digest as it was given, and the flag or the variable that gave it. An empty
+    value counts as given: it is a variable nobody filled, not a decision to check nothing."""
+    typed: Optional[str] = getattr(args, "expect_release_digest", None)
+    return (os.environ.get(PIN_VARIABLE), PIN_VARIABLE) if typed is None else (typed, PIN_FLAG)
+
+
+def expected_release(args: Any) -> Optional[str]:
+    """The digest of the release this run is meant to apply, or ``None`` when none is named.
+
+    Raises:
+        CLIError: (exit 2, ``apply_expect_release_digest``) ``--require-signed`` is given without
+            one, or the value is no digest. The message names where the value came from and does
+            not repeat it.
+    """
+    value, source = _pin_given(args)
+    if value is None:
+        if not getattr(args, "require_signed", False):
+            return None
+        why = (
+            f"--require-signed needs {PIN_FLAG} (or {PIN_VARIABLE}): a signature proves who "
+            "signed a release, not that it is the one you mean"
+        )
+    elif _RELEASE_DIGEST.fullmatch(value):
+        return value
+    elif not value.strip():
+        why = f"{source} is empty, so it names no release (an unset variable?)"
+    else:
+        why = f"{source} is not a release digest: sha256: and 64 lowercase hex digits"
+    raise CLIError(2, "apply_expect_release_digest", {"error": why, "hint": _PIN_SOURCE})
+
+
+def refuse_pin_without_release(args: Any) -> None:
+    """An expected digest where there is no sealed release to compare it with is refused, not
+    ignored: the run would apply something nobody compared.
+
+    Raises:
+        CLIError: (exit 2, ``apply_expect_release_digest_input``) naming the flag or the variable.
+    """
+    value, source = _pin_given(args)
+    if value is None:
+        return
+    raise CLIError(
+        2,
+        "apply_expect_release_digest_input",
+        {
+            "error": f"{source} names the sealed release to apply, and this input is not one",
+            "hint": "Apply the release folder 'fluid ship --release-dir DIR' wrote, or run "
+            f"without {source}. Nothing was applied.",
+        },
+    )
+
+
+def require_expected_release(release: Path, found: Optional[str], expected: Optional[str]) -> None:
+    """``found``, the digest the release verification recomputed, is the ``expected`` one.
+
+    Raises:
+        CLIError: ``apply_release_unexpected`` (exit 1) when it is not.
+    """
+    if expected is None or found == expected:
+        return
+    # The digest that was found is left out on purpose: printed here, it would be copied into the
+    # flag to make the error go away, and the check would then accept the wrong release.
+    raise _refusal(
+        1,
+        "apply_release_unexpected",
+        release,
+        "this is not the release that was expected: its digest is another one",
+        _PIN_SOURCE,
+    )
+
+
 __all__ = [
     "INDEX_NAME",
+    "PIN_FLAG",
+    "PIN_VARIABLE",
     "SIGNATURE_NAME",
     "SIGNER_FLAGS",
     "Signer",
     "SigningRefused",
+    "expected_release",
+    "refuse_pin_without_release",
+    "require_expected_release",
     "require_signed_index",
     "sign_release",
     "signer_flags_given",

@@ -591,6 +591,16 @@ class _RetiredBuildFlagAction(argparse.Action):
         )
 
 
+def _add_release_pin_argument(group: argparse._ArgumentGroup) -> None:
+    """``--expect-release-digest``: the sealed release this run means (``_release_signature``)."""
+    group.add_argument(
+        "--expect-release-digest",
+        default=None,
+        metavar="SHA",
+        help="The digest ship printed, or FLUID_EXPECT_RELEASE_DIGEST.",
+    )
+
+
 def _add_signature_arguments(group: argparse._ArgumentGroup) -> None:
     """``--require-signed`` and the flags that name its signer (``_release_signature``)."""
     group.add_argument(
@@ -599,8 +609,7 @@ def _add_signature_arguments(group: argparse._ArgumentGroup) -> None:
         default=False,
         help=(
             "Apply a sealed release only when its release.json signature verifies for the "
-            "signer named by --verify-key, or by an identity and an issuer. Refuses an unsigned "
-            "release for every --env."
+            "signer named. Needs --expect-release-digest."
         ),
     )
     group.add_argument(
@@ -756,6 +765,7 @@ def register(subparsers: argparse._SubParsersAction):
         default=False,
         help="Skip the plan and bundle digest checks (recovery only; logged at WARNING).",
     )
+    _add_release_pin_argument(mode_group)
     _add_signature_arguments(mode_group)
     mode_group.add_argument(
         "--no-verify-federation",
@@ -3098,8 +3108,9 @@ def _restore_state(
 def _refuse_signer_flags_for_other_input(args: Any) -> None:
     """``--require-signed`` and the flags that name its signer are for a sealed release folder:
     on a contract, a plan or a bundle there is no signature to check, so the run is refused
-    before it starts instead of going on unchecked (exit 2, ``apply_require_signed_input``)."""
-    from fluid_build.cli._release_signature import signer_flags_given
+    before it starts instead of going on unchecked (exit 2, ``apply_require_signed_input``). So is
+    a run that names the release it expects (``apply_expect_release_digest_input``)."""
+    from fluid_build.cli._release_signature import refuse_pin_without_release, signer_flags_given
 
     if signer_flags_given(args):
         raise CLIError(
@@ -3112,6 +3123,7 @@ def _refuse_signer_flags_for_other_input(args: Any) -> None:
                 "or leave out --require-signed and the flags that name its signer.",
             },
         )
+    refuse_pin_without_release(args)
 
 
 def _is_release_directory(path: str) -> bool:

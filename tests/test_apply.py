@@ -57,6 +57,7 @@ def _make_args(**kwargs):
         # truthy and reads as "--require-signed was given".
         "require_signed": False,
         **{flag: None for flag in SIGNER_FLAGS},
+        "expect_release_digest": None,
     }
     defaults.update(kwargs)
     args = Mock()
