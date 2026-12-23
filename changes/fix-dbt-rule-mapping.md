@@ -28,15 +28,23 @@
   as `fluid generate transformation` does: Fusion and dbt-core from 1.10.8 get `arguments:`, an
   older dbt-core and a machine with no dbt get the flat form. `--dbt-test-arguments nested` or
   `flat` names the form where dbt is not installed.
+- **`fluid import dbt` keeps a percentile measure with its percentile.** A measure with
+  `agg_params: {percentile: 0.95}` was dropped. Its percentile and `use_discrete_percentile` are
+  now the measure's `aggParams`, and an approximate percentile is imported as an exact one, which
+  the report says. A percentile outside 0 to 1, or a parameter the importer does not know, still
+  drops the measure, and the report says why.
 
 ### Upgrade notes
 
 - `dbt test` no longer fails on a violated `warn` or `info` rule. Set `severity: error` on a
   rule that must stop the run, then generate the tests again.
-- dbt refuses a project whose tests came from a rule with a selector such as `first name` or
-  `"first name"`, where only that rule's test failed before. Name a plain column in the rule, or
-  give the column a plain name in the table.
+- A rule whose selector is `first name` or a quoted `"first name"` now gives a test that always
+  fails. The quoted form ran on some warehouses, and on others, such as BigQuery, it compared a
+  text and passed whatever the column held. Name a plain column in the rule, or write that check
+  as a dbt test of your own.
 - A dbt project with a completeness threshold below 1 now needs the `dbt_utils` package. The
-  generated `packages.yml` names it; run `dbt deps`. In a `packages.yml` of your own, add it.
-- dbt refuses the tests of a completeness rule that compares with `>`, `<` or `!=`, or whose
-  threshold is not between 0 and 1. Write `threshold: 0.95`, not 95, with `>=`, `<=` or `==`.
+  generated `packages.yml` names it. `dbt deps` reads the one beside `dbt_project.yml`, and
+  `fluid generate dbt-tests` writes it beside `--out`: move its entries there if the two differ.
+- A completeness rule that compares with `>`, `<` or `!=`, or whose threshold is not between 0
+  and 1, now gives a test that always fails. Write `threshold: 0.95`, not 95, with `>=`, `<=` or
+  `==`.

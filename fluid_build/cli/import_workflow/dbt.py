@@ -1213,35 +1213,69 @@ METRICFLOW_TO_AGG = {
 
 _VALID_SEMANTIC_AGGS = frozenset(METRICFLOW_TO_AGG)
 
-# The percentile a measure answers when the contract carries no aggParams.
-# MUST stay equal to ``engines/dbt/semantic_models.DEFAULT_PERCENTILE`` and
-# ``output_ports/mcp/query_compiler.DEFAULT_PERCENTILE`` (pinned by tests) —
-# it is the number an imported percentile measure would silently start
-# returning if its parameters were dropped.
-_DEFAULT_PERCENTILE = 0.5
+#: The dbt ``agg_params`` a contract's ``aggParams`` (schema 0.7.6) holds, and one it need not:
+#: an approximate percentile estimates the exact one a contract measure states.
+_AGG_PARAMS = frozenset({"percentile", "use_discrete_percentile", "use_approximate_percentile"})
 
 
-def _percentile_params_are_default(agg_params: Any) -> bool:
-    """True when ``agg_params`` describe exactly the importer's default.
+def _percentile_agg_params(raw: Any) -> Tuple[Dict[str, Any], str]:
+    """``(aggParams, "")`` for a percentile measure's dbt ``agg_params``, or ``({}, why)`` for
+    parameters the contract cannot hold: the measure would keep its name and answer another
+    number, so the caller drops it and says why.
 
-    A percentile measure can only be imported losslessly when dropping its
-    ``agg_params`` changes nothing: percentile == :data:`_DEFAULT_PERCENTILE`
-    and no discrete-percentile flag. Anything else (``percentile: 0.9``) would
-    keep the measure's *name* while changing the number it answers.
+    The inverse of ``engines/dbt/semantic_models._percentile_agg_params``. No parameters are no
+    ``aggParams``, which every reader takes as the median. A parameter dbt writes as unset
+    (``null`` or ``false``) says nothing.
     """
-    if not agg_params:
-        return True
-    if not isinstance(agg_params, dict):
-        return False
-    if agg_params.get("use_discrete_percentile"):
-        return False
-    percentile = agg_params.get("percentile", _DEFAULT_PERCENTILE)
-    if isinstance(percentile, bool) or not isinstance(percentile, (int, float)):
-        return False
-    if float(percentile) != _DEFAULT_PERCENTILE:
-        return False
-    # Any other key is something we cannot reason about — refuse to guess.
-    return not (set(agg_params) - {"percentile", "use_discrete_percentile"})
+    if not raw:
+        return {}, ""
+    if not isinstance(raw, dict):
+        return {}, "are not a mapping"
+    params = {key: value for key, value in raw.items() if value is not None and value is not False}
+    unknown = sorted(str(key) for key in set(params) - _AGG_PARAMS)
+    if unknown:
+        return {}, f"set {', '.join(unknown)}, which aggParams has no field for"
+    out: Dict[str, Any] = {}
+    if "percentile" in params:
+        percentile = params["percentile"]
+        number = isinstance(percentile, (int, float)) and not isinstance(percentile, bool)
+        if not number or not 0 <= percentile <= 1:
+            return {}, "hold a percentile that is not a number from 0 to 1"
+        out["percentile"] = percentile
+    if params.get("use_discrete_percentile"):
+        out["useDiscretePercentile"] = True
+    return out, ""
+
+
+def _measure_agg_params(
+    raw: Dict[str, Any], agg: str, sm_name: str, report: ImportReport
+) -> Optional[Dict[str, Any]]:
+    """The contract's ``aggParams`` for one dbt measure, empty when it needs none, and in the
+    report what they leave out. ``None`` drops the measure: a percentile the contract cannot
+    state."""
+    given = raw.get("agg_params")
+    label = f"semantic model {sm_name}: measure {raw['name']!r}"
+    if agg != "percentile":
+        # They carry no numeric meaning for another aggregation: record the loss, keep the measure.
+        if given and (not isinstance(given, dict) or any(given.values())):
+            report.unsupported.append(
+                f"{label} agg_params dropped: aggParams holds the parameters of a percentile "
+                "measure only"
+            )
+        return {}
+    params, why = _percentile_agg_params(given)
+    if why:
+        report.unsupported.append(
+            f"{label} dropped: it is a percentile whose agg_params ({given!r}) {why}. Without "
+            "them it would answer the median under the same name."
+        )
+        return None
+    if isinstance(given, dict) and given.get("use_approximate_percentile"):
+        report.unsupported.append(
+            f"{label} is imported as an exact percentile: the contract has no field for "
+            "use_approximate_percentile"
+        )
+    return params
 
 
 _VALID_ENTITY_TYPES = {"primary", "foreign", "unique", "natural"}
@@ -1345,7 +1379,7 @@ def _attach_semantic_models(
     brownfield dbt project lost its semantic layer on the way IN. The
     posture matches the rest of the importer — map faithfully what the
     contract schema can hold, degrade loudly (report notes) for what it
-    can't (agg_params, which it does not carry yet, window_groupings,
+    can't (window_groupings, an aggregation parameter ``aggParams`` has no field for,
     cumulative/conversion metric types).
     """
     semantic_models = manifest.get("semantic_models") or {}
@@ -1517,21 +1551,12 @@ def _semantics_block_from_semantic_model(
                 f"unsupported agg {raw.get('agg')!r} — dropped"
             )
             continue
-        if agg == "percentile" and not _percentile_params_are_default(raw.get("agg_params")):
-            # ``measures[].aggParams`` arrived in schema 0.7.6 and this importer
-            # does not carry it, so the parameters cannot be kept. Keeping the
-            # measure without them would silently re-default it to
-            # DEFAULT_PERCENTILE — a p90 measure would keep its name and start
-            # answering the median. Drop the whole measure so the loss is loud
-            # instead of numeric.
-            report.unsupported.append(
-                f"semantic model {sm_name}: measure {raw['name']!r} is a percentile "
-                f"measure whose agg_params ({raw.get('agg_params')!r}) fluid import "
-                "does not carry yet — measure dropped rather than re-defaulted "
-                f"to percentile={_DEFAULT_PERCENTILE}."
-            )
+        agg_params = _measure_agg_params(raw, agg, sm_name, report)
+        if agg_params is None:
             continue
         measure: Dict[str, Any] = {"name": str(raw["name"]), "agg": agg}
+        if agg_params:
+            measure["aggParams"] = agg_params
         if raw.get("expr"):
             measure["expr"] = _flag_sql_jinja(
                 raw["expr"], field_desc=f"measure {raw['name']} expr", report=report
@@ -1557,13 +1582,6 @@ def _semantics_block_from_semantic_model(
                     "non_additive_dimension.window_groupings has no contract "
                     "slot yet — dropped"
                 )
-        if raw.get("agg_params") and agg != "percentile":
-            # Non-percentile agg_params carry no numeric meaning we would
-            # silently change; record the loss and keep the measure.
-            report.unsupported.append(
-                f"semantic model {sm_name}: measure {raw['name']!r} agg_params "
-                "dropped: fluid import does not carry agg_params yet"
-            )
         measures.append(measure)
     if measures:
         block["measures"] = measures

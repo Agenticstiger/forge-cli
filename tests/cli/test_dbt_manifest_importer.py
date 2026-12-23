@@ -529,12 +529,13 @@ class TestSemanticLayerImport:
             "name": "most_recent_order_at",
             "windowChoice": "max",
         }
-        # INTENTIONAL pin update: a percentile measure whose agg_params cannot
-        # be carried is DROPPED, not kept parameterless. Keeping it re-defaulted
-        # it to percentile=0.5, so `p95_order_value` kept its name and started
-        # answering the median — the round trip changed the number while the
-        # report claimed the loss was only "agg_params".
-        assert "p95_order_value" not in measures
+        # dbt's agg_params map to the contract's aggParams (schema 0.7.6), so the p95 stays a p95.
+        assert measures["p95_order_value"] == {
+            "name": "p95_order_value",
+            "agg": "percentile",
+            "expr": "order_total",
+            "aggParams": {"percentile": 0.95},
+        }
         assert "weird" not in measures  # agg: hyperloglog — dropped
 
     def test_metrics_map_simple_ratio_derived_and_skip_cumulative(self) -> None:
@@ -556,7 +557,7 @@ class TestSemanticLayerImport:
         _, report = DbtManifestImporter().import_to_contract(str(FIXTURES / "manifest_v12.json"))
         text = "\n".join(report.unsupported)
         assert "ghost" in text  # semantic model on an ephemeral model
-        assert "agg_params" in text
+        assert "p95_order_value" not in text  # its agg_params are carried, not lost
         assert "window_groupings" in text
         assert "cumulative" in text
         assert "hyperscale" in text or "shard" in text
@@ -971,7 +972,7 @@ class TestBindingIdentifierFromCatalog:
 #     "ValueError: Invalid enum value: `avg` in enum AggregationType". On the
 #     way back, the importer rejected dbt's own `average` and dropped the
 #     measure, taking every metric built on it with it.
-#   * A percentile measure's `agg_params` were reported as dropped while the
+#   * A percentile measure's `agg_params` were once reported as dropped while the
 #     measure itself was kept, so it silently re-defaulted to percentile=0.5.
 #     Live on Snowflake, a round-tripped `p90_value` metric compiled to
 #     PERCENTILE_CONT(0.5) and returned 144038.895 (the median) where the
@@ -1018,60 +1019,114 @@ class TestSemanticAggRoundTrip:
         assert any("sum_boolean" in u for u in report.unsupported)
 
 
+def _percentile_measure(tmp_path: Path, agg_params: Any, agg: str = "percentile") -> tuple:
+    """``(the imported measure or None, what the report says of it)``."""
+    measure = {"name": "wait_days", "agg": agg, "expr": "order_total", "agg_params": agg_params}
+    path = _manifest_with_measures(tmp_path, [measure])
+    contract, report = DbtManifestImporter().import_to_contract(str(path))
+    measures = _expose(contract, "orders")["semantics"].get("measures") or [None]
+    return measures[0], [line for line in report.unsupported if "wait_days" in line]
+
+
+class TestPercentileParameters:
+    @pytest.mark.parametrize(
+        "agg_params, expected",
+        [
+            ({"percentile": 0.9}, {"percentile": 0.9}),
+            ({"percentile": 0.5}, {"percentile": 0.5}),
+            ({"percentile": 0}, {"percentile": 0}),
+            ({"percentile": 1}, {"percentile": 1}),
+            (
+                {"percentile": 0.5, "use_discrete_percentile": True},
+                {"percentile": 0.5, "useDiscretePercentile": True},
+            ),
+            # As a real manifest writes them: every parameter, the unset ones too.
+            (
+                {
+                    "percentile": 0.95,
+                    "use_discrete_percentile": False,
+                    "use_approximate_percentile": False,
+                },
+                {"percentile": 0.95},
+            ),
+        ],
+    )
+    def test_the_parameters_are_carried(self, tmp_path: Path, agg_params: dict, expected: dict):
+        measure, said = _percentile_measure(tmp_path, agg_params)
+        assert measure["aggParams"] == expected
+        assert said == []
+
+    @pytest.mark.parametrize("agg_params", [None, {}, {"percentile": None}])
+    def test_no_parameters_stay_no_parameters(self, tmp_path: Path, agg_params: Any):
+        measure, said = _percentile_measure(tmp_path, agg_params)
+        assert measure["agg"] == "percentile"
+        assert "aggParams" not in measure
+        assert said == []
+
+    @pytest.mark.parametrize(
+        "agg_params, why",
+        [
+            ({"percentile": 95}, "not a number from 0 to 1"),
+            ({"percentile": -0.1}, "not a number from 0 to 1"),
+            ({"percentile": "0.95"}, "not a number from 0 to 1"),
+            ({"percentile": True}, "not a number from 0 to 1"),
+            ({"percentile": float("nan")}, "not a number from 0 to 1"),
+            ({"percentile": 0.9, "interpolation": "lower"}, "set interpolation"),
+            ([0.9], "not a mapping"),
+        ],
+    )
+    def test_parameters_the_contract_cannot_hold_drop_the_measure_by_name(
+        self, tmp_path: Path, agg_params: Any, why: str
+    ):
+        measure, (line,) = _percentile_measure(tmp_path, agg_params)
+        assert measure is None
+        assert "dropped" in line
+        assert why in line
+
+    def test_an_approximate_percentile_is_kept_as_an_exact_one_and_said(self, tmp_path: Path):
+        measure, (line,) = _percentile_measure(
+            tmp_path, {"percentile": 0.9, "use_approximate_percentile": True}
+        )
+        assert measure["aggParams"] == {"percentile": 0.9}
+        assert "use_approximate_percentile" in line
+
+    def test_another_aggregation_keeps_its_measure_and_says_what_it_lost(self, tmp_path: Path):
+        measure, (line,) = _percentile_measure(tmp_path, {"percentile": 0.9}, agg="sum")
+        assert measure == {"name": "wait_days", "agg": "sum", "expr": "order_total"}
+        assert "percentile measure only" in line
+
+
 class TestPercentileRoundTrip:
-    def test_non_default_percentile_measure_is_dropped_not_redefaulted(self, tmp_path: Path):
+    @pytest.mark.parametrize(
+        "agg_params",
+        [{"percentile": 0.95}, {"percentile": 0.25, "useDiscretePercentile": True}],
+    )
+    def test_an_export_and_a_reimport_change_nothing(self, tmp_path: Path, agg_params: dict):
+        from fluid_build.engines.dbt.semantic_models import _percentile_agg_params
+
+        measure, _ = _percentile_measure(tmp_path, _percentile_agg_params(agg_params))
+        assert measure["aggParams"] == agg_params
+        again, _ = _percentile_measure(tmp_path, _percentile_agg_params(measure["aggParams"]))
+        assert again == measure
+
+    def test_the_imported_measure_is_valid_in_the_contract(self, tmp_path: Path, schema_manager):
         path = _manifest_with_measures(
             tmp_path,
             [
-                {"name": "revenue", "agg": "sum", "expr": "order_total"},
                 {
                     "name": "p90_order_value",
                     "agg": "percentile",
                     "expr": "order_total",
-                    "agg_params": {"percentile": 0.9},
-                },
-            ],
-        )
-        contract, report = DbtManifestImporter().import_to_contract(str(path))
-        names = {m["name"] for m in _expose(contract, "orders")["semantics"]["measures"]}
-        assert names == {"revenue"}
-        note = next(u for u in report.unsupported if "p90_order_value" in u)
-        assert "dropped rather than re-defaulted" in note
-        assert "0.5" in note
-
-    def test_default_percentile_measure_survives_losslessly(self, tmp_path: Path):
-        """percentile == the importer's own default → dropping the params
-        changes nothing, so the measure is kept."""
-        path = _manifest_with_measures(
-            tmp_path,
-            [
-                {
-                    "name": "median_order_value",
-                    "agg": "percentile",
-                    "expr": "order_total",
-                    "agg_params": {"percentile": 0.5},
+                    "agg_params": {"percentile": 0.9, "use_discrete_percentile": True},
                 }
             ],
         )
         contract, _ = DbtManifestImporter().import_to_contract(str(path))
-        measures = _expose(contract, "orders")["semantics"]["measures"]
-        assert [m["name"] for m in measures] == ["median_order_value"]
-        assert "aggParams" not in measures[0]
-
-    def test_discrete_percentile_is_dropped(self, tmp_path: Path):
-        path = _manifest_with_measures(
-            tmp_path,
-            [
-                {
-                    "name": "median_discrete",
-                    "agg": "percentile",
-                    "expr": "order_total",
-                    "agg_params": {"percentile": 0.5, "use_discrete_percentile": True},
-                }
-            ],
+        assert "aggParams" in json.dumps(contract)
+        result = schema_manager.validate_contract(
+            contract, contract["fluidVersion"], offline_only=True
         )
-        contract, _ = DbtManifestImporter().import_to_contract(str(path))
-        assert "measures" not in _expose(contract, "orders")["semantics"]
+        assert result.is_valid, result.errors
 
 
 # ── Schema 0.7.7: relationships and SCD validity windows ────────────────
