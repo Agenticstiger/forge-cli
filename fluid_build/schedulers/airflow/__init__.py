@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from fluid_build.alerts.routes import AlertPlan
 from fluid_build.engines.base import Severity, ValidationIssue
@@ -47,11 +47,19 @@ from fluid_build.schedulers.airflow._operators import (
     TaskContext,
     generic_task,
 )
-from fluid_build.schedulers.base import ScheduleEngine, ScheduleGenerationResult, ScheduleIntent
+from fluid_build.schedulers.base import (
+    ProviderActionsOnly,
+    ScheduleEngine,
+    ScheduleGenerationResult,
+    ScheduleIntent,
+)
 from fluid_build.schedulers.registry import register_scheduler
 
 #: Set to 1 to render tasks no emitter maps as log-only tasks instead of refusing.
 ALLOW_UNMAPPED_ENV = "FLUID_AIRFLOW_ALLOW_UNMAPPED"
+
+#: This renderer makes operators of ``provider_action`` tasks only; every other type is refused.
+_TASK_RULE = ProviderActionsOnly(engine="Airflow", units="operators", artifact="DAG")
 
 #: Header lines each provider adds to the DAG docstring, as
 #: ``{provider_config key: header key}``.
@@ -100,7 +108,7 @@ class AirflowScheduler(ScheduleEngine):
         allow_unmapped = bool(provider_config.pop("allow_unmapped", False)) or (
             os.environ.get(ALLOW_UNMAPPED_ENV, "").strip().lower() in ("1", "true", "yes")
         )
-        _refuse_unrendered_tasks(tasks)
+        _TASK_RULE.refuse(tasks)
         provider_tasks = list(tasks)
 
         dag_code = _render(
@@ -144,14 +152,7 @@ class AirflowScheduler(ScheduleEngine):
                 )
             )
 
-        for _index, task_id, kind in _unrendered_tasks(tasks or []):
-            issues.append(
-                ValidationIssue(
-                    message=_cannot_render(task_id, kind),
-                    severity=Severity.ERROR,
-                    field=f"orchestration.tasks[{task_id}].type",
-                )
-            )
+        issues.extend(_TASK_RULE.issues(tasks or []))
 
         # Check for duplicate task IDs
         task_ids = [t.get("taskId") for t in (tasks or [])]
@@ -183,15 +184,7 @@ class AirflowScheduler(ScheduleEngine):
         """A message for each ``orchestration.tasks`` entry that is not a ``provider_action``:
         the only kind this renderer makes an operator of, and ``fluid generate schedule`` refuses
         a contract that names another."""
-        orchestration = contract.get("orchestration")
-        tasks = orchestration.get("tasks") if isinstance(orchestration, dict) else None
-        if not isinstance(tasks, list):
-            return []
-        return [
-            f"orchestration.tasks[{index}].type: {_cannot_render(task_id, kind)} "
-            "Until then `fluid generate schedule` refuses this contract."
-            for index, task_id, kind in _unrendered_tasks(tasks)
-        ]
+        return _TASK_RULE.refusals(contract)
 
 
 def render_dag(
@@ -229,63 +222,6 @@ def render_dag(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
-
-
-def _unrendered_tasks(tasks: List[Any]) -> List[Tuple[int, str, str]]:
-    """``(index, task id, "type 'x'" or "no type")`` for every task that is not a
-    ``provider_action``: the only kind this renderer makes an operator of. A task that is not a
-    mapping is named by its place in the list."""
-    out: List[Tuple[int, str, str]] = []
-    for index, task in enumerate(tasks):
-        if isinstance(task, dict) and task.get("type") == "provider_action":
-            continue
-        if not isinstance(task, dict):
-            out.append((index, f"#{index + 1}", f"no task mapping ({type(task).__name__})"))
-            continue
-        kind = task.get("type")
-        out.append(
-            (
-                index,
-                str(task.get("taskId") or f"#{index + 1}"),
-                f"type {str(kind)!r}" if kind is not None else "no type",
-            )
-        )
-    return out
-
-
-def _cannot_render(task_id: str, kind: str) -> str:
-    """Why the renderer refuses one task: said in these words by ``fluid validate`` and by
-    ``fluid generate schedule``."""
-    return (
-        f"Task {task_id!r} has {kind}, which the Airflow scheduler cannot render: it makes "
-        "operators of provider_action tasks only, so no DAG can hold it, and one that left it "
-        "out would still run green. Remove the task, or run it outside the DAG."
-    )
-
-
-def _refuse_unrendered_tasks(tasks: List[Any]) -> None:
-    """Refuse a section with a task this renderer cannot make an operator of, naming each.
-
-    Leaving them out wrote a DAG with the other tasks (or none), succeeded, and never ran what
-    the contract declared; the task a ``dependsOn`` named was then skipped with a comment."""
-    unrendered = _unrendered_tasks(tasks)
-    if not unrendered:
-        return
-    listing = ", ".join(f"{task_id} ({kind})" for _index, task_id, kind in unrendered)
-    if len(unrendered) == len(tasks):
-        lead = (
-            "The orchestration section has no provider_action task to render, so the DAG "
-            "would be empty and still run green."
-        )
-    else:
-        lead = (
-            "The orchestration section has tasks the Airflow scheduler cannot render, so the "
-            "DAG would leave them out and still run green."
-        )
-    raise ValueError(
-        f"{lead} Only provider_action tasks are rendered here; these are not: {listing}. "
-        "Remove them, or run them outside the DAG."
-    )
 
 
 def _render(

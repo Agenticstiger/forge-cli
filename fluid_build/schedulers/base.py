@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from fluid_build.engines.base import Severity, ValidationIssue
 
@@ -55,6 +55,103 @@ class ScheduleIntent:
 #: Maps relative file paths to their string content.
 #: Example: ``{"dags/my_dag.py": "..."}``
 ScheduleGenerationResult = Dict[str, str]
+
+
+# ---------------------------------------------------------------------------
+# Tasks an engine cannot render
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ProviderActionsOnly:
+    """The rule of an engine that renders ``provider_action`` tasks and no other type.
+
+    Every other task is refused by id and type, in the same words by ``fluid validate`` and by
+    ``fluid generate schedule``. Leaving one out wrote a file with the other tasks (or none),
+    succeeded, and never ran what the contract declared.
+    """
+
+    engine: str
+    """The engine as a message names it (``Airflow``)."""
+
+    units: str
+    """What the engine makes of a task (``operators``)."""
+
+    artifact: str
+    """What holds them (``DAG``)."""
+
+    def unrendered(self, tasks: List[Any]) -> List[Tuple[int, str, str]]:
+        """``(index, task id, "type 'x'" or "no type")`` for every task that is not a
+        ``provider_action``. A task that is not a mapping is named by its place in the list."""
+        out: List[Tuple[int, str, str]] = []
+        for index, task in enumerate(tasks):
+            if isinstance(task, dict) and task.get("type") == "provider_action":
+                continue
+            if not isinstance(task, dict):
+                out.append((index, f"#{index + 1}", f"no task mapping ({type(task).__name__})"))
+                continue
+            kind = task.get("type")
+            out.append(
+                (
+                    index,
+                    str(task.get("taskId") or f"#{index + 1}"),
+                    f"type {str(kind)!r}" if kind is not None else "no type",
+                )
+            )
+        return out
+
+    def reason(self, task_id: str, kind: str) -> str:
+        """Why the engine refuses one task."""
+        return (
+            f"Task {task_id!r} has {kind}, which the {self.engine} scheduler cannot render: it "
+            f"makes {self.units} of provider_action tasks only, so no {self.artifact} can hold "
+            "it, and one that left it out would still run green. Remove the task, or run it "
+            f"outside the {self.artifact}."
+        )
+
+    def issues(self, tasks: List[Any]) -> List[ValidationIssue]:
+        """An error for each refused task, for :meth:`ScheduleEngine.validate`."""
+        return [
+            ValidationIssue(
+                message=self.reason(task_id, kind),
+                severity=Severity.ERROR,
+                field=f"orchestration.tasks[{task_id}].type",
+            )
+            for _index, task_id, kind in self.unrendered(tasks)
+        ]
+
+    def refusals(self, contract: Dict[str, Any]) -> List[str]:
+        """A message for each refused task, for :meth:`ScheduleEngine.render_refusals`."""
+        orchestration = contract.get("orchestration")
+        tasks = orchestration.get("tasks") if isinstance(orchestration, dict) else None
+        if not isinstance(tasks, list):
+            return []
+        return [
+            f"orchestration.tasks[{index}].type: {self.reason(task_id, kind)} "
+            "Until then `fluid generate schedule` refuses this contract."
+            for index, task_id, kind in self.unrendered(tasks)
+        ]
+
+    def refuse(self, tasks: List[Any]) -> None:
+        """Raise ``ValueError`` naming each refused task, for :meth:`ScheduleEngine.generate`."""
+        unrendered = self.unrendered(tasks)
+        if not unrendered:
+            return
+        listing = ", ".join(f"{task_id} ({kind})" for _index, task_id, kind in unrendered)
+        if len(unrendered) == len(tasks):
+            lead = (
+                "The orchestration section has no provider_action task to render, so the "
+                f"{self.artifact} would be empty and still run green."
+            )
+        else:
+            lead = (
+                f"The orchestration section has tasks the {self.engine} scheduler cannot render, "
+                f"so the {self.artifact} would leave them out and still run green."
+            )
+        raise ValueError(
+            f"{lead} Only provider_action tasks are rendered here; these are not: {listing}. "
+            f"Remove them, or run them outside the {self.artifact}."
+        )
 
 
 # ---------------------------------------------------------------------------

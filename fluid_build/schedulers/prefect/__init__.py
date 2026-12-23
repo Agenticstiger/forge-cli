@@ -36,7 +36,12 @@ from fluid_build.schedulers._codegen import (
     task_id,
     task_names,
 )
-from fluid_build.schedulers.base import ScheduleEngine, ScheduleGenerationResult, ScheduleIntent
+from fluid_build.schedulers.base import (
+    ProviderActionsOnly,
+    ScheduleEngine,
+    ScheduleGenerationResult,
+    ScheduleIntent,
+)
 from fluid_build.schedulers.registry import register_scheduler
 
 #: Names the generated file reads after its tasks are defined, or while they run: Prefect's
@@ -56,6 +61,9 @@ _MODULE_NAMES: Tuple[str, ...] = (
     "deployment",
     "print",
 )
+
+#: This engine makes tasks of ``provider_action`` tasks only; every other type is refused.
+_TASK_RULE = ProviderActionsOnly(engine="Prefect", units="tasks", artifact="flow")
 
 
 @register_scheduler
@@ -88,7 +96,8 @@ class PrefectScheduler(ScheduleEngine):
 
         provider = str(provider or contract.get("provider") or "")
         provider_config = provider_config or {}
-        provider_tasks = [t for t in tasks if t.get("type") == "provider_action"]
+        _TASK_RULE.refuse(tasks)
+        provider_tasks = list(tasks)
 
         # Only ``<flow_name>_flow`` is bound as a name, so the flow's own name keeps its plain form.
         flow_name = own_name(contract_id, (), "_flow", "prefect")
@@ -131,8 +140,11 @@ class PrefectScheduler(ScheduleEngine):
                 )
             )
 
+        issues.extend(_TASK_RULE.issues(tasks or []))
+        tasks = [t for t in (tasks or []) if isinstance(t, dict)]
+
         # Ids are compared as text: the generated names are made from the text.
-        task_ids = [task_id(t) for t in (tasks or [])]
+        task_ids = [task_id(t) for t in tasks]
         if len(task_ids) != len(set(task_ids)):
             issues.append(
                 ValidationIssue(
@@ -143,7 +155,7 @@ class PrefectScheduler(ScheduleEngine):
             )
 
         task_id_set = set(task_ids)
-        for task in tasks or []:
+        for task in tasks:
             for dep, key in task_edges(task):
                 if dep not in task_id_set:
                     issues.append(
@@ -155,6 +167,10 @@ class PrefectScheduler(ScheduleEngine):
                     )
 
         return issues
+
+    def render_refusals(self, contract: Dict[str, Any]) -> List[str]:
+        """A message for each ``orchestration.tasks`` entry that is not a ``provider_action``."""
+        return _TASK_RULE.refusals(contract)
 
 
 # ---------------------------------------------------------------------------

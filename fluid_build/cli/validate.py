@@ -2862,7 +2862,7 @@ def _check_orchestration_tasks(
 ) -> None:
     """The ``orchestration.tasks`` the named scheduler refuses to render, as a warning each.
 
-    The Airflow renderer makes operators of ``provider_action`` tasks only and ``fluid generate
+    Each engine renders ``provider_action`` tasks only and ``fluid generate
     schedule`` refuses a contract that declares another type, so the contract is valid and the
     refusal is the author's to settle: remove the task or run it outside the DAG. The scheduler
     is the contract's ``orchestration.engine``, or Airflow when none is named and a build is
