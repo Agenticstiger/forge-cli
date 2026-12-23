@@ -1175,13 +1175,29 @@ def refuse_unapplied_masking(contract: Mapping[str, Any], build: Mapping[str, An
         )
 
 
-#: ``binding.platform`` values whose storage this path cannot write, and whose
-#: expose the local provider would otherwise write as a local file: another
-#: cloud's object store or a warehouse. A gcp ``bigquery_table`` is checked
-#: before this, and lands through a load job; a GCS bucket or any other gcp
-#: resource does not. Platforms another stage delivers from the landed file
-#: (an output port such as pgvector) keep the local write.
+#: ``binding.platform`` values whose storage this path cannot write, whatever the path says:
+#: another cloud's object store or a warehouse. A gcp ``bigquery_table`` is checked before
+#: this, and lands through a load job; a GCS bucket or any other gcp resource does not.
 _UNLANDABLE_PLATFORMS = frozenset({"gcp", "azure", "snowflake", "databricks"})
+
+#: The platforms whose expose may be a local file: this machine, ``aws`` without a bucket, and
+#: an output port that another stage delivers from the landed file (``pgvector``). On any
+#: other platform only an ``s3://`` path lands where the contract says.
+_LOCAL_FILE_PLATFORMS = _LOCAL_PLATFORMS | {"aws", "pgvector"}
+
+
+def _landing_platform(binding: Mapping[str, Any], where: str) -> str:
+    """``binding.platform`` as this run reads it.
+
+    An ``{{ env.* }}`` template is resolved, since the contract this path judges still holds
+    them. Another spelling of ``local`` or ``aws`` (``duckdb``, ``s3``, ``glue``) is read as
+    it, by the table the IaC reads a platform with.
+    """
+    from fluid_build.iac.provider_match import canonical_cloud
+
+    platform = _resolve_env(binding.get("platform"), field_name="binding.platform", where=where)
+    cloud = canonical_cloud(platform)
+    return cloud if cloud in ("local", "aws") else str(platform or "").strip().lower()
 
 
 def _refuse_unlandable(expose: Mapping[str, Any], path: Any, platform: str, where: str) -> None:
@@ -1214,7 +1230,7 @@ def _refuse_unlandable(expose: Mapping[str, Any], path: Any, platform: str, wher
             doc=doc_url(),
             extras={"platform": platform or "unset", "format": fmt, "scheme": scheme},
         )
-    if platform in _UNLANDABLE_PLATFORMS:
+    if platform in _UNLANDABLE_PLATFORMS or not (scheme or platform in _LOCAL_FILE_PLATFORMS):
         raise EmbeddedSqlLandingError(
             what=f"{where}: the embedded-SQL path cannot land a {platform} binding ({fmt})",
             why=(
@@ -1223,7 +1239,10 @@ def _refuse_unlandable(expose: Mapping[str, Any], path: Any, platform: str, wher
                 f"{platform} binding of format {fmt!r} is none of them, and writing it as a "
                 "local file would report success with nothing where the contract says."
             ),
-            fix=("Bind the expose as one of those, or land it with an engine for that platform."),
+            fix=(
+                "Bind the expose as local, as aws with a bucket, or as a gcp bigquery_table, or "
+                f"land it with a build whose engine writes to {platform} (dbt, for example)."
+            ),
             doc=doc_url(),
             extras={"platform": platform, "format": fmt},
         )
@@ -1554,9 +1573,7 @@ def refuse_unlandable_first_expose(contract: Mapping[str, Any], build: Mapping[s
         )
     raw_loc = binding.get("location")
     loc: Mapping[str, Any] = raw_loc if isinstance(raw_loc, Mapping) else {}
-    _refuse_unlandable(
-        expose, loc.get("path"), str(binding.get("platform") or "").strip().lower(), where
-    )
+    _refuse_unlandable(expose, loc.get("path"), _landing_platform(binding, where), where)
 
 
 def refuse_unlandable_stage_exposes(contract: Mapping[str, Any], build: Mapping[str, Any]) -> None:
@@ -1613,8 +1630,8 @@ def object_store_landing(
     the local write, as it does in the runner.
 
     ``None`` for a BigQuery table too, which :func:`bigquery_landing` lands.
-    A landing this path cannot perform (another URI scheme, a platform that is
-    neither local, aws nor a BigQuery table) is refused
+    A landing this path cannot perform (another URI scheme, a local file for a
+    platform :data:`_LOCAL_FILE_PLATFORMS` does not name) is refused
     (:func:`_refuse_unlandable`) instead of becoming a local file.
     """
     from .duckdb.runner import _file_within_prefix, _object_store_uri
@@ -1631,7 +1648,7 @@ def object_store_landing(
     if _bigquery_target(expose, where) is not None:
         return None  # a BigQuery table: :func:`bigquery_landing` loads it
     raw_path = loc.get("path")
-    platform = str(binding.get("platform") or "").strip().lower()
+    platform = _landing_platform(binding, where)
     _refuse_unlandable(expose, raw_path, platform, where)
     if not raw_path:
         return None
@@ -1656,7 +1673,7 @@ def object_store_landing(
         resolved_loc["bucket"] = _resolve_env(
             loc.get("bucket"), field_name="location.bucket", where=where
         )
-        uri = _object_store_uri(dict(binding), resolved_loc, path)
+        uri = _object_store_uri({**dict(binding), "platform": platform}, resolved_loc, path)
     if uri is None:
         return None  # not S3: the provider's own handling, as before
 
