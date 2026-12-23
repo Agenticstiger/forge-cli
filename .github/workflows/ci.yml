@@ -224,23 +224,22 @@ jobs:
       - name: mypy --strict on hotspot allowlist (derived from pyproject.toml)
         run: python scripts/mypy_strict.py
 
-  # ── Test matrix: plain suite, every Python version, two shards each ──
-  # Every Python version runs the SAME non-coverage suite, as two shards
-  # (scripts/ci_test_shard.py): `first` runs a fixed list of test
-  # directories, `rest` runs everything else under tests/. The coverage
-  # run + coverage gates + Codecov upload live in the parallel
-  # `coverage-and-audit` job below, so the legs are uniform and the heavy
-  # coverage work runs concurrently.
+  # ── Test matrix: every Python version, three shards each ──
+  # Every Python version runs the SAME suite, as three shards
+  # (scripts/ci_test_shard.py): `first` and `second` run fixed lists of test
+  # directories, `rest` runs everything else under tests/. The 3.14 shards
+  # also measure coverage; `coverage-and-audit` below joins their data, holds
+  # the coverage gates and uploads to Codecov, so the suite runs once.
   #
-  # Why two shards: one leg took 25 to 48 minutes on the same suite and the
+  # Why shards: one leg took 25 to 48 minutes on the same suite and the
   # same four workers, depending only on the runner it landed on (a
   # uniform ~1.8x slowdown from the first test to the last), so a bad draw
   # left less than 2 minutes before the limit and a worse one cancelled the leg with
-  # no failing test. Half the tests per job leaves a bad draw room. The
+  # no failing test. A part of the tests per job leaves a bad draw room. The
   # shard jobs carry names of their own; the checks that branch protection
   # requires, `Test (Python 3.10)` to `Test (Python 3.14)`, are the
-  # `test-result` jobs below, one per version, which fail unless both
-  # shards of that version passed.
+  # `test-result` jobs below, one per version, which fail unless every
+  # shard of that version passed.
   test:
     name: Test shard (Python ${{ matrix.python-version }}, ${{ matrix.shard }})
     runs-on: ubuntu-latest
@@ -273,7 +272,7 @@ jobs:
         # The shard names of scripts/ci_test_shard.py, and of the SHARDS list
         # of the `test-result` job. tests/test_ci_test_shards.py checks that
         # the three agree.
-        shard: ["first", "rest"]
+        shard: ["first", "second", "rest"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -330,11 +329,32 @@ jobs:
           git fetch --no-tags --depth=1 origin +refs/tags/v0.24.0:refs/tags/v0.24.0
           echo "FLUID_COMPAT_GATE_REQUIRED=1" >> "$GITHUB_ENV"
 
-      # ── Tests (all Python versions, no coverage) ────────────────
+      # coverage.py picks its core when measurement starts, from COVERAGE_CORE and the
+      # [tool.coverage.run] config that pytest-cov reads too, so a one-line script shows in
+      # a second what the C tracer would otherwise show as a ~40-minute run. `--debug=core`
+      # logs the choice: "Using core=sysmon" or "Using core=ctrace".
+      - name: Coverage measures with sysmon
+        if: matrix.python-version == '3.14'
+        env:
+          COVERAGE_CORE: sysmon
+        run: |
+          echo "pass" > "$RUNNER_TEMP/noop.py"
+          COVERAGE_DEBUG=core COVERAGE_DEBUG_FILE="$RUNNER_TEMP/core.log" \
+            python -m coverage run --source="$RUNNER_TEMP" \
+            --data-file="$RUNNER_TEMP/.coverage.core" "$RUNNER_TEMP/noop.py"
+          cat "$RUNNER_TEMP/core.log"
+          if ! grep -q "Using core=sysmon" "$RUNNER_TEMP/core.log"; then
+            echo "::error::coverage.py would not measure with sys.monitoring, so the run below would take ~40 min (see #770)."
+            exit 1
+          fi
+
+      # ── Tests ───────────────────────────────────────────────────
+      # The 3.14 shards measure coverage, which `coverage-and-audit` joins and gates.
       - name: Run tests
         env:
           SHARD: ${{ matrix.shard }}
-          # One job (3.12, `rest`) also checks that the two shards together
+          MEASURE: ${{ matrix.python-version == '3.14' && '1' || '' }}
+          # One job (3.12, `rest`) also checks that the shards together
           # collect exactly what the whole tree does
           # (tests/test_ci_test_shards.py): a collection run takes minutes, and
           # the answer does not depend on the Python version. It is the `rest`
@@ -350,9 +370,15 @@ jobs:
           while IFS= read -r shard_arg; do
             shard_args+=("$shard_arg")
           done <<< "$shard_output"
+          cov_args=()
+          if [ -n "${MEASURE:-}" ]; then
+            export COVERAGE_CORE=sysmon COVERAGE_FILE=".coverage.shard-${SHARD}"
+            cov_args=(--cov=fluid_build --cov-report=)
+          fi
           python -m pytest \
             -n auto --dist loadscope \
             "${shard_args[@]}" \
+            ${cov_args[@]+"${cov_args[@]}"} \
             --junitxml=junit.xml \
             -q
 
@@ -381,6 +407,16 @@ jobs:
       # One artifact per shard (an artifact name is unique in a run):
       # test-results-py<ver>-<shard>. coverage.xml ships from the
       # `coverage-and-audit` job's own artifact instead.
+      - name: Upload coverage data
+        if: always() && matrix.python-version == '3.14'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage-shard-${{ matrix.shard }}
+          path: .coverage.shard-${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -426,7 +462,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PY: ${{ matrix.python-version }}
           # The shards of the `test` job's matrix, as named in its job name.
-          SHARDS: first rest
+          SHARDS: first second rest
         run: |
           python3 - <<'PYTHON'
           import json
@@ -511,26 +547,12 @@ jobs:
   # once the fragment suite landed; under sysmon it costs about nothing.
   coverage-and-audit:
     name: Coverage & Audit (Python 3.14)
+    needs: test
+    # Runs after a red shard too: it then says which data is missing, or gates what ran.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    # Under sysmon the run takes about as long as a plain test leg, 12-22
-    # min. 45 bounds a true hang, not GitHub's 6-hour default, and leaves
-    # room for GitHub's own status lag: this timeout is enforced server-side,
-    # and on 2026-10-30 a 30-minute cap cancelled a run on main whose tests
-    # and gates had all passed. A fallback to the C tracer is caught by the
-    # "Coverage measures with sysmon" step, not by this timeout. 60, not 45:
-    # the suite is now about 70,000 tests and this job ran 37 to 39 minutes
-    # in two runs, close to the old cap.
-    timeout-minutes: 60
-    env:
-      # Same glibc-arena cap as the test matrix (see comment there) —
-      # this is the identical thread-heavy pytest run, plus coverage.
-      MALLOC_ARENA_MAX: "2"
-      # Set, not left to the 3.14 default: a default sysmon that meets a
-      # setting it cannot serve (a plugin, dynamic contexts) falls back to
-      # the C tracer without a word; set explicitly, coverage.py 7.17
-      # still falls back but logs a `no-sysmon` CoverageWarning, and the
-      # "Coverage measures with sysmon" step fails the job on it.
-      COVERAGE_CORE: sysmon
+    # Joins the shards' data and reports: a few minutes.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -564,35 +586,34 @@ jobs:
           # distribution whose emitter differences are not what this tests.
           pip install "dbt-core<2" dbt-duckdb
 
-      # coverage.py picks its core when measurement starts, from this job's
-      # COVERAGE_CORE and the [tool.coverage.run] config that pytest-cov
-      # reads too, so a one-line script shows in a second what the C tracer
-      # would otherwise show as a ~40-minute run. `--debug=core` logs the
-      # choice: "Using core=sysmon" or "Using core=ctrace".
-      - name: Coverage measures with sysmon
-        run: |
-          echo "pass" > "$RUNNER_TEMP/noop.py"
-          COVERAGE_DEBUG=core COVERAGE_DEBUG_FILE="$RUNNER_TEMP/core.log" \
-            python -m coverage run --source="$RUNNER_TEMP" \
-            --data-file="$RUNNER_TEMP/.coverage.core" "$RUNNER_TEMP/noop.py"
-          cat "$RUNNER_TEMP/core.log"
-          if ! grep -q "Using core=sysmon" "$RUNNER_TEMP/core.log"; then
-            echo "::error::coverage.py would not measure with sys.monitoring, so the run below would take ~40 min (see #770)."
-            exit 1
-          fi
+      # ── The data of the 3.14 shards ─────────────────────────────
+      # The three shards of Python 3.14 run the suite under coverage (the `test`
+      # job). Here their data is joined and the gates below read the union.
+      - name: Download the shards' coverage data
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: coverage-shard-*
+          merge-multiple: true
 
-      # ── Tests + Coverage ────────────────────────────────────────
-      - name: Run tests with coverage
+      - name: Combine the shards' coverage data
+        env:
+          # The shard names of scripts/ci_test_shard.py. tests/test_ci_test_shards.py
+          # checks that they agree.
+          SHARDS: "first second rest"
         run: |
-          python -m pytest \
-            -n auto --dist loadscope \
-            --ignore=tests/perf \
-            --ignore=tests/test_import_cycles.py \
-            --cov=fluid_build \
-            --cov-report=xml:coverage.xml \
-            --cov-report=term-missing \
-            --junitxml=junit.xml \
-            -q
+          # A shard whose data is missing would only lower the figures, which the gates
+          # may still pass, so it fails here.
+          missing=0
+          for shard in $SHARDS; do
+            if [ ! -s ".coverage.shard-${shard}" ]; then
+              echo "::error::no coverage data from the ${shard} shard of Python 3.14"
+              missing=1
+            fi
+          done
+          [ "$missing" = 0 ] || exit 1
+          python -m coverage combine .coverage.shard-*
+          python -m coverage xml -o coverage.xml
+          python -m coverage report --show-missing || true
 
       # ── Coverage Gates ──────────────────────────────────────────
       # Core gate: 80%. This job's command measured 90% for the core when the
@@ -647,9 +668,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: coverage-results-py3.14
-          path: |
-            junit.xml
-            coverage.xml
+          path: coverage.xml
           retention-days: 14
 
       - name: Upload coverage to Codecov
