@@ -80,11 +80,20 @@ def _with_status(status: int, *, botocore: bool = False) -> Exception:
     return exc
 
 
-def _bigquery_job(reason: str) -> Exception:
-    """The 500 google-cloud-bigquery makes of a job's reason that it does not know."""
-    exc = _with_status(500)
-    exc.errors = [{"reason": reason}]
+def _bad_gateway() -> Exception:
+    exc = _with_status(502)
+    exc.errors = [{"reason": "badGateway"}]
     return exc
+
+
+class InternalServerError(Exception):
+    """google-api-core's 500, which google-cloud-bigquery raises for a job that failed for a
+    reason it has no status for. snowflake-connector has a class of the same name."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.code = 500
+        self.errors = [{"reason": reason}]
 
 
 class RetryError(Exception):
@@ -182,9 +191,10 @@ async def test_a_connection_that_cannot_be_opened_trips_it(server, monkeypatch, 
         _with_state("n/a"),
         _with_state("08006"),
         _with_state("57P01"),
+        _bad_gateway(),
         _with_status(503),
         _with_status(500, botocore=True),
-        _bigquery_job("backendError"),
+        InternalServerError("backendError"),
         RetryError(_with_status(503)),
     ],
     ids=[
@@ -193,6 +203,7 @@ async def test_a_connection_that_cannot_be_opened_trips_it(server, monkeypatch, 
         "snowflake",
         "08006",
         "shutdown",
+        "google-502",
         "google-503",
         "botocore-500",
         "bigquery-backend",
@@ -214,7 +225,8 @@ async def test_a_connection_lost_under_the_callers_statement_trips_it(server, mo
         _with_status(504),
         _with_status(501),
         _with_status(400, botocore=True),
-        _bigquery_job("timeout"),
+        InternalServerError("timeout"),
+        InternalServerError("attributeError"),
         RetryError(_with_status(504)),
         RetryError(None),
         OperationalError("out of memory"),
@@ -253,6 +265,20 @@ async def test_bad_input_never_trips_it(server):
     bad = ("query", {"measures": ["no_such_measure"]})
     assert "CircuitOpen" not in await _errors(server, bad, bad, bad, "no_such_tool", "sample")
     assert not server.state._circuit._failures
+
+
+@pytest.mark.parametrize(
+    ("exc", "counted"), [(DataError("filter"), 0), (TimeoutError(), 0), (_with_state("08006"), 1)]
+)
+async def test_one_principals_row_filter_does_not_trip_it_for_the_others(
+    server, monkeypatch, exc, counted
+):
+    """The filter is part of that principal's ``sample``, so an engine that refuses it fails
+    that caller alone; a lost connection still counts."""
+    _failing(server, monkeypatch, exc)
+    monkeypatch.setattr(drivers_base, "row_filter_predicate", lambda *a, **k: "customer_id = 5")
+    assert await _errors(server, "sample") == [type(exc).__name__]
+    assert len(server.state._circuit._failures) == counted
 
 
 async def test_describe_between_failures_does_not_heal_it(server, monkeypatch):

@@ -121,9 +121,9 @@ _SERVER_GONE = frozenset({"57P01", "57P02", "57P03"})
 def engine_work() -> Iterator[None]:
     """Mark an error raised inside as the engine's: work no caller had a part in.
 
-    Opening the connection, and the statement ``sample`` runs. The class alone does not say
-    so: a DuckDB statement out of memory and a refused PostgreSQL connection are both
-    ``OperationalError``.
+    Opening the connection, and the statement ``sample`` runs without a row filter. The
+    class alone does not say so: a DuckDB statement out of memory and a refused PostgreSQL
+    connection are both ``OperationalError``.
     """
     try:
         yield
@@ -156,10 +156,12 @@ def _connection_lost(exc: BaseException) -> bool:
     if "RetryError" in names:  # google-api-core gave up: its last error says why
         cause = getattr(exc, "cause", None)
         return isinstance(cause, Exception) and _connection_lost(cause)
+    status = _http_status(exc)
+    if status is not None:  # before the class: google-api-core names its 500 like a lost service
+        reason = _bigquery_reason(exc) if status == 500 else None
+        return status in _SERVER_FAILED and reason in _BIGQUERY_FAILED | {None}
     if names & _CONNECTION_LOST:
         return True
-    if _http_status(exc) in _SERVER_FAILED:
-        return _bigquery_reason(exc) in _BIGQUERY_FAILED | {None}
     if "OperationalError" not in names or not hasattr(exc, "sqlstate"):
         return False
     # psycopg and snowflake-connector: no SQLSTATE came back when the connection broke.
