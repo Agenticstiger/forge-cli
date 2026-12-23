@@ -57,6 +57,7 @@ from fluid_build.iac.packaging import (
     container_kinds_for_platforms,
     resolve_packaging,
 )
+from fluid_build.schema_manager import FluidSchemaManager
 from fluid_build.util.env_templates import placeholder_names
 
 pytestmark = pytest.mark.unit
@@ -164,6 +165,12 @@ def _run_generate_iac(contract_path: Path, out_dir: Path) -> bytes:
     return (out_dir / "main.tf.json").read_bytes()
 
 
+def _the_schema_takes(path: Path) -> bool:
+    """Whether ``fluid validate``'s schema check, which the command runs first, accepts it."""
+    contract = load_contract_with_overlay(str(path), None, _LOG)
+    return FluidSchemaManager().validate_contract(contract, offline_only=True).is_valid
+
+
 def _export_env_of(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Export the variables ``path`` names: ``generate iac`` refuses an unset one."""
     try:
@@ -172,14 +179,6 @@ def _export_env_of(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         return
     for name in placeholder_names(data):
         monkeypatch.setenv(name, "123456789012" if "ACCOUNT_ID" in name else "example-value")
-
-
-#: Snowflake contracts with a sovereignty policy and no region, which ``fluid validate`` refuses:
-#: the command asks the policy before it builds a module.
-REFUSED_BY_THEIR_POLICY = {
-    "tests/fixtures/changelog/v1.fluid.yaml",
-    "tests/fixtures/changelog/v2.fluid.yaml",
-}
 
 
 class TestGenerateIacByteIdentity:
@@ -194,13 +193,10 @@ class TestGenerateIacByteIdentity:
         # never depends on the developer's cloud environment.
         monkeypatch.setattr(generate_iac, "native_actions", lambda contract, logger, **_: [])
         _export_env_of(path, monkeypatch)
-        if path.relative_to(REPO_ROOT).as_posix() in REFUSED_BY_THEIR_POLICY:
-            with pytest.raises(SovereigntyViolationError, match="declares no region"):
-                _run_generate_iac(path, tmp_path)
-            assert not (tmp_path / "main.tf.json").exists()
-            return
         try:
-            _, expected = _expected_module_bytes(path)
+            valid = _the_schema_takes(path)
+            if valid:
+                _, expected = _expected_module_bytes(path)
         except CLIError as exc:
             pytest.skip(f"not a single-cloud contract ({exc.event})")
         except UnsupportedBindingError as refused:
@@ -211,6 +207,16 @@ class TestGenerateIacByteIdentity:
                 _run_generate_iac(path, tmp_path)
             assert wired.value.event == "unsupported_binding"
             assert wired.value.context["kind"] == refused.kind
+            assert not (tmp_path / "main.tf.json").exists()
+            return
+        if not valid:
+            # The command refuses it before the policy check and before it emits.
+            with pytest.raises(CLIError) as invalid:
+                _run_generate_iac(path, tmp_path)
+            assert invalid.value.event in (
+                "generate_iac_contract_invalid",
+                "contract_version_unsupported",
+            )
             assert not (tmp_path / "main.tf.json").exists()
             return
         actual = _run_generate_iac(path, tmp_path)
@@ -250,17 +256,21 @@ class TestResolverIsWiredAtTheEntryPoint:
         # silently emit.
         contract = {
             "fluidVersion": "0.7.6",
+            "kind": "DataProduct",
             "id": "pin.invalid",
             "name": "Pin Invalid",
+            "metadata": {"layer": "Bronze", "owner": {"team": "t", "email": "t@x.co"}},
             "packaging": {"mode": "shared"},  # pool-required
             "exposes": [
                 {
                     "exposeId": "t",
+                    "kind": "table",
                     "binding": {
                         "platform": "aws",
                         "format": "parquet",
                         "location": {"bucket": "b"},
                     },
+                    "contract": {"schema": [{"name": "id", "type": "string"}]},
                 }
             ],
         }

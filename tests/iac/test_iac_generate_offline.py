@@ -191,7 +191,7 @@ class TestGenerateIacCallsNoCloudApi:
 
         monkeypatch.setenv("AWS_ACCOUNT_ID", ACCOUNT)
         out = tmp_path / "out"
-        contract = _orders(orchestration={"schedule": "rate(1 hour)"})
+        contract = _orders(orchestration={"engine": "none", "schedule": "rate(1 hour)"})
         with pytest.raises(AwsScheduleRunsNoBuildError):
             generate_iac.run(_args(_write(tmp_path, contract), out), logging.getLogger("t"))
         assert not (out / "main.tf.json").exists()
