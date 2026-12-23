@@ -539,26 +539,20 @@ jobs:
             -q
 
       # ── Coverage Gates ──────────────────────────────────────────
-      # NOTE: core gate is intentionally set to 70% right now. The original
-      # bar was 80% but the project shipped from main with several test
-      # classes failing under CI (TestRunExtra, copilot dispatch tests,
-      # etc.). PR #5 marked those as @pytest.mark.xfail with documented
-      # reasons rather than carrying inline --deselect flags in release.yml.
-      # xfailed tests don't contribute coverage, so the realistic floor
-      # dropped to ~74%. 70% gives a small buffer; restore to ≥80% in a
-      # follow-up PR once the underlying TestRunExtra / dispatch issues
-      # are fixed (tracked in the xfail reasons themselves).
-      - name: "Coverage gate: core framework (≥70%)"
+      # Core gate: 80%. This job's command measured 90% for the core when the
+      # gate went to 80, so the gate trips on a real fall, not on noise.
+      # Raise it only to a number this job measures.
+      - name: "Coverage gate: core framework (≥80%)"
         run: |
-          python -m coverage report --fail-under=70 \
+          python -m coverage report --fail-under=80 \
             --omit="fluid_build/providers/*,fluid_build/cli/provider_action_executor.py"
 
       # V1 staged forge data-model pipeline gets its own tighter gate.
       # The new modules (``fluid_build/copilot/*`` + ``fluid_build/forge_datamodel/*``)
       # were built greenfield with comprehensive tests as they landed,
       # so a ≥80% floor is achievable from day one and pins the contract
-      # that the v2 hardening cycle needs to maintain. The existing 70%
-      # core gate above keeps stable for the broader codebase.
+      # that the v2 hardening cycle needs to maintain. The 80% core
+      # gate above covers the broader codebase.
       #
       # Deliberately excluded from this V1 gate:
       # - ``copilot/agents/{scaffold,conceptual}_agent.py`` — deprecated

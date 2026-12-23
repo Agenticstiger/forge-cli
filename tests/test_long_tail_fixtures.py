@@ -62,9 +62,9 @@ class TestEdgeContract:
         assert "errorRate" in text or "error_rate" in text
 
     @pytest.mark.xfail(
-        strict=False,
-        reason="Mapper does not yet pass-through field-level `format` (e.g. uuid). "
-        "Fixture pins the gap; flip when mappers/schema.py learns format.",
+        strict=True,
+        reason="the ODCS mapper drops a field's format (uuid) on a round trip. "
+        "Remove this mark when mappers/schema.py carries format through.",
     )
     def test_field_format_round_trips(self, edge_odcs: dict) -> None:
         rebuilt = OdcsProvider().render(OdcsProvider().import_contract(edge_odcs))
@@ -72,9 +72,10 @@ class TestEdgeContract:
         assert first_prop.get("format") == "uuid", "format field lost on round-trip"
 
     @pytest.mark.xfail(
-        strict=False,
-        reason="Mapper does not yet pass-through deeply-nested object properties "
-        "(struct-in-struct). Fixture pins the gap.",
+        strict=True,
+        reason="the ODCS mapper drops the properties of an object nested in an object "
+        "on a round trip. Remove this mark when mappers/schema.py carries nested "
+        "object properties through.",
     )
     def test_nested_object_properties_survive(self, edge_odcs: dict) -> None:
         rebuilt = OdcsProvider().render(OdcsProvider().import_contract(edge_odcs))

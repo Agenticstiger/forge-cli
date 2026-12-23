@@ -28,7 +28,7 @@ import yaml
 from fluid_build.cli import generate_iac
 from fluid_build.cli._apply_opentofu_engine import emit_module
 from fluid_build.cli._common import CLIError
-from fluid_build.providers._plan_validation import PlanValidationError
+from fluid_build.providers._plan_validation import PlannerUnavailableError, PlanValidationError
 from fluid_build.providers.aws.plan.schedule import SchedulePlanner
 from fluid_build.providers.aws.util.config import AwsAccountUnresolvedError
 from fluid_build.providers.aws.util.names import (
@@ -243,9 +243,8 @@ class TestAPlannerThatRanAndRefusedIsLoud:
         with pytest.raises(SovereigntyViolationError):
             generate_iac.native_actions(_contract(), logging.getLogger("t"), offline=True)
 
-    @pytest.mark.parametrize("exc", [ImportError("no boto3"), RuntimeError("no credentials")])
-    def test_a_planner_that_could_not_run_is_still_best_effort(self, planner_raises, exc):
-        planner_raises(exc)
+    def test_a_planner_that_could_not_run_is_still_best_effort(self, planner_raises):
+        planner_raises(PlannerUnavailableError("no credentials"))
         assert generate_iac.native_actions(_contract(), logging.getLogger("t")) == []
 
 

@@ -292,9 +292,9 @@ def _cyclic_tasks() -> Dict[str, Any]:
 class TestThePlannerFailing:
     """The planner failing on another field does not let the environment drop.
 
-    ``native_actions`` returns ``[]`` when the native planner raises something
-    that is not a refusal (it logs that at DEBUG), so the emitter saw no
-    ``mwaa.ensure_environment`` and wrote the data plane alone, exit 0.
+    ``native_actions`` returned ``[]`` when the native planner raised something
+    that is not a refusal, so the emitter saw no ``mwaa.ensure_environment`` and
+    wrote the data plane alone, exit 0. The emitter reads the contract for it too.
     """
 
     @pytest.mark.parametrize("make", [_upper_case_table, _cyclic_tasks], ids=["glue-name", "cycle"])
@@ -575,9 +575,9 @@ class TestRefusedBeforeApply:
 
     @pytest.mark.parametrize(("shape", "op"), _PLANNED_BY)
     def test_fluid_validate_refuses_it(self, shape, op):
-        from fluid_build.iac.governance_validation import validate_governance
+        from fluid_build.iac.governance_validation import aws_plan_errors
 
-        errors, _warnings = validate_governance(shape(_contract()))
+        errors = aws_plan_errors(shape(_contract()))
         assert any(op in e for e in errors), errors
 
     # Not platform s3: generate iac resolves no provider for it (an empty module).
@@ -616,18 +616,17 @@ class TestRefusedBeforeApply:
 
     def test_validate_prints_nothing_the_planner_logs(self, capsys, caplog):
         """The planner logs as it plans; that is fluid plan's output, not validate's."""
-        from fluid_build.iac.governance_validation import validate_governance
+        from fluid_build.iac.governance_validation import aws_plan_errors
 
         caplog.set_level(logging.DEBUG)
-        validate_governance(_contract())
+        aws_plan_errors(_contract())
         assert not [r for r in caplog.records if "planning_completed" in r.getMessage()]
         assert "planning_completed" not in capsys.readouterr().err
 
     def test_a_contract_that_plans_none_of_them_validates_clean(self):
-        from fluid_build.iac.governance_validation import validate_governance
+        from fluid_build.iac.governance_validation import aws_plan_errors
 
-        errors, _warnings = validate_governance(_contract())
-        assert not [e for e in errors if "OpenTofu engine does not create" in e]
+        assert aws_plan_errors(_contract()) == []
 
 
 def _planned_raw(contract: Dict[str, Any]) -> list:

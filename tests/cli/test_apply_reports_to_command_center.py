@@ -204,7 +204,7 @@ def tofu(monkeypatch) -> Dict[str, Any]:
         return ok("apply", 1, "", f"Error: googleapi: 403 {_TOFU_OUTPUT_MARKER}")
 
     monkeypatch.setattr(runner, "tofu_apply", _apply)
-    monkeypatch.setattr(engine, "native_actions", lambda contract, logger: [])
+    monkeypatch.setattr(engine, "native_actions", lambda contract, logger, **_: [])
     return behaviour
 
 

@@ -975,6 +975,36 @@ def _add_governance_notes(
             info(logger, f"Governance note skipped: {exc}")
 
 
+def _check_aws_plan(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
+    """What the AWS planner plans and the OpenTofu engine does not create.
+
+    The planner itself runs, offline and with a placeholder account, so neither credentials
+    nor boto3 decide the result: ``fluid plan`` and ``fluid apply`` refuse the same ops.
+    """
+    try:
+        from fluid_build.iac.governance_validation import aws_plan_errors
+
+        errors = aws_plan_errors(contract)
+    except Exception as exc:  # noqa: BLE001 - reported below, never skipped
+        # As for the governance check: a check that could not run checked nothing. A contract
+        # with schema errors is not valid already, and those errors are the fix.
+        if not _has_schema_errors(validation_result):
+            _add_findings(
+                validation_result,
+                contract,
+                "contract_check_failed",
+                [
+                    f"The AWS plan check stopped with {type(exc).__name__}, so whether `fluid "
+                    "apply` would refuse a resource of this contract was not checked, and the "
+                    "contract is not reported valid."
+                ],
+                anchor="exposes",
+                fix="Report it as a forge-cli bug, with the contract if you can share it.",
+            )
+        return
+    _add_findings(validation_result, contract, "contract_governance", errors, anchor="exposes")
+
+
 def _run_contract_rules(
     contract: dict,
     target_version: Optional[SchemaVersion],
@@ -1324,6 +1354,8 @@ def _run_contract_rules(
                     anchor="exposes",
                     fix="Report it as a forge-cli bug, with the contract if you can share it.",
                 )
+
+        _check_aws_plan(validation_result, contract)
 
         # --- Compute classes: the policy file a computeClass names -----------
         # A contract that names no class reads no file. A class needs fluid.compute.yaml at

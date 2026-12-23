@@ -97,8 +97,24 @@ class OrchestrationPlanner:
             self.logger.debug("No orchestration tasks found")
             return []
 
-        # Extract provider action tasks
-        provider_action_tasks = [task for task in tasks if task.get("type") == "provider_action"]
+        # The schema leaves ``tasks`` open. An entry may be a name alone
+        # (``tasks: [load, publish]``), which asks AWS for nothing; any other shape could hold
+        # a task that would be left out, so it is refused.
+        if not isinstance(tasks, list):
+            raise OrchestrationError(
+                f"orchestration.tasks is a {type(tasks).__name__}; write it as a list of tasks"
+            )
+        for index, task in enumerate(tasks):
+            if not isinstance(task, (dict, str)):
+                raise OrchestrationError(
+                    f"orchestration.tasks[{index}] is a {type(task).__name__}; write it as a "
+                    "mapping with taskId and type, or as a name"
+                )
+        provider_action_tasks = [
+            task
+            for task in tasks
+            if isinstance(task, dict) and task.get("type") == "provider_action"
+        ]
 
         if not provider_action_tasks:
             self.logger.debug("No provider_action tasks found in orchestration")

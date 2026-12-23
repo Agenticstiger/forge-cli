@@ -1755,7 +1755,7 @@ def _partition_table(
     table_body["partition_keys"] = [key.as_glue() for key in layout.keys]
     ignored = aws_table_parameters.ignored_parameters(table_body["parameters"])
     table_body["parameters"].update(layout.projection)
-    trigger = _partition_trigger(table_key)
+    trigger = aws_layout.partition_trigger(table_key)
     resources.setdefault("terraform_data", {})[trigger] = {
         "input": layout.trigger_input(),
         "lifecycle": {"ignore_changes": list(aws_layout.TRIGGER_IGNORES)},
@@ -1764,10 +1764,6 @@ def _partition_table(
         "ignore_changes": ignored,
         "replace_triggered_by": [f"terraform_data.{trigger}"],
     }
-
-
-def _partition_trigger(table_key: str) -> str:
-    return safe_ident(f"{table_key}_partitioning")
 
 
 def _replace_grants_with_partitioned_tables(resources: Dict[str, Any]) -> None:
@@ -1782,7 +1778,7 @@ def _replace_grants_with_partitioned_tables(resources: Dict[str, Any]) -> None:
     """
     tables = resources.get("aws_glue_catalog_table") or {}
     triggers = {
-        key: _partition_trigger(key)
+        key: aws_layout.partition_trigger(key)
         for key, body in tables.items()
         if isinstance(body, Mapping) and body.get("partition_keys")
     }

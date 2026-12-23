@@ -1,15 +1,9 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-import pytest
-
 from fluid_build.forge_datamodel.from_ddl.parser import DDLParser
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="emitter behavior shift with v0.7.3 default; lands in PR-3 (build_runners + matching emitter update)",
-)
 def test_fallback_parser_handles_basic_create_table():
     ddl = """
     CREATE TABLE orders (

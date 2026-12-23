@@ -8,7 +8,8 @@ The table's own parameters are ignored by key, so the plan would remove a live o
 module does not name. Each command that plans makes the plan again with it left alone:
 ``fluid apply``, ``fluid plan --tofu`` and the apply of its saved plan, and ``fluid diff``.
 One of the parameters has a key with every character that could end or open something in
-an OpenTofu expression.
+an OpenTofu expression. A projection set by hand is one of them where the contract declares
+none.
 
 Skipped unless ``tofu`` is on PATH and moto's ``server`` extra is installed;
 ``iac-tests.yml`` Stage 1 installs both and fails if this file only skipped.
@@ -17,7 +18,8 @@ Skipped unless ``tofu`` is on PATH and moto's ``server`` extra is installed;
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict
+from types import MappingProxyType
+from typing import Any, Dict, Mapping
 
 import pytest
 
@@ -55,13 +57,10 @@ HOSTILE = 'a"b\\c ${path.module} %{ if true }'
 THEIRS = {"owner_team": "finance", HOSTILE: "kept", "UPDATED_BY_CRAWLER": "orders-crawler"}
 
 
-def _partitioned(cid: str, regions: str) -> Dict[str, Any]:
-    region = {
-        "name": "region",
-        "type": "string",
-        "required": True,
-        "validationRules": [{"type": "enum", "constraint": regions}],
-    }
+def _partitioned(cid: str, regions: str = "") -> Dict[str, Any]:
+    """A table partitioned by ``region``, projected when the contract gives its values."""
+    rules = [{"type": "enum", "constraint": regions}] if regions else []
+    region = {"name": "region", "type": "string", "required": True, "validationRules": rules}
     return _contract(
         f"{cid.replace('.', '-')}-data",
         cid,
@@ -79,15 +78,21 @@ def _table(endpoint: str) -> Dict[str, Any]:
     return table
 
 
-def _made_then_marked(endpoint: str, tmp_path: Path, cid: str) -> Dict[str, Any]:
+def _made_then_marked(
+    endpoint: str,
+    tmp_path: Path,
+    cid: str,
+    regions: str = "eu | us",
+    theirs: Mapping[str, str] = MappingProxyType(THEIRS),
+) -> Dict[str, Any]:
     """The table forge makes, then the parameters someone else sets. Returns the table."""
     _sidecar(tmp_path, cid, endpoint)
-    made = _write_plan(tmp_path / "contract.json", _partitioned(cid, "eu | us"))
+    made = _write_plan(tmp_path / "contract.json", _partitioned(cid, regions))
     assert engine.apply_via_opentofu(_apply_args(made, tmp_path), _LOG) == 0
     table = _table(endpoint)
     fields = ("Name", "TableType", "StorageDescriptor", "PartitionKeys", "Parameters")
     table_input = {key: table[key] for key in fields}
-    table_input["Parameters"] = {**table["Parameters"], **THEIRS}
+    table_input["Parameters"] = {**table["Parameters"], **theirs}
     _boto("glue", endpoint).update_table(DatabaseName=DATABASE, TableInput=table_input)
     return _table(endpoint)
 
@@ -157,3 +162,45 @@ def test_a_diff_reports_no_pending_change_for_them(moto_endpoint: str, tmp_path:
     assert report.plan_exit_code == 0, report.to_dict()
     assert not report.has_drift
     assert module.read_bytes() == applied  # put back as the apply left it
+
+
+INJECTED = {"projection.enabled": "true", "projection.region.type": "injected"}
+
+
+def test_a_projection_set_by_hand_is_kept_where_the_contract_declares_none(
+    moto_endpoint: str, tmp_path: Path, capfd
+) -> None:
+    """The contract cannot say ``injected``. No apply stops, and no plan has a change."""
+    cid = "iac.kept.injected"
+    before = _made_then_marked(moto_endpoint, tmp_path, cid, regions="", theirs=INJECTED)
+    assert INJECTED.items() <= before["Parameters"].items()
+    capfd.readouterr()
+
+    contract = _partitioned(cid)
+    plan = _write_plan(tmp_path / "contract.json", contract)
+    assert engine.apply_via_opentofu(_apply_args(plan, tmp_path), _LOG) == 0
+
+    out = " ".join(capfd.readouterr().out.split())
+    assert f"projection.enabled, projection.region.type on {DATABASE}.{TABLE}" in out
+    after = _table(moto_endpoint)
+    assert (after["VersionId"], after["Parameters"]) == (before["VersionId"], before["Parameters"])
+    args = _apply_args(tmp_path / "contract.json", tmp_path)
+    report = _diff_state.check_state_drift(contract, args, _LOG)
+    assert report.plan_exit_code == 0, report.to_dict()
+
+
+def test_a_projection_the_contract_drops_waits_for_the_flag(
+    moto_endpoint: str, tmp_path: Path
+) -> None:
+    """Forge wrote it, so it is not kept as someone else's: the trigger in the state says so."""
+    cid = "iac.kept.dropped"
+    before = _made_then_marked(moto_endpoint, tmp_path, cid, theirs={})
+    assert before["Parameters"]["projection.enabled"] == "true"
+
+    plan = _write_plan(tmp_path / "contract.json", _partitioned(cid))
+    with pytest.raises(CLIError) as raised:
+        engine.apply_via_opentofu(_apply_args(plan, tmp_path), _LOG)
+
+    assert raised.value.event == "opentofu_data_loss_gate"
+    assert "Athena partition projection is turned off" in raised.value.context["error"]
+    assert _table(moto_endpoint)["Parameters"] == before["Parameters"]

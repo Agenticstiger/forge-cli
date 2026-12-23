@@ -11,7 +11,7 @@ the live ones a plan would remove, and the projection changes the data-loss gate
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 import pytest
 
@@ -27,12 +27,25 @@ from fluid_build.iac.providers.aws_table_parameters import (
 pytestmark = pytest.mark.unit
 
 ADDRESS = "aws_glue_catalog_table.t"
+TRIGGER = "terraform_data.t_partitioning"
+
+
+#: The type of each key the projections below are of.
+KEY_TYPES = {"region": "string", "shard": "int", "day": "date", "live": "boolean"}
 
 
 def _plan(
-    before: Dict[str, str], after: Dict[str, str], actions: Sequence[str] = ("update",)
+    before: Dict[str, str],
+    after: Dict[str, str],
+    actions: Sequence[str] = ("update",),
+    keys: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
-    table = {"database_name": "sales", "name": "orders"}
+    """The plan of one table. Its partition ``keys`` are those ``before`` projects."""
+    if keys is None:
+        found = {key.split(".")[1] for key in before if key.startswith("projection.")}
+        keys = {name: KEY_TYPES[name] for name in sorted(found - {"enabled"})}
+    held = [{"name": name, "type": type_} for name, type_ in keys.items()]
+    table = {"database_name": "sales", "name": "orders", "partition_keys": held}
     return {
         "resource_changes": [
             {
@@ -46,6 +59,14 @@ def _plan(
             }
         ]
     }
+
+
+def _made_with(plan: Dict[str, Any], projection: Dict[str, str]) -> Dict[str, Any]:
+    """``plan`` with the table's layout trigger, which recorded ``projection``."""
+    held = {"input": {"partition_keys": [], "projection": projection}}
+    change = {"actions": ["no-op"], "before": held, "after": held}
+    trigger = {"address": TRIGGER, "type": "terraform_data", "change": change}
+    return {"resource_changes": [trigger, *plan["resource_changes"]]}
 
 
 def _enum(values: str) -> Dict[str, str]:
@@ -103,7 +124,8 @@ def test_the_projection_is_never_ignored_and_what_aws_sets_always_is():
 
 def test_a_live_parameter_the_plan_removes_is_named_with_its_entry():
     before = {"managed_by": "fluid", "owner": "finance", 'a"b': "1", **_enum("eu")}
-    (hold,) = unwritten_parameters(_plan(before, {"managed_by": "fluid"})).values()
+    plan = _made_with(_plan(before, {"managed_by": "fluid"}), _enum("eu"))
+    (hold,) = unwritten_parameters(plan).values()
     assert hold.table == "sales.orders"
     assert hold.drift == ('a"b', "owner")
     assert hold.attributes == (r'parameters["a\u0022b"]', 'parameters["owner"]')
@@ -113,7 +135,7 @@ def test_a_live_parameter_the_plan_removes_is_named_with_its_entry():
     "before, after, actions",
     [
         (_enum("eu"), _enum("eu,us"), ["update"]),
-        (_enum("eu"), {}, ["update"]),  # the projection is the contract's
+        ({"projection.enabled": "false"}, _enum("eu"), ["update"]),  # the contract decides
         ({"owner": "a"}, {"owner": "b"}, ["update"]),
         ({"owner": "a"}, {}, ["delete", "create"]),
         ({"owner": "a"}, {}, ["no-op"]),
@@ -121,6 +143,132 @@ def test_a_live_parameter_the_plan_removes_is_named_with_its_entry():
 )
 def test_nothing_else_is_kept(before, after, actions):
     assert unwritten_parameters(_plan(before, after, actions)) == {}
+
+
+DATE = {
+    "projection.enabled": "true",
+    "projection.day.type": "date",
+    "projection.day.format": "yyyy-MM-dd",
+    "projection.day.range": "1970-01-01,NOW",
+    "projection.day.interval": "1",
+    "projection.day.interval.unit": "DAYS",
+}
+INJECTED = {"projection.enabled": "true", "projection.region.type": "injected"}
+
+
+def _kept(plan: Dict[str, Any]) -> Sequence[str]:
+    return [name for hold in unwritten_parameters(plan).values() for name in hold.drift]
+
+
+@pytest.mark.parametrize("recorded", [None, {}], ids=["no-trigger", "none-recorded"])
+@pytest.mark.parametrize(
+    "live",
+    [
+        INJECTED,
+        {**DATE, "projection.day.range": "NOW-3YEARS,NOW"},
+        DATE,  # forge's own form, but forge never wrote one
+        _enum("eu,us"),
+        {**_enum("eu"), "projection.enabled": "false"},
+    ],
+    ids=["injected", "date", "forge-date", "enum", "off"],
+)
+def test_a_projection_set_by_hand_is_kept_when_the_contract_declares_none(live, recorded):
+    plan = _plan({"managed_by": "fluid", **live}, {"managed_by": "fluid"})
+    if recorded is not None:
+        plan = _made_with(plan, recorded)
+
+    assert _kept(plan) == sorted(live)
+
+
+LIVE = {
+    "projection.enabled": "true",
+    "projection.live.type": "enum",
+    "projection.live.values": "true,false",
+}
+
+
+@pytest.mark.parametrize(
+    "recorded, live, keys",
+    [
+        (_enum("eu"), INJECTED, None),
+        ({**_enum("eu"), **DATE}, {**_enum("eu"), "projection.day.type": "injected"}, None),
+        (_enum("eu"), _enum("e u"), None),
+        (_enum("eu"), {**_enum("eu"), "projection.region.digits": "2"}, None),
+        (_integer("1,12"), _integer("01,12"), None),
+        (_integer("0,12"), _integer("-0,12"), None),
+        (_integer("0,12"), _integer("0,12", digits="2"), None),
+        (DATE, {**DATE, "projection.day.interval.unit": "MONTHS"}, None),
+        (LIVE, {**LIVE, "projection.live.values": "true"}, None),
+        (_enum("eu"), {**_enum("eu"), "projection.enabled": "false"}, None),
+        # A form forge writes, but not for a key of this type.
+        (_enum("2023"), _enum("1,5"), {"region": "int"}),
+        (_enum("2023"), _enum("2023-01-01"), {"region": "date"}),
+        (_integer("0,9"), _integer("2020,2030"), {"shard": "string"}),
+        # Not every key is projected.
+        (_enum("eu"), _enum("eu"), {"region": "string", "day": "date"}),
+        # The keys changed since: the record is of a table that is gone.
+        (_enum("eu"), _integer("0,9"), None),
+    ],
+)
+def test_what_forge_cannot_have_written_is_kept_whatever_the_trigger_records(recorded, live, keys):
+    assert _kept(_made_with(_plan(live, {}, keys=keys), recorded)) == sorted(live)
+
+
+@pytest.mark.parametrize(
+    "recorded, live",
+    [
+        (_enum("eu"), _enum("eu")),
+        (_enum("eu"), _enum("eu,us")),  # widened in place, or set by hand: not told apart
+        (_integer("0,9"), _integer("-5,12")),
+        (DATE, DATE),
+        (LIVE, LIVE),
+        ({**_enum("eu"), **_integer("0,1")}, {**_enum("eu"), **_integer("0,9")}),
+    ],
+)
+def test_a_projection_forge_wrote_and_the_contract_drops_waits_for_the_gate(recorded, live):
+    plan = _made_with(_plan(live, {}), recorded)
+
+    assert _kept(plan) == []
+    (line,) = projection_changes(plan)
+    assert "projection is turned off;" in line
+    assert "To keep it, declare the values of every key in the contract" in line
+
+
+def test_the_record_is_matched_by_the_names_of_the_keys():
+    """Not by their order or type: a change of either leaves the names in the record."""
+    both = {**_enum("eu"), **_integer("0,9")}
+    reordered = _plan(both, {}, keys={"shard": "int", "region": "string"})
+    assert _kept(_made_with(reordered, both)) == []
+
+    was_a_string = {**_integer("0,9"), "projection.shard.type": "enum"}
+    assert _kept(_made_with(_plan(_integer("0,9"), {}), was_a_string)) == []
+
+
+def test_every_projection_the_emitter_writes_counts_as_written_by_it():
+    from fluid_build.iac.providers.aws_layout import glue_layout, projection_can_be_written
+
+    def column(name: str, type_: str, *rules: Dict[str, str]) -> Dict[str, Any]:
+        return {"name": name, "type": type_, "required": True, "validationRules": list(rules)}
+
+    keys = [
+        column("region", "string", {"type": "enum", "constraint": "eu | us-1 | a.b_c"}),
+        column("shard", "integer", {"type": "range", "constraint": "between -7 and 0"}),
+        column("day", "date"),
+        column("live", "boolean"),
+    ]
+    location = {"database": "d", "table": "t", "partitionBy": [key["name"] for key in keys]}
+    binding = {"platform": "aws", "format": "parquet", "location": location}
+    schema = [{"name": "id", "type": "string"}, *keys]
+    layout = glue_layout({"binding": binding, "contract": {"schema": schema}}, 0, binding)
+
+    settings: Dict[str, Dict[str, str]] = {}
+    for key, value in layout.projection.items():
+        if key != "projection.enabled":
+            name, _, setting = key.split(".", 1)[1].partition(".")
+            settings.setdefault(name, {})[setting] = value
+    assert sorted(settings) == ["day", "live", "region", "shard"]
+    types = {key.name: key.hive_type for key in layout.keys}
+    assert all(projection_can_be_written(types[name], found) for name, found in settings.items())
 
 
 @pytest.mark.parametrize("plan", [{}, {"resource_changes": [None, {"type": "x"}]}])
