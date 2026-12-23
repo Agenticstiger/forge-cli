@@ -121,6 +121,8 @@ def test_the_command_line_logs_a_plain_typed_error_what_as_before(monkeypatch):
 
 
 def test_a_spark_apply_refusal_carries_spelled_text(monkeypatch):
+    # _maintenance takes desired_runs by name: imported first, so it does not take the stub.
+    import fluid_build.build_runners.spark._maintenance  # noqa: F401
     from fluid_build.build_runners.spark import _desired as desired_module
     from fluid_build.cli._common import CLIError
     from fluid_build.cli._spark_apply import _desired
@@ -135,6 +137,8 @@ def test_a_spark_apply_refusal_carries_spelled_text(monkeypatch):
 
 
 def test_a_spark_apply_refusal_keeps_plain_text_as_before(monkeypatch):
+    # _maintenance takes desired_runs by name: imported first, so it does not take the stub.
+    import fluid_build.build_runners.spark._maintenance  # noqa: F401
     from fluid_build.build_runners.spark import _desired as desired_module
     from fluid_build.cli._common import CLIError
     from fluid_build.cli._spark_apply import _desired
