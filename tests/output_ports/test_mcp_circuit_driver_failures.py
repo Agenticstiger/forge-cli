@@ -13,8 +13,11 @@ from __future__ import annotations
 import importlib
 import json
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any, List
 
 import pytest
@@ -30,6 +33,7 @@ from fluid_build.output_ports.mcp._circuit import (  # noqa: E402
     _CircuitBreaker,
     is_engine_failure,
 )
+from fluid_build.output_ports.mcp.drivers import base as drivers_base  # noqa: E402
 from fluid_build.output_ports.mcp.query_compiler import (  # noqa: E402
     QueryValidationError,
     RowFilterIdentityMissing,
@@ -74,6 +78,21 @@ def _with_status(status: int, *, botocore: bool = False) -> Exception:
     else:
         exc.code = status
     return exc
+
+
+def _bigquery_job(reason: str) -> Exception:
+    """The 500 google-cloud-bigquery makes of a job's reason that it does not know."""
+    exc = _with_status(500)
+    exc.errors = [{"reason": reason}]
+    return exc
+
+
+class RetryError(Exception):
+    """google-api-core's, raised with the last error once its retries are used up."""
+
+    def __init__(self, cause: Any) -> None:
+        super().__init__("retries used up")
+        self.cause = cause
 
 
 @pytest.fixture
@@ -165,8 +184,20 @@ async def test_a_connection_that_cannot_be_opened_trips_it(server, monkeypatch, 
         _with_state("57P01"),
         _with_status(503),
         _with_status(500, botocore=True),
+        _bigquery_job("backendError"),
+        RetryError(_with_status(503)),
     ],
-    ids=["reset", "psycopg", "snowflake", "08006", "shutdown", "google-503", "botocore-500"],
+    ids=[
+        "reset",
+        "psycopg",
+        "snowflake",
+        "08006",
+        "shutdown",
+        "google-503",
+        "botocore-500",
+        "bigquery-backend",
+        "google-retries",
+    ],
 )
 async def test_a_connection_lost_under_the_callers_statement_trips_it(server, monkeypatch, exc):
     _failing(server, monkeypatch, exc)
@@ -183,6 +214,9 @@ async def test_a_connection_lost_under_the_callers_statement_trips_it(server, mo
         _with_status(504),
         _with_status(501),
         _with_status(400, botocore=True),
+        _bigquery_job("timeout"),
+        RetryError(_with_status(504)),
+        RetryError(None),
         OperationalError("out of memory"),
         ProgrammingError("syntax"),
         DataError("value"),
@@ -194,6 +228,24 @@ async def test_a_connection_lost_under_the_callers_statement_trips_it(server, mo
 async def test_what_the_callers_statement_causes_never_trips_it(server, monkeypatch, exc):
     _failing(server, monkeypatch, exc)
     assert await _errors(server, *[SQL] * 5) == [type(exc).__name__] * 5
+    assert not server.state._circuit._failures
+
+
+@pytest.mark.parametrize("tool", ["sample", "query"])
+async def test_a_limit_json_reads_as_infinity_is_clamped(server, tool):
+    """``1e999`` is valid JSON and ``int()`` of it raises ``OverflowError``."""
+    limit = {"limit": float("inf")}
+    arguments = limit if tool == "sample" else {**limit, "measures": ["no_such_measure"]}
+    assert "OverflowError" not in await _errors(server, *[(tool, arguments)] * 3)
+    assert not server.state._circuit._failures
+
+
+async def test_an_error_of_the_gateway_in_sample_does_not_count(server, monkeypatch):
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise KeyError("column")
+
+    monkeypatch.setattr(drivers_base, "declared_result_columns", broken)
+    assert await _errors(server, *["sample"] * 3) == ["KeyError"] * 3
     assert not server.state._circuit._failures
 
 
@@ -229,10 +281,9 @@ async def test_a_row_filter_error_counts_only_when_the_engine_caused_it():
     unread.__cause__ = _with_state("08006")
     malformed = RowFilterUnavailable("filter")
     malformed.__cause__ = ValueError("predicate")
-    for tool in ("sample", "query", "query_sql"):
-        assert is_engine_failure(tool, unread)
-        for refused in (malformed, RowFilterIdentityMissing("who"), QueryValidationError("limit")):
-            assert not is_engine_failure(tool, refused)
+    assert is_engine_failure(unread)
+    for refused in (malformed, RowFilterIdentityMissing("who"), QueryValidationError("limit")):
+        assert not is_engine_failure(refused)
 
 
 @pytest.mark.parametrize(
@@ -261,4 +312,56 @@ async def test_every_driver_marks_the_opening_of_its_connection(monkeypatch, eng
     monkeypatch.setattr(unopened, opens, refused, raising=False)
     with pytest.raises(OperationalError) as failed:
         unopened.execute(sql="SELECT 1")
-    assert is_engine_failure("query_sql", failed.value)
+    assert is_engine_failure(failed.value)
+
+
+async def test_duckdb_marks_the_connection_an_as_of_query_opens(monkeypatch):
+    """Such a query names the other expose's table before it runs, which opens the connection."""
+    from fluid_build.output_ports.mcp.drivers.duckdb import DuckDBDriver
+
+    def refused() -> Any:
+        raise OperationalError("no such file")
+
+    expose = make_expose()
+    driver = DuckDBDriver.__new__(DuckDBDriver)
+    driver.expose, driver._related_refused = expose, {}
+    monkeypatch.setattr(driver, "_get_connection", refused)
+    with pytest.raises(OperationalError) as failed:
+        driver.related_table_reference(expose)
+    assert is_engine_failure(failed.value)
+
+
+async def test_postgres_runs_one_request_at_a_time_on_its_connection():
+    """psycopg fails two transactions that overlap on one connection, and ``sample``'s errors
+    count, so overlapping calls opened the breaker with the engine healthy."""
+    from fluid_build.output_ports.mcp.drivers.postgres import PostgresDriver
+
+    open_now: List[int] = []
+    overlapped: List[int] = []
+
+    class Connection:
+        @contextmanager
+        def transaction(self, *, force_rollback: bool) -> Any:
+            open_now.append(1)
+            overlapped.append(len(open_now))
+            try:
+                yield
+            finally:
+                open_now.pop()
+
+        @contextmanager
+        def cursor(self) -> Any:
+            yield SimpleNamespace(
+                execute=lambda *args: time.sleep(0.002), description=[("n",)], fetchall=list
+            )
+
+    binding = {
+        "platform": "postgres",
+        "format": "postgres_table",
+        "location": {"database": "gym", "schema": "public", "table": "visits"},
+    }
+    driver = PostgresDriver(expose=make_expose(binding=binding), contract={})
+    driver._connection = Connection()
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda _n: driver.execute(sql="SELECT 1"), range(24)))
+    assert len(overlapped) == 24 and max(overlapped) == 1

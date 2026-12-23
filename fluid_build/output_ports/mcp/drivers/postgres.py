@@ -39,13 +39,14 @@ import contextlib
 import logging
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.providers._sql_safety import validate_ident
 
-from .._circuit import opening_connection
+from .._circuit import engine_work
 from ..query_compiler import declares_row_filters
 from .base import (
     DriverDescriptor,
@@ -136,6 +137,9 @@ class PostgresDriver(EngineDriver):
         self._table = validate_ident(str(table))
         self._fully_qualified = f'"{self._schema}"."{self._table}"'
         self._connection = None  # lazy
+        # One request at a time on the shared connection: psycopg nests a transaction begun
+        # inside another and fails both when they do not end in the reverse order.
+        self._request = threading.Lock()
 
     # ------------------------------------------------------------------
     # EngineDriver surface
@@ -164,7 +168,7 @@ class PostgresDriver(EngineDriver):
         params: Sequence[Any] = (),
         timeout_seconds: Optional[float] = None,
     ) -> QueryResult:
-        with opening_connection():
+        with engine_work():
             connection = self._get_connection()
         # The compiler uses fully-qualified table reference baked into
         # the SQL string; psycopg does the parameter-binding for the
@@ -180,7 +184,11 @@ class PostgresDriver(EngineDriver):
         # read-only flag nor a SET LOCAL lasts past one statement. Inside the transaction
         # both hold, and a session setting the statement changes is undone with it, so no
         # caller's statement runs under state another caller left on the connection.
-        with connection.transaction(force_rollback=True), connection.cursor() as cursor:
+        with (
+            self._request,
+            connection.transaction(force_rollback=True),
+            connection.cursor() as cursor,
+        ):
             cursor.execute("SET TRANSACTION READ ONLY")
             # The statement was checked as standard SQL, where a backslash in '...' is
             # text. A server or role may default standard_conforming_strings to off, and

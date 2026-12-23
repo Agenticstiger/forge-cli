@@ -45,7 +45,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.providers._sql_safety import validate_ident
 
-from .._circuit import opening_connection
+from .._circuit import engine_work
 from .base import (
     DriverDescriptor,
     EngineDriver,
@@ -155,7 +155,7 @@ class AthenaDriver(EngineDriver):
         params: Sequence[Any] = (),
         timeout_seconds: Optional[float] = None,
     ) -> QueryResult:
-        with opening_connection():
+        with engine_work():
             client = self._get_client()
         # Substitute ``:p_<index>`` → ``?`` while preserving order.
         ordered_indices: List[int] = []

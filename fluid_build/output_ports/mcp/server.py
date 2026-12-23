@@ -1131,12 +1131,12 @@ class OutputPortMcpServer:
 
         def judged(call: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
             # In the worker thread: asyncio hands a TimeoutError on as a new object, which no
-            # longer says that the connection was being opened.
+            # longer carries the engine's mark.
             nonlocal engine_failed
             try:
                 return call()
             except Exception as exc:
-                engine_failed = is_engine_failure(name, exc)
+                engine_failed = is_engine_failure(exc)
                 raise
 
         try:

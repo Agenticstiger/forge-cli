@@ -88,8 +88,8 @@ class _CircuitBreaker:
             self._failures.pop()
 
 
-#: Set on an error raised while a driver opened its connection (:func:`opening_connection`).
-_OPENING = "_fluid_opening_connection"
+#: Set on an error that is the engine's whatever its class (:func:`engine_work`).
+_ENGINES_OWN = "_fluid_engines_own"
 
 #: Classes that say the connection was lost, by name, since each client has its own: the
 #: standard library, requests and botocore (``ConnectionError``), and snowflake-connector's
@@ -104,6 +104,12 @@ _CONNECTION_LOST = frozenset(
     }
 )
 
+#: The reasons BigQuery gives for a failure of its own. Its client maps every reason it does
+#: not know to a 500, a job stopped at the statement's time limit among them.
+_BIGQUERY_FAILED = frozenset(
+    {"backendError", "internalError", "jobBackendError", "jobInternalError"}
+)
+
 #: The service failed. Not 501, which refuses the statement, nor 504, which is a timeout.
 _SERVER_FAILED = frozenset({500, 502, 503})
 
@@ -112,17 +118,18 @@ _SERVER_GONE = frozenset({"57P01", "57P02", "57P03"})
 
 
 @contextlib.contextmanager
-def opening_connection() -> Iterator[None]:
-    """Mark an error raised inside as one of opening the engine's connection.
+def engine_work() -> Iterator[None]:
+    """Mark an error raised inside as the engine's: work no caller had a part in.
 
-    The type alone does not say so: a DuckDB statement out of memory and a refused
-    PostgreSQL connection are both ``OperationalError``.
+    Opening the connection, and the statement ``sample`` runs. The class alone does not say
+    so: a DuckDB statement out of memory and a refused PostgreSQL connection are both
+    ``OperationalError``.
     """
     try:
         yield
     except Exception as exc:
         with contextlib.suppress(Exception):  # a class that takes no attribute
-            setattr(exc, _OPENING, True)
+            setattr(exc, _ENGINES_OWN, True)
         raise
 
 
@@ -136,12 +143,23 @@ def _http_status(exc: BaseException) -> Optional[int]:
     return code if isinstance(code, int) else None
 
 
+def _bigquery_reason(exc: BaseException) -> Optional[str]:
+    errors = getattr(exc, "errors", None)
+    first = errors[0] if isinstance(errors, (list, tuple)) and errors else None
+    return first.get("reason") if isinstance(first, dict) else None
+
+
 def _connection_lost(exc: BaseException) -> bool:
     """Whether a running statement ended because the engine went away, and not because of
     the statement: neither its timeout nor the memory it used counts."""
     names = {cls.__name__ for cls in type(exc).__mro__}
-    if names & _CONNECTION_LOST or _http_status(exc) in _SERVER_FAILED:
+    if "RetryError" in names:  # google-api-core gave up: its last error says why
+        cause = getattr(exc, "cause", None)
+        return isinstance(cause, Exception) and _connection_lost(cause)
+    if names & _CONNECTION_LOST:
         return True
+    if _http_status(exc) in _SERVER_FAILED:
+        return _bigquery_reason(exc) in _BIGQUERY_FAILED | {None}
     if "OperationalError" not in names or not hasattr(exc, "sqlstate"):
         return False
     # psycopg and snowflake-connector: no SQLSTATE came back when the connection broke.
@@ -149,24 +167,20 @@ def _connection_lost(exc: BaseException) -> bool:
     return state in (None, "", "n/a") or str(state)[:2] == "08" or state in _SERVER_GONE
 
 
-def is_engine_failure(tool: str, exc: BaseException) -> bool:
-    """Whether ``exc``, raised by ``tool``, counts towards opening the breaker.
+def is_engine_failure(exc: BaseException) -> bool:
+    """Whether ``exc``, raised by a tool, counts towards opening the breaker.
 
     Every client of a gateway shares the breaker, so an error one caller can cause alone
     does not count: a refused input, a missing identity, a row filter that cannot be
-    applied. Failing to open the connection always counts. ``sample`` sends the engine
-    nothing of the caller's but a limit, so whatever else fails there counts too, a timeout
-    included. ``query`` and ``query_sql`` run the caller's values or statement, so once it
-    runs only a lost connection or a failed service counts.
+    applied, an error of the gateway itself. What counts is an error of the engine's own
+    work (:func:`engine_work`), a timeout included, and, while the values or the statement of
+    a caller run (``query``, ``query_sql``), a lost connection or a failed service.
     """
-    from .query_compiler import RowFilterIdentityMissing, RowFilterUnavailable
+    from .query_compiler import RowFilterUnavailable
 
     if isinstance(exc, RowFilterUnavailable):
         # Raised for a malformed filter, and for a catalog read the engine failed.
-        cause = exc.__cause__
-        return cause is not None and (hasattr(cause, _OPENING) or _connection_lost(cause))
-    if hasattr(exc, _OPENING):
-        return True
-    if tool == "sample":  # a ValueError is a refused limit or statement, never the engine's
-        return not isinstance(exc, (ValueError, RowFilterIdentityMissing))
-    return _connection_lost(exc)
+        if exc.__cause__ is None:
+            return False
+        exc = exc.__cause__
+    return hasattr(exc, _ENGINES_OWN) or _connection_lost(exc)
