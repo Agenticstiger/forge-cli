@@ -24,9 +24,8 @@ that — it only moves the leak and costs precision elsewhere. Registering the
 literal does fix it.
 
 Layer 2's terminator set is therefore deliberately left at the long-shipped
-one. Callers that hold a credential MUST register it (see
-:func:`register_secret` / :func:`register_secrets_from_environ`) rather than
-rely on the pattern layer.
+one. Callers that hold a credential MUST register it (see :func:`register_secret` /
+:func:`register_secrets_from_environ`) rather than rely on the pattern layer.
 
 Both layers read a text that holds ESC or a C1 control four ways
 (:func:`redact_through_terminal_readings`): as written, as a terminal shows it,
@@ -38,6 +37,7 @@ shows is masked; every other byte, control sequences included, stays as written.
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import re
@@ -646,6 +646,61 @@ _PWD_ASSIGNMENT_RE = re.compile(
     + r"(?P<quote>['\"]?)(?![^\s,;}\]]{258})(?P<value>(?!(?<!['\"])[\s,;}\]]).{1,256}?)(?P=quote)"
     r"(?=(?:[\s,;}\]]|$))"
 )
+# Two more readings of a key by the same rules, each made right before its rule. ``dbPwd=``, whose value
+# stands on its own line and opens no mapping or list. And a key over another one (``db_pwd:``
+# over ``pwd: ...``) is passed over, so the value of the key below it is masked: the rules above
+# take the lower key itself for the value.
+_CAMEL_PWD = r"(?-i:[A-Za-z][A-Za-z0-9]{0,63}(?<=[a-z0-9])(?=P))"
+_CAMEL_PWD_KEY = (
+    r"(?P<key>\b" + _CAMEL_PWD + r"pwd\b)"
+    r"(?P<sep>['\"]?[ \t]{,8}[:=][ \t]{,8})(?![ \t]{0,8}[\r\n{\[])"
+)
+_LOWER_PWD_KEY = (
+    r"(?P<key>\b(?:[A-Za-z0-9_]{,128}_)?pwd\b)"
+    r"(?!['\"]?\s{0,8}[:=][ \t]{0,8}[\r\n]\s{0,8}['\"]?(?:[A-Za-z0-9_]{0,64}_|"
+    + _CAMEL_PWD
+    + r")?pwd['\"]?\s{0,8}[:=])(?P<sep>['\"]?\s{,8}[:=]\s{,8})"
+)
+
+
+def _holds_pwd(text: str) -> bool:
+    """Whether ``text`` holds the three letters every reading of a ``pwd`` key needs. Asked before
+    each reading but the two rules above, which always run: few texts do, so a command that prints
+    none compiles and runs none of the others."""
+    return "pwd" in text.lower()
+
+
+# The three below are compiled at their first use, not when this module is imported.
+@functools.lru_cache(maxsize=None)
+def _pwd_name_re() -> re.Pattern[str]:
+    """A mapping key whose last word is ``pwd`` (``db_pwd``, ``DB-PWD``, ``dbPwd``), as the
+    assignment rule reads it, for :func:`is_password_entry`."""
+    return re.compile(r"(?i)(?:^|[^a-z0-9]|(?-i:(?<=[a-z0-9])(?=P)))pwd\s{,8}\Z")
+
+
+@functools.lru_cache(maxsize=None)
+def _no_path_re() -> re.Pattern[str]:
+    """The start of a value that is no path, as the assignment rule reads it."""
+    return re.compile(_NOT_A_PATH)
+
+
+@functools.lru_cache(maxsize=None)
+def _preceding_pwd_re() -> re.Pattern[str]:
+    """What stands before a ``%`` placeholder when its key ends in the word ``pwd``. The argument
+    is masked unless it is a path."""
+    return re.compile(
+        r"(?i)(?:^|[^a-z0-9]|(?-i:(?<=[a-z0-9])(?=P)))pwd['\"]?\s{,8}[:=]\s{,8}['\"]?\n?\Z"
+    )
+
+
+@functools.lru_cache(maxsize=None)
+def _first_pwd_rules(rule: re.Pattern[str]) -> tuple[re.Pattern[str], ...]:
+    """The two more readings of a key by ``rule``."""
+    return tuple(
+        re.compile(rule.pattern.replace(_PWD_KEY, key)) for key in (_LOWER_PWD_KEY, _CAMEL_PWD_KEY)
+    )
+
+
 # ``sasl.jaas.config`` carries the SASL login secret inside the value, often in a
 # field the generic assignment regex does NOT recognize (OAuthBearer
 # ``clientSecret=``, custom ``rawCredentialBlob=``). The dict-key path masks it
@@ -1735,8 +1790,14 @@ def _redact_secret_text(
     redacted = _CLI_FLAG_SECRET_RE.sub(lambda m: _mask_value_after(m, "flag", mark), redacted)
     redacted = _mask_container_members(redacted, mark)
     redacted = _QUOTED_ASSIGNMENT_RE.sub(lambda m: _mask_quoted_value(m, mark), redacted)
+    if _holds_pwd(redacted):
+        for first in _first_pwd_rules(_QUOTED_PWD_RE):
+            redacted = first.sub(lambda m: _mask_quoted_value(m, mark), redacted)
     redacted = _QUOTED_PWD_RE.sub(lambda m: _mask_quoted_value(m, mark), redacted)
     redacted = _ASSIGNMENT_RE.sub(lambda m: _mask_assignment(m, mark), redacted)
+    if _holds_pwd(redacted):
+        for first in _first_pwd_rules(_PWD_ASSIGNMENT_RE):
+            redacted = first.sub(lambda m: _mask_assignment(m, mark), redacted)
     redacted = _PWD_ASSIGNMENT_RE.sub(lambda m: _mask_assignment(m, mark), redacted)
     # A connection string's unbraced attribute after them: it reads on past the space or the
     # ``,`` an assignment stops at, to the ``;`` that ends the attribute, so the rest of a
@@ -1910,6 +1971,23 @@ def is_sensitive_key_name(name: str) -> bool:
     )
 
 
+def is_password_entry(key: Any, value: Any) -> bool:
+    """Public predicate: True when ``key`` ends in the word ``pwd`` and ``value`` is a password.
+
+    ``PWD`` and ``OLD_PWD`` name a working directory, so the name alone does not tell: a value
+    that is a path is none, as in the text rule (``_PWD_KEY``). For the entries of a mapping
+    only, whose string value may still stand in the quotes of a JSON document. An environment
+    variable is judged by its name before it has a value
+    (:func:`is_sensitive_key_name`), and there these names stay out.
+    """
+    if not isinstance(key, str):
+        return False
+    name = key if key.isascii() else _INVISIBLE_RE.sub("", key)
+    if not _holds_pwd(name) or _pwd_name_re().search(name) is None:
+        return False
+    return not isinstance(value, str) or _no_path_re().match(value) is not None
+
+
 def is_auth_mode_key_name(name: str) -> bool:
     """Public predicate: True when ``name`` looks credential-shaped only because it names an
     authentication mode or a person (``authn``, ``AUTH_MODE``, ``AUTHOR``,
@@ -2032,7 +2110,7 @@ def redact_value(value: Any, *, short_values: bool = True) -> Any:
         return {
             key: (
                 _REDACTED
-                if _is_sensitive_key(key)
+                if _is_sensitive_key(key) or is_password_entry(key, item)
                 else redact_value(item, short_values=short_values)
             )
             for key, item in value.items()
@@ -2078,9 +2156,10 @@ def _rendered(value: Any) -> str | None:
         return None
 
 
-def _scan_sensitive_placeholders(msg: str) -> tuple[set[int], set[str]]:
+def _scan_sensitive_placeholders(msg: str, args: Any) -> tuple[set[int], set[str]]:
     """Return the positional indices and named keys whose placeholder is
-    preceded by a sensitive-key token in ``msg``.
+    preceded by a sensitive-key token in ``msg``. ``args`` are the record's arguments: one
+    after ``pwd=`` counts unless it is a path (:func:`is_password_entry`).
 
     Walks placeholders left-to-right so positional indices line up with
     ``record.args`` in the same order Python's logging formatter would consume
@@ -2104,6 +2183,8 @@ def _scan_sensitive_placeholders(msg: str) -> tuple[set[int], set[str]]:
             _PRECEDING_SENSITIVE_KEY_RE.search(reading.before(match.start(), 64))
             for reading in readings
         )
+        if not is_sensitive and _holds_pwd(preceding) and _preceding_pwd_re().search(preceding):
+            is_sensitive = is_password_entry("pwd", _argument(args, positional_index, name))
         if name is None:
             if is_sensitive:
                 positional_hits.add(positional_index)
@@ -2112,6 +2193,13 @@ def _scan_sensitive_placeholders(msg: str) -> tuple[set[int], set[str]]:
             if is_sensitive or _is_sensitive_key(name):
                 named_hits.add(name)
     return positional_hits, named_hits
+
+
+def _argument(args: Any, index: int, name: str | None) -> Any:
+    """The argument a placeholder takes, ``None`` when there is none."""
+    if name is not None:
+        return args.get(name) if isinstance(args, Mapping) else None
+    return args[index] if isinstance(args, (tuple, list)) and index < len(args) else None
 
 
 def _redact_positional_args(args: Any, sensitive_indices: set[int]) -> Any:
@@ -2146,7 +2234,7 @@ def _redact_named_args(args: Mapping[str, Any], sensitive_names: set[str]) -> di
     adjacency or by key name)."""
     redacted: dict[str, Any] = {}
     for key, value in args.items():
-        if key in sensitive_names or _is_sensitive_key(key):
+        if key in sensitive_names or _is_sensitive_key(key) or is_password_entry(key, value):
             redacted[key] = _REDACTED
         elif isinstance(value, (Mapping, list, tuple, set)):
             redacted[key] = redact_value(value)
@@ -2243,7 +2331,7 @@ class SecretRedactingFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if hasattr(record, "args") and record.args:
             msg = record.msg if isinstance(record.msg, str) else ""
-            positional_hits, named_hits = _scan_sensitive_placeholders(msg)
+            positional_hits, named_hits = _scan_sensitive_placeholders(msg, record.args)
             if isinstance(record.args, Mapping):
                 record.args = _redact_named_args(record.args, named_hits)
             elif isinstance(record.args, (tuple, list)):

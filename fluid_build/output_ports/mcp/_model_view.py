@@ -38,8 +38,10 @@ _CONNECTION_KEYS = frozenset(
 _OMITTED = "<omitted>"
 
 #: The last word of a key that names a credential itself (``password``, ``accessToken``,
-#: ``x-api-key``). A budget (``maxTokensPerDay``), a mode (``auth``) or a policy keeps its value;
-#: strings inside them are still masked, and credential-named keys inside them are still omitted.
+#: ``x-api-key``), in the singular; :func:`_names_credentials` reads a plural (``passwords``,
+#: ``apiKeys``) like it. A budget (``maxTokensPerDay``), a mode (``auth``) or a policy keeps its
+#: value; strings inside them are still masked, and credential-named keys inside them are still
+#: omitted.
 _CREDENTIAL_NOUNS = frozenset(
     {
         "password",
@@ -58,6 +60,8 @@ _CREDENTIAL_NOUNS = frozenset(
 
 _BINDING_FIELDS = frozenset({"platform", "provider", "format", "location"})
 _DRIVE_LETTER = re.compile(r"^[A-Za-z]:[\\/]")
+#: The plural of a name in capitals, written with a small ``s`` (``API_KEYs``).
+_CAPITALS_IN_PLURAL = re.compile(r"[A-Z]{2}s$")
 
 
 def _names_a_place(reference: str) -> bool:
@@ -88,8 +92,9 @@ def _table_reference(binding: Mapping[str, Any], location: Mapping[str, Any]) ->
 
 def _binding_summary(binding: Mapping[str, Any]) -> Dict[str, Any]:
     """The part of a binding a model may read, as the ``describe`` tool shows it:
-    ``platform``, ``format`` and ``tableReference``. The location (host, path, database,
-    project) and every other field stay out; a table reference that is a file path or a URL
+    ``platform``, ``format`` and ``tableReference``. The location (a host, a path, options) and
+    every other field stay out; the table reference is the table's name, for BigQuery and
+    Snowflake with the project or database and the schema, and one that is a file path or a URL
     reads as the table name."""
     location = binding.get("location")
     return {
@@ -109,12 +114,57 @@ def _hides_value(key: Any, item: Any) -> bool:
         return False
     if isinstance(item, str) and not item:
         return False
-    if key.strip().lower() in _CONNECTION_KEYS:
-        return True
+    return key.strip().lower() in _CONNECTION_KEYS or _names_credentials(key, item)
+
+
+#: What stands before ``tokens`` when they are counted, and when they are credentials.
+_COUNTED_TOKENS = frozenset(
+    {"max", "min", "input", "output", "prompt", "completion", "total", "used", "daily"}
+)
+_CREDENTIAL_TOKENS = frozenset(
+    {"access", "refresh", "api", "auth", "bearer", "session", "id", "service", "client", "secret"}
+)
+
+
+def _names_credentials(key: str, item: Any) -> bool:
+    """Whether the last word of ``key`` is a credential noun, or the plural of one, and ``item``
+    is no amount (:func:`_counts_tokens`). ``key`` also names other things (``primaryKey``), so
+    the shared rule decides about the whole key; ``pwd`` names nothing else, and that rule knows
+    the bare word only."""
     from fluid_build.util.masked_values import _KEY_WORDS, _is_credential_key
 
-    words = _KEY_WORDS.findall(key)
-    return bool(words) and words[-1].lower() in _CREDENTIAL_NOUNS and _is_credential_key(key)
+    name = key.strip()
+    if _CAPITALS_IN_PLURAL.search(name):  # API_KEYs: the words of API_KEYS
+        name = name[:-1] + "S"
+    words = _KEY_WORDS.findall(name)
+    if not words:
+        return False
+    last = words[-1].lower()
+    if last not in _CREDENTIAL_NOUNS:
+        if last[-1] != "s" or last[:-1] not in _CREDENTIAL_NOUNS:
+            return False
+        if last == "tokens" and _counts_tokens(words[-2].lower() if words[1:] else "", item):
+            return False
+        before, _, after = name.rpartition(words[-1])
+        name, last = before + words[-1][:-1] + after, last[:-1]
+    return last == "pwd" or _is_credential_key(name)
+
+
+def _counts_tokens(before: str, item: Any) -> bool:
+    """Whether ``tokens`` after the word ``before`` is an amount: ``maxTokens`` always is,
+    ``accessTokens`` never, and any other (``tokens``) when ``item`` holds numbers alone."""
+    if before in _COUNTED_TOKENS:
+        return True
+    return before not in _CREDENTIAL_TOKENS and not _holds_text(item)
+
+
+def _holds_text(item: Any) -> bool:
+    """Whether ``item`` is, or holds at any depth, a value that is no number and no flag."""
+    if isinstance(item, Mapping):
+        return any(_holds_text(value) for value in item.values())
+    if isinstance(item, (list, tuple, set, frozenset)):
+        return any(_holds_text(value) for value in item)
+    return not (item is None or item == "" or isinstance(item, (bool, int, float)))
 
 
 def _is_binding_key(key: Any) -> bool:

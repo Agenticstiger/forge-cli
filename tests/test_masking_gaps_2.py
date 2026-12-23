@@ -66,6 +66,27 @@ def test_doctor_document_keeps_the_credential_store():
     assert _masked_document(document) == document
 
 
+def test_doctor_document_says_what_the_vault_token_may_do():
+    from fluid_build.cli.doctor import _masked_document
+
+    vault = {
+        "auth_method": "token:VAULT_TOKEN",
+        "token_ttl_seconds": 3600,
+        "token_policies": ["default", "ci-reader"],
+        "token_error": "lookup-self answered HTTP 403",
+        "error": "",
+    }
+    document = {"secrets": {"vault": vault}}
+
+    assert _masked_document(document) == document
+    vault["token_error"] = f"refused https://svc:{KEYED_VALUE}@vault.example.net"
+    vault["token_policies"] = ["default", f"password={KEYED_VALUE}"]
+    shown = _masked_document(document)["secrets"]["vault"]
+    assert KEYED_VALUE not in str(shown)
+    assert "vault.example.net" in shown["token_error"]
+    assert shown["token_policies"][0] == "default"
+
+
 def test_a_url_under_a_descriptor_key_still_has_its_password_masked():
     from fluid_build.util.masked_values import mask_emitted
 

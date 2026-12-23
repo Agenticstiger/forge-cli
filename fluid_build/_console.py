@@ -252,7 +252,11 @@ def _mask_credential_values(document: str) -> str:
     """
     import json
 
-    from fluid_build.observability.secret_redactor import _REDACTED, is_sensitive_key_name
+    from fluid_build.observability.secret_redactor import (
+        _REDACTED,
+        is_password_entry,
+        is_sensitive_key_name,
+    )
 
     placeholder = json.dumps(_REDACTED)
     parts: list[str] = []
@@ -267,7 +271,10 @@ def _mask_credential_values(document: str) -> str:
             position = key.end()
             continue
         position = tail.end()  # the key and its scalar are read as one unit
-        if tail.group(2) != "null" and is_sensitive_key_name(json.loads(key.group(0))):
+        name = json.loads(key.group(0))
+        if tail.group(2) != "null" and (
+            is_sensitive_key_name(name) or is_password_entry(name, tail.group(2))
+        ):
             parts.append(document[copied : tail.start(2)])
             parts.append(placeholder)
             copied = tail.end(2)
