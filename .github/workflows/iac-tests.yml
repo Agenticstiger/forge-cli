@@ -5,9 +5,10 @@ name: iac-tests
 #
 #   * Stage 1 — unit + tofu validate. No creds, runs on every PR + push;
 #     its tofu lanes (moto, in-process stand-ins) run as parallel jobs.
-#   * Stage 2 — docker emulators (LocalStack for AWS,
-#     goccy/bigquery-emulator + fsouza/fake-gcs-server + gcloud pubsub
-#     for GCP). Runs on every PR + push.
+#   * Stage 2 — docker emulators for GCP (goccy/bigquery-emulator +
+#     fsouza/fake-gcs-server + gcloud pubsub). Runs on every PR + push.
+#     AWS on LocalStack needs a token, which the `integration-emulated`
+#     environment holds: integration-emulated-heavy.yml runs it weekly.
 #   * Stage 3 — real AWS + real GCP via OIDC keyless. Runs nightly + on
 #     manual workflow_dispatch. Skipped on forks (no secrets).
 #
@@ -542,10 +543,10 @@ jobs:
           .venv/bin/python scripts/ci/assert_lane_coverage.py "$LANE_JUNIT" "${requires[@]}"
 
   # -------------------------------------------------------------------
-  # Stage 2 — docker emulators. PR + push.
+  # Stage 2 — GCP docker emulators. PR + push.
   # -------------------------------------------------------------------
   stage2-emulator:
-    name: "Stage 2 — docker emulators (tofu ${{ matrix.tofu.version }})"
+    name: "Stage 2 — GCP emulators (tofu ${{ matrix.tofu.version }})"
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -559,20 +560,10 @@ jobs:
             sha256: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # pragma: allowlist secret
           - version: "1.13.11"
             sha256: 3bbd03884e96daa05e11c94ae3d785ba4506d945993c636868eb9b847e3298ba  # pragma: allowlist secret
-    # LocalStack and GCP emulators are started as step-level docker
-    # commands AFTER checkout (rather than via the job-level
-    # ``services:`` block) so that:
-    #   1. LocalStack can be skipped cleanly when the optional
-    #      ``LOCALSTACK_AUTH_TOKEN`` secret isn't set — the modern
-    #      ``localstack/localstack:latest`` image now requires a token
-    #      at startup even for community features (LocalStack 2026.x).
-    #      Without the token the service container fails before
-    #      ``actions/checkout`` runs, cascading every downstream step.
-    #   2. The GCP emulators (BigQuery + GCS + Pub/Sub) are
-    #      token-free and always start, so the GCP half of Stage 2
-    #      runs on every PR regardless of LocalStack availability.
-    env:
-      HAS_LOCALSTACK_TOKEN: ${{ secrets.LOCALSTACK_AUTH_TOKEN != '' }}
+    # GCP only. test_iac_aws_localstack_e2e.py is not here: LocalStack does not start
+    # without a token, this workflow has none, and a step that skips leaves its job green.
+    # integration-emulated-heavy.yml runs that file every week and fails when it only
+    # skipped; the moto lanes above apply the AWS resources on every pull request.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -593,7 +584,7 @@ jobs:
       - name: Install Python deps
         # The ``test-emulators-heavy`` extra ships the GCP + AWS SDK
         # clients the Stage 2 tests use to talk to the BigQuery / GCS /
-        # Pub/Sub emulators and LocalStack (``google-auth``,
+        # Pub/Sub emulators (``google-auth``,
         # ``google-cloud-bigquery``, ``google-cloud-storage``,
         # ``google-cloud-pubsub``, ``boto3``). Installing the full
         # ``[gcp]`` extra here would needlessly pull dbt-bigquery and
@@ -603,24 +594,6 @@ jobs:
           python -m venv .venv
           .venv/bin/pip install --quiet --upgrade pip
           .venv/bin/pip install --quiet -e '.[dev,test-emulators-heavy]'
-
-      - name: Start LocalStack (when token is configured)
-        if: env.HAS_LOCALSTACK_TOKEN == 'true'
-        env:
-          LOCALSTACK_AUTH_TOKEN: ${{ secrets.LOCALSTACK_AUTH_TOKEN }}
-        run: |
-          docker run -d --name localstack \
-            -p 4566:4566 \
-            -e LOCALSTACK_AUTH_TOKEN="$LOCALSTACK_AUTH_TOKEN" \
-            -e SERVICES="s3,glue,iam,kinesis,lambda,stepfunctions,athena,events,scheduler,sns,sqs,secretsmanager,cloudwatch" \
-            localstack/localstack:latest
-          # Health-check — wait up to 60 s for the gateway to respond.
-          for i in $(seq 1 30); do
-            if curl -sf http://localhost:4566/_localstack/health > /dev/null; then
-              echo "LocalStack ready after ~$((i * 2))s"; break
-            fi
-            sleep 2
-          done
 
       - name: Start GCP emulators
         run: |
@@ -632,22 +605,6 @@ jobs:
             fi
             sleep 2
           done
-
-      - name: Stage 2 — AWS LocalStack
-        if: env.HAS_LOCALSTACK_TOKEN == 'true'
-        env:
-          FLUID_IAC_LIVE_LOCALSTACK: "1"
-          AWS_ACCESS_KEY_ID: test
-          AWS_SECRET_ACCESS_KEY: test
-          AWS_DEFAULT_REGION: us-east-1
-        run: .venv/bin/python -m pytest tests/iac/test_iac_aws_localstack_e2e.py -q --no-header
-
-      - name: Stage 2 — AWS LocalStack (skipped — no token)
-        if: env.HAS_LOCALSTACK_TOKEN != 'true'
-        run: |
-          echo "::notice::Skipping LocalStack tests — set the LOCALSTACK_AUTH_TOKEN repo secret to enable them."
-          echo "LocalStack 2026.x requires an auth token even for community features; see"
-          echo "https://docs.localstack.cloud/getting-started/auth-token/ for free-tier setup."
 
       - name: Stage 2 — GCP emulator
         env:
@@ -666,10 +623,6 @@ jobs:
             tests/iac/test_iac_gcp_emulator_e2e.py \
             tests/iac/test_iac_cross_project_gcp_emulator.py \
             -q --no-header
-
-      - name: Stop LocalStack
-        if: always() && env.HAS_LOCALSTACK_TOKEN == 'true'
-        run: docker rm -f localstack || true
 
       - name: Stop GCP emulators
         if: always() && hashFiles('tests/iac/_gcp_emulator/docker-compose.yml') != ''

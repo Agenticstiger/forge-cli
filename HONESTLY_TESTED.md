@@ -45,7 +45,7 @@ Stage 3, the nightly minilake run and `integration-emulated-heavy.yml` run
 | Tier | Tests | Status |
 |---|---|---|
 | Stage 1 unit | `tests/iac/test_iac_aws.py` + `test_iac_tofu_validate.py[aws]` | ✅ all green |
-| Stage 2 LocalStack Ultimate | `tests/iac/test_iac_aws_localstack_e2e.py` | ✅ 13 round-trips |
+| Stage 2 LocalStack Ultimate (weekly, `integration-emulated-heavy.yml`) | `tests/iac/test_iac_aws_localstack_e2e.py` | ✅ 12 round-trips + 2 expected failures. Not on pull requests: LocalStack needs a token that only the weekly workflow's environment holds |
 | Stage 3 base | `tests/iac/test_iac_aws_real_e2e.py` | ✅ 11/11 — S3, Iceberg-on-Glue, Kinesis, Lambda, SFN, Redshift Serverless, Athena, dbt-athena CTAS, mesh dual-port, dry-run, idempotency |
 | Stage 3 dbt-via-CLI | `tests/iac/test_iac_aws_real_dbt_mesh_cli_e2e.py` | ✅ 3 active (athena / redshift-VPC / mesh) + 1 documented skip (dbt-glue) |
 | Stage 3 Lake Formation | `tests/iac/test_iac_aws_real_lakeformation_e2e.py` | ✅ 3/3 (location reg + grant, LF-TBAC, row+col filter) |
