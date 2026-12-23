@@ -25,10 +25,15 @@ import yaml
 from fluid_build.cli import generate_iac, main
 from fluid_build.cli._apply_opentofu_engine import emit_module
 from fluid_build.cli._common import CLIError
+from fluid_build.cli.plan import _gate_apply_emitter
 from fluid_build.iac import get_iac_plugin
 from fluid_build.iac.governance_validation import aws_plan_errors, validate_governance
 from fluid_build.iac.provider_match import binds_cloud, first_bound_cloud
-from fluid_build.providers._plan_validation import PlannerFailedError, PlannerUnavailableError
+from fluid_build.providers._plan_validation import (
+    PlannerFailedError,
+    PlannerUnavailableError,
+    PlanValidationError,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -312,6 +317,27 @@ class TestAnotherCloudAskedFor:
         code = self._run(tmp_path, monkeypatch, "plan", "--provider", cloud, "--out", str(out))
         assert (code == 0) is written
         assert out.exists() is written
+
+    @pytest.mark.parametrize("cloud", ["aws", "AWS"])
+    def test_the_case_of_the_name_does_not_matter(self, tmp_path, cloud):
+        """The plugin is found whatever the case, so the planner's failure stops it too."""
+        path = tmp_path / "contract.fluid.yaml"
+        path.write_text(yaml.safe_dump(self._contract(), sort_keys=False), encoding="utf-8")
+        out = tmp_path / "out"
+        args = argparse.Namespace(contract=str(path), provider=cloud, out=str(out), env=None)
+        with pytest.raises(CLIError, match="generate_iac_failed") as stopped:
+            generate_iac.run(args, LOG)
+        assert "could not be planned for AWS" in stopped.value.context["error"]
+        assert not out.exists()
+        with pytest.raises(PlannerFailedError):
+            _gate_apply_emitter(self._contract(), args, LOG)
+
+    @pytest.mark.parametrize("tasks", ["load", [None]], ids=["one-name", "empty-entry"])
+    def test_a_refused_task_is_refused_for_every_cloud(self, tasks):
+        contract = {**self._contract(), "orchestration": {"engine": "dagster", "tasks": tasks}}
+        for cloud in ("gcp", "aws"):
+            with pytest.raises(PlanValidationError, match="orchestration.tasks"):
+                emit_module(get_iac_plugin(cloud), contract, None, LOG)
 
     def test_apply(self):
         """``fluid apply`` and ``fluid diff`` build their module with ``emit_module``."""

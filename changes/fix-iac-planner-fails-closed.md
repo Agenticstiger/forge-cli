@@ -22,16 +22,17 @@
 
 - Some AWS contracts that `fluid validate` already reports as invalid used to generate a
   module and are refused now. Where a contract has a list and one value belongs
-  (`bucket: [my-bucket]`), write the value. In a contract with no `id`, add one. Write
-  `platform: aws`, not the name of an AWS service.
+  (`bucket: [my-bucket]`), write the value. In a contract with no `id`, add one.
 - A contract whose schema is valid is refused as well when the AWS planner cannot read a value
   in it, such as a number for a bucket in an `orchestration.tasks` entry. Correct the value.
   Write `orchestration.tasks` as a list whose entries are tasks or names, not as a mapping
   or a single name, and with no empty entry. A `provider_action` task may depend only on
   another `provider_action` task, not on a name.
-- `fluid plan` refuses such a contract too, and writes no `plan.json`. While an `{{ env.* }}`
-  the contract uses is not set, it still writes the plan with a warning.
-- `--provider` with another cloud still gets that cloud's module when the contract's AWS part
-  cannot be planned.
+- `fluid plan` refuses such a contract too, and writes no `plan.json`. It still writes the plan
+  while an `{{ env.* }}` the contract uses is not set, with a warning, and for a contract that
+  binds several clouds when no `--provider` says which one to check.
+- `--provider` with another cloud still gets that cloud's module when the AWS planner stops on
+  an error. What the AWS planner refuses in its own words, `orchestration.tasks` in a shape it
+  does not read included, is refused for every `--provider`.
 - `fluid validate` now exits 1 when its AWS plan check stops on an error, on a contract
   whose schema is valid.

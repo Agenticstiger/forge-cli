@@ -149,7 +149,7 @@ def run(args, logger: logging.Logger) -> int:
             refusal = refuse(contract) if callable(refuse) else None
             if refusal is not None:
                 raise refusal
-            actions = native_actions(contract, logger, offline=True, target=provider)
+            actions = native_actions(contract, logger, offline=True, target=plugin.name)
             resources = plugin.emit(contract, actions)
             data = plugin.emit_data(contract, actions)
             removed = plugin_removed(plugin, contract, actions)
