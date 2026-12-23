@@ -14,15 +14,19 @@
   connection, and each now waits for the one before it, so a slow statement holds up the calls
   behind it.
 - **A PostgreSQL output port opens a new connection when it has lost the last one.** After a
-  server restart every call failed until the gateway was restarted.
-- **A PostgreSQL output port gives up connecting after 10 seconds.** It waited 130. Set
-  `PGCONNECT_TIMEOUT` (seconds) to change it.
+  server restart every call failed until the gateway was restarted. Now the call that finds the
+  connection lost still fails, and the next one connects again.
+- **A PostgreSQL output port gives up connecting after 10 seconds,** for each address of the host.
+  It waited 130. Set `PGCONNECT_TIMEOUT` (seconds) to change it.
 - **A `limit` too large to be a number (`1e999`) is read as no limit given.** It ended in an
   error.
 
 ### Upgrade notes
 
-- A port whose engine is down now answers `CircuitOpen` to every tool, `describe` included,
-  during the cooldown. Tune it with
-  `FLUID_MCP_CIRCUIT_THRESHOLD`, `FLUID_MCP_CIRCUIT_WINDOW_SECONDS` and
-  `FLUID_MCP_CIRCUIT_COOLDOWN_SECONDS`.
+- After 5 such failures within 60 seconds a port answers `CircuitOpen` to every tool, `describe`
+  included, for 30 seconds. Tune it with `FLUID_MCP_CIRCUIT_THRESHOLD`,
+  `FLUID_MCP_CIRCUIT_WINDOW_SECONDS` and `FLUID_MCP_CIRCUIT_COOLDOWN_SECONDS`. A PostgreSQL port
+  connects for one call at a time, so when each attempt takes longer than 15 seconds (a higher
+  `PGCONNECT_TIMEOUT`, or a host with several addresses), give it a longer window.
+- A PostgreSQL server that takes longer than 10 seconds to accept a connection was reached before
+  and is not now. Set `PGCONNECT_TIMEOUT` to what it needs.
