@@ -630,9 +630,6 @@ _QUOTED_ASSIGNMENT_RE = re.compile(
 _PWD_KEY = r"(?P<key>\b(?:[A-Za-z0-9_]{,128}_)?pwd\b)(?P<sep>['\"]?\s{,8}[:=]\s{,8})"
 # read past any space the separator leaves to the value, so a shorter separator cannot skip it
 _NOT_A_PATH = r"(?!\s{0,8}['\"]?(?:[/~]|\.{1,2}[/\\]|[A-Za-z]:[\\/]))"
-# A mapping key whose last word is ``pwd`` (``db_pwd``, ``DB-PWD``, ``dbPwd``), and a value that is
-# no path: what the assignment rule above reads, for :func:`is_password_entry`.
-_PWD_NAME = r"(?i)(?:^|[^a-z0-9]|(?-i:(?<=[a-z0-9])(?=P)))pwd\s{,8}\Z"
 _QUOTED_PWD_RE = re.compile(
     r"(?i)"
     + _PWD_KEY
@@ -673,10 +670,27 @@ def _holds_pwd(text: str) -> bool:
     return "pwd" in text.lower()
 
 
+# The three below are compiled at their first use, not when this module is imported.
 @functools.lru_cache(maxsize=None)
-def _compiled(pattern: str) -> re.Pattern[str]:
-    """A pattern compiled at its first use, not when this module is imported."""
-    return re.compile(pattern)
+def _pwd_name_re() -> re.Pattern[str]:
+    """A mapping key whose last word is ``pwd`` (``db_pwd``, ``DB-PWD``, ``dbPwd``), as the
+    assignment rule reads it, for :func:`is_password_entry`."""
+    return re.compile(r"(?i)(?:^|[^a-z0-9]|(?-i:(?<=[a-z0-9])(?=P)))pwd\s{,8}\Z")
+
+
+@functools.lru_cache(maxsize=None)
+def _no_path_re() -> re.Pattern[str]:
+    """The start of a value that is no path, as the assignment rule reads it."""
+    return re.compile(_NOT_A_PATH)
+
+
+@functools.lru_cache(maxsize=None)
+def _preceding_pwd_re() -> re.Pattern[str]:
+    """What stands before a ``%`` placeholder when its key ends in the word ``pwd``. The argument
+    is masked unless it is a path."""
+    return re.compile(
+        r"(?i)(?:^|[^a-z0-9]|(?-i:(?<=[a-z0-9])(?=P)))pwd['\"]?\s{,8}[:=]\s{,8}['\"]?\n?\Z"
+    )
 
 
 @functools.lru_cache(maxsize=None)
@@ -713,8 +727,6 @@ _PLACEHOLDER_RE = re.compile(
 _PRECEDING_SENSITIVE_KEY_RE = re.compile(
     r"(?ix)\b(?:[A-Za-z0-9_]*_)?(?:" + _CREDENTIAL_KEY_WORDS + r")\b\s*[:=]\s*$"
 )
-# The same for a key that ends in the word ``pwd``, whose argument is masked unless it is a path.
-_PRECEDING_PWD = r"(?i)(?:^|[^a-z0-9]|(?-i:(?<=[a-z0-9])(?=P)))pwd['\"]?\s{,8}[:=]\s{,8}['\"]?$"
 # The C1 controls (``\x9b`` is the 8-bit CSI, ``\x9d`` the OSC). With ESC they open every
 # terminal sequence; a text holding neither takes exactly the path it always took, at the cost
 # of one ``in`` scan (and ``isascii``, which needs no scan, for the C1 range).
@@ -1971,9 +1983,9 @@ def is_password_entry(key: Any, value: Any) -> bool:
     if not isinstance(key, str):
         return False
     name = key if key.isascii() else _INVISIBLE_RE.sub("", key)
-    if not _holds_pwd(name) or _compiled(_PWD_NAME).search(name) is None:
+    if not _holds_pwd(name) or _pwd_name_re().search(name) is None:
         return False
-    return not isinstance(value, str) or _compiled(_NOT_A_PATH).match(value) is not None
+    return not isinstance(value, str) or _no_path_re().match(value) is not None
 
 
 def is_auth_mode_key_name(name: str) -> bool:
@@ -2171,11 +2183,7 @@ def _scan_sensitive_placeholders(msg: str, args: Any) -> tuple[set[int], set[str
             _PRECEDING_SENSITIVE_KEY_RE.search(reading.before(match.start(), 64))
             for reading in readings
         )
-        if (
-            not is_sensitive
-            and _holds_pwd(preceding)
-            and _compiled(_PRECEDING_PWD).search(preceding)
-        ):
+        if not is_sensitive and _holds_pwd(preceding) and _preceding_pwd_re().search(preceding):
             is_sensitive = is_password_entry("pwd", _argument(args, positional_index, name))
         if name is None:
             if is_sensitive:

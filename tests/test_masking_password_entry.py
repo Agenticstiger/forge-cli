@@ -178,13 +178,19 @@ def test_a_long_run_of_letters_is_read_in_linear_time(text: str) -> None:
 
 def test_the_readings_are_compiled_for_a_text_that_needs_them() -> None:
     """Most commands print no such name, and pay nothing for the rule."""
-    rules, patterns = secret_redactor._first_pwd_rules, secret_redactor._compiled
-    rules.cache_clear()
-    patterns.cache_clear()
+    rules = secret_redactor._first_pwd_rules
+    patterns = [
+        rules,
+        secret_redactor._pwd_name_re,
+        secret_redactor._no_path_re,
+        secret_redactor._preceding_pwd_re,
+    ]
+    for pattern in patterns:
+        pattern.cache_clear()
     assert VALUE not in redact_secret_text(f"password={VALUE} in cwd")
     assert mask_emitted({"owner": VALUE, "cwd": VALUE}) == {"owner": VALUE, "cwd": VALUE}
     assert not secret_redactor._scan_sensitive_placeholders("%s rows in %s", (3, VALUE))[0]
-    assert rules.cache_info().misses == patterns.cache_info().misses == 0
+    assert [pattern.cache_info().misses for pattern in patterns] == [0, 0, 0, 0]
     assert VALUE not in redact_secret_text(f"dbPwd={VALUE}")
     assert rules.cache_info().misses == 2
 
