@@ -39,7 +39,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .registry import Importer, ImportReport
 
@@ -938,6 +938,10 @@ def _collect_generic_tests(
             "fluid_window": kwargs.get("_fluid_window"),
             "min_value": kwargs.get("min_value"),
             "max_value": kwargs.get("max_value"),
+            "at_least": kwargs.get("at_least"),
+            "at_most": kwargs.get("at_most"),
+            "group_by_columns": kwargs.get("group_by_columns"),
+            "where": (node.get("config") or {}).get("where"),
             "to": _parse_ref(kwargs.get("to")),
         }
         by_model.setdefault(model_uid, []).append(descriptor)
@@ -996,7 +1000,7 @@ def _build_dq_rules(
     import fluid_build.engines.dbt._test_mapping as _tm
 
     rules: List[Dict[str, Any]] = []
-    taken: set = set()
+    taken: Set[str] = set()
     for test in tests:
         rule_type = _tm.test_to_rule_type(test["name"])
         if rule_type is None:
@@ -1014,6 +1018,9 @@ def _build_dq_rules(
             continue
 
         column = test.get("column")
+        if test["name"] == _tm.NOT_NULL_SHARE_TEST_NAME:
+            rules.extend(_completeness_share_rules(model_name, test, taken, report))
+            continue
         rule: Dict[str, Any] = {
             "id": _dq_rule_id(model_name, rule_type, column, taken),
             "type": rule_type,
@@ -1049,7 +1056,50 @@ def _build_dq_rules(
     return rules
 
 
-def _dq_rule_id(model_name: str, rule_type: str, column: Optional[str], taken: set) -> str:
+def _completeness_share_rules(
+    model_name: str, test: Dict[str, Any], taken: Set[str], report: ImportReport
+) -> List[Dict[str, Any]]:
+    """The completeness rules of one ``dbt_utils.not_null_proportion`` test: its ``at_least`` and
+    ``at_most`` as thresholds, one rule per bound. A test no rule can say is reported."""
+    import fluid_build.engines.dbt._test_mapping as _tm
+
+    column = test.get("column")
+    where = f"{model_name}.{column}" if column else model_name
+    bounds = _tm.completeness_bounds(test.get("at_least"), test.get("at_most"))
+    why = ""
+    if not column:
+        why = "names no column"
+    elif test.get("group_by_columns"):
+        why = "is judged per group"
+    elif test.get("where"):
+        why = "judges only the rows of its where"
+    elif not bounds:
+        why = "has a bound that is not a number from 0 to 1"
+    if why:
+        report.unsupported.append(
+            f"dbt test {test['name']} on {where} {why}, which a completeness rule cannot say; "
+            "re-author it as a dq rule"
+        )
+        return []
+    rules = []
+    for operator, threshold in bounds or []:
+        rules.append(
+            {
+                "id": _dq_rule_id(model_name, "completeness", column, taken),
+                "type": "completeness",
+                "severity": test["severity"],
+                "selector": str(column),
+                "threshold": threshold,
+                "operator": operator,
+            }
+        )
+        report.mapped_one_to_one.append(
+            f"test.{test['name']} → dq.completeness ({where} {operator} {threshold})"
+        )
+    return rules
+
+
+def _dq_rule_id(model_name: str, rule_type: str, column: Optional[str], taken: Set[str]) -> str:
     """``<model>_<type>_<column>``, numbered from the second one on: a model may hold two tests
     of one type on one column, and a rule's results are reported under its id. ``taken`` holds
     the ids given so far, compared without case as a dbt test name is."""

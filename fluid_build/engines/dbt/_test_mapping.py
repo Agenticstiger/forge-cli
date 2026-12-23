@@ -78,6 +78,7 @@ from ...util.dq_rule_kind import is_condition
 RANGE_TEST_NAME = "dbt_expectations.expect_column_values_to_be_between"
 EXPRESSION_TEST_NAME = "dbt_utils.expression_is_true"
 RECENCY_TEST_NAME = "dbt_utils.recency"
+NOT_NULL_SHARE_TEST_NAME = "dbt_utils.not_null_proportion"
 ROW_COUNT_TEST_NAME = "dbt_expectations.expect_table_row_count_to_be_between"
 
 # Prefix for fail-loud sentinel test names — an unmapped rule surfaces as a
@@ -119,6 +120,19 @@ _SQL_OPERATORS: dict[str, str] = {
 def not_null_test() -> str:
     """dbt built-in ``not_null`` generic test."""
     return "not_null"
+
+
+def not_null_share_test(*, at_least: Any, at_most: Any = None) -> dict[str, Any]:
+    """``dbt_utils.not_null_proportion``: the share of rows with a value, both bounds
+    inclusive. ``at_most`` is written only when given (the macro's default is 1).
+
+    Not ``expression_is_true``: that one judges each row in a ``WHERE``, where a warehouse
+    refuses the aggregate a share is.
+    """
+    body = {"at_least": at_least}
+    if at_most is not None:
+        body["at_most"] = at_most
+    return {NOT_NULL_SHARE_TEST_NAME: body}
 
 
 def unique_test() -> str:
@@ -677,12 +691,55 @@ def valid_values(rule: Mapping[str, Any]) -> list[Any]:
     return []
 
 
+def _completeness_test(rule: Mapping[str, Any], column: str) -> Any:
+    """The test of a completeness rule: ``threshold`` is the share of rows with a value, from 0
+    to 1, held to ``operator`` (``>=`` when the rule names none), as ``fluid test`` reads it.
+
+    No threshold, or every row (``>=`` or ``==`` 1), is dbt's own ``not_null``. A share no row
+    can have, and a comparison ``not_null_proportion`` has no bound for (``>``, ``<``, ``!=``),
+    give a fail-loud sentinel rather than a test of something close.
+    """
+    threshold = rule.get("threshold")
+    if threshold is None:
+        return not_null_test()
+    if (
+        isinstance(threshold, bool)
+        or not isinstance(threshold, (int, float))
+        or not 0 <= threshold <= 1
+    ):
+        return sentinel_test("completeness_threshold", column)
+    operator = str(rule.get("operator") or ">=").strip()
+    if operator in (">=", "==") and threshold == 1:
+        return not_null_test()
+    if operator == ">=":
+        return not_null_share_test(at_least=threshold)
+    if operator == "<=":
+        return not_null_share_test(at_least=0, at_most=threshold)
+    if operator == "==":
+        return not_null_share_test(at_least=threshold, at_most=threshold)
+    return sentinel_test("completeness_operator", column)
+
+
+def completeness_bounds(at_least: Any, at_most: Any) -> list[tuple[str, Any]] | None:
+    """Reverse of :func:`_completeness_test`: the ``(operator, threshold)`` of each completeness
+    rule a ``not_null_proportion`` test stands for, two when it has two bounds; ``None`` for a
+    bound that is no number from 0 to 1 (a Jinja expression, say)."""
+    high = 1 if at_most is None else at_most
+    for bound in (at_least, high):
+        if isinstance(bound, bool) or not isinstance(bound, (int, float)) or not 0 <= bound <= 1:
+            return None
+    if at_least == high:
+        return [("==", at_least)]
+    bounds = [(">=", at_least)] if at_least > 0 or high == 1 else []
+    return bounds + ([("<=", high)] if high < 1 else [])
+
+
 def forward_column_rule(rule: Mapping[str, Any], column: str) -> Any | None:
     """Map one column-scoped ``dqRule`` to a dbt test entry (string or dict)."""
     kind = rule_type(rule)
 
     if kind == "completeness":
-        return not_null_test()
+        return _completeness_test(rule, column)
 
     if kind == "uniqueness":
         return unique_test()
@@ -1036,6 +1093,9 @@ REVERSE_TEST_TO_RULE: dict[str, str] = {
     RECENCY_TEST_NAME: "freshness",
 }
 
+#: A second dbt test of a rule type the table above already pairs: only the way back needs it.
+_ALSO_REVERSES_TO: dict[str, str] = {NOT_NULL_SHARE_TEST_NAME: "completeness"}
+
 
 def test_name(test: Any) -> str | None:
     """Return the dbt generic-test name for a test entry (string or 1-key dict)."""
@@ -1060,4 +1120,4 @@ def test_to_rule_type(test: Any) -> str | None:
     name = test_name(test)
     if name is None:
         return None
-    return REVERSE_TEST_TO_RULE.get(name)
+    return REVERSE_TEST_TO_RULE.get(name) or _ALSO_REVERSES_TO.get(name)

@@ -1,5 +1,15 @@
 ### Fixed
 
+- **A completeness rule with a threshold allows the share it names.** `threshold: 0.95` gave
+  dbt's `not_null`, which fails on the first empty value. It is now
+  `dbt_utils.not_null_proportion` with `at_least: 0.95`, and `fluid import dbt` reads that test
+  back as a completeness rule with its threshold. No threshold, or 1, is `not_null` as before.
+  A comparison that test cannot make (`>`, `<`, `!=`) and a threshold outside 0 to 1 give a
+  test named `fluid_completeness_operator_<column>` or `fluid_completeness_threshold_<column>`,
+  which fails.
+  On an empty table the dbt test passes, as `not_null` always did, while `fluid test` reads the
+  share of no rows as 0, below any `>=` threshold; add a row-count rule where a table must not
+  be empty.
 - **A rule's `severity` reaches its dbt test.** `fluid generate dbt-tests` and
   `fluid generate transformation` write `config: {severity: warn}` on the test of a `warn` or
   `info` rule, so `dbt test` reports a violation and does not fail. An `error` or `critical`
@@ -21,3 +31,7 @@
 - dbt refuses a project whose tests came from a rule with a selector such as `first name` or
   `"first name"`, where only that rule's test failed before. Name a plain column in the rule, or
   give the column a plain name in the table.
+- A dbt project with a completeness threshold below 1 now needs the `dbt_utils` package. The
+  generated `packages.yml` names it; run `dbt deps`. In a `packages.yml` of your own, add it.
+- dbt refuses the tests of a completeness rule that compares with `>`, `<` or `!=`, or whose
+  threshold is not between 0 and 1. Write `threshold: 0.95`, not 95, with `>=`, `<=` or `==`.

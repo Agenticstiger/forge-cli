@@ -1451,3 +1451,77 @@ class TestImportedRuleIds:
         ids = [r["id"] for r in rules]
         assert ids[:2] == ["books_completeness_code", "books_completeness_code_2"]
         assert len({i.lower() for i in ids}) == 4
+
+
+# ── A share of rows with a value ────────────────────────────────────────
+
+SHARE = "not_null_proportion"
+
+
+class TestCompletenessShareImport:
+    @pytest.mark.parametrize(
+        "bounds, expected",
+        [
+            ({"at_least": 0.95}, [(">=", 0.95)]),
+            ({"at_least": 0.95, "at_most": 1}, [(">=", 0.95)]),
+            ({"at_least": 0, "at_most": 0.5}, [("<=", 0.5)]),
+            ({"at_least": 0.5, "at_most": 0.5}, [("==", 0.5)]),
+            ({"at_least": 0.2, "at_most": 0.8}, [(">=", 0.2), ("<=", 0.8)]),
+            ({"arguments": {"at_least": 0.95}}, [(">=", 0.95)]),
+        ],
+    )
+    def test_the_bounds_become_thresholds(self, tmp_path: Path, bounds: dict, expected: list):
+        path = _manifest_with_tests(tmp_path, "status", [(SHARE, "dbt_utils", bounds, "WARN")])
+
+        rules, report = _imported_rules(path)
+
+        assert [(r["operator"], r["threshold"]) for r in rules] == expected
+        assert {(r["type"], r["selector"], r["severity"]) for r in rules} == {
+            ("completeness", "status", "warn")
+        }
+        assert len({r["id"] for r in rules}) == len(rules)
+        assert not any(SHARE in line for line in report.unsupported)
+
+    @pytest.mark.parametrize(
+        "bounds, why",
+        [
+            ({"at_least": "{{ var('share') }}"}, "not a number from 0 to 1"),
+            ({"at_most": 0.5}, "not a number from 0 to 1"),
+            ({"at_least": 95}, "not a number from 0 to 1"),
+            ({"at_least": 0.95, "group_by_columns": ["branch"]}, "per group"),
+        ],
+    )
+    def test_a_test_no_rule_can_say_is_reported(self, tmp_path: Path, bounds: dict, why: str):
+        path = _manifest_with_tests(tmp_path, "status", [(SHARE, "dbt_utils", bounds, "ERROR")])
+
+        rules, report = _imported_rules(path)
+
+        assert rules == []
+        (line,) = [line for line in report.unsupported if SHARE in line]
+        assert "stg_orders.status" in line
+        assert why in line
+
+    def test_a_filtered_share_is_reported_and_never_read_as_every_row(self, tmp_path: Path):
+        path = _manifest_with_tests(
+            tmp_path, "status", [(SHARE, "dbt_utils", {"at_least": 0.9}, "ERROR")]
+        )
+        manifest = json.loads(path.read_text())
+        manifest["nodes"]["test.jaffle_shop.t0"]["config"]["where"] = "order_id > 10"
+        path.write_text(json.dumps(manifest))
+
+        rules, report = _imported_rules(path)
+
+        assert rules == []
+        assert any(SHARE in line and "its where" in line for line in report.unsupported)
+
+    def test_an_exported_share_comes_back_as_the_rule_it_was(self, tmp_path: Path):
+        import fluid_build.engines.dbt._test_mapping as _tm
+
+        rule = {"type": "completeness", "threshold": 0.95, "operator": ">="}
+        ((name, arguments),) = _tm.forward_column_rule(rule, "status").items()
+        namespace, _, short = name.partition(".")
+        path = _manifest_with_tests(tmp_path, "status", [(short, namespace, arguments, "ERROR")])
+
+        (back,), _ = _imported_rules(path)
+
+        assert {key: back[key] for key in rule} == rule

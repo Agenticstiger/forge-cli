@@ -43,7 +43,9 @@ Mapping to dbt's built-in generic tests (the four dbt ships:
 ================= ==================================================
 ``dqRule.type``   dbt test
 ================= ==================================================
-completeness      ``not_null`` (column) — the canonical "no NULLs" check
+completeness      ``not_null`` (column), the canonical "no NULLs" check;
+                  ``dbt_utils.not_null_proportion`` when ``threshold``
+                  allows a share of NULLs
 uniqueness        ``unique`` (column)
 valid_values      ``accepted_values`` with the rule's value list
 accuracy          ``dbt_utils.expression_is_true`` placeholder when a
