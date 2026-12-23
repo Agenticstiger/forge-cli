@@ -80,11 +80,13 @@ class AwsProvider(BaseProvider):
 
         super().__init__(project=account_id, region=self.region, logger=logger, **kwargs)
 
+        from .util.sovereignty import shown_region
+
         self.info_kv(
             event="provider_initialized",
             provider="aws",
             account_id=self.account_id,
-            region=self.region,
+            region=shown_region(self.region),
         )
 
     def capabilities(self) -> Mapping[str, bool]:
@@ -318,9 +320,15 @@ class AwsProvider(BaseProvider):
             return
 
         from fluid_build._errors import ResidencyViolationError
+        from fluid_build.policy.sovereignty import shown_jurisdiction
 
-        from .util.sovereignty import SovereigntyViolationError, validate_sovereignty
+        from .util.sovereignty import (
+            SovereigntyViolationError,
+            shown_region,
+            validate_sovereignty,
+        )
 
+        jurisdiction = sovereignty.get("jurisdiction")
         # Build binding from provider configuration
         binding = {"location": {"region": self.region}}
 
@@ -328,9 +336,9 @@ class AwsProvider(BaseProvider):
             validate_sovereignty(contract, binding)
             self.info_kv(
                 event="sovereignty_validated",
-                region=self.region,
-                jurisdiction=sovereignty.get("jurisdiction"),
-                data_residency=sovereignty.get("dataResidency"),
+                region=shown_region(self.region),
+                jurisdiction=jurisdiction and shown_jurisdiction(jurisdiction),
+                data_residency=sovereignty.get("dataResidency") in (None, True),
             )
         except (SovereigntyViolationError, ResidencyViolationError) as e:
             # Both, deliberately. ``ResidencyViolationError`` is a *sibling* of

@@ -165,7 +165,7 @@ class SovereigntyValidator:
         # Validate data residency
         self._validate_data_residency(sovereignty, region)
 
-        self.logger.info(f"✓ Sovereignty validation passed for region: {region}")
+        self.logger.info(f"✓ Sovereignty validation passed for region: {shown_region(region)}")
 
     def _validate_jurisdiction(self, sovereignty: Dict[str, Any], region: str) -> None:
         """
@@ -183,24 +183,28 @@ class SovereigntyValidator:
             return
 
         # Get actual jurisdiction from region
-        from fluid_build.policy.sovereignty import region_jurisdiction_map
+        from fluid_build.policy.sovereignty import region_jurisdiction_map, shown_jurisdiction
 
         actual_jurisdiction = region_jurisdiction_map().get(region)
 
         if not actual_jurisdiction:
+            # Not the value: the region may be filled in from the environment, and one the
+            # region tables do not know could be a value of any kind.
             raise SovereigntyViolationError(
-                what=f"Unknown AWS region '{region}' — cannot determine jurisdiction",
-                why=f"region '{region}' is not in REGION_JURISDICTIONS; the deploy target's jurisdiction can't be verified.",
-                fix="Use an AWS region from the supported list, or update REGION_JURISDICTIONS to map this region.",
+                what="Unknown AWS region — cannot determine jurisdiction",
+                why=(
+                    "The region the AWS provider would use is not in the region tables, so its "
+                    "jurisdiction can't be verified."
+                ),
+                fix="Set binding.location.region to an AWS region code, such as eu-west-1.",
                 doc="https://agenticstiger.github.io/forge_docs/concepts/sovereignty.html",
-                extras={"region": region},
             )
 
         # Check if jurisdiction matches
         if actual_jurisdiction != required_jurisdiction:
             raise SovereigntyViolationError.for_connector(
                 connector=f"aws:{region}",
-                jurisdiction=str(required_jurisdiction),
+                jurisdiction=shown_jurisdiction(required_jurisdiction),
             )
 
     @staticmethod
@@ -289,9 +293,9 @@ class SovereigntyValidator:
         denied = [str(r) for r in (sovereignty.get("deniedRegions") or [])]
         if region in denied:
             raise ResidencyViolationError.for_transfer(
-                from_region=str(region),
+                from_region=shown_region(region),
                 to_region="<denied>",
-                jurisdiction=", ".join(allowed_regions) or "<none declared>",
+                jurisdiction=", ".join(map(shown_region, allowed_regions)) or "<none declared>",
             )
 
         if not allowed_regions:
@@ -301,9 +305,9 @@ class SovereigntyValidator:
 
         if region not in allowed_regions:
             raise ResidencyViolationError.for_transfer(
-                from_region=str(region),
+                from_region=shown_region(region),
                 to_region="<denied>",
-                jurisdiction=", ".join(allowed_regions),
+                jurisdiction=", ".join(map(shown_region, allowed_regions)),
             )
 
     def extract_tags(self, contract: Dict[str, Any]) -> Dict[str, str]:
@@ -364,6 +368,13 @@ class SovereigntyValidator:
 
         self.logger.info(f"Extracted {len(tags)} sovereignty tags")
         return tags
+
+
+def shown_region(region: Any) -> str:
+    """``region`` as a message may show it: it may be filled in from the environment."""
+    from fluid_build.policy.sovereignty import may_show_region
+
+    return str(region) if may_show_region(region) else "a region the tables do not know"
 
 
 def validate_sovereignty(contract: Dict[str, Any], binding: Dict[str, Any]) -> None:
