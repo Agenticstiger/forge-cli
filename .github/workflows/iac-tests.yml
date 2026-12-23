@@ -394,12 +394,16 @@ jobs:
               AWS module moto=tests/iac/test_iac_moto_e2e.py
               AWS apply engine moto=tests/iac/test_iac_aws_apply_engine_moto.py
           # What only the binary decides without any cloud: the runner's init and validate of
-          # an emitted module, where OpenTofu keeps its data under a shared provider cache,
-          # and what it reads in the Snowflake region check (the HCL escaping, the RE2
-          # pattern and the digests).
-          - name: "runner, data directory and Snowflake region check (tofu, creds-free)"
+          # an emitted module, whether the providers' own schemas accept the AWS and
+          # Snowflake modules (semantic views and the repository's examples included), where
+          # OpenTofu keeps its data under a shared provider cache, and what it reads in the
+          # Snowflake region check (the HCL escaping, the RE2 pattern and the digests).
+          - name: "runner, module validation, data directory and Snowflake region check (tofu, creds-free)"
             tests: >-
               tests/iac/test_iac_runner.py
+              tests/iac/test_iac_aws_validate.py
+              tests/iac/test_iac_snowflake_validate.py
+              tests/iac/test_snowflake_semantics_validate.py
               tests/iac/test_iac_tofu_data_dir_real.py
               tests/iac/test_snowflake_region_tofu.py
               tests/iac/test_snowflake_region_digest_tofu.py
@@ -407,6 +411,9 @@ jobs:
             junit: tofu-runner-region.xml
             require: |
               tofu runner=tests/iac/test_iac_runner.py
+              AWS modules=tests/iac/test_iac_aws_validate.py
+              Snowflake modules=tests/iac/test_iac_snowflake_validate.py
+              Snowflake semantic views=tests/iac/test_snowflake_semantics_validate.py
               tofu data directory=tests/iac/test_iac_tofu_data_dir_real.py
               Snowflake region check=tests/iac/test_snowflake_region_tofu.py
               Snowflake region digests=tests/iac/test_snowflake_region_digest_tofu.py

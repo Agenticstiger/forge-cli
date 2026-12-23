@@ -34,7 +34,17 @@ _RUN_BY_HAND = {
     "tests/integration/test_iac_cross_account_localstack.py": (
         "needs a second LocalStack Pro with Lake Formation, and FLUID_IAC_LIVE_XACCT=1"
     ),
+    "tests/iac/test_iac_aws_dbt_athena_e2e.py": (
+        "needs a LocalStack with Athena, dbt-athena-community, and FLUID_IAC_LIVE_LOCALSTACK=1"
+    ),
 }
+
+#: The fixtures of ``tests/iac/conftest.py`` that give a test the binary, or a project it
+#: applies.
+_TOFU_FIXTURES = {"tofu_binary", "tofu_env", "localstack_project", "gcp_emulator_project"}
+#: The fixtures that sign in to a Snowflake account. No job has one, so a test that takes one
+#: of them (the ``*_live`` files) is run by hand.
+_ACCOUNT_FIXTURES = {"sf_connection", "live_db"}
 
 _TEST_PATH = re.compile(r"tests/[\w./*-]+\.py")
 #: What the unit job of ``iac-tests.yml`` selects.
@@ -85,7 +95,8 @@ def _named(jobs: Iterable[Dict[str, Any]]) -> Set[str]:
 
 def _needs_tofu(tree: ast.Module) -> bool:
     """Whether a test file looks for the binary: it calls ``tofu_path()`` or
-    ``which("tofu")``, or takes the answer (``_TOFU``) from another test module."""
+    ``which("tofu")``, takes the answer (``_TOFU``) from another test module, or has a
+    function that takes one of ``_TOFU_FIXTURES`` and no account."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             name = getattr(node.func, "attr", getattr(node.func, "id", ""))
@@ -95,6 +106,10 @@ def _needs_tofu(tree: ast.Module) -> bool:
                 return True
         elif isinstance(node, ast.ImportFrom):
             if any(alias.name.strip("_").lower() == "tofu" for alias in node.names):
+                return True
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            takes = {arg.arg for arg in ast.walk(node.args) if isinstance(arg, ast.arg)}
+            if takes & _TOFU_FIXTURES and not takes & _ACCOUNT_FIXTURES:
                 return True
     return False
 
@@ -216,6 +231,12 @@ def test_the_unit_selection_runs_the_files_marked_unit(repo, test, run, missing)
         ("from fluid_build.iac.runner import tofu_path\nFOUND = tofu_path()\n", True),
         ("monkeypatch.setattr(runner, 'tofu_path', lambda: '/usr/bin/tofu')\n", False),
         ("shutil.which('git')\nshutil.which('tofu-tool')\n", False),
+        ("def test_a(tofu_binary, tmp_path): ...\n", True),
+        ("def test_a(*, tofu_env): ...\n", True),
+        ("def test_a(localstack_project): ...\n", True),
+        ("def test_a(sf_connection, tofu_env): ...\n", False),
+        ("def test_a(live_db, tofu_env): ...\ndef test_b(tofu_env): ...\n", True),
+        ("def test_a(tofu_environment): ...\n", False),
     ],
 )
 def test_a_file_needs_tofu_when_it_looks_for_it(test: str, needs: bool) -> None:
