@@ -78,6 +78,56 @@ a second read of the source, and `write_before_late_arrival_split` is the write'
 count before the late-arrival split moved rows out of the file. Neither of the
 last two is a count of what the destination holds.
 
+For a Glue table partitioned by `binding.location.partitionBy`, the record also
+has `facets.partition_registration`, so a pipeline can act without reading a log:
+
+```json
+"partition_registration": {
+  "status": "registered",
+  "new": 2,
+  "existing": 40,
+  "ignored_folders": 0,
+  "skipped_folders": 0,
+  "error_code": null
+}
+```
+
+After it writes, the build registers in Glue every `<key>=<value>/` folder under
+the table's location that is not registered yet, those of earlier runs too, when
+the contract declares no Athena partition projection. It never changes or
+removes a partition.
+
+| `status` | Meaning |
+|---|---|
+| `registered` | Every partition folder Athena can read is registered. `new` were added, `existing` were there |
+| `not_needed` | The contract declares a projection, or the live table has one; or the build did not write to S3; or one of the store written and the Glue catalog is AWS's and the other is not, or a `connection.s3.endpoint` is not AWS's (`error_code` is then `NonAwsEndpoint`). No partition was registered |
+| `refused` | AWS did not let the build do it, boto3 or credentials are missing, or the contract's `connection.s3` block has no key pair (`NoCredentialsInContract`) |
+| `failed` | Another AWS error, more than 2,000 list calls needed (`TooManyFolders`), or the live table does not match the contract (`TableLocationMismatch`, `PartitionKeysMismatch`, `UnsupportedLayout`), or a partition is registered at another folder than the one of its value (`PartitionLocationMismatch`), which is left as it is |
+
+`new` counts all that were registered, also after the first failure.
+`ignored_folders` counts folders that are not `<key>=<value>/` for the key of
+their level, and a second spelling of one value. `skipped_folders` counts folders
+Athena cannot read, which are not registered: a value that does not fit the key's
+type (a timestamp under a `date` key), an empty value, or the key's name in
+another case. The build logs one warning for them.
+
+`refused` and `failed` do not fail the build. It logs one warning with the AWS
+error code and what to do, never AWS's message. The build needs `glue:GetTable`,
+`glue:GetPartitions` and `glue:BatchCreatePartition` on the catalog, the database
+and the table, and `s3:ListBucket` on the bucket. `MSCK REPAIR TABLE db.table`
+registers them by hand. It signs as its write does, and asks in the binding's
+region, else the one the write uses.
+
+For a projected table, the build refuses, before it writes, rows whose key the
+projection never reaches (a value outside an enum or integer range, a date before
+1970-01-01). If the source changes between that check and the write, the stream
+fails after it: remove that run's files before running again. Verify lists the
+table's folders and reports those Athena does not read as
+`dimensions.partition_folders.status: warn`, which never fails the run; it also
+warns when the live table does not have the declared projection yet. It does not
+list, and says `skip`, when the table reads another location than the binding,
+when the allow list refuses it, or when the listing fails.
+
 The contract directory serves every target an overlay selects, so its records
 mix local and cloud runs of the same build. Verify walks them newest first,
 passes over runs whose destinations all lie outside this table's

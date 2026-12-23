@@ -32,7 +32,8 @@ resource the module declares, and the timings. A build-augmented apply
 (``--mode amend-and-build`` / ``replace-and-build``) adds each build it ran:
 its id, how it ended, and, from the run record the build wrote, the run id,
 the table it loaded and the rows it landed (``facets.bigquery_load``,
-``facets.landed``, ``records_total``). Its phase is ``build``, and a failed
+``facets.landed``, ``records_total``), and what it registered of a Glue
+table's partitions (``facets.partition_registration``). Its phase is ``build``, and a failed
 build names itself in the error event (``build_failed:<build id>``). **Never a secret**: no header,
 no environment value, no tofu output (its text can carry attribute values);
 a failure is reported by its typed event name and exit code only.
@@ -353,6 +354,12 @@ def _build_facts(run: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     destinations = landed.get("destinations") if isinstance(landed, Mapping) else None
     if isinstance(destinations, Mapping) and destinations:
         facts["destinations"] = {str(k): str(v) for k, v in destinations.items()}
+    registration = facets.get("partition_registration")
+    if isinstance(registration, Mapping):
+        facts["partition_registration"] = {
+            k: registration.get(k)
+            for k in ("status", "new", "existing", "skipped_folders", "error_code")
+        }
     succeeded = str(run.get("state") or "").lower() == "succeeded"
     if "rows" not in facts and succeeded and isinstance(run.get("records_total"), int):
         facts["rows"] = int(run["records_total"])
