@@ -1043,11 +1043,12 @@ jobs:
   # its link check, the MCP DuckDB driver, the DuckDB acquisition runner (its
   # database-source attaches), the S3 listings forge makes itself (moto, which
   # needs the emulator extra: on 1.5.x a contract connection reads ``*`` in an S3
-  # URL literally) and every suite the DuckDB end-to-end job runs.
+  # URL literally), the profiler's measures of a read held in DuckDB and every
+  # suite the DuckDB end-to-end job runs.
   # The floor leg keeps its job name, "DuckDB floor (Python 3.12)".
-  # tests/test_ci_duckdb_floor.py fails when a file the end-to-end job runs, or
-  # a test that branches on the DuckDB version, is missing here, and when a
-  # leg is missing.
+  # tests/test_ci_duckdb_floor.py fails when a file the end-to-end job runs, a
+  # test that branches on the DuckDB version or a profiler test that holds its
+  # records in DuckDB is missing here, and when a leg is missing.
   # ──────────────────────────────────────────────────────────────
   duckdb-floor:
     name: DuckDB ${{ matrix.label }} (Python 3.12)
@@ -1132,6 +1133,10 @@ jobs:
             tests/output_ports/test_drivers_duckdb.py \
             tests/output_ports/test_duckdb_logging_gate.py \
             tests/profiler/consumer_queries/test_child.py \
+            tests/profiler/test_duck_fidelity.py \
+            tests/profiler/test_held_reads.py \
+            tests/profiler/test_held_measure_equivalence.py \
+            tests/profiler/test_held_oracle_equivalence.py \
             tests/build_runners/test_duckdb_runner.py \
             tests/build_runners/test_duckdb_partitioned_landing.py \
             tests/build_runners/test_consumes_resolution.py \
