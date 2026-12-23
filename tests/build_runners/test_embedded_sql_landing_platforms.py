@@ -4,7 +4,7 @@
 """An inline-SQL build on the local engine lands only what it can write.
 
 ``fluid apply --mode amend-and-build`` with an expose on a platform this path has no landing
-for (``kubernetes``, ``kafka``, a misspelling) wrote ``location.path`` as a local file and
+for (``kubernetes``, ``kafka``, ``other``) wrote ``location.path`` as a local file and
 exited 0. It is refused before the SQL runs. What landed where the contract says still does.
 """
 
@@ -119,6 +119,7 @@ BUCKET = {"bucket": "library-shelves", "path": "loans", "region": "eu-west-1"}
         ("s3", "local", "s3", "s3"),
         ("glue", "local", "s3", "s3"),
         ("athena", "local", "s3", "s3"),
+        ("redshift", "local", "s3", "s3"),
         ("pgvector", "local", "local", "s3"),
         *[(platform, "refused", "refused", "s3") for platform in UNSERVED],
         *[
@@ -144,7 +145,8 @@ def test_the_refusal_names_the_expose_the_platform_and_what_to_do(platform):
             refused.value.what
         )
         assert "Bind the expose as local" in refused.value.fix
-        assert f"writes to {platform}" in refused.value.fix
+        assert f"To write to {platform}, use an engine that can" in refused.value.fix
+        assert "dbt" not in refused.value.fix
 
 
 class TestATemplatedPlatform:

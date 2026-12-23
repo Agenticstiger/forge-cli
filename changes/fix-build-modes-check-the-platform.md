@@ -5,7 +5,7 @@
   platform it does not write to, and exited 0. The expose is refused before its SQL runs,
   with `--dry-run` too, and the error names it, its platform and what to do. An `s3://`
   path, a local file, a BigQuery table and a `pgvector` expose land as before, and so does
-  what dbt and the other engines write.
+  what a dbt project or an acquisition build writes.
 
 ### Upgrade notes
 

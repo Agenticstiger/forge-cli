@@ -1181,8 +1181,8 @@ def refuse_unapplied_masking(contract: Mapping[str, Any], build: Mapping[str, An
 _UNLANDABLE_PLATFORMS = frozenset({"gcp", "azure", "snowflake", "databricks"})
 
 #: The platforms whose expose may be a local file: this machine, ``aws`` without a bucket, and
-#: an output port that another stage delivers from the landed file (``pgvector``). On any
-#: other platform only an ``s3://`` path lands where the contract says.
+#: ``pgvector`` (``fluid generate vector`` writes that port's DDL, never its rows). On any other
+#: platform only an ``s3://`` path lands where the contract says.
 _LOCAL_FILE_PLATFORMS = _LOCAL_PLATFORMS | {"aws", "pgvector"}
 
 
@@ -1240,8 +1240,8 @@ def _refuse_unlandable(expose: Mapping[str, Any], path: Any, platform: str, wher
                 "local file would report success with nothing where the contract says."
             ),
             fix=(
-                "Bind the expose as local, as aws with a bucket, or as a gcp bigquery_table, or "
-                f"land it with a build whose engine writes to {platform} (dbt, for example)."
+                "Bind the expose as local, as aws with a bucket, or as a gcp bigquery_table. To "
+                f"write to {platform}, use an engine that can, not SQL run on this machine."
             ),
             doc=doc_url(),
             extras={"platform": platform, "format": fmt},
