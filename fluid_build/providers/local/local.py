@@ -628,8 +628,16 @@ class LocalProvider(BaseProvider):
         # A planner-shaped action (it carries a ``payload``) that validate_plan rejects, an
         # expose with no source table for one, used to get a placeholder file and a green
         # "deployed successfully": the plan was logged as invalid and applied anyway.
-        from .planner import LocalPlanError, validate_plan
+        from .planner import (
+            LocalPlanError,
+            url_file_write_error,
+            url_file_writes,
+            validate_plan,
+        )
 
+        at_a_url = url_file_writes(norm_actions)
+        if at_a_url:
+            raise url_file_write_error(at_a_url)
         planned = [
             a for a in norm_actions if isinstance(a, dict) and isinstance(a.get("payload"), dict)
         ]
@@ -1668,21 +1676,11 @@ class LocalProvider(BaseProvider):
         file_src = None if action.get("source_table") else action.get("src")
         self._allowlist([file_src] if file_src else [], outputs=[dst])
 
-        dst = Path(str(dst))
-        _mkdir(dst.parent)
-
-        source_table = action.get("source_table")
-        fmt = (action.get("format") or _ext(dst) or "csv").lower()
-        if source_table:
-            return self._materialize_source_table(idx, dst, fmt, source_table)
-
-        if src:
-            return self._copy_source_file(idx, Path(str(src)), dst, fmt)
-
         landed_by = action.get("landed_by")
-        if landed_by:
+        if landed_by and not src:
             # A build runner lands this expose (``--mode amend-and-build``): there is
-            # nothing for this action to write, and it says so.
+            # nothing for this action to write, and it says so. Decided before a folder is
+            # made: one for an ``s3://`` location was left behind as ``./s3:/bucket``.
             self._log_info("local_materialize_landed_by_build", {"i": idx, "dst": str(dst)})
             return {
                 "op": "noop",
@@ -1692,10 +1690,23 @@ class LocalProvider(BaseProvider):
                 "landed_by": list(landed_by),
             }
 
-        raise ValueError(
-            f"materialize {dst}: no source table and no build lands it, so there is nothing to "
-            "write (a placeholder file is never written)"
-        )
+        if not src:
+            from .planner import shown_location
+
+            raise ValueError(
+                f"materialize {shown_location(dst)}: no source table and no build lands it, so there is nothing to "
+                "write (a placeholder file is never written)"
+            )
+
+        dst = Path(str(dst))
+        _mkdir(dst.parent)
+
+        source_table = action.get("source_table")
+        fmt = (action.get("format") or _ext(dst) or "csv").lower()
+        if source_table:
+            return self._materialize_source_table(idx, dst, fmt, source_table)
+
+        return self._copy_source_file(idx, Path(str(src)), dst, fmt)
 
     def _materialize_source_table(
         self, idx: int, dst: Path, fmt: str, source_table: Any
