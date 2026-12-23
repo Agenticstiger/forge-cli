@@ -79,7 +79,7 @@ enforces the boundary).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, List, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, List, Mapping, Sequence
 
 # The single shared contract → dbt-test mapping. Reached via module attribute
 # access (``_tm.<fn>``) so a ``patch("...engines.dbt._test_mapping.<fn>")``
@@ -98,6 +98,9 @@ from ..engines.dbt.schema_yml import TESTS_KEY_LEGACY, normalize_tests_key
 
 # Contract text reaches dbt as text, never as Jinja it would run (one helper, every path).
 from ..util.dbt_jinja import GeneratedJinja, dbt_name, inert
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ..engines.dbt._capabilities import DbtCapabilities
 
 # Block sentinel — the runner uses this to detect a managed file and refuse
 # to clobber a hand-edited one.
@@ -118,12 +121,22 @@ class DbtTests:
     uses_unique_combination: bool = False
 
 
-def render_dbt_tests(contract: Mapping[str, Any], *, tests_key: str | None = None) -> str:
+def render_dbt_tests(
+    contract: Mapping[str, Any],
+    *,
+    tests_key: str | None = None,
+    capabilities: DbtCapabilities | None = None,
+) -> str:
     """:func:`render_project_tests`'s schema.yml text."""
-    return render_project_tests(contract, tests_key=tests_key).yaml
+    return render_project_tests(contract, tests_key=tests_key, capabilities=capabilities).yaml
 
 
-def render_project_tests(contract: Mapping[str, Any], *, tests_key: str | None = None) -> DbtTests:
+def render_project_tests(
+    contract: Mapping[str, Any],
+    *,
+    tests_key: str | None = None,
+    capabilities: DbtCapabilities | None = None,
+) -> DbtTests:
     """Render a parsed FLUID contract as a dbt schema.yml string.
 
     The returned text is a single multi-doc YAML stream. Callers should
@@ -138,6 +151,10 @@ def render_project_tests(contract: Mapping[str, Any], *, tests_key: str | None =
         YAML key data tests attach under — ``"tests"`` (legacy, default;
         the only spelling dbt-core <1.8 understands) or ``"data_tests"``
         (dbt-core >=1.8; required by the strict-parsing Fusion engine).
+    capabilities:
+        What the dbt engine that reads the file understands, resolved by the
+        caller (``engines/dbt/_capabilities.py``). ``None`` writes a test's
+        inputs flat, the one form dbt-core below 1.10.8 reads.
 
     Returns
     -------
@@ -177,10 +194,10 @@ def render_project_tests(contract: Mapping[str, Any], *, tests_key: str | None =
             if "columns" in model:
                 model["columns"] = model.pop("columns")
 
-    doc: dict[str, Any] = {
-        "version": 2,
-        "models": name_clashing_tests(inert(models), resolved_tests_key),
-    }
+    written = name_clashing_tests(inert(models), resolved_tests_key)
+    # After inert(): it knows forge's own Jinja by a type that nesting would lose.
+    _nest_arguments(written, resolved_tests_key, capabilities)
+    doc: dict[str, Any] = {"version": 2, "models": written}
     body = yaml.safe_dump(doc, sort_keys=False, default_flow_style=False)
     text = (
         f"{MANAGED_BY_SENTINEL}\n"
@@ -194,6 +211,19 @@ def render_project_tests(contract: Mapping[str, Any], *, tests_key: str | None =
         if isinstance(test, Mapping)
     )
     return DbtTests(text, any(rule_tests.values()), skipped, combo)
+
+
+def _nest_arguments(
+    models: list[dict[str, Any]], tests_key: str, capabilities: DbtCapabilities | None
+) -> None:
+    """Every test of ``models`` with its inputs under ``arguments:``, in place, for an engine
+    that reads them there."""
+    if capabilities is None or not capabilities.nest_test_arguments:
+        return
+    for model in models:
+        for owner in (model, *(model.get("columns") or [])):
+            if owner.get(tests_key):
+                owner[tests_key] = [_tm.nest_test_arguments(test) for test in owner[tests_key]]
 
 
 def _rule_tests(contract: Mapping[str, Any]) -> tuple[dict[str, list[Any]], list[Any]]:

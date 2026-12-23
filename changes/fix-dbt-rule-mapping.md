@@ -23,6 +23,11 @@
   field) gives a test named `fluid_<type>_column_name_<rule id>`, which fails and names the rule.
 - **`fluid import dbt` gives every imported rule its own id.** Two tests of one type on one
   column got the same id; the second is now numbered (`orders_valid_values_status_2`).
+- **`fluid generate dbt-tests` nests a test's inputs under `arguments:` where dbt reads that.**
+  dbt Fusion refuses the flat form the command always wrote. It now asks the dbt you would run,
+  as `fluid generate transformation` does: Fusion and dbt-core from 1.10.8 get `arguments:`, an
+  older dbt-core and a machine with no dbt get the flat form. `--dbt-test-arguments nested` or
+  `flat` names the form where dbt is not installed.
 
 ### Upgrade notes
 
