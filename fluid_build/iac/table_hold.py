@@ -15,6 +15,10 @@ the plan must leave as they are (:class:`TableHold`), and the engine plans the t
 again with them in ``ignore_changes`` (``cli/_apply_table_hold.py``). What the contract
 wanted of them is reported, and waits for a change made through the table's own catalog,
 or for :data:`ALLOW_ICEBERG_UPDATE_FLAG` once the table's writers are paused.
+
+A plugin names the live parameters of a table that the module does not write the same way
+(``unwritten_parameters``, ``cli/_apply_kept_parameters.py``): the plan made again leaves
+those alone and may still update the rest of the table.
 """
 
 from __future__ import annotations

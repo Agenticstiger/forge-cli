@@ -44,6 +44,7 @@ on:
     paths:
       - "fluid_build/iac/**"
       - "fluid_build/cli/_apply_opentofu_engine.py"
+      - "fluid_build/cli/_apply_kept_parameters.py"
       - "fluid_build/cli/_diff_state.py"
       - "fluid_build/cli/diff.py"
       - "fluid_build/build_runners/dbt/**"
@@ -206,8 +207,8 @@ jobs:
             junit: spark-destroys-moto.xml
             require: |
               Spark destroys moto=tests/iac/test_iac_aws_spark_destroys_moto.py
-          # A Glue table's partition keys and Athena projection: whether a changed
-          # layout replaces a live table, and dropping the keys updates it in place,
+          # A Glue table's partition keys and Athena projection: whether changed keys
+          # replace a live table, and a changed projection updates it in place,
           # depends on how `replace_triggered_by` meets the trigger's create, update
           # and destroy, so only a real plan against an applied table proves it. So
           # does an Iceberg table's plan after an engine's commit rewrote its location.
@@ -218,6 +219,15 @@ jobs:
             require: |
               Glue partition moto=tests/iac/test_iac_aws_partition_plan_moto.py
               Iceberg location moto=tests/iac/test_iac_aws_iceberg_location_moto.py
+          # Parameters someone else set on a partitioned Glue table: whether the plan made
+          # again keeps them, whatever their keys hold, through apply, a saved plan and
+          # `fluid diff`, only a real plan against a real table proves.
+          - name: "Glue table parameters kept (tofu vs moto, creds-free)"
+            tests: tests/iac/test_iac_aws_kept_parameters_moto.py
+            pytest-args: ""
+            junit: glue-kept-parameters-moto.xml
+            require: |
+              Glue kept parameters moto=tests/iac/test_iac_aws_kept_parameters_moto.py
           # Taking over an existing Glue table (--adopt-tables): what the provider reads
           # back from a table Iceberg or Hive wrote, whether its import plans no change,
           # and what a partition trigger new to the state does, only a real plan against

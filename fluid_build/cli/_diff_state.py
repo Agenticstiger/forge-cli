@@ -32,7 +32,7 @@ import copy
 import logging
 import os
 from pathlib import Path
-from typing import Any, Callable, List, Mapping, NamedTuple, Optional
+from typing import Any, Callable, List, Mapping, NamedTuple, Optional, Tuple
 
 from fluid_build.iac import drift as state_drift
 from fluid_build.iac.drift import StateDriftReport
@@ -356,20 +356,42 @@ def _plan_and_classify(
             # The apply's one-time revocation of an older access list's stale
             # grants, so this plan shows what the apply will do.
             _reconcile_with_state(plugin, module_path, str(workdir), env, logger, announce=False)
+            plan, doc = _plan_as_the_apply(plugin, module_path, env)
         except CLIError as exc:
             return _error(_cli_error_text(exc), location)
-
-        plan = runner.tofu_plan_detailed(str(workdir), out_file=PLAN_FILE, env=env)
-        if plan.returncode not in (0, runner.PLAN_HAS_CHANGES):
-            return _error(_refresh_failure(plan), location)
-        doc = runner.tofu_show_plan(str(workdir), plan_file=PLAN_FILE, env=env)
-        if doc is None:
-            return _error("the saved plan could not be read back", location)
         return state_drift.report_from_plan(doc, state=location, plan_exit_code=plan.returncode)
     finally:
         (workdir / PLAN_FILE).unlink(missing_ok=True)
         if written:
             _put_back(module_path, found)
+
+
+def _plan_as_the_apply(plugin: Any, module_path: Path, env: Any) -> Tuple[Any, Mapping[str, Any]]:
+    """``(plan, shown)`` of the module at ``module_path``, made again when the first plan
+    would remove live table parameters the apply keeps (``_apply_kept_parameters``), so it
+    shows what the apply will do. A plan that cannot be made or read is a ``CLIError``."""
+    from . import _apply_kept_parameters as _kept_parameters
+    from . import _apply_table_hold as _table_hold
+
+    plan, shown = _saved_plan(module_path.parent, env)
+    if _table_hold.hold_still(module_path, _kept_parameters.kept(plugin, shown)):
+        plan, shown = _saved_plan(module_path.parent, env)
+        _kept_parameters.check_kept(plugin, shown)
+    return plan, shown
+
+
+def _saved_plan(workdir: Path, env: Any) -> Tuple[Any, Mapping[str, Any]]:
+    from fluid_build.iac import runner
+
+    plan = runner.tofu_plan_detailed(str(workdir), out_file=PLAN_FILE, env=env)
+    if plan.returncode not in (0, runner.PLAN_HAS_CHANGES):
+        raise CLIError(1, "opentofu_plan_failed", {"error": _refresh_failure(plan)})
+    shown = runner.tofu_show_plan(str(workdir), plan_file=PLAN_FILE, env=env)
+    if shown is None:
+        raise CLIError(
+            1, "opentofu_plan_failed", {"error": "the saved plan could not be read back"}
+        )
+    return plan, shown
 
 
 class _Found(NamedTuple):

@@ -725,6 +725,13 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "table_parameters_not_kept": (
+        [
+            "Nothing was applied: the table and its parameters are as they were",
+            "Re-run the command: its plan is made again from the table as it is then",
+        ],
+        None,
+    ),
     "plan_allow_iceberg_update_needs_tofu": (
         [
             "Run 'fluid plan <contract> --tofu --allow-iceberg-update', or give the flag "
