@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List
@@ -252,6 +253,91 @@ def test_live_a_table_and_a_view_this_product_made_are_re_attached_after_a_lost_
         assert _objects(sf_connection, database) == before
         # The provider creates a view again after an import, so only the comment is checked.
         assert _row(sf_connection, show_view)["comment"].startswith(f"FLUID product: {_FIRST}")
+    finally:
+        with contextlib.suppress(Exception):
+            _drop_database(sf_connection, database)
+
+
+#: A task graph: a scheduled root and two tasks that run after it.
+_ROOT = "NIGHTLY"
+_TASKS = (_ROOT, "REPORT", "CLEANUP")
+
+
+def _marked_objects(conn: Any, database: str) -> Dict[str, Dict[str, Any]]:
+    """The ``created_on``, comment and (for a task) state of the tasks and the row access
+    policy, by name."""
+    where = f'IN SCHEMA "{database}"."{_SCHEMA}"'
+    found = {}
+    for name in _TASKS:
+        task = _row(conn, f"SHOW TASKS LIKE '{name}' {where}")
+        found[name] = {key: task[key] for key in ("created_on", "comment", "state")}
+    policy = _row(conn, f"SHOW ROW ACCESS POLICIES LIKE 'BRANCH_ONLY' {where}")
+    found["BRANCH_ONLY"] = {key: policy[key] for key in ("created_on", "comment")}
+    return found
+
+
+def _made_once(before: Dict[str, Dict[str, Any]], after: Dict[str, Dict[str, Any]]) -> None:
+    """Each object of ``after`` is the one of ``before``, marked, and each task runs."""
+    for name, shown in after.items():
+        assert shown["created_on"] == before[name]["created_on"], name
+        assert shown["comment"] == f"FLUID product: {_FIRST}", name
+        assert shown.get("state", "started") == "started", name
+
+
+def test_live_the_marker_is_written_in_place_on_a_task_graph_and_a_row_access_policy(
+    sf_connection: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A first apply with ``--adopt-tables`` creates the tasks and the policy, which are not
+    there yet. Tasks and a policy the state holds without a comment get the marker by an update:
+    none is created again, and the graph goes on running, its root and the tasks after it."""
+    database = LIVE_NAMES.snowflake_database("OWN6")
+    monkeypatch.setenv("SNOWFLAKE_DATABASE", database)
+    monkeypatch.setenv("SNOWFLAKE_SCHEMA", _SCHEMA)
+    path = f'"{database}"."{_SCHEMA}"'
+    contract = table_contract(database, _SCHEMA, "LOANS", cid=_FIRST)
+    task = {"sql": "SELECT 1", "warehouse": os.environ.get("SNOWFLAKE_WAREHOUSE", "")}
+    after = {"after": [f"{database}.{_SCHEMA}.{_ROOT}"]}
+    contract["orchestration"] = {
+        "engine": "none",
+        "tasks": [
+            {"name": name, **task, **({"schedule": "3 HOURS"} if name == _ROOT else after)}
+            for name in reversed(_TASKS)
+        ],
+    }
+    contract["security"] = {
+        "policies": {
+            "row_access": [
+                {
+                    "name": "BRANCH_ONLY",
+                    "condition": "TRUE",
+                    "signature": "(VAL VARCHAR) RETURNS BOOLEAN",
+                }
+            ]
+        }
+    }
+    try:
+        assert engine.apply_via_opentofu(_run(contract, tmp_path, adopt_tables=True), _LOG) == 0
+        made = _marked_objects(sf_connection, database)
+        _made_once(made, made)
+
+        # As a release before the marker left them: no comment, and the graph running.
+        for name in _TASKS:
+            sf_rows(sf_connection, f'ALTER TASK {path}."{name}" SUSPEND')
+            sf_rows(sf_connection, f'ALTER TASK {path}."{name}" UNSET COMMENT')
+        sf_rows(sf_connection, f"SELECT SYSTEM$TASK_DEPENDENTS_ENABLE('{path}.\"{_ROOT}\"')")
+        sf_rows(sf_connection, f'ALTER ROW ACCESS POLICY {path}."BRANCH_ONLY" UNSET COMMENT')
+        bare = _marked_objects(sf_connection, database)
+        assert {shown.get("state", "started") for shown in bare.values()} == {"started"}
+        assert not any(shown["comment"] for shown in bare.values())
+
+        assert engine.apply_via_opentofu(_run(contract, tmp_path), _LOG) == 0
+        _made_once(made, _marked_objects(sf_connection, database))
+
+        # With the state lost, the marker read back on import re-attaches them, without the flag.
+        for state in tmp_path.rglob("terraform.tfstate*"):
+            state.unlink()
+        assert engine.apply_via_opentofu(_run(contract, tmp_path), _LOG) == 0
+        _made_once(made, _marked_objects(sf_connection, database))
     finally:
         with contextlib.suppress(Exception):
             _drop_database(sf_connection, database)

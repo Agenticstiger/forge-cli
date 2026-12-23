@@ -148,8 +148,10 @@ def test_live_a_policy_with_another_signature_that_a_table_uses_fails_with_the_h
         args = _apply_args(_write_plan(first / "plan.json", base), first)
         assert engine.apply_via_opentofu(args, _LOG) == 0
         with contextlib.closing(sf_connection.cursor()) as cur:
+            # Marked as this product's, so the run takes it over and reaches the replace.
             cur.execute(
-                f'CREATE ROW ACCESS POLICY {q}."BRANCH_ONLY" AS (VAL NUMBER) RETURNS BOOLEAN -> TRUE'
+                f'CREATE ROW ACCESS POLICY {q}."BRANCH_ONLY" AS (VAL NUMBER) RETURNS BOOLEAN -> TRUE '
+                f"COMMENT = 'FLUID product: {_CID}'"
             )
             cur.execute(f'CREATE TABLE {q}."RETURNS" ("ID" NUMBER)')
             cur.execute(

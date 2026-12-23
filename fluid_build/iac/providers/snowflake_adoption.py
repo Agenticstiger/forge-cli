@@ -15,9 +15,13 @@ takes for the type (``"DB"."SCHEMA"."NAME"``); a name that cannot be quoted gets
 What is adopted: a task and a row access policy, and only in a database and a schema the module
 creates. In a database or a schema the product only references, another product may own an
 object of that name, and adopting it would let this one rewrite it, so an apply stops on it
-instead. A task takes the run state the contract declares: the plan suspends an adopted task
-that is running when the contract does not resume it, and starts one that is suspended when it
-does.
+instead. A database or a schema this state already holds says nothing about an object in it
+either, so each block names its object, and the engine asks it: the module writes the product's
+marker on every task and row access policy it creates (:func:`mark_adopted`), one that carries
+it is re-attached, and any other is taken over only with ``--adopt-tables``
+(:mod:`snowflake_ownership`). A task takes the run state the contract declares: the plan
+suspends an adopted task that is running when the contract does not resume it, and starts one
+that is suspended when it does.
 
 What is not, and why:
 
@@ -52,6 +56,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Set, 
 from ..._errors import spell
 from ..naming import TofuExpr
 from .snowflake_identifiers import identifier_problem, quoted_path
+from .snowflake_ownership import marker_line, with_marker
 
 _LOG = logging.getLogger(__name__)
 
@@ -127,6 +132,17 @@ def _created_schemas(resources: Mapping[str, Any]) -> Set[Tuple[str, str]]:
             if all(pair):
                 found.add(pair)
     return found
+
+
+def mark_adopted(resources: Mapping[str, Any], product: Any) -> None:
+    """Write ``product``'s marker on the comment of each resource of :data:`ADOPTED_TYPES`, ahead
+    of a comment the body holds; an id that cannot be written as a marker writes none."""
+    if marker_line(product) is None:
+        return
+    for kind in ADOPTED_TYPES:
+        for body in (resources.get(kind) or {}).values():
+            if isinstance(body, dict):
+                body["comment"] = with_marker(_text(body.get("comment")), product)
 
 
 def import_ids(resources: Mapping[str, Any]) -> Iterator[Tuple[str, str]]:

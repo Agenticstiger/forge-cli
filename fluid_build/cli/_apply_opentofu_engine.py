@@ -242,7 +242,7 @@ def _apply_via_opentofu(
             imported.addresses,
             strict_tables=_table_adoption.asked(args),
         )
-        tables = _tables_through_import_blocks(eng, args, adopted, imported)
+        tables, owners = _tables_through_import_blocks(eng, args, adopted, imported)
 
         plan = runner.tofu_plan(eng.workdir, env=eng.env)
         if not plan.ok:
@@ -255,7 +255,7 @@ def _apply_via_opentofu(
         held = _table_hold.to_hold(args, _table_hold.planned_updates(eng.plugin, eng.module, shown))
         # Before the data-loss gate: a table that differs is refused naming what differs.
         adoption = _table_adoption.check_plan(
-            eng.plugin, eng.module, tables, _read(shown), logger, held=held
+            eng.plugin, eng.module, tables, _read(shown), logger, held=held, owners=owners
         )
         plan, changes, shown = _plan_holding_tables(
             eng, logger, held, adoption, plan, changes, shown
@@ -282,7 +282,7 @@ def _apply_via_opentofu(
 
 def _tables_through_import_blocks(
     eng: _Engine, args, adopted: List[Any], imported: Any
-) -> List[Any]:
+) -> Tuple[List[Any], Mapping[str, str]]:
     """The existing tables forge did not make that ``fluid apply`` found, moved from state
     into ``import`` blocks.
 
@@ -291,12 +291,14 @@ def _tables_through_import_blocks(
     with it the table goes back out of state and into the module as an ``import`` block,
     so the plan shows its import and the check reads it from the saved plan. The other
     imports, a table forge made among them, stay in state for the apply, as before.
+
+    Returns those tables, and the product another's marker names, by address.
     """
     found = _table_adoption.foreign_tables(eng.plugin, adopted, eng.workdir, eng.env, eng.contract)
     _table_adoption.refuse_unless_asked(args, found, eng.contract, eng.plugin)
     tables = found.tables
     if not tables:
-        return []
+        return [], {}
     addresses = [block.to for block in tables]
     released = runner.tofu_state_rm(eng.workdir, addresses, env=eng.env)
     if not released.ok:
@@ -317,7 +319,7 @@ def _tables_through_import_blocks(
     for address in addresses:
         imported.addresses.remove(address)
     _table_adoption.write_import_blocks(eng.module_path, tables)
-    return tables
+    return tables, found.owners
 
 
 def _plan_holding_tables(
@@ -958,7 +960,9 @@ def _plan_with_opentofu(
         )
     held = _table_hold.to_hold(args, _table_hold.planned_updates(eng.plugin, eng.module, shown))
     # Before the data-loss reading, and before any file is written next to plan.json.
-    adoption = _table_adoption.check_plan(eng.plugin, eng.module, tables, shown, logger, held=held)
+    adoption = _table_adoption.check_plan(
+        eng.plugin, eng.module, tables, shown, logger, held=held, owners=found.owners
+    )
     plan, changes, shown = _plan_holding_tables(eng, logger, held, adoption, plan, changes, shown)
     _, updated = _review_plan(
         eng, args, logger, changes, runner.planned_removals(plan), enforce=False, shown=shown

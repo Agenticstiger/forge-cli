@@ -167,7 +167,7 @@ def test_the_statement_that_marks_an_object_names_its_kind_and_quoted_path(
 
 
 def test_no_statement_is_offered_for_an_unknown_kind_or_an_id_that_cannot_be_marked() -> None:
-    assert ownership.mark_statement("snowflake_task.t", '"LIB"', PRODUCT) is None
+    assert ownership.mark_statement("snowflake_tag.t", '"LIB"', PRODUCT) is None
     assert ownership.mark_statement("snowflake_table.t", '"LIB"', "a b") is None
 
 
@@ -195,6 +195,8 @@ def test_a_description_that_starts_like_a_marker_does_not_override_the_record() 
 
 _SCHEMA_ID = '"LIB"."S1"'
 _TABLE_ID = '"LIB"."S1"."LOANS"'
+_TASK_ID = '"LIB"."S1"."NIGHTLY"'
+_POLICY_ID = '"LIB"."S1"."BRANCH_ONLY"'
 
 
 def _block(address: str, import_id: str) -> Any:
@@ -211,6 +213,8 @@ def _said(kind: str, quoted_id: str, reason: str) -> str:
 
 _GONE = "object does not exist"
 _NO_PARENT = "[errors.go:22] object does not exist, or operation cannot be performed"
+#: The same for a task and a row access policy.
+_NO_SCHEMA = "[errors.go:23] object does not exist or not authorized"
 
 
 @pytest.mark.parametrize(
@@ -221,6 +225,25 @@ _NO_PARENT = "[errors.go:22] object does not exist, or operation cannot be perfo
         ("snowflake_table.x", _TABLE_ID, "snowflake_table", _GONE),
         ("snowflake_view.x", _TABLE_ID, "snowflake_view", _GONE),
         ("snowflake_iceberg_table.x", _TABLE_ID, "snowflake_iceberg_table", _GONE),
+        ("snowflake_task.x", _TASK_ID, "snowflake_task", _GONE),
+        ("snowflake_row_access_policy.x", _POLICY_ID, "snowflake_row_access_policy", _GONE),
+        ("snowflake_table.x", _TABLE_ID, "snowflake_table", _NO_PARENT),
+        ("snowflake_view.x", _TABLE_ID, "snowflake_view", _NO_PARENT),
+        # The provider looks up the schema and the database of an Iceberg table too, a line each.
+        (
+            "snowflake_iceberg_table.x",
+            _TABLE_ID,
+            "snowflake_iceberg_table",
+            f"{_NO_PARENT}\n{_GONE}",
+        ),
+        (
+            "snowflake_iceberg_table.x",
+            _TABLE_ID,
+            "snowflake_iceberg_table",
+            f"{_NO_PARENT}\n{_NO_PARENT}\n{_GONE}",
+        ),
+        ("snowflake_task.x", _TASK_ID, "snowflake_task", _NO_SCHEMA),
+        ("snowflake_row_access_policy.x", _POLICY_ID, "snowflake_row_access_policy", _NO_SCHEMA),
     ],
 )
 def test_the_provider_words_for_a_missing_object_are_read_as_absent(
@@ -251,6 +274,23 @@ def test_the_provider_words_for_a_missing_object_are_read_as_absent(
 )
 def test_any_other_text_is_not_read_as_absent(output: str) -> None:
     assert not ownership.import_is_absent(_block("snowflake_table.x", _TABLE_ID), output)
+
+
+@pytest.mark.parametrize(
+    ("kind", "import_id", "reason"),
+    [
+        ("snowflake_table", _TABLE_ID, _NO_SCHEMA),
+        ("snowflake_task", _TASK_ID, _NO_PARENT),
+        ("snowflake_task", _TASK_ID, "object does not exist or not authorized"),
+        ("snowflake_row_access_policy", _POLICY_ID, _NO_PARENT),
+        ("snowflake_row_access_policy", _POLICY_ID, "insufficient privileges"),
+    ],
+)
+def test_the_words_of_another_kind_are_not_read_as_absent(
+    kind: str, import_id: str, reason: str
+) -> None:
+    output = _said(kind, import_id.replace('"', '\\"'), reason)
+    assert not ownership.import_is_absent(_block(f"{kind}.x", import_id), output)
 
 
 def test_a_database_is_never_read_as_absent_by_the_plugin() -> None:

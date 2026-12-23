@@ -553,6 +553,9 @@ class SnowflakeIacPlugin:
         # Masking / row-access policies live in `security.policies`; they
         # are schema-scoped, so they home in the first exposure's schema.
         _emit_policies(resources, contract, cid, first_loc)
+        # Each task and row access policy carries the product's marker, so a run that finds
+        # one again knows whose it is (snowflake_ownership).
+        snowflake_adoption.mark_adopted(resources, contract.get("id"))
         # A view waits for the tables and views its body reads, and a grant on it for the
         # policies of the governed tables it reads (snowflake_view_reads).
         reads = snowflake_view_reads.depend_on_read_relations(resources)
@@ -700,9 +703,10 @@ class SnowflakeIacPlugin:
         says what is left out and why), so neither gets a block when the product only
         references its database or its schema.
 
-        The block of a database, a schema, a table or a view names the object it would take over
-        (``ImportBlock.table``): the engine re-attaches it when its comment names this product,
-        and takes it over only on ``--adopt-tables`` otherwise (:mod:`snowflake_ownership`).
+        The block of a database, a schema, a table, a view, a task or a row access policy names
+        the object it would take over (``ImportBlock.table``): the engine re-attaches it when
+        its comment names this product, and takes it over only on ``--adopt-tables``
+        otherwise (:mod:`snowflake_ownership`).
 
         **REFERENCED containers are never import candidates** (RFC file 5).
         ``_adopt_existing`` runs on every apply; left ungated it would
@@ -776,9 +780,10 @@ class SnowflakeIacPlugin:
                     _add(f"snowflake_table.{tkey}", path, path)
                     tagged.append(exposure)
         # The task and row access policy in a database and a schema the module creates, at the
-        # addresses the emitter writes.
+        # addresses the emitter writes. Each names the object it would take over, as the
+        # containers being this state's says nothing about an object in them.
         for address, resource_id in snowflake_adoption.imports_of(self.emit, contract, planned):
-            _add(address, resource_id)
+            _add(address, resource_id, resource_id)
         # A tag that already exists is adopted once its schema is in state.
         blocks.extend(
             snowflake_tags.import_blocks(contract, cid, schema_keys, tagged, bool(planned))
@@ -792,10 +797,10 @@ class SnowflakeIacPlugin:
     adoption_mismatch_remediation = snowflake_ownership.MISMATCH_REMEDIATION
 
     def adoptable_tables(self, contract: Mapping[str, Any]) -> Dict[str, str]:
-        """``{address: quoted path}`` of each database, schema, table and view the contract
-        names that an import would take over (``ImportBlock.table``): what ``--adopt-tables``
-        is about. An object forge made for this product (:meth:`table_made_by_forge`) is
-        re-attached without it."""
+        """``{address: quoted path}`` of each database, schema, table, view and row access
+        policy the contract names that an import would take over (``ImportBlock.table``): what
+        ``--adopt-tables`` is about. An object forge made for this product
+        (:meth:`table_made_by_forge`) is re-attached without it."""
         return {
             block.to: str(block.table) for block in self.discover_imports(contract) if block.table
         }
@@ -812,6 +817,11 @@ class SnowflakeIacPlugin:
         """Did forge write this object's comment without naming a product? The refusal then
         says so (:func:`snowflake_ownership.names_no_product`)."""
         return snowflake_ownership.names_no_product(values.get("comment"))
+
+    def adoption_review_line(self, name: str, other: Optional[str]) -> str:
+        """What the run says of an object it takes over (:func:`snowflake_ownership.review_line`):
+        :meth:`review_table_adoption` compares nothing with the contract."""
+        return snowflake_ownership.review_line(name, other)
 
     def review_table_adoption(
         self, change: Mapping[str, Any], declared: Mapping[str, Any]
@@ -2229,6 +2239,37 @@ def _emit_from_actions(
             _emit_planned_procedure(resources, action, cid)
         elif op == "sf.udf.ensure":
             _emit_planned_function(resources, action, cid)
+    _order_task_graphs(resources)
+
+
+def _order_task_graphs(resources: Dict[str, Any]) -> None:
+    """Make the tasks that run after one another wait for each other, one at a time, each after
+    the tasks it runs after (named by ``DATABASE.SCHEMA.NAME``, or by a name in its own schema).
+
+    Snowflake changes a task of a graph only while the graph's root is suspended, so for each
+    task the provider suspends the root and starts it again. Two tasks of one graph changed at
+    once (the marker is written on every task) would meet a root the other one has started, and
+    a task cannot be created after one that is not there yet. Tasks that share a root the module
+    does not write are one graph too. With a cycle none is ordered: Snowflake refuses it."""
+    from graphlib import CycleError, TopologicalSorter
+    from itertools import pairwise
+
+    tasks = resources.get("snowflake_task") or {}
+    placed = {key: (str(body["database"]), str(body["schema"])) for key, body in tasks.items()}
+    keys = {(*placed[key], str(body["name"])): key for key, body in tasks.items()}
+    graph: Dict[Any, List[Any]] = {}
+    for key, body in tasks.items():
+        for name in body.get("after") or []:
+            parts = _object_parts(name)
+            path = parts if len(parts) == 3 else (*placed[key], str(name))
+            graph.setdefault(key, []).append(keys.get(path, path))
+    try:
+        order = [key for key in TopologicalSorter(graph).static_order() if key in tasks]
+    except CycleError:
+        return
+    for earlier, key in pairwise(order):
+        waits = tasks[key].setdefault("depends_on", [])
+        waits.append(f"snowflake_task.{earlier}")
 
 
 def _emit_planned_stream(resources: Dict[str, Any], action: Mapping[str, Any], cid: str) -> None:
