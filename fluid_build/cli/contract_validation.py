@@ -618,9 +618,13 @@ class ContractValidator:
             from .._contract_loader import source_contract_dir
             from ..providers.local_validation import LocalValidationProvider
 
-            base_dir = (
-                str(source_contract_dir(self.contract_path, LOG)) if self.contract_path else "."
-            )
+            base_dir = "."
+            if self.contract_path:
+                folder = self.contract_path.parent
+                source = source_contract_dir(self.contract_path, LOG)
+                # The same folder is named as the caller named it, so a report shows the path the
+                # contract gives and not the machine's.
+                base_dir = str(folder if folder.resolve() == source.resolve() else source)
 
             self.validation_provider = LocalValidationProvider(
                 {

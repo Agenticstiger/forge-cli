@@ -337,6 +337,17 @@ def test_a_file_that_is_not_there_is_reported_as_before(project: Path, path: str
     assert not [m for m in said if REFUSED in m]
 
 
+def test_a_report_names_a_missing_file_as_the_contract_does(project: Path) -> None:
+    """Not by the machine's path, which differs between a laptop and a CI runner."""
+    (project / "contract.fluid.yaml").write_text(yaml.safe_dump(_contract("out/none.csv")))
+    report = ContractValidator(
+        contract_path=Path("contract.fluid.yaml"), provider_name="local", track_history=False
+    ).validate()
+    said = [i.message for i in report.issues]
+    assert any("File 'out/none.csv' does not exist" in m for m in said), said
+    assert str(project) not in " ".join(said)
+
+
 @pytest.mark.parametrize(
     ("location", "within", "words"),
     [
