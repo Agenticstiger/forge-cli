@@ -7,7 +7,8 @@
   refused input, a missing identity, and an error or a timeout of what is the caller's own (a
   statement or values in `query` and `query_sql`, a row filter in `sample`) do not count,
   because every client of the port shares the breaker.
-  An engine that only hangs on `query` and `query_sql` calls therefore does not trip it.
+  An engine that only hangs on `query`, `query_sql` and row-filtered `sample` calls therefore
+  does not trip it.
   `describe` reads the contract and no longer lowers the count.
 - **Calls that overlap on a PostgreSQL output port no longer fail each other.** They share one
   connection, and each now waits for the one before it, so a slow statement holds up the calls
