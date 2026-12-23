@@ -310,7 +310,8 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
         action="append",
         help=(
             "where the records live: a .ndjson, .jsonl, .csv or .parquet file (a path "
-            "or a file:// URL), or a postgres://, mysql:// or sqlite:/// database URI; "
+            "or a file:// URL), a postgres://, mysql:// or sqlite:/// database URI, or "
+            "kafka:<topic> with --offsets (its brokers come from KAFKA_BOOTSTRAP_SERVERS); "
             "for several exposes, one --source <exposeId>=<location> each"
         ),
     )
@@ -320,6 +321,18 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
         help=(
             "the table of a database --source, as name or schema.name; for several "
             "exposes, --table <exposeId>=<table>"
+        ),
+    )
+    p.add_argument(
+        "--offsets",
+        action="append",
+        help=(
+            "the records of a kafka:<topic> --source to read: <partition>:<start>-<end> for every "
+            "partition, separated by commas, the record at <end> not read (0:0-1200,1:0-1180); a "
+            "start may be 'earliest' and an end 'latest'. Values are JSON objects; the record key "
+            "is not read, and a topic with deletes (records without a value, as a compacted "
+            "entity stream holds) can't be profiled yet. For several exposes, "
+            "--offsets <exposeId>=<ranges>"
         ),
     )
     p.add_argument(
@@ -785,6 +798,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         return _profile_release.run(args, logger)
     from fluid_build._console import cprint_literal
     from fluid_build._contract_loader import load_contract_with_overlay
+    from fluid_build.cli import _profile_offsets
     from fluid_build.cli.security import validate_cli_path
     from fluid_build.profiler import _stats, bundle, runner, sources
     from fluid_build.profiler import request as asked_for
@@ -832,6 +846,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             exposes = _request_sources(contract, asked, args.source, args.table)
         else:
             exposes = _expose_sources(contract, args.expose_id, args.source, args.table)
+        exposes = _profile_offsets.with_offsets(contract, exposes, getattr(args, "offsets", None))
         release = _release(getattr(args, "tier", None), asked)
         who = _refuse_consumer(args, contract, [each.expose_id for each in exposes], release)
         out = _out_path(
@@ -846,6 +861,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             if bundle_dir
             else None
         )
+        exposes = _profile_offsets.resolved(exposes)
+        _profile_offsets.report(cprint_literal, exposes)
         timings = runner.StageTimings() if getattr(args, "timings", False) else None
         started = time.perf_counter()
         result = runner.profile_exposes(
@@ -884,6 +901,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         request=None if asked is None else (Path(str(request_file)).name, digest_matched),
         privacy=privacy._replace(exposes=tuple(each.expose_id for each in exposes)),
     )
+    _profile_offsets.report_gaps(cprint_literal, exposes, result.tables)
     if who is not None:
         _report_consumer(cprint_literal, who, release, result)
     _report_review(cprint_literal, review_out)

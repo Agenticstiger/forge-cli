@@ -853,7 +853,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     """Release the table under differential privacy and write the profile; return the exit code."""
     from fluid_build._console import cprint_literal
     from fluid_build._contract_loader import load_contract_with_overlay
-    from fluid_build.cli import _profile_follow, profile_cmd
+    from fluid_build.cli import _profile_follow, _profile_offsets, profile_cmd
     from fluid_build.cli.security import validate_cli_path
     from fluid_build.profiler import _stats, policy, runner, sources
     from fluid_build.profiler import request as asked_for
@@ -871,6 +871,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         _stats.DocumentRefused,
     )
     try:
+        _profile_offsets.refuse_topics(args.source, getattr(args, "offsets", None))
         asked_for.check_flags(bundle=args.bundle, env=args.env, exposes=args.expose_id)
         backend = _stats.load_backend()
     except refused as exc:
