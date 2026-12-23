@@ -313,3 +313,129 @@ def test_an_sql_build_keeps_its_sql(
 
     assert code == 0
     assert "SELECT 42 AS answer" in _written(tmp_path)
+
+
+# ── A contract whose work stands in its provider actions ────────────────
+
+ACTIONS = [
+    {"actionId": "make_dataset", "action": "provisionDataset", "params": {"dataset": "loans"}},
+    {"actionId": "count_loans", "action": "gcp.bigquery.run_query", "params": {"query": "X"}},
+]
+
+
+def _build(build_id: str, trigger: Any = None) -> Dict[str, Any]:
+    build = {"id": build_id, "engine": "sql", "properties": {"sql": "SELECT 42 AS answer"}}
+    return {**build, "execution": {"trigger": trigger}} if trigger else build
+
+
+UNSCHEDULED = pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"orchestration": {"schedule": "0 5 * * *"}}, id="section-without-tasks"),
+        pytest.param({"orchestration": {"tasks": []}}, id="empty-tasks"),
+        pytest.param({}, id="no-section"),
+        pytest.param({"builds": [_build("by_hand", {"type": "manual"})]}, id="manual-build"),
+        pytest.param(
+            {"orchestration": {"schedule": "0 5 * * *"}, "builds": [_build("load")]},
+            id="section-beside-a-build",
+        ),
+    ],
+)
+
+
+@ALL_ENGINES
+@UNSCHEDULED
+def test_provider_actions_nothing_schedules_are_refused_by_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    engine: str,
+    fields: Dict[str, Any],
+) -> None:
+    contract = _contract(providerActions=ACTIONS, **fields)
+    if "orchestration" in contract:
+        contract["orchestration"] = {"engine": engine, **contract["orchestration"]}
+
+    with caplog.at_level(logging.ERROR):
+        assert _generate(tmp_path, monkeypatch, contract, "--scheduler", engine) == 1
+
+    assert "'make_dataset' has action 'provisionDataset'" in caplog.text
+    assert "'count_loans' has action 'gcp.bigquery.run_query'" in caplog.text
+    assert "does not schedule provider actions" in caplog.text
+    assert "Write the work as orchestration.tasks" in caplog.text
+    assert not (tmp_path / "out").exists()
+
+
+def test_validate_warns_about_them_where_the_contract_asks_for_a_schedule() -> None:
+    section = {"engine": "airflow", "schedule": "0 5 * * *"}
+
+    first, second = _warnings(_contract(providerActions=ACTIONS, orchestration=section))
+
+    assert first.startswith("providerActions[0]:") and "'make_dataset'" in first
+    assert second.startswith("providerActions[1]:") and "'count_loans'" in second
+
+
+@pytest.mark.parametrize("builds", [[], [_build("by_hand", {"type": "manual"})]])
+def test_validate_is_silent_where_the_contract_asks_for_none(builds: List[Any]) -> None:
+    """``fluid plan`` reads the provider actions, so the contract is right as it stands, and a
+    warning would fail it under ``fluid validate --strict``."""
+    assert _warnings(_contract(providerActions=ACTIONS, builds=builds)) == []
+
+
+def test_generate_airflow_says_the_same(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture
+) -> None:
+    from fluid_build.cli import generate_airflow
+
+    path = tmp_path / CONTRACT
+    path.write_text(yaml.safe_dump(_contract(providerActions=ACTIONS)), encoding="utf-8")
+    parser = argparse.ArgumentParser()
+    generate_airflow.register(parser.add_subparsers())
+
+    with caplog.at_level(logging.ERROR):
+        assert generate_airflow.run(parser.parse_args(["generate-airflow", str(path)]), LOG) == 1
+
+    assert "'make_dataset' has action 'provisionDataset'" in caplog.text
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("actions", [["load"], [{}], "load", {"actionId": "load"}, [None]])
+def test_an_odd_entry_is_still_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, actions: Any
+) -> None:
+    contract = _contract(providerActions=actions, orchestration={"engine": "airflow"})
+
+    with caplog.at_level(logging.ERROR):
+        assert _generate(tmp_path, monkeypatch, contract) == 1
+
+    assert "providerActions[0]" in caplog.text and "has no action" in caplog.text
+    assert len(_warnings(contract)) == 1
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"orchestration": {"engine": "airflow", "tasks": [DATASET_TASK]}}, id="tasks"),
+        pytest.param(
+            {"builds": [_build("nightly", {"type": "schedule", "cron": "0 3 * * *"})]}, id="cron"
+        ),
+        pytest.param({"builds": [_build("load")]}, id="build-with-no-trigger"),
+    ],
+)
+def test_a_contract_that_schedules_other_work_keeps_its_schedule(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    fields: Dict[str, Any],
+) -> None:
+    contract = _contract(providerActions=ACTIONS, **fields)
+
+    assert _generate(tmp_path, monkeypatch, contract, "--scheduler", "airflow") == 0
+
+    assert "count_loans" not in _written(tmp_path)
+    assert "providerActions are not in this schedule" in " ".join(capsys.readouterr().out.split())
+    assert _warnings(contract) == []
+
+
+def test_an_engine_of_none_asks_for_no_schedule_and_has_no_warning() -> None:
+    assert _warnings(_contract(providerActions=ACTIONS, orchestration={"engine": "none"})) == []

@@ -2860,18 +2860,20 @@ def _check_table_pools(validation_result: ValidationResult, contract: Mapping[st
 def _check_orchestration_tasks(
     validation_result: ValidationResult, contract: Mapping[str, Any]
 ) -> None:
-    """The ``orchestration.tasks`` the named scheduler refuses to render, as a warning each.
+    """The work ``fluid generate schedule`` refuses to schedule, as a warning each: an
+    ``orchestration.tasks`` entry the named scheduler cannot render, and each ``providerActions``
+    entry of a contract whose ``orchestration`` section schedules nothing else. A contract with no
+    section asks for no schedule, and ``fluid plan`` reads its ``providerActions``: no warning.
 
-    Each engine renders ``provider_action`` tasks only and ``fluid generate
-    schedule`` refuses a contract that declares another type, so the contract is valid and the
-    refusal is the author's to settle: remove the task or run it outside the DAG. The scheduler
+    The contract is valid and the refusal is the author's to settle. The scheduler
     is the contract's ``orchestration.engine``, or Airflow when none is named and a build is
     scheduled, as ``fluid generate schedule`` picks it; with neither there is no scheduler to
     ask, and an engine that is none is ``generate schedule``'s to report. Off when the contract
-    declares no tasks, and nothing is imported then. Fails closed."""
+    declares neither, and nothing is imported then. Fails closed."""
     orchestration = contract.get("orchestration")
     tasks = orchestration.get("tasks") if isinstance(orchestration, Mapping) else None
-    if not tasks:
+    unscheduled = bool(orchestration) and bool(contract.get("providerActions"))
+    if not tasks and not unscheduled:
         return
     engine = orchestration.get("engine") if isinstance(orchestration, Mapping) else None
     if engine is not None and not isinstance(engine, str):
@@ -2885,6 +2887,10 @@ def _check_orchestration_tasks(
             name = DEFAULT_ENGINE
         scheduler = get_scheduler(name) if name else None
         messages = scheduler.render_refusals(dict(contract)) if scheduler is not None else []
+        if unscheduled and name != "none":  # ``engine: none`` asks for no schedule
+            from fluid_build.schedulers.synthesis import unscheduled_provider_actions
+
+            messages = [*messages, *unscheduled_provider_actions(dict(contract), name)]
     except Exception as exc:  # noqa: BLE001 - reported, never swallowed
         validation_result.add_error(
             f"Orchestration task check could not run ({type(exc).__name__}); "

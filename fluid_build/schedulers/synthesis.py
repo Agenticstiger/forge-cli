@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 
+from fluid_build.schedulers.base import named_action
 from fluid_build.util.contract import is_unscheduled_build, unscheduled_trigger_type
 from fluid_build.util.dbt_engine import is_dbt_engine
 
@@ -136,3 +137,35 @@ def synthesize_orchestration_from_builds(
         "timezone": "UTC",
         "tasks": tasks,
     }
+
+
+def unscheduled_provider_actions(contract: Dict[str, Any], scheduler_name: str) -> List[str]:
+    """One message for each ``providerActions`` entry when the contract schedules nothing else.
+
+    forge writes no schedule from ``providerActions``: ``orchestration.tasks`` and the builds are
+    what it schedules. A contract that has either gets no message, since it has a schedule. Each
+    message starts with the path it is about, as ``fluid validate`` shows it."""
+    from fluid_build.schedulers.airflow import fluid_apply
+
+    actions = contract.get("providerActions")
+    if (
+        not actions
+        or fluid_apply.has_explicit_tasks(contract)
+        or fluid_apply.uses_fluid_apply_dags(contract, engine=scheduler_name)
+        or (
+            not contract.get("orchestration")
+            and synthesize_orchestration_from_builds(contract, scheduler_name)
+        )
+    ):
+        return []
+    messages: List[str] = []
+    for index, entry in enumerate(actions if isinstance(actions, list) else [actions]):
+        fields = entry if isinstance(entry, dict) else {}
+        action_id, action = fields.get("actionId") or f"#{index + 1}", fields.get("action")
+        messages.append(
+            f"providerActions[{index}]: Provider action {str(action_id)!r} has "
+            f"{named_action(action)}, and "
+            "forge does not schedule provider actions. Write the work as orchestration.tasks. "
+            "Until then `fluid generate schedule` refuses this contract."
+        )
+    return messages
