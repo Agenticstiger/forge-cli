@@ -8,3 +8,5 @@
   name: Unicode letters, marks, numbers, connectors, dashes and spaces, up to 1,024 bytes. A
   backtick, a quote, a backslash, a dot, a control or a format character, `*` and `$` are
   refused. The SQL for names that were accepted before is unchanged.
+- `fluid rollback` prints a character that is not printable as `?` in the names it lists, and no
+  longer wraps those lines.
