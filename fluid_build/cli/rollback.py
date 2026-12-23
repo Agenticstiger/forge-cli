@@ -60,9 +60,9 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fluid_build._console import one_line
 from fluid_build.cli._common import CLIError
 from fluid_build.cli.console import cprint
+from fluid_build.util.excerpt import printable
 
 COMMAND = "rollback"
 logger = logging.getLogger(__name__)
@@ -579,7 +579,7 @@ def _restore_bigquery(snapshot: Dict[str, Any], *, dry_run: bool) -> Dict[str, A
                 "error": str(exc),
                 "hint": (
                     "state-file project/dataset/table values must be valid "
-                    "BigQuery identifiers. A value containing spaces, "
+                    "BigQuery names. A value containing dots, "
                     "semicolons, quotes, or shell metacharacters indicates "
                     "a corrupt or attacker-crafted state file."
                 ),
@@ -821,12 +821,13 @@ def _print_snapshot_list(
         # shift as new snapshots are appended).
         cprint(
             f"{idx + 1:>3}  "
-            f"{one_line(snap.get('timestamp', '—')):<26}  "
-            f"{one_line(snap.get('env', '—')):<8}  "
-            f"{one_line(snap.get('mode', '—')):<20}  "
-            f"{one_line(snap.get('product_id', '—')):<42}  "
-            f"{one_line(snap.get('backup_name', '—'))}",
+            f"{printable(snap.get('timestamp', '—')):<26}  "
+            f"{printable(snap.get('env', '—')):<8}  "
+            f"{printable(snap.get('mode', '—')):<20}  "
+            f"{printable(snap.get('product_id', '—')):<42}  "
+            f"{printable(snap.get('backup_name', '—'))}",
             markup=False,
+            soft_wrap=True,
         )
     cprint(
         f"\n[rollback] {len(filtered)} snapshot(s). "
@@ -910,9 +911,10 @@ def run(args: argparse.Namespace, _logger: Optional[logging.Logger] = None) -> i
 
     cprint(
         f"[rollback] env={args.env} product={product} "
-        f"provider={provider} snapshot={one_line(snapshot.get('backup_name'))} "
-        f"timestamp={one_line(snapshot.get('timestamp'))} dry-run={args.dry_run}",
+        f"provider={provider} snapshot={printable(snapshot.get('backup_name'))} "
+        f"timestamp={printable(snapshot.get('timestamp'))} dry-run={args.dry_run}",
         markup=False,
+        soft_wrap=True,
     )
 
     if not args.dry_run and not args.yes:
@@ -937,9 +939,10 @@ def run(args: argparse.Namespace, _logger: Optional[logging.Logger] = None) -> i
     else:
         cprint(
             f"[rollback] \u2714 restore complete: "
-            f"{one_line(snapshot.get('product_id'))} \u2190 "
-            f"{one_line(snapshot.get('backup_name'))}",
+            f"{printable(snapshot.get('product_id'))} \u2190 "
+            f"{printable(snapshot.get('backup_name'))}",
             markup=False,
+            soft_wrap=True,
         )
     # Structured log for CI parsers.
     logger.info("rollback_complete", extra={"result": result})

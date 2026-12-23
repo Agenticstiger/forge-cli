@@ -20,9 +20,10 @@ class NamingError(ValueError):
     pass
 
 
-#: A project id: 6 to 30 lowercase letters, digits and hyphens, a letter first, no hyphen last
-#: (Resource Manager, "Creating and managing projects").
-_BQ_PROJECT_ID = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
+#: A project id: 6 to 30 letters, digits and hyphens, a letter first, no hyphen last (Resource
+#: Manager, "Creating and managing projects"). Google's own are lowercase; an emulator's need
+#: not be.
+_BQ_PROJECT_ID = re.compile(r"[A-Za-z][A-Za-z0-9-]{4,28}[A-Za-z0-9]")
 
 #: One label of the domain in a domain-scoped project id (``example.com:my-project``).
 _DOMAIN_LABEL = re.compile(r"[a-z0-9-]{1,63}")

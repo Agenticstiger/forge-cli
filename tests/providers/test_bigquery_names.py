@@ -111,7 +111,7 @@ def test_a_dataset_holds_nothing_else(dataset):
         validate_bq_dataset(dataset)
 
 
-@pytest.mark.parametrize("project", [PROJECT, SCOPED, "a.b-c.example:library-prod"])
+@pytest.mark.parametrize("project", [PROJECT, SCOPED, "a.b-c.example:library-prod", "Library-Test"])
 def test_a_project_id_may_be_scoped_to_a_domain(project):
     assert validate_bq_project(project) == project
 
@@ -233,42 +233,70 @@ class TestWhereANameGoes:
         return path
 
 
-@pytest.mark.parametrize("table", REFUSED.values(), ids=REFUSED)
+#: Without the empty name: an expose with none is named by the build's output.
+WRITTEN = {group: name for group, name in REFUSED.items() if name}
+
+
+@pytest.mark.parametrize("table", WRITTEN.values(), ids=WRITTEN)
 def test_a_refused_name_reaches_no_statement(table):
     contract = _contract(PROJECT, "loans")
     contract["exposes"][0]["binding"]["location"]["table"] = table
-    if table:  # an empty name is an expose without a table: the output's id names it
-        with pytest.raises(ValueError, match="Invalid BigQuery table name"):
-            plan_actions(contract, PROJECT, "europe-west1", logging.getLogger("t"))
-        if isinstance(table, str):
-            with pytest.raises(ValueError):
-                bigquery_validation._build_bq_table_ref(f"{PROJECT}.library.{table}", None)
-        location = {"database": PROJECT, "schema": "library", "table": table}
-        snapshot = {"backup_name": "b", "location": {**location, "backup_table": "b"}}
-        with pytest.raises(CLIError, match="rollback_bigquery_invalid_identifier"):
-            rollback._restore_bigquery(snapshot, dry_run=True)
+    with pytest.raises(ValueError, match="Invalid BigQuery table name"):
+        plan_actions(contract, PROJECT, "europe-west1", logging.getLogger("t"))
+    if isinstance(table, str):
+        with pytest.raises(ValueError):
+            bigquery_validation._build_bq_table_ref(f"{PROJECT}.library.{table}", None)
+    location = {"database": PROJECT, "schema": "library", "table": table}
+    snapshot = {"backup_name": "b", "location": {**location, "backup_table": "b"}}
+    with pytest.raises(CLIError, match="rollback_bigquery_invalid_identifier"):
+        rollback._restore_bigquery(snapshot, dry_run=True)
 
 
-def test_the_suggested_command_keeps_a_name_with_a_space_in_one_argument():
-    """The one place a name is written into a shell command, for a person to run."""
+@pytest.mark.parametrize(
+    ("project", "dataset", "table"),
+    [
+        ("example", "com:other-project", "library.loans"),
+        ("example", "com:other-project.library", "loans"),
+        (PROJECT, "library.loans", "x"),
+    ],
+)
+def test_the_live_checks_never_read_one_field_as_part_of_the_next(project, dataset, table):
+    class NoQuery:
+        def query(self, sql: str, **kwargs: Any) -> Any:
+            raise AssertionError(f"a statement was run: {sql}")
+
     provider = bigquery_validation.BigQueryValidationProvider({"project_id": PROJECT})
-    expose = _contract(PROJECT, "- daily loans")["exposes"][0]
-    result = provider.validate_resource(expose, None)
-    assert result.issues[0].suggestion.endswith(
-        "bq mk --table 'library-prod.library.- daily loans'"
-    )
+    provider._client = NoQuery()
+    expose = _contract(PROJECT, "loans")["exposes"][0]
+    expose["binding"]["location"] = {"project": project, "dataset": dataset, "table": table}
+    rules = [{"id": "r", "type": "completeness", "selector": "loan_id", "threshold": 1.0}]
+    (issue,) = provider.run_quality_checks(expose, rules)
+    assert "refusing to execute query" in issue.message
+
+
+@pytest.mark.parametrize(
+    ("project", "table", "written"),
+    [
+        (PROJECT, "loans", "library-prod.library.loans"),
+        (PROJECT, "- daily loans", "'library-prod.library.- daily loans'"),
+        # bq reads the project up to the last colon
+        (SCOPED, "loans", "example.com:library-prod:library.loans"),
+    ],
+)
+def test_the_suggested_command_names_the_table_in_one_argument(project, table, written):
+    """The one place a name is written into a shell command, for a person to run."""
+    provider = bigquery_validation.BigQueryValidationProvider({"project_id": project})
+    result = provider.validate_resource(_contract(project, table)["exposes"][0], None)
+    assert result.issues[0].suggestion.endswith(f"bq mk --table {written}")
 
 
 def test_a_recorded_name_cannot_start_a_line_of_its_own(monkeypatch):
     """The state file can be edited by hand, and its names are printed before any check."""
-    snapshot = {
-        "timestamp": "t",
-        "env": "dev",
-        "product_id": "p",
-        "backup_name": "b\n[rollback] ok",
-    }
+    name = "b\n\x1b[1E[rollback] ok"
+    snapshot = {"timestamp": "t", "env": "dev", "product_id": "p", "backup_name": name}
     printed = []
-    monkeypatch.setattr(rollback, "cprint", lambda text, **kwargs: printed.append(text))
+    monkeypatch.setattr(rollback, "cprint", lambda text, **kwargs: printed.append((text, kwargs)))
     rollback._print_snapshot_list([snapshot], env_filter=None, product_filter=None)
-    (row,) = [text for text in printed if "[rollback] ok" in text]
-    assert "\n" not in row and row.endswith("b\\n[rollback] ok")
+    ((row, how),) = [line for line in printed if "[rollback] ok" in line[0]]
+    assert row.isprintable() and row.endswith("b??[1E[rollback] ok")
+    assert how["soft_wrap"] is True
