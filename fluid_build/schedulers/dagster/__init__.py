@@ -38,6 +38,7 @@ from fluid_build.schedulers._codegen import (
     task_names,
 )
 from fluid_build.schedulers.base import (
+    BIGQUERY_OPERATIONS,
     ProviderActionsOnly,
     ScheduleEngine,
     ScheduleGenerationResult,
@@ -68,8 +69,10 @@ _MODULE_NAMES: Tuple[str, ...] = (
     "pipeline_config",
 )
 
-#: This engine makes ops of ``provider_action`` tasks only; every other type is refused.
-_TASK_RULE = ProviderActionsOnly(engine="Dagster", units="ops", artifact="job")
+#: This engine makes ops of ``provider_action`` tasks only, and only of those it has code for.
+_TASK_RULE = ProviderActionsOnly(
+    engine="Dagster", units="ops", artifact="job", operations=BIGQUERY_OPERATIONS
+)
 
 
 @register_scheduler
@@ -101,8 +104,11 @@ class DagsterScheduler(ScheduleEngine):
                 tasks = schedule_intent.tasks
 
         provider = str(provider or contract.get("provider") or "")
-        provider_config = provider_config or {}
+        provider_config = dict(provider_config or {})
         _TASK_RULE.refuse(tasks)
+        _TASK_RULE.refuse_without_code(
+            tasks, provider, allow=bool(provider_config.pop("allow_unmapped", False))
+        )
         provider_tasks = list(tasks)
 
         job_name = own_name(contract_id, _MODULE_NAMES, "_schedule", "dagster")
@@ -150,7 +156,7 @@ class DagsterScheduler(ScheduleEngine):
                 )
             )
 
-        issues.extend(_TASK_RULE.issues(tasks or []))
+        issues.extend(_TASK_RULE.issues(tasks or [], contract.get("provider")))
         tasks = [t for t in (tasks or []) if isinstance(t, dict)]
 
         # Ids are compared as text: the generated names are made from the text.
@@ -179,7 +185,7 @@ class DagsterScheduler(ScheduleEngine):
         return issues
 
     def render_refusals(self, contract: Dict[str, Any]) -> List[str]:
-        """A message for each ``orchestration.tasks`` entry that is not a ``provider_action``."""
+        """A message for each ``orchestration.tasks`` entry this engine refuses to render."""
         return _TASK_RULE.refusals(contract)
 
 

@@ -11,9 +11,10 @@ registry.  The framework separates **what** schedule to generate
 
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.engines.base import Severity, ValidationIssue
 
@@ -62,6 +63,23 @@ ScheduleGenerationResult = Dict[str, str]
 # ---------------------------------------------------------------------------
 
 
+#: The operations the Dagster and Prefect engines write code for, ``(provider, service,
+#: operation)``, with the parameter each needs: without it the file would hold a made-up value.
+BIGQUERY_OPERATIONS: Mapping[Tuple[str, str, str], str] = {
+    ("gcp", "bigquery", "create_dataset"): "dataset_id",
+    ("gcp", "bigquery", "query"): "query",
+    ("gcp", "bigquery", "run_query"): "query",
+}
+
+
+def named_action(action: Any) -> str:
+    """``action 'x'`` for a message. An action that is not text is named as that: written as a
+    mapping by mistake, it would print its values."""
+    if not action:
+        return "no action"
+    return f"action {action!r}" if isinstance(action, str) else "an action that is not text"
+
+
 @dataclass(frozen=True)
 class ProviderActionsOnly:
     """The rule of an engine that renders ``provider_action`` tasks and no other type.
@@ -79,6 +97,11 @@ class ProviderActionsOnly:
 
     artifact: str
     """What holds them (``DAG``)."""
+
+    operations: Optional[Mapping[Tuple[str, str, str], str]] = None
+    """What the engine writes code for, as :data:`BIGQUERY_OPERATIONS` has it; every other action
+    is refused. ``None`` for an engine whose renderer refuses the actions it does not map itself
+    (Airflow)."""
 
     def unrendered(self, tasks: List[Any]) -> List[Tuple[int, str, str]]:
         """``(index, task id, "type 'x'" or "no type")`` for every task that is not a
@@ -109,7 +132,44 @@ class ProviderActionsOnly:
             f"outside the {self.artifact}."
         )
 
-    def issues(self, tasks: List[Any]) -> List[ValidationIssue]:
+    def without_code(self, tasks: List[Any], provider: Any) -> List[Tuple[int, str, str]]:
+        """``(index, task id, "action 'x' on aws")`` for every ``provider_action`` task the engine
+        has no code for as it is written. Such a task was written as one that logs its action, or
+        runs ``SELECT 1``, and returns True."""
+        if self.operations is None:
+            return []
+        out: List[Tuple[int, str, str]] = []
+        for index, task in enumerate(tasks):
+            if not isinstance(task, dict) or task.get("type") != "provider_action":
+                continue
+            action, params = str(task.get("action") or ""), task.get("params")
+            parts = action.split(".")
+            needed = (
+                self.operations.get((str(provider or "").lower(), parts[1], parts[2]))
+                if len(parts) >= 3
+                else None
+            )
+            if needed is None or not isinstance(params, dict) or not params.get(needed):
+                named = named_action(task.get("action"))
+                where = f"on {provider}" if provider else "with no provider"
+                out.append((index, str(task.get("taskId") or f"#{index + 1}"), f"{named} {where}"))
+        return out
+
+    def no_code_reason(self, subject: str) -> str:
+        """Why the engine refuses ``subject`` (``Task 'x' has action 'y' on aws``) and what to do."""
+        known = ", ".join(
+            f"{'.'.join(name)} (with params.{needed})"
+            for name, needed in (self.operations or {}).items()
+        )
+        return (
+            f"{subject}, and the {self.engine} scheduler has no code for that as it is written: "
+            f"the {self.artifact} would do nothing of it and still run green. It has code for "
+            f"{known}. If Airflow has an operator for it, generate for Airflow (--scheduler "
+            f"airflow); if not, have {self.engine} run `fluid apply --mode amend-and-build "
+            "--build-id <build>` for the build that does the work."
+        )
+
+    def issues(self, tasks: List[Any], provider: Any = None) -> List[ValidationIssue]:
         """An error for each refused task, for :meth:`ScheduleEngine.validate`."""
         return [
             ValidationIssue(
@@ -118,6 +178,13 @@ class ProviderActionsOnly:
                 field=f"orchestration.tasks[{task_id}].type",
             )
             for _index, task_id, kind in self.unrendered(tasks)
+        ] + [
+            ValidationIssue(
+                message=self.no_code_reason(f"Task {task_id!r} has {action}"),
+                severity=Severity.ERROR,
+                field=f"orchestration.tasks[{task_id}].action",
+            )
+            for _index, task_id, action in self.without_code(tasks, provider)
         ]
 
     def refusals(self, contract: Dict[str, Any]) -> List[str]:
@@ -130,6 +197,11 @@ class ProviderActionsOnly:
             f"orchestration.tasks[{index}].type: {self.reason(task_id, kind)} "
             "Until then `fluid generate schedule` refuses this contract."
             for index, task_id, kind in self.unrendered(tasks)
+        ] + [
+            f"orchestration.tasks[{index}].action: "
+            f"{self.no_code_reason(f'Task {task_id!r} has {action}')} "
+            "Until then `fluid generate schedule` refuses this contract."
+            for index, task_id, action in self.without_code(tasks, contract.get("provider"))
         ]
 
     def refuse(self, tasks: List[Any]) -> None:
@@ -151,6 +223,23 @@ class ProviderActionsOnly:
         raise ValueError(
             f"{lead} Only provider_action tasks are rendered here; these are not: {listing}. "
             f"Remove them, or run them outside the {self.artifact}."
+        )
+
+    def refuse_without_code(self, tasks: List[Any], provider: Any, *, allow: bool) -> None:
+        """Raise ``ValueError`` naming each task the engine has no code for, or, with ``allow``,
+        log a WARNING that names them, as the Airflow renderer does."""
+        idle = self.without_code(tasks, provider)
+        if not idle:
+            return
+        listing = ", ".join(f"{task_id} ({action})" for _index, task_id, action in idle)
+        if not allow:
+            raise ValueError(self.no_code_reason(f"These tasks cannot run: {listing}"))
+        logging.getLogger(__name__).warning(
+            "%s %s: %d task(s) do not run their action: %s",
+            self.engine,
+            self.artifact,
+            len(idle),
+            listing,
         )
 
 

@@ -155,3 +155,92 @@ def test_provider_actions_alone_are_rendered_as_before(
 
     assert "make_dataset" in _functions(_written(tmp_path))
     assert _warnings(contract) == []
+
+
+# ── An action the engine has no code for ────────────────────────────────
+
+
+def _action(action: Any, params: Any = None, task_id: str = "sort_loans") -> Dict[str, Any]:
+    return {"taskId": task_id, "type": "provider_action", "action": action, "params": params}
+
+
+NO_CODE = pytest.mark.parametrize(
+    "provider, task",
+    [
+        pytest.param("aws", _action("aws.glue.run_job", {"job_name": "sort"}), id="aws"),
+        pytest.param("snowflake", _action("snowflake.sql.execute_sql", {"sql": "X"}), id="sf"),
+        pytest.param("gcp", _action("gcp.dataflow.run_template", {"template": "t"}), id="gcp"),
+        pytest.param("local", _action("local.duckdb.query", {"query": "X"}), id="local"),
+        pytest.param(None, _action("gcp.bigquery.run_query", {"query": "X"}), id="no-provider"),
+        pytest.param("gcp", _action("gcp.bigquery.run_query", {"sql": "X"}), id="no-query"),
+        pytest.param("gcp", _action("gcp.bigquery.query", ["X"]), id="params-no-mapping"),
+        pytest.param("gcp", _action("gcp.bigquery.create_dataset"), id="no-dataset"),
+        pytest.param("gcp", _action("gcp.dbt.run", {"model": "loans"}), id="dbt"),
+        pytest.param("gcp", _action("provisionDataset"), id="no-operation"),
+        pytest.param("gcp", _action(None), id="no-action"),
+    ],
+)
+
+
+@ENGINES
+@NO_CODE
+def test_an_action_with_no_code_is_refused_by_name_and_warned_about(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    engine: str,
+    provider: Any,
+    task: Dict[str, Any],
+) -> None:
+    """Each was written as a task that logs a line, or runs ``SELECT 1``, and returns True."""
+    contract = {**_with_tasks([DATASET_TASK, task], engine), "provider": provider}
+
+    with caplog.at_level(logging.ERROR):
+        assert _generate(tmp_path, monkeypatch, contract) == 1
+
+    named = f"'sort_loans' has action {task['action']!r}" if task["action"] else "has no action"
+    assert named in caplog.text
+    assert "--scheduler airflow" in caplog.text and "fluid apply" in caplog.text
+    assert not (tmp_path / "out").exists()
+    warning = _warnings(contract)[-1]
+    assert warning.startswith("orchestration.tasks[1].action:") and named in warning
+    with pytest.raises(ValueError, match="sort_loans"):
+        get_scheduler(engine).generate(contract, provider=provider)
+
+
+@ENGINES
+def test_an_action_that_is_no_text_is_refused_without_its_values(engine: str) -> None:
+    contract = _with_tasks([_action({"gcp.bigquery.query": {"query": "SELECT 7"}})], engine)
+
+    (warning,) = _warnings(contract)
+
+    assert "'sort_loans' has an action that is not text" in warning
+    assert "SELECT 7" not in warning
+
+
+@ENGINES
+def test_a_caller_may_ask_for_the_log_only_tasks(
+    caplog: pytest.LogCaptureFixture, engine: str
+) -> None:
+    contract = _with_tasks([_action("aws.glue.run_job")], engine)
+
+    with caplog.at_level(logging.WARNING):
+        (code,) = (
+            get_scheduler(engine)
+            .generate(contract, provider="aws", provider_config={"allow_unmapped": True})
+            .values()
+        )
+
+    assert "sort_loans" in _functions(code)
+    assert "do not run their action: sort_loans" in caplog.text
+
+
+@ENGINES
+def test_a_big_query_action_keeps_its_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, engine: str
+) -> None:
+    query = _action("gcp.bigquery.run_query", {"query": "SELECT 42 AS answer"})
+
+    assert _generate(tmp_path, monkeypatch, _with_tasks([DATASET_TASK, query], engine)) == 0
+
+    assert "SELECT 42 AS answer" in _written(tmp_path)
