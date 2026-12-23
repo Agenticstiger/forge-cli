@@ -229,10 +229,29 @@ def test_a_table_the_apply_role_cannot_see_gets_the_ownership_way_on() -> None:
 
     hint = ownership_hint({"address": "snowflake_table.shelf_loans", "summary": _UNSEEN})
     assert hint is not None
-    assert "Grant that role to the role fluid apply runs as" in hint
+    assert "grant that role to the role fluid apply runs as" in hint
     assert "Until then the whole module stops on it, not only this table." in hint
     assert "The table BOOK_LOANS already exists" in hint
     assert "SHOW TABLES as a role that can see the table" in hint
+
+
+@pytest.mark.parametrize(
+    ("said", "kind"),
+    [("Table", "table"), ("View", "view"), ("Schema", "schema"), ("Stream", "object")],
+)
+def test_the_ownership_way_on_first_asks_whose_the_object_is(said: str, kind: str) -> None:
+    """Granting the owner role to the role that applies lets this product change the object,
+    so the hint says to make sure it is this product's first, and what to do when it is not."""
+    from fluid_build.iac.providers.snowflake_retention import ownership_hint
+
+    text = _UNSEEN.replace("Table 'BOOK_LOANS'", f"{said} 'BOOK_LOANS'")
+    hint = ownership_hint({"address": "snowflake_table.shelf_loans", "summary": text})
+    assert hint is not None
+    first = hint.index("First make sure it is this product's")
+    other = hint.index(f"give the contract's {kind} another name")
+    grant = hint.index("grant that role to the role fluid apply runs as")
+    assert first < other < grant
+    assert "adopt" not in hint.lower()
 
 
 @pytest.mark.parametrize(

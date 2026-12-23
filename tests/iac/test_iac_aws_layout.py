@@ -32,6 +32,7 @@ from fluid_build.iac.providers.aws_layout import (
     partitioned_hive_table,
     validate_aws_layout,
 )
+from fluid_build.iac.providers.aws_table_parameters import AWS_SET_PARAMETERS, parameter_reference
 
 pytestmark = [pytest.mark.unit, pytest.mark.provider, pytest.mark.aws]
 
@@ -154,16 +155,29 @@ def test_every_hive_format_is_partitioned(fmt):
     assert _table(_contract(partition_by=["region"], fmt=fmt))["partition_keys"]
 
 
-def test_the_layout_trigger_replaces_the_table():
+def test_the_layout_trigger_replaces_the_table_for_its_keys_alone():
+    """The projection stays in the trigger's value, so a state that holds it there is not
+    updated once, which would replace the table; the trigger ignores it."""
     resources = _resources(_contract(partition_by=["order_date", "channel"]))
     table = resources["aws_glue_catalog_table"][TABLE_KEY]
-    assert table["lifecycle"] == {
-        "ignore_changes": ["parameters"],
-        "replace_triggered_by": [f"terraform_data.{TRIGGER}"],
+    assert table["lifecycle"]["replace_triggered_by"] == [f"terraform_data.{TRIGGER}"]
+    assert resources["terraform_data"][TRIGGER]["lifecycle"] == {
+        "ignore_changes": ["input.projection"]
     }
     trigger = resources["terraform_data"][TRIGGER]["input"]
+    assert set(trigger) == {"partition_keys", "projection"}
     assert trigger["partition_keys"] == [["order_date", "date"], ["channel", "string"]]
     assert trigger["projection"] == _projection(table) | {"projection.enabled": "true"}
+
+
+def test_a_partitioned_table_ignores_its_parameters_by_key_but_not_the_projection():
+    schema = [*_SCHEMA, {"name": 'a"b\\${c}', "type": "string", "tags": ["pii"]}]
+    table = _table(_contract(partition_by=["channel"], schema=schema))
+    ignored = table["lifecycle"]["ignore_changes"]
+    written = {key for key in table["parameters"] if key not in _projection(table)}
+    assert 'forge.pii.a"b\\${c}' in written
+    assert set(ignored) == {parameter_reference(key) for key in written.union(AWS_SET_PARAMETERS)}
+    assert r'parameters["forge.pii.a\u0022b\u005c\u0024\u007bc\u007d"]' in ignored
 
 
 def test_lake_formation_grants_on_a_partitioned_table_are_replaced_with_it():

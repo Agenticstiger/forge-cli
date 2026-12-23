@@ -1140,6 +1140,10 @@ module = [
     # tables the plan holds, and the refusal of one it still updates.
     "fluid_build.iac.table_hold",
     "fluid_build.cli._apply_table_hold",
+    # The parameters of a live Glue table the plan keeps, and the projection changes that
+    # wait for --allow-data-loss: a silent Any is a parameter removed or rows not read.
+    "fluid_build.iac.providers.aws_table_parameters",
+    "fluid_build.cli._apply_kept_parameters",
     # Alerts in the generated DAGs: which plugin kind may load, what a route may carry into a
     # DAG (no secret, no template syntax) and what code the DAG imports and calls, so a silent
     # Any is a silent leak or a silent missing alert.

@@ -33,9 +33,11 @@ derivation ``fluid validate`` (:func:`validate_aws_layout`) and the emitter
   is refused there with the fix, never dropped.
 * ``cluster_by`` has no Glue form (Hive bucketing is not clustering): refused.
 
-A live table whose layout changes, or that is partitioned for the first time, is
-replaced (:meth:`GlueLayout.trigger_input`), and the data-loss gate holds the apply;
-:func:`glue_partition_key_changes` covers the in-place update dropping the keys is.
+A live table whose keys change, or that is partitioned for the first time, is replaced
+(:meth:`GlueLayout.trigger_input`), and the data-loss gate holds the apply;
+:func:`glue_partition_key_changes` covers the in-place update dropping the keys is. A
+change of the projection alone is an in-place update of the table's parameters
+(``aws_table_parameters``).
 """
 
 from __future__ import annotations
@@ -105,14 +107,23 @@ class GlueLayout:
         return tuple(key.name for key in self.keys)
 
     def trigger_input(self) -> Dict[str, Any]:
-        """The value whose change replaces the table: its keys in order with their
-        types, and the projection. Neither can change in place: Glue keeps
-        ``parameters`` in ``ignore_changes``, and files laid out under other keys no
-        longer read."""
+        """The value of the trigger that replaces the table: its keys in order with their
+        types, and the projection, which the trigger ignores (:data:`TRIGGER_IGNORES`).
+
+        The keys cannot change in place: files laid out under other keys no longer read.
+        The projection can. It stays in the value because the state of a table made before
+        the trigger ignored it holds it there: a trigger of another shape, or at another
+        address, would be updated or created once, and either replaces the table."""
         return {
             "partition_keys": [[key.name, key.hive_type] for key in self.keys],
             "projection": dict(sorted(self.projection.items())),
         }
+
+
+#: The trigger's ``ignore_changes``. The state keeps the projection the trigger was first
+#: written with, so without this the next plan would see every projection changed since, and
+#: replace those tables.
+TRIGGER_IGNORES = ("input.projection",)
 
 
 def _where(exposure: Mapping[str, Any], index: int) -> str:
@@ -470,8 +481,9 @@ def _plan_partition_keys(state: Any) -> Optional[List[Tuple[str, str]]]:
     ]
 
 
-def glue_table_updates(plan: Mapping[str, Any]) -> Iterable[Tuple[str, Any, Any]]:
-    """``(database.table, before, after)`` for each Glue table the plan updates in place."""
+def glue_table_updates(plan: Mapping[str, Any]) -> Iterable[Tuple[str, str, Any, Any]]:
+    """``(address, database.table, before, after)`` for each Glue table the plan updates in
+    place."""
     for change in plan.get("resource_changes") or []:
         if not isinstance(change, Mapping) or change.get("type") != "aws_glue_catalog_table":
             continue
@@ -484,7 +496,7 @@ def glue_table_updates(plan: Mapping[str, Any]) -> Iterable[Tuple[str, Any, Any]
             for key in ("database_name", "name")
             if isinstance(before, Mapping)
         )
-        yield table, before, after
+        yield str(change.get("address") or ""), table, before, after
 
 
 def glue_partition_key_changes(plan: Mapping[str, Any]) -> List[str]:
@@ -500,7 +512,7 @@ def glue_partition_key_changes(plan: Mapping[str, Any]) -> List[str]:
     once the table has no partitions.
     """
     lines: List[str] = []
-    for table, before, after in glue_table_updates(plan):
+    for _address, table, before, after in glue_table_updates(plan):
         old, new = _plan_partition_keys(before), _plan_partition_keys(after)
         if old is None or new is None or old == new:
             continue

@@ -849,7 +849,7 @@ jobs:
           # absence is legitimate: a contributor's `.[dev]` install has none.
           FLUID_REQUIRE_DUCKDB: "1"
         run: |
-          python -m pytest -v -m "integration and not slow" tests/providers/test_duckdb_sandbox_junction.py tests/test_e2e_local.py tests/test_e2e_local_apply.py tests/test_e2e_local_negative.py tests/providers/test_local_live_happy_path.py tests/test_quickstart_templates_execute.py tests/test_examples_execute.py
+          python -m pytest -v -m "integration and not slow" tests/providers/test_duckdb_sandbox_junction.py tests/forge/test_federation_workspace_id_windows.py tests/test_e2e_local.py tests/test_e2e_local_apply.py tests/test_e2e_local_negative.py tests/providers/test_local_live_happy_path.py tests/test_quickstart_templates_execute.py tests/test_examples_execute.py
       - name: Cleanup local artifacts (defensive)
         if: always()
         run: python scripts/cleanup_local_test_artifacts.py
@@ -1117,6 +1117,7 @@ jobs:
             tests/providers/test_duckdb_sandbox.py \
             tests/providers/test_duckdb_sandbox_links.py \
             tests/providers/test_duckdb_sandbox_junction.py \
+            tests/forge/test_federation_workspace_id_windows.py \
             tests/providers/test_duckdb_sandbox_statements.py \
             tests/providers/test_duckdb_sandbox_secret_statements.py \
             tests/providers/test_duckdb_sandbox_s3_url_parameters.py \

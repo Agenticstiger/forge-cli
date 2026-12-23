@@ -225,8 +225,10 @@ _POLICY_WARNED: Set[Tuple[str, Tuple[str, ...]]] = set()
 # (``~/.cache/fluid/federation-git/<id>`` and the digest-cache file).
 # Constrain it to a conservative slug so a tampered manifest row can't
 # smuggle ``../`` traversal or absolute-path segments into those sinks.
+# An id made only of dots is refused too: ``.`` and ``..`` name a folder that holds more
+# than this workspace's clone.
 # Matched with ``fullmatch``: ``$`` also matches before a trailing newline.
-_WORKSPACE_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_WORKSPACE_ID_RE = re.compile(r"^(?!\.+\Z)[A-Za-z0-9_.-]{1,64}$")
 
 
 class FederationFetchError(NotImplementedError):
@@ -604,6 +606,30 @@ def _validate_federation_endpoint(endpoint: str, *, workspace_id: str) -> str:
     return value
 
 
+def _shown_workspace_id(value: Any) -> str:
+    """A row's ``id`` for a printed line: as written when it is valid, else masked, then
+    quoted on one line. One that reads like an address is not shown: it may hold a password."""
+    from fluid_build._console import _redact_error_str
+
+    text = str(value)
+    if _WORKSPACE_ID_RE.fullmatch(text):
+        return text
+    plain = text
+    for _ in range(3):  # an address may be percent-encoded more than once
+        plain = unquote(plain)
+    if "@" in plain or "://" in plain:
+        return "(not shown: it may hold a password)"
+    return repr(_redact_error_str(text))
+
+
+def _listed_workspace_id(value: Any) -> str:
+    """An ``upstreamWorkspace`` for a field of a finding: as written, unless a printed line
+    does not take it as it is (:func:`_shown_workspace_id`)."""
+    text = str(value)
+    shown = _shown_workspace_id(text)
+    return text if text.isprintable() and shown in (text, repr(text)) else shown
+
+
 @dataclass(frozen=True)
 class FederatedWorkspace:
     """One declared external workspace.
@@ -641,9 +667,9 @@ class FederatedWorkspace:
         # those path sinks.
         if not _WORKSPACE_ID_RE.fullmatch(ws_id):
             raise ValueError(
-                f"federation workspace id {ws_id!r} is invalid: must match "
-                f"{_WORKSPACE_ID_RE.pattern} (alphanumerics, dot, dash, "
-                "underscore; 1-64 chars). It is used as a filesystem path "
+                f"federation workspace id {_shown_workspace_id(ws_id)} is invalid: must "
+                f"match {_WORKSPACE_ID_RE.pattern} (alphanumerics, dot, dash, "
+                "underscore; 1-64 chars, not only dots). It is used as a filesystem path "
                 "component, so traversal/absolute segments are refused."
             )
         endpoint = _validate_federation_endpoint(str(d["endpoint"]), workspace_id=ws_id)
@@ -712,7 +738,7 @@ def load_federation_manifest(workspace_root: Path) -> FederationManifest:
             # legitimate workspaces declared alongside it.
             LOG.warning(
                 "federation_workspace_rejected: id=%s error=%s",
-                (row.get("id") if isinstance(row, Mapping) else "?"),
+                _shown_workspace_id(row.get("id")),
                 exc,
             )
             rejected.setdefault(str(row.get("id", "")), _rejection_reason(row, exc))
@@ -1467,7 +1493,9 @@ def _git_refresh_clone(workspace: FederatedWorkspace) -> Optional[Path]:
     Raises :class:`FederationCredentialPolicyError` before git starts when
     the workspace's credential may not be sent to its endpoint.
     """
-    cache_dir = Path(os.path.expanduser("~/.cache/fluid/federation-git")) / workspace.id
+    cache_dir = _git_cache_dir(workspace)
+    if cache_dir is None:
+        return None
     cache_dir.parent.mkdir(parents=True, exist_ok=True)
 
     remote_url = _git_remote_url(workspace)
@@ -1500,6 +1528,32 @@ def _git_refresh_clone(workspace: FederatedWorkspace) -> Optional[Path]:
     ):
         return None
 
+    return cache_dir
+
+
+def _git_cache_dir(workspace: FederatedWorkspace) -> Optional[Path]:
+    """The folder of the workspace's cached clone, or ``None`` when its id names another one.
+
+    git resets that folder, and a folder that is no clone is removed
+    (:func:`_git_repair_origin`), so it must be the folder of that name directly inside the
+    cache folder, and no link. The id of a manifest row is checked when the row loads; the
+    check here also covers a workspace built in code. The resolved paths are compared as
+    paths, not as text: Windows gives a name back in the case it was first written in. A
+    junction is no symlink there, and resolves to its target.
+    """
+    root = Path(os.path.expanduser("~/.cache/fluid/federation-git"))
+    cache_dir = root / workspace.id
+    if (
+        not _WORKSPACE_ID_RE.fullmatch(workspace.id)
+        or cache_dir.is_symlink()
+        or cache_dir.resolve() != root.resolve() / workspace.id
+    ):
+        LOG.warning(
+            "federation_git_cache_dir_refused: workspace=%s: the id names no folder directly "
+            "inside the clone cache, or a link stands there; nothing was fetched",
+            _shown_workspace_id(workspace.id),
+        )
+        return None
     return cache_dir
 
 
@@ -2042,7 +2096,7 @@ def _git_repair_origin(
     This makes an endpoint change take effect, and scrubs
     ``remote.origin.url`` in caches that older versions cloned with the
     token embedded in the URL (``https://x-access-token:<t>@...``). A cache
-    dir with no ``.git`` directory, or a clone that cannot be re-pointed
+    dir with no ``.git`` directory of its own (a link is none), or a clone that cannot be re-pointed
     (corrupt), may still hold such a URL, so it is removed and the caller
     clones fresh. Returns False only when that removal fails. git only ever
     runs on the cache itself (:func:`_git_in_cache`).
@@ -2050,7 +2104,8 @@ def _git_repair_origin(
     import shutil
     import subprocess
 
-    if (cache_dir / ".git").is_dir():
+    git_dir = cache_dir / ".git"
+    if git_dir.is_dir() and git_dir.resolve() == cache_dir.resolve() / ".git":
         try:
             done = subprocess.run(
                 _git_in_cache(cache_dir, "remote", "set-url", "--", "origin", remote_url),
@@ -2210,7 +2265,8 @@ def _unreachable_reason(ws_id: str, exc: BaseException) -> Tuple[str, str]:
 
 def _missing_workspace_reason(manifest: FederationManifest, ws_id: Any) -> str:
     """Why ``manifest`` has no workspace ``ws_id``: its row was refused, or there is none."""
-    name = f"Federated workspace {ws_id!r}"
+    valid = _WORKSPACE_ID_RE.fullmatch(str(ws_id))
+    name = f"Federated workspace {repr(ws_id) if valid else _shown_workspace_id(ws_id)}"
     refusal = manifest.rejected.get(str(ws_id))
     if refusal:
         stop = "" if refusal.endswith(".") else "."
@@ -2272,7 +2328,7 @@ def validate_federated_consumes(
             violations.append(
                 FederatedConsumeViolation(
                     consume_index=idx,
-                    upstream_workspace_id=str(ws_id),
+                    upstream_workspace_id=_listed_workspace_id(ws_id),
                     upstream_product_id=str(product_id or "?"),
                     expected_digest="",
                     actual_digest="",
@@ -2291,7 +2347,7 @@ def validate_federated_consumes(
             violations.append(
                 FederatedConsumeViolation(
                     consume_index=idx,
-                    upstream_workspace_id=str(ws_id),
+                    upstream_workspace_id=_listed_workspace_id(ws_id),
                     upstream_product_id=str(product_id or "?"),
                     expected_digest=str(expected),
                     actual_digest="",
@@ -2314,7 +2370,7 @@ def validate_federated_consumes(
                 violations.append(
                     FederatedConsumeViolation(
                         consume_index=idx,
-                        upstream_workspace_id=str(ws_id),
+                        upstream_workspace_id=_listed_workspace_id(ws_id),
                         upstream_product_id=str(product_id or "?"),
                         expected_digest=str(expected),
                         actual_digest="",
@@ -2338,7 +2394,7 @@ def validate_federated_consumes(
             violations.append(
                 FederatedConsumeViolation(
                     consume_index=idx,
-                    upstream_workspace_id=str(ws_id),
+                    upstream_workspace_id=_listed_workspace_id(ws_id),
                     upstream_product_id=str(product_id or "?"),
                     expected_digest=str(expected),
                     actual_digest="",
@@ -2351,7 +2407,7 @@ def validate_federated_consumes(
             violations.append(
                 FederatedConsumeViolation(
                     consume_index=idx,
-                    upstream_workspace_id=str(ws_id),
+                    upstream_workspace_id=_listed_workspace_id(ws_id),
                     upstream_product_id=str(product_id or "?"),
                     expected_digest=str(expected),
                     actual_digest=str(actual),

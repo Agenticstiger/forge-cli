@@ -64,8 +64,8 @@ class IacProviderPlugin(Protocol):
     * ``strict_adoption``: ``True`` when the provider replaces an object it
       creates over, so an import that fails for any reason but "no such
       object" must stop the apply (:meth:`discover_imports`).
-    * ``adoptable_tables(contract)``: ``{address: name}`` of every table the
-      contract names, for a plugin whose table imports carry
+    * ``adoptable_tables(contract)``: ``{address: name}`` of every table (or other
+      object) the contract names, for a plugin whose imports carry
       ``ImportBlock.table``: such a table is taken over only on
       ``--adopt-tables`` (``iac/adoption.py``), and a run with the flag that
       found no import for one of them is refused (``table_adoption_hint`` says
@@ -75,6 +75,12 @@ class IacProviderPlugin(Protocol):
       contract's exact product id; such a table is this product's own, re-attached as
       before without ``--adopt-tables``. A table with no product id is not. Without the
       capability every found table needs the flag.
+    * ``table_marked_for(values)``: the product a found table's marker names, so the
+      refusal can say whose it is (``Foreign.owners``). Optional.
+    * ``import_is_absent(block, output)``: whether the output of a failed ``tofu import``
+      of a table (``ImportBlock.table``) says that no such object exists, for a provider
+      that does not say it in OpenTofu's words; ``--adopt-tables`` makes a look-up refuse
+      any other failure. Optional.
     * ``table_names_no_product(values)``: whether a found table carries that marker but
       names no product (made before forge recorded the id), so the refusal names the
       one-time remedy of recording it. Optional.
@@ -85,6 +91,12 @@ class IacProviderPlugin(Protocol):
       plans it again with the hold's attributes in ``ignore_changes`` and refuses a plan
       that still updates it, unless ``--allow-iceberg-update``. ``None`` (or no
       capability) lets the plan update it.
+    * ``unwritten_parameters(plan)``: ``{address: TableHold}`` for each table whose
+      in-place update in the saved plan (``tofu show -json``) would remove live settings
+      the module does not write; ``attributes`` are the ``ignore_changes`` entries that
+      keep them, ``drift`` their names. Every command that plans makes the plan again with
+      those entries (``cli/_apply_kept_parameters.py``), and refuses one that still
+      removes any.
     * ``emit_refusals(contract)``: the :class:`UnsupportedBindingError` s that ``emit``
       would raise for ``contract``, as a list (empty when none), without reaching any
       network or credential. ``fluid plan`` asks for it (through ``emit_module``'s
@@ -106,6 +118,16 @@ class IacProviderPlugin(Protocol):
     * ``review_table_adoption(change, declared)``: ``(differences, updates)`` of
       one table the saved plan imports (a ``tofu show -json`` resource change,
       and the table's body in the module); any difference refuses the run.
+    * ``adoption_refusal(blocks, unnamed, contract, owners)``: ``(error, remediation)``, the
+      words of the refusal for found tables that were not made for this product, when the
+      plugin has words of its own: ``blocks`` are their import blocks, ``unnamed`` the names
+      among them that ``table_names_no_product`` marks, ``owners`` the product another marker
+      names, by address. The engine's own words name Glue tables, and are the fallback.
+      Optional.
+    * ``adoption_noun``, ``replace_consequence`` and ``adoption_mismatch_remediation``: what the
+      plugin calls what it adopts (``table`` unless it says), what replacing an adopted object
+      costs (the engine's sentence is written for Glue tables), and the way on when the saved plan
+      would replace it. Optional.
     * ``plan_data_changes(plan)``: what the saved plan's in-place updates do to
       existing data (``tofu show -json``), one line each; any line needs
       ``--allow-data-loss``, as a destroy does. It raises

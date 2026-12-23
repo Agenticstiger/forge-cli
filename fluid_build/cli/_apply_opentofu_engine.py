@@ -78,6 +78,7 @@ from fluid_build.iac.state_migration import (
 from fluid_build.iac.state_migration import reconcile_state_key as _reconcile_state
 from fluid_build.observability.secret_redactor import redact_secret_text
 
+from . import _apply_kept_parameters as _kept_parameters
 from . import _apply_policy_removal as policy_removal
 from . import _apply_table_adoption as _table_adoption
 from . import _apply_table_hold as _table_hold
@@ -292,7 +293,7 @@ def _tables_through_import_blocks(
     imports, a table forge made among them, stay in state for the apply, as before.
     """
     found = _table_adoption.foreign_tables(eng.plugin, adopted, eng.workdir, eng.env, eng.contract)
-    _table_adoption.refuse_unless_asked(args, found, eng.contract)
+    _table_adoption.refuse_unless_asked(args, found, eng.contract, eng.plugin)
     tables = found.tables
     if not tables:
         return []
@@ -329,23 +330,31 @@ def _plan_holding_tables(
     shown: Any,
 ) -> Tuple[Any, Dict[str, int], Any]:
     """``(plan, changes, shown)`` the run goes on with: the same plan, or, when it would
-    update in place a table the plugin keeps as it is (a live Iceberg table), the plan made
-    again with the held attributes in that table's ``ignore_changes``, checked to leave it
-    with no change at all (``_apply_table_hold``). ``shown`` is the plan the run goes on
-    with as ``tofu show -json`` prints it (:func:`_shown_for_review`)."""
-    if not _table_hold.hold_still(eng.module_path, held):
+    update in place a table the plugin keeps as it is (a live Iceberg table), or remove
+    live parameters the contract does not write, the plan made again with those attributes
+    in that table's ``ignore_changes``: checked to leave the first with no change at all
+    (``_apply_table_hold``), and to remove none of the second (``_apply_kept_parameters``).
+    ``shown`` is the plan the run goes on with as ``tofu show -json`` prints it
+    (:func:`_shown_for_review`)."""
+    kept = _kept_parameters.kept(eng.plugin, _read(shown))
+    if not _table_hold.hold_still(eng.module_path, {**kept, **held}):
         return plan, changes, shown
     again = runner.tofu_plan(eng.workdir, out_file=_WORKDIR_PLAN, env=eng.env)
     if not again.ok:
         raise _plan_failure(eng.plugin, eng.contract, again, eng.workdir, eng.env)
     changes = runner.change_summary(again)
+    left = ["live Iceberg tables left as they are"] if held else []
+    left += ["table parameters the contract does not write kept"] if kept else []
     cprint(
         f"  tofu plan: +{changes['add']} ~{changes['change']} -{changes['remove']} "
-        "(again: live Iceberg tables left as they are)"
+        f"(again: {' and '.join(left)})"
     )
     shown = runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
     _table_hold.check_held(shown, held, adopted=adoption.addresses)
+    if kept:
+        _kept_parameters.check_kept(eng.plugin, shown)
     _table_hold.say_held(logger, held)
+    _kept_parameters.say_kept(logger, kept)
     return again, changes, shown
 
 
@@ -927,7 +936,7 @@ def _plan_with_opentofu(
         found = _table_adoption.foreign_tables(
             eng.plugin, adopted, eng.workdir, eng.env, eng.contract
         )
-        _table_adoption.refuse_unless_asked(args, found, eng.contract)
+        _table_adoption.refuse_unless_asked(args, found, eng.contract, eng.plugin)
         tables = found.tables
     _refuse_unreleased_imports(eng, adopted)
     if adopted:
@@ -3445,6 +3454,18 @@ def _hand_back(
 _IMPORT_ABSENT = "Cannot import non-existent remote object"
 
 
+def _plugin_says_absent(plugin: Any, block: Any, output: str) -> bool:
+    """Whether the plugin reads the output of the failed import of ``block`` as "no such object"
+    (``import_is_absent``), for a provider that does not say it as OpenTofu does."""
+    says = getattr(plugin, "import_is_absent", None)
+    if not callable(says):
+        return False
+    try:
+        return bool(says(block, output))
+    except Exception:  # noqa: BLE001 - an answer that cannot be had is no answer: refuse
+        return False
+
+
 def _refuse_unadopted(
     plugin: Any,
     contract: Mapping[str, Any],
@@ -3461,7 +3482,7 @@ def _refuse_unadopted(
     the fix-it the plan would give.
     """
     output = (result.stderr or "") + (result.stdout or "")
-    if _IMPORT_ABSENT in output:
+    if _IMPORT_ABSENT in output or _plugin_says_absent(plugin, block, output):
         return
     explained = _explained_failure(plugin, contract, output, workdir, env)
     if explained is not None:
@@ -3471,9 +3492,11 @@ def _refuse_unadopted(
         "applying now could replace it, with the plan showing a plain create"
     )
     if getattr(block, "table", None) and not getattr(plugin, "strict_adoption", False):
+        noun = _table_adoption.noun_of(plugin)
+        article = "an" if noun[:1].lower() in "aeiou" else "a"
         why = (
-            "--adopt-tables adopts a table only once it is known to exist; planned as new, "
-            "an existing table would fail the apply after the resources before it"
+            f"--adopt-tables adopts {article} {noun} only once it is known to exist; planned as "
+            f"new, an existing {noun} would fail the apply after the resources before it"
         )
     raise CLIError(
         1,

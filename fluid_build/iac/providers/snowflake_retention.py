@@ -504,9 +504,10 @@ def ownership_hint(diagnostic: Mapping[str, str]) -> Optional[str]:
     )
     return (
         f"{what} already exists, and the role fluid apply runs as cannot see it: a build, or "
-        "someone, made it as another role. Grant that role to the role fluid apply runs as, "
-        f"then run fluid apply again.{find} Until then the whole module stops on it, not only this "
-        f"{kind}."
+        "someone, made it as another role. First make sure it is this product's: if it is "
+        f"another product's, give the contract's {kind} another name. If it is this product's, "
+        f"grant that role to the role fluid apply runs as, then run fluid apply again.{find} "
+        f"Until then the whole module stops on it, not only this {kind}."
     )
 
 
