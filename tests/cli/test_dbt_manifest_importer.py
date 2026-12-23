@@ -347,8 +347,8 @@ class TestEveryContractValidates:
         return proc.returncode, proc.stdout + proc.stderr
 
     def test_fluid_validate_cli_passes_end_to_end(self, tmp_path):
-        """The real ``fluid validate`` accepts the emitted YAML, without the three semantics
-        a Snowflake semantic view cannot hold (the next test)."""
+        """The real ``fluid validate`` accepts the emitted YAML and has nothing to note on it,
+        without the three semantics a Snowflake semantic view cannot hold (the next test)."""
         contract, _ = DbtManifestImporter().import_to_contract(str(_project_dir(tmp_path)))
         semantics = _expose(contract, "orders")["semantics"]
         for part, name in (
@@ -359,20 +359,18 @@ class TestEveryContractValidates:
             semantics[part] = [entry for entry in semantics[part] if entry["name"] != name]
         rc, output = self._fluid_validate(tmp_path, contract)
         assert rc == 0, output
+        assert "no semantic view is written for it" not in output
 
-    def test_fluid_validate_cli_names_what_a_snowflake_semantic_view_cannot_hold(self, tmp_path):
-        """A dbt project's semantics can say more than a Snowflake semantic view holds. Each
-        such field is refused by name, and nothing else in the emitted YAML is."""
+    def test_fluid_validate_cli_notes_what_a_snowflake_semantic_view_cannot_hold(self, tmp_path):
+        """A dbt project's semantics can say more than a Snowflake semantic view holds. The
+        emitted YAML is accepted: one note names the table that gets no view and the first of
+        the three fields, and counts the others."""
         contract, _ = DbtManifestImporter().import_to_contract(str(_project_dir(tmp_path)))
         rc, output = self._fluid_validate(tmp_path, contract)
-        assert rc == 1, output
-        assert "(3 error(s))" in output
-        for refusal in (
-            "semantics.dimensions[1].expr reads 'loaded_microbatch'",
-            "semantics.measures[2] (LAST_ORDER_TOTAL) has a nonAdditiveDimension",
-            "semantics.metrics[2].expr reads 'total_revenue_prev'",
-        ):
-            assert f"exposes[orders] {refusal}" in output
+        assert rc == 0, output
+        assert output.count("no semantic view is written for it") == 1, output
+        assert "exposes[orders] semantics.dimensions[1].expr reads 'loaded_microbatch'" in output
+        assert "(and 2 more)" in output
 
 
 class TestDatabricksRuntimePlatform:
