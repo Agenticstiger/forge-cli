@@ -98,9 +98,9 @@ def _quoted_table(parts: List[str], default_project: Optional[str]) -> str:
 def _create_command(table_id: Optional[str]) -> str:
     """The ``bq`` command that creates the table. ``bq`` reads the project of an id up to its
     last colon, so a domain-scoped one is written ``example.com:my-project:dataset.table``."""
-    parts = _split_table_id(str(table_id))
-    project, rest = parts[0], ".".join(parts[1:])
-    written = f"{project}:{rest}" if ":" in project and rest else str(table_id)
+    written, parts = str(table_id), _split_table_id(str(table_id))
+    if len(parts) == 3 and ":" in parts[0]:
+        written = f"{parts[0]}:{parts[1]}.{parts[2]}"
     return f"bq mk --table {shlex.quote(written)}"
 
 

@@ -57,12 +57,12 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fluid_build.cli._common import CLIError
 from fluid_build.cli.console import cprint
-from fluid_build.util.excerpt import printable
 
 COMMAND = "rollback"
 logger = logging.getLogger(__name__)
@@ -579,8 +579,8 @@ def _restore_bigquery(snapshot: Dict[str, Any], *, dry_run: bool) -> Dict[str, A
                 "error": str(exc),
                 "hint": (
                     "state-file project/dataset/table values must be valid "
-                    "BigQuery names. A value containing dots, "
-                    "semicolons, quotes, or shell metacharacters indicates "
+                    "BigQuery names. A value containing semicolons, "
+                    "quotes, or shell metacharacters indicates "
                     "a corrupt or attacker-crafted state file."
                 ),
             },
@@ -604,6 +604,7 @@ def _restore_bigquery(snapshot: Dict[str, Any], *, dry_run: bool) -> Dict[str, A
         f"    {query};\n"
         f"    destination {orig_fqn}, {write_disposition}, {create_disposition}",
         markup=False,
+        soft_wrap=True,
     )
     if dry_run:
         return {"status": "dry_run", **plan}
@@ -760,6 +761,17 @@ _RESTORE_DISPATCH = {
 # ---------------------------------------------------------------------------
 
 
+def _shown(value: Any) -> str:
+    """A value of the state file for one line of output: what is not printable becomes ``?``.
+
+    As ``util.excerpt.printable``, but every space stays as it is written: BigQuery takes any
+    of them in a table name, and ``--snapshot`` needs the name as it is recorded."""
+    return "".join(
+        char if char.isprintable() or unicodedata.category(char) == "Zs" else "?"
+        for char in str(value)
+    )
+
+
 def _print_snapshot_list(
     snapshots: List[Dict[str, Any]],
     *,
@@ -821,11 +833,11 @@ def _print_snapshot_list(
         # shift as new snapshots are appended).
         cprint(
             f"{idx + 1:>3}  "
-            f"{printable(snap.get('timestamp', '—')):<26}  "
-            f"{printable(snap.get('env', '—')):<8}  "
-            f"{printable(snap.get('mode', '—')):<20}  "
-            f"{printable(snap.get('product_id', '—')):<42}  "
-            f"{printable(snap.get('backup_name', '—'))}",
+            f"{_shown(snap.get('timestamp', '—')):<26}  "
+            f"{_shown(snap.get('env', '—')):<8}  "
+            f"{_shown(snap.get('mode', '—')):<20}  "
+            f"{_shown(snap.get('product_id', '—')):<42}  "
+            f"{_shown(snap.get('backup_name', '—'))}",
             markup=False,
             soft_wrap=True,
         )
@@ -911,8 +923,8 @@ def run(args: argparse.Namespace, _logger: Optional[logging.Logger] = None) -> i
 
     cprint(
         f"[rollback] env={args.env} product={product} "
-        f"provider={provider} snapshot={printable(snapshot.get('backup_name'))} "
-        f"timestamp={printable(snapshot.get('timestamp'))} dry-run={args.dry_run}",
+        f"provider={provider} snapshot={_shown(snapshot.get('backup_name'))} "
+        f"timestamp={_shown(snapshot.get('timestamp'))} dry-run={args.dry_run}",
         markup=False,
         soft_wrap=True,
     )
@@ -939,8 +951,8 @@ def run(args: argparse.Namespace, _logger: Optional[logging.Logger] = None) -> i
     else:
         cprint(
             f"[rollback] \u2714 restore complete: "
-            f"{printable(snapshot.get('product_id'))} \u2190 "
-            f"{printable(snapshot.get('backup_name'))}",
+            f"{_shown(snapshot.get('product_id'))} \u2190 "
+            f"{_shown(snapshot.get('backup_name'))}",
             markup=False,
             soft_wrap=True,
         )

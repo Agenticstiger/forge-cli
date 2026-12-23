@@ -290,13 +290,21 @@ def test_the_suggested_command_names_the_table_in_one_argument(project, table, w
     assert result.issues[0].suggestion.endswith(f"bq mk --table {written}")
 
 
+def test_an_id_already_in_the_form_bq_reads_is_suggested_as_written():
+    provider = bigquery_validation.BigQueryValidationProvider({"project_id": PROJECT})
+    for written in ("library-prod:library.loans", f"{SCOPED}:library.loans"):
+        result = provider.validate_resource({"binding": {"resource": written}}, None)
+        assert result.issues[0].suggestion.endswith(f"bq mk --table {written}")
+
+
 def test_a_recorded_name_cannot_start_a_line_of_its_own(monkeypatch):
     """The state file can be edited by hand, and its names are printed before any check."""
-    name = "b\n\x1b[1E[rollback] ok"
+    name = "b\u3000c\n\x1b[1E[rollback] ok"  # the wide space is part of a valid name
     snapshot = {"timestamp": "t", "env": "dev", "product_id": "p", "backup_name": name}
     printed = []
     monkeypatch.setattr(rollback, "cprint", lambda text, **kwargs: printed.append((text, kwargs)))
     rollback._print_snapshot_list([snapshot], env_filter=None, product_filter=None)
     ((row, how),) = [line for line in printed if "[rollback] ok" in line[0]]
-    assert row.isprintable() and row.endswith("b??[1E[rollback] ok")
+    assert row.endswith("b\u3000c??[1E[rollback] ok")
+    assert row.replace("\u3000", "").isprintable()
     assert how["soft_wrap"] is True
