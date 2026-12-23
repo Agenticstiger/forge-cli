@@ -755,6 +755,19 @@ def planned_removals(result: TofuResult) -> List[Tuple[str, str]]:
     ]
 
 
+def planned_moves(result: TofuResult) -> List[Tuple[str, str]]:
+    """The ``(old, new)`` addresses of what a ``tofu plan -json`` run moves in the state, from
+    the ``previous_resource`` of its ``planned_change`` events. The ``change_summary`` event
+    does not count a move."""
+    moves = []
+    for event in result.events:
+        detail = event.get("change") or {} if event.get("type") == "planned_change" else {}
+        previous = (detail.get("previous_resource") or {}).get("addr")
+        if previous:
+            moves.append((str(previous), str((detail.get("resource") or {}).get("addr") or "")))
+    return moves
+
+
 def planned_removal_counts(result: TofuResult) -> Tuple[int, int]:
     """``(deletes, replacements)`` a ``tofu plan -json`` run would make, from its
     ``planned_change`` events. A ``removed`` block that keeps the object (``remove``)

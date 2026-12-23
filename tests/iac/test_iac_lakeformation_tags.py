@@ -40,11 +40,12 @@ from fluid_build.iac import build_module, runner
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.governance_validation import validate_governance
 from fluid_build.iac.providers.aws import AwsIacPlugin
+from fluid_build.iac.providers.aws_lf_addresses import LakeFormationNames
 
 pytestmark = [pytest.mark.unit, pytest.mark.provider, pytest.mark.aws]
 
 CID = "gold_sales_orders"
-ASSOC = f"{CID}_lf_tags_orders"
+ASSOC = LakeFormationNames(CID).name("tags", "sales", "orders")
 TAG_REF = re.compile(r"^\$\{(aws_lakeformation_lf_tag\.[A-Za-z0-9_]+)\.key\}$")
 SCHEMAS = Path(fluid_build.__file__).resolve().parent / "schemas"
 

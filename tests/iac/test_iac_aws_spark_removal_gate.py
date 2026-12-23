@@ -31,7 +31,10 @@ def contract():
 
 
 def _addresses(resources):
-    return {f"{kind}.{name}" for kind, bodies in resources.items() for name in bodies}
+    """All but the grants on a table: one is access only, whatever its address."""
+    grants = "aws_lakeformation_permissions"
+    assert grants in engine.ACCESS_ONLY_RESOURCE_TYPES
+    return {f"{k}.{name}" for k, bodies in resources.items() if k != grants for name in bodies}
 
 
 @pytest.mark.parametrize("runtime", ["emr-serverless", "glue", "emr-eks", "emr-ec2"])
@@ -56,9 +59,7 @@ def test_the_lake_formation_writer_role_and_the_caller_policy_are_definitions(co
     without.pop("builds")
     added = _addresses(with_build) - _addresses(emit(without)[0])
     gated = sorted(a for a in added if not spark_definition(a, a.split(".", 1)[0]))
-    # The job role's grant under the block is the build's own too (and access only either way).
     assert gated == [], gated
-    assert any("_lf_spark_writer_" in a for a in added)
     assert any("_lf_writer_" in a for a in added)
     assert any(a.endswith("_spark_caller") for a in added)
 
@@ -107,7 +108,7 @@ LF = "aws_lakeformation_permissions"
 #: A removed build's own grants where Lake Formation governs new tables: counted, so the plan
 #: names them with their index.
 DEFAULT_GRANTS = [
-    (f"{LF}.shop_orders_lf_spark_writer_order_lines_0[0]", LF),
+    (f"{LF}.shop_orders_lf_spark_writer_order_lines_0[0]", LF),  # 0.54.0 or earlier
     (f"{LF}.shop_orders_lf_spark_dead_letters_ingest_orders[0]", LF),
 ]
 
@@ -125,6 +126,7 @@ def test_a_removed_build_with_its_default_grants_does_not_reach_the_gate():
 
 def test_a_grant_the_binding_declares_is_not_the_builds():
     for name in (
+        "shop_orders_lf_table_grant_shop_order_lines_0a1b2c3d4e5f",
         "shop_orders_lf_grant_order_lines_0",
         "shop_orders_lf_grant_shop_0",
         "shop_orders_lf_tag_pii",
