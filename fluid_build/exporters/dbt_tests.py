@@ -58,7 +58,8 @@ drift_detection   rather than silently dropping the contract intent
 
 Output schema follows dbt's tests semantics. ``not_null`` / ``unique``
 are emitted as bare string test names (dbt convention); everything
-else is a single-key dict. The output is one YAML doc covering every
+else is a single-key dict, and so are those two when their rule only
+warns (``config: {severity: warn}``). The output is one YAML doc covering every
 expose; column-targeting rules attach under the matching
 ``columns[].tests`` entry, ``"*"``-targeting rules attach at the
 model level.

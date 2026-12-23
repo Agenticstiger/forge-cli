@@ -996,6 +996,7 @@ def _build_dq_rules(
     import fluid_build.engines.dbt._test_mapping as _tm
 
     rules: List[Dict[str, Any]] = []
+    taken: set = set()
     for test in tests:
         rule_type = _tm.test_to_rule_type(test["name"])
         if rule_type is None:
@@ -1014,7 +1015,7 @@ def _build_dq_rules(
 
         column = test.get("column")
         rule: Dict[str, Any] = {
-            "id": _dq_rule_id(model_name, rule_type, column),
+            "id": _dq_rule_id(model_name, rule_type, column, taken),
             "type": rule_type,
             "severity": test["severity"],
         }
@@ -1048,8 +1049,17 @@ def _build_dq_rules(
     return rules
 
 
-def _dq_rule_id(model_name: str, rule_type: str, column: Optional[str]) -> str:
-    return f"{model_name}_{rule_type}" + (f"_{column}" if column else "")
+def _dq_rule_id(model_name: str, rule_type: str, column: Optional[str], taken: set) -> str:
+    """``<model>_<type>_<column>``, numbered from the second one on: a model may hold two tests
+    of one type on one column, and a rule's results are reported under its id. ``taken`` holds
+    the ids given so far, compared without case as a dbt test name is."""
+    base = rule_id = f"{model_name}_{rule_type}" + (f"_{column}" if column else "")
+    number = 1
+    while rule_id.lower() in taken:
+        number += 1
+        rule_id = f"{base}_{number}"
+    taken.add(rule_id.lower())
+    return rule_id
 
 
 _ISO_DURATION_RE = re.compile(r"^P(?!$)(\d+Y)?(\d+M)?(\d+W)?(\d+D)?(T(\d+H)?(\d+M)?(\d+S)?)?$")

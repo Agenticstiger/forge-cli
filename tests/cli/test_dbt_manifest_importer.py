@@ -1380,3 +1380,74 @@ def test_the_import_report_prints_bracketed_paths_literally(capsys):
     assert "exposes[orders].semantics" in out
     assert "[bold]2[/bold]" in out
     assert "[x]: fluidVersion 0.7.7" in out
+
+
+# ── Rule ids: one per imported test ─────────────────────────────────────
+
+
+def _manifest_with_tests(tmp_path: Path, column: str, tests: list) -> Path:
+    """The v12 fixture with ``tests`` as the only tests of ``stg_orders.<column>``, each a
+    ``(test name, namespace, kwargs, severity)``."""
+    manifest = json.loads((FIXTURES / "manifest_v12.json").read_text())
+    model = "model.jaffle_shop.stg_orders"
+    nodes = {k: v for k, v in manifest["nodes"].items() if v.get("resource_type") != "test"}
+    for number, (name, namespace, kwargs, severity) in enumerate(tests):
+        nodes[f"test.jaffle_shop.t{number}"] = {
+            "resource_type": "test",
+            "package_name": "jaffle_shop",
+            "name": f"t{number}",
+            "attached_node": model,
+            "column_name": column,
+            "config": {"enabled": True, "severity": severity},
+            "depends_on": {"macros": [], "nodes": [model]},
+            "test_metadata": {
+                "name": name,
+                "namespace": namespace,
+                "kwargs": {"column_name": column, **kwargs},
+            },
+        }
+    manifest["nodes"] = nodes
+    out = tmp_path / "manifest.json"
+    out.write_text(json.dumps(manifest))
+    return out
+
+
+def _imported_rules(path: Path) -> tuple:
+    contract, report = DbtManifestImporter().import_to_contract(str(path))
+    return _expose(contract, "stg_orders")["contract"].get("dq", {}).get("rules", []), report
+
+
+class TestImportedRuleIds:
+    def test_two_tests_of_one_type_on_one_column_get_two_ids(self, tmp_path: Path):
+        path = _manifest_with_tests(
+            tmp_path,
+            "status",
+            [
+                ("accepted_values", None, {"values": ["placed", "shipped"]}, "WARN"),
+                ("accepted_values", None, {"values": ["placed"]}, "ERROR"),
+                ("accepted_values", None, {"values": ["shipped"]}, "ERROR"),
+            ],
+        )
+
+        rules, _ = _imported_rules(path)
+
+        assert [r["id"] for r in rules] == [
+            "stg_orders_valid_values_status",
+            "stg_orders_valid_values_status_2",
+            "stg_orders_valid_values_status_3",
+        ]
+        assert [r["severity"] for r in rules] == ["warn", "error", "error"]
+
+    def test_a_number_never_meets_the_id_another_column_has(self):
+        from fluid_build.cli.import_workflow.dbt import ImportReport, _build_dq_rules
+
+        tests = [
+            {"name": "not_null", "column": column, "severity": "error"}
+            for column in ("code", "code_2", "code", "CODE")
+        ]
+
+        rules = _build_dq_rules("books", tests, ImportReport())
+
+        ids = [r["id"] for r in rules]
+        assert ids[:2] == ["books_completeness_code", "books_completeness_code_2"]
+        assert len({i.lower() for i in ids}) == 4

@@ -230,7 +230,12 @@ class TestRecencyWindow:
         not a hardcoded 1-day — and measures the column the rule selected."""
         contract = _contract(dq_rules=[_FRESHNESS_RULE])  # PT6H
         body = self._model_recency(_generate(contract))
-        assert body == {"field": "updated_at", "datepart": "hour", "interval": 6}
+        assert body == {
+            "field": "updated_at",
+            "datepart": "hour",
+            "interval": 6,
+            "config": {"severity": "warn"},
+        }
 
     def test_missing_window_falls_back_to_one_day(self):
         rule = {"id": "f", "type": "freshness", "selector": "updated_at"}
