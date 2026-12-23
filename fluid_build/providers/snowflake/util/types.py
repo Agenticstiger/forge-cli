@@ -47,6 +47,9 @@ _PARAMETERIZED_PREFIXES: FrozenSet[str] = frozenset(
     }
 )
 
+#: Those whose one parameter is a length, which may be written ``max``.
+_LENGTH_TYPES = frozenset({"varchar", "char", "character", "binary", "varbinary"})
+
 # Lowercased FLUID-canonical type → Snowflake DDL type. Mirrors
 # dbt-snowflake's adapter defaults for cross-tooling consistency.
 _TYPE_MAP: Dict[str, str] = {
@@ -91,6 +94,7 @@ def map_fluid_type_to_snowflake(fluid_type: str) -> str:
     - ``"integer"`` → ``"NUMBER(38,0)"``
     - ``"number"`` → ``"NUMBER(38,0)"`` (bare numeric default)
     - ``"decimal(18,4)"`` → ``"DECIMAL(18,4)"`` (parameter passthrough)
+    - ``"varchar(max)"`` → ``"VARCHAR"``
     - ``"timestamp_tz"`` → ``"TIMESTAMP_TZ"``
     - unknown type → ``"VARCHAR"`` (safe fallback)
 
@@ -118,6 +122,11 @@ def map_fluid_type_to_snowflake(fluid_type: str) -> str:
             # Anything after the closing paren (e.g. ``decimal(18) ; DROP …``)
             # is not part of a type and must not survive.
             raise SqlTypeError(f"Invalid parameterised SQL type: {fluid_type!r}")
+        if not payload.strip():
+            return map_fluid_type_to_snowflake(base_type)  # ``varchar()`` declares no parameter
+        if payload.strip().lower() == "max" and base_type in _LENGTH_TYPES:
+            # The longest there is, which Snowflake writes as the type without a length.
+            return "BINARY" if base_type in ("binary", "varbinary") else "VARCHAR"
         validate_sql_type_param_payload(payload)
         return raw_type.upper()
     return _TYPE_MAP.get(lower_type, "VARCHAR")

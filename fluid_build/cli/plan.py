@@ -1733,7 +1733,10 @@ def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger)
             with no_adc_lookup(), env_only_credentials():
                 # Not the sovereignty policy: plan asks it itself, or was told not to.
                 quiet = _quiet_logger()
-                emit_module(plugin, resolved, None, quiet, offline=True, check_placement=False)
+                _module, actions = emit_module(
+                    plugin, resolved, None, quiet, offline=True, check_placement=False
+                )
+        note_tasks_left_out_before(plugin, actions)
     except SparkPolicyError as exc:
         if exc.listable:
             # An operator allowlist the contract names something outside of: set where
@@ -1768,6 +1771,33 @@ def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger)
         if not unset or not _refused_whatever_the_environment(exc):
             raise
         skipped(unset, f"{type(exc).__name__}: {exc}")
+
+
+def note_tasks_left_out_before(plugin: Any, actions: List[Any]) -> None:
+    """Name each Snowflake task that an earlier release left out of the module and an apply now
+    creates: it starts by itself, and each run costs compute. Only for the Snowflake module: the
+    first expose's cloud plans, whatever cloud ``plugin`` builds for."""
+    if getattr(plugin, "name", None) != "snowflake" or not any(
+        isinstance(action, dict) and action.get("quoted_names") for action in actions
+    ):
+        return
+    from fluid_build._console import one_line
+    from fluid_build.providers.snowflake.plan.planner import tasks_left_out_before
+
+    _print_notes(
+        [
+            f"the Snowflake task {one_line(task)} is part of this plan. Earlier releases left it "
+            f"out without a word, because of the name {one_line(table)}. fluid apply creates "
+            "it if it does not exist yet, "
+            + (
+                "and it starts by itself: each run costs compute. Set enabled: false on the task "
+                "to create it suspended."
+                if starts
+                else "suspended, as enabled: false asks."
+            )
+            for task, table, starts in tasks_left_out_before(actions)
+        ]
+    )
 
 
 def _schedule_refused_as_written(exc: BaseException, contract: Dict[str, Any]) -> bool:

@@ -439,9 +439,9 @@ def native_actions(
     compare diffs them against the emitter's output. Returns ``[]`` when
     the native provider is not available (not installed, not allowed, no
     credentials); the emitter then falls back to the ``exposes[]``
-    data-plane only. A contract that cannot be planned for AWS raises
-    ``PlannerFailedError``: the refusals that read the plan would otherwise
-    have nothing to read.
+    data-plane only. A contract that cannot be planned for AWS, GCP or Snowflake
+    raises ``PlannerFailedError``: what the plan holds (a Snowflake task, a refusal)
+    would otherwise be left out without a word.
 
     Container-creation ops for containers the contract declares ``shared``
     are dropped here (RFC-packaging-modes.md file 8, "a plan that lists
@@ -460,9 +460,10 @@ def native_actions(
     it unset and resolves the account as before.
 
     ``target`` is the cloud the module is for (the IaC plugin's name). The first expose's
-    provider plans whatever ``--provider`` names, so on a multi-cloud contract the AWS
+    provider plans whatever ``--provider`` names, so on a multi-cloud contract one cloud's
     planner may fail while another cloud's module is asked for. That module takes nothing
-    from its plan, so the failure stops only a run for AWS, or one that names no target.
+    from its plan, so the failure stops only a run for the planner's cloud, or one that names
+    no target.
     """
     provider = None  # until the contract's provider is read
     planning = False
@@ -472,10 +473,11 @@ def native_actions(
         name, loc = resolve_provider_from_contract(contract)
         # The provider name as ``build_provider`` resolves it.
         provider = (name or os.getenv("FLUID_PROVIDER") or "").strip().lower().replace("-", "_")
-        if canonical_cloud(provider) == "aws":
-            # ``platform: glue`` (or ``athena``, ``s3``) is AWS to the emitter, so it is AWS to
-            # the planner and its refusals too; no provider is registered by that name.
-            name = provider = "aws"
+        if canonical_cloud(provider) in ("aws", "gcp"):
+            # ``platform: glue`` (or ``athena``, ``s3``) is AWS to the emitter, and ``bigquery``
+            # (or ``gcs``) GCP, so each is that cloud to the planner and its refusals too; no
+            # provider is registered by that name.
+            name = provider = canonical_cloud(provider)
         account = loc.get("project")
         if offline and provider == "aws" and not account and not os.getenv("AWS_ACCOUNT_ID"):
             account = UNSET_AWS_ACCOUNT
@@ -502,8 +504,9 @@ def native_actions(
             or _is_schedule_refusal(exc)
         ):
             raise
-        if target in (None, "aws") and _is_failed_aws_plan(contract, provider, planning, exc):
-            raise _planner_failed(contract, exc) from exc
+        cloud = _cloud_whose_plan_failed(contract, provider, planning, exc)
+        if cloud is not None and _needs_the_plan(contract, cloud, target):
+            raise _planner_failed(contract, cloud, exc) from exc
         logger.debug("shadow: native planner unavailable: %s", exc)
     return []
 
@@ -520,30 +523,75 @@ _NO_PROVIDER_EVENTS = frozenset(
 )
 
 
-def _is_failed_aws_plan(contract, provider: Optional[str], planning: bool, exc: Exception) -> bool:
-    """True when the AWS planner failed on the contract, so no plan was checked.
+#: The clouds whose planner a module needs, as the messages name them.
+_PLANNED_CLOUDS = {"aws": "AWS", "gcp": "GCP", "snowflake": "Snowflake"}
+
+
+#: What is missing without a plan, by cloud, for the message.
+_PLAN_HOLDS = {
+    "aws": "refuses was not checked",
+    "gcp": "refuses was not checked",
+    "snowflake": "adds to the module, such as a scheduled task, would be left out",
+}
+
+
+def _cloud_whose_plan_failed(
+    contract, provider: Optional[str], planning: bool, exc: Exception
+) -> Optional[str]:
+    """The cloud whose planner failed on the contract, so that nothing was planned, or ``None``.
 
     ``provider`` is the one that was planning, or ``None`` when the contract is too
     malformed to say; it is then the cloud of the first expose that names one, which is the
     one that would have planned. ``planning`` is True once the provider was built. Not a
     failure: a provider that is not installed or not allowed, an account that did not
-    resolve, and an unknown Iceberg catalog, which the emitter refuses itself with the field
-    and the remedy.
+    resolve, an unknown Iceberg catalog, which the emitter refuses itself with the field
+    and the remedy, and a GCP or Snowflake provider that could not be built (GCP without a
+    project): the module is then made from the exposes alone, as documented.
     """
     from fluid_build.providers._iceberg_catalog import UnknownIcebergCatalogError
     from fluid_build.providers._plan_validation import PlannerUnavailableError
 
-    if (first_bound_cloud(contract) if provider is None else provider) != "aws":
-        return False
+    cloud = first_bound_cloud(contract) if provider is None else provider
+    if cloud not in _PLANNED_CLOUDS:
+        return None
     if not planning and (
-        isinstance(exc, ImportError)
+        cloud != "aws"
+        or isinstance(exc, ImportError)
         or (isinstance(exc, CLIError) and exc.event in _NO_PROVIDER_EVENTS)
     ):
+        return None
+    if _in_cause_chain(exc, (PlannerUnavailableError, UnknownIcebergCatalogError)):
+        return None
+    return cloud
+
+
+def _needs_the_plan(contract, cloud: str, target: Optional[str]) -> bool:
+    """Whether a run for ``target`` (any cloud when ``None``) stops because ``cloud``'s planner
+    failed: not for another cloud's module, nor where the emitter refuses the contract itself."""
+    if target is None:
+        return True
+    return target == cloud and not _emitter_refuses(contract, cloud)
+
+
+def _emitter_refuses(contract, cloud: str) -> bool:
+    """Whether the GCP or Snowflake emitter refuses ``contract`` itself, without a plan. Its
+    refusal names the field and the remedy, so the caller, which emits next, is left to raise it.
+    The AWS planner's failure is reported first, as before."""
+    from fluid_build.iac import get_iac_plugin
+
+    plugin = get_iac_plugin(cloud) if cloud != "aws" else None
+    if plugin is None:
         return False
-    return not _in_cause_chain(exc, (PlannerUnavailableError, UnknownIcebergCatalogError))
+    try:
+        plugin.emit(contract, [])
+    except UnsupportedBindingError:
+        return True
+    except Exception:  # noqa: BLE001 - no refusal: the planner's failure is reported
+        return False
+    return False
 
 
-def _planner_failed(contract, exc: Exception) -> Exception:
+def _planner_failed(contract, cloud: str, exc: Exception) -> Exception:
     """The error that stops the command: the product, and what to change.
 
     The error's own text is not repeated, since it can quote a contract value; its class is.
@@ -552,19 +600,25 @@ def _planner_failed(contract, exc: Exception) -> Exception:
     """
     from fluid_build.providers._plan_validation import PlannerFailedError
 
-    cause = exc.__cause__ or exc  # AwsProvider.plan wraps what its planner raised
+    name = _PLANNED_CLOUDS[cloud]
+    cause = exc.__cause__ or exc  # the provider's plan() wraps what its planner raised
     product = contract.get("id")
-    if not product:
+    shown = f"product {excerpt(str(product))}" if product else "a product without an `id`"
+    if not product and cloud != "snowflake":  # the Snowflake planner names nothing from it
         return PlannerFailedError(
-            "the contract has no `id`, which the AWS planner names resources from, so nothing "
-            "was planned or checked. Add an `id` to the contract."
+            f"the contract has no `id`, which the {name} planner names resources from, so "
+            "nothing was planned or checked. Add an `id` to the contract."
         )
     return PlannerFailedError(
-        f"product {excerpt(str(product))} could not be planned for AWS "
-        f"({type(cause).__name__}), so what the AWS planner refuses was not checked. Usually a "
-        "field holds a list where the schema takes one value or a mapping: run `fluid validate "
-        "<contract>` and correct the fields it names. If it names none, report this as a "
-        "forge-cli bug."
+        f"{shown} could not be planned for {name} "
+        f"({type(cause).__name__}), so what the {name} planner {_PLAN_HOLDS[cloud]}. "
+        + (
+            "Usually a field holds a list where the schema takes one value or a mapping: run "
+            if cloud == "aws"
+            else "Run "
+        )
+        + "`fluid validate <contract>` and correct the fields it names. If it names none, report "
+        "this as a forge-cli bug."
     )
 
 

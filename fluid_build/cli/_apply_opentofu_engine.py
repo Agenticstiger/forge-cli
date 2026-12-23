@@ -500,6 +500,9 @@ def _open_engine(
         report=report,
     )
     eng.emit(logger, check_placement=check_placement)
+    from .plan import note_tasks_left_out_before  # plan imports this module
+
+    note_tasks_left_out_before(plugin, eng.actions)
     _refuse_unsupported_host(eng)
     # The provider version and checksums `tofu init` must accept, for a plugin
     # that ships a committed lock (iac/module.py::dependency_lock).

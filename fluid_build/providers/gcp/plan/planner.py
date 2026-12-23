@@ -14,10 +14,22 @@ from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
 from fluid_build.providers._planner_base import BasePlanner
+from fluid_build.providers._sql_safety import quote_identifier_for
 from fluid_build.util.contract import is_externally_run_build
 
 from ..util.logging import format_event
 from ..util.names import normalize_bucket_name, normalize_dataset_name, validated_bq_fqn
+
+
+def _bq_fqn_sql(project: str, dataset: str, table: str) -> str:
+    """``project.dataset.table`` as SQL text: :func:`validated_bq_fqn`'s form for the names that
+    BigQuery documents, and for any other (``YOUR_PROJECT``, a dataset with a hyphen) each part
+    quoted, since the module is built with it as it is written."""
+    try:
+        return validated_bq_fqn(project, dataset, table)
+    except ValueError:
+        parts = (project, dataset, table)
+        return ".".join(quote_identifier_for("bigquery", str(part)) for part in parts)
 
 
 class GcpPlanner(BasePlanner):
@@ -503,16 +515,15 @@ def _bq_build_for_target(
         if upper_head.startswith(kw):
             return {"sql": sql_text}
     body = sql_text.rstrip().rstrip(";")
-    # Validate every component of the FQN before it lands in DML or in the
-    # destination a query job is given.
-    fqn = validated_bq_fqn(proj, dataset, table)
     if is_destructive:
+        # Every component is validated before a query job is given it as its destination.
+        validated_bq_fqn(proj, dataset, table)
         return {
             "sql": body,
             "destination": {"project": proj, "dataset": dataset, "table": table},
             **_REPLACE_ROWS_DISPOSITIONS,
         }
-    return {"sql": f"INSERT INTO {fqn}\n{body}"}
+    return {"sql": f"INSERT INTO {_bq_fqn_sql(proj, dataset, table)}\n{body}"}
 
 
 #: How long a pre-replace table snapshot is kept. The copy it replaces had no

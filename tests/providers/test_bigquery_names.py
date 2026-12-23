@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict
 
@@ -242,7 +243,7 @@ def test_a_refused_name_reaches_no_statement(table):
     contract = _contract(PROJECT, "loans")
     contract["exposes"][0]["binding"]["location"]["table"] = table
     with pytest.raises(ValueError, match="Invalid BigQuery table name"):
-        plan_actions(contract, PROJECT, "europe-west1", logging.getLogger("t"))
+        plan_actions(contract, PROJECT, "europe-west1", logging.getLogger("t"), mode="replace")
     if isinstance(table, str):
         with pytest.raises(ValueError):
             bigquery_validation._build_bq_table_ref(f"{PROJECT}.library.{table}", None)
@@ -250,6 +251,22 @@ def test_a_refused_name_reaches_no_statement(table):
     snapshot = {"backup_name": "b", "location": {**location, "backup_table": "b"}}
     with pytest.raises(CLIError, match="rollback_bigquery_invalid_identifier"):
         rollback._restore_bigquery(snapshot, dry_run=True)
+
+
+@pytest.mark.parametrize("table", WRITTEN.values(), ids=WRITTEN)
+def test_the_additive_plan_quotes_a_refused_name(table):
+    """The module is built with such a name, and a planner that fails stops the command. So the
+    planner's SQL holds the name between backticks that nothing in it can close."""
+    contract = _contract(PROJECT, "loans")
+    contract["exposes"][0]["binding"]["location"]["table"] = table
+    try:
+        actions = plan_actions(contract, PROJECT, "europe-west1", logging.getLogger("t"))
+    except ValueError:
+        assert any(unicodedata.category(char) == "Cc" for char in str(table))
+        return
+    (build,) = [action for action in actions if action.get("phase") == "build"]
+    quoted = str(table).replace("\\", "\\\\").replace("`", "\\`")
+    assert build["sql"] == f"INSERT INTO `{PROJECT}`.`library`.`{quoted}`\nSELECT 'a' AS loan_id"
 
 
 @pytest.mark.parametrize(

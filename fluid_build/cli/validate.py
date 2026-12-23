@@ -1033,6 +1033,32 @@ def _check_aws_plan(validation_result: ValidationResult, contract: Mapping[str, 
     _add_findings(validation_result, contract, "contract_governance", errors, anchor="exposes")
 
 
+def _check_other_planners(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
+    """Whether the GCP or the Snowflake planner can plan the contract, offline: ``fluid generate
+    iac`` and ``fluid apply`` stop where it cannot (``generate_iac.native_actions``). Asked only of
+    a contract without an error so far: such an error names its field, and may be the cause."""
+    if validation_result.errors:
+        return
+    from fluid_build.iac.governance_validation import check_planner
+
+    for cloud, name in (("gcp", "GCP"), ("snowflake", "Snowflake")):
+        try:
+            check_planner(contract, cloud)
+        except Exception as exc:  # noqa: BLE001 - reported, never skipped
+            _add_findings(
+                validation_result,
+                contract,
+                "contract_check_failed",
+                [
+                    f"The {name} planner stopped with {type(exc).__name__}, so `fluid generate iac` "
+                    f"and `fluid apply` would stop for {name}, and the contract is not reported "
+                    "valid."
+                ],
+                anchor="exposes",
+                fix="Report it as a forge-cli bug, with the contract if you can share it.",
+            )
+
+
 def _run_contract_rules(
     contract: dict,
     target_version: Optional[SchemaVersion],
@@ -1384,6 +1410,7 @@ def _run_contract_rules(
                 )
 
         _check_aws_plan(validation_result, contract)
+        _check_other_planners(validation_result, contract)
 
         # --- Compute classes: the policy file a computeClass names -----------
         # A contract that names no class reads no file. A class needs fluid.compute.yaml at
