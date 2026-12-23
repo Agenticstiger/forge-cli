@@ -13,6 +13,7 @@
   `fluid apply`, its dry run and `fluid plan --tofu` first plan the data source that holds the
   account and region checks, and stop there. A region that does not match, like an account, is
   now refused before any refusal to take over an existing object.
+- An apply of a saved plan plans these checks again before it applies anything.
 - A plan that fails the account check reports only that, whatever else failed: `tofu`'s own
   output of the failure holds the account the session is in, so it is not shown, by `fluid apply`,
   `fluid plan --tofu` or the refresh plan of `fluid diff`.

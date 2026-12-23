@@ -17,8 +17,9 @@ https://docs.snowflake.com/en/user-guide/admin-account-identifier):
   reads (``snowflake_region.py``): ``CURRENT_ACCOUNT()``, which is the locator, and
   ``CURRENT_REGION()``. A postcondition fails the plan when the locator differs, or, when the
   declared account has a region, the account is in another region of that cloud.
-  ``tofu plan`` reads a data source before it changes anything, so ``fluid apply``, its dry run,
-  its saved plan and a module run by hand all stop there.
+  ``tofu plan`` reads a data source before it changes anything, so ``fluid apply``, its dry run
+  and a module run by hand all stop there. For an apply of a saved plan the engine plans this
+  data source before it applies.
 * **An organization-account name** (``shelforg-main``, also written
   ``shelforg-main.snowflakecomputing.com``). The data source does not return the organization
   or the account name, so the module cannot compare it. :func:`check_session` compares it,

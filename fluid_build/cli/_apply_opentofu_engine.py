@@ -16,8 +16,8 @@ The proof gate splits that in two. ``fluid plan --tofu`` runs everything up
 to ``tofu plan -out`` and keeps the saved plan next to ``plan.json``, whose
 ``planDigest`` covers its sha256 (:func:`plan_with_opentofu`). ``fluid apply``
 of that ``plan.json`` checks the digest and runs ``tofu apply`` of exactly that
-file, with no plan of its own (:func:`_apply_bound_plan`); OpenTofu refuses it
-if the state changed since.
+file, with no plan of its own but the plugin's checks of the session
+(:func:`_apply_bound_plan`); OpenTofu refuses it if the state changed since.
 """
 
 from __future__ import annotations
@@ -1535,8 +1535,9 @@ def _apply_bound_plan(
     """``fluid apply plan.json`` for a plan from ``fluid plan --tofu``: ``tofu apply`` of
     the saved plan it binds, with no plan of its own.
 
-    The checks before a plan ran when it was made, and its imports are in it. What
-    runs here reads the saved plan: the data-loss gate (the apply's
+    The checks before a plan ran when it was made, and its imports are in it; only
+    the plugin's checks of the session are planned again (:func:`_check_session`).
+    What runs here otherwise reads the saved plan: the data-loss gate (the apply's
     ``--allow-data-loss`` decides), the plugin's notices, and what the cloud keeps
     outside OpenTofu. OpenTofu itself refuses a plan whose state has changed since.
     """
@@ -1546,6 +1547,9 @@ def _apply_bound_plan(
     # Before the plan is written beside a state that is not this contract's. A state that moves
     # below is asked about by the move itself.
     _state_owner.check_state(eng.target, eng.env)
+    # An apply of a saved plan checks the declared account and region against this run's
+    # settings, which may not be the plan's.
+    _check_session(eng.plugin, eng.contract, eng.workdir, eng.env)
     plan_path = Path(eng.workdir) / _WORKDIR_PLAN
     _write_private(plan_path, saved)
     shown = runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
@@ -3620,7 +3624,7 @@ def _adopt_existing(
     exist and the plan would then show its replacement as a plain create.
 
     Before the first import, the plugin's checks of the session run
-    (:func:`_check_session_before_import`).
+    (:func:`_check_session`).
 
     Each import is appended to ``held``, which the caller hands back when the run
     does not apply (:func:`_imports_kept_only_by_an_apply`). Returns what it imported,
@@ -3634,7 +3638,7 @@ def _adopt_existing(
     in_state = set(runner.tofu_state_list(workdir, env=env))
     pending = [block for block in candidates if block.to not in in_state]
     if pending:
-        _check_session_before_import(plugin, contract, workdir, env)
+        _check_session(plugin, contract, workdir, env)
     adopted: List[Any] = []
     for block in pending:
         import_id = _import_id(block, workdir, env)
@@ -3661,16 +3665,18 @@ def _adopt_existing(
     return adopted
 
 
-def _check_session_before_import(
+def _check_session(
     plugin: Any, contract: Mapping[str, Any], workdir: str, env: Mapping[str, str]
 ) -> None:
-    """Fail on the module's checks of the session before anything is imported.
+    """Fail on the module's checks of the session before anything is imported, or before a
+    saved plan is applied.
 
     ``tofu import`` reports a data source's failed postcondition as a warning and goes on, so a
     session on another account would take over an object that is not the contract's, or have
-    the run say the object needs a flag or a comment. ``tofu plan`` fails on it. Optional plugin
-    capability ``session_check_targets(contract)``: the data sources that hold those checks.
-    The failure is reported as the plan's (:func:`_plan_failure`).
+    the run say the object needs a flag or a comment. An apply of a saved plan checks the
+    session against this run's settings, which may not be the plan's. ``tofu plan`` fails on
+    the check. Optional plugin capability ``session_check_targets(contract)``: the data sources
+    that hold those checks. The failure is reported as the plan's (:func:`_plan_failure`).
     """
     targets_of = getattr(plugin, "session_check_targets", None)
     if not callable(targets_of):

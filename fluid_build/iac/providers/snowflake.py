@@ -604,7 +604,7 @@ class SnowflakeIacPlugin:
     def session_check_targets(self, contract: Mapping[str, Any]) -> List[str]:
         """The data sources whose postconditions check the session's account and region
         (:meth:`emit_data`). The engine plans them before it imports anything, as
-        ``tofu import`` only warns when one fails."""
+        ``tofu import`` only warns when one fails, and before it applies a saved plan."""
         from . import snowflake_account
         from .snowflake_region import emit_account_data, merge_data
 

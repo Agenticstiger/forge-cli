@@ -22,6 +22,7 @@ import pytest
 
 from fluid_build.cli import _apply_opentofu_engine as engine
 from fluid_build.cli._common import CLIError
+from fluid_build.forge.core.plan_digest import TOFU_PLAN_FIELD, inject_digests
 from fluid_build.iac import build_module, runner
 from fluid_build.iac.providers.snowflake import SnowflakeIacPlugin
 
@@ -289,7 +290,142 @@ def test_only_snowflake_has_checks_to_run_first(monkeypatch):
         raise AssertionError("tofu ran")
 
     monkeypatch.setattr(engine.runner, "tofu_plan_check", never)
-    engine._check_session_before_import(object(), CONTRACT, "", {})
+    engine._check_session(object(), CONTRACT, "", {})
+
+
+def _saved_plan(contract: Dict[str, Any], tofu: Dict[str, Any], tmp_path: Path) -> Path:
+    """The plan.json ``fluid plan --tofu`` writes for ``contract`` when nothing is there yet."""
+    tofu["exists"] = set()
+    tofu["shown"] = {"resource_changes": []}
+    out = tmp_path / "out" / "plan.json"
+    record = engine.plan_with_opentofu(_args(tmp_path, contract=contract), _LOG, contract, str(out))
+    plan = {"contract": contract, "actions": [], TOFU_PLAN_FIELD: record}
+    out.write_text(json.dumps(inject_digests(plan)), encoding="utf-8")
+    return out
+
+
+def _apply_saved(out: Path, tmp_path: Path, **over: Any) -> int:
+    args = _args(tmp_path, contract=str(out), no_verify_plan_binding=False, **over)
+    return engine.apply_via_opentofu(args, _LOG)
+
+
+def _files(folder: Path) -> Dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in sorted(folder.iterdir()) if path.is_file()}
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["apply", "dry-run"])
+@pytest.mark.parametrize(
+    "location, kind",
+    [(_ACCOUNT, "snowflake-account"), (_REGION, "snowflake-region")],
+    ids=["account", "region"],
+)
+def test_a_saved_plan_is_checked_again_before_anything_is_applied(
+    location, kind, dry_run, tofu, check_plan, tmp_path
+):
+    """An apply of a saved plan plans the check first: the refusal is the plan's, and the saved
+    plan stays as it was."""
+    contract = _contract(**location)
+    out = _saved_plan(contract, tofu, tmp_path)
+    check_plan["calls"].clear()  # the plan itself checks before it looks up what to import
+    saved = _files(out.parent)
+    (messages,) = _checked_sources(contract).values()
+    check_plan["result"] = _failed(messages[0])
+
+    with pytest.raises(CLIError) as raised:
+        _apply_saved(out, tmp_path, dry_run=dry_run)
+
+    assert raised.value.event == "opentofu_plan_failed", raised.value.context
+    assert raised.value.context["kind"] == kind
+    assert tofu["apply"] == 0
+    ((targets, _),) = check_plan["calls"]
+    assert targets == sorted(_checked_sources(contract))
+    assert _files(out.parent) == saved
+
+
+@pytest.mark.parametrize("wrong", [True, False], ids=["wrong-session", "right-session"])
+def test_a_wrong_session_stops_a_saved_plan_before_the_workdir_and_the_state(
+    wrong, tofu, check_plan, monkeypatch, tmp_path
+):
+    """On the wrong session the saved plan is not written into the work folder and no state is
+    moved; on the right one both happen."""
+    contract = _contract(**_ACCOUNT)
+    out = _saved_plan(contract, tofu, tmp_path)
+    if wrong:
+        (messages,) = _checked_sources(contract).values()
+        check_plan["result"] = _failed(messages[0])
+    done: List[str] = []
+    write, move = engine._write_private, engine.reconcile_state_key
+
+    def written(path: Path, data: bytes) -> None:
+        if path.name == engine._WORKDIR_PLAN:
+            done.append("plan written")
+        write(path, data)
+
+    def moved(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("migrate"):
+            done.append("state move")
+        return move(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "_write_private", written)
+    monkeypatch.setattr(engine, "reconcile_state_key", moved)
+
+    if wrong:
+        with pytest.raises(CLIError):
+            _apply_saved(out, tmp_path)
+        assert done == []
+    else:
+        assert _apply_saved(out, tmp_path) == 0
+        assert done == ["plan written", "state move"]
+
+
+def test_a_refused_saved_plan_shows_no_account_of_the_session(tofu, check_plan, tmp_path):
+    contract = _contract(**_ACCOUNT, **_REGION)
+    out = _saved_plan(contract, tofu, tmp_path)
+    (messages,) = _checked_sources(contract).values()
+    check_plan["result"] = _both_failed(messages)
+
+    with pytest.raises(CLIError) as raised:
+        _apply_saved(out, tmp_path)
+
+    assert raised.value.context["kind"] == "snowflake-account"
+    assert "DEVLOC99" not in json.dumps(raised.value.context)
+    assert tofu["apply"] == 0
+
+
+def test_a_saved_plan_is_applied_after_its_checks_pass(commands, tofu, check_plan, tmp_path):
+    contract = _contract(**_ACCOUNT)
+    out = _saved_plan(contract, tofu, tmp_path)
+    commands.clear()
+    check_plan["calls"].clear()
+
+    assert _apply_saved(out, tmp_path) == 0
+
+    assert commands.index("tofu_plan_check") < commands.index("tofu_apply")
+    assert len(check_plan["calls"]) == 1 and tofu["apply"] == 1
+
+
+@pytest.mark.parametrize(
+    "location", [{}, {"account": "shelforg-main"}], ids=["none", "organization-account"]
+)
+def test_a_saved_plan_with_no_check_keeps_the_same_tofu_commands(
+    location, commands, tofu, monkeypatch, tmp_path
+):
+    # No profile of this machine names an account to compare with the declared one.
+    monkeypatch.setenv("SNOWFLAKE_CONFIG_PATH", str(tmp_path / "no-profile"))
+    for name in ("SNOWFLAKE_ORGANIZATION_NAME", "SNOWFLAKE_ACCOUNT_NAME", "SNOWFLAKE_ACCOUNT"):
+        monkeypatch.delenv(name, raising=False)
+    contract = _contract(**location)
+    out = _saved_plan(contract, tofu, tmp_path)
+    commands.clear()
+    assert _apply_saved(out, tmp_path) == 0
+    with_hook = list(commands)
+    commands.clear()
+    monkeypatch.delattr(SnowflakeIacPlugin, "session_check_targets")
+
+    assert _apply_saved(out, tmp_path) == 0
+
+    assert commands == with_hook
+    assert "tofu_plan_check" not in commands and "tofu_apply" in commands
 
 
 def test_the_check_plan_writes_no_plan_and_no_state(tofu_binary, tmp_path):
