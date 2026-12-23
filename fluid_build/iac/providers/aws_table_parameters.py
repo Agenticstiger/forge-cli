@@ -14,6 +14,8 @@ to reach the live table, and OpenTofu has no way to ignore every key but some. S
 * a live parameter neither names would be removed by the plan, so the engine asks which
   those are (:func:`unwritten_parameters`) and plans again leaving them alone
   (``cli/_apply_kept_parameters.py``);
+* where the contract declares no projection, a live one is among those parameters, unless
+  forge can have written it (:func:`_someone_elses_projection`);
 * a projection change that is not proven to be a widening can hide rows, and is a line for
   the data-loss gate (:func:`projection_changes`).
 """
@@ -26,7 +28,12 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 from fluid_build.util.excerpt import excerpt
 
 from ..table_hold import TableHold
-from .aws_layout import glue_table_updates
+from .aws_layout import (
+    glue_table_updates,
+    partition_trigger,
+    plan_partition_keys,
+    projection_can_be_written,
+)
 
 #: The table parameters that hold the Athena partition projection.
 PROJECTION_PREFIX = "projection."
@@ -96,13 +103,20 @@ def _updates(plan: Mapping[str, Any]) -> Iterable[Tuple[str, str, Dict[str, Any]
 
 def unwritten_parameters(plan: Mapping[str, Any]) -> Dict[str, TableHold]:
     """``{address: hold}`` for each Glue table whose in-place update would remove live
-    parameters the module does not write, the projection's aside: someone or something else
-    set them. The hold's ``attributes`` are their ``ignore_changes`` entries, and its
-    ``drift`` their names."""
+    parameters the module does not write: someone or something else set them. The
+    projection's are among them only where :func:`_someone_elses_projection` says so. The
+    hold's ``attributes`` are their ``ignore_changes`` entries, and its ``drift`` their
+    names."""
     found: Dict[str, TableHold] = {}
-    for address, table, before, after in _updates(plan):
+    for address, table, was, now in glue_table_updates(plan):
+        if not (isinstance(was, Mapping) and isinstance(now, Mapping)):
+            continue
+        before, after = was.get("parameters") or {}, now.get("parameters") or {}
+        theirs = _someone_elses_projection(plan, address, was, after)
         names = sorted(
-            key for key in before if key not in after and not key.startswith(PROJECTION_PREFIX)
+            key
+            for key in before
+            if key not in after and (theirs or not key.startswith(PROJECTION_PREFIX))
         )
         if names:
             found[address] = TableHold(
@@ -112,6 +126,50 @@ def unwritten_parameters(plan: Mapping[str, Any]) -> Dict[str, TableHold]:
                 why="the contract does not write these parameters",
             )
     return found
+
+
+def _someone_elses_projection(
+    plan: Mapping[str, Any], address: str, table: Mapping[str, Any], after: Mapping[str, Any]
+) -> bool:
+    """Is the live projection one to keep, of a ``table`` whose contract declares none
+    (``after`` holds none)? A contract that declares one decides it.
+
+    Forge counts as the writer when the table's layout trigger records a projection of keys
+    with the same names as the table's, and the live one is one forge could write for them.
+    Through 0.53.0 a change of the projection updated the record and made the table again.
+    Since then the trigger ignores it, so the record stays as it was, also when a change of
+    the keys makes the table again.
+
+    Two cases are therefore judged wrongly. One that forge wrote is kept when the trigger
+    records none for these keys: Athena goes on reading the partitions it projects, but not
+    those of new values, registered or not. One set by hand waits for the gate, and the flag
+    removes it, when the trigger records one and forge could have written it."""
+    if any(key.startswith(PROJECTION_PREFIX) for key in after):
+        return False
+    parameters = table.get("parameters") or {}
+    live = {k: str(v) for k, v in parameters.items() if k.startswith(PROJECTION_PREFIX)}
+    keys = dict(plan_partition_keys(table) or [])
+    columns, recorded = _by_column(live), _by_column(_recorded_projection(plan, address))
+    written = (
+        bool(keys)
+        and set(recorded) == set(columns) == set(keys)
+        and live.get(_ENABLED) == "true"
+        and all(projection_can_be_written(keys[name], found) for name, found in columns.items())
+    )
+    return bool(live) and not written
+
+
+def _recorded_projection(plan: Mapping[str, Any], address: str) -> Mapping[str, Any]:
+    """The projection the layout trigger of the Glue table at ``address`` holds in the
+    state, ``{}`` when it holds none."""
+    trigger = f"terraform_data.{partition_trigger(address.partition('.')[2])}"
+    for change in plan.get("resource_changes") or []:
+        if isinstance(change, Mapping) and change.get("address") == trigger:
+            before = (change.get("change") or {}).get("before") or {}
+            held = before.get("input")
+            recorded = held.get("projection") if isinstance(held, Mapping) else None
+            return recorded if isinstance(recorded, Mapping) else {}
+    return {}
 
 
 # ── the data-loss gate ───────────────────────────────────────────────────
@@ -138,7 +196,8 @@ def _narrowed(before: Mapping[str, Any], after: Mapping[str, Any]) -> List[str]:
     if was and not now:
         return [
             "Athena partition projection is turned off; Athena then reads only the partitions "
-            "registered in Glue, so rows whose partitions are not registered are not read"
+            "registered in Glue, so rows whose partitions are not registered are not read. To "
+            "keep it, declare the values of every key in the contract, with required: true"
         ]
     if now and not was:
         return [
