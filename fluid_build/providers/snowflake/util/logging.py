@@ -17,6 +17,7 @@ from typing import Any, Dict, List
 from fluid_build.observability.secret_redactor import (
     _redact_secret_text,
     apply_layer_patterns,
+    is_password_entry,
     is_sensitive_key_name,
     json_member_pattern,
     redact_through_terminal_readings,
@@ -262,7 +263,7 @@ def redact_dict(data: Dict[str, Any], max_depth: int = 10) -> Dict[str, Any]:
 
     for key, value in data.items():
         # Check if key indicates sensitive data
-        if _is_sensitive_dict_key(key):
+        if _is_sensitive_dict_key(key) or is_password_entry(key, value):
             redacted[key] = "[REDACTED]"
         elif isinstance(value, dict):
             redacted[key] = redact_dict(value, max_depth - 1)

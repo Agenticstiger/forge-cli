@@ -15,6 +15,7 @@ from typing import Any, Dict, List
 from fluid_build.observability.secret_redactor import (
     _redact_secret_text,
     apply_layer_patterns,
+    is_password_entry,
     is_sensitive_key_name,
     json_member_pattern,
     redact_through_terminal_readings,
@@ -112,7 +113,11 @@ def redact_dict(data: Dict[str, Any], max_depth: int = 10) -> Dict[str, Any]:
         # to the global single-source-of-truth predicate so dotted/hyphenated
         # credential keys (e.g. s3.secret-access-key) are masked symmetrically
         # with every other redaction layer.
-        if isinstance(key, str) and (key.lower() in SENSITIVE_KEYS or is_sensitive_key_name(key)):
+        if isinstance(key, str) and (
+            key.lower() in SENSITIVE_KEYS
+            or is_sensitive_key_name(key)
+            or is_password_entry(key, value)
+        ):
             redacted[key] = "[REDACTED]"
         elif isinstance(value, dict):
             redacted[key] = redact_dict(value, max_depth - 1)

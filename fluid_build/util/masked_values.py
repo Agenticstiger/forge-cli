@@ -242,6 +242,8 @@ def _walk(value: Any, mask: Mask, name: Optional[str] = None) -> Any:
 
 
 def _walk_mapping(value: Dict[Any, Any], mask: Mask) -> Dict[Any, Any]:
+    from fluid_build.observability.secret_redactor import is_password_entry
+
     out: Dict[Any, Any] = {}
     # The next suffix to try for each masked key, so many keys that mask alike cost linear
     # time rather than a search from " (2)" each.
@@ -259,11 +261,13 @@ def _walk_mapping(value: Dict[Any, Any], mask: Mask) -> Dict[Any, Any]:
         if _is_credential_field(key, item):
             out[shown] = _MARKER
             continue
-        if isinstance(item, (list, tuple)) and _is_credential_key(key):
+        if isinstance(item, (list, tuple)) and (
+            _is_credential_key(key) or is_password_entry(key, item)
+        ):
             # A list of strings under a credential key holds credentials: each string is masked,
             # the other items are walked as they are elsewhere.
             items = [
-                _MARKER if _is_credential_value(entry) else _walk(entry, mask, key)
+                _MARKER if _is_credential_field(key, entry) else _walk(entry, mask, key)
                 for entry in item
             ]
             out[shown] = items if isinstance(item, list) else tuple(items)
@@ -289,7 +293,11 @@ def _is_credential_field(key: Any, value: Any) -> bool:
     empty string and a mapping or a list (which is walked) are not, and neither is a field that
     names a thing reports are joined on.
     """
-    return _is_credential_value(value) and _is_credential_key(key)
+    from fluid_build.observability.secret_redactor import is_password_entry
+
+    return _is_credential_value(value) and (
+        _is_credential_key(key) or is_password_entry(key, value)
+    )
 
 
 def _is_credential_key(key: Any) -> bool:

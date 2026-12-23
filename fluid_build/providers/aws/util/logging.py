@@ -10,6 +10,7 @@ from typing import Any, Dict
 
 from fluid_build.observability.secret_redactor import (
     _redact_secret_text,
+    is_password_entry,
     is_sensitive_key_name,
     redact_through_terminal_readings,
 )
@@ -87,8 +88,10 @@ def redact_dict(data: Dict[str, Any]) -> Dict[str, Any]:
     for key, value in data.items():
         key_lower = str(key).lower()
         # this logger's own key list, and the shared predicate every layer reads
-        if any(sensitive in key_lower for sensitive in sensitive_keys) or is_sensitive_key_name(
-            str(key)
+        if (
+            any(sensitive in key_lower for sensitive in sensitive_keys)
+            or is_sensitive_key_name(str(key))
+            or is_password_entry(key, value)
         ):
             redacted[key] = _PLACEHOLDER
         else:
