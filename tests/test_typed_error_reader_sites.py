@@ -449,21 +449,19 @@ def test_a_reference_clause_keeps_plain_text_as_before():
 
 
 def test_a_declared_path_refusal_spells_the_text_of_a_sandbox_error(monkeypatch):
-    from fluid_build.cli.verify import _declared_not_inside
     from fluid_build.providers import _duckdb_sandbox
-    from fluid_build.providers._duckdb_sandbox import DuckDBSandboxError
+    from fluid_build.providers._duckdb_sandbox import DuckDBSandboxError, declared_output
 
     monkeypatch.setattr(_duckdb_sandbox, "confine_declared", _raiser(_hostile(DuckDBSandboxError)))
-    _clean(_declared_not_inside("orders.csv", ["/project"]))
+    _clean(declared_output("orders.csv", within=["/project"])[1])
 
 
 def test_a_declared_path_refusal_keeps_plain_text_as_before(monkeypatch):
-    from fluid_build.cli.verify import _declared_not_inside
     from fluid_build.providers import _duckdb_sandbox
-    from fluid_build.providers._duckdb_sandbox import DuckDBSandboxError
+    from fluid_build.providers._duckdb_sandbox import DuckDBSandboxError, declared_output
 
     monkeypatch.setattr(_duckdb_sandbox, "confine_declared", _raiser(_plain(DuckDBSandboxError)))
-    assert _declared_not_inside("orders.csv", ["/project"]) == "the orders table"
+    assert declared_output("orders.csv", within=["/project"]) == (None, "the orders table")
 
 
 def _import_reason(monkeypatch, error):

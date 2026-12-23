@@ -681,13 +681,22 @@ def _inspect_local(
     # a file under the contract directory with the template still in its name,
     # which never exists, so every such target was "to be created" and the drift
     # gate passed without reading it.
+    from fluid_build.providers._duckdb_sandbox import declaration_roots, declared_output
+
     path = Path(str(resolved))
     base.target = str(path)
-    if not path.exists():
+    # Asked before anything looks whether a file is there, as ``fluid verify`` asks it.
+    checked, refused = declared_output(str(resolved), within=declaration_roots(contract_dir))
+    if checked is None:
+        base.status = ERROR
+        base.detail = refused
+        return base
+    file = Path(checked)
+    if not file.exists():
         base.status = ABSENT
         base.detail = "target does not exist yet; apply will create it"
         return base
-    if not path.is_file():
+    if not file.is_file():
         base.status = NOT_CHECKED
         base.detail = "the path is not a single file; a directory of files is not inspected"
         return base
@@ -697,7 +706,7 @@ def _inspect_local(
         schema_name = str(loc.get("schema") or "main")
         table = str(loc["table"])
         base.target = f"{path} ({schema_name}.{table})"
-        if not _duckdb_table_exists(path, schema_name, table):
+        if not _duckdb_table_exists(file, schema_name, table):
             base.status = ABSENT
             base.detail = "the database file holds no such table yet; apply will create it"
             return base

@@ -240,12 +240,13 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
+    Sequence,
     Set,
     Tuple,
     Union,
 )
 
-from fluid_build._errors import FluidUserError, doc_url, user_error_text
+from fluid_build._errors import FluidUserError, doc_url, spell, user_error_text
 from fluid_build.util.location_scheme import lower_scheme
 
 from ._duckdb_compat import first_row, storage_compat_config
@@ -745,6 +746,29 @@ def declared_within(location: PathLike, *, within: Iterable[Optional[PathLike]])
     except (DuckDBSandboxError, OSError, ValueError):
         return False
     return True
+
+
+def declared_output(location: str, *, within: Sequence[Any]) -> Tuple[Optional[str], Optional[str]]:
+    """``(file, None)`` for a local output a contract declares, or ``(None, why)`` it is not read.
+
+    ``file`` is the path :func:`confine_declared` checked, the one to open. ``why`` names
+    ``location`` and says nothing about what is there: a file beyond the roots reads alike
+    whether it exists or not. Ask before anything looks whether ``location`` is there.
+    """
+    try:
+        return confine_declared(location, within=within), None
+    except DuckDBSandboxError as refusal:
+        if any(within) or operator_allowed_dirs():
+            return None, spell(refusal.what)
+        # A contract directly in $HOME or a temp directory is not a root, so no
+        # directory is allowed for its outputs: say that, not a list of roots.
+        return None, (
+            f"The contract declares {location!r}, but its directory is not one an output "
+            "may be read from (a home or temp directory itself). Move the contract into a "
+            f"project folder, or set {OPERATOR_DIRS_ENV}."
+        )
+    except (OSError, ValueError, RuntimeError):
+        return None, f"The contract declares {location!r}, which cannot be read as a path."
 
 
 def declaration_roots(contract_dir: PathLike) -> list:
@@ -3350,6 +3374,7 @@ __all__ = [
     "broad_root_reason",
     "confine_connection_sql",
     "confine_declared",
+    "declared_output",
     "confine_sql_paths",
     "copy_tmp_path",
     "copy_tmp_paths",

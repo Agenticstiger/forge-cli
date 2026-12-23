@@ -1498,36 +1498,6 @@ def _declaration_roots(anchor_dir: Optional[Path]) -> List[Any]:
     return declaration_roots(anchor_dir if anchor_dir is not None else Path.cwd())
 
 
-def _declared_not_inside(location: str, within: Sequence[Any]) -> Optional[str]:
-    """Why ``location`` may not be read, or ``None`` when it resolves inside ``within``.
-
-    Says what the contract declares and nothing about what is there: a file beyond the
-    roots reads alike whether it exists or not.
-    """
-    from fluid_build.providers._duckdb_sandbox import (
-        OPERATOR_DIRS_ENV,
-        DuckDBSandboxError,
-        confine_declared,
-        operator_allowed_dirs,
-    )
-
-    try:
-        confine_declared(location, within=within)
-    except DuckDBSandboxError as refusal:
-        if not any(within) and not operator_allowed_dirs():
-            # A contract directly in $HOME or a temp directory is not a root, so no
-            # directory is allowed for its outputs: say that, not a list of roots.
-            return (
-                f"The contract declares {location!r}, but its directory is not one an output "
-                "may be read from (a home or temp directory itself). Move the contract into a "
-                f"project folder, or set {OPERATOR_DIRS_ENV}."
-            )
-        return spell(refusal.what)
-    except (OSError, ValueError, RuntimeError):
-        return f"The contract declares {location!r}, which cannot be read as a path."
-    return None
-
-
 def _output_problem(
     declared: str, file_path: Path, shown: str, within: Sequence[Any]
 ) -> Optional[Dict[str, Any]]:
@@ -1536,7 +1506,9 @@ def _output_problem(
     The roots are asked first, before anything asks the file system about the file: one the
     contract may not declare is neither opened nor reported as present or absent.
     """
-    refused = _declared_not_inside(declared, within)
+    from fluid_build.providers._duckdb_sandbox import declared_output
+
+    _file, refused = declared_output(declared, within=within)
     if refused is not None:
         return {"status": "error", "error": refused}
     return _output_file_problem(file_path, shown)

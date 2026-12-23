@@ -526,9 +526,11 @@ def test_a_path_named_through_an_env_variable_is_read_where_the_build_wrote_it(
     (``{{ env.NAME }}/...``) is where the build runner writes, after it resolves
     the placeholder. Anchored raw at the contract directory, the target read
     as absent, "to be created", before and after the build, so a drifted file
-    passed ``--exit-on-drift`` without being read."""
+    passed ``--exit-on-drift`` without being read. The directory is outside the
+    contract's, so the operator allows it, for the build as for the read."""
     shared = workspace / "shared-data"
     monkeypatch.setenv("FLUID_TEST_LAKE", str(shared))
+    monkeypatch.setenv("FLUID_DUCKDB_ALLOWED_DIRS", str(shared))
     binding = {**LOCAL_BINDING, "location": {"path": "{{ env.FLUID_TEST_LAKE }}/subs.parquet"}}
     (workspace / "product").mkdir()
     contract = _write_contract(workspace / "product", _contract(binding, policy="strict"))
