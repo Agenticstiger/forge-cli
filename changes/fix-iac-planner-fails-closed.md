@@ -32,7 +32,7 @@
   while an `{{ env.* }}` the contract uses is not set, with a warning, and for a contract that
   binds several clouds when no `--provider` says which one to check.
 - `--provider` with another cloud still gets that cloud's module when the AWS planner stops on
-  an error. What the AWS planner refuses in its own words, `orchestration.tasks` in a shape it
-  does not read included, is refused for every `--provider`.
+  an error. A sovereignty, plan or schedule refusal of the AWS planner, `orchestration.tasks`
+  in a shape it does not read included, still holds for every `--provider`.
 - `fluid validate` now exits 1 when its AWS plan check stops on an error, on a contract
   whose schema is valid.
