@@ -58,7 +58,7 @@ def resolve_account_and_region(
 
     Priority:
     1. Explicit parameters
-    2. Environment variables (AWS_ACCOUNT_ID, AWS_DEFAULT_REGION, AWS_REGION)
+    2. Environment variables (AWS_ACCOUNT_ID, AWS_REGION, AWS_DEFAULT_REGION)
     3. AWS CLI configuration
     4. Defaults (None for account, us-east-1 for region)
 
@@ -87,7 +87,8 @@ def resolve_account_and_region(
     # Resolve region - prioritize environment variables
     resolved_region = region
     if not resolved_region:
-        resolved_region = os.getenv("AWS_DEFAULT_REGION") or os.getenv("AWS_REGION")
+        # The order the AWS provider of OpenTofu reads them in: the region an apply uses.
+        resolved_region = os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION")
     if not resolved_region:
         resolved_region = "us-east-1"
 

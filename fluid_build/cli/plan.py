@@ -1731,7 +1731,9 @@ def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger)
             # Building a native provider (Snowflake) runs the credential chain: the check
             # reads the environment only, never the keyring or the operator's secret store.
             with no_adc_lookup(), env_only_credentials():
-                emit_module(plugin, resolved, None, _quiet_logger(), offline=True)
+                # Not the sovereignty policy: plan asks it itself, or was told not to.
+                quiet = _quiet_logger()
+                emit_module(plugin, resolved, None, quiet, offline=True, check_placement=False)
     except SparkPolicyError as exc:
         if exc.listable:
             # An operator allowlist the contract names something outside of: set where

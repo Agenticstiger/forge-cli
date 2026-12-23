@@ -317,7 +317,7 @@ def steps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> List[str]:
     taken: List[str] = []
     target = SimpleNamespace(backend=None, origin="default", workdir=tmp_path, encryption=None)
 
-    def emitted(plugin: Any, contract: Any, _target: Any, _logger: Any) -> Tuple[str, List[Any]]:
+    def emitted(plugin: Any, contract: Any, *_a: Any, **_k: Any) -> Tuple[str, List[Any]]:
         taken.append("emit")
         return build_module(plugin, contract), []
 

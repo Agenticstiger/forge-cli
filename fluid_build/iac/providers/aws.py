@@ -55,6 +55,7 @@ from typing import (
     NamedTuple,
     Optional,
     Sequence,
+    Set,
     Tuple,
 )
 
@@ -107,6 +108,25 @@ LOG = logging.getLogger(__name__)
 # "{{ env.AWS_REGION }}") must not become the provider's region; it used to be
 # ignored, and still is.
 _AWS_REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d+\Z")
+
+
+def named_region_codes(contract: Mapping[str, Any]) -> List[str]:
+    """The AWS region codes the contract's AWS bindings name, sorted. One is pinned on the
+    provider block; with none or several the region comes from the environment."""
+    return sorted(region for region in _named_regions(contract) if _AWS_REGION_RE.match(region))
+
+
+def _named_regions(contract: Mapping[str, Any]) -> Set[str]:
+    """Each ``binding.location.region`` of an AWS expose, as written; any shape is read."""
+    exposes = contract.get("exposes")
+    named = set()
+    for expose in exposes if isinstance(exposes, list) else []:
+        binding = expose.get("binding") if isinstance(expose, Mapping) else None
+        if is_cloud(binding, "aws"):
+            location = binding.get("location")
+            region = location.get("region") if isinstance(location, Mapping) else None
+            named.update([str(region)] if region else [])
+    return named
 
 
 def recorded_regions(resources: Iterable[Mapping[str, Any]]) -> set:
@@ -1269,24 +1289,22 @@ class AwsIacPlugin:
                         "the value in a newline).",
                     ),
                 )
-        named = {
-            str(((e.get("binding") or {}).get("location") or {}).get("region"))
-            for e in contract.get("exposes") or []
-            if is_cloud(e.get("binding") or {}, "aws")
-            and ((e.get("binding") or {}).get("location") or {}).get("region")
-        }
-        regions = sorted(r for r in named if _AWS_REGION_RE.match(r))
+        named = _named_regions(contract)
+        regions = named_region_codes(contract)
         if named - set(regions):
-            LOG.debug(
-                "aws_binding_region_not_a_region_code values=%s", sorted(named - set(regions))
-            )
+            # Not the values: a region may be filled in from the environment.
+            LOG.debug("aws_binding_region_not_a_region_code count=%d", len(named - set(regions)))
         if len(regions) == 1:
             cfg["region"] = regions[0]
         elif len(regions) > 1:
+            from ...policy.sovereignty import may_show_region
+
             LOG.warning(
                 "aws_bindings_span_regions regions=%s: the provider region comes from the "
                 "environment",
-                ",".join(regions),
+                ",".join(
+                    r if may_show_region(r) else "(one the tables do not know)" for r in regions
+                ),
             )
         return cfg
 

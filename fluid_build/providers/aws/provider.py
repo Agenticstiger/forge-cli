@@ -313,7 +313,8 @@ class AwsProvider(BaseProvider):
         """
         Validate sovereignty constraints (FLUID 0.7.1).
 
-        Ensures AWS region matches jurisdiction and data residency requirements.
+        Ensures AWS region matches jurisdiction and data residency requirements. This
+        provider's own region only: ``iac/placement.py`` checks each binding's.
         """
         sovereignty = contract.get("sovereignty")
         if not sovereignty:

@@ -32,6 +32,7 @@ from fluid_build.iac import (
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.module import plugin_removed, required_providers_for, write_dependency_lock
 from fluid_build.iac.packaging import resolve_packaging
+from fluid_build.iac.placement import check_module_placement
 from fluid_build.iac.provider_match import canonical_cloud, first_bound_cloud
 from fluid_build.iac.registry import iac_plugin_unavailable_reason
 from fluid_build.iac.source import contract_source, source_contract_file
@@ -149,7 +150,11 @@ def run(args, logger: logging.Logger) -> int:
             refusal = refuse(contract) if callable(refuse) else None
             if refusal is not None:
                 raise refusal
+            # First, so a refusal carries its fix: the provider's own check words it shorter.
+            findings = check_module_placement(contract, plugin.name)
             actions = native_actions(contract, logger, offline=True, target=plugin.name)
+            for finding in findings:
+                logger.warning(finding)
             resources = plugin.emit(contract, actions)
             data = plugin.emit_data(contract, actions)
             removed = plugin_removed(plugin, contract, actions)
