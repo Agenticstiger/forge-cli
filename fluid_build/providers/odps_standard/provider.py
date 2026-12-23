@@ -37,12 +37,13 @@ from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
 # than copied — a second table would drift from the schema the moment one of
 # them is extended. (The ODPS team mapper already reaches into the ODCS team
 # mapper the same way.)
-from fluid_build.providers.odcs.mappers.extras import FLUID_EXTRAS_PROPERTY
+from fluid_build.providers.odcs.mappers.extras import recorded_document
 from fluid_build.providers.odcs.mappers.normalize import (
     EXTENSIONS_KEY,
     _normalize_owner,
     _supports_extensions,
     metadata_keys_for,
+    own_version,
     place_version,
     resolve_declared_version,
 )
@@ -57,6 +58,7 @@ from fluid_build.util.contract import contract_id_collision
 from .io import read_input, write_output
 from .mappers import EXPORT_PIPELINE, IMPORT_PIPELINE
 from .mappers.base import PASSTHROUGH_KEY, ExportCtx, ImportCtx, fluid_id
+from .recorded import Record, apply_record, merge_records, recorded_versions
 from .resolver import ContractNotFound, ContractResolver, ResolvedContract
 from .validation import (
     DEFAULT_API_VERSION,
@@ -352,17 +354,22 @@ class BitolOdpsProvider(BaseProvider):
 
         # Resolve every port's contract and merge it into the stub. The
         # resolved ODCS documents are also the only place a FLUID → ODPS export
-        # recorded the source contract's own ``fluidVersion``, so the merge
-        # hands back what they claimed.
-        recorded_versions = self._resolve_and_merge_ports(
-            fluid, odps_data, resolver, lenient=lenient
+        # recorded the blocks the product document has no field for (``builds``,
+        # ``packaging``, ``metadata.layer``) and the source contract's own
+        # ``fluidVersion``, so the merge hands back what they recorded.
+        records = self._resolve_and_merge_ports(fluid, odps_data, resolver, lenient=lenient)
+        apply_record(
+            fluid,
+            merge_records(records),
+            odps_data,
+            default_port_version=self.default_port_version,
         )
 
         # Preserve the original ODPS doc verbatim for round-trip
         from .mappers.base import metadata_passthrough
 
         metadata_passthrough(fluid)["source"] = dict(odps_data)
-        return _to_fluid_document(fluid, odps_data, recorded_versions=recorded_versions)
+        return _to_fluid_document(fluid, odps_data, recorded_versions=recorded_versions(records))
 
     def import_directory(
         self,
@@ -452,7 +459,7 @@ class BitolOdpsProvider(BaseProvider):
         resolver: ContractResolver,
         *,
         lenient: bool,
-    ) -> List[Any]:
+    ) -> List[Record]:
         # The mapper pipeline already created an expose stub per output port
         # and an expect stub per input port (with contractId attached via the
         # pass-through bucket). We now resolve each contractId and merge the
@@ -466,11 +473,10 @@ class BitolOdpsProvider(BaseProvider):
         #   other repos / catalogues. Failure to find them is normal — we
         #   warn and leave the stub with just its contractId reference.
         #
-        # Only the OUTPUT ports' contracts are collected as fluidVersion
-        # evidence. An input port names an upstream product authored by someone
-        # else, whose schema version says nothing about the version THIS product
-        # was written against.
-        recorded_versions: List[Any] = []
+        # Only what the OUTPUT ports' contracts recorded is collected. An input
+        # port names an upstream product authored by someone else, whose builds
+        # and schema version say nothing about THIS product.
+        records: List[Record] = []
         exposes_by_port = {
             (e.get("exposeId") or e.get("id")): e
             for e in fluid.get("exposes", [])
@@ -488,9 +494,7 @@ class BitolOdpsProvider(BaseProvider):
             resolved = self._safe_resolve(resolver, cid, lenient=lenient)
             if resolved is None:
                 continue
-            recorded = _recorded_fluid_version(resolved.odcs)
-            if recorded is not None:
-                recorded_versions.append(recorded)
+            records.append((str(port.get("name")), recorded_document(resolved.odcs)))
             self._merge_odcs_into_expose(stub, resolved)
 
         expects_by_port = {
@@ -511,7 +515,7 @@ class BitolOdpsProvider(BaseProvider):
                 continue
             self._merge_odcs_into_expect(stub, resolved)
 
-        return recorded_versions
+        return records
 
     def _safe_resolve(
         self, resolver: ContractResolver, contract_id: str, lenient: bool
@@ -530,8 +534,11 @@ class BitolOdpsProvider(BaseProvider):
 
         The OdcsProvider returns a FLUID skeleton with one expose per
         SchemaObject. For per-port contracts we expect exactly one, so we
-        merge its ``contract``, ``qos``, ``binding`` (and any extras) into
-        the port stub, keeping the port's id/version/tags/pass-through.
+        merge everything it holds (``contract``, ``binding``, ``qos``, and what
+        the export recorded, such as ``title`` or ``policy``) into the port
+        stub, keeping the port's id/version/tags/description/pass-through.
+        Its ``kind`` comes from the contract's ``physicalType``, which beats the
+        guess :func:`_normalize_imported_expose` makes from the port's ``type``.
         """
         sub_fluid = self._odcs.import_contract(resolved.odcs)
         sub_exposes = sub_fluid.get("exposes") or []
@@ -541,18 +548,9 @@ class BitolOdpsProvider(BaseProvider):
         # Carry over the contract block (schema, quality, relationships, etc.)
         if primary.get("contract"):
             stub["contract"] = primary["contract"]
-        if primary.get("binding") and "binding" not in stub:
-            stub["binding"] = primary["binding"]
-        if primary.get("qos") and "qos" not in stub:
-            stub["qos"] = primary["qos"]
-        if primary.get("description") and "description" not in stub:
-            stub["description"] = primary["description"]
-        # FLUID requires ``kind`` on every expose. The resolved contract's
-        # ``physicalType`` is the authoritative signal for it — far better than
-        # the guess :func:`_normalize_imported_expose` has to make from the
-        # port's ``type`` when no contract resolved.
-        if primary.get("kind") and "kind" not in stub:
-            stub["kind"] = primary["kind"]
+        for key, value in primary.items():
+            if value and key not in stub:
+                stub[key] = value
 
     def _merge_odcs_into_expect(self, stub: Dict[str, Any], resolved: ResolvedContract) -> None:
         sub_fluid = self._odcs.import_contract(resolved.odcs)
@@ -587,11 +585,14 @@ class BitolOdpsProvider(BaseProvider):
         # Each sub-import already resolved its own document's recorded
         # fluidVersion (or defaulted it), so its root field is the version
         # evidence here — there is no ODPS product doc to read one from.
-        recorded_versions: List[Any] = []
+        versions: List[Any] = []
+        records: List[Record] = []
         for odcs_file in odcs_files:
-            sub = self._odcs.import_contract(odcs_file)
+            odcs_data = read_input(odcs_file)
+            sub = self._odcs.import_contract(odcs_data)
             if sub.get("fluidVersion"):
-                recorded_versions.append(sub["fluidVersion"])
+                versions.append(sub["fluidVersion"])
+            records.append((odcs_file.name, recorded_document(odcs_data)))
             for expose in sub.get("exposes") or []:
                 fluid["exposes"].append(expose)
 
@@ -607,10 +608,13 @@ class BitolOdpsProvider(BaseProvider):
             root,
             len(odcs_files),
         )
+        apply_record(
+            fluid, merge_records(records), {}, default_port_version=self.default_port_version
+        )
         # Same intermediate shape as the ODPS path (root ``contract``,
         # ``metadata.status``/``version``), so it needs the same normalisation
         # to come out as a contract ``fluid validate`` accepts.
-        return _to_fluid_document(fluid, {}, recorded_versions=recorded_versions)
+        return _to_fluid_document(fluid, {}, recorded_versions=versions)
 
     # ---- validation -----------------------------------------------------
 
@@ -759,7 +763,7 @@ def _to_fluid_document(
         # validate-before-write gate in ``fluid odps import`` refused it and
         # ``export`` followed by ``import`` exited 1.
         "fluidVersion": declared_version,
-        "kind": "DataProduct",
+        "kind": work.pop("kind", None) or "DataProduct",
         "id": odps.get("id") or contract_id or "imported.odps.product",
     }
 
@@ -782,7 +786,8 @@ def _to_fluid_document(
     parked_description = metadata_pt.get("description")
     if (
         isinstance(parked_description, Mapping)
-        and parked_description
+        # An object that holds a purpose alone says what the text form says.
+        and parked_description.keys() - {"purpose"}
         and _root_description_accepts_an_object(declared_version)
     ):
         doc["description"] = dict(parked_description)
@@ -807,7 +812,8 @@ def _to_fluid_document(
     # The product's own version string: a Bitol top-level field. It has a FLUID
     # root home only where the declared schema has a root ``version`` (and the value
     # suits it); everywhere else it rides in the bucket.
-    place_version(doc, bucket, declared_version, metadata.pop("version", None), work.get("version"))
+    stated = own_version(work, metadata.pop("version", None))
+    place_version(doc, bucket, declared_version, stated, work.get("version"))
 
     tenant = metadata.pop("tenant", None)
     if tenant:
@@ -1005,29 +1011,6 @@ def _default_fluid_version() -> str:
     from fluid_build.schema_manager import SchemaManager
 
     return SchemaManager.latest_bundled_version()
-
-
-def _recorded_fluid_version(odcs: Mapping[str, Any]) -> Any:
-    """The FLUID schema version an ODCS document records for its source contract.
-
-    The ODPS product document has no field for it: Bitol ``apiVersion`` names
-    the Bitol spec. The one place a FLUID → ODPS export writes it is the sibling
-    ODCS contract, in the ``fluidExtras`` entry under ``customProperties`` that
-    the ODCS extras mapper owns — which is why a bare product import has no
-    version to honour and a bundle import does.
-
-    Returned raw, exactly as the document stated it. Deciding whether a foreign
-    document's value may be honoured is :func:`_declared_fluid_version`'s job,
-    not this lookup's.
-    """
-    for prop in odcs.get("customProperties") or []:
-        if not isinstance(prop, Mapping) or prop.get("property") != FLUID_EXTRAS_PROPERTY:
-            continue
-        value = prop.get("value")
-        root = value.get("root") if isinstance(value, Mapping) else None
-        if isinstance(root, Mapping) and "fluidVersion" in root:
-            return root["fluidVersion"]
-    return None
 
 
 def _declared_fluid_version(recorded: Sequence[Any]) -> str:

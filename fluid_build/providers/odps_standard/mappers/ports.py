@@ -35,6 +35,7 @@ from fluid_build.util.contract import (
 )
 
 from .base import (
+    PASSTHROUGH_KEY,
     ExportCtx,
     ImportCtx,
     contract_id_for_expose,
@@ -305,12 +306,20 @@ def _build_input_ports(
         input_ports.append(consume_port)
         authored_ports.append(consume_port)
 
+    # An input port an ODPS import parked says what the document said. A build restored beside
+    # it was published without its connection, so the port derived from it would say less.
+    imported = {
+        expect.get("id")
+        for expect in fluid.get("expects") or []
+        if isinstance(expect, Mapping) and PASSTHROUGH_KEY in expect
+    }
+
     # Path 2 — builds[].properties.source (SDP source streams)
     for canonical in builds_to_canonical_input_ports(
         fluid, default_version=default_version, logger=logger
     ):
         name = canonical["name"]
-        if name in seen_names:
+        if name in seen_names or name in imported:
             continue
         seen_names.add(name)
         port: Dict[str, Any] = {
