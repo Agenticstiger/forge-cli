@@ -42,6 +42,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.providers._sql_safety import validate_ident, validate_sql_expression_allowlist
 
+from .._circuit import opening_connection
 from .base import (
     DriverDescriptor,
     EngineDriver,
@@ -133,7 +134,8 @@ class SnowflakeDriver(EngineDriver):
         params: Sequence[Any] = (),
         timeout_seconds: Optional[float] = None,
     ) -> QueryResult:
-        connection = self._get_connection()
+        with opening_connection():
+            connection = self._get_connection()
         bound = {f"p_{index}": value for index, value in enumerate(params)}
         # With parameters bound the connector reads the statement as a pyformat string,
         # so a literal ``%`` (a LIKE pattern or a modulo in a contract expression or a row

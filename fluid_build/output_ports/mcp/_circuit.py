@@ -16,10 +16,11 @@ for the borrow-before-build rationale.
 from __future__ import annotations
 
 import collections
+import contextlib
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Deque, Optional
+from typing import Deque, Iterator, Optional
 
 # Circuit breaker: when a driver fails ``threshold`` times within
 # ``window_seconds``, subsequent calls fast-fail with a
@@ -85,3 +86,87 @@ class _CircuitBreaker:
         # accumulate towards the threshold.
         if self._failures:
             self._failures.pop()
+
+
+#: Set on an error raised while a driver opened its connection (:func:`opening_connection`).
+_OPENING = "_fluid_opening_connection"
+
+#: Classes that say the connection was lost, by name, since each client has its own: the
+#: standard library, requests and botocore (``ConnectionError``), and snowflake-connector's
+#: classes for a 500, 502 and 503.
+_CONNECTION_LOST = frozenset(
+    {
+        "ConnectionError",
+        "ConnectionClosedError",
+        "InternalServerError",
+        "BadGatewayError",
+        "ServiceUnavailableError",
+    }
+)
+
+#: The service failed. Not 501, which refuses the statement, nor 504, which is a timeout.
+_SERVER_FAILED = frozenset({500, 502, 503})
+
+#: PostgreSQL: the server is shutting down, crashed, or cannot take a connection yet.
+_SERVER_GONE = frozenset({"57P01", "57P02", "57P03"})
+
+
+@contextlib.contextmanager
+def opening_connection() -> Iterator[None]:
+    """Mark an error raised inside as one of opening the engine's connection.
+
+    The type alone does not say so: a DuckDB statement out of memory and a refused
+    PostgreSQL connection are both ``OperationalError``.
+    """
+    try:
+        yield
+    except Exception as exc:
+        with contextlib.suppress(Exception):  # a class that takes no attribute
+            setattr(exc, _OPENING, True)
+        raise
+
+
+def _http_status(exc: BaseException) -> Optional[int]:
+    """The status of a google-api-core (``code``) or a botocore (``response``) error."""
+    code = getattr(exc, "code", None)
+    if code is None:
+        response = getattr(exc, "response", None)
+        metadata = response.get("ResponseMetadata") if isinstance(response, dict) else None
+        code = metadata.get("HTTPStatusCode") if isinstance(metadata, dict) else None
+    return code if isinstance(code, int) else None
+
+
+def _connection_lost(exc: BaseException) -> bool:
+    """Whether a running statement ended because the engine went away, and not because of
+    the statement: neither its timeout nor the memory it used counts."""
+    names = {cls.__name__ for cls in type(exc).__mro__}
+    if names & _CONNECTION_LOST or _http_status(exc) in _SERVER_FAILED:
+        return True
+    if "OperationalError" not in names or not hasattr(exc, "sqlstate"):
+        return False
+    # psycopg and snowflake-connector: no SQLSTATE came back when the connection broke.
+    state = exc.sqlstate
+    return state in (None, "", "n/a") or str(state)[:2] == "08" or state in _SERVER_GONE
+
+
+def is_engine_failure(tool: str, exc: BaseException) -> bool:
+    """Whether ``exc``, raised by ``tool``, counts towards opening the breaker.
+
+    Every client of a gateway shares the breaker, so an error one caller can cause alone
+    does not count: a refused input, a missing identity, a row filter that cannot be
+    applied. Failing to open the connection always counts. ``sample`` sends the engine
+    nothing of the caller's but a limit, so whatever else fails there counts too, a timeout
+    included. ``query`` and ``query_sql`` run the caller's values or statement, so once it
+    runs only a lost connection or a failed service counts.
+    """
+    from .query_compiler import RowFilterIdentityMissing, RowFilterUnavailable
+
+    if isinstance(exc, RowFilterUnavailable):
+        # Raised for a malformed filter, and for a catalog read the engine failed.
+        cause = exc.__cause__
+        return cause is not None and (hasattr(cause, _OPENING) or _connection_lost(cause))
+    if hasattr(exc, _OPENING):
+        return True
+    if tool == "sample":  # a ValueError is a refused limit or statement, never the engine's
+        return not isinstance(exc, (ValueError, RowFilterIdentityMissing))
+    return _connection_lost(exc)

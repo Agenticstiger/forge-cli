@@ -45,6 +45,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.providers._sql_safety import validate_ident
 
+from .._circuit import opening_connection
 from ..query_compiler import declares_row_filters
 from .base import (
     DriverDescriptor,
@@ -163,7 +164,8 @@ class PostgresDriver(EngineDriver):
         params: Sequence[Any] = (),
         timeout_seconds: Optional[float] = None,
     ) -> QueryResult:
-        connection = self._get_connection()
+        with opening_connection():
+            connection = self._get_connection()
         # The compiler uses fully-qualified table reference baked into
         # the SQL string; psycopg does the parameter-binding for the
         # caller's filter/limit values.
