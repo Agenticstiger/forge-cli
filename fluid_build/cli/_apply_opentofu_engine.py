@@ -722,6 +722,7 @@ def _review_plan(
         cprint(_no_data_line(eng.plugin, built))
     _report_plan_notices(eng.plugin, eng.contract, logger)
     _report_removal_notices(eng.plugin, eng.contract, removals, logger)
+    _stop_for_refused_removals(eng.plugin, eng.contract, removals, enforce=enforce)
     shown = _shown_for_review(eng, changes, shown)
     _report_refreshed_notices(eng, logger, shown)
     # In-place updates that delete data — a dropped column — which the destroy
@@ -4111,6 +4112,24 @@ def _report_refreshed_notices(eng: "_Engine", logger: logging.Logger, shown: Any
             cprint_literal(f"  note: {line}")
     except Exception as exc:  # noqa: BLE001 - advisory only, never fails an apply
         logger.debug("refreshed notices unavailable: %s", type(exc).__name__)
+
+
+def _stop_for_refused_removals(
+    plugin: Any,
+    contract: Mapping[str, Any],
+    removals: List[Tuple[str, str]],
+    *,
+    enforce: bool,
+) -> None:
+    """Stop when the plugin says these removals must not be applied (``removal_refusal``), and
+    for ``fluid plan --tofu`` (``enforce=False``) say that the apply will. No flag passes it."""
+    hook = getattr(plugin, "removal_refusal", None)
+    refused = hook(contract, list(removals)) if callable(hook) else None
+    if refused is None:
+        return
+    if enforce:
+        raise _binding_error(refused)
+    cprint_literal(f"  note: the apply will stop: {refused} {' '.join(refused.remediation)}")
 
 
 def _report_removal_notices(

@@ -140,6 +140,20 @@ def mark_statement(address: str, quoted_path: str, product: Any) -> Optional[str
     return f"ALTER {kind} {quoted_path} SET COMMENT = '{line}'"
 
 
+def _around(block: Any) -> str:
+    """What a task's statement needs around it: Snowflake changes a task only while the root
+    of its graph is suspended."""
+    if str(block.to).split(".", 1)[0] != "snowflake_task":
+        return ""
+    return (
+        ". Snowflake changes a task only while the root of its task graph is suspended, so if "
+        "that root is started, run ALTER TASK <root> SUSPEND before the statement and ALTER TASK "
+        '<root> RESUME after it, with <root> written quoted ("DATABASE"."SCHEMA"."TASK"); <root> is '
+        f"{block.table} itself when the task runs after no other (SHOW TASKS lists what each task "
+        "runs after), and it may belong to another product"
+    )
+
+
 #: What a replaced object loses, for the review of an adoption the plan would replace.
 REPLACE_CONSEQUENCE = "which drops it, what it holds and the grants, tags and policies set on it"
 
@@ -306,7 +320,7 @@ def refusal(
             remediation.append(
                 f"If {_shown(block.table, 255)} is this product's{whose}, mark it once, as a "
                 "role that owns it or may change its comment, and run again (the statement "
-                f"replaces its comment): {statement}"
+                f"replaces its comment): {statement}{_around(block)}"
             )
     flag_line = (
         f"To take them over as they are, run again with {ADOPT_TABLES_FLAG}: each is adopted "

@@ -897,6 +897,14 @@ class SnowflakeIacPlugin:
             + snowflake_semantics.notices(contract)
         )
 
+    def removal_refusal(
+        self, contract: Mapping[str, Any], removals: Sequence[Tuple[str, str]]
+    ) -> Optional[UnsupportedBindingError]:
+        """Why a plan with these removals must not be applied, or ``None``: it would drop a
+        semantic view whose expose's semantics no longer fit one
+        (:func:`snowflake_semantics.removal_refusal`)."""
+        return snowflake_semantics.removal_refusal(contract, removals)
+
     def retired_definitions_label(self, addresses: Iterable[str]) -> str:
         """What the spared ``addresses`` are, in the line the data-loss gate prints for them: the
         kind of each entry of :data:`_RETIRED_DEFINITIONS` that names one of them, and only those;

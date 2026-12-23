@@ -7,5 +7,5 @@
 
 ### Upgrade notes
 
-- The first `fluid apply` after the upgrade writes the marker on each task and row access policy the OpenTofu state manages: the comment is updated in place, nothing is created again, and a task keeps the run state the contract declares.
-- A task or a row access policy without the marker that the state does not hold, such as one made by hand or by an earlier release, needs the `ALTER ... SET COMMENT` statement the refusal prints, or `--adopt-tables`, which takes it over and writes the marker.
+- The first `fluid apply` after the upgrade writes the marker on each task and row access policy the OpenTofu state manages: the comment is updated in place, nothing is created again, and a task keeps the run state the contract declares. For a task that runs after others, the root of its graph is suspended for a moment and started again, also when the root belongs to another product.
+- A task or a row access policy without the marker that the state does not hold, such as one made by hand or by an earlier release, needs the `ALTER ... SET COMMENT` statement the refusal prints, or `--adopt-tables`, which takes it over and writes the marker. Snowflake changes a task only while the root of its graph is suspended, so the refusal also says to suspend a started root before the statement and resume it after.

@@ -2032,6 +2032,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_semantic_view": (
+        [
+            "Change the semantics field the message names, so that the table gets its Snowflake "
+            + "semantic view, or leave it: the table is built without one",
+        ],
+        "validate",
+    ),
     "contract_compute_class": (
         [
             "Name a compute class that fluid.compute.yaml (at the workspace root) defines and "
@@ -2338,6 +2345,7 @@ _EXAMPLES: Dict[str, str] = {
         "  project: acme-analytics\n  dataset: sales_raw\n  table: orders\n"
     ),
     "contract_governance": _VERBOSE,
+    "contract_semantic_view": _VERBOSE,
     "contract_compute_class": _VERBOSE,
     "contract_storage_layout": (
         "# exposes[].binding\nplatform: aws\nformat: parquet\nlocation:\n"

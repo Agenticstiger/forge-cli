@@ -975,6 +975,34 @@ def _add_governance_notes(
             info(logger, f"Governance note skipped: {exc}")
 
 
+def _add_semantic_view_notes(
+    validation_result: Any, contract: Dict[str, Any], args: Any, logger: Any
+) -> None:
+    """Add a note, never a warning, for each Snowflake expose whose semantics do not fit a
+    semantic view, so it gets none: ``--strict`` does not fail on it. ``fluid plan --tofu`` and
+    ``fluid apply`` print the same lines among the plugin's plan notices."""
+    exposes = contract.get("exposes")
+    if not any(
+        isinstance(e, Mapping) and isinstance(e.get("semantics"), Mapping) for e in exposes or []
+    ):
+        return
+    try:
+        from fluid_build._validation_issues import anchor, message_pointer
+        from fluid_build.iac.providers.snowflake_semantics import note_findings
+
+        default = anchor(contract, "exposes")
+        for note, fix in note_findings(contract):
+            validation_result.add_note(
+                note,
+                event="contract_semantic_view",
+                pointer=message_pointer(note, contract, default),
+                fix=fix,
+            )
+    except Exception as exc:  # pragma: no cover - defensive
+        if args.verbose:
+            info(logger, f"Semantic view note skipped: {exc}")
+
+
 def _check_aws_plan(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
     """What the AWS planner plans and the OpenTofu engine does not create.
 
@@ -1410,6 +1438,7 @@ def _run_contract_rules(
                 info(logger, f"Masking note skipped: {exc}")
 
         _add_governance_notes(validation_result, contract, args, logger)
+        _add_semantic_view_notes(validation_result, contract, args, logger)
 
         _check_glue_layout(validation_result, contract, args, logger)
 

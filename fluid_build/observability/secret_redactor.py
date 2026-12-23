@@ -1226,6 +1226,13 @@ def redact_known_values(
     )
 
 
+def redact_held_secrets(text: str, *, extra: Iterable[str] = ()) -> str:
+    """``text`` with the secrets known to be secrets masked: the registered ones, ``extra``, and
+    the password of a URL. No pattern reads a word as a secret for how it looks, so a text that
+    holds none of them comes back as it is (:func:`redact_secret_text` reads patterns too)."""
+    return _redact_url_userinfo(redact_known_values(text, extra=extra))
+
+
 def mask_assigned_tails(text: str, placeholder: str) -> str:
     """``text`` with the value after ``placeholder=`` masked as well.
 
