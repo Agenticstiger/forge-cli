@@ -48,6 +48,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .. import column_types
 from ..base import UnsupportedBindingError
+from ..naming import safe_ident
 from ..provider_match import is_cloud
 
 #: Glue table formats whose files Athena reads through the Hive layout.
@@ -66,10 +67,24 @@ _KEY_NAME_RE = re.compile(r"[a-z_][a-z0-9_]*", re.ASCII)
 #: more, so a value outside this set may sit under another path than Athena projects.
 _PATH_SAFE_RE = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 
+#: The ``range`` of an ``integer`` key as it is written: two whole numbers, no space and no
+#: leading zero.
+_WRITTEN_RANGE_RE = re.compile(r"(?:0|-?[1-9][0-9]*),(?:0|-?[1-9][0-9]*)", re.ASCII)
+
 #: The first day a ``date`` key is projected from. The contract declares no earlier
 #: bound, and Athena reads no partition outside the range.
 DATE_PROJECTION_START = "1970-01-01"
 DATE_PROJECTION_FORMAT = "yyyy-MM-dd"
+#: The projection of a ``date`` key, the only one written for it.
+DATE_PROJECTION = {
+    "type": "date",
+    "format": DATE_PROJECTION_FORMAT,
+    "range": f"{DATE_PROJECTION_START},NOW",
+    "interval": "1",
+    "interval.unit": "DAYS",
+}
+#: The projection of a ``boolean`` key.
+BOOLEAN_PROJECTION = {"type": "enum", "values": "true,false"}
 
 _LAYOUT_FIX_FORMATS = (
     "Partition the files under binding.location by those columns (key=value/ paths) in "
@@ -124,6 +139,31 @@ class GlueLayout:
 #: written with, so without this the next plan would see every projection changed since, and
 #: replace those tables.
 TRIGGER_IGNORES = ("input.projection",)
+
+
+def partition_trigger(table_key: str) -> str:
+    """The name of the ``terraform_data`` that replaces the Glue table ``table_key``."""
+    return safe_ident(f"{table_key}_partitioning")
+
+
+def projection_can_be_written(hive_type: str, settings: Mapping[str, str]) -> bool:
+    """Could :func:`_key_projection` have written ``settings`` for a key of ``hive_type``? It
+    has one form for each type."""
+    if hive_type == "date":
+        return dict(settings) == DATE_PROJECTION
+    if hive_type == "boolean":
+        return dict(settings) == BOOLEAN_PROJECTION
+    if hive_type in _INTEGER_TYPES:
+        return (
+            set(settings) == {"type", "range"}
+            and settings["type"] == "integer"
+            and bool(_WRITTEN_RANGE_RE.fullmatch(settings["range"]))
+        )
+    return (
+        set(settings) == {"type", "values"}
+        and settings["type"] == "enum"
+        and all(_PATH_SAFE_RE.fullmatch(value) for value in settings["values"].split(","))
+    )
 
 
 def _where(exposure: Mapping[str, Any], index: int) -> str:
@@ -310,15 +350,9 @@ def _key_projection(key: PartitionKey, column: Mapping[str, Any]) -> Any:
     if column.get("required") is not True:
         return f"{key.name} may be null (declare required: true)"
     if key.hive_type == "date":
-        return {
-            "type": "date",
-            "format": DATE_PROJECTION_FORMAT,
-            "range": f"{DATE_PROJECTION_START},NOW",
-            "interval": "1",
-            "interval.unit": "DAYS",
-        }
+        return dict(DATE_PROJECTION)
     if key.hive_type == "boolean":
-        return {"type": "enum", "values": "true,false"}
+        return dict(BOOLEAN_PROJECTION)
     if key.hive_type in _INTEGER_TYPES:
         bounds = _integer_range(column)
         if bounds is None:
@@ -429,7 +463,8 @@ def partition_registration_notes(contract: Mapping[str, Any]) -> List[str]:
             "registering: Athena INSERT INTO and CTAS and Spark's saveAsTable/insertInto "
             "register theirs, and a duckdb build registers none; after files written another "
             "way run MSCK REPAIR TABLE or ALTER TABLE ADD PARTITION, or declare the values to "
-            "have Athena project them."
+            "have Athena project them. A projection already on the live table may be kept, "
+            "and the apply then names it: Athena uses it, not the registered partitions."
         )
     return notes
 
@@ -471,7 +506,7 @@ SINGLE_FILE_FIX = (
 )
 
 
-def _plan_partition_keys(state: Any) -> Optional[List[Tuple[str, str]]]:
+def plan_partition_keys(state: Any) -> Optional[List[Tuple[str, str]]]:
     if not isinstance(state, Mapping):
         return None
     return [
@@ -513,7 +548,7 @@ def glue_partition_key_changes(plan: Mapping[str, Any]) -> List[str]:
     """
     lines: List[str] = []
     for _address, table, before, after in glue_table_updates(plan):
-        old, new = _plan_partition_keys(before), _plan_partition_keys(after)
+        old, new = plan_partition_keys(before), plan_partition_keys(after)
         if old is None or new is None or old == new:
             continue
         lines.append(
