@@ -40,6 +40,8 @@ on:
       - "tests/schedulers/logical_asset_fixtures.py"
       - "tests/schedulers/fluid_apply_fixtures.py"
       - ".github/workflows/airflow-dag-load.yml"
+      - "requirements/ci-constraints.txt"
+      - ".github/actions/ci-constraints/**"
   push:
     branches: [main]
     paths:
@@ -51,6 +53,8 @@ on:
       - "tests/schedulers/logical_asset_fixtures.py"
       - "tests/schedulers/fluid_apply_fixtures.py"
       - ".github/workflows/airflow-dag-load.yml"
+      - "requirements/ci-constraints.txt"
+      - ".github/actions/ci-constraints/**"
   workflow_dispatch:
 
 permissions:
@@ -91,6 +95,8 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
 
+      - uses: ./.github/actions/ci-constraints
+
       # The tests render the DAGs in this interpreter and have the Airflow below parse them.
       - name: Install fluid-build
         run: |
@@ -100,6 +106,10 @@ jobs:
       # Airflow in a virtualenv of its own, with the constraints file its release publishes for
       # this Python (https://airflow.apache.org/docs/apache-airflow/stable/installation/).
       - name: Install Airflow
+        # Airflow has a constraints file of its own, for an environment of its own.
+        env:
+          PIP_CONSTRAINT: ""
+          PIP_BUILD_CONSTRAINT: ""
         run: |
           python -m venv "$RUNNER_TEMP/airflow"
           "$RUNNER_TEMP/airflow/bin/python" -m pip install --upgrade pip
@@ -110,6 +120,10 @@ jobs:
       # The providers the container and pod tasks import, with the same constraints file.
       - name: Install the container providers
         if: matrix.providers == 'yes'
+        # Airflow has a constraints file of its own, for an environment of its own.
+        env:
+          PIP_CONSTRAINT: ""
+          PIP_BUILD_CONSTRAINT: ""
         run: |
           "$RUNNER_TEMP/airflow/bin/python" -m pip install \
             apache-airflow-providers-docker apache-airflow-providers-cncf-kubernetes \

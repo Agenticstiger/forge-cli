@@ -59,6 +59,8 @@ on:
       # A Databricks example runs through its README's commands in the stand-in lane.
       - "examples/databricks-*/**"
       - ".github/workflows/iac-tests.yml"
+      - "requirements/ci-constraints.txt"
+      - ".github/actions/ci-constraints/**"
   push:
     branches: [main]
   schedule:
@@ -133,6 +135,8 @@ jobs:
         with:
           tofu_version: ${{ matrix.tofu.version }}
           checksums: ${{ matrix.tofu.sha256 }}
+
+      - uses: ./.github/actions/ci-constraints
 
       # The emulator extra is never installed in this job, so it cannot change
       # what the unit step runs; the tofu lanes below install it in their own.
@@ -376,6 +380,8 @@ jobs:
           tofu_version: ${{ matrix.tofu.version }}
           checksums: ${{ matrix.tofu.sha256 }}
 
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install Python deps
         env:
           LANE_EXTRAS: ${{ matrix.lane.extras || 'dev,test-emulators' }}
@@ -455,6 +461,8 @@ jobs:
         with:
           tofu_version: ${{ matrix.tofu.version }}
           checksums: ${{ matrix.tofu.sha256 }}
+
+      - uses: ./.github/actions/ci-constraints
 
       - name: Install Python deps
         # The ``test-emulators-heavy`` extra ships the GCP + AWS SDK
@@ -572,6 +580,8 @@ jobs:
           tofu_version: 1.12.12
           checksums: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip, as stage1-unit  # pragma: allowlist secret
 
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install Python deps
         run: |
           python -m venv .venv
@@ -638,6 +648,8 @@ jobs:
           tofu_version: 1.12.12
           checksums: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip, as stage1-unit  # pragma: allowlist secret
 
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install Python deps
         run: |
           python -m venv .venv
@@ -698,6 +710,8 @@ jobs:
         with:
           tofu_version: 1.12.12
           checksums: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip, as stage1-unit  # pragma: allowlist secret
+
+      - uses: ./.github/actions/ci-constraints
 
       - name: Install Python deps
         run: |

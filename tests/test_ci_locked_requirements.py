@@ -92,7 +92,18 @@ def test_the_security_tools_lock_holds_the_overrides_and_the_filelock_floor() ->
     assert pins["filelock"] >= Version("4.2.1")
 
 
-@pytest.mark.parametrize("name", _compile_targets())
+#: A file of versions for PIP_CONSTRAINT, not a lock a job installs.
+_CONSTRAINTS = "ci-constraints"
+
+
+def test_the_constraints_file_holds_versions_only() -> None:
+    """pip turns on hash checking for every install once any constraint has a hash."""
+    text = (REQ / f"{_CONSTRAINTS}.txt").read_text(encoding="utf-8")
+    assert "--hash=" not in text
+    assert _pins(REQ / f"{_CONSTRAINTS}.txt")
+
+
+@pytest.mark.parametrize("name", [n for n in _compile_targets() if n != _CONSTRAINTS])
 def test_every_pin_carries_hashes(name: str) -> None:
     text = (REQ / f"{name}.txt").read_text(encoding="utf-8")
     entries = re.split(r"\n(?=[A-Za-z0-9][A-Za-z0-9._-]*==)", text)

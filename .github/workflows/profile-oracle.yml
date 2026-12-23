@@ -24,6 +24,8 @@ on:
       - tests/profiler/test_reference_follow.py
       - tests/profiler/oracle_shards.txt
       - .github/workflows/profile-oracle.yml
+      - requirements/ci-constraints.txt
+      - .github/actions/ci-constraints/**
   workflow_dispatch:
 
 permissions:
@@ -63,6 +65,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install dependencies
         env:
           PIP_TIMEOUT: "30"
