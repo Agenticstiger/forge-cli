@@ -17,10 +17,16 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
 
+from fluid_build.cli._apply_opentofu_engine import _stop_for_refused_removals
+from fluid_build.cli._common import CLIError
 from fluid_build.iac import build_module
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.providers import snowflake_semantics as sem
@@ -718,14 +724,19 @@ class TestRefused:
         refusals = _refusals(contract)
         assert any("a key or relationship of the view reads" in r for r in refusals), refusals
 
-    def test_emit_and_validate_refuse_the_same(self) -> None:
+    def test_a_table_whose_semantics_do_not_fit_gets_no_view_and_stops_nothing(self) -> None:
         contract = _contract()
         _semantics(contract)["dimensions"][1]["expr"] = "CURRENT_ROLE()"
-        errors, _ = validate_snowflake_column_types(contract)
-        assert any("semantics.dimensions[1].expr calls" in e for e in errors)
-        with pytest.raises(UnsupportedBindingError) as caught:
-            SnowflakeIacPlugin().emit(contract)
-        assert caught.value.kind == "snowflake-semantic-view-invalid"
+        assert validate_snowflake_column_types(contract) == ([], [])
+        views = _module(contract)["snowflake_semantic_view"]
+        assert [v["name"] for v in views.values()] == ["COUNTRIES_SEMANTIC_MODEL"]
+        (line,) = [n for n in sem.notices(contract) if "no semantic view is written" in n]
+        assert (
+            line.startswith("exposes[sites] (table SITES)")
+            and "semantics.dimensions[1].expr calls" in line
+        )
+        ((note, _fix),) = sem.note_findings(contract)
+        assert note == line and "(table SITES)" in line
 
 
 class TestRefusedConstructs:
@@ -781,11 +792,12 @@ class TestRefusedConstructs:
         refusals = _refusals(contract)
         assert any("a target with a validity window" in r for r in refusals), refusals
 
-    def test_a_target_whose_semantics_are_refused_is_reported_once(self) -> None:
+    def test_a_target_without_a_view_is_reported_and_so_is_the_view_that_joins_it(self) -> None:
         contract = _contract()
         contract["exposes"][1]["semantics"]["dimensions"][0]["expr"] = "CURRENT_ROLE()"
-        refusals = _refusals(contract)
-        assert len(refusals) == 1 and refusals[0].startswith("exposes[countries]")
+        own, joining = _refusals(contract)
+        assert own.startswith("exposes[countries]")
+        assert joining.startswith("exposes[sites] semantics join 'countries'")
 
     @pytest.mark.parametrize(
         "binding, said",
@@ -800,8 +812,8 @@ class TestRefusedConstructs:
         contract["exposes"][0]["binding"].update(binding)
         refusals = _refusals(contract)
         assert any(r.startswith(f"exposes[sites] declares semantics, and {said}") for r in refusals)
-        errors, warnings = validate_snowflake_column_types(contract)
-        assert any("no Snowflake semantic view is built over it" in e for e in errors)
+        notes = [note for note, _fix in sem.note_findings(contract)]
+        assert any("no Snowflake semantic view is built over it" in n for n in notes)
 
     @pytest.mark.parametrize(
         "authz",
@@ -1236,3 +1248,638 @@ class TestDataLossGate:
             f"snowflake_semantic_view.{key}",
             f"terraform_data.{key}_definition",
         ]
+
+
+# ── count over "*" ─────────────────────────────────────────────────────
+
+
+def _counting(agg: str) -> Dict[str, Any]:
+    contract = _contract()
+    semantics = _semantics(contract)
+    semantics["measures"].append({"name": "row_total", "agg": agg, "expr": "*"})
+    semantics["metrics"].append(
+        {"name": "open_rows", "type": "simple", "measure": "row_total", "filter": "status = 'open'"}
+    )
+    return contract
+
+
+def test_count_over_a_star_counts_rows() -> None:
+    fields = {f.name: f.sql for f in _view(_counting("count")).metrics}
+    assert fields["ROW_TOTAL"] == "COUNT(1)"
+    assert fields["OPEN_ROWS"] == 'COUNT(CASE WHEN "SITES"."STATUS" = \'open\' THEN 1 END)'
+
+
+@pytest.mark.parametrize("agg", ["count_distinct", "sum", "average", "min", "max", "median"])
+def test_every_other_aggregate_over_a_star_is_refused(agg: str) -> None:
+    assert any("only count takes '*'" in r for r in _refusals(_counting(agg)))
+
+
+# ── a grain only over a date, a timestamp or a time ────────────────────
+
+
+def _no_view(contract: Dict[str, Any], expose_id: str = "sites") -> str:
+    """The one line the plan prints for the expose that gets no view."""
+    plan = sem.plan_semantic_views(contract)
+    assert expose_id not in {v.expose_id for v in plan.views}
+    (line,) = [
+        n
+        for n in sem.notices(contract)
+        if n.startswith(f"exposes[{expose_id}]") and "no semantic view is written" in n
+    ]
+    return line
+
+
+@pytest.mark.parametrize(
+    "column_type",
+    ["string", "VARCHAR(10)", "text", "CHAR", "NUMBER(8,0)", "integer", "boolean", "variant"],
+)
+@pytest.mark.parametrize("grain", ["day", "month", "hour"])
+def test_a_grain_over_another_type_means_no_view(column_type: str, grain: str) -> None:
+    line = _no_view(_with_grain(column_type, grain))
+    assert "not known to be a date, timestamp or time" in line and grain in line
+
+
+def _with_grain(column_type: str, grain: str) -> Dict[str, Any]:
+    contract = _contract()
+    contract["exposes"][0]["contract"]["schema"].append({"name": "held_at", "type": column_type})
+    _semantics(contract)["dimensions"].append(
+        {
+            "name": "held",
+            "type": "time",
+            "expr": "held_at",
+            "typeParams": {"timeGranularity": grain},
+        }
+    )
+    return contract
+
+
+@pytest.mark.parametrize(
+    "column_type", ["timestamp", "TIMESTAMP_NTZ(9)", "timestamp_tz", "TIMESTAMP_LTZ", "datetime"]
+)
+def test_a_grain_over_a_timestamp_column_is_written(column_type: str) -> None:
+    fields = {f.name: f.sql for f in _view(_with_grain(column_type, "day")).dimensions}
+    assert fields["HELD"] == 'DATE_TRUNC(\'DAY\', "SITES"."HELD_AT")'
+
+
+@pytest.mark.parametrize("grain", ["hour", "minute"])
+def test_a_time_column_takes_the_grains_of_a_day(grain: str) -> None:
+    fields = {f.name: f.sql for f in _view(_with_grain("time", grain)).dimensions}
+    assert fields["HELD"] == f'DATE_TRUNC(\'{grain.upper()}\', "SITES"."HELD_AT")'
+
+
+@pytest.mark.parametrize("grain", ["day", "month"])
+def test_a_time_column_takes_no_grain_of_a_date(grain: str) -> None:
+    assert "takes that grain" in _no_view(_with_grain("time", grain))
+
+
+def _over(expr: str, grain: str) -> Dict[str, Any]:
+    contract = _with_grain("date", grain)
+    columns = contract["exposes"][0]["contract"]["schema"]
+    columns.append({"name": "noted", "type": "string"})
+    columns.append({"name": "logged", "type": "timestamp"})
+    _semantics(contract)["dimensions"][-1]["expr"] = expr
+    return contract
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "(held_at)",
+        "CAST(noted AS DATE)",
+        "TRY_CAST(noted AS TIMESTAMP)",
+        "noted::date",
+        "TO_DATE(noted)",
+        "DATE_TRUNC('month', held_at)",
+        "DATEADD(day, 1, held_at)",
+        "DATEADD(hour, 1, held_at)",
+        "LAST_DAY(logged)",
+        "CURRENT_DATE",
+        "CURRENT_TIMESTAMP",
+        "NULLIF(held_at, noted)",
+        "COALESCE(held_at, CAST(noted AS DATE))",
+        "CASE WHEN status = 'open' THEN held_at ELSE NULL END",
+        "IFF(status = 'open', held_at, held_at)",
+        "GREATEST(held_at, held_at)",
+        "LEAST(logged, logged)",
+        "NULLIF(held_at, held_at)",
+    ],
+)
+def test_a_grain_is_written_over_what_is_known_to_be_in_time(expr: str) -> None:
+    fields = {f.name: f.sql for f in _view(_over(expr, "month")).dimensions}
+    assert fields["HELD"].startswith("DATE_TRUNC('MONTH', ")
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "noted",
+        "SUBSTRING(noted, 1, 10)",
+        "COALESCE(held_at, noted)",
+        "COALESCE(held_at, logged)",
+        "CASE WHEN status = 'open' THEN held_at ELSE noted END",
+        "IFF(status = 'open', held_at, noted)",
+        "DATEADD(day, 1, noted)",
+        "CAST(held_at AS VARCHAR)",
+    ],
+)
+def test_a_grain_over_an_expression_of_no_known_kind_means_no_view(expr: str) -> None:
+    assert "not known to be a date" in _no_view(_over(expr, "month"))
+
+
+@pytest.mark.parametrize("expr", ["CAST(logged AS DATE)", "TO_DATE(logged)", "(held_at)"])
+def test_an_hour_over_a_date_means_no_view_also_through_a_cast(expr: str) -> None:
+    assert "which a date does not have" in _no_view(_over(expr, "hour"))
+
+
+def test_a_date_at_day_is_written_as_it_is() -> None:
+    fields = {f.name: f.sql for f in _view(_with_grain("date", "day")).dimensions}
+    assert fields["HELD"] == '"SITES"."HELD_AT"'
+
+
+# ── an aggregate that takes numbers ────────────────────────────────────
+
+
+def _aggregated(agg: str, expr: str, column_type: str = "string") -> Dict[str, Any]:
+    contract = _contract()
+    contract["exposes"][0]["contract"]["schema"].append({"name": "held", "type": column_type})
+    measure = {"name": "held_total", "agg": agg, "expr": expr}
+    _semantics(contract)["measures"].append(measure)
+    return contract
+
+
+@pytest.mark.parametrize("agg", ["sum", "avg", "median", "percentile"])
+@pytest.mark.parametrize("column_type", ["string", "boolean", "date", "timestamp", "time"])
+def test_a_number_aggregate_over_another_column_means_no_view(agg: str, column_type: str) -> None:
+    assert "takes numbers only" in _no_view(_aggregated(agg, "(held)", column_type))
+
+
+@pytest.mark.parametrize("agg", ["sum", "avg", "median", "percentile"])
+@pytest.mark.parametrize("column_type", ["integer", "float", "decimal(10,2)", "number"])
+def test_a_number_aggregate_over_a_number_is_written(agg: str, column_type: str) -> None:
+    assert _refusals(_aggregated(agg, "held", column_type)) == []
+
+
+@pytest.mark.parametrize("agg", ["min", "max", "count", "count_distinct"])
+@pytest.mark.parametrize("column_type", ["string", "boolean", "date"])
+def test_the_other_aggregates_take_any_type(agg: str, column_type: str) -> None:
+    assert _refusals(_aggregated(agg, "held", column_type)) == []
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "CAST(held AS DATE)",
+        "COALESCE(held = 'yes', FALSE)",
+        "held = 'yes'",
+        "CASE WHEN held = 'yes' THEN 1 ELSE held END",
+    ],
+)
+def test_a_number_aggregate_over_what_is_no_number_means_no_view(expr: str) -> None:
+    assert "takes numbers only" in _no_view(_aggregated("sum", expr))
+
+
+def test_the_filter_of_a_metric_is_not_read_as_what_is_aggregated() -> None:
+    contract = _aggregated("sum", "CASE WHEN held = 'yes' THEN 1 ELSE 0 END")
+    _semantics(contract)["metrics"].append(
+        {"name": "kept", "type": "simple", "measure": "held_total", "filter": "held = 'no'"}
+    )
+    assert _refusals(contract) == []
+
+
+#: What Snowflake answers, measured: the kind of each expression over these columns.
+_COLUMNS = {
+    "N": "number",
+    "F": "number",
+    "TX": "text",
+    "B": "boolean",
+    "D": "date",
+    "TS": "timestamp",
+    "TM": "time",
+}
+_MEASURED = {
+    "number": [
+        "N", "1", "-N", "N + 1", "N - F", "N * 2", "N / 2", "MOD(N, 2)", "N % 2", "D - D",
+        "ABS(N)", "ROUND(F, 1)", "FLOOR(F)", "CEIL(F)", "SQRT(N)", "POWER(N, 2)", "EXP(F)",
+        "LN(N)", "LOG(10, N)", "SIGN(N)", "LENGTH(TX)", "POSITION('a' IN TX)",
+        "CHARINDEX('a', TX)", "EXTRACT(YEAR FROM D)", "EXTRACT(EPOCH_SECOND FROM TS)",
+        "YEAR(D)", "MONTH(D)", "DAY(D)", "QUARTER(D)", "WEEK(D)", "HOUR(TS)", "MINUTE(TS)",
+        "SECOND(TS)", "DAYOFWEEK(D)", "DAYOFYEAR(D)", "DATEDIFF('day', D, TS)",
+        "TIMESTAMPDIFF('hour', TS, TS)", "CAST(TX AS DECIMAL(10, 2))", "CAST(TX AS INT)",
+        "CAST(TX AS DOUBLE)", "TRY_CAST(TX AS DECIMAL)", "CAST(B AS INT)",
+        "CASE WHEN TX = 'open' THEN 1 ELSE 0 END", "CASE WHEN B THEN N END", "IFF(B, 1, 0)",
+        "COALESCE(N, 0)", "NULLIF(N, 0)", "NVL2(TX, 1, 0)", "DECODE(TX, 'a', 1, 0)",
+        "DECODE(TX, 'a', 1)", "GREATEST(N, 1)", "LEAST(N, 1)",
+    ],
+    "boolean": [
+        "COALESCE(B, FALSE)", "TX = 'open'", "B", "B AND B", "B OR B", "NOT B", "TX IS NULL",
+        "N > 1", "N IN (1, 2)", "N BETWEEN 1 AND 2", "TX LIKE 'a%'", "STARTSWITH(TX, 'a')",
+        "ENDSWITH(TX, 'a')", "CONTAINS(TX, 'a')", "EQUAL_NULL(N, N)",
+    ],
+    "date": [
+        "D + 1", "CURRENT_DATE", "LAST_DAY(D)", "LAST_DAY(TS)", "DATEADD(day, 1, D)",
+        "DATE_TRUNC('month', D)", "NULLIF(D, TS)", "TO_DATE(TX)",
+    ],
+    "timestamp": [
+        "CURRENT_TIMESTAMP", "DATEADD(hour, 1, D)", "DATEADD(month, 1, TS)", "COALESCE(TS, TS)",
+    ],
+    "time": ["DATEADD(hour, 1, TM)"],
+    None: [
+        "N + TX", "TX + 1", "ABS(TX)", "CASE WHEN B THEN N ELSE TX END", "COALESCE(D, TS)",
+        "GREATEST(D, TS)", "TS - TS", "DECODE(TX, 'a', 1, TX)", "NVL2(TX, 1, TX)",
+    ],
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("expr", "kind"), [(expr, kind) for kind, listed in _MEASURED.items() for expr in listed]
+)
+def test_the_kind_of_an_expression(expr: str, kind: str) -> None:
+    printed = sem.guard_scalar(expr, "x", columns={c.lower(): c for c in _COLUMNS}, alias="T")
+    assert sem._kind(sem._expression(printed), _COLUMNS) == kind
+
+
+# ── the text of a view is masked ─────────────────────────────────────────
+
+_SECRET = "plum-orchard-4471"  # pragma: allowlist secret
+
+
+def _with_secret(place: str) -> Dict[str, Any]:
+    contract = _contract()
+    contract["builds"] = [{"id": "main", "properties": {"password": _SECRET}}]
+    semantics = _semantics(contract)
+    columns = contract["exposes"][0]["contract"]["schema"]
+    text = f"Ask at the gate for {_SECRET}."
+    if place == "description":
+        semantics["description"] = text
+    elif place == "ai-instructions":
+        semantics["labels"]["ai-instructions"] = text
+    elif place == "table synonym":
+        semantics["labels"]["ai-synonyms"] = text
+    elif place == "column synonym":
+        columns[3]["labels"] = {"synonyms": text}
+    elif place == "dimension description":
+        semantics["dimensions"][0]["description"] = text
+    else:
+        semantics["measures"][0]["description"] = text
+    return contract
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        "description",
+        "ai-instructions",
+        "table synonym",
+        "column synonym",
+        "dimension description",
+        "metric description",
+    ],
+)
+def test_a_secret_of_the_contract_is_masked_in_the_text_of_a_view(place: str) -> None:
+    contract = _with_secret(place)
+    resources = _module(contract)
+    written = json.dumps(
+        [resources["snowflake_semantic_view"], resources.get("terraform_data", {})]
+    )
+    assert _SECRET not in written
+    assert "Ask at the gate for " in written
+
+
+@pytest.mark.parametrize("place", ["dimensions", "filter", "measures"])
+def test_a_secret_written_as_a_literal_of_an_expression_is_refused_and_not_shown(
+    place: str,
+) -> None:
+    contract = _with_secret("description")
+    semantics = _semantics(contract)
+    expr = f"CASE WHEN status = '{_SECRET}' THEN 'a' ELSE status END"
+    if place == "dimensions":
+        semantics["dimensions"].append({"name": "gate", "type": "categorical", "expr": expr})
+    elif place == "measures":
+        semantics["measures"].append({"name": "gates", "agg": "count", "expr": expr})
+    else:
+        semantics["metrics"][0]["filter"] = f"status = '{_SECRET}'"
+    refusals = _refusals(contract)
+    assert any(
+        "looks like a secret" in r and f"semantics.{'metrics' if place == 'filter' else place}" in r
+        for r in refusals
+    ), refusals
+    assert not any(_SECRET in r for r in refusals)
+
+
+def _with_literal(literal: str) -> Dict[str, Any]:
+    contract = _with_secret("description")
+    _semantics(contract)["dimensions"].append(
+        {
+            "name": "gate",
+            "type": "categorical",
+            "expr": f"CASE WHEN status = '{literal}' THEN 'a' ELSE status END",
+        }
+    )
+    return contract
+
+
+@pytest.mark.parametrize("literal", ["open", "2024-01-01", "EU-WEST-1", "key", "a.b.c"])
+def test_an_ordinary_literal_is_written(literal: str) -> None:
+    assert _refusals(_with_literal(literal)) == []
+
+
+def test_a_url_password_written_as_a_literal_is_refused() -> None:
+    refusals = _refusals(_with_literal("https://user:x1y2z3@h.test/"))
+    assert any("looks like a secret" in r and "x1y2z3" not in r for r in refusals), refusals
+
+
+#: Made-up values in the shapes of credentials, put together from parts.
+_TOKENS = (
+    "gh" + "p_" + "a1B2c3D4e5F6g7H8i9J0" + "k1L2m3N4o5P6",
+    "sk_" + "live_" + "4eC39HqLyjWDarjtT1zdp7dc",
+    "AK" + "IA" + "QWERTYUIOP123456",
+    "Bear" + "er " + "abc123DEF456" + "ghi789JKL012mno345",  # pragma: allowlist secret
+    "pass" + "word=" + "Tr0ub4dor-made-up",
+)
+
+
+@pytest.mark.parametrize("literal", _TOKENS, ids=["github", "stripe", "aws", "bearer", "pair"])
+def test_a_literal_in_the_shape_of_a_credential_means_no_view(literal: str) -> None:
+    line = _no_view(_with_literal(literal))
+    assert "looks like a secret" in line and literal not in line
+    views = _module(_with_literal(literal)).get("snowflake_semantic_view", {})
+    # The countries keep theirs.
+    assert "SITES_SEMANTIC_MODEL" not in {view["name"] for view in views.values()}
+    assert literal not in json.dumps(views)
+
+
+@pytest.mark.parametrize(
+    "written, held",
+    [
+        ("plum''orchard-4471", "plum'orchard-4471"),
+        ("plum\\\\orchard-4471", "plum\\orchard-4471"),
+        ("plum\\norchard-4471", "plum\norchard-4471"),
+        ("plum\\torchard-4471", "plum\torchard-4471"),
+    ],
+    ids=["quote", "backslash", "newline", "tab"],
+)
+def test_a_held_secret_is_found_as_it_reads_not_as_sql_writes_it(written: str, held: str) -> None:
+    contract = _with_literal(written)
+    contract["labels"] = {"service_password": held}
+    line = _no_view(contract)
+    assert "matches a credential of the contract" in line and "orchard" not in line
+
+
+def test_a_secret_of_the_contract_written_as_a_number_means_no_view() -> None:
+    contract = _contract()
+    contract["labels"] = {"service_password": "4815" + "1623"}
+    _semantics(contract)["dimensions"].append(
+        {"name": "gate", "type": "categorical", "expr": "visits = 4815" + "1623"}
+    )
+    line = _no_view(contract)
+    assert "matches a credential of the contract" in line and "4815" not in line
+
+
+def test_a_secret_is_masked_in_a_name_written_in_upper_case() -> None:
+    contract = _contract()
+    contract["builds"] = [{"id": "main", "properties": {"password": _SECRET}}]
+    name = _SECRET.replace("-", "_")
+    contract["builds"][0]["properties"]["token"] = name
+    _semantics(contract)["dimensions"].append(
+        {"name": name, "type": "categorical", "expr": "CURRENT_ROLE()"}
+    )
+    _semantics(contract)["dimensions"].append(
+        {"name": name, "type": "categorical", "expr": "status"}
+    )
+    said = " ".join(
+        [*sem.notices(contract), *(n + f for n, f in sem.note_findings(contract))]
+        + [str(sem.removal_refusal(contract, _removals(contract)))]
+    )
+    assert name.upper() not in said and name not in said
+
+
+def test_synonyms_that_are_equal_once_masked_are_written_once() -> None:
+    contract = _with_secret("description")
+    contract["builds"][0]["properties"]["token"] = "quince-hedge-9002"
+    columns = contract["exposes"][0]["contract"]["schema"]
+    columns[3]["labels"] = {"synonyms": f"{_SECRET}; quince-hedge-9002"}
+    (status,) = [f for f in _view(contract).dimensions if f.name == "STATUS"]
+    assert len(status.synonyms) == 1 and _SECRET not in status.synonyms[0]
+
+
+def test_a_joined_table_brings_its_text_along_masked() -> None:
+    contract = _with_secret("description")
+    countries = contract["exposes"][1]["semantics"]["dimensions"][0]
+    countries["description"] = f"Ask at the gate for {_SECRET}."
+    assert _SECRET not in json.dumps([f.body() for f in _view(contract).dimensions])
+
+
+# ── quotes in the text ─────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("text", ["the site's plot", "the '' two quotes ''", "'; --"])
+def test_quotes_in_a_text_reach_the_module_as_written(text: str) -> None:
+    """The provider writes the comment and each synonym as a Snowflake string and escapes the
+    quotes (``test_snowflake_semantics_live.py`` reads them back)."""
+    contract = _contract()
+    _semantics(contract)["description"] = text
+    _semantics(contract)["labels"] = {}
+    contract["exposes"][0]["contract"]["schema"][3]["labels"] = {"synonyms": text}
+    body = _module(contract)["snowflake_semantic_view"][
+        "garden_visits_GARDEN_CORE_SITES__semantic_view"
+    ]
+    assert body["comment"] == text
+    (synonyms,) = [
+        d["synonym"]
+        for d in body["dimensions"]
+        if d["qualified_expression_name"] == '"SITES"."STATUS"'
+    ]
+    assert synonyms == [part.strip() for part in text.split(";")]
+
+
+# ── a view is written whole, or not at all ─────────────────────────────
+
+
+def _twins() -> Dict[str, Any]:
+    contract = _contract()
+    twin = copy.deepcopy(contract["exposes"][1])
+    twin["exposeId"] = "nations"
+    contract["exposes"].append(twin)
+    return contract
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_two_exposes_with_semantics_on_one_table_get_no_view(reverse: bool) -> None:
+    contract = _twins()
+    if reverse:
+        contract["exposes"].reverse()
+    plan = sem.plan_semantic_views(contract)
+    assert plan.views == []  # the sites view joins the countries
+    assert {u.expose_id for u in plan.unwritten} == {"sites", "countries", "nations"}
+    for expose in ("countries", "nations"):
+        assert "exposes[countries] and exposes[nations]" in _no_view(contract, expose)
+    held = _module(_contract())["snowflake_semantic_view"]
+    removals = [(f"snowflake_semantic_view.{k}", "snowflake_semantic_view") for k in held]
+    assert sem.removal_refusal(contract, removals) is not None
+
+
+def test_two_exposes_of_one_id_do_not_break_the_join_check() -> None:
+    contract = _countries_that_do_not_fit()
+    twin = copy.deepcopy(contract["exposes"][0])
+    twin.pop("semantics")
+    contract["exposes"].append(twin)
+    assert sem.plan_semantic_views(contract).views == []
+
+
+def test_a_table_with_a_letter_outside_ascii_is_read_as_this_modules() -> None:
+    contract = _contract()
+    contract["exposes"][0]["binding"]["location"]["table"] = "CAF\u00c9"
+    contract["exposes"][0]["semantics"].pop("relationships")
+    key = next(k for k in _module(contract)["snowflake_semantic_view"] if "CAF" in k)
+    assert "CAF\u00c9" in key
+    removals = [(f"snowflake_semantic_view.{key}", "snowflake_semantic_view")]
+    assert sem.semantic_view_definitions(removals) == [removals[0][0]]
+    _semantics(contract)["dimensions"][1]["expr"] = "CURRENT_ROLE()"
+    assert sem.removal_refusal(contract, removals) is not None
+
+
+def test_another_expose_without_a_table_does_not_stop_the_removal_of_a_view() -> None:
+    contract = _contract()
+    contract["exposes"][0]["semantics"].pop("relationships")
+    contract["exposes"][1]["binding"]["location"].pop("table")
+    contract["exposes"][0].pop("semantics")
+    held = _view(_contract()).key
+    removals = [(f"snowflake_semantic_view.{held}", "snowflake_semantic_view")]
+    assert sem.removal_refusal(contract, removals) is None
+
+
+def test_the_stop_names_the_view_and_the_ways_out() -> None:
+    contract = _contract()
+    _semantics(contract)["dimensions"][1]["expr"] = "CURRENT_ROLE()"
+    refused = sem.removal_refusal(contract, _removals(contract))
+    assert refused is not None and refused.kind.startswith("snowflake-semantic-view-")
+    assert (
+        f"would drop the semantic view {DB}.{SC}.SITES_SEMANTIC_MODEL, which an earlier apply "
+        "created: the view and the grants on it would go. Nothing was changed." in str(refused)
+    )
+    assert refused.remediation[-1] == (
+        "Or take the semantics out of exposes[sites], which drops the view."
+    )
+
+
+def _countries_that_do_not_fit() -> Dict[str, Any]:
+    contract = _contract()
+    contract["exposes"][1]["semantics"]["dimensions"][0]["expr"] = "CURRENT_ROLE()"
+    return contract
+
+
+def test_a_view_that_joins_a_table_without_a_view_is_dropped_whole() -> None:
+    contract = _countries_that_do_not_fit()
+    plan = sem.plan_semantic_views(contract)
+    assert plan.views == []
+    assert {u.expose_id for u in plan.unwritten} == {"sites", "countries"}
+    assert any("semantics join 'countries'" in n for n in sem.notices(contract))
+    assert "snowflake_semantic_view" not in _module(contract)
+
+
+def _removals(contract: Dict[str, Any]) -> List[Any]:
+    """What a plan removes when ``contract`` writes no view and the state holds the old ones."""
+    held = _module(_contract())["snowflake_semantic_view"]
+    kept = _module(contract).get("snowflake_semantic_view", {})
+    return [
+        (f"snowflake_semantic_view.{key}", "snowflake_semantic_view")
+        for key in held
+        if key not in kept
+    ]
+
+
+def test_an_apply_that_would_drop_a_held_view_for_such_a_reason_stops() -> None:
+    contract = _contract()
+    _semantics(contract)["dimensions"][1]["expr"] = "CURRENT_ROLE()"
+    refused = sem.removal_refusal(contract, _removals(contract))
+    assert refused is not None and "dimensions[1].expr calls" in str(refused)
+
+
+def test_an_apply_that_would_drop_the_view_of_a_newly_governed_table_stops() -> None:
+    contract = _contract()
+    contract["exposes"][0]["policy"] = {
+        "authz": {"rowFilters": [{"principal": "group:visitors", "where": "status = 'open'"}]}
+    }
+    refused = sem.removal_refusal(contract, _removals(contract))
+    assert refused is not None and "row filters" in str(refused)
+
+
+def test_taking_the_semantics_out_stops_nothing() -> None:
+    contract = _contract()
+    for expose in contract["exposes"]:
+        expose.pop("semantics")
+    removals = _removals(contract)
+    assert removals and sem.removal_refusal(contract, removals) is None
+
+
+def test_a_table_without_a_view_the_state_never_held_stops_nothing() -> None:
+    contract = _contract()
+    _semantics(contract)["dimensions"][1]["expr"] = "CURRENT_ROLE()"
+    assert sem.removal_refusal(contract, []) is None
+
+
+def test_the_engine_stops_on_the_refusal_and_plan_says_that_it_will(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    contract = _contract()
+    _semantics(contract)["dimensions"][1]["expr"] = "CURRENT_ROLE()"
+    removals = _removals(contract)
+    plugin = SnowflakeIacPlugin()
+    with pytest.raises(CLIError):
+        _stop_for_refused_removals(plugin, contract, removals, enforce=True)
+    _stop_for_refused_removals(plugin, contract, removals, enforce=False)
+    assert "the apply will stop" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("strict", [[], ["--strict"]])
+def test_fluid_validate_passes_and_says_which_table_gets_no_view(
+    strict: List[str], tmp_path: Path
+) -> None:
+    contract = {
+        "fluidVersion": "0.7.7",
+        "kind": "DataProduct",
+        "id": "garden.plots",
+        "name": "Plots",
+        "domain": "garden",
+        "metadata": {"layer": "Gold", "owner": {"team": "garden"}},
+        "exposes": [
+            {
+                "exposeId": "plots",
+                "kind": "table",
+                "binding": {
+                    "platform": "snowflake",
+                    "format": "snowflake_table",
+                    "location": {"database": DB, "schema": SC, "table": "PLOTS"},
+                },
+                "contract": {"schema": [{"name": "plot_id", "type": "string"}]},
+                "semantics": {
+                    "entities": [{"name": "plot", "type": "primary", "expr": "plot_id"}],
+                    "dimensions": [
+                        {"name": "who", "type": "categorical", "expr": "CURRENT_ROLE()"}
+                    ],
+                },
+            }
+        ],
+    }
+    (tmp_path / "contract.fluid.yaml").write_text(json.dumps(contract), encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, "-m", "fluid_build.cli", "validate", "contract.fluid.yaml", *strict],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env={**os.environ, "COLUMNS": "400"},
+    )
+    said = " ".join((done.stdout + done.stderr).split())
+    assert done.returncode == 0, said[-3000:]
+    assert "no semantic view is written for it" in said
+
+
+def test_a_replaced_view_stops_nothing_where_another_table_has_no_table_name() -> None:
+    contract = _contract()
+    contract["exposes"][1]["binding"]["location"].pop("table")
+    contract["exposes"][0]["semantics"].pop("relationships")
+    assert sem.plan_semantic_views(contract).unwritten[0].key is None
+    held = _view(_contract()).key
+    removals = [(f"snowflake_semantic_view.{held}", "snowflake_semantic_view")]
+    assert sem.removal_refusal(contract, removals) is None

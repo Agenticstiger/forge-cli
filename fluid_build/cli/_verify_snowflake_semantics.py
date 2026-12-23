@@ -208,7 +208,6 @@ def semantic_view_dimension(
     gets a view, else ``None``."""
     from fluid_build.iac.providers.snowflake_semantics import (
         _expose_id,
-        _where,
         plan_semantic_views,
     )
 
@@ -226,13 +225,7 @@ def semantic_view_dimension(
     expose_id = _expose_id(expose, index)
     view = next((v for v in plan.views if v.expose_id == expose_id), None)
     if view is None:
-        own = [r for r in plan.refusals if str(r).startswith(f"{_where(expose, index)} ")]
-        if own:
-            return {
-                "status": "error",
-                "message": f"the semantics are refused, so no semantic view is checked: {own[0]}",
-            }
-        return None
+        return None  # none is expected: the plan says why (``fluid plan --tofu``)
     fqn = ".".join(_quoted(p) for p in (view.database, view.schema, view.name))
     shown = ".".join(spell(p) for p in (view.database, view.schema, view.name))
     dimension: Dict[str, Any] = {

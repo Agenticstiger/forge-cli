@@ -14,7 +14,11 @@ The real ``fluid`` CLI applies a garden's two tables, one whose semantics join t
   reader queries the view, ``fluid verify`` passes, and a dry run plans nothing;
 * a view dropped by hand fails ``fluid verify`` and the next apply creates it again; one replaced
   by hand with another expression fails ``fluid verify`` with the difference; a table built again
-  without a column a metric reads fails it as a view that does not answer.
+  without a column a metric reads fails it as a view that does not answer;
+* a contract forge's emitter wrote, with one table whose semantics do not fit a view, applies:
+  the other table gets its view, which counts rows, and the run names the one without;
+* a row filter on a table that has a view stops the apply, and nothing changes; with the
+  semantics taken out the apply drops the view and sets the policy.
 
 Skips unless ``FLUID_IAC_LIVE_SNOWFLAKE=1`` (the fixtures of ``tests/iac/conftest.py``). The
 database, the roles and the warehouse are named from the run's live names and dropped in teardown.
@@ -37,6 +41,7 @@ import yaml
 
 from ._live_names import LiveNames
 from ._live_snowflake import connect_kwargs
+from .test_snowflake_semantics_forged import _forged_hubs
 
 pytestmark = [
     pytest.mark.integration,
@@ -482,3 +487,134 @@ def test_live_a_view_changed_or_dropped_by_hand_is_found_and_put_right(
     )
     dimension = _verify(tmp_path, ok=False)
     assert dimension["status"] == "fail" and "does not answer" in dimension["message"], dimension
+
+
+def _row_policies(cur: Any, database: str) -> List[Any]:
+    """The row access policies set on the sites table."""
+    rows = cur.execute(
+        f"SELECT POLICY_NAME, POLICY_KIND FROM TABLE({_quoted(database)}.INFORMATION_SCHEMA."
+        "POLICY_REFERENCES(REF_ENTITY_NAME => %s, REF_ENTITY_DOMAIN => 'TABLE'))",
+        (_fqn(database, "SITES"),),
+    ).fetchall()
+    return [r for r in rows if r[1] == "ROW_ACCESS_POLICY"]
+
+
+def test_live_a_forged_contract_gives_a_view_to_the_table_that_fits(
+    sf_connection, live_db, tmp_path: Path
+) -> None:
+    contract = _forged_hubs(tmp_path)
+    contract.pop("builds", None)
+    contract["metadata"]["owner"]["team"] = "library"
+    for expose in contract["exposes"]:
+        expose["binding"]["location"].update(database=live_db, schema=_SCHEMA)
+    (loans,) = [e for e in contract["exposes"] if e["exposeId"] == "hub_loans"]
+    loans["semantics"]["dimensions"].append(
+        {
+            "name": "loaned_month",
+            "type": "time",
+            "expr": "LOAN_ID",
+            "typeParams": {"timeGranularity": "month"},
+        }
+    )
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    _write(workdir, contract)
+
+    _fluid(workdir, "validate", "contract.fluid.yaml")
+    _code, applied = _fluid(workdir, "apply", "contract.fluid.yaml", "--yes")
+    assert applied.count("no semantic view is written for it") == 1, applied[-3000:]
+    assert "exposes[hub_loans] (table HUB_LOANS)" in applied
+    assert "not known to be a date, timestamp or time" in applied
+
+    cur = sf_connection.cursor()
+    views = cur.execute(
+        f"SHOW SEMANTIC VIEWS IN SCHEMA {_quoted(live_db)}.{_quoted(_SCHEMA)}"
+    ).fetchall()
+    assert [r[1] for r in views] == ["HUB_MEMBERS_SEMANTIC_MODEL"], views
+    cur.execute(f"INSERT INTO {_fqn(live_db, 'HUB_MEMBERS')} (MEMBER_ID) VALUES ('M1'), ('M2')")
+    view = _fqn(live_db, "HUB_MEMBERS_SEMANTIC_MODEL")
+    counted = cur.execute(
+        f'SELECT * FROM SEMANTIC_VIEW({view} METRICS "HUB_MEMBERS"."RECORD_COUNT")'
+    ).fetchall()
+    assert counted == [(2,)]
+
+    report = workdir / "report.json"
+    _fluid(workdir, "verify", "contract.fluid.yaml", "--strict", "--out", str(report))
+    found = json.loads(report.read_text())["results"]
+    assert found["hub_members"]["dimensions"]["semantic_view"]["status"] == "pass"
+    _clean_replan(workdir)
+
+
+def test_live_a_row_filter_on_a_table_with_a_view_stops_until_the_semantics_are_out(
+    sf_connection, live_db, garden_roles, tmp_path: Path
+) -> None:
+    _write(tmp_path, _contract(live_db, garden_roles))
+    _fluid(tmp_path, "apply", "contract.fluid.yaml", "--yes")
+    cur = sf_connection.cursor()
+    created = _view_created(cur, live_db)
+
+    governed = _contract(live_db, garden_roles)
+    sites = governed["exposes"][0]
+    sites["policy"] = {
+        "authz": {"rowFilters": [{"principal": "group:visitors", "where": "STATUS = 'open'"}]}
+    }
+    _write(tmp_path, governed)
+    code, stopped = _fluid(tmp_path, "apply", "contract.fluid.yaml", "--yes", ok=False)
+    assert code != 0, stopped[-3000:]
+    assert f"would drop the semantic view {live_db}.{_SCHEMA}.{_VIEW}" in stopped
+    assert "which drops the view" in stopped
+    assert "Traceback" not in stopped and "Unexpected error" not in stopped
+    assert _view_created(cur, live_db) == created
+    assert _row_policies(cur, live_db) == []
+
+    sites.pop("semantics")
+    _write(tmp_path, governed)
+    _fluid(tmp_path, "apply", "contract.fluid.yaml", "--yes")
+    gone = cur.execute(
+        f"SHOW SEMANTIC VIEWS LIKE '{_VIEW}' IN SCHEMA {_quoted(live_db)}.{_quoted(_SCHEMA)}"
+    ).fetchall()
+    assert gone == []
+    assert len(_row_policies(cur, live_db)) == 1
+
+
+#: Text that would end a string literal early if its quotes were written as they are.
+_QUOTED_TEXTS = ("the site's plot", "the '' two quotes ''", "'; --")
+
+
+def _described(cur: Any, database: str) -> Dict[Tuple[str, str, str], str]:
+    rows = cur.execute(f"DESCRIBE SEMANTIC VIEW {_fqn(database)}").fetchall()
+    return {(str(r[0]), str(r[1]), str(r[3])): str(r[4]) for r in rows}
+
+
+def test_live_quotes_in_a_comment_and_a_synonym_read_back_as_written(
+    sf_connection, live_db, tofu_project
+) -> None:
+    contract = _contract(live_db, {"GARDENER": "UNUSED", "VISITOR": "UNUSED"})
+    contract.pop("accessPolicy")
+    sites = contract["exposes"][0]
+    sites["binding"].pop("principals")
+    contract["exposes"] = [sites]
+    semantics = sites["semantics"]
+    semantics.pop("relationships")
+    text = f"Comment: {'. '.join(_QUOTED_TEXTS)}"
+    semantics["description"] = text
+    semantics["labels"] = {}
+    # A contract splits synonyms on ';', so the text that holds one goes into the module.
+    slot = "SEMICOLON_SLOT"
+    sites["contract"]["schema"][3]["labels"] = {"synonyms": "; ".join((*_QUOTED_TEXTS[:2], slot))}
+    module = tofu_project.emit(contract)
+    assert module.count(json.dumps(slot)) == 1, module
+    (tofu_project.workdir / "main.tf.json").write_text(
+        module.replace(json.dumps(slot), json.dumps(_QUOTED_TEXTS[2])), encoding="utf-8"
+    )
+    for step in (tofu_project.init, tofu_project.plan, tofu_project.apply):
+        result = step()
+        assert result.returncode == 0, (result.stdout + result.stderr)[-3000:]
+    cur = sf_connection.cursor()
+    shown = cur.execute(
+        f"SHOW SEMANTIC VIEWS LIKE '{_VIEW}' IN SCHEMA {_quoted(live_db)}.{_quoted(_SCHEMA)}"
+    )
+    column = [c[0].lower() for c in shown.description].index("comment")
+    assert [row[column] for row in shown.fetchall()] == [text]
+    held = _described(cur, live_db)
+    assert sorted(json.loads(held[("DIMENSION", "STATUS", "SYNONYMS")])) == sorted(_QUOTED_TEXTS)

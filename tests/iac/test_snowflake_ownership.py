@@ -325,3 +325,20 @@ def test_a_marker_beside_two_record_headers_names_no_product() -> None:
         ownership.product_of(f"FLUID product: {PRODUCT}\n\nFLUID contract:\n```yaml\n\n{one}")
         is None
     )
+
+
+def test_the_way_to_mark_a_task_suspends_and_resumes_the_root_of_its_graph() -> None:
+    path = '"LIBRARY"."CIRC"."NIGHTLY"'
+    block = SimpleNamespace(to="snowflake_task.nightly", table=path)
+    _error, way_on = ownership.refusal([block], [], {"id": PRODUCT})
+    (line,) = [step for step in way_on if f"ALTER TASK {path} SET COMMENT" in step]
+    assert "ALTER TASK <root> SUSPEND" in line and "ALTER TASK <root> RESUME" in line
+    assert '<root> written quoted ("DATABASE"."SCHEMA"."TASK")' in line
+    assert "may belong to another product" in line
+    assert f"<root> is {path} itself" in line
+
+
+def test_no_root_is_named_for_an_object_that_is_no_task() -> None:
+    block = SimpleNamespace(to="snowflake_table.loans", table='"LIBRARY"."CIRC"."LOANS"')
+    _error, way_on = ownership.refusal([block], [], {"id": PRODUCT})
+    assert not any("SUSPEND" in step for step in way_on)

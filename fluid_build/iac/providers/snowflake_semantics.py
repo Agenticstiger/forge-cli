@@ -19,7 +19,10 @@ enabled in ``provider_block``). The mapping follows the Apache Ossie converters
   ``dimensions`` and ``entities`` are its dimensions; an entity over a bare column is that column
   under the column's own name. A time dimension's ``timeGranularity`` is applied as MetricFlow
   presents a dimension at its grain: a ``DATE`` column at ``day`` as it is, anything else
-  ``DATE_TRUNC('<GRAIN>', ...)``; ``hour`` or ``minute`` on a ``DATE`` is refused.
+  ``DATE_TRUNC('<GRAIN>', ...)``. A grain is written only over what is known to be a date,
+  timestamp or time value that takes it (:func:`_kind`), and ``sum``, ``avg``, ``median`` and
+  ``percentile`` only over what is known to be a number; otherwise the table gets no view (measured: Snowflake
+  refuses such a view, or creates one whose query fails).
 * Each measure is a metric, its aggregate over its ``expr`` (the shared rendering of
   ``forge_datamodel/semantics_builder.py::aggregate_call``). A ``simple`` metric is its measure's
   aggregate under the metric's name, its ``filter`` written inside the aggregate as ``CASE WHEN
@@ -39,9 +42,10 @@ enabled in ``provider_block``). The mapping follows the Apache Ossie converters
 Every name is written in upper case and quoted: a lower-case quoted name is case-sensitive, and
 ``SEMANTIC_VIEW(... DIMENSIONS sites.country ...)`` reads ``SITES.COUNTRY`` (measured). Inside a
 semantic view a dimension's or a metric's name hides the column of the same name from every other
-expression (measured: another metric then aggregates the metric and is refused, and a filter reads
-the dimension and answers NULL with no error), so one named like a column that anything else in
-the view reads is refused, unless it is a dimension that is exactly that column.
+expression (measured: another metric then aggregates the metric and Snowflake rejects it, and a
+filter reads the dimension and answers NULL with no error), so one named like a column that
+anything else in the view reads keeps the table from getting a view, unless it is a dimension that
+is exactly that column.
 
 **Expressions are contract text written into DDL**, so none is written as it stands. Each one is
 parsed with sqlglot in Snowflake's own dialect and every node of the tree is held to a closed list
@@ -51,20 +55,26 @@ undeclared name, no bind variable or session variable, no comment, no format str
 one into its own notation), and no function that asks who is querying or reaches anything outside
 the row (``CURRENT_ROLE()``, ``SYSTEM$...``, a user or external function); ``CURRENT_DATE`` and
 ``CURRENT_TIMESTAMP`` are allowed (they follow the session's time zone, not its identity). Text the
-parser reads otherwise than it is written is refused too: a declared name read as a unit, a
+parser reads otherwise than it is written is not written either: a declared name read as a unit, a
 keyword or a function, ``IS TRUE``, two string literals side by side. Every column is rewritten
 ``"<ALIAS>"."<COLUMN>"`` and the SQL that is written is **printed from the tree**, then read again
 and checked once more, so what the guard saw is what Snowflake reads (the pattern of
 ``providers/quality_expressions.py``).
 
-What would make the view answer otherwise than the contract says is **refused**, never left out
-(a dropped construct is a silent no-op in effect): a measure with a ``nonAdditiveDimension``
+What would make the view answer otherwise than the contract says keeps the table from getting a
+view at all (:attr:`SemanticPlan.unwritten`), never a view with a part left out: validate notes
+it and the plan says it, naming the table, the reason and what to change. A view that joins such
+a table is not written either, and an apply stops only when it would drop a view the state holds
+for such a reason (:func:`removal_refusal`). The reasons
+(a view with a part left out would answer as if it were whole): a measure with a ``nonAdditiveDimension``
 (provider 2.25.0 has no field for ``NON ADDITIVE BY``), a ratio or derived metric with a
 ``filter``, a relationship with ``joinType: inner``, ``asOf``, ``sharedColumns`` or
 ``minChildren``, to a table with a validity window or to anything but another Snowflake table of
 the product, semantics on an expose that is an Iceberg table or a view (no view is built over
-those in this release), and semantics on a table with column restrictions or row filters, or one
-that joins such a table (not supported yet). What no answer depends on is **not carried, with a
+those in this release), semantics on a table with column restrictions or row filters, or one
+that joins such a table (not supported yet), semantics on a table that another expose with
+semantics is bound to as well, a grain or a number aggregate over a value that does not take it,
+and an expression that looks as if it holds a secret. What no answer depends on is **not carried, with a
 plan notice** (and no validate warning, which would fail a strict validate): ``semantics.name``
 (the view is named after its table), ``defaultAggTimeDimension`` and ``aggTimeDimension``
 (MetricFlow's ``metric_time``; a semantic view groups by a named time dimension),
@@ -98,6 +108,11 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, 
 from ..._errors import spell
 from ...forge_datamodel import semantics_builder as _semantics
 from ...forge_datamodel.time_grains import normalize_time_grain
+from ...observability.secret_redactor import (
+    collect_secret_values,
+    redact_held_secrets,
+    redact_secret_text,
+)
 from ..base import UnsupportedBindingError
 from ..naming import safe_ident, tofu_ref
 from ..provider_match import is_cloud
@@ -133,8 +148,56 @@ _DOTTED_NAME = re.compile(r'(?:"(?:[^"]|"")+"|[^".]+)(?:\.(?:"(?:[^"]|"")+"|[^".
 #: the plan, never counted (fail closed).
 _READS_TOO = ("ALL", "ALL PRIVILEGES", "OWNERSHIP")
 
-#: Grains a ``DATE`` column does not have.
+#: The kind of a declared column type, as the table gets it, and of a CAST target. Closed: a
+#: type not named here has no kind.
+_KINDS = {
+    **dict.fromkeys(
+        ("NUMBER", "DECIMAL", "TINYINT", "SMALLINT", "INT", "BIGINT", "FLOAT", "DOUBLE"), "number"
+    ),
+    **dict.fromkeys(("VARCHAR", "CHAR", "TEXT", "STRING"), "text"),
+    "BOOLEAN": "boolean",
+    "DATE": "date",
+    "TIME": "time",
+    **dict.fromkeys(
+        (
+            "TIMESTAMP",
+            "TIMESTAMP_NTZ",
+            "TIMESTAMP_LTZ",
+            "TIMESTAMP_TZ",
+            "TIMESTAMPNTZ",
+            "TIMESTAMPLTZ",
+            "TIMESTAMPTZ",
+            "DATETIME",
+        ),
+        "timestamp",
+    ),
+}
+
+#: Grains a ``DATE`` column does not have, and the only ones a ``TIME`` has.
 _SUB_DAY = frozenset({"hour", "minute"})
+
+#: The aggregates that add up or order numbers.
+_NUMERIC_AGGS = ("sum", "avg", "median", "percentile")
+
+#: The DATEADD units that move a date by whole days, so it stays a date.
+_DATE_UNITS = frozenset({"YEAR", "QUARTER", "MONTH", "WEEK", "DAY"})
+
+#: Node types of the closed scalar list, by sqlglot class name, whatever their operands: those
+#: that answer a number, and those that answer a boolean.
+_NUMBER_ALWAYS = (
+    "Length", "StrPosition", "Extract", "Year", "Month", "Day", "Quarter", "Week", "Hour",
+    "Minute", "Second", "DayOfWeek", "DayOfYear", "DateDiff", "TimestampDiff",
+)  # fmt: skip
+_BOOLEAN_ALWAYS = (
+    "Boolean", "EQ", "NEQ", "GT", "GTE", "LT", "LTE", "And", "Or", "Not", "Is", "In", "Between",
+    "Like", "ILike", "StartsWith", "EndsWith", "Contains", "EqualNull",
+)  # fmt: skip
+#: Those that answer a number only over numbers: over text Snowflake makes the view, and its
+#: query fails (measured).
+_NUMBER_OVER_NUMBERS = (
+    "Add", "Sub", "Mul", "Div", "Mod", "Neg", "Abs", "Round", "Floor", "Ceil", "Sqrt", "Pow",
+    "Exp", "Ln", "Log", "Sign",
+)  # fmt: skip
 
 
 def _refusal(kind: str, message: str, *remediation: str) -> UnsupportedBindingError:
@@ -159,7 +222,7 @@ class ExpressionRefused(ValueError):
 
 _FIX_SCALAR = (
     "Write it over this expose's columns with names, literals, operators, CASE and built-in "
-    "scalar functions only"
+    "scalar functions of its closed list only"
 )
 
 
@@ -295,10 +358,10 @@ def _check_nodes(node: Any, allowed: Tuple[type, ...], what: str, fix: str) -> N
             if isinstance(child, exp.Func):
                 called = child.name if isinstance(child, exp.Anonymous) else child.sql_name()
                 raise ExpressionRefused(
-                    f"{what} calls {_shown(str(called))}, which is not a built-in scalar function "
-                    "a semantic view expression may call (none that asks who is querying or for "
-                    "the session, runs a user or system function, or aggregates where none "
-                    "belongs)",
+                    f"{what} calls {_shown(str(called))}, which is not on the closed list of "
+                    "built-in scalar functions a semantic view expression may call (none that asks "
+                    "who is querying or for the session, runs a user or system function, or "
+                    "aggregates where none belongs, and not every other built-in one)",
                     fix,
                 )
             raise ExpressionRefused(
@@ -493,6 +556,92 @@ def _reads(sql: str, alias: str) -> Tuple[str, ...]:
     return tuple(dict.fromkeys(c.name for c in tree.find_all(exp.Column) if c.table == alias))
 
 
+def _mask(text: str, secrets: Tuple[str, ...]) -> str:
+    """``text``, a line this module prints, masked with the contract's own secrets. A name is
+    written in upper case, so a secret is looked for in that case too."""
+    return redact_secret_text(text, extra_secrets=(*secrets, *(s.upper() for s in secrets)))
+
+
+def _expression(sql: str) -> Any:
+    """``sql``, which this module printed from a checked tree, as a tree, parentheses off."""
+    from sqlglot import exp, parse_one
+
+    node = parse_one(f"SELECT {sql} FROM t", read="snowflake").expressions[0]
+    while isinstance(node, exp.Paren):
+        node = node.this
+    return node
+
+
+def _operands(node: Any) -> List[Any]:
+    from sqlglot import exp
+
+    found: List[Any] = []
+    for value in node.args.values():
+        found.extend(value if isinstance(value, list) else [value])
+    return [v for v in found if isinstance(v, exp.Expression)]
+
+
+def _branches(node: Any) -> Optional[List[Any]]:
+    """The values a choosing expression can answer with, or ``None`` when it is none."""
+    from sqlglot import exp
+
+    if isinstance(node, exp.Case):
+        ifs: List[Any] = node.args.get("ifs") or []
+        return [*(case.args.get("true") for case in ifs), node.args.get("default")]
+    if isinstance(node, (exp.If, exp.Nvl2)):
+        return [node.args.get("true"), node.args.get("false")]
+    if isinstance(node, (exp.Coalesce, exp.Greatest, exp.Least)):
+        return [node.this, *node.expressions]
+    if type(node).__name__ == "DecodeCase":
+        # DECODE(<value>, <search>, <result>, ..., [<default>])
+        given: List[Any] = node.expressions
+        return [*given[2::2], *(given[-1:] if len(given) % 2 == 0 else [])]
+    return None
+
+
+def _kind(node: Any, columns: Mapping[str, str]) -> Optional[str]:
+    """``number``, ``boolean``, ``text``, ``date``, ``timestamp`` or ``time`` when the expression
+    is known to be such a value, else ``None``. ``columns`` maps a column's stored name to its
+    declared type's kind. Closed: what is not read here has no kind (measured live, the closed
+    scalar list under SUM and DATE_TRUNC)."""
+    from sqlglot import exp
+
+    name = type(node).__name__
+    if isinstance(node, (exp.Paren, exp.DateTrunc, exp.TimestampTrunc, exp.Nullif)):
+        return _kind(node.this, columns)
+    if isinstance(node, exp.Column):
+        return columns.get(node.name)
+    if isinstance(node, exp.Literal):
+        return "text" if node.is_string else "number"
+    if isinstance(node, (exp.Cast, exp.TryCast)):
+        return _KINDS.get(node.args["to"].this.name)
+    if isinstance(node, (exp.TsOrDsToDate, exp.LastDay, exp.CurrentDate)):
+        return "date"
+    if isinstance(node, exp.CurrentTimestamp):
+        return "timestamp"
+    if isinstance(node, (exp.DateAdd, exp.TimestampAdd)):
+        kind = _kind(node.this, columns)
+        unit = node.args.get("unit")
+        by_days = unit is None or str(unit.this).upper() in _DATE_UNITS
+        return "timestamp" if kind == "date" and not by_days else kind
+    if name in _NUMBER_ALWAYS:
+        return "number"
+    if name in _BOOLEAN_ALWAYS:
+        return "boolean"
+    if name in _NUMBER_OVER_NUMBERS:
+        kinds = [_kind(operand, columns) for operand in _operands(node)]
+        if set(kinds) == {"number"}:
+            return "number"
+        if isinstance(node, exp.Sub) and kinds == ["date", "date"]:
+            return "number"
+        return "date" if isinstance(node, exp.Add) and set(kinds) == {"date", "number"} else None
+    branches = _branches(node)
+    if branches is None:
+        return None
+    found = {_kind(b, columns) for b in branches if b is not None and not isinstance(b, exp.Null)}
+    return found.pop() if len(found) == 1 else None
+
+
 # ── the compiled views ─────────────────────────────────────────────────
 
 
@@ -654,14 +803,42 @@ def _ordered(body: Dict[str, Any]) -> Dict[str, Any]:
     return body
 
 
+@dataclass(frozen=True)
+class Unwritten:
+    """An expose whose semantics do not fit a semantic view, so it gets none."""
+
+    where: str
+    expose_id: str
+    #: The table as the binding names it, for the line the run prints.
+    table: str
+    #: The view's resource name in a module that wrote it (:attr:`SemanticView.key`), when the
+    #: binding names a database, a schema and a table.
+    key: Optional[str]
+    #: The view's name as the notices spell it, under the same condition.
+    view: Optional[str]
+    reasons: Tuple[UnsupportedBindingError, ...]
+
+    @property
+    def why(self) -> str:
+        first = self.reasons[0]
+        more = len(self.reasons) - 1
+        text = f"{first} {' '.join(first.remediation)}".strip()
+        return text + (f" (and {more} more)" if more else "")
+
+
 @dataclass
 class SemanticPlan:
-    """Every semantic view a contract declares, what it refuses, and what it leaves out."""
+    """Every semantic view a contract declares, what it cannot write, and what it leaves out."""
 
     views: List[SemanticView] = field(default_factory=list)
+    #: The exposes that get no view, each with why.
+    unwritten: List[Unwritten] = field(default_factory=list)
+    #: Every reason of :attr:`unwritten`, in one list.
     refusals: List[UnsupportedBindingError] = field(default_factory=list)
     #: Each expose whose semantics hold no dimension and no metric, so it gets no view.
     descriptive_only: List[str] = field(default_factory=list)
+    #: The contract's own secrets, masked in every line printed from the plan.
+    secrets: Tuple[str, ...] = field(default=(), repr=False)
 
 
 # ── reading the contract ───────────────────────────────────────────────
@@ -819,10 +996,14 @@ def _readers(
     return held, {role: tuple(sorted(p)) for role, p in all_only.items() if role not in held}
 
 
-def _text(raw: Any, what: str, refusals: List[UnsupportedBindingError]) -> Optional[str]:
+def _text(
+    raw: Any, what: str, refusals: List[UnsupportedBindingError], secrets: Tuple[str, ...]
+) -> Optional[str]:
+    """``raw`` as a comment or a synonym holds it: a PUBLISHED text, so it is masked, with the
+    contract's own secrets (``secrets``)."""
     if raw is None or isinstance(raw, (Mapping, list, bool)):
         return None
-    text = str(raw).strip()
+    text = redact_secret_text(str(raw).strip(), extra_secrets=secrets)
     if not text:
         return None
     if _CONTROL.search(text) or "\\" in text:
@@ -839,12 +1020,15 @@ def _text(raw: Any, what: str, refusals: List[UnsupportedBindingError]) -> Optio
     return text
 
 
-def _synonyms(raw: Any, what: str, refusals: List[UnsupportedBindingError]) -> Tuple[str, ...]:
+def _synonyms(
+    raw: Any, what: str, refusals: List[UnsupportedBindingError], secrets: Tuple[str, ...]
+) -> Tuple[str, ...]:
     if not isinstance(raw, str):
         return ()
     out: List[str] = []
-    for part in raw.split(";"):
-        text = _text(part, what, refusals)
+    # Masked before it is split: a secret may hold a ';'.
+    for part in redact_secret_text(raw, extra_secrets=secrets).split(";"):
+        text = _text(part, what, refusals, secrets)
         if text is not None and text.casefold() not in {s.casefold() for s in out}:
             out.append(text)
     return tuple(out)
@@ -862,15 +1046,28 @@ class _TableCompiler:
         where: str,
         alias: str,
         refusals: List[UnsupportedBindingError],
+        secrets: Tuple[str, ...] = (),
     ) -> None:
         self.exposure = exposure
         self.semantics: Mapping[str, Any] = exposure.get("semantics") or {}
         self.where = f"{where} semantics"
         self.alias = alias
         self.refusals = refusals
+        self.secrets = secrets
         self.columns = _stored(exposure)
         self.exact = _exact(exposure)
         self.declared = {str(c["name"]).casefold(): c for c in _columns(exposure)}
+        from .snowflake import _sf_type
+
+        #: A column's stored name -> the type the table gets, without its size.
+        self.types = {
+            snowflake_column_name(str(c["name"])): _sf_type(c.get("type"))
+            .split("(", 1)[0]
+            .strip()
+            .upper()
+            for c in _columns(exposure)
+        }
+        self.kinds = {name: _KINDS[held] for name, held in self.types.items() if held in _KINDS}
         self.taken: Dict[str, str] = {}
         self.dimensions: List[Field] = []
         #: A dimension's case-folded name -> whether it is a time dimension.
@@ -884,6 +1081,7 @@ class _TableCompiler:
 
     def refuse(self, kind: str, message: str, *remediation: str) -> None:
         self.failed = True
+        message = _mask(message, self.secrets)
         self.refusals.append(_refusal(kind, message, *remediation))
 
     def name(self, raw: Any, what: str) -> Optional[str]:
@@ -912,10 +1110,32 @@ class _TableCompiler:
 
     def scalar(self, raw: Any, what: str) -> Optional[str]:
         try:
-            return guard_scalar(raw, what, columns=self.columns, alias=self.alias, exact=self.exact)
+            sql = guard_scalar(raw, what, columns=self.columns, alias=self.alias, exact=self.exact)
         except ExpressionRefused as exc:
             self.refuse("invalid", f"{exc.reason}.", f"{exc.fix}.")
             return None
+        return sql
+
+    def check_published(self) -> None:
+        """An expression is written into the view as it stands, and masking a part of it would
+        change what it answers: one that the masking of a text would change, or with a literal
+        that holds a held secret, keeps the table from getting a view. A literal is read by its
+        value: SQL writes a quote, a backslash or a line break in it otherwise."""
+        from sqlglot import exp
+
+        for item in (*self.dimensions, *self.metrics):
+            values = (str(lit.this) for lit in _expression(item.sql).find_all(exp.Literal))
+            if redact_secret_text(item.sql, extra_secrets=self.secrets) != item.sql or any(
+                value in self.secrets or redact_held_secrets(value, extra=self.secrets) != value
+                for value in values
+            ):
+                self.refuse(
+                    "invalid",
+                    f"{item.what}: the expression holds what looks like a secret, or matches a "
+                    "credential of the contract or of this environment, and every role that reads "
+                    "the view would see it.",
+                    "Write the expression without that value.",
+                )
 
     # ── dimensions ──
 
@@ -956,17 +1176,25 @@ class _TableCompiler:
         else:
             same = None
         column = self.declared.get(bare.casefold())
-        comment = _text(entry.get("description"), f"{what}.description", self.refusals)
+        comment = _text(
+            entry.get("description"), f"{what}.description", self.refusals, self.secrets
+        )
         synonyms: Tuple[str, ...] = ()
         if column is not None:
             if comment is None:
                 comment = _text(
-                    column.get("description"), f"{what} column description", self.refusals
+                    column.get("description"),
+                    f"{what} column description",
+                    self.refusals,
+                    self.secrets,
                 )
             labels = column.get("labels")
             if isinstance(labels, Mapping):
                 synonyms = _synonyms(
-                    labels.get("synonyms"), f"{what} column labels.synonyms", self.refusals
+                    labels.get("synonyms"),
+                    f"{what} column labels.synonyms",
+                    self.refusals,
+                    self.secrets,
                 )
         field_ = Field(
             self.alias, name, sql, comment, synonyms, what, "dimension", _reads(sql, self.alias)
@@ -980,6 +1208,8 @@ class _TableCompiler:
         self.time_dims[name.casefold()] = is_time
 
     def _grain(self, entry: Mapping[str, Any], bare: str, sql: str, what: str) -> Optional[str]:
+        from sqlglot import exp
+
         params = entry.get("typeParams")
         declared = params.get("timeGranularity") if isinstance(params, Mapping) else None
         if declared is None:
@@ -992,19 +1222,28 @@ class _TableCompiler:
                 "Use day, week, month, quarter, year, hour or minute.",
             )
             return None
-        column = self.declared.get(bare.casefold())
-        is_date = column is not None and str(column.get("type") or "").strip().lower() == "date"
-        if is_date and grain in _SUB_DAY:
+        node = _expression(sql)
+        kind = _kind(node, self.kinds)
+        if kind == "date" and grain in _SUB_DAY:
             self.refuse(
                 "invalid",
-                f"{what} is the DATE column {_shown(bare)} with timeGranularity {_shown(grain)}, which a date "
-                "does not have.",
+                f"{what} is the date {_shown(bare)} with timeGranularity {_shown(grain)}, "
+                "which a date does not have.",
                 "Use a day or coarser grain, or a TIMESTAMP column.",
             )
             return None
-        if is_date and grain == "day":
+        if kind == "date" and grain == "day" and isinstance(node, exp.Column):
             return sql
-        return f"DATE_TRUNC('{grain.upper()}', {sql})"
+        if kind in ("date", "timestamp") or (kind == "time" and grain in _SUB_DAY):
+            return f"DATE_TRUNC('{grain.upper()}', {sql})"
+        self.refuse(
+            "invalid",
+            f"{what} has timeGranularity {_shown(grain)} over {_shown(bare)}, which is not known "
+            "to be a date, timestamp or time value that takes that grain.",
+            "Give the column a date or timestamp type, or CAST it, or remove the "
+            "timeGranularity.",
+        )
+        return None
 
     # ── metrics ──
 
@@ -1035,10 +1274,39 @@ class _TableCompiler:
     def _metric(
         self, name: str, sql: str, entry: Mapping[str, Any], what: str, columns: bool = True
     ) -> None:
-        comment = _text(entry.get("description"), f"{what}.description", self.refusals)
+        comment = _text(
+            entry.get("description"), f"{what}.description", self.refusals, self.secrets
+        )
         reads = _reads(sql, self.alias) if columns else ()
         self.metrics.append(Field(self.alias, name, sql, comment, (), what, "metric", reads))
         self.metric_names[name.casefold()] = name
+
+    def _check_aggregated(self, entry: Mapping[str, Any], sql: str, what: str) -> None:
+        """A sum, average, median or percentile takes numbers: over anything not known to be one
+        (:func:`_kind`) the table gets no view. ``sql`` is the measure's expression, before a
+        metric's filter goes around it."""
+        from sqlglot import exp
+
+        agg = entry.get("agg")
+        if agg not in _NUMERIC_AGGS:
+            return
+        node = _expression(sql)
+        kind = _kind(node, self.kinds)
+        if kind == "number":
+            return
+        if isinstance(node, exp.Column):
+            held = self.types.get(node.name, "")
+            found = f"the column {_shown(node.name)}, which is {spell(held)}"
+        elif kind is not None:
+            found = f"a {kind} value"
+        else:
+            found = "an expression that is not known to be a number"
+        self.refuse(
+            "invalid",
+            f"{what} takes {_shown(agg)} over {found}: it takes numbers only.",
+            "Aggregate a number (a CAST to one counts), or use min, max, count or "
+            "count_distinct.",
+        )
 
     def _measure(self, what: str, entry: Mapping[str, Any]) -> None:
         name = self.name(entry.get("name"), f"{what}.name")
@@ -1057,7 +1325,20 @@ class _TableCompiler:
             return
         if not self.claim(name, f"{what} ({spell(name)})"):
             return
-        sql = self.scalar(raw, f"{what}.expr")
+        if isinstance(raw, str) and raw.strip() == "*":
+            if entry.get("agg") != "count":
+                self.refuse(
+                    "invalid",
+                    f"{what} ({spell(name)}) takes {_shown(entry.get('agg'))} over '*', which "
+                    "holds star: only count takes '*'.",
+                    "Write the column the measure aggregates as its expr, or use agg count.",
+                )
+                return
+            sql: Optional[str] = "1"  # the rows are counted, as COUNT(*) is read
+        else:
+            sql = self.scalar(raw, f"{what}.expr")
+            if sql is not None:
+                self._check_aggregated(entry, sql, f"{what} ({spell(name)})")
         if sql is None:
             return
         try:
@@ -1187,7 +1468,7 @@ def _eligible(contract: Mapping[str, Any]) -> Iterable[Tuple[int, Mapping[str, A
 
 def plan_semantic_views(contract: Mapping[str, Any]) -> SemanticPlan:
     """The semantic view of each Snowflake expose that declares ``semantics``."""
-    plan = SemanticPlan()
+    plan = SemanticPlan(secrets=collect_secret_values(contract))
     cid = _product_key(contract)
     relations: Dict[str, _Relation] = {}
     unplaced: Dict[str, str] = {}
@@ -1198,18 +1479,21 @@ def plan_semantic_views(contract: Mapping[str, Any]) -> SemanticPlan:
         else:
             unplaced[_expose_id(exposure, index)] = str(reason)
     names: Dict[Tuple[str, str, str], str] = {
-        (
-            r.database.upper(),
-            r.schema.upper(),
-            (r.table.upper() if _PLAIN.match(r.table) else r.table),
-        ): _where(r.exposure, r.index)
-        for r in relations.values()
+        _table_spot(r): _where(r.exposure, r.index) for r in relations.values()
     }
+    #: The exposes that declare semantics on each table.
+    declaring: Dict[Tuple[str, str, str], List[str]] = {}
+    for index, exposure in _eligible(contract):
+        relation = relations.get(_expose_id(exposure, index))
+        if relation is not None and isinstance(exposure.get("semantics"), Mapping):
+            declaring.setdefault(_table_spot(relation), []).append(_where(exposure, index))
+    sources: Dict[int, Tuple[int, Mapping[str, Any]]] = {}
     for index, exposure in _eligible(contract):
         if not isinstance(exposure.get("semantics"), Mapping):
             continue
         where = _where(exposure, index)
         relation = relations.get(_expose_id(exposure, index))
+        before = len(plan.refusals)
         if relation is None:
             reason = unplaced.get(_expose_id(exposure, index), "it has no table")
             plan.refusals.append(
@@ -1221,9 +1505,24 @@ def plan_semantic_views(contract: Mapping[str, Any]) -> SemanticPlan:
                     "that is one.",
                 )
             )
+            _unwrite(plan, cid, index, exposure, before)
+            continue
+        together = declaring.get(_table_spot(relation), [])
+        if len(together) > 1:
+            plan.refusals.append(
+                _refusal(
+                    "collision",
+                    f"{where} declares semantics over {spell(relation.table)}, and one table "
+                    f"takes one semantic view: {' and '.join(sorted(together))} declare "
+                    "semantics over it.",
+                    "Declare the semantics on one of these exposes only.",
+                )
+            )
+            _unwrite(plan, cid, index, exposure, before)
             continue
         view = _compile_view(contract, cid, relation, relations, plan.refusals)
         if view is None:
+            _unwrite(plan, cid, index, exposure, before)
             continue
         spot = (
             view.database.upper(),
@@ -1240,17 +1539,113 @@ def plan_semantic_views(contract: Mapping[str, Any]) -> SemanticPlan:
                     "Rename one of the two tables: the view is named after its table.",
                 )
             )
+            _unwrite(plan, cid, index, exposure, before)
             continue
         shared = _shared_keys(view, relations, cid)
         if shared:
             plan.refusals.append(shared)
+            _unwrite(plan, cid, index, exposure, before)
             continue
         names[spot] = where
         if not view.dimensions and not view.metrics:
             plan.descriptive_only.append(where)
             continue
         plan.views.append(view)
+        sources[id(view)] = (index, exposure)
+    _unwrite_joins(plan, sources, cid)
     return plan
+
+
+def _table_spot(relation: _Relation) -> Tuple[str, str, str]:
+    """The table as Snowflake would find it, for the names this module writes."""
+    table = relation.table
+    return (
+        relation.database.upper(),
+        relation.schema.upper(),
+        table.upper() if _PLAIN.match(table) else table,
+    )
+
+
+def _table_name(exposure: Mapping[str, Any]) -> str:
+    loc = (exposure.get("binding") or {}).get("location")
+    named = (loc.get("table") or loc.get("view")) if isinstance(loc, Mapping) else None
+    return spell(named) if isinstance(named, str) and named else ""
+
+
+def _state_key(cid: str, exposure: Mapping[str, Any]) -> Optional[str]:
+    """The resource name the expose's view has when a module writes it."""
+    loc = (exposure.get("binding") or {}).get("location")
+    if not isinstance(loc, Mapping):
+        return None
+    parts = (loc.get("database"), loc.get("schema"), loc.get("table") or loc.get("view"))
+    if not all(isinstance(part, str) and part for part in parts):
+        return None
+    return safe_ident("_".join((cid, *map(str, parts)))) + ADDRESS_MARK
+
+
+def _state_view(exposure: Mapping[str, Any]) -> Optional[str]:
+    """The name the expose's view has when a module writes it, spelled for a message."""
+    loc = (exposure.get("binding") or {}).get("location")
+    if not isinstance(loc, Mapping):
+        return None
+    database, schema = loc.get("database"), loc.get("schema")
+    table = loc.get("table") or loc.get("view")
+    if not (isinstance(database, str) and isinstance(schema, str) and isinstance(table, str)):
+        return None
+    if not (database and schema and table):
+        return None
+    return ".".join(spell(part) for part in (database, schema, _view_name(table)))
+
+
+def _unwrite(
+    plan: SemanticPlan, cid: str, index: int, exposure: Mapping[str, Any], before: int
+) -> None:
+    """Record that the expose gets no view, for the reasons added since ``before``."""
+    plan.unwritten.append(
+        Unwritten(
+            _where(exposure, index),
+            _expose_id(exposure, index),
+            _table_name(exposure),
+            _state_key(cid, exposure),
+            _state_view(exposure),
+            tuple(plan.refusals[before:]),
+        )
+    )
+
+
+def _unwrite_joins(
+    plan: SemanticPlan, sources: Mapping[int, Tuple[int, Mapping[str, Any]]], cid: str
+) -> None:
+    """Drop, whole, every view that joins a table whose own semantics do not fit: a view is
+    never written in part."""
+    # Read from the declared relationships: a join onto such a table is not compiled.
+    joiners: Dict[str, List[SemanticView]] = {}
+    for view in plan.views:
+        semantics = sources[id(view)][1].get("semantics")
+        declared = semantics.get("relationships") if isinstance(semantics, Mapping) else None
+        for rel in declared or []:
+            if isinstance(rel, Mapping):
+                joiners.setdefault(str(rel.get("to") or ""), []).append(view)
+    pending = [u.expose_id for u in plan.unwritten]
+    dropped: Set[int] = set()
+    for joined in pending:  # grows as views are dropped
+        for view in joiners.get(joined, []):
+            if id(view) in dropped:
+                continue
+            dropped.add(id(view))
+            before = len(plan.refusals)
+            plan.refusals.append(
+                _refusal(
+                    "unsupported",
+                    f"{view.where} semantics join {_shown(joined)}, whose own semantics do not "
+                    "fit a semantic view.",
+                    "Correct that table's semantics, or remove the relationship.",
+                )
+            )
+            index, exposure = sources[id(view)]
+            _unwrite(plan, cid, index, exposure, before)
+            pending.append(view.expose_id)
+    plan.views = [v for v in plan.views if id(v) not in dropped]
 
 
 def _shared_keys(
@@ -1294,9 +1689,11 @@ def _compile_view(
         refusals.append(_governed_refusal(f"{where} semantics", relation))
         return None
     alias = _alias_of(relation.table)
-    main = _TableCompiler(exposure, where, alias, refusals)
+    secrets = collect_secret_values(contract)
+    main = _TableCompiler(exposure, where, alias, refusals, secrets)
     main.compile_dimensions()
     main.compile_metrics()
+    main.check_published()
     found_labels = semantics.get("labels")
     labels: Mapping[str, Any] = found_labels if isinstance(found_labels, Mapping) else {}
     primary = main.key_of(("primary",))
@@ -1314,7 +1711,7 @@ def _compile_view(
         primary_key=tuple(primary[:1]),
         unique=[(c,) for c in dict.fromkeys(main.key_of(("unique",)))],
         synonyms=_synonyms(
-            labels.get("ai-synonyms"), f"{where} semantics.labels.ai-synonyms", refusals
+            labels.get("ai-synonyms"), f"{where} semantics.labels.ai-synonyms", refusals, secrets
         ),
         readers=readers,
         all_only=all_only,
@@ -1341,13 +1738,18 @@ def _compile_view(
     if len(refusals) > before:
         return None
     comment_parts = []
-    description = _text(semantics.get("description"), f"{where} semantics.description", refusals)
+    description = _text(
+        semantics.get("description"), f"{where} semantics.description", refusals, secrets
+    )
     if description is None:
-        description = _text(exposure.get("description"), f"{where} description", refusals)
+        description = _text(exposure.get("description"), f"{where} description", refusals, secrets)
     if description:
         comment_parts.append(description)
     instructions = _text(
-        labels.get("ai-instructions"), f"{where} semantics.labels.ai-instructions", refusals
+        labels.get("ai-instructions"),
+        f"{where} semantics.labels.ai-instructions",
+        refusals,
+        secrets,
     )
     if instructions:
         comment_parts.append(f"Instructions: {instructions}")
@@ -1363,7 +1765,8 @@ def _compile_view(
         relationships=relationships,
         dimensions=dimensions,
         metrics=list(main.metrics),
-        comment="\n\n".join(comment_parts) or None,
+        # Masked once more as one text.
+        comment=redact_secret_text("\n\n".join(comment_parts), extra_secrets=secrets) or None,
         descriptive=_descriptive(semantics, relation.table),
     )
 
@@ -1374,7 +1777,7 @@ def _key_column_refusals(
     relationships: Sequence[Relationship],
     refusals: List[UnsupportedBindingError],
 ) -> None:
-    """Refuse a key or relationship column the provider could not take as a name: it writes
+    """Record a reason for a key or relationship column the provider could not take as a name: it writes
     these as they are, between double quotes, so a name holding a double quote, a control or a
     line-separator character is refused (``snowflake_identifiers.identifier_problem``)."""
     from .snowflake_identifiers import identifier_problem
@@ -1402,10 +1805,10 @@ def _shadow_refusals(
     fields: Sequence[Field],
     refusals: List[UnsupportedBindingError],
 ) -> None:
-    """Refuse a dimension or metric named like a column of its table that something else in the
-    view reads. Inside a semantic view the name hides the column from every other expression,
-    key and relationship (measured: another metric then aggregates the metric and is refused,
-    and a filter reads the dimension and answers NULL with no error). A dimension that is exactly
+    """Record a reason for a dimension or metric named like a column of its table that something
+    else in the view reads. Inside a semantic view the name hides the column from every other expression,
+    key and relationship (measured: another metric then aggregates the metric and Snowflake
+    rejects it, and a filter reads the dimension and answers NULL with no error). A dimension that is exactly
     that column is the column's value, so nothing changes for whoever reads it."""
     exposes = {_expose_id(r.exposure, r.index): r.exposure for r in relations.values()}
     for table in tables:
@@ -1457,7 +1860,8 @@ def _relate(
     refusals: List[UnsupportedBindingError],
 ) -> None:
     """One relationship: the target joins the view as a logical table with its dimensions.
-    One the view would answer otherwise than the contract says is refused."""
+    One the view would answer otherwise than the contract says keeps the table from getting a
+    view."""
     name = rel.get("name")
     shown = f"{what} ({spell(name)})" if isinstance(name, str) else what
     held = []
@@ -1527,11 +1931,16 @@ def _relate(
             suffix += 1
         theirs: List[UnsupportedBindingError] = []
         sub = _TableCompiler(
-            target.exposure, _where(target.exposure, target.index), target_alias, theirs
+            target.exposure,
+            _where(target.exposure, target.index),
+            target_alias,
+            theirs,
+            main.secrets,
         )
         sub.compile_dimensions()
+        sub.check_published()
         if theirs:
-            return  # the target's own view reports them, and the apply stops on them
+            return  # the target's own view reports them, and this view is dropped with it
         primary = sub.key_of(("primary",))
         target_readers, target_all_only = _readers(contract, target)
         tables.append(
@@ -1611,15 +2020,75 @@ def _descriptive(semantics: Mapping[str, Any], table: str) -> List[str]:
 
 
 def validate_findings(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
-    """``(errors, warnings)``: what the emitter refuses. No warning: what a view does not carry
-    is descriptive only, and the plan says it (:func:`notices`); a warning would fail a strict
-    validate for a contract nothing is wrong with."""
+    """``(errors, warnings)`` that stop or fail ``fluid validate``: only semantics that cannot
+    be read at all. Semantics that do not fit a view are a note (:func:`note_findings`),
+    which fails nothing, strict or not."""
     try:
-        plan = plan_semantic_views(contract)
+        plan_semantic_views(contract)
     except (AttributeError, TypeError, ValueError, RecursionError):
         refusal = _unreadable()
         return [f"{refusal} {' '.join(refusal.remediation)}"], []
-    return [f"{r} {' '.join(r.remediation)}".strip() for r in plan.refusals], []
+    return [], []
+
+
+def _unwritten_line(unwritten: Unwritten) -> str:
+    table = f" (table {unwritten.table})" if unwritten.table else ""
+    return (
+        f"{unwritten.where}{table}: no semantic view is written for it, as its semantics do not "
+        f"fit one; nothing else of the table changes. {unwritten.why}"
+    )
+
+
+def note_findings(contract: Mapping[str, Any]) -> List[Tuple[str, str]]:
+    """``(note, fix)`` for each expose that gets no view, for ``fluid validate``."""
+    try:
+        plan = plan_semantic_views(contract)
+    except (AttributeError, TypeError, ValueError, RecursionError):
+        return []
+    return [
+        (
+            _mask(_unwritten_line(u), plan.secrets),
+            _mask(" ".join(u.reasons[0].remediation), plan.secrets),
+        )
+        for u in plan.unwritten
+    ]
+
+
+def removal_refusal(
+    contract: Mapping[str, Any], removals: Sequence[Tuple[str, str]]
+) -> Optional[UnsupportedBindingError]:
+    """Why the apply stops: the plan would drop a view the state holds, of an expose that
+    still declares semantics which no longer fit one, or whose table became governed."""
+    dropped = {
+        address.partition(".")[2]
+        for address, kind in removals
+        if kind == _VIEW and _own(address, kind)
+    }
+    if not dropped:
+        return None
+    plan = plan_semantic_views(contract)
+    # A view the module writes again (a changed definition replaces it) is not dropped.
+    dropped -= {view.key for view in plan.views}
+    # Only the expose whose view it is: another one's semantics stop nothing.
+    found = next((u for u in plan.unwritten if u.key in dropped), None)
+    if found is None:
+        return None
+    first = found.reasons[0]
+    return UnsupportedBindingError(
+        first.kind,
+        _mask(
+            f"The apply would drop the semantic view {found.view}, which an earlier apply "
+            f"created: the view and the grants on it would go. Nothing was changed. {first}",
+            plan.secrets,
+        ),
+        tuple(
+            _mask(line, plan.secrets)
+            for line in (
+                *first.remediation,
+                f"Or take the semantics out of {found.where}, which drops the view.",
+            )
+        ),
+    )
 
 
 def _unreadable() -> UnsupportedBindingError:
@@ -1682,12 +2151,13 @@ def notices(contract: Mapping[str, Any]) -> List[str]:
                 f"{'is' if len(view.descriptive) == 1 else 'are'} not carried into the semantic "
                 f"view {shown} (descriptive only: no answer of the view changes)"
             )
+    out.extend(_unwritten_line(u) for u in plan.unwritten)
     out.extend(
         f"{where}: its semantics hold no dimension and no metric, so no semantic view is built "
         "for it"
         for where in plan.descriptive_only
     )
-    return out
+    return [_mask(line, plan.secrets) for line in out]
 
 
 # ── the module ─────────────────────────────────────────────────────────
@@ -1695,13 +2165,11 @@ def notices(contract: Mapping[str, Any]) -> List[str]:
 
 def emit_semantic_views(resources: Dict[str, Any], contract: Mapping[str, Any], cid: str) -> None:
     """Write each view, its definition digest and its grants, beside the tables the module writes.
-    Raises the first refusal."""
+    Semantics that do not fit a view get none (:attr:`SemanticPlan.unwritten`)."""
     try:
         plan = plan_semantic_views(contract)
     except (AttributeError, TypeError, ValueError, RecursionError):
         raise _unreadable() from None
-    if plan.refusals:
-        raise plan.refusals[0]
     for view in plan.views:
         if any(t.resource[1] not in (resources.get(t.resource[0]) or {}) for t in view.tables):
             continue  # a relation the module does not write: no view over it
@@ -1806,8 +2274,9 @@ def _table_grants_of(
 
 
 _OWN_NAMES: Dict[str, "re.Pattern[str]"] = {
-    _VIEW: re.compile(r"[A-Za-z0-9_]+" + re.escape(ADDRESS_MARK)),
-    _TRIGGER: re.compile(r"[A-Za-z0-9_]+" + re.escape(ADDRESS_MARK) + r"_definition"),
+    # \w is what safe_ident keeps: letters and digits of any script, and the underscore.
+    _VIEW: re.compile(r"\w+" + re.escape(ADDRESS_MARK)),
+    _TRIGGER: re.compile(r"\w+" + re.escape(ADDRESS_MARK) + r"_definition"),
 }
 
 

@@ -352,12 +352,11 @@ def test_a_role_from_an_env_template_is_read_as_apply_reads_it(
     assert dimension["actual_readers"] == ["DEV_GARDENER"]
 
 
-def test_refused_semantics_are_an_error() -> None:
+def test_no_view_is_expected_where_the_semantics_do_not_fit_one() -> None:
     contract, _, fake = _setup()
     contract["exposes"][0]["semantics"]["dimensions"][0].update(name="kind", expr="CURRENT_ROLE()")
-    dimension = _run(contract, fake)
-    assert dimension["status"] == "error"
-    assert "the semantics are refused" in dimension["message"]
+    assert _run(contract, fake) is None
+    assert fake.statements == []
 
 
 def test_text_read_back_from_a_view_made_by_hand_is_quoted_on_one_line() -> None:
@@ -386,3 +385,20 @@ def test_a_grantee_read_back_from_snowflake_is_quoted_on_one_line() -> None:
     assert "VISITOR?✅ PASS - fine can query it without reading every table" in (
         dimension["message"]
     )
+
+
+def test_a_view_of_masked_text_and_counted_rows_passes_on_every_run() -> None:
+    secret = "plum-orchard-4471"  # pragma: allowlist secret
+    contract = _contract()
+    contract["builds"] = [{"id": "main", "properties": {"password": secret}}]
+    semantics = contract["exposes"][0]["semantics"]
+    semantics["description"] = f"Ask at the gate for {secret}."
+    semantics["dimensions"][0]["description"] = f"Ask for {secret}."
+    semantics["measures"].append({"name": "row_total", "agg": "count", "expr": "*"})
+    view = sem.plan_semantic_views(contract).views[0]
+    assert secret not in (view.comment or "")
+    fake = FakeSnowflake(view)
+    fake.describe += [("DIMENSION", "STATUS", "SITES", "COMMENT", view.dimensions[1].comment)]
+    result = _run(contract, fake)
+    assert result is not None and result["status"] == "pass", result
+    assert secret not in json.dumps(result)
