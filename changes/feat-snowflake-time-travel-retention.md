@@ -19,15 +19,15 @@
   Snowflake refuses more on one, so `fluid apply` stopped before the build on every run for a
   table a dbt `table` model had built (dbt builds such a model transient unless it sets
   `transient: false`). The module now reads the table's kind (one `SHOW TABLES` per such table)
-  and writes 1 day on a transient table, the most it keeps, and the plan says so for each such
-  table with the way on. The module applied after a build that made the table permanent sets the
-  declared days, in the same `fluid apply --mode amend-and-build`.
+  and writes 1 day on a transient table, the most it keeps, and `fluid plan --tofu` says so for
+  each such table with the way on. The module applied after a build that made the table permanent
+  sets the declared days, in the same `fluid apply --mode amend-and-build`.
 - **A dbt project that `fluid generate transformation` writes builds a table that keeps more
   than a day of Time Travel as a permanent table** (`transient: false` on the model it points
   at the declared table). A build that recreates the table with CREATE OR REPLACE resets its
   retention to the schema's; the module applied again after the build sets it back, and the
   line printed before that apply says so.
-- **A plan notice says what such a table costs and reaches.** Each rebuild keeps the replaced
+- **`fluid plan --tofu` says what such a table costs and reaches.** Each rebuild keeps the replaced
   table for the declared days plus 7 days of Fail-safe, which Snowflake bills as storage, and
   `AT` or `BEFORE` reach back only to the last rebuild; an earlier version comes back by renaming
   the table, then `UNDROP TABLE`.
@@ -45,14 +45,14 @@
 
 - `binding.properties.data_retention_time_in_days` was refused since 0.51.0 and is now applied.
   A contract that declares it on a table that already exists changes that table's retention on
-  the next `fluid apply`; the plan shows the update first.
+  the next `fluid apply`; `fluid plan --tofu` shows the update first.
 - A table that keeps more than a day and that a dbt model rebuilds needs a permanent model:
   add `+transient: false` to the model. A project `fluid generate transformation` wrote before
   this change does not have it: add it by hand. Generating the project again sets it too, but
   only when nobody edited it: `fluid generate transformation --overwrite` replaces the project's
   files, edits included. A permanent table also has Snowflake's 7 days of Fail-safe, which a
   transient table does not, so it costs more storage. Until its build makes it permanent, the
-  table keeps 1 day and the plan says so.
+  table keeps 1 day and `fluid plan --tofu` says so.
 - The role `fluid apply` runs as must own the tables a build recreates, or inherit the role the
   build runs as. A table owned by a role it neither owns nor inherits cannot be read by the
   module, so the whole module fails on it (its grants, masks and tags too, not only its

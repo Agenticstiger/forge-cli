@@ -526,6 +526,23 @@ def test_dbt_parse_builds_a_layout_model_in_the_declared_table(tmp_path: Path) -
     assert [hook["sql"] for hook in model["config"]["pre-hook"]] == [HOOK]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
+def test_dbt_parse_builds_a_templated_relation_where_its_variables_point(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real dbt: a pinned model leaves the profile's database out, so a development run is
+    kept apart by the variables the declared names read."""
+    contract = _contract(database="{{ env.SHELF_DB }}", schema="{{ env.SHELF_SCHEMA }}")
+    project = tmp_path / "dbt_project"
+    files = DbtEngine().generate(contract, contract["builds"][0], output_dir=project)
+    monkeypatch.setenv("SHELF_DB", "SHELF_DEV")
+    monkeypatch.setenv("SHELF_SCHEMA", "LENDING_DEV")
+    nodes = _dbt_parse(project, files)
+    (loans,) = [n for n in nodes.values() if n["resource_type"] == "model" and n["name"] == "loans"]
+    assert loans["relation_name"].replace('"', "") == "SHELF_DEV.LENDING_DEV.LOAN_EVENTS"
+
+
 def _dbt_parse(project: Path, files: Dict[str, str]) -> Dict[str, Any]:
     """Write ``files`` as a project, parse it with the real dbt and dbt-snowflake against a
     profile in ``PROFILE_DB.PUBLIC``, and return the manifest's nodes."""

@@ -29,6 +29,7 @@ import re
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from ..._errors import spell
+from ...util.env_templates import ENV_TEMPLATE_RE
 from ..base import UnsupportedBindingError
 
 #: ``<n> MINUTE[S]`` and ``<n> HOUR[S]``, as Snowflake writes an interval schedule.
@@ -301,7 +302,11 @@ def task_findings(
     cannot read (:func:`_shape_findings`); ``sql`` with no ``name``, which the planner skips;
     ``sql`` beside an Airflow ``operator`` or ``type``; and a schedule :func:`schedule_block`
     does not read. ``[]`` for a product on another platform, whose tasks the Snowflake planner
-    never reads. ``on_snowflake=True`` is the emitter's: the Snowflake plugin was chosen."""
+    never reads. ``on_snowflake=True`` is the emitter's: the Snowflake plugin was chosen.
+
+    ``fluid validate`` reads the contract as written, so a schedule that still holds a
+    ``{{ env.NAME }}`` is left to the emitter, which reads it filled in and refuses one that is
+    wrong or was not filled in."""
     if not (_runs_on_snowflake(contract) if on_snowflake is None else on_snowflake):
         return []
     refusals = _shape_findings(contract)
@@ -330,6 +335,9 @@ def task_findings(
             continue
         schedule = entry.get("schedule")
         if schedule in (None, ""):
+            continue
+        held = isinstance(schedule, str) and ENV_TEMPLATE_RE.search(schedule)
+        if on_snowflake is None and held:
             continue
         try:
             schedule_block(schedule)
