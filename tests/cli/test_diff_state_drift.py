@@ -139,7 +139,7 @@ class _Tofu:
         # The native planner is best-effort and builds an AWS client.
         from fluid_build.cli import _apply_opentofu_engine as engine
 
-        monkeypatch.setattr(engine, "native_actions", lambda contract, logger: [])
+        monkeypatch.setattr(engine, "native_actions", lambda contract, logger, **_: [])
         # Moving a pre-provider-key state (``iac.state_migration``) is not
         # under test here: nothing to move.
         from fluid_build.iac.state_migration import CURRENT, StateReconciliation

@@ -28,7 +28,7 @@ from .access import grants_covering, normalize_access_grants
 from .base import UnsupportedBindingError
 from .governance_notes import row_level_policy_refusals
 from .principals import gcp_grants, principal_map
-from .provider_match import is_cloud
+from .provider_match import binds_cloud, is_cloud
 
 
 def _message(exc: UnsupportedBindingError) -> str:
@@ -61,22 +61,27 @@ def _lf_tag_definition_errors(contract: Mapping[str, Any]) -> List[str]:
     return []
 
 
-def _unemitted_op_errors(contract: Mapping[str, Any]) -> List[str]:
+def aws_plan_errors(contract: Mapping[str, Any]) -> List[str]:
     """The AWS planner's ops the OpenTofu engine does not create yet
     (``refuse_unemitted_ops``), from the planner itself, so ``fluid validate`` refuses
     what ``fluid plan`` and ``fluid apply`` refuse. The planner runs offline with a
-    placeholder account; one that cannot run is left to ``fluid plan`` to report."""
+    placeholder account.
+
+    Apart from :func:`validate_governance`, and not caught here: a planner that stops on
+    an error has checked nothing, so ``fluid validate`` reports that this check did not
+    run, and the governance findings beside it stand. The whole of ``AwsProvider.plan``
+    runs for that, since ``generate iac`` and ``apply`` stop on an error anywhere in it."""
     import logging
 
+    from .._errors import AwsScheduleRunsNoBuildError
+    from ..providers._iceberg_catalog import UnknownIcebergCatalogError
+    from ..providers._plan_validation import PlannerFailedError
     from ..providers.aws.plan.planner import plan_actions
+    from ..providers.aws.provider import AwsProvider
+    from ..providers.base import ProviderError
     from .providers.aws import refuse_unemitted_ops
 
-    if not any(
-        isinstance(e, Mapping)
-        and isinstance(e.get("binding"), Mapping)
-        and is_cloud(e["binding"], "aws")
-        for e in contract.get("exposes") or []
-    ):
+    if not binds_cloud(contract, "aws"):
         return []
     # A logger of its own, outside the logging tree and disabled: the planner logs
     # as it plans (planning_completed, glue_iam_binding_skipped), which is `fluid
@@ -86,12 +91,21 @@ def _unemitted_op_errors(contract: Mapping[str, Any]) -> List[str]:
     quiet.disabled = True
     try:
         actions = plan_actions(contract, "000000000000", "us-east-1", quiet)
-    except Exception:  # noqa: BLE001 - the planner's own refusals are fluid plan's to report
+    except UnknownIcebergCatalogError:  # iceberg_validation reports it, with the field
         return []
     try:
         refuse_unemitted_ops(actions)
     except UnsupportedBindingError as exc:
         return [_message(exc)]
+    # Without ``sovereignty``: fluid validate checks it itself, against every region the
+    # contract names, and a refusal here would hide an error further on.
+    planned = {key: value for key, value in contract.items() if key != "sovereignty"}
+    try:
+        AwsProvider(account_id="000000000000", region="us-east-1", logger=quiet).plan(planned)
+    except PlannerFailedError as exc:
+        raise (exc.__cause__ or exc) from None
+    except (ProviderError, AwsScheduleRunsNoBuildError):
+        pass  # the provider's own refusals are fluid plan's to report
     return []
 
 
@@ -267,7 +281,6 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     errors.extend(_grant_placement_errors(contract))
     warnings.extend(_gcp.view_grant_warnings(contract))
     errors.extend(_lf_tag_definition_errors(contract))
-    errors.extend(_unemitted_op_errors(contract))
     for index, exposure in enumerate(contract.get("exposes") or []):
         if not isinstance(exposure, Mapping):
             continue
@@ -304,4 +317,4 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     return errors, warnings
 
 
-__all__ = ["aws_access_warnings", "validate_governance"]
+__all__ = ["aws_access_warnings", "aws_plan_errors", "validate_governance"]

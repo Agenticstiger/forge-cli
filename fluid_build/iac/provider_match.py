@@ -161,6 +161,29 @@ def is_cloud(binding: object, cloud: str) -> bool:
     return canonical_cloud(binding.get("platform")) == cloud
 
 
+def binds_cloud(contract: Mapping[str, Any], cloud: str) -> bool:
+    """Does any expose bind ``cloud``? Reads a contract of any shape without raising."""
+    exposes = contract.get("exposes")
+    return isinstance(exposes, list) and any(
+        isinstance(expose, Mapping) and is_cloud(expose.get("binding"), cloud) for expose in exposes
+    )
+
+
+def first_bound_cloud(contract: Mapping[str, Any]) -> str:
+    """The cloud of the first expose that names a platform, or ``""``; any shape is read.
+
+    The expose ``cli._common.resolve_provider_from_contract`` plans with, for a contract
+    too malformed for it to read.
+    """
+    exposes = contract.get("exposes")
+    for expose in exposes if isinstance(exposes, list) else []:
+        binding = expose.get("binding") if isinstance(expose, Mapping) else None
+        platform = binding.get("platform") if isinstance(binding, Mapping) else None
+        if platform and isinstance(platform, str):
+            return canonical_cloud(platform)
+    return ""
+
+
 def candidate_regions(contract: Mapping[str, Any]) -> List[str]:
     """Region strings declared on the top-level / expose bindings."""
     regions: List[str] = []

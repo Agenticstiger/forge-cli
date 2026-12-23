@@ -158,7 +158,7 @@ class AwsProvider(BaseProvider):
         # Imported here, not at module scope: this module is loaded by
         # ``fluid --help``, whose module count is budgeted.
         from fluid_build._errors import AwsScheduleRunsNoBuildError
-        from fluid_build.providers._plan_validation import PlanValidationError
+        from fluid_build.providers._plan_validation import PlannerFailedError, PlanValidationError
 
         from .plan.schedule import refuse_schedule_without_build
 
@@ -245,8 +245,7 @@ class AwsProvider(BaseProvider):
                 # too printed it twice, once as a raw JSON line before the error.
                 raise ProviderError(str(e)) from e
             self.err_kv(event="plan_failed", contract_id=contract.get("id"), error=str(e))
-            # Wrap all other exceptions in ProviderError
-            raise ProviderError(f"Failed to plan AWS deployment: {e}") from e
+            raise PlannerFailedError(f"Failed to plan AWS deployment: {e}") from e
 
     @staticmethod
     def _refuse_unemitted_ops(actions: List[Dict[str, Any]]) -> None:
@@ -354,17 +353,20 @@ class AwsProvider(BaseProvider):
         nowhere else, so the gap is refused by name. A schedule another engine
         runs plans nothing on AWS and needs no account. Any other contract's
         resources come from its exposes, which tofu applies with its own
-        credentials: the planner reports that it could not run, and
-        ``native_actions`` treats that as best-effort, as before. ``generate
-        iac`` passes a placeholder account, so it never reaches this.
+        credentials: the planner reports that it could not run
+        (``PlannerUnavailableError``), and ``native_actions`` treats that as
+        best-effort, as before. ``generate iac`` passes a placeholder account, so
+        it never reaches this.
         """
+        from fluid_build.providers._plan_validation import PlannerUnavailableError
+
         from .plan.schedule import plans_on_aws
         from .util.config import AwsAccountUnresolvedError, account_unresolved_message
 
         orchestration = contract.get("orchestration")
         if isinstance(orchestration, Mapping) and plans_on_aws(dict(orchestration)):
             raise AwsAccountUnresolvedError(account_unresolved_message())
-        raise ProviderError(f"native AWS plan skipped: {account_unresolved_message()}")
+        raise PlannerUnavailableError(f"native AWS plan skipped: {account_unresolved_message()}")
 
     def _plan_orchestration(self, contract: Mapping[str, Any]) -> List[Dict[str, Any]]:
         """

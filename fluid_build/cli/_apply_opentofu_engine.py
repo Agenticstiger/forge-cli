@@ -3008,11 +3008,12 @@ def emit_module(
     read the workspace). The same refusals raise the same errors; where the plugin has
     ``emit_refusals`` the text is ``""``, as no module is built.
     """
-    # Apply's call stays the one it always made; only plan's check asks for offline.
+    cloud = getattr(plugin, "name", None)
+    # Only plan's check asks for offline.
     actions = (
-        native_actions(contract, logger, offline=True)
+        native_actions(contract, logger, offline=True, target=cloud)
         if offline
-        else native_actions(contract, logger)
+        else native_actions(contract, logger, target=cloud)
     )
     refusals = getattr(plugin, "emit_refusals", None) if offline else None
     try:
