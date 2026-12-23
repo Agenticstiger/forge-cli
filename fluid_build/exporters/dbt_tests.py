@@ -85,6 +85,9 @@ from typing import Any, List, Mapping, Sequence
 # the shared module so the engine + copilot paths cannot drift from it.
 from ..engines.dbt import _test_mapping as _tm
 
+# Two tests dbt would call the same each get a name (one helper, both writers).
+from ..engines.dbt._test_names import name_clashing_tests
+
 # Shared tests:/data_tests: dialect handling (dbt-core 1.8 renamed the key;
 # Fusion requires the modern spelling). Single source of truth so this
 # exporter and the engine emitters cannot drift.
@@ -171,7 +174,10 @@ def render_project_tests(contract: Mapping[str, Any], *, tests_key: str | None =
             if "columns" in model:
                 model["columns"] = model.pop("columns")
 
-    doc: dict[str, Any] = {"version": 2, "models": inert(models)}
+    doc: dict[str, Any] = {
+        "version": 2,
+        "models": name_clashing_tests(inert(models), resolved_tests_key),
+    }
     body = yaml.safe_dump(doc, sort_keys=False, default_flow_style=False)
     text = (
         f"{MANAGED_BY_SENTINEL}\n"

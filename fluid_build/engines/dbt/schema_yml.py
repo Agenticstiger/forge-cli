@@ -48,6 +48,7 @@ from . import _test_mapping as _tm
 # skeleton casts) and the decimal refusal. Module attribute access for the same
 # patch-flow reason.
 from . import _types as _types
+from ._test_names import name_clashing_tests
 
 # Materializations on which dbt renders constraints and supports enforced
 # contracts — table/incremental only; views take name/data_type but not
@@ -361,7 +362,8 @@ def generate_schema_yml(
     out: GenerationResult = {}
     if model_defs:
         # Contract text is written as text dbt never runs (fluid_build/util/dbt_jinja.py).
-        data = {"version": 2, "models": inert(model_defs)}
+        models = name_clashing_tests(inert(model_defs), resolved_tests_key)
+        data = {"version": 2, "models": models}
         content = _HEADER + yaml.dump(
             data, default_flow_style=False, sort_keys=False, allow_unicode=True
         )
