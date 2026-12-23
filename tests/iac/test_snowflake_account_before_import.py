@@ -32,6 +32,7 @@ from .test_snowflake_ownership_engine import (  # noqa: F401  (``tofu`` is a fix
     SCHEMA,
     TABLE,
     _args,
+    _behind_the_container,
     _marked,
     tofu,
 )
@@ -125,6 +126,40 @@ def test_a_failed_check_stops_the_run_before_anything_is_imported(
     assert error.context["kind"] == kind
     assert "SET COMMENT" not in json.dumps(error.context)
     assert tofu["import"] == [] and tofu["plans"] == [] and tofu["apply"] == 0
+
+
+@pytest.mark.parametrize("containers_in_state", [False, True], ids=["new", "in-state"])
+@pytest.mark.parametrize("path", ["apply", "dry-run", "plan-tofu"])
+@pytest.mark.parametrize(
+    "location, kind",
+    [(_ACCOUNT, "snowflake-account"), (_REGION, "snowflake-region")],
+    ids=["account", "region"],
+)
+@pytest.mark.parametrize("behind", ["policy", "task"])
+def test_a_failed_check_stops_the_run_before_a_policy_or_a_task_is_looked_up(
+    behind, location, kind, path, containers_in_state, tofu, check_plan, monkeypatch, tmp_path
+):
+    """A policy and a task are taken over like a table: the run says the account or region is
+    wrong before it asks about either, also when the state holds the database and schema."""
+    contract, address = _behind_the_container(behind, monkeypatch)
+    contract["exposes"][0]["binding"]["location"].update(location)
+    if containers_in_state:
+        tofu["in_state"] = [DATABASE, SCHEMA]
+        tofu["exists"] = {address}
+    else:
+        tofu["exists"] = {DATABASE, SCHEMA, address}
+    (messages,) = _checked_sources(contract).values()
+    check_plan["result"] = _failed(messages[0])
+
+    with pytest.raises(CLIError) as raised:
+        _run(path, contract, tmp_path)
+
+    error = raised.value
+    assert error.event == "opentofu_plan_failed", error.context
+    assert error.context["kind"] == kind
+    assert "SET COMMENT" not in json.dumps(error.context)
+    assert tofu["import"] == [] and tofu["state_rm"] == []
+    assert tofu["plans"] == [] and tofu["apply"] == 0
 
 
 def _both_failed(messages: List[str]) -> Any:
