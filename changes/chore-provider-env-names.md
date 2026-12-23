@@ -7,6 +7,13 @@
   `KAFKA_CLIENT_KEY`, `GOOGLE_OAUTH_ACCESS_TOKEN`, `TF_LOG` and most of gcloud's `CLOUDSDK_*`. A
   project's file still brings its other credentials and names regions, projects, accounts, profiles,
   roles and warehouses.
+- **Settings that name a library, a program or a configuration file for one, and a few that steer a
+  host name, a proxy or a trace, are not taken from a project's dotenv file.** Ignored and named are
+  those of OpenSSL (`OPENSSL_*`), Kerberos and
+  GSSAPI, ODBC, SASL, the MySQL, MariaDB and Oracle clients (`ORACLE_HOME`), ssh and the shell, .NET,
+  Git Credential Manager, the system keyring, GLib, Arrow, log4j, JAX and the C library's resolver,
+  and `SODA_EXECUTABLE`. `KRB5CCNAME`, `KRB5_KTNAME`, `SASL_USERNAME` and `SASL_PASSWORD`, which name
+  credentials, load as before.
 - **A setting forge does not know stays out of OpenTofu when a project's dotenv file makes it.** The
   warning names it. The same variable from the shell or CI passes.
 - **A Google credential from a project's dotenv file must sign in at Google's own services** over
@@ -28,7 +35,11 @@
   `fluid publish` name it and go on without it: export it in the shell or CI instead. Look for
   `GOOGLE_OAUTH_ACCESS_TOKEN` and `GOOGLE_IMPERSONATE_SERVICE_ACCOUNT` first. Without them a run
   signs in with whatever other Google login it finds, which may be your own. `TF_LOG` and
-  `PYTHONWARNINGS` are ignored too.
+  `PYTHONWARNINGS` are ignored too, and so are
+  `OPENSSL_CONF`, `KRB5_CONFIG`, `ODBCINI`, `ODBCSYSINI` and `ORACLE_HOME`, which some projects set
+  to reach an older server or to find a driver, `PYTHON_KEYRING_BACKEND`, often set in a container
+  without a keyring, `LIBMYSQL_ENABLE_CLEARTEXT_PLUGIN`, which some MySQL sign-ins need, and
+  `SODA_EXECUTABLE`.
 - A dlt build stops when a project's own Snowflake connection string or `QUERY` holds an option other
   than `warehouse`, `role`, `private_key` or `private_key_passphrase`. The error names it. Export
   that option in the shell or CI, together with the credentials it goes with.

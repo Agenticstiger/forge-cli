@@ -223,6 +223,9 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "FLUID_WORKSPACE_ROOT",
         "FLUID_FORGE_AGENT_CWD",
         "JAX_COMPILATION_CACHE_DIR",  # JAX loads and runs the programs kept there
+        # the libraries JAX loads for a device, by their path
+        "PJRT_NAMES_AND_LIBRARY_PATHS",
+        "TPU_LIBRARY_PATH",
         "FLUID_JAX_CACHE",  # profiler/dp/compile_cache: a directory whose compiled programs JAX runs
         "FLUID_LOCAL_DUCKDB_PATH",
         # ── where trusted config is read and state, audit, logs written ──
@@ -601,6 +604,7 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "FLUID_OPENTOFU_VERSION",
         "FLUID_EXTRA_PIP_SPECS",
         "DBT_EXECUTABLE",
+        "SODA_EXECUTABLE",
         # the program databricks-sdk and the Databricks Terraform provider run for
         # the databricks-cli auth type (``databricks auth token``)
         "DATABRICKS_CLI_PATH",
@@ -707,6 +711,47 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "AWS_RESTRICT_FILE_PERMISSIONS",  # the check of who may read those files
         "KUBECONFIG",
         "DOCKER_CONFIG",
+        # libraries' own configuration files, and folders, that name a shared library to load by
+        # its path: a plugin of Kerberos or a GSSAPI mechanism, which git's HTTP client and libpq
+        # may use, an ODBC driver (unixODBC, iODBC), a SASL, MariaDB or MySQL plugin, Oracle's
+        # client, a module of GLib's, Arrow's HDFS client (as OPENSSL_CONF and LIBMYSQL_PLUGIN_DIR, by their prefixes below). Where a
+        # Kerberos ticket or key lies (KRB5CCNAME, KRB5_KTNAME) is a credential, and loads
+        "KRB5_CONFIG",
+        "GSS_MECH_CONFIG",
+        "ODBCINI",
+        "ODBCSYSINI",
+        "ODBCINSTINI",
+        "SYSODBCINI",
+        "SYSODBCINSTINI",
+        "SASL_PATH",
+        "SASL_CONF_PATH",
+        "MARIADB_PLUGIN_DIR",
+        "ORACLE_HOME",
+        "GIO_EXTRA_MODULES",
+        "ARROW_LIBHDFS_DIR",
+        # the library and the programs ssh uses for a hardware key
+        "SSH_SK_PROVIDER",
+        "SSH_SK_HELPER",
+        "SSH_PKCS11_HELPER",
+        # which module keyring imports as the operator's credential store, and which keychain or
+        # bus it asks (its settings by prefix below)
+        "PYTHON_KEYRING_BACKEND",
+        "KEYCHAIN_PATH",
+        "DBUS_SESSION_BUS_ADDRESS",
+        # Git Credential Manager: a program it runs, its proxy, whom it signs in with and where it
+        # keeps credentials (its traces by prefix below). Not GCM_ as a whole: GCM_API_KEY and
+        # GCM_SENDER_ID belong to Google's cloud messaging
+        "GCM_GPG_PATH",
+        "GCM_CREDENTIAL_STORE",
+        "GCM_PLAINTEXT_STORE_PATH",
+        "GCM_DPAPI_STORE_PATH",
+        "GCM_HTTP_PROXY",
+        "GCM_PROVIDER",
+        "COR_ENABLE_PROFILING",  # .NET Framework's switch for the profiler COR_PROFILER* names
+        # glibc's resolver: where a host name without a dot, or an alias, leads
+        "LOCALDOMAIN",
+        "RES_OPTIONS",
+        "HOSTALIASES",
         # databricks-sdk fills auth_type and databricks_cli_path from the profile
         # of this file, so a project that chose them could make the SDK run a
         # program in the project (auth_type databricks-cli, or azure-cli)
@@ -775,6 +820,8 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         # Windows: the shell ``subprocess`` runs for shell=True (%ComSpec%,
         # else %SystemRoot%\System32\cmd.exe); %windir% is the same directory
         "COMSPEC",
+        # and what ssh starts a ProxyCommand with
+        "SHELL",
         "SYSTEMROOT",
         "WINDIR",
         # which file endings Windows takes for a program, and in which order
@@ -1015,6 +1062,23 @@ PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     # GIT_CURL_VERBOSE dumps request headers
     "GIT_CURL_",
     "TF_CLI_ARGS",
+    # OpenSSL's configuration file and the folders of its modules (OPENSSL_CONF, _MODULES,
+    # _ENGINES): the file can name a library by its path, and each program that uses OpenSSL and
+    # starts with the variable loads it (git's HTTP client, ssh, tools written in Python)
+    "OPENSSL_",
+    # the hooks and profilers each .NET program loads by their path when it starts; Git Credential
+    # Manager is one, and its trace can hold credentials
+    "DOTNET_",
+    "CORECLR_",
+    "COR_PROFILER",
+    "COMPLUS_",
+    "GCM_TRACE",
+    # the plugins MySQL's client library loads, and whether it sends a password unencrypted
+    "LIBMYSQL_",
+    # any attribute of the operator's keyring backend
+    "KEYRING_PROPERTY_",
+    # log4j's configuration file, which can run a script (Spark's JVM)
+    "LOG4J_",
     "LD_",
     "DYLD_",
     "_RLD",
