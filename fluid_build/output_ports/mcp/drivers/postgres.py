@@ -12,7 +12,8 @@ Phase-1 identity model:
 
 * Connection params resolved from env vars
   (``POSTGRES_HOST``, ``POSTGRES_PORT``, ``POSTGRES_DATABASE``,
-  ``POSTGRES_USER``, ``POSTGRES_PASSWORD``, ``POSTGRES_SSLMODE``)
+  ``POSTGRES_USER``, ``POSTGRES_PASSWORD``, ``POSTGRES_SSLMODE``;
+  libpq's ``PGCONNECT_TIMEOUT`` for the connect timeout, 10 seconds without it)
   OR an explicit ``connection_options`` mapping for in-process tests.
 * Server-side row-level security policies (``CREATE POLICY``) remain
   the operator's responsibility — the gateway only enforces what the
@@ -45,6 +46,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.providers._sql_safety import validate_ident
+from fluid_build.util.network import DEFAULT_CONNECT_TIMEOUT
 
 from .._circuit import engine_work
 from ..query_compiler import declares_row_filters
@@ -256,6 +258,10 @@ class PostgresDriver(EngineDriver):
         sslmode = os.environ.get("POSTGRES_SSLMODE")
         if sslmode and "sslmode" not in opts:
             opts["sslmode"] = sslmode
+        if "PGCONNECT_TIMEOUT" not in os.environ:
+            # Requests connect one after another. At psycopg's own 130 seconds a host that
+            # answers nothing would never fail often enough to open the breaker.
+            opts.setdefault("connect_timeout", DEFAULT_CONNECT_TIMEOUT)
         # Drop any None values — psycopg complains about them.
         return {k: v for k, v in opts.items() if v is not None}
 

@@ -362,6 +362,36 @@ def test_postgres_refuses_a_privileged_role_when_an_as_of_target_has_row_filters
     assert driver._connection is None
 
 
+@pytest.mark.parametrize(
+    ("options", "environment", "passed"),
+    [
+        ({}, None, 10),
+        ({"connect_timeout": 3}, None, 3),
+        ({}, "25", None),
+        ({"connect_timeout": 3}, "25", 3),
+    ],
+    ids=["default", "option", "environment", "option-over-environment"],
+)
+def test_postgres_gives_up_connecting_after_ten_seconds_unless_told_otherwise(
+    monkeypatch, options, environment, passed
+):
+    """Requests connect one after another, so at psycopg's own 130 seconds a host that answers
+    nothing never fails five times within a minute. psycopg reads the variable itself."""
+    import sys
+
+    monkeypatch.delenv("PGCONNECT_TIMEOUT", raising=False)
+    if environment is not None:
+        monkeypatch.setenv("PGCONNECT_TIMEOUT", environment)
+    driver, connection = _connecting(monkeypatch, (False, []), filtered=False)
+    driver.connection_options = options
+    asked = []
+    monkeypatch.setattr(
+        sys.modules["psycopg"], "connect", lambda **given: asked.append(given) or connection
+    )
+    driver._get_connection()
+    assert [given.get("connect_timeout") for given in asked] == [passed]
+
+
 def test_the_privileged_roles_are_pinned():
     """A role dropped from this tuple would serve row filters it can read past."""
     from fluid_build.output_ports.mcp.drivers.postgres import PRIVILEGED_ROLES

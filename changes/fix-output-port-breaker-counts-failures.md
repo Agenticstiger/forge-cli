@@ -15,6 +15,8 @@
   behind it.
 - **A PostgreSQL output port opens a new connection when it has lost the last one.** After a
   server restart every call failed until the gateway was restarted.
+- **A PostgreSQL output port gives up connecting after 10 seconds.** It waited 130. Set
+  `PGCONNECT_TIMEOUT` (seconds) to change it.
 - **A `limit` too large to be a number (`1e999`) is read as no limit given.** It ended in an
   error.
 
