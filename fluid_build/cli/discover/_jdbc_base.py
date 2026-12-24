@@ -219,7 +219,12 @@ class JdbcDiscoverer(Discoverer):
     def _introspect(self, conn: dict) -> List[DiscoveredStream]:
         from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
 
-        from ._jdbc_introspect import _host_credential_env_suppressed, build_attach_dsn
+        from ._jdbc_introspect import (
+            _attach_options,
+            _host_credential_env_suppressed,
+            build_attach_dsn,
+            empty_attach_secret,
+        )
 
         operator_supplied = _runs_operator_uri(self)
         dsn = build_attach_dsn(
@@ -229,9 +234,6 @@ class JdbcDiscoverer(Discoverer):
             operator_supplied=operator_supplied,
         )
         alias = self.config.attach_alias
-        attach_sql = (
-            f"ATTACH {quote_ansi_string_literal(dsn)} AS {alias} (TYPE {self.config.attach_type})"
-        )
         # The whole pin, as introspect_jdbc applies it: a password the caller
         # supplied is its own material, so this host's ambient DB credential
         # environment is hidden while the scanner connects. For mysql that
@@ -243,6 +245,9 @@ class JdbcDiscoverer(Discoverer):
         )
 
         def _attach(c: Any) -> None:
+            secret = empty_attach_secret(c, alias, self.config.attach_type)
+            options = _attach_options(self.config.attach_type, False, secret)
+            attach_sql = f"ATTACH {quote_ansi_string_literal(dsn)} AS {alias} {options}"
             if pinned:
                 with _host_credential_env_suppressed():
                     c.execute(attach_sql)

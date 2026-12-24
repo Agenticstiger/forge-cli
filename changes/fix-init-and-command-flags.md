@@ -6,6 +6,8 @@
 - **`fluid product-new` writes a contract that `fluid validate` accepts.** It had no expose.
 - `fluid auth login azure` is no longer refused as an unknown infrastructure provider, and
   `fluid auth login gcp` no longer says that it needs `--project`.
+- **`fluid init --discover` connects to Postgres and MySQL again.** It stopped before it connected,
+  with "Unknown secret storage found: 'local_file'".
 
 ### Upgrade notes
 
