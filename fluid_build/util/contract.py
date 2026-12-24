@@ -358,6 +358,35 @@ def builds_writing_expose(expose_id: Any, builds: Any) -> List[Mapping[str, Any]
     ] or [b for b in dict_builds if not isinstance(b.get("outputs"), list)]
 
 
+def build_models_expose(contract: Mapping[str, Any], build: Mapping[str, Any], expose: Any) -> bool:
+    """Whether a project generated for ``build`` alone has a model of the expose with id
+    ``expose``: its ``outputs`` name it, or no build's do and its own name no expose at all.
+
+    ``outputs`` that name no expose (``[]``, or a table name) say as little as none, so unlike
+    :func:`builds_writing_expose` this does not read them as "writes nothing". The build is found
+    by identity, by its id or by its content, as a caller may hold a copy of the contract's; one
+    the contract does not hold is judged beside its builds."""
+    builds = [b for b in contract.get("builds") or [] if isinstance(b, Mapping)]
+    build_id = build.get("id")
+    same = [
+        b
+        for b in builds
+        if b is build or (b.get("id") == build_id if build_id is not None else b == build)
+    ]
+    if not same:
+        same = [build]
+        builds += same
+    known = [get_expose_id(e) for e in contract.get("exposes") or [] if isinstance(e, Mapping)]
+
+    def named(b: Mapping[str, Any]) -> List[Any]:
+        outputs = b.get("outputs")
+        return [o for o in outputs if o in known] if isinstance(outputs, list) else []
+
+    if any(expose in named(b) for b in builds):
+        return any(expose in named(b) for b in same)
+    return any(not named(b) for b in same)
+
+
 #: The ``exposes[].kind`` values that may say their records come from outside forge-cli
 #: (``exposes[].producer``): a stream of records, not a table forge-cli could land.
 PRODUCER_MARKER_KINDS = frozenset({"topic", "stream"})

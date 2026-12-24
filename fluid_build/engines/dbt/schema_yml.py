@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import TYPE_CHECKING, AbstractSet, Any, Dict, List, Mapping, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +150,7 @@ def generate_schema_yml(
     capabilities: Optional["DbtCapabilities"] = None,
     emitted_models: Optional[Set[str]] = None,
     build: Optional[Mapping[str, Any]] = None,
+    elsewhere: AbstractSet[str] = frozenset(),
 ) -> GenerationResult:
     """Generate ``schema.yml`` (dbt tests + Mesh ``access: public``)
     and, when ``mesh_hub`` is set, a companion ``dependencies.yml``.
@@ -202,9 +203,10 @@ def generate_schema_yml(
     ref-repointing question ("which stage *is* the expose?") is a
     mapping decision that is still open, and is not guessed here.
 
-    A Snowflake expose's model is pinned to its declared table (:func:`_build_snowflake_table`),
-    or refused, only where ``build`` writes the expose (``build_writes``): the table another
-    build writes is not this project's to build. Without ``build``, every expose counts.
+    An expose in ``elsewhere`` (``_exposes.not_of``) has no entry, and no column has a
+    ``relationships`` test on it: this project holds no model of it. A Snowflake expose's model
+    is pinned to its declared table (:func:`_build_snowflake_table`), or refused, only where
+    ``build`` writes the expose (``build_writes``). Without ``build``, every expose counts.
     """
     from fluid_build.iac.providers.gcp import governs_bigquery_table
     from fluid_build.iac.providers.snowflake_platform import (
@@ -232,7 +234,7 @@ def generate_schema_yml(
         if not isinstance(expose, dict):
             continue
         expose_id = get_expose_id(expose)
-        if not expose_id:
+        if not expose_id or expose_id in elsewhere:
             continue
 
         # Warn -- but still emit -- when this entry describes a model the
@@ -288,6 +290,7 @@ def generate_schema_yml(
         columns, model_tests = _build_column_tests(
             schema_cols, dq_rules, tests_key=resolved_tests_key, capabilities=capabilities
         )
+        _drop_tests_on(elsewhere, columns, expose_id, resolved_tests_key)
 
         # dbt runs a model's tests against ref('<name>', version='<v>'), Jinja it builds by
         # pasting both in, so neither may end the quoted string.
@@ -377,6 +380,34 @@ def generate_schema_yml(
     return out
 
 
+def _drop_tests_on(
+    elsewhere: AbstractSet[str], columns: List[Dict[str, Any]], expose_id: str, tests_key: str
+) -> None:
+    """Take out each ``relationships`` test on an expose in ``elsewhere``: dbt refuses a project
+    with a ``ref`` to a model it does not hold."""
+    targets = {f"ref('{other}')": other for other in elsewhere}
+    for column in columns if targets else []:
+        kept = []
+        for test in column.get(tests_key) or []:
+            body = test.get("relationships") if isinstance(test, Mapping) else None
+            given = body.get("arguments", body) if isinstance(body, Mapping) else {}
+            other = targets.get(str(given.get("to")))
+            if other is None:
+                kept.append(test)
+                continue
+            logger.warning(
+                "dbt_relationship_not_tested: %s.%s refers to %s, which this build does not "
+                "write, so its dbt project has no model to test it against.",
+                expose_id,
+                column.get("name"),
+                other,
+            )
+        if kept:
+            column[tests_key] = kept
+        else:
+            column.pop(tests_key, None)
+
+
 def _mesh_only_output(mesh_hub: str) -> GenerationResult:
     """Emit ``dependencies.yml`` for a product participating in a hub.
 
@@ -401,6 +432,7 @@ def refuse_unaliased_governed(
     adapter: Optional[str],
     emitted_models: Set[str],
     build: Optional[Mapping[str, Any]] = None,
+    elsewhere: AbstractSet[str] = frozenset(),
 ) -> None:
     """For a project whose schema.yml forge does not write (the dimensional and Data Vault
     layouts own their models), refuse a governed BigQuery or Snowflake table no emitted model
@@ -409,7 +441,8 @@ def refuse_unaliased_governed(
     different object quoted and unquoted is refused here too (:func:`_first_unaddressable_part`),
     as where forge writes the schema.yml; the model named after it is pinned to it through
     ``dbt_project.yml`` (:func:`snowflake_layout_pins`). With ``build`` given, a Snowflake
-    table only this build writes counts (``build_writes``)."""
+    table only this build writes counts (``build_writes``), and none counts whose expose is in
+    ``elsewhere``: this project does not build it."""
     from fluid_build.iac.providers.gcp import bigquery_table_name, governs_bigquery_table
     from fluid_build.iac.providers.snowflake_platform import (
         build_writes,
@@ -423,6 +456,8 @@ def refuse_unaliased_governed(
             and build is not None
             and not build_writes(contract, build, get_expose_id(expose))
         ):
+            continue
+        if get_expose_id(expose) in elsewhere:
             continue
         if adapter == "bigquery" and governs_bigquery_table(expose, index):
             table = bigquery_table_name(expose)

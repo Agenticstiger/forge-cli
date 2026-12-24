@@ -395,7 +395,8 @@ def reconcile_contract_dbt(
     For every ``builds[]`` entry with a dbt engine we resolve its local dbt
     project (workspace-confined, via ``resolve_dbt_project_path``), read the
     declared models/columns, and reconcile them against the exposes the build
-    produces (``build.outputs``, or every expose when ``outputs`` is unset).
+    produces: ``build.outputs``, or with ``outputs`` unset every expose no
+    other build names, which are those its generated project holds.
 
     A build whose dbt project is not present locally (e.g. a reference-only
     contract whose materialization is owned by an external repo) is recorded
@@ -404,6 +405,7 @@ def reconcile_contract_dbt(
     # Imported lazily so this stays off the ``fluid --help`` cold path and the
     # module keeps a light import surface.
     from fluid_build.build_runners.dbt.runner import resolve_dbt_project_path
+    from fluid_build.util.contract import build_models_expose
 
     contract_path = Path(contract_path)
     report = ReconcileReport()
@@ -452,7 +454,7 @@ def reconcile_contract_dbt(
         target_ids = (
             [str(o) for o in outputs]
             if isinstance(outputs, list) and outputs
-            else list(exposes_by_id.keys())
+            else [eid for eid in exposes_by_id if build_models_expose(contract, build, eid)]
         )
 
         for eid in target_ids:
