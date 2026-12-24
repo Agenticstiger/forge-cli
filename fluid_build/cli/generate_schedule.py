@@ -169,6 +169,9 @@ def run(args: Any, logger: logging.Logger) -> int:
             # the operator names, so defaulting WHO renders it commits nothing.
             scheduler_name = fluid_apply.DEFAULT_ENGINE
 
+        if _only_provider_actions(contract, scheduler_name, logger):
+            return 1
+
         # Refused up front, whatever the contract holds: a flag or a contract's taskRunner is
         # never ignored. ``generate artifacts`` hands over the plan it made from the same inputs.
         dag_env = getattr(args, "dag_env", None) or getattr(args, "env", None)
@@ -363,6 +366,23 @@ def run(args: Any, logger: logging.Logger) -> int:
 
             print_masked_traceback()
         return 1
+
+
+def _only_provider_actions(
+    contract: Dict[str, Any], scheduler_name: str, logger: logging.Logger
+) -> bool:
+    """Whether the contract's only work is its ``providerActions``, which forge does not schedule:
+    each is named as an error. Beside other work, a note says that they are not in the schedule."""
+    if not contract.get("providerActions"):
+        return False
+    from fluid_build.schedulers.synthesis import unscheduled_provider_actions
+
+    messages = unscheduled_provider_actions(contract, scheduler_name)
+    for message in messages:
+        error(logger, message)
+    if not messages:
+        cprint("Note: the contract's providerActions are not in this schedule.")
+    return bool(messages)
 
 
 def _say_builds_left_out(contract: Dict[str, Any]) -> None:

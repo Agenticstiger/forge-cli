@@ -709,7 +709,42 @@ def _quality_not_run(*rules: Tuple[int, int, str]) -> Tuple[_Registered, ...]:
     )
 
 
+_PROVIDER_ACTIONS_UNSCHEDULED = "validate warns about provider actions that no schedule holds"
+
+
+def _provider_actions_unscheduled(*actions: Tuple[str, str]) -> Tuple[_Registered, ...]:
+    """``validate`` of a contract whose only work is its ``providerActions``: one warning each."""
+    body = ",\n".join(
+        "    "
+        + json.dumps(
+            f"providerActions[{index}]: Provider action {action_id!r} has action {action!r}, and "
+            "forge does not schedule provider actions. Write the work as orchestration.tasks. "
+            "Until then `fluid generate schedule` refuses this contract."
+        )
+        for index, (action_id, action) in enumerate(actions)
+    )
+    return (
+        _Registered(
+            _PROVIDER_ACTIONS_UNSCHEDULED,
+            '  "warnings": [],\n  "validation_time"',
+            f'  "warnings": [\n{body}\n  ],\n  "validation_time"',
+        ),
+    )
+
+
 _REGISTERED_DIFFERENCES: Dict[Tuple[str, str, str], Tuple[_Registered, ...]] = {
+    # ── an example whose work stands in provider actions, which nothing schedules (1) ──
+    (
+        "examples/0.7.1/provider-actions-workflow.yaml",
+        "validate",
+        "stdout",
+    ): _provider_actions_unscheduled(
+        ("provision_sales_dataset", "provisionDataset"),
+        ("provision_staging_table", "provisionDataset"),
+        ("grant_engineering_access", "grantAccess"),
+        ("schedule_daily_etl", "scheduleTask"),
+        ("create_sales_summary_view", "createView"),
+    ),
     # ── plan: a dbt build whose project is not beside the contract (2 contracts x 3 outputs) ──
     **{
         (name, "plan", output): (reg,)
@@ -1590,6 +1625,11 @@ _INTENTIONAL_CHANGES: Dict[str, Tuple[str, str, str]] = {
         r"`fluid validate` adds a note",
         "tests/iac/test_governance_unenforced.py",
         r"^test_validate_json_reports_it_under_notes",
+    ),
+    _PROVIDER_ACTIONS_UNSCHEDULED: (
+        r"names the `providerActions` it does not schedule",
+        "tests/schedulers/test_schedules_lose_no_task.py",
+        r"^test_provider_actions_nothing_schedules_are_refused_by_name",
     ),
     "fluid docs reads a contract whole, and the output changes": (
         r"fluid docs|`docs`",

@@ -1979,9 +1979,9 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
     ),
     "contract_unrendered_orchestration_task": (
         [
-            "Remove the task, or run it outside the DAG: the Airflow renderer makes operators of "
-            + "provider_action tasks only, so fluid generate schedule refuses a contract that "
-            + "declares another task type",
+            "Remove the task, or run it outside the schedule: the engines render provider_action "
+            + "tasks only, and Dagster and Prefect have code for three BigQuery operations, so "
+            + "fluid generate schedule refuses a contract that declares another one",
             "To run builds on a schedule instead, remove orchestration.tasks, give each build a "
             + "trigger (builds[].execution.trigger) and let fluid generate schedule write the "
             + "DAG; to order builds, list the earlier one in builds[].dependencies",

@@ -14,7 +14,9 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 
+from fluid_build.schedulers.base import named_action
 from fluid_build.util.contract import is_unscheduled_build, unscheduled_trigger_type
+from fluid_build.util.dbt_engine import is_dbt_engine
 
 # Provider + engine → scheduler action mapping.
 # Keys are (provider, engine) tuples; values are the action string used
@@ -22,18 +24,14 @@ from fluid_build.util.contract import is_unscheduled_build, unscheduled_trigger_
 _ACTION_MAP: Dict[tuple, str] = {
     ("gcp", "sql"): "gcp.bigquery.query",
     ("gcp", "python"): "gcp.dataflow.run",
-    ("gcp", "dbt"): "gcp.bigquery.query",
     ("gcp", "dataform"): "gcp.dataform.run",
     ("aws", "sql"): "aws.athena.run_query",
     ("aws", "python"): "aws.glue.run_job",
-    ("aws", "dbt"): "aws.athena.run_query",
     ("aws", "glue"): "aws.glue.run_job",
     ("snowflake", "sql"): "snowflake.sql.execute_sql",
     ("snowflake", "python"): "snowflake.task.execute",
-    ("snowflake", "dbt"): "snowflake.sql.execute_sql",
     ("local", "sql"): "local.duckdb.query",
     ("local", "python"): "local.python.run",
-    ("local", "dbt"): "local.duckdb.query",
 }
 
 
@@ -49,7 +47,14 @@ def _sanitize_task_id(name: str) -> str:
 
 
 def _resolve_action(provider: str, engine: str) -> str:
-    """Resolve the scheduler action for a provider+engine combination."""
+    """Resolve the scheduler action for a provider+engine combination.
+
+    A dbt build (``dbt`` or ``dbt-<adapter>``) is ``<provider>.dbt.run``. It has models and no SQL
+    text of its own, so an SQL action would carry none. No engine has an operator for it, and each
+    refuses it by name.
+    """
+    if is_dbt_engine(engine):
+        return f"{provider.lower() or 'generic'}.dbt.run"
     key = (provider.lower(), engine.lower())
     if key in _ACTION_MAP:
         return _ACTION_MAP[key]
@@ -132,3 +137,35 @@ def synthesize_orchestration_from_builds(
         "timezone": "UTC",
         "tasks": tasks,
     }
+
+
+def unscheduled_provider_actions(contract: Dict[str, Any], scheduler_name: str) -> List[str]:
+    """One message for each ``providerActions`` entry when the contract schedules nothing else.
+
+    forge writes no schedule from ``providerActions``: ``orchestration.tasks`` and the builds are
+    what it schedules. A contract that has either gets no message, since it has a schedule. Each
+    message starts with the path it is about, as ``fluid validate`` shows it."""
+    from fluid_build.schedulers.airflow import fluid_apply
+
+    actions = contract.get("providerActions")
+    if (
+        not actions
+        or fluid_apply.has_explicit_tasks(contract)
+        or fluid_apply.uses_fluid_apply_dags(contract, engine=scheduler_name)
+        or (
+            not contract.get("orchestration")
+            and synthesize_orchestration_from_builds(contract, scheduler_name)
+        )
+    ):
+        return []
+    messages: List[str] = []
+    for index, entry in enumerate(actions if isinstance(actions, list) else [actions]):
+        fields = entry if isinstance(entry, dict) else {}
+        action_id, action = fields.get("actionId") or f"#{index + 1}", fields.get("action")
+        messages.append(
+            f"providerActions[{index}]: Provider action {str(action_id)!r} has "
+            f"{named_action(action)}, and "
+            "forge does not schedule provider actions. Write the work as orchestration.tasks. "
+            "Until then `fluid generate schedule` refuses this contract."
+        )
+    return messages
