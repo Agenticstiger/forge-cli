@@ -1452,6 +1452,7 @@ class GcpIacPlugin:
         # One key per dataset: an unkeyed table in a keyed dataset would be
         # replaced on every apply (``gcp_governance.refuse_mixed_dataset_encryption``).
         _gov.refuse_mixed_dataset_encryption(contract)
+        _gov.refuse_shared_policy_tags(contract)
         sharing = _placeable_containers(contract, cid)
 
         for index, exposure in enumerate(contract.get("exposes") or []):

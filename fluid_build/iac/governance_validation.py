@@ -338,10 +338,11 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     # AWS Iceberg tables in another catalog: Lake Formation cannot reach them,
     # so the remedy the warning below gives would itself be refused.
     elsewhere: List[str] = []
-    try:
-        _gov.refuse_mixed_dataset_encryption(contract)
-    except UnsupportedBindingError as exc:
-        errors.append(_message(exc))
+    for refuse in (_gov.refuse_mixed_dataset_encryption, _gov.refuse_shared_policy_tags):
+        try:
+            refuse(contract)
+        except UnsupportedBindingError as exc:
+            errors.append(_message(exc))
     errors.extend(_grant_placement_errors(contract))
     warnings.extend(_gcp.view_grant_warnings(contract))
     errors.extend(_lf_tag_definition_errors(contract))
