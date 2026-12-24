@@ -371,12 +371,7 @@ def run(args, logger: logging.Logger) -> int:
             locate=locate,
         )
 
-        from fluid_build._validation_issues import message_pointer
-
-        for warning in overlay_warnings:
-            validation_result.add_warning(
-                warning, event="contract_overlay", pointer=message_pointer(warning, contract)
-            )
+        _add_overlay_warnings(validation_result, contract, overlay_warnings)
 
         # Show schema if requested
         if args.show_schema:
@@ -486,8 +481,9 @@ def _load_with_overlay_warnings(
     """Load a contract with its ``--env`` overlay, the overlay warnings to report,
     and where each part of it was written.
 
-    A positional overlay patch that lands on another entry is only logged by
-    the loader, and ``--strict`` reads the validation result, never the log.
+    A positional overlay patch that lands on another entry, and an ``--env`` that is
+    none of the contract's environments, are only logged by the loader, and
+    ``--strict`` reads the validation result, never the log.
     :func:`fluid_build.loader.collect_overlay_warnings` hands it to validate
     instead, so it is reported as a warning and ``--strict`` fails on it.
     :func:`fluid_build.loader.collect_origins` hands over the composition's
@@ -502,6 +498,23 @@ def _load_with_overlay_warnings(
     last = origins[-1] if origins else None
     locate = last.describe if last is not None else None
     return contract, [warning.message for warning in overlay_warnings], locate, last
+
+
+def _add_overlay_warnings(
+    result: ValidationResult, contract: Mapping[str, Any], overlay_warnings: Sequence[str]
+) -> None:
+    """The overlay warnings of the load, as findings. An ``--env`` that is none of the
+    contract's environments has an event of its own: it asks for another fix than a patch that
+    landed on the wrong entry."""
+    from fluid_build._validation_issues import message_pointer
+    from fluid_build.loader import OVERLAY_NOT_FOUND
+
+    for warning in overlay_warnings:
+        pointer = message_pointer(warning, contract)
+        if warning.startswith(f"{OVERLAY_NOT_FOUND}:"):
+            result.add_warning(warning, event="contract_overlay_missing", pointer=pointer)
+        else:
+            result.add_warning(warning, event="contract_overlay", pointer=pointer)
 
 
 def _fragment_kind(args: Any) -> Optional[str]:

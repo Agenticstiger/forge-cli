@@ -276,6 +276,7 @@ Docs pages are relative to https://agenticstiger.github.io/forge_docs/
 | `ERR_CONTRACT_REFERENCE_OUTSIDE_SCOPE` | List the referenced product in consumes[]: a reference reads only the contract's own product and the products its consumes[] lists. For a product that consumes nothing (a source-aligned one), the operator can name the referenced product in FLUID_QUALITY_REFERENCE_ALLOWLIST (comma-separated product ids, set in the environment of the run, not in a project .env file). | cli/validate.html |
 | `ERR_CONTRACT_EXTENSION` | Fix the extensions block the message names: the plugin that owns that key wrote the message. | cli/validate.html |
 | `ERR_CONTRACT_VALIDATOR_FINDING` | The validator plugin named in brackets wrote this finding: do what it says, or ask that plugin's owner. | cli/validate.html |
+| `ERR_CONTRACT_OVERLAY_MISSING` | Pass --env with the name of an overlay that exists, or add overlays/<env>.yaml for this environment. | cli/validate.html |
 | `ERR_CONTRACT_OVERLAY` | Key the overlay's list entries by id (exposeId, id) instead of position, so each patch lands on the entry it means. | cli/validate.html |
 | `ERR_CONTRACT_CHECK_FAILED` | A check crashed, so the contract was NOT checked for what it covers: run fluid validate <contract> --verbose and report the error with the contract. | cli/validate.html |
 | `ERR_CONTRACT_FINDING` | Do what the message says at the place it names, then run fluid validate again. | cli/validate.html |

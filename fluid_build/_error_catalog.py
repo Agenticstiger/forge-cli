@@ -2195,6 +2195,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_overlay_missing": (
+        [
+            "Pass --env with the name of an overlay that exists, or add overlays/<env>.yaml "
+            + "for this environment",
+        ],
+        "validate",
+    ),
     "contract_overlay": (
         [
             "Key the overlay's list entries by id (exposeId, id) instead of position, so "
@@ -2394,6 +2401,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_privacy": _VERBOSE,
     "contract_extension": _VERBOSE,
     "contract_validator_finding": _VERBOSE,
+    "contract_overlay_missing": "fluid validate contract.fluid.yaml --offline --env prod",
     "contract_overlay": "fluid validate contract.fluid.yaml --offline --env prod",
     "contract_check_failed": _VERBOSE,
     "contract_finding": "fluid validate contract.fluid.yaml --offline",

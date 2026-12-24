@@ -625,7 +625,11 @@ def test_validate_contract_checks_only_through_the_schema_step_and_the_shared_ch
 
 def test_the_contract_file_path_adds_no_finding_of_its_own():
     # An overlay warning reaches a bundle through what ``fluid bundle`` recorded.
-    assert _added_itself(validate_mod.run) == {"contract_overlay"}
+    assert _added_itself(validate_mod._add_overlay_warnings) == {
+        "contract_overlay",
+        "contract_overlay_missing",
+    }
+    assert _added_itself(validate_mod.run) == set()
     assert _added_itself(validate_mod._validate_with_version_fallback) == set()
     assert _added_itself(validate_mod._validate_contract_for_version) == set()
 
@@ -643,7 +647,7 @@ def test_the_bundle_path_calls_every_check_the_contract_file_path_calls():
         "_validate_contract_for_version",  # walked above
         "_find_previous_compatible_version",  # picks the schema to retry with
         "validate_contract",  # a bundle: its own schema step, then check_whole_contract
-        "message_pointer",
+        "_add_overlay_warnings",  # a bundle: what fluid bundle recorded
         "_show_schema_info",
         "_output_results",
     }

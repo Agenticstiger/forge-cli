@@ -19,6 +19,7 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
+    Sequence,
     Set,
     Tuple,
     Union,
@@ -604,12 +605,16 @@ class OverlayWarning(NamedTuple):
     message: str
 
 
+#: The warning that ``--env`` matched no overlay (:func:`note_missing_overlay`).
+OVERLAY_NOT_FOUND = "overlay_not_found"
+
 #: Overlay warnings ``fluid validate`` and ``fluid contract-validation`` report
-#: as their own warnings, so that ``--strict`` fails on them: a positional patch
-#: that landed on another entry. ``overlay_entry_added`` is often intended (a
-#: build only prod runs) and ``--strict`` could not be silenced on it, so it
-#: stays a log line.
-STRICT_OVERLAY_WARNINGS = frozenset({"overlay_patch_retargeted"})
+#: as their own warnings, and ``fluid bundle`` records, so that ``--strict``
+#: fails on them: a positional patch that landed on another entry, and an
+#: ``--env`` that is none of the contract's environments.
+#: ``overlay_entry_added`` is often intended (a build only prod runs) and
+#: ``--strict`` could not be silenced on it, so it stays a log line.
+STRICT_OVERLAY_WARNINGS = frozenset({"overlay_patch_retargeted", OVERLAY_NOT_FOUND})
 
 #: The events and the list of the :func:`collect_overlay_warnings` block that
 #: is running, ``None`` outside one. A context variable, as
@@ -1520,7 +1525,8 @@ EXPECTED_ENVIRONMENTS_KEY = "expected-environments"
 
 def _base_platforms(contract: Mapping[str, Any]) -> List[str]:
     out: List[str] = []
-    for expose in contract.get("exposes") or []:
+    exposes = contract.get("exposes")
+    for expose in exposes if isinstance(exposes, list) else []:
         binding = expose.get("binding") if isinstance(expose, dict) else None
         platform = binding.get("platform") if isinstance(binding, dict) else None
         if platform and str(platform) not in out:
@@ -1642,12 +1648,21 @@ def note_missing_overlay(
 ) -> None:
     """Report that ``env`` matched no overlay for ``contract_path``, once.
 
-    WARNING for any env but :data:`BASE_ENV_BY_CONVENTION`, naming the env,
-    the overlays that do exist and the platforms the base binds to, because
-    the caller is about to use the base contract where it asked for an
-    environment. INFO for ``dev``, which is the base by convention. Emitted
-    once per (contract, env) per process — one command loads the same
-    contract several times.
+    WARNING for any env but the base's, naming the env, the overlays that do
+    exist and the platforms the base binds to, because the caller is about to
+    use the base contract where it asked for an environment. INFO for
+    :data:`BASE_ENV_BY_CONVENTION` (``dev``) and for an env that names a
+    platform the base binds to (``--env gcp`` on a GCP base), which are the
+    base, as :func:`refuse_declared_missing_overlay` has it. Emitted once per
+    (contract, env) per process: one command loads the same contract several
+    times.
+
+    When the contract has environments (overlay files, or names in its
+    ``environments`` block) and ``env`` is none of them, the name is most likely
+    mistyped: a :func:`collect_overlay_warnings` block gets the warning instead
+    of the log, each time, so that ``--strict`` fails on it. A contract with no
+    environment at all has nothing the name could have missed. ``--env`` also
+    names the state and the run there, so it stays a log line.
 
     ``contract`` (the base) enables the refusal: an env the workspace
     expects (:func:`refuse_declared_missing_overlay`) is an error, every
@@ -1658,46 +1673,86 @@ def note_missing_overlay(
     if contract is not None:
         refuse_declared_missing_overlay(contract_path, env, contract)
     contract_key = str(Path(contract_path).resolve())
-    with _NOTED_MISSING_OVERLAYS_LOCK:
-        if (contract_key, env) in _NOTED_MISSING_OVERLAYS:
-            return
-        _NOTED_MISSING_OVERLAYS.add((contract_key, env))
-    if env == BASE_ENV_BY_CONVENTION:
-        log.info(
-            "overlay_base_env: --env %r has no overlay for %s; using the base contract "
-            "(%s is the base by convention)",
-            env,
-            contract_key,
-            env,
-            extra={"event": "overlay_base_env", "env": env},
-        )
+    platforms = _base_platforms(contract) if contract is not None else []
+    if env == BASE_ENV_BY_CONVENTION or env in platforms:
+        if _first_note_of_missing_overlay(contract_key, env):
+            log.info(
+                "overlay_base_env: --env %r has no overlay for %s; using the base contract (%s)",
+                env,
+                contract_key,
+                f"it binds to {env}" if env in platforms else f"{env} is the base by convention",
+                extra={"event": "overlay_base_env", "env": env},
+            )
         return
     existing = available_overlay_envs(contract_key)
-    platforms = _base_platforms(contract) if contract is not None else []
     environments = contract.get("environments") if contract is not None else None
     in_block = isinstance(environments, dict) and env in environments
-    log.warning(
-        "overlay_not_found: --env %r matched no overlay for %s, so the BASE contract is "
-        "used unchanged%s.%s Overlays that exist: %s. Add an overlay for it under overlays/ "
-        "or pass one of the existing environments.",
-        env,
-        contract_key,
-        f" (it binds to {', '.join(platforms)}, not to {env!r})" if platforms else "",
-        (
-            f" The contract's environments block names {env!r}, but forge-cli applies "
-            "nothing from that block; an overlay is what changes a binding."
-            if in_block
-            else ""
-        ),
-        ", ".join(existing) if existing else "none",
-        extra={
-            "event": "overlay_not_found",
-            "env": env,
-            "available_envs": existing,
-            "base_platforms": platforms,
-            "declared_in_environments_block": in_block,
-        },
+    known = {*existing, *(environments if isinstance(environments, dict) else ())}
+    collecting = _OVERLAY_WARNING_SINK.get()
+    collected = bool(
+        known and env not in known and collecting and OVERLAY_NOT_FOUND in collecting[0]
     )
+    # A bundle records what is collected, and its bytes do not depend on where it was built.
+    shown = Path(contract_key).name if collected else contract_key
+    message = _missing_overlay_message(shown, env, platforms, existing, known, in_block)
+    if collecting and collected:
+        warning = OverlayWarning(OVERLAY_NOT_FOUND, message)
+        if warning not in collecting[1]:
+            collecting[1].append(warning)
+        return
+    if _first_note_of_missing_overlay(contract_key, env):
+        log.warning(
+            "%s",
+            message,
+            extra={
+                "event": OVERLAY_NOT_FOUND,
+                "env": env,
+                "available_envs": existing,
+                "base_platforms": platforms,
+                "declared_in_environments_block": in_block,
+            },
+        )
+
+
+def _missing_overlay_message(
+    shown: str,
+    env: str,
+    platforms: Sequence[str],
+    existing: Sequence[str],
+    known: AbstractSet[str],
+    in_block: bool,
+) -> str:
+    """What is said of ``env``, which has no overlay for the contract file ``shown``."""
+    parts = [
+        f"{OVERLAY_NOT_FOUND}: --env {env!r} matched no overlay for {shown}, so the BASE "
+        "contract is used unchanged"
+        + (f" (it binds to {', '.join(platforms)}, not to {env!r})" if platforms else "")
+        + "."
+    ]
+    if not known:
+        parts.append(
+            "No environment settings were found for the contract (an overlay file or an "
+            f"environments block), so --env {env!r} changes nothing in it."
+        )
+    if in_block:
+        parts.append(
+            f"The contract's environments block names {env!r}, but forge-cli applies "
+            "nothing from that block; an overlay is what changes a binding."
+        )
+    parts.append(
+        f"Overlays that exist: {', '.join(existing) or 'none'}. Add an overlay for it under "
+        "overlays/ or pass one of the existing environments."
+    )
+    return " ".join(parts)
+
+
+def _first_note_of_missing_overlay(contract_key: str, env: str) -> bool:
+    """Whether this process has not yet said that ``env`` has no overlay for the contract."""
+    with _NOTED_MISSING_OVERLAYS_LOCK:
+        if (contract_key, env) in _NOTED_MISSING_OVERLAYS:
+            return False
+        _NOTED_MISSING_OVERLAYS.add((contract_key, env))
+        return True
 
 
 def load_contract_fields(path: Union[str, Path], *fields: str) -> Dict[str, Any]:
