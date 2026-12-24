@@ -70,6 +70,10 @@ MODE_USERS = {
         "where the apply's variables need not be set; apply renders the binding strictly before "
         "anything is written"
     ),
+    "util/connector_names.py": (
+        "the check for two builds that lead to one connector compares the names as far as they are "
+        "known: a variable this machine does not hold stays as written; the runner renders it"
+    ),
     "util/env_templates.py": "the resolver",
 }
 

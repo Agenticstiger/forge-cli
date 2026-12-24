@@ -39,7 +39,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
 from fluid_build._errors import spell
@@ -938,7 +938,9 @@ def compile_job_config(
         raise ValueError(f"{where}: the output needs one database and table")
     database, table = (validate_ident(p) for p in parts)
     fields = parse_fields(
-        _object(expose.get("contract"), f"exposes[{index}].contract").get("schema"),
+        _text_as_string(
+            _object(expose.get("contract"), f"exposes[{index}].contract").get("schema")
+        ),
         path=f"exposes[{index}].contract.schema",
     )
     # A local output names its bucket (the S3 store its checkpoint lives in) or none.
@@ -958,6 +960,13 @@ def compile_job_config(
             raise ValueError(f"{where}: properties.stream: expected an object")
         swhere = f"{where}: properties.stream"
         records = {k: v for k, v in stream_spec.items() if k not in _ENGINE_KEYS}
+        if records.get("format") == "json":
+            # Spark's from_json reads any JSON value into a string field: an object, an array or a
+            # number as its text, a JSON string without its quotes (JacksonParser.makeConverter).
+            # An Avro record has no such field, so there the type stays refused.
+            # A bignumeric stays refused too: read as text, Spark rounds a number with a fraction
+            # to a double first, and the digits it is declared for are gone.
+            records["schema"] = _text_as_string(records.get("schema"), but=("bignumeric",))
         stream = parse_stream(records, swhere)
         kafka = _kafka(cfg, where)
         _check_local_source(local, kafka, where)
@@ -1069,6 +1078,53 @@ def compile_job_config(
             bid, local_namespace_scope(resolved), database, tables, environ
         )
     return SparkJob(config)
+
+
+def _text_as_string(schema: Any, *, but: Sequence[str] = ()) -> Any:
+    """``schema`` with each column whose type a Glue table keeps as text (``json`` for one)
+    declared as the ``string`` it is stored as, the kinds in ``but`` apart. Of any other shape,
+    unchanged. The columns of the table only: Glue refuses such a type inside a struct, an array or
+    a map, and so does this."""
+    if not isinstance(schema, list):
+        return schema
+    from fluid_build.iac.column_types import KEPT_AS_TEXT, split_type
+
+    return [
+        (
+            {**column, "type": "string"}
+            if isinstance(column, Mapping)
+            and isinstance(column.get("type"), str)
+            and split_type(column["type"])[0] in KEPT_AS_TEXT.keys() - set(but)
+            else column
+        )
+        for column in schema
+    ]
+
+
+def text_column_warnings(contract: Mapping[str, Any], build: Mapping[str, Any]) -> list[str]:
+    """The columns ``build`` writes as text because no table type holds them, one line each, in
+    the words ``fluid validate`` has for them on a Glue table."""
+    from fluid_build.iac.column_types import (
+        KEPT_AS_TEXT,
+        KEPT_AS_TEXT_FIX,
+        column_type_findings,
+        exact,
+        exposes_of,
+        lossy,
+        schema_of,
+        split_type,
+    )
+
+    def outcome(raw: Any) -> Any:
+        why = KEPT_AS_TEXT.get(split_type(raw)[0])
+        return exact("") if why is None else lossy("string", why, KEPT_AS_TEXT_FIX)
+
+    lines: list[str] = []
+    for expose in exposes_of(contract):
+        if isinstance(expose, Mapping) and expose.get("exposeId") in (build.get("outputs") or []):
+            name = str(expose["exposeId"])
+            lines += column_type_findings(name, schema_of(expose), outcome, "Spark")[1]
+    return lines
 
 
 def _dead_letter_tables(config: Mapping[str, Any]) -> list[str]:

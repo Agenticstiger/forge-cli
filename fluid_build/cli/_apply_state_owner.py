@@ -344,7 +344,7 @@ def _resources(target: Any, env: Mapping[str, str]) -> Sequence[Mapping[str, Any
             if "encrypted_data" not in text:
                 return parse_state(text).resources
         except (OSError, ValueError, StateMigrationError):
-            pass
+            pass  # read again below, where a failure stops the run in OpenTofu's words
     try:
         return read_state(target.workdir, env).resources
     except StateMigrationError as exc:

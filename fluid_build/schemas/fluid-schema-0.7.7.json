@@ -1691,7 +1691,7 @@
             },
             {
               "type": "string",
-              "pattern": "(?i)^\\s*(?:enum\\s*\\(\\s*(?:(?:'(?:[^'\\x00-\\x1f\\x7f-\\x9f]|'')*'|\"(?:[^\"\\x00-\\x1f\\x7f-\\x9f]|\"\")*\"|[0-9A-Za-z_-]+(?:\\s+[0-9A-Za-z_-]+)*)\\s*(?:,\\s*(?:'(?:[^'\\x00-\\x1f\\x7f-\\x9f]|'')*'|\"(?:[^\"\\x00-\\x1f\\x7f-\\x9f]|\"\")*\"|[0-9A-Za-z_-]+(?:\\s+[0-9A-Za-z_-]+)*)\\s*)*)?\\)|(?!enum\\s*\\()(string|text|varchar|varchar2|nvarchar|char|nchar|character|clob|int|integer|int2|int4|int8|int16|int32|int64|tinyint|smallint|mediumint|bigint|long|longint|serial|bigserial|float|float4|float8|float32|float64|double|real|double\\s+precision|decimal|dec|numeric|number|bignumeric|money|boolean|bool|bit|date|time|datetime|datetime2|smalldatetime|timestamp|timestamptz|timestamp_tz|timestamp_ntz|timestamp_ltz|timestampntz|timestamp\\s+with(out)?\\s+time\\s+zone|interval|year|variant|object|array|struct|map|record|row|json|jsonb|super|binary|varbinary|bytes|blob|bytea|raw|geography|geometry|geom|point|uuid|uniqueidentifier|guid|enum|hll)(\\s*\\([0-9A-Za-z_,\\s'\\\"-]*\\))?)\\s*$"
+              "pattern": "^\\s*(?:[eE][nN][uU][mM]\\s*\\(\\s*(?:(?:'(?:[^'\\x00-\\x1f\\x7f-\\x9f]|'')*'|\"(?:[^\"\\x00-\\x1f\\x7f-\\x9f]|\"\")*\"|[0-9A-Za-z\u0130\u0131\u212a\u017f_\\-]+(?:\\s+[0-9A-Za-z\u0130\u0131\u212a\u017f_\\-]+)*)\\s*(?:,\\s*(?:'(?:[^'\\x00-\\x1f\\x7f-\\x9f]|'')*'|\"(?:[^\"\\x00-\\x1f\\x7f-\\x9f]|\"\")*\"|[0-9A-Za-z\u0130\u0131\u212a\u017f_\\-]+(?:\\s+[0-9A-Za-z\u0130\u0131\u212a\u017f_\\-]+)*)\\s*)*)?\\)|(?![eE][nN][uU][mM]\\s*\\()([sS\u017f][tT][rR][iI\u0130\u0131][nN][gG]|[tT][eE][xX][tT]|[vV][aA][rR][cC][hH][aA][rR]|[vV][aA][rR][cC][hH][aA][rR]2|[nN][vV][aA][rR][cC][hH][aA][rR]|[cC][hH][aA][rR]|[nN][cC][hH][aA][rR]|[cC][hH][aA][rR][aA][cC][tT][eE][rR]|[cC][lL][oO][bB]|[iI\u0130\u0131][nN][tT]|[iI\u0130\u0131][nN][tT][eE][gG][eE][rR]|[iI\u0130\u0131][nN][tT]2|[iI\u0130\u0131][nN][tT]4|[iI\u0130\u0131][nN][tT]8|[iI\u0130\u0131][nN][tT]16|[iI\u0130\u0131][nN][tT]32|[iI\u0130\u0131][nN][tT]64|[tT][iI\u0130\u0131][nN][yY][iI\u0130\u0131][nN][tT]|[sS\u017f][mM][aA][lL][lL][iI\u0130\u0131][nN][tT]|[mM][eE][dD][iI\u0130\u0131][uU][mM][iI\u0130\u0131][nN][tT]|[bB][iI\u0130\u0131][gG][iI\u0130\u0131][nN][tT]|[lL][oO][nN][gG]|[lL][oO][nN][gG][iI\u0130\u0131][nN][tT]|[sS\u017f][eE][rR][iI\u0130\u0131][aA][lL]|[bB][iI\u0130\u0131][gG][sS\u017f][eE][rR][iI\u0130\u0131][aA][lL]|[fF][lL][oO][aA][tT]|[fF][lL][oO][aA][tT]4|[fF][lL][oO][aA][tT]8|[fF][lL][oO][aA][tT]32|[fF][lL][oO][aA][tT]64|[dD][oO][uU][bB][lL][eE]|[rR][eE][aA][lL]|[dD][oO][uU][bB][lL][eE]\\s+[pP][rR][eE][cC][iI\u0130\u0131][sS\u017f][iI\u0130\u0131][oO][nN]|[dD][eE][cC][iI\u0130\u0131][mM][aA][lL]|[dD][eE][cC]|[nN][uU][mM][eE][rR][iI\u0130\u0131][cC]|[nN][uU][mM][bB][eE][rR]|[bB][iI\u0130\u0131][gG][nN][uU][mM][eE][rR][iI\u0130\u0131][cC]|[mM][oO][nN][eE][yY]|[bB][oO][oO][lL][eE][aA][nN]|[bB][oO][oO][lL]|[bB][iI\u0130\u0131][tT]|[dD][aA][tT][eE]|[tT][iI\u0130\u0131][mM][eE]|[dD][aA][tT][eE][tT][iI\u0130\u0131][mM][eE]|[dD][aA][tT][eE][tT][iI\u0130\u0131][mM][eE]2|[sS\u017f][mM][aA][lL][lL][dD][aA][tT][eE][tT][iI\u0130\u0131][mM][eE]|[tT][iI\u0130\u0131][mM][eE][sS\u017f][tT][aA][mM][pP]|[tT][iI\u0130\u0131][mM][eE][sS\u017f][tT][aA][mM][pP][tT][zZ]|[tT][iI\u0130\u0131][mM][eE][sS\u017f][tT][aA][mM][pP]_[tT][zZ]|[tT][iI\u0130\u0131][mM][eE][sS\u017f][tT][aA][mM][pP]_[nN][tT][zZ]|[tT][iI\u0130\u0131][mM][eE][sS\u017f][tT][aA][mM][pP]_[lL][tT][zZ]|[tT][iI\u0130\u0131][mM][eE][sS\u017f][tT][aA][mM][pP][nN][tT][zZ]|[tT][iI\u0130\u0131][mM][eE][sS\u017f][tT][aA][mM][pP]\\s+[wW][iI\u0130\u0131][tT][hH]([oO][uU][tT])?\\s+[tT][iI\u0130\u0131][mM][eE]\\s+[zZ][oO][nN][eE]|[iI\u0130\u0131][nN][tT][eE][rR][vV][aA][lL]|[yY][eE][aA][rR]|[vV][aA][rR][iI\u0130\u0131][aA][nN][tT]|[oO][bB][jJ][eE][cC][tT]|[aA][rR][rR][aA][yY]|[sS\u017f][tT][rR][uU][cC][tT]|[mM][aA][pP]|[rR][eE][cC][oO][rR][dD]|[rR][oO][wW]|[jJ][sS\u017f][oO][nN]|[jJ][sS\u017f][oO][nN][bB]|[sS\u017f][uU][pP][eE][rR]|[bB][iI\u0130\u0131][nN][aA][rR][yY]|[vV][aA][rR][bB][iI\u0130\u0131][nN][aA][rR][yY]|[bB][yY][tT][eE][sS\u017f]|[bB][lL][oO][bB]|[bB][yY][tT][eE][aA]|[rR][aA][wW]|[gG][eE][oO][gG][rR][aA][pP][hH][yY]|[gG][eE][oO][mM][eE][tT][rR][yY]|[gG][eE][oO][mM]|[pP][oO][iI\u0130\u0131][nN][tT]|[uU][uU][iI\u0130\u0131][dD]|[uU][nN][iI\u0130\u0131][qQ][uU][eE][iI\u0130\u0131][dD][eE][nN][tT][iI\u0130\u0131][fF][iI\u0130\u0131][eE][rR]|[gG][uU][iI\u0130\u0131][dD]|[eE][nN][uU][mM]|[hH][lL][lL])(\\s*\\([0-9A-Za-z\u0130\u0131\u212a\u017f_,\\s'\"\\-]*\\))?)\\s*$"
             }
           ]
         },
@@ -4931,7 +4931,10 @@
               "pattern": {
                 "const": "embedded-logic"
               }
-            }
+            },
+            "required": [
+              "pattern"
+            ]
           },
           "then": {
             "properties": {
@@ -4947,7 +4950,10 @@
               "pattern": {
                 "const": "multi-stage"
               }
-            }
+            },
+            "required": [
+              "pattern"
+            ]
           },
           "then": {
             "properties": {
@@ -4963,7 +4969,10 @@
               "pattern": {
                 "const": "acquisition"
               }
-            }
+            },
+            "required": [
+              "pattern"
+            ]
           },
           "then": {
             "properties": {
@@ -8334,14 +8343,20 @@
                   "type": {
                     "const": "fluid_execute"
                   }
-                }
+                },
+                "required": [
+                  "type"
+                ]
               },
               {
                 "properties": {
                   "operator": {
                     "pattern": "FluidExecute"
                   }
-                }
+                },
+                "required": [
+                  "operator"
+                ]
               }
             ]
           },
@@ -8373,14 +8388,20 @@
                   "type": {
                     "const": "bash"
                   }
-                }
+                },
+                "required": [
+                  "type"
+                ]
               },
               {
                 "properties": {
                   "operator": {
                     "pattern": "Bash"
                   }
-                }
+                },
+                "required": [
+                  "operator"
+                ]
               }
             ]
           },
@@ -8412,14 +8433,20 @@
                   "type": {
                     "const": "python"
                   }
-                }
+                },
+                "required": [
+                  "type"
+                ]
               },
               {
                 "properties": {
                   "operator": {
                     "pattern": "Python"
                   }
-                }
+                },
+                "required": [
+                  "operator"
+                ]
               }
             ]
           },

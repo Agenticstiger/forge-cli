@@ -967,7 +967,11 @@ def _spark_jobs(
         load_contract_with_overlay,
         resolve_env_templates_in_contract,
     )
-    from fluid_build.spark.compiler import MSK_BROKERS_PLACEHOLDER, spark_builds
+    from fluid_build.spark.compiler import (
+        MSK_BROKERS_PLACEHOLDER,
+        spark_builds,
+        text_column_warnings,
+    )
     from fluid_build.streaming.compiler import managed_lane_enabled
 
     try:
@@ -989,6 +993,8 @@ def _spark_jobs(
     for build in builds:
         bid = str(build.get("id"))
         job = _compile_spark_build(contract, build, bid)
+        for line in text_column_warnings(contract, build):
+            logger.warning(line)
         # One file per build on any file system, as the module keys one object per build.
         key = bid.casefold().replace("-", "_")
         if key in seen:
