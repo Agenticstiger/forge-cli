@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from fluid_build.cli.console import cprint
+from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.cli.forge_banner import print_v2_banner
 
 from ._common import CLIError, load_contract_with_overlay
@@ -685,6 +685,7 @@ def _generate_single_build(
         output_dir = base_output / str(build_name)
     if engine_name == "dbt":
         engine_kwargs["output_dir"] = output_dir
+        engine_kwargs["own_folder"] = all_builds
 
     _warn_unwired_consumes(contract, engine, engine_name, build_id=build.get("id"))
 
@@ -708,7 +709,8 @@ def _generate_single_build(
                 "path": str(output_dir),
                 "hint": (
                     "dbt generation produced no models/**/*.sql files. "
-                    "Check labels.modelSidecar or pass --model with a valid forged sidecar."
+                    "Check that the build's outputs name an expose of the contract. For a forged "
+                    "model, check labels.modelSidecar or pass --model with a valid sidecar."
                 ),
             },
         )
@@ -730,7 +732,29 @@ def _generate_single_build(
         file_path = output_dir / rel_path
         file_path.parent.mkdir(parents=True, exist_ok=True)
         file_path.write_text(content, encoding="utf-8")
+    if engine_name == "dbt":
+        _name_left_over_files(contract, build, output_dir, files, own_folder=all_builds)
     return output_dir, files, engine_name
+
+
+def _name_left_over_files(
+    contract: Any, build: Any, output_dir: Path, files: Dict[str, str], *, own_folder: bool
+) -> None:
+    """Name the generated files in the project for exposes this build does not write."""
+    from fluid_build.engines.dbt._exposes import left_over_files
+
+    for path, writer in left_over_files(contract, build, output_dir, files, own_folder=own_folder):
+        if writer is None:
+            cprint_literal(
+                f"Warning: an earlier run generated {output_dir / path}, for an expose this "
+                "project does not write, and dbt still reads it. Delete the file, unless you "
+                "have put work of your own into it."
+            )
+        else:
+            cprint_literal(
+                f"Note: {output_dir / path} is for an expose that build '{writer}' writes. If "
+                "that build has a dbt project of its own, delete the file and generate again."
+            )
 
 
 def _confine_generated_paths(files: Dict[str, str], output_dir: Path) -> None:

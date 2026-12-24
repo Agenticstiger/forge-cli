@@ -787,9 +787,9 @@ def _execute_acquisition_build(
     )
 
     try:
-        # The whole contract as written, every build in it: a runner reads ``builds[0]`` whichever
-        # build it runs, a plan renders its contract before it gets here, and two builds may share
-        # an id, so no build is matched to its written twin. A build passed on its own is read too.
+        # The whole contract as written, every build in it: a plan renders its contract before it
+        # gets here, and two builds may share an id, so no build is matched to its written twin.
+        # A build passed on its own is read too.
         check_host_templates(unresolved_contract, stage="fluid apply, acquisition build")
         check_env_pairing(unresolved_contract, stage="fluid apply, acquisition build")
         if as_written is None:

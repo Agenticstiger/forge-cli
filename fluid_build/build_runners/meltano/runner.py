@@ -619,11 +619,14 @@ class MeltanoRunner:
 
 
 def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
-    from .._acquisition_common import begin_acquisition_run
+    from .._acquisition_common import begin_acquisition_run, own_build_properties
 
     started_at, t_start = begin_acquisition_run(ctx, runner)
 
-    props = ctx.contract.get("builds", [{}])[0].get("properties", {})
+    try:
+        props = own_build_properties(ctx, "meltano", blocks=("delivery", "quality"))
+    except ValueError as exc:
+        return _failed(ctx, started_at, t_start, str(exc))
     meltano_props = props.get("meltano", {}) or {}
 
     tap = meltano_props.get("tap") or f"tap-{ctx.source.kind}"
@@ -721,9 +724,7 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
             process_batch_with_dlq,
         )
 
-        delivery_cfg = (
-            ctx.contract.get("builds", [{}])[0].get("properties", {}).get("delivery", {}) or {}
-        )
+        delivery_cfg = props.get("delivery") or {}
         dlq_cfg = DLQConfig.from_dict(delivery_cfg.get("dlq"))
         alert_obs = (ctx.contract.get("observability") or {}).get("alert") or {}
         alerter = Alerter(channels=channels_from_config(alert_obs)) if alert_obs else None
@@ -734,12 +735,7 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
             product_id=ctx.product_id,
             build_id=ctx.build_id,
         )
-        quality_gates = (
-            ctx.contract.get("builds", [{}])[0]
-            .get("properties", {})
-            .get("quality", {})
-            .get("gates", [])
-        )
+        quality_gates = (props.get("quality") or {}).get("gates") or []
         for stream, rows in result["records"].items():
             try:
                 cleaned = process_batch_with_dlq(
@@ -768,7 +764,7 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
     #     introspector) → invoke target-<platform> via Singer stdin pipe.
     #  2. anything else → fall back to the built-in DuckDB writer (matches
     #     the historical default; useful for local dev / tests).
-    expose = landed_expose(ctx)
+    expose = landed_expose(ctx, "meltano")
     binding = expose.get("binding") or {}
     binding_loc = binding.get("location") or {}
     sink_platform = (binding.get("platform") or "").lower()

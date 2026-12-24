@@ -255,11 +255,14 @@ class AirbyteRunner:
 
 
 def _execute(ctx: RunContext, runner: AirbyteRunner) -> RunResult:
-    from .._acquisition_common import begin_acquisition_run
+    from .._acquisition_common import begin_acquisition_run, own_build_properties
 
     started_at, t_start = begin_acquisition_run(ctx, runner)
 
-    props = ctx.contract.get("builds", [{}])[0].get("properties", {})
+    try:
+        props = own_build_properties(ctx, "airbyte")
+    except ValueError as exc:
+        return _failed(ctx, started_at, t_start, str(exc))
     airbyte_props = props.get("airbyte", {}) or {}
     deployment = airbyte_props.get("deployment", {}) or {}
     mode = deployment.get("mode", "bring-your-own")
@@ -347,7 +350,7 @@ def _execute_rest_mode(
             )
 
     workspace_id = airbyte_props.get("workspace_id", "default-workspace")
-    expose = landed_expose(ctx)
+    expose = landed_expose(ctx, "airbyte")
     binding = expose.get("binding", {}) or {}
 
     client = AirbyteRestClient(server_url, api_token=api_token)
@@ -632,7 +635,7 @@ def _execute_embedded_mode(
         # DuckDB cache + warning when no cache class matches the platform.
         from .._credentials import make_destination
 
-        binding = landed_expose(ctx).get("binding") or {}
+        binding = landed_expose(ctx, "airbyte").get("binding") or {}
         platform = binding.get("platform", "local")
         # Honour the contract's acquisition mode (per FLUID 0.7.3
         # ``properties.source.mode``). PyAirbyte defaults to incremental

@@ -85,7 +85,7 @@ from __future__ import annotations
 import datetime
 import logging
 import re
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Set, Tuple
 
 import yaml
 
@@ -922,6 +922,7 @@ def _model_measures(
 def generate_semantic_models(
     contract: Dict[str, Any],
     emitted_models: Optional[Set[str]] = None,
+    elsewhere: AbstractSet[str] = frozenset(),
 ) -> GenerationResult:
     """Emit ``models/semantic_models.yml`` from ``exposes[*].semantics``.
 
@@ -942,6 +943,8 @@ def generate_semantic_models(
     When the caller supplies the emitted set, a semantic model whose ref
     target is missing is dropped with a loud warning rather than poisoning
     the project. Callers that pass nothing keep the previous behaviour.
+    An expose in ``elsewhere`` (``_exposes.not_of``) is left out without
+    a warning: this project is not meant to have a model of it.
     """
     semantic_models: List[Dict[str, Any]] = []
     all_metrics: List[Dict[str, Any]] = []
@@ -957,7 +960,7 @@ def generate_semantic_models(
         if not isinstance(semantics, Mapping) or not semantics:
             continue
         expose_id = get_expose_id(expose)
-        if not expose_id:
+        if not expose_id or expose_id in elsewhere:
             continue
         model_name = _sanitize_name(expose_id)
         if not model_name or model_name in model_names_taken:

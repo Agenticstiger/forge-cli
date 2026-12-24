@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 from pathlib import Path
 from typing import Any, Dict
 
@@ -22,6 +23,7 @@ import pytest
 from fluid_build.build_runners._acquisition_common import (
     enforce_schema_policy_or_raise,
     landed_expose,
+    own_build_properties,
 )
 from fluid_build.util.contract import BuildOutputsError
 from tests._infrastructure.singer_fixtures import fake_singer_tap  # noqa: F401
@@ -253,3 +255,118 @@ def test_airbyte_refuses_unresolved_outputs_before_anything_runs(
         execute_airbyte_build(contract["builds"][0], contract, tmp_path, dry_run=False)
     assert caught.value.code == _CODES[mode]
     assert airbyte_mock.calls == []
+
+
+# ── each build runs with its own properties ──────────────────────────────
+
+
+def _behind(contract: Dict[str, Any], **first: Any) -> Dict[str, Any]:
+    """``contract`` with a build before its own that has ``first`` as properties."""
+    own = contract["builds"][0]
+    other = {
+        **copy.deepcopy(own),
+        "id": "earlier",
+        "outputs": ["x"],
+        "properties": {**copy.deepcopy(own["properties"]), **first},
+    }
+    contract["builds"] = [other, own]
+    return contract
+
+
+def test_a_later_dlt_build_runs_its_own_source(tmp_path: Path):
+    pytest.importorskip("dlt")
+    from fluid_build.build_runners.dlt.runner import execute_dlt_build
+
+    contract = _behind(_dlt_contract(tmp_path), dlt={"source_module": "not_there:source"})
+    assert execute_dlt_build(contract["builds"][1], contract, tmp_path, dry_run=False) == 0
+    assert (tmp_path / "out" / "y.duckdb").exists()
+
+
+def test_a_later_meltano_build_runs_its_own_tap(fake_singer_tap, tmp_path: Path):
+    from fluid_build.build_runners.meltano.runner import execute_meltano_build
+
+    contract = _behind(_meltano_contract(tmp_path), meltano={"tap": "tap-not-installed"})
+    assert execute_meltano_build(contract["builds"][1], contract, tmp_path, dry_run=False) == 0
+    assert (tmp_path / "out" / "y.duckdb").exists()
+
+
+def test_a_later_airbyte_build_uses_its_own_workspace(
+    airbyte_mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from fluid_build.build_runners.airbyte import runner as airbyte_runner
+
+    bodies = []
+    original = airbyte_runner.AirbyteRestClient.create_destination
+
+    def spy(self, body):
+        bodies.append(json.dumps(body))
+        return original(self, body)
+
+    monkeypatch.setattr(airbyte_runner.AirbyteRestClient, "create_destination", spy)
+    contract = _airbyte_contract(tmp_path)
+    own = contract["builds"][0]["properties"]["airbyte"]
+    contract = _behind(contract, airbyte={**own, "workspace_id": "ws-of-the-other"})
+    build = contract["builds"][1]
+    assert airbyte_runner.execute_airbyte_build(build, contract, tmp_path, dry_run=False) == 0
+    assert len(bodies) == 1 and "ws-1" in bodies[0] and "ws-of-the-other" not in bodies[0]
+
+
+@pytest.mark.parametrize("engine", ["dlt", "meltano", "airbyte"])
+def test_two_builds_of_one_engine_and_id_do_not_run(
+    engine: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, caplog
+):
+    from importlib import import_module
+
+    if engine == "dlt":
+        pytest.importorskip("dlt")
+    contracts = {"dlt": _dlt_contract, "meltano": _meltano_contract, "airbyte": _airbyte_contract}
+    contract = _behind(contracts[engine](tmp_path))
+    contract["builds"][0].update(id="ingest", outputs=["y"])
+    module = import_module(f"fluid_build.build_runners.{engine}.runner")
+    execute = getattr(module, f"execute_{engine}_build")
+
+    with caplog.at_level(logging.INFO):
+        assert execute(contract["builds"][1], contract, tmp_path, dry_run=False) == 1
+
+    printed = capsys.readouterr()
+    said = "".join((printed.out + printed.err + caplog.text).split())
+    assert "giveeachbuildanidofitsown" in said
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("build_id", ["ingest", None])
+def test_a_build_beside_one_of_another_engine_lands_its_own_expose(
+    fake_singer_tap, tmp_path: Path, build_id: Any
+):
+    from fluid_build.build_runners.meltano.runner import execute_meltano_build
+
+    contract = _behind(_meltano_contract(tmp_path))
+    contract["builds"][0]["engine"] = "dlt"
+    for build in contract["builds"]:
+        build.pop("id")
+        if build_id:
+            build["id"] = build_id
+
+    assert execute_meltano_build(contract["builds"][1], contract, tmp_path, dry_run=False) == 0
+    assert (tmp_path / "out" / "y.duckdb").exists()
+    assert not (tmp_path / "out" / "x.duckdb").exists()
+
+
+def test_a_block_only_the_first_build_has_is_named(tmp_path: Path, caplog):
+    gates = {"gates": [{"rule": "not_null", "columns": ["id"]}]}
+    contract = _behind(_meltano_contract(tmp_path), quality=gates, delivery={"dlq": {}})
+    blocks = ("delivery", "quality")
+
+    with caplog.at_level(logging.WARNING):
+        assert "quality" not in own_build_properties(_Ctx(contract), "meltano", blocks=blocks)
+    assert "build 'ingest' has no properties.quality" in caplog.text
+    assert "the one of build 'earlier'" in caplog.text
+
+    caplog.clear()
+    contract["builds"][1]["properties"].update(quality=gates, delivery={"dlq": {}})
+    with caplog.at_level(logging.WARNING):
+        assert own_build_properties(_Ctx(contract), "meltano", blocks=blocks)["quality"] == gates
+    contract["builds"][0]["engine"] = "dlt"
+    del contract["builds"][1]["properties"]["quality"]
+    own_build_properties(_Ctx(contract), "meltano", blocks=blocks)
+    assert "block_only_in_first_build" not in caplog.text

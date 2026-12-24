@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import TYPE_CHECKING, AbstractSet, Any, Dict, List, Mapping, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +150,7 @@ def generate_schema_yml(
     capabilities: Optional["DbtCapabilities"] = None,
     emitted_models: Optional[Set[str]] = None,
     build: Optional[Mapping[str, Any]] = None,
+    elsewhere: AbstractSet[str] = frozenset(),
 ) -> GenerationResult:
     """Generate ``schema.yml`` (dbt tests + Mesh ``access: public``)
     and, when ``mesh_hub`` is set, a companion ``dependencies.yml``.
@@ -169,8 +170,8 @@ def generate_schema_yml(
     column NULLABLE), each expose model additionally gets a dbt model contract
     (dbt-core >= 1.5): ``config: {contract: {enforced: true}}``,
     per-column ``data_type`` (adapter-correct via ``adapter``), and
-    ``constraints`` (``not_null`` for required columns, plus
-    ``primary_key`` where the column is a declared key). ``dbt build``
+    ``constraints`` (``not_null`` for required columns, plus one
+    ``primary_key`` per model over its declared key). ``dbt build``
     then FAILS whenever the model's actual output columns/types
     diverge from ``exposes[].contract.schema[]`` — build-time
     enforcement of the data contract in producer CI. Enforcement is
@@ -202,9 +203,10 @@ def generate_schema_yml(
     ref-repointing question ("which stage *is* the expose?") is a
     mapping decision that is still open, and is not guessed here.
 
-    A Snowflake expose's model is pinned to its declared table (:func:`_build_snowflake_table`),
-    or refused, only where ``build`` writes the expose (``build_writes``): the table another
-    build writes is not this project's to build. Without ``build``, every expose counts.
+    An expose in ``elsewhere`` (``_exposes.not_of``) has no entry, and no column has a
+    ``relationships`` test on it: this project holds no model of it. A Snowflake expose's model
+    is pinned to its declared table (:func:`_build_snowflake_table`), or refused, only where
+    ``build`` writes the expose (``build_writes``). Without ``build``, every expose counts.
     """
     from fluid_build.iac.providers.gcp import governs_bigquery_table
     from fluid_build.iac.providers.snowflake_platform import (
@@ -232,7 +234,7 @@ def generate_schema_yml(
         if not isinstance(expose, dict):
             continue
         expose_id = get_expose_id(expose)
-        if not expose_id:
+        if not expose_id or expose_id in elsewhere:
             continue
 
         # Warn -- but still emit -- when this entry describes a model the
@@ -288,6 +290,7 @@ def generate_schema_yml(
         columns, model_tests = _build_column_tests(
             schema_cols, dq_rules, tests_key=resolved_tests_key, capabilities=capabilities
         )
+        _drop_tests_on(elsewhere, columns, expose_id, resolved_tests_key)
 
         # dbt runs a model's tests against ref('<name>', version='<v>'), Jinja it builds by
         # pasting both in, so neither may end the quoted string.
@@ -377,6 +380,34 @@ def generate_schema_yml(
     return out
 
 
+def _drop_tests_on(
+    elsewhere: AbstractSet[str], columns: List[Dict[str, Any]], expose_id: str, tests_key: str
+) -> None:
+    """Take out each ``relationships`` test on an expose in ``elsewhere``: dbt refuses a project
+    with a ``ref`` to a model it does not hold."""
+    targets = {f"ref('{other}')": other for other in elsewhere}
+    for column in columns if targets else []:
+        kept = []
+        for test in column.get(tests_key) or []:
+            body = test.get("relationships") if isinstance(test, Mapping) else None
+            given = body.get("arguments", body) if isinstance(body, Mapping) else {}
+            other = targets.get(str(given.get("to")))
+            if other is None:
+                kept.append(test)
+                continue
+            logger.warning(
+                "dbt_relationship_not_tested: %s.%s refers to %s, which this build does not "
+                "write, so its dbt project has no model to test it against.",
+                expose_id,
+                column.get("name"),
+                other,
+            )
+        if kept:
+            column[tests_key] = kept
+        else:
+            column.pop(tests_key, None)
+
+
 def _mesh_only_output(mesh_hub: str) -> GenerationResult:
     """Emit ``dependencies.yml`` for a product participating in a hub.
 
@@ -401,6 +432,7 @@ def refuse_unaliased_governed(
     adapter: Optional[str],
     emitted_models: Set[str],
     build: Optional[Mapping[str, Any]] = None,
+    elsewhere: AbstractSet[str] = frozenset(),
 ) -> None:
     """For a project whose schema.yml forge does not write (the dimensional and Data Vault
     layouts own their models), refuse a governed BigQuery or Snowflake table no emitted model
@@ -409,7 +441,8 @@ def refuse_unaliased_governed(
     different object quoted and unquoted is refused here too (:func:`_first_unaddressable_part`),
     as where forge writes the schema.yml; the model named after it is pinned to it through
     ``dbt_project.yml`` (:func:`snowflake_layout_pins`). With ``build`` given, a Snowflake
-    table only this build writes counts (``build_writes``)."""
+    table only this build writes counts (``build_writes``), and none counts whose expose is in
+    ``elsewhere``: this project does not build it."""
     from fluid_build.iac.providers.gcp import bigquery_table_name, governs_bigquery_table
     from fluid_build.iac.providers.snowflake_platform import (
         build_writes,
@@ -423,6 +456,8 @@ def refuse_unaliased_governed(
             and build is not None
             and not build_writes(contract, build, get_expose_id(expose))
         ):
+            continue
+        if get_expose_id(expose) in elsewhere:
             continue
         if adapter == "bigquery" and governs_bigquery_table(expose, index):
             table = bigquery_table_name(expose)
@@ -915,8 +950,9 @@ def _apply_model_contract(
 ) -> None:
     """Turn one emitted model into a dbt model contract (in place).
 
-    ``enforce_keys`` holds a declared key column NOT NULL with a ``primary_key`` constraint
-    too (``--model-contracts``); without it only the required columns get ``not_null``.
+    ``enforce_keys`` holds the key columns (:func:`_primary_key`) NOT NULL with a
+    ``primary_key`` constraint too (``--model-contracts``), on the model when there are
+    several, as dbt asks; without it only the required columns get ``not_null``.
 
     Adds ``config: {contract: {enforced: true}}`` plus per-column
     ``data_type`` and ``constraints``. Mirrors datacontract-cli's
@@ -967,14 +1003,17 @@ def _apply_model_contract(
     _types.refuse_type_arguments(
         model_def.get("name", "?"), [schema_by_name[entry["name"]] for entry in columns], adapter
     )
+    key = _primary_key(schema_by_name) if enforce_keys else []
+    if len(key) > 1:
+        model_def["constraints"] = [{"type": "primary_key", "columns": key}]
     for entry in columns:
         col = schema_by_name[entry["name"]]
 
         constraints: List[Dict[str, Any]] = []
-        is_key = enforce_keys and _tm.column_is_key(col)
+        is_key = entry["name"] in key
         if _tm.is_truthy(col.get("required")) or is_key:
             constraints.append({"type": "not_null"})
-        if is_key:
+        if key == [entry["name"]]:
             constraints.append({"type": "primary_key"})
 
         # Re-insert so the emitted key order reads name → description →
@@ -988,6 +1027,17 @@ def _apply_model_contract(
             tests = [t for t in tests if _tm.test_name(t) != "not_null"] if tests else tests
         if tests:
             entry[tests_key] = _nest_args(tests, capabilities)
+
+
+def _primary_key(schema_by_name: Mapping[str, Dict[str, Any]]) -> List[str]:
+    """The columns of a model's primary key: those flagged as one, else the one column that is
+    unique. Several unique columns are several keys: one key over all of them would hold less
+    than each does, so they make none and keep their ``unique`` tests."""
+    flagged = _tm.primary_key_columns(list(schema_by_name.values()))
+    if flagged:
+        return flagged
+    keys = [name for name, col in schema_by_name.items() if _tm.column_is_key(col)]
+    return keys if len(keys) == 1 else []
 
 
 def _build_column_tests(
@@ -1006,6 +1056,8 @@ def _build_column_tests(
     name and emitted ``- name: '*'``.
     """
     rules_by_col, model_tests = _tm.partition_rules(dq_rules, schema_cols=schema_cols)
+    key = _tm.primary_key_columns(schema_cols)
+    model_tests.extend(_tm.primary_key_tests(key, model_tests))
 
     columns: List[Dict[str, Any]] = []
     seen_cols = set()
@@ -1018,7 +1070,8 @@ def _build_column_tests(
             continue
         seen_cols.add(col_name)
 
-        tests = _tests_for_column(col, rules_by_col.get(col_name, []))
+        key_part = len(key) > 1 and col_name in key
+        tests = _tests_for_column(col, rules_by_col.get(col_name, []), key_part=key_part)
         col_entry: Dict[str, Any] = {"name": col_name}
         if col.get("description"):
             col_entry["description"] = col["description"]
@@ -1042,6 +1095,8 @@ def _build_column_tests(
 def _tests_for_column(
     col_def: Dict[str, Any],
     rule_tests: List[Any],
+    *,
+    key_part: bool = False,
 ) -> List[Any]:
     """Merge already-mapped DQ-rule tests with inline column constraints.
 
@@ -1052,7 +1107,7 @@ def _tests_for_column(
     this path previously did not surface.
     """
     # dq-rule tests win over the generic constraint-derived form on collision.
-    tests = _tm.merge_tests(list(rule_tests), _tm.constraint_tests(col_def))
+    tests = _tm.merge_tests(list(rule_tests), _tm.constraint_tests(col_def, key_part=key_part))
     if isinstance(col_def.get("placeholders"), dict):
         # A placeholder is exempt from the column's own value checks (RFC-data-rules.md 4).
         from fluid_build.data_rules._dbt import exempt_placeholders

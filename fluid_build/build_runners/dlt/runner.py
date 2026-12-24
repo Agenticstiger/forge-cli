@@ -356,11 +356,20 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     import dlt
 
     from ...secrets.errors import SecretPolicyError, SecretRefError
-    from .._acquisition_common import begin_acquisition_run, resolve_connection_secrets
+    from .._acquisition_common import (
+        begin_acquisition_run,
+        own_build_properties,
+        resolve_connection_secrets,
+    )
     from .._credentials import make_destination
     from .destinations import undo_bridge_writes
 
     started_at, t_start = begin_acquisition_run(ctx, runner)
+
+    try:
+        dlt_props = own_build_properties(ctx, "dlt").get("dlt") or {}
+    except ValueError as exc:
+        return _failed_result(ctx, started_at, str(exc), t_start)
 
     # Bridge FLUID's canonical destination env vars (SNOWFLAKE_*, BIGQUERY_*,
     # …) to dlt's DESTINATION__<NAME>__CREDENTIALS__* convention via the
@@ -368,7 +377,7 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     # discover the field names rather than hardcoding per-destination
     # factories. binding.platform is the canonical signal of where data
     # is being written.
-    expose = landed_expose(ctx)
+    expose = landed_expose(ctx, "dlt")
     binding = expose.get("binding") or {}
     dest_platform = binding.get("platform")
     # The environment before the bridge copies anything into dlt's names: a
@@ -388,9 +397,6 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
             contract=ctx.contract,
             product_id=ctx.product_id,
         )
-
-    props = ctx.contract.get("builds", [{}])[0].get("properties", {})
-    dlt_props = props.get("dlt", {}) or {}
 
     # Source resolution: custom > kind-based.
     custom_module = dlt_props.get("source_module")
@@ -489,7 +495,7 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     # path is set, fall back to the per-build ``.fluid/dlt/...``
     # workdir so contracts without an explicit binding still produce
     # an inspectable output.
-    expose = landed_expose(ctx)
+    expose = landed_expose(ctx, "dlt")
     binding_loc = (expose.get("binding") or {}).get("location") or {}
     binding_path = binding_loc.get("path")
 

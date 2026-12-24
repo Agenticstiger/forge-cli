@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional, Set
+from typing import AbstractSet, Any, Dict, List, Optional, Set
 
 from fluid_build.iac.providers.snowflake_bindings import shared_model_refusal
 from fluid_build.util import type_table
@@ -50,8 +50,11 @@ def generate_models(
     schema_context: Optional[Dict[str, Any]] = None,
     transformation_intent: Optional[TransformationIntent] = None,
     adapter: Optional[str] = None,
+    elsewhere: AbstractSet[str] = frozenset(),
 ) -> GenerationResult:
     """Generate SQL model files for a dbt project.
+
+    ``elsewhere`` holds the exposes this project has no model of (``_exposes.not_of``).
 
     ``adapter`` is the dbt profile adapter the generated project targets
     (``_types.adapter_for_build``). The skeleton ``cast(null as <type>)``
@@ -77,6 +80,7 @@ def generate_models(
             schema_context=schema_context,
             transformation_intent=transformation_intent,
             adapter=adapter,
+            elsewhere=elsewhere,
         )
 
 
@@ -92,6 +96,7 @@ def _generate_hybrid(
     schema_context: Optional[Dict[str, Any]] = None,
     transformation_intent: Optional[TransformationIntent] = None,
     adapter: Optional[str] = None,
+    elsewhere: AbstractSet[str] = frozenset(),
 ) -> GenerationResult:
     """Hybrid-reference dbt generation.
 
@@ -100,7 +105,9 @@ def _generate_hybrid(
     1. ``transformation_intent.stages`` non-empty -> render directly from
        the forged logical sidecar's transform plan.
     2. Any missing/legacy transform plan -> classic ``stg_`` + mart skeletons with
-       NULL-cast column projections so dbt compiles.
+       NULL-cast column projections so dbt compiles. No mart for an expose in
+       ``elsewhere``: dbt would build its skeleton as a table of one NULL row
+       under that expose's name.
     """
     files: GenerationResult = {}
     catalogs = _snowflake_catalogs(contract, build)
@@ -119,6 +126,8 @@ def _generate_hybrid(
         files[f"models/staging/{model_name}.sql"] = _staging_skeleton(source_id)
 
     for expose in exposes:
+        if get_expose_id(expose) in elsewhere:
+            continue
         expose_id = get_expose_id(expose) or "output"
         schema_cols = _extract_schema_columns(expose)
         staging_refs = [
