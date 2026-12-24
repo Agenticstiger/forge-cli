@@ -8,8 +8,8 @@ Self-skipping. Each target runs only against a disposable instance of it:
 * Data Mesh Manager / Entropy Data (Community Edition in Docker is enough):
   ``FLUID_DMM_LIVE=1``, ``DMM_API_URL``, ``DMM_API_KEY`` (an organization key);
 * DataHub: ``DATAHUB_GMS_URL`` (and ``DATAHUB_GMS_TOKEN`` when it asks for one);
-* OpenMetadata: ``FLUID_CATALOG_OPENMETADATA_URL`` and
-  ``FLUID_CATALOG_OPENMETADATA_TOKEN``.
+* OpenMetadata: ``FLUID_CATALOG_OPENMETADATA_URL``, ``FLUID_CATALOG_OPENMETADATA_TOKEN`` and
+  ``FLUID_CATALOG_OPENMETADATA_DATABASE_SCHEMA`` (a schema with no table ``loans`` in it).
 
 Each run uses fresh product, port and team ids, so the catalog holds nothing the
 plan's empty-catalog reads would miss: the plan of a first publish must then be,
@@ -24,6 +24,7 @@ import os
 import uuid
 from typing import Any, Dict, List
 
+import httpx
 import pytest
 
 from tests._infrastructure.recorded_requests import assert_same_requests, record_push
@@ -268,6 +269,7 @@ def test_openmetadata_plan_is_the_push(recorded_push: List[Any]) -> None:
     registrar = OpenMetadataRegistrar(
         base_url=str(_OPENMETADATA),
         api_token=os.environ["FLUID_CATALOG_OPENMETADATA_TOKEN"],
+        database_schema=os.environ.get("FLUID_CATALOG_OPENMETADATA_DATABASE_SCHEMA"),
     )
     try:
         planned = registrar.plan(_payload(product))
@@ -278,13 +280,15 @@ def test_openmetadata_plan_is_the_push(recorded_push: List[Any]) -> None:
         assert recorded_push, "the push sent nothing"
         assert_same_requests(planned[: len(recorded_push)], recorded_push)
         if not result.succeeded:
-            # The table body the registrar builds has no parent database schema, names its
-            # own fully qualified name and writes custom properties the server has not been
-            # told of, so OpenMetadata 2.1.2 refuses it with a 400 and the publish stops at
-            # its first request. That is the registrar as it was before the dry run; what
-            # this run proves is that the first request it sent is the one planned.
+            # The database schema the environment names has to exist there. Where it does not,
+            # what this run proves is that the requests it sent are the ones planned.
             pytest.skip(f"OpenMetadata refused the table body ({result.error})")
         assert not result.metadata.get("partial"), result.metadata
         assert_same_requests(planned, recorded_push)
     finally:
-        registrar.unregister(product["id"], "loans")
+        # forge deletes no table there, so the run deletes the one it made.
+        httpx.delete(
+            f"{_OPENMETADATA}/api/v1/tables/name/{registrar._table_fqn('loans')}",
+            headers=registrar._headers(),
+            timeout=30,
+        )

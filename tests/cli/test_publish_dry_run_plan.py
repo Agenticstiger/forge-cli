@@ -149,6 +149,7 @@ _TARGETS = {
     "openmetadata": {
         "FLUID_CATALOG_OPENMETADATA_URL": "https://openmetadata.library.example",
         "FLUID_CATALOG_OPENMETADATA_TOKEN": _KEY,
+        "FLUID_CATALOG_OPENMETADATA_DATABASE_SCHEMA": "warehouse.library.public",
     },
 }
 
@@ -162,6 +163,7 @@ _EXPECTED_WRITES = {
     "openmetadata": [
         ("PUT", "/api/v1/tables"),
         ("PUT", "/api/v1/dataContracts/odcs/yaml"),
+        ("PATCH", "/api/v1/tables/name/warehouse.library.public.loans"),
     ],
 }
 
@@ -238,7 +240,14 @@ def test_an_openmetadata_contract_import_names_the_read_it_takes_the_table_id_fr
     assert _publish(str(contract_file), "--target", "openmetadata", "--dry-run") == 0
     requests = json.loads(capsys.readouterr().out)[0]["details"]["requests"]
 
-    [lookup] = [r for r in requests if r["method"] == "GET"]
+    # The other reads ask what the server knows and holds already.
+    [lookup] = [
+        r
+        for r in requests
+        if r["method"] == "GET"
+        and r["path"].startswith("/api/v1/tables/name/")
+        and "params" not in r
+    ]
     [contract_import] = [r for r in requests if r["path"] == "/api/v1/dataContracts/odcs/yaml"]
     assert contract_import["params"]["entityId"] == f"<id from step {lookup['step']}>"
     assert contract_import["takes_from_steps"] == [lookup["step"]]
@@ -421,7 +430,11 @@ def test_the_openmetadata_plan_is_what_a_push_sends(
         OpenMetadataRegistrar,
     )
 
-    registrar = OpenMetadataRegistrar(base_url="https://openmetadata.test", api_token=_KEY)
+    registrar = OpenMetadataRegistrar(
+        base_url="https://openmetadata.test",
+        database_schema="warehouse.shop.public",
+        api_token=_KEY,
+    )
 
     planned = registrar.plan(_payload())
     assert recorded_push == [], "planning sent a request"
@@ -514,6 +527,7 @@ def test_a_dry_run_refuses_an_endpoint_a_publish_refuses(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setenv("FLUID_CATALOG_OPENMETADATA_URL", endpoint)
+    monkeypatch.setenv("FLUID_CATALOG_OPENMETADATA_DATABASE_SCHEMA", "warehouse.library.public")
     monkeypatch.setenv("FLUID_CATALOG_OPENMETADATA_TOKEN", _KEY)
 
     _publish(str(contract_file), "--target", "openmetadata", "--dry-run")

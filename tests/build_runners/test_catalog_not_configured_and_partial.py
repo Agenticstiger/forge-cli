@@ -187,7 +187,10 @@ def _registrar(monkeypatch: pytest.MonkeyPatch, *, contract_fails: bool):
         OpenMetadataRegistrar,
     )
 
-    registrar = OpenMetadataRegistrar(base_url="http://om.internal:8585")
+    registrar = OpenMetadataRegistrar(
+        base_url="http://om.internal:8585", database_schema="warehouse.shop.public"
+    )
+    monkeypatch.setattr(registrar, "_get", lambda path, **params: None)
     monkeypatch.setattr(registrar, "_put", lambda body: {"id": "ent-123"})
     monkeypatch.setattr(registrar, "_resolve_entity_id", lambda fqn: "ent-123")
 

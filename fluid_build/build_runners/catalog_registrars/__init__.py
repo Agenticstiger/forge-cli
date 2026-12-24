@@ -104,10 +104,13 @@ def build_registrar(target: str) -> Optional[CatalogRegistrar]:
         )
     if target == "openmetadata":
         url = _env("FLUID_CATALOG_OPENMETADATA_URL")
-        if not url:
+        database_schema = _env("FLUID_CATALOG_OPENMETADATA_DATABASE_SCHEMA")
+        # Without both, the ``catalogs.openmetadata`` block decides, which the dispatcher reads.
+        if not url or not database_schema:
             return None
         return OpenMetadataRegistrar(
             base_url=url,
             api_token=_env("FLUID_CATALOG_OPENMETADATA_TOKEN"),
+            database_schema=database_schema,
         )
     return None

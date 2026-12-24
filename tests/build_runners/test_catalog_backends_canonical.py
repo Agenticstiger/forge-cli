@@ -477,7 +477,9 @@ class TestDataHubCanonicalFields:
 
 class TestOpenMetadataCanonicalFields:
     def test_extension_carries_canonical_fields(self, payload, openmetadata_mock):
-        OpenMetadataRegistrar(base_url="https://openmetadata.test").register_payload(payload)
+        OpenMetadataRegistrar(
+            base_url="https://openmetadata.test", database_schema="warehouse.shop.public"
+        ).register_payload(payload)
         table = openmetadata_mock.tables[0]
         ext = table.get("extension") or {}
         assert ext.get("fluid_layer") == "Bronze"

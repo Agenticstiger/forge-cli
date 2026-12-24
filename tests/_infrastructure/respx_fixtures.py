@@ -20,7 +20,9 @@ tests fail loud if a runner makes an unexpected REST call.
 
 from __future__ import annotations
 
+import functools
 import json
+from pathlib import Path
 from typing import Any, Dict, Iterator, List
 
 import pytest
@@ -412,6 +414,29 @@ class MarquezMockServer:
         return httpx.Response(201)
 
 
+#: The database schema the OpenMetadata tests publish to.
+OPENMETADATA_SCHEMA = "warehouse.shop.public"
+
+
+@functools.lru_cache(maxsize=None)
+def openmetadata_table_validator() -> Any:
+    """A validator for the body of ``PUT /api/v1/tables``, from OpenMetadata's own schema."""
+    from jsonschema import Draft7Validator
+    from referencing import Registry, Resource
+    from referencing.jsonschema import DRAFT7
+
+    root = Path(__file__).resolve().parents[1] / "fixtures" / "openmetadata" / "schema-2.1.2"
+    registry: Any = Registry()
+    for path in root.rglob("*.json"):
+        schema = json.loads(path.read_text(encoding="utf-8"))
+        registry = registry.with_resource(
+            f"https://open-metadata.org/schema/{path.relative_to(root).as_posix()}",
+            Resource.from_contents(schema, default_specification=DRAFT7),
+        )
+    create = json.loads((root / "api/data/createTable.json").read_text(encoding="utf-8"))
+    return Draft7Validator(create, registry=registry)
+
+
 class OpenMetadataMockServer:
     """Captures OpenMetadata table registrations and ODCS contract imports.
 
@@ -420,20 +445,45 @@ class OpenMetadataMockServer:
     (``PUT /api/v1/dataContracts/odcs/yaml``). ``data_contracts_available``
     flips the contracts route to 404 so the pre-1.10 degradation path can be
     exercised.
+
+    It refuses what the server refuses: a body its schema does not allow, a custom property
+    nobody defined, a tag it does not have. A ``PUT`` replaces the table, as there; a ``PATCH``
+    (JSON Patch, ``add`` and ``test``) changes what it names.
     """
 
     def __init__(self) -> None:
         self.tables: List[Dict[str, Any]] = []
+        self.custom_properties: List[str] = [
+            "fluid_product_id",
+            "fluid_layer",
+            "fluid_product_type",
+            "fluid_domain",
+            "fluid_version",
+            "odcs_contract",
+            "fluid_contract",
+            "odps_spec",
+            "fluid_data_contract",
+        ]
+        self.tags: List[str] = ["PII.Sensitive"]
         self.deletions: List[str] = []
         self.calls: List[str] = []
         #: One entry per ODCS import: {"yaml", "entityId", "entityType", "mode", "headers"}
         self.odcs_contracts: List[Dict[str, Any]] = []
+        #: The data contract a table has, by the table's id.
+        self.entity_contracts: Dict[str, Dict[str, Any]] = {}
         self.data_contracts_available: bool = True
         #: Flip off to model a pre-1.10 server for the read path too.
         self.native_odcs_available: bool = True
 
     def attach(self, router: "respx.Router") -> None:
         router.put("/api/v1/tables").mock(side_effect=self._put_table)
+        router.patch(host="openmetadata.test", path__regex=r"^/api/v1/tables/name/.+$").mock(
+            side_effect=self._patch_table
+        )
+        router.get("/api/v1/metadata/types/name/table").mock(side_effect=self._get_table_type)
+        router.get(host="openmetadata.test", path__regex=r"^/api/v1/tags/name/.+$").mock(
+            side_effect=self._get_tag
+        )
         router.delete(host="openmetadata.test", path__regex=r"^/api/v1/tables/name/.+$").mock(
             side_effect=self._delete_table
         )
@@ -441,6 +491,7 @@ class OpenMetadataMockServer:
             side_effect=self._get_table_by_name
         )
         router.put("/api/v1/dataContracts/odcs/yaml").mock(side_effect=self._put_odcs_contract)
+        router.get("/api/v1/dataContracts/entity").mock(side_effect=self._get_entity_contract)
         router.get(
             host="openmetadata.test",
             path__regex=r"^/api/v1/dataContracts/name/.+/odcs/yaml$",
@@ -451,8 +502,69 @@ class OpenMetadataMockServer:
 
         self.calls.append("put_table")
         body = json.loads(request.content)
-        self.tables.append(body)
+        problems = self._problems(body)
+        if problems:
+            return httpx.Response(400, json={"message": "; ".join(problems)})
+        name = body["name"]
+        body["fullyQualifiedName"] = (
+            body["databaseSchema"] + "." + (f'"{name}"' if "." in name else name)
+        )
+        self.tables = [
+            t for t in self.tables if t["fullyQualifiedName"] != body["fullyQualifiedName"]
+        ] + [body]
         return httpx.Response(200, json={**body, "id": f"om-{len(self.tables)}"})
+
+    def _patch_table(self, request: Any) -> Any:
+        import httpx
+
+        self.calls.append("patch_table")
+        if request.headers["content-type"] != "application/json-patch+json":
+            return httpx.Response(415)
+        fqn = request.url.path.split("/api/v1/tables/name/", 1)[-1]
+        table = next(t for t in self.tables if t["fullyQualifiedName"] == fqn)
+        patched = json.loads(json.dumps(table))
+        for step in json.loads(request.content):
+            *parents, last = step["path"].strip("/").split("/")
+            node: Any = patched
+            for part in parents:
+                node = node[int(part)] if isinstance(node, list) else node[part]
+            if step["op"] == "test":
+                if node[last] != step["value"]:
+                    return httpx.Response(400, json={"message": "test failed"})
+            elif isinstance(node, list):
+                assert last == "-", step
+                node.append(step["value"])
+            else:
+                node[last] = step["value"]
+        entity = {k: v for k, v in patched.items() if k not in ("fullyQualifiedName", "deleted")}
+        problems = self._problems(entity)
+        if problems:
+            return httpx.Response(400, json={"message": "; ".join(problems)})
+        self.tables[self.tables.index(table)] = patched
+        return httpx.Response(200, json=patched)
+
+    def _problems(self, body: Dict[str, Any]) -> List[str]:
+        problems = [e.message for e in openmetadata_table_validator().iter_errors(body)]
+        problems += [
+            f"Unknown custom field {name}"
+            for name in body.get("extension") or {}
+            if name not in self.custom_properties
+        ]
+        labels = [*body.get("tags", []), *(t for c in body["columns"] for t in c.get("tags", []))]
+        return problems + [f"no tag {t['tagFQN']}" for t in labels if t["tagFQN"] not in self.tags]
+
+    def _get_table_type(self, request: Any) -> Any:
+        import httpx
+
+        return httpx.Response(
+            200, json={"customProperties": [{"name": name} for name in self.custom_properties]}
+        )
+
+    def _get_tag(self, request: Any) -> Any:
+        import httpx
+
+        known = request.url.path.split("/api/v1/tags/name/", 1)[-1] in self.tags
+        return httpx.Response(200 if known else 404, json={})
 
     def _delete_table(self, request: Any) -> Any:
         import httpx
@@ -473,10 +585,15 @@ class OpenMetadataMockServer:
         self.calls.append("get_table_by_name")
         fqn = request.url.path.split("/api/v1/tables/name/", 1)[-1]
         for index, table in enumerate(self.tables, start=1):
-            if table.get("fullyQualifiedName") == fqn:
+            deleted = table.get("deleted") and request.url.params.get("include") != "all"
+            if table.get("fullyQualifiedName") == fqn and not deleted:
                 body = {"id": f"om-{index}", "fullyQualifiedName": fqn}
                 if "extension" in request.url.params.get("fields", ""):
-                    body["extension"] = table.get("extension") or {}
+                    body.update(
+                        (key, table[key])
+                        for key in ("extension", "columns", "tags", "description", "deleted")
+                        if key in table
+                    )
                 return httpx.Response(200, json=body)
         return httpx.Response(404, json={"message": "table not found"})
 
@@ -511,8 +628,15 @@ class OpenMetadataMockServer:
             headers={"content-type": "application/yaml"},
         )
 
+    def _get_entity_contract(self, request: Any) -> Any:
+        import httpx
+
+        found = self.entity_contracts.get(request.url.params["entityId"])
+        return httpx.Response(200 if found else 404, json=found or {})
+
     def _put_odcs_contract(self, request: Any) -> Any:
         import httpx
+        import yaml
 
         if not self.data_contracts_available:
             # Pre-1.10 servers have no Data Contracts entity at all.
@@ -520,6 +644,8 @@ class OpenMetadataMockServer:
             return httpx.Response(404, json={"message": "Not Found"})
         self.calls.append("put_odcs_contract")
         params = request.url.params
+        name = yaml.safe_load(request.content)["name"]
+        self.entity_contracts.setdefault(params["entityId"], {"name": name})
         self.odcs_contracts.append(
             {
                 "yaml": request.content.decode("utf-8"),

@@ -147,7 +147,9 @@ def _registrars() -> Dict[str, Any]:
             api_url="https://catalog.library.example", api_token="k"
         ),
         "datahub": DataHubRegistrar(base_url="https://datahub.test"),
-        "openmetadata": OpenMetadataRegistrar(base_url="https://openmetadata.test"),
+        "openmetadata": OpenMetadataRegistrar(
+            base_url="https://openmetadata.test", database_schema="warehouse.shop.public"
+        ),
     }
 
 

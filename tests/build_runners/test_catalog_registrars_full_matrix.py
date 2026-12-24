@@ -155,7 +155,9 @@ class TestDataHubRegistrar:
 
 class TestOpenMetadataRegistrar:
     def test_register_success(self, openmetadata_mock):
-        registrar = OpenMetadataRegistrar(base_url="https://openmetadata.test")
+        registrar = OpenMetadataRegistrar(
+            base_url="https://openmetadata.test", database_schema="warehouse.shop.public"
+        )
         contract = _contract_with_columns(
             columns=[
                 {"name": "id", "type": "string"},
@@ -167,10 +169,13 @@ class TestOpenMetadataRegistrar:
         assert openmetadata_mock.tables
         table = openmetadata_mock.tables[0]
         assert table["name"] == "orders"
-        assert table["fullyQualifiedName"] == "forge.bronze.x.orders"
+        assert table["fullyQualifiedName"] == "warehouse.shop.public.orders"
 
     def test_columns_carry_pii_tags(self, openmetadata_mock):
-        registrar = OpenMetadataRegistrar(base_url="https://openmetadata.test")
+        registrar = OpenMetadataRegistrar(
+            base_url="https://openmetadata.test", database_schema="warehouse.shop.public"
+        )
+        openmetadata_mock.tags += ["PII.email", "PII.pii"]
         contract = _contract_with_columns(columns=[{"name": "email", "type": "string"}])
         registrar.register("bronze.x", "orders", contract, {"email": ["email", "pii"]})
         cols = openmetadata_mock.tables[0]["columns"]
@@ -180,10 +185,14 @@ class TestOpenMetadataRegistrar:
         assert "PII.pii" in tag_fqns
 
     def test_unregister(self, openmetadata_mock):
-        registrar = OpenMetadataRegistrar(base_url="https://openmetadata.test")
+        registrar = OpenMetadataRegistrar(
+            base_url="https://openmetadata.test", database_schema="warehouse.shop.public"
+        )
+        contract = _contract_with_columns(columns=[{"name": "id", "type": "string"}])
+        registrar.register("bronze.x", "orders", contract, {})
         result = registrar.unregister("bronze.x", "orders")
-        assert result.succeeded
-        assert "bronze.x.orders" in openmetadata_mock.deletions[0]
+        assert not result.succeeded
+        assert openmetadata_mock.deletions == []
 
 
 # ── AWS Glue + Snowflake Horizon — retired ─────────────────────────────
@@ -232,7 +241,9 @@ class TestRegisterAllDispatcher:
         monkeypatch.setitem(
             orch._REGISTRY,
             "openmetadata",
-            OpenMetadataRegistrar(base_url="https://openmetadata.test"),
+            OpenMetadataRegistrar(
+                base_url="https://openmetadata.test", database_schema="warehouse.shop.public"
+            ),
         )
         plan = CatalogPlan(targets=["datahub", "openmetadata"])
         outcome = register_all(
@@ -367,7 +378,9 @@ class TestProtocolConformance:
         "registrar_factory",
         [
             lambda: DataHubRegistrar(base_url="https://datahub.test"),
-            lambda: OpenMetadataRegistrar(base_url="https://openmetadata.test"),
+            lambda: OpenMetadataRegistrar(
+                base_url="https://openmetadata.test", database_schema="warehouse.shop.public"
+            ),
         ],
     )
     def test_register_returns_registration_result(
