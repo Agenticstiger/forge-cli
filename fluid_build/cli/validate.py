@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import logging
 import os
@@ -1059,6 +1060,48 @@ def _check_other_planners(validation_result: ValidationResult, contract: Mapping
             )
 
 
+def _governance_messages(
+    validation_result: ValidationResult,
+    contract: Mapping[str, Any],
+    check: Callable[[Any], Tuple[bool, List[str]]],
+    name: str,
+) -> Tuple[bool, List[str]]:
+    """``check(contract)``, or no messages and an error when it stops on a shape the schema
+    refuses too, so that the schema errors are still reported."""
+    try:
+        return check(contract)
+    except Exception as exc:  # noqa: BLE001 - reported, never skipped
+        _add_stopped_check(
+            validation_result, contract, exc, f"{name} check", f"the {name} of this contract"
+        )
+        return False, []
+
+
+def _reporting_a_stop(what: str, *, result_at: int) -> Callable[..., Callable[..., None]]:
+    """``checks(contract, ...)`` with an error in its result, the argument at ``result_at``, when
+    one of the checks stops.
+
+    They read shapes the schema may have refused. One that stops on such a shape must not take
+    away the schema errors, which say what to fix."""
+
+    def guard(checks: Callable[..., None]) -> Callable[..., None]:
+        @functools.wraps(checks)
+        def reporting(*args: Any, **kwargs: Any) -> None:
+            try:
+                checks(*args, **kwargs)
+            except CLIError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - reported, never skipped
+                _add_stopped_check(
+                    args[result_at], args[0], exc, f"run of the {what}", "the rest of this contract"
+                )
+
+        return reporting
+
+    return guard
+
+
+@_reporting_a_stop("contract rules", result_at=2)
 def _run_contract_rules(
     contract: dict,
     target_version: Optional[SchemaVersion],
@@ -1084,7 +1127,9 @@ def _run_contract_rules(
         if not args.quiet and args.verbose:
             info(logger, "Running FLUID 0.7.1 governance validation...")
 
-        sovereignty_valid, sovereignty_messages = validate_sovereignty(contract)
+        sovereignty_valid, sovereignty_messages = _governance_messages(
+            validation_result, contract, validate_sovereignty, "sovereignty"
+        )
         for msg in sovereignty_messages:
             if "❌" in msg:
                 _add_findings(
@@ -1105,7 +1150,9 @@ def _run_contract_rules(
         if not sovereignty_valid:
             validation_result.is_valid = False
 
-        agent_policy_valid, agent_messages = validate_agent_policy(contract)
+        agent_policy_valid, agent_messages = _governance_messages(
+            validation_result, contract, validate_agent_policy, "agent policy"
+        )
         for msg in agent_messages:
             if "❌" in msg:
                 _add_findings(validation_result, contract, "contract_agent_policy", [msg])
@@ -1155,9 +1202,15 @@ def _run_contract_rules(
                         event="contract_product_type_inconsistent",
                         pointer="/metadata",
                     )
-        except Exception as exc:  # pragma: no cover — defensive
-            if args.verbose:
-                info(logger, f"Metadata consistency check skipped: {exc}")
+        except Exception as exc:  # noqa: BLE001 - reported, never skipped
+            _add_stopped_check(
+                validation_result,
+                contract,
+                exc,
+                "metadata consistency check",
+                "whether metadata.layer and metadata.productType agree",
+                anchor="metadata",
+            )
 
         # --- One contract id per expose (0.7.6) --------------------------
         # ``exposes[].contract.id`` is exported verbatim as the ODCS ``id``
@@ -1369,9 +1422,14 @@ def _run_contract_rules(
                 gcp_warnings,
                 anchor="exposes",
             )
-        except Exception as exc:  # pragma: no cover — defensive
-            if args.verbose:
-                info(logger, f"GCP binding check skipped: {exc}")
+        except Exception as exc:  # noqa: BLE001 - reported, never skipped
+            _add_stopped_check(
+                validation_result,
+                contract,
+                exc,
+                "GCP binding check",
+                "whether `fluid generate iac` can resolve each GCP expose",
+            )
 
         # --- Governance a cloud binding cannot apply (refused at apply) ----
         # Unmapped or placeholder principals, column restrictions nothing
@@ -1467,7 +1525,7 @@ def _run_contract_rules(
         _add_governance_notes(validation_result, contract, args, logger)
         _add_semantic_view_notes(validation_result, contract, args, logger)
 
-        _check_glue_layout(validation_result, contract, args, logger)
+        _check_glue_layout(validation_result, contract)
 
         # --- pgvector vector output-port binding checks ---------------------
         # A pgvector-bound expose (binding.platform: pgvector) needs a vector
@@ -1486,9 +1544,14 @@ def _run_contract_rules(
                 vec_warnings,
                 anchor="exposes",
             )
-        except Exception as exc:  # pragma: no cover — defensive
-            if args.verbose:
-                info(logger, f"Vector binding check skipped: {exc}")
+        except Exception as exc:  # noqa: BLE001 - reported, never skipped
+            _add_stopped_check(
+                validation_result,
+                contract,
+                exc,
+                "vector binding check",
+                "the dimension and the table name of each vector output port",
+            )
 
         # --- {{ env.NAME }} naming a variable that is unset or empty (WARNING) --
         # plan, apply, diff and generate iac refuse such a contract before they
@@ -1585,9 +1648,15 @@ def _run_contract_rules(
                 pkg_warnings,
                 anchor="packaging",
             )
-        except Exception as exc:  # pragma: no cover — defensive
-            if args.verbose:
-                info(logger, f"Packaging check skipped: {exc}")
+        except Exception as exc:  # noqa: BLE001 - reported, never skipped
+            _add_stopped_check(
+                validation_result,
+                contract,
+                exc,
+                "packaging check",
+                "the packaging of this contract and of its overlay",
+                anchor="packaging",
+            )
 
         # --- Semantic-model checks (double aggregation) ---------------------
         # A measure's ``expr`` is the PRE-aggregation input that ``agg`` is
@@ -1613,9 +1682,14 @@ def _run_contract_rules(
                 sem_warnings,
                 anchor="exposes",
             )
-        except Exception as exc:  # pragma: no cover — defensive
-            if args.verbose:
-                info(logger, f"Semantic-model check skipped: {exc}")
+        except Exception as exc:  # noqa: BLE001 - reported, never skipped
+            _add_stopped_check(
+                validation_result,
+                contract,
+                exc,
+                "semantic model check",
+                "the measures, relationships and validity windows of the semantics blocks",
+            )
 
         # --- The owner's privacy rules for a release (0.7.7) ------------------
         _privacy_check(validation_result, contract, args, logger)
@@ -1996,9 +2070,15 @@ def _composition_check(
                 )
             elif args.verbose:
                 info(logger, msg)
-    except Exception as exc:  # pragma: no cover (defensive)
-        if args.verbose:
-            info(logger, f"Composition rule check skipped: {exc}")
+    except Exception as exc:  # noqa: BLE001 - reported, never skipped
+        _add_stopped_check(
+            validation_result,
+            contract,
+            exc,
+            "composition rule check",
+            "whether this product may consume the products it names",
+            anchor="consumes",
+        )
 
 
 #: The platforms whose ``fluid test`` runs a ``contract.quality[]`` expression, by name.
@@ -2984,14 +3064,56 @@ def _drop_schema_errors_at(validation_result: ValidationResult, pointer: str) ->
             validation_result.issue_meta.pop(message, None)
 
 
-def _check_glue_layout(
-    validation_result: ValidationResult, contract: Mapping[str, Any], args: Any, logger: Any
+def _add_stopped_check(
+    validation_result: ValidationResult,
+    contract: Mapping[str, Any],
+    exc: BaseException,
+    check: str,
+    unchecked: str,
+    *,
+    anchor: str = "exposes",
 ) -> None:
+    """The error for a check that raised: what it checks was not checked, so the contract is
+    not reported valid, and ``fluid apply`` may still refuse it.
+
+    A contract with schema errors is not valid already, and a check reads shapes the schema has
+    not accepted: those errors are the fix, so the crash adds none. Only the exception's class
+    is shown, because its message could quote the contract."""
+    if _has_schema_errors(validation_result):
+        return
+    _add_findings(
+        validation_result,
+        contract,
+        "contract_check_failed",
+        [
+            f"The {check} stopped with {type(exc).__name__} and did not check {unchecked}, "
+            "so the contract is not reported valid."
+        ],
+        anchor=anchor,
+        fix="Report it as a forge-cli bug, with the contract if you can share it.",
+    )
+
+
+def _exposes_that_stop(check: Callable[[Any], Any], contract: Mapping[str, Any]) -> list[str]:
+    """The ids of the exposes ``check`` raises on when each stands alone in ``contract``."""
+    from fluid_build.util.contract import get_expose_id
+
+    named = []
+    exposes = contract.get("exposes")
+    for index, expose in enumerate(exposes if isinstance(exposes, list) else []):
+        try:
+            check({**contract, "exposes": [expose]})
+        except Exception:  # noqa: BLE001 - which expose it is, the caller reports the error
+            named.append(str(get_expose_id(expose) or f"exposes[{index}]"))
+    return named
+
+
+def _check_glue_layout(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
     """The partition keys and projection `fluid generate iac` writes on a Glue table, what
     it refuses, and a note for each partitioned table whose partitions need registering."""
-    try:
-        from fluid_build.iac.providers.aws_layout import validate_aws_layout
+    from fluid_build.iac.providers.aws_layout import validate_aws_layout
 
+    try:
         errors, notes = validate_aws_layout(contract)
         _add_findings(
             validation_result,
@@ -3001,9 +3123,16 @@ def _check_glue_layout(
             notes=notes,
             anchor="exposes",
         )
-    except Exception as exc:  # pragma: no cover — defensive
-        if args.verbose:
-            info(logger, f"Glue table layout check skipped: {exc}")
+    except Exception as exc:  # noqa: BLE001 - reported, never skipped
+        named = _exposes_that_stop(validate_aws_layout, contract)
+        _add_stopped_check(
+            validation_result,
+            contract,
+            exc,
+            "Glue table layout check",
+            "the partition keys and projection of "
+            + (f"expose {', '.join(named)}" if named else "this contract's Glue tables"),
+        )
 
 
 def _env_placeholder_warning(name: str, places: Sequence[str]) -> str:
@@ -3506,6 +3635,7 @@ def _run_role_validators(
             logger.debug("validator info finding: %s", msg)
 
 
+@_reporting_a_stop("plugin checks", result_at=1)
 def _run_plugin_checks(
     contract: Dict[str, Any],
     validation_result: ValidationResult,
