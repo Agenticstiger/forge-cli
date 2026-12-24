@@ -1,0 +1,98 @@
+# Runs the flows `fluid generate schedule --scheduler prefect` and `fluid export --engine prefect`
+# write in a real Prefect.
+#
+# What tests/schedulers/test_prefect_operations.py proves here, for AWS, GCP and Snowflake: a file
+# with every operation of PREFECT_OPERATIONS loads, its tasks run in the order the contract gives,
+# the flow is served with the contract's cron and timezone, and a failed task fails the flow and
+# stops only the tasks that wait for it. The cloud libraries are stand-ins, so no cloud is reached;
+# the flow runs against Prefect's own local test server.
+#
+# Prefect is in a virtual environment of its own, from the hash-locked requirements/ci-prefect.txt.
+# forge does not depend on it. The weekly run is for the day a new pip or runner image breaks it.
+#
+# The live test skips itself when FLUID_PREFECT_PYTHON is not set, so that the light suite runs
+# anywhere. `scripts/ci/assert_lane_coverage.py` fails the job unless it really ran and passed.
+name: Prefect flow load
+
+on:
+  pull_request:
+    paths:
+      - "fluid_build/schedulers/prefect/**"
+      - "fluid_build/schedulers/base.py"
+      - "fluid_build/providers/common/schedule_operations.py"
+      - "fluid_build/providers/common/codegen_utils.py"
+      - "fluid_build/providers/common/operation_code.py"
+      - "fluid_build/schedulers/_codegen.py"
+      - "tests/schedulers/test_prefect_operations.py"
+      - "tests/schedulers/test_dagster_operations.py"
+      - "tests/schedulers/_load_prefect_flow.py"
+      - "requirements/ci-prefect.*"
+      - ".github/workflows/prefect-flow-load.yml"
+  push:
+    branches: [main]
+    paths:
+      - "fluid_build/schedulers/prefect/**"
+      - "fluid_build/schedulers/base.py"
+      - "fluid_build/providers/common/schedule_operations.py"
+      - "fluid_build/providers/common/codegen_utils.py"
+      - "fluid_build/providers/common/operation_code.py"
+      - "fluid_build/schedulers/_codegen.py"
+      - "tests/schedulers/test_prefect_operations.py"
+      - "tests/schedulers/test_dagster_operations.py"
+      - "tests/schedulers/_load_prefect_flow.py"
+      - "requirements/ci-prefect.*"
+      - ".github/workflows/prefect-flow-load.yml"
+  schedule:
+    - cron: "47 5 * * 3"  # Wednesdays 05:47 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prefect-flow-load-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flow-load:
+    name: Prefect (Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: ./.github/actions/ci-constraints
+
+      # The test renders the flows in this interpreter and has the Prefect below run them.
+      - name: Install fluid-build
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . "pytest>=7.4" "pytest-timeout>=2.3" "hypothesis>=6.100"
+
+      - name: Install Prefect
+        # The lock names every version for this environment of its own.
+        env:
+          PIP_CONSTRAINT: ""
+          PIP_BUILD_CONSTRAINT: ""
+        run: |
+          python -m venv "$RUNNER_TEMP/prefect"
+          "$RUNNER_TEMP/prefect/bin/python" -m pip install --require-hashes -r requirements/ci-prefect.txt
+
+      - name: Run the flows in Prefect
+        run: |
+          export FLUID_PREFECT_PYTHON="$RUNNER_TEMP/prefect/bin/python"
+          python -m pytest -v -p no:randomly tests/schedulers/test_prefect_operations.py \
+            -k real_prefect --junitxml=prefect-flow-load.xml
+
+      # pytest exits 0 on an all-skipped run. This does not.
+      - name: Assert the lane actually ran the flows
+        if: always()
+        run: |
+          python scripts/ci/assert_lane_coverage.py prefect-flow-load.xml \
+            --require "Flows in Prefect=tests/schedulers/test_prefect_operations.py"

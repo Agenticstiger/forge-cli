@@ -176,7 +176,7 @@ def test_no_login_goes_to_an_account_the_projects_own_files_name(
 
 @pytest.mark.parametrize(
     "command, engine",
-    [("generate schedule", "dagster"), ("export", "dagster"), ("export", "prefect")],
+    [(c, e) for c in ("generate schedule", "export") for e in ("dagster", "prefect")],
 )
 def test_the_file_that_signs_in_names_the_operators_account(
     tmp_path: Path, command: str, engine: str

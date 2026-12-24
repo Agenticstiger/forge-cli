@@ -22,6 +22,7 @@ from fluid_build.providers.common.codegen_utils import (
     task_upstream_ids,
     unique_job_name,
 )
+from fluid_build.providers.common.operation_code import Names, snowflake_query
 
 logger = logging.getLogger(__name__)
 
@@ -412,27 +413,11 @@ def _generate_single_op(
         )
 
     if is_sql_action and raw_sql:
-        sql = str(raw_sql)
-        # py_str_literal brings its own quotes, so none are written around
-        # the placeholder. It replaces a local backslash/double-quote
-        # replace pair that escaped neither newlines nor triple quotes,
-        # while the target was a single-line "..." literal: an ordinary
-        # multi-line SELECT emitted an unterminated string, and a crafted
-        # one closed it and ran. The log line below deliberately drops its
-        # ``f`` prefix — an f prefix survives into the generated file,
-        # where any brace that reaches it is evaluated at op run.
+        names = Names(client="context.resources.snowflake_conn", log="context.log")
         return f'''{skip_notes}@op({ins_def}required_resource_keys={{"snowflake_conn"}})
 def {op_name}(context):
     """Execute Snowflake query"""
-    conn = context.resources.snowflake_conn
-    cursor = conn.cursor()
-    try:
-        cursor.execute({py_str_literal(sql)})
-        results = cursor.fetchall()
-        context.log.info("Query executed: %s rows", len(results))
-        return len(results)
-    finally:
-        cursor.close()'''
+    {snowflake_query(str(raw_sql), names)}'''
 
     # No handler. The op this used to emit logged the action and returned
     # ``True``, so a pipeline of unmapped actions reported SUCCESS having done

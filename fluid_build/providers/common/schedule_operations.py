@@ -8,8 +8,9 @@ one of them renders the others do not refuse. An operation is in a table only wh
 it checks its result: the service's own error, or the state the call left, fails the task. Every
 other action is refused by name (:class:`fluid_build.schedulers.base.ProviderActionsOnly`).
 
-``tests/schedulers/test_dagster_operations.py`` runs each row against a stand-in client: the call
-it makes, and the failure it must not swallow. A row without such a test fails that file.
+``tests/schedulers/test_dagster_operations.py`` and ``test_prefect_operations.py`` run each row
+against a stand-in client: the call it makes, and the failure it must not swallow. A row without
+such a test fails those files.
 """
 
 from __future__ import annotations
@@ -48,10 +49,8 @@ DAGSTER_OPERATIONS: Operations = {
     },
 }
 
-#: What ``generate schedule --scheduler prefect`` has templates for: BigQuery alone.
-#: ``fluid export --engine prefect`` writes its file through the providers' own Prefect emitters.
+#: The Prefect renderer has the same operations, and one more.
 PREFECT_OPERATIONS: Operations = {
-    ("gcp", "bigquery", "create_dataset"): (("dataset_id",),),
-    ("gcp", "bigquery", "query"): (("query",),),
-    ("gcp", "bigquery", "run_query"): (("query",),),
+    **DAGSTER_OPERATIONS,
+    ("aws", "redshift", "execute_sql"): (("sql",), ("cluster",), ("database",)),
 }

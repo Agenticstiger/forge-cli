@@ -246,8 +246,8 @@ class TestPrefectScheduler:
         assert filename.endswith("_flow.py")
         content = list(files.values())[0]
 
-        assert "from prefect import flow, task" in content
-        assert "CronSchedule" in content
+        assert "from prefect import flow, get_run_logger, task" in content
+        assert "schedule=Cron(" in content
         assert "create_dataset" in content
 
     def test_attributes(self):

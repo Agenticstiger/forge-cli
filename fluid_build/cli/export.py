@@ -28,6 +28,8 @@ from ._schedule_target import (
 )
 
 COMMAND = "export"
+#: The engines whose file `generate schedule` writes with the same function.
+_ONE_RENDERER = ("dagster", "prefect")
 
 
 def register(subparsers: argparse._SubParsersAction):
@@ -212,8 +214,8 @@ def _places(
 
     `generate schedule` writes the same file, so both read the same places: what was typed, then
     the bindings, then the environment. For a contract that writes its provider, what the
-    environment names comes before the bindings. Raises ``ValueError`` for a Dagster file whose
-    region nobody named."""
+    environment names comes before the bindings. Raises ``ValueError`` for a Dagster or
+    Prefect file whose region nobody named."""
     typed, from_environment = _global_places(args)
     clouds_own = named_by_the_environment(cloud)
     in_environment = clouds_own | set(from_environment)
@@ -228,9 +230,10 @@ def _places(
     project = typed.get("project") or bound.get("project") or fallback.get("project")
     region = typed.get("region") or settings.get("region") or fallback.get("region")
     named = bool(region) or "region" in in_environment
-    if args.engine == "dagster":
+    if args.engine in _ONE_RENDERER:
         refuse_an_unnamed_region(cloud, contract, named)
-    own_defaults = cloud in ("aws", "snowflake") or (cloud, args.engine) == ("gcp", "dagster")
+    asked_for = cloud == "gcp" and args.engine in _ONE_RENDERER
+    own_defaults = cloud in ("aws", "snowflake") or asked_for
     if not named and not own_defaults:
         region = getattr(args, "region", None)  # the command's own default, a GCP region
     return project, region, settings
@@ -257,13 +260,13 @@ def _global_places(args: Any) -> Tuple[Dict[str, str], Dict[str, str]]:
 
 
 def _set_snowflake_defaults(provider: Any, settings: Dict[str, str], engine: str) -> None:
-    """The database and warehouse of the bindings, before those of the environment. A Dagster job
-    is not written with the warehouse the provider fills in when nobody names one."""
+    """The database and warehouse of the bindings, before those of the environment. A Dagster or
+    Prefect file is not written with the warehouse the provider fills in when nobody names one."""
     provider.database = settings.get("database") or provider.database
     sources = (getattr(provider, "_resolved_config", None) or {}).get("_sources") or {}
     if settings.get("warehouse"):
         provider.warehouse = settings["warehouse"]
-    elif engine == "dagster" and sources.get("warehouse") == "default":
+    elif engine in _ONE_RENDERER and sources.get("warehouse") == "default":
         raise ValueError(
             "No Snowflake warehouse is named, so the job would run in one nobody chose. Set "
             "location.warehouse of the bindings, or SNOWFLAKE_WAREHOUSE."
@@ -288,7 +291,6 @@ def _print_next_steps(engine: str, output_path: str, logger: logging.Logger):
 
     elif engine == "prefect":
         info(logger, "   1. Review the generated flow file")
-        info(logger, "   2. Install Prefect: pip install prefect prefect-aws")
-        info(logger, "   3. Start Prefect server: prefect server start")
-        info(logger, "   4. Deploy flow: python " + output_path)
-        info(logger, "   5. Start agent: prefect agent start -q default")
+        info(logger, "   2. Install Prefect 3.2 or later and the client library of your cloud")
+        info(logger, "   3. Start the Prefect server: prefect server start")
+        info(logger, "   4. Keep this running, it starts the flow: python " + output_path)

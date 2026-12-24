@@ -461,14 +461,13 @@ def test_a_task_that_depends_on_itself_keeps_its_other_edges(emitter, caplog):
 
 
 def _snowflake_generators():
-    from fluid_build.providers.snowflake.codegen import (
-        generate_dagster_pipeline,
-        generate_prefect_flow,
-    )
+    from fluid_build.providers.snowflake.codegen import generate_dagster_pipeline
+    from fluid_build.schedulers.prefect import render_flow
 
+    config = {"account": "acct", "database": "DB", "warehouse": "WH", "allow_unmapped": True}
     return {
         "dagster": lambda c: generate_dagster_pipeline(c, "acct", "DB", "WH"),
-        "prefect": lambda c: generate_prefect_flow(c, "acct", "DB", "WH"),
+        "prefect": lambda c: render_flow(c, provider="snowflake", provider_config=config),
     }
 
 

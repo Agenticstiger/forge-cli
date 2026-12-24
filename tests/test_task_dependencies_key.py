@@ -11,9 +11,7 @@ renderer and planner that read ``dependsOn`` reads it, so the two spellings mean
 everywhere.
 
 The tests render one contract per spelling and require the same output, so a renderer whose
-output depends on a task's edges and still reads only one key fails here. The Prefect flow of the
-GCP provider orders its tasks by their place in the contract, so its output holds no edge and no
-test of its output can tell the keys apart.
+output depends on a task's edges and still reads only one key fails here.
 """
 
 from __future__ import annotations
@@ -142,13 +140,11 @@ def _dagster(provider: str) -> Callable[[Dict[str, Any]], str]:
 
 def _prefect(provider: str) -> Callable[[Dict[str, Any]], str]:
     def render(contract: Dict[str, Any]) -> str:
-        if provider == "aws":
-            from fluid_build.providers.aws.codegen.prefect import generate_prefect_flow
+        from fluid_build.schedulers.prefect import render_flow
 
-            return generate_prefect_flow(_for(contract, provider), "123456789012", "us-east-1")
-        from fluid_build.providers.gcp.codegen.prefect import generate_prefect_flow
-
-        return generate_prefect_flow(_for(contract, provider), "p", "us-central1")
+        config = {"allow_unmapped": True, "project": "p", "region": "us-east-1"}
+        config.update({"account": "acct", "database": "DB", "warehouse": "WH"})
+        return render_flow(_for(contract, provider), provider=provider, provider_config=config)
 
     return render
 
@@ -177,6 +173,7 @@ GENERATORS = {
     "dagster-snowflake": _dagster("snowflake"),
     "prefect-aws": _prefect("aws"),
     "prefect-gcp": _prefect("gcp"),
+    "prefect-snowflake": _prefect("snowflake"),
 }
 
 
@@ -194,17 +191,7 @@ def test_the_schemas_key_renders_the_same_code_as_dependson(name: str) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "airflow",
-        "dagster-scheduler",
-        "dagster-aws",
-        "dagster-gcp",
-        "dagster-snowflake",
-        "prefect-aws",
-    ],
-)
+@pytest.mark.parametrize("name", sorted(GENERATORS))
 def test_a_generator_that_ignored_the_key_would_differ_from_a_contract_with_no_edges(
     name: str,
 ) -> None:

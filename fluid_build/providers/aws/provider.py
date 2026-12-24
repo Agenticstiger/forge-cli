@@ -547,9 +547,11 @@ class AwsProvider(BaseProvider):
                 filename = f"{safe_id}_pipeline.py"
 
             elif engine == "prefect":
-                from .codegen import generate_prefect_flow
+                from fluid_build.schedulers.prefect import render_flow
 
-                code = generate_prefect_flow(contract, self.account_id, self.region)
+                code = render_flow(
+                    contract, provider="aws", provider_config={"region": self.region}
+                )
                 filename = f"{safe_id}_flow.py"
 
             else:

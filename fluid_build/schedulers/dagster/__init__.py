@@ -16,12 +16,11 @@ from typing import Any, Callable, Dict, List, Optional
 
 from fluid_build.engines.base import Severity, ValidationIssue
 from fluid_build.providers.common.codegen_utils import (
-    detect_circular_dependencies,
     sanitize_identifier,
     task_edges,
 )
 from fluid_build.providers.common.schedule_operations import DAGSTER_OPERATIONS
-from fluid_build.schedulers._codegen import task_id
+from fluid_build.schedulers._codegen import checked_contract, intended_section, need, task_id
 from fluid_build.schedulers.base import (
     ProviderActionsOnly,
     ScheduleEngine,
@@ -36,25 +35,19 @@ _TASK_RULE = ProviderActionsOnly(
 )
 
 
-def _need(config: Dict[str, Any], key: str, where: str) -> str:
-    """A provider setting, or a refusal that says where to set it: none is ever made up."""
-    value = config.get(key)
-    if not value:
-        raise ValueError(f"The Dagster job needs the {key} its tasks run in: set {where}.")
-    return str(value)
-
-
 def _aws(contract: Dict[str, Any], config: Dict[str, Any]) -> str:
     from fluid_build.providers.aws.codegen.dagster import generate_dagster_pipeline
 
-    region = _need(config, "region", "location.region of the bindings, or AWS_REGION")
+    region = need(_TASK_RULE, config, "region", "location.region of the bindings, or AWS_REGION")
     return generate_dagster_pipeline(contract, str(config.get("account_id") or ""), region)
 
 
 def _gcp(contract: Dict[str, Any], config: Dict[str, Any]) -> str:
     from fluid_build.providers.gcp.codegen.dagster import generate_dagster_pipeline
 
-    project = _need(config, "project", "GOOGLE_CLOUD_PROJECT, or location.project of the bindings")
+    project = need(
+        _TASK_RULE, config, "project", "GOOGLE_CLOUD_PROJECT, or location.project of the bindings"
+    )
     return generate_dagster_pipeline(contract, project, str(config.get("region") or "us-central1"))
 
 
@@ -62,7 +55,7 @@ def _snowflake(contract: Dict[str, Any], config: Dict[str, Any]) -> str:
     from fluid_build.providers.snowflake.codegen.dagster import generate_dagster_pipeline
 
     account, database, warehouse = (
-        _need(config, key, f"SNOWFLAKE_{key.upper()}")
+        need(_TASK_RULE, config, key, f"SNOWFLAKE_{key.upper()}")
         for key in ("account", "database", "warehouse")
     )
     return generate_dagster_pipeline(contract, account, database, warehouse)
@@ -91,32 +84,7 @@ def render_job(
     """
     config = dict(provider_config or {})
     allow = bool(config.pop("allow_unmapped", False))
-    cloud = str(provider or contract.get("provider") or "").lower()
-    section = contract.get("orchestration") or {}
-    if not section.get("schedule") and _written_schedule(section):
-        section = {**section, "schedule": _written_schedule(section)}
-        contract = {**contract, "orchestration": section}
-    tasks = section.get("tasks") or []
-    if not tasks:
-        raise ValueError(
-            _TASK_RULE.builds_left_out(contract)
-            or "The orchestration section names no tasks, so the job would be empty."
-        )
-    _TASK_RULE.refuse(tasks)
-    ids = [task_id(task) for task in tasks]  # as text: the names in the file are made from it
-    twice = sorted({name for name in ids if ids.count(name) > 1})
-    if twice:
-        raise ValueError(
-            f"Two tasks share an id: {', '.join(twice)}. One would replace the other in the job. "
-            "Give each task its own."
-        )
-    _TASK_RULE.refuse_without_code(tasks, cloud, allow=allow)
-    cycle = detect_circular_dependencies(tasks)
-    if cycle:
-        raise ValueError(
-            "These tasks wait for each other, so none of them could start: "
-            f"{', '.join(sorted({str(name) for name in cycle}))}."
-        )
+    cloud, contract = checked_contract(_TASK_RULE, contract, provider, allow=allow)
     emit = _EMITTERS.get(cloud)
     if emit is None:
         raise ValueError(
@@ -124,13 +92,6 @@ def render_job(
             f"renders tasks on {', '.join(sorted(_EMITTERS))}."
         )
     return emit(contract, config)
-
-
-def _written_schedule(section: Dict[str, Any]) -> Any:
-    """``orchestration.schedule``, or the one of its ``dagConfig``."""
-    config = section.get("dagConfig")
-    nested = config.get("schedule") if isinstance(config, dict) else None
-    return section.get("schedule") or nested
 
 
 @register_scheduler
@@ -148,15 +109,8 @@ class DagsterScheduler(ScheduleEngine):
         provider_config: Optional[Dict[str, Any]] = None,
         schedule_intent: Optional[ScheduleIntent] = None,
     ) -> ScheduleGenerationResult:
-        section = dict(contract.get("orchestration") or {})
-        if schedule_intent:
-            section["schedule"] = schedule_intent.schedule or section.get("schedule")
-            section["timezone"] = schedule_intent.timezone or section.get("timezone")
-            section["tasks"] = schedule_intent.tasks or section.get("tasks")
-        # Null and empty are "not set" for a schedule, as the other engines read them.
-        section["schedule"] = str(_written_schedule(section) or "0 2 * * *")
         code = render_job(
-            {**contract, "orchestration": section},
+            {**contract, "orchestration": intended_section(contract, schedule_intent)},
             provider=provider,
             provider_config=provider_config,
         )

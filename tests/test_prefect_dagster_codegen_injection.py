@@ -163,26 +163,45 @@ def _emitters():
     from fluid_build.providers.aws.codegen.dagster import (
         generate_dagster_pipeline as aws_dagster,
     )
-    from fluid_build.providers.aws.codegen.prefect import generate_prefect_flow as aws_prefect
     from fluid_build.providers.gcp.codegen.dagster import (
         generate_dagster_pipeline as gcp_dagster,
     )
-    from fluid_build.providers.gcp.codegen.prefect import generate_prefect_flow as gcp_prefect
     from fluid_build.providers.snowflake.codegen.dagster import (
         generate_dagster_pipeline as sf_dagster,
     )
-    from fluid_build.providers.snowflake.codegen.prefect import (
-        generate_prefect_flow as sf_prefect,
-    )
+    from fluid_build.schedulers.prefect import render_flow
+
+    configs = {
+        "aws": {"region": "eu-west-1"},
+        "gcp": {"project": "my-project", "region": "us-central1"},
+        "snowflake": {"account": "acct", "database": "DB", "warehouse": "WH"},
+    }
+
+    def prefect(cloud):
+        # The actions here are ones no cloud has: their log-only form has to be asked for.
+        config = {**configs[cloud], "allow_unmapped": True}
+        return lambda c: render_flow(c, provider=cloud, provider_config=config)
 
     return [
-        ("aws/prefect", lambda c: aws_prefect(c, "123456789012", "eu-west-1")),
+        ("aws/prefect", prefect("aws")),
         ("aws/dagster", lambda c: aws_dagster(c, "123456789012", "eu-west-1")),
-        ("gcp/prefect", lambda c: gcp_prefect(c, "my-project", "us-central1")),
+        ("gcp/prefect", prefect("gcp")),
         ("gcp/dagster", lambda c: gcp_dagster(c, "my-project", "us-central1")),
-        ("sf/prefect", lambda c: sf_prefect(c, "acct", "DB", "WH")),
+        ("sf/prefect", prefect("snowflake")),
         ("sf/dagster", lambda c: sf_dagster(c, "acct", "DB", "WH")),
     ]
+
+
+#: An action whose code holds the query. A file names the parameters of an action it cannot run,
+#: never their values.
+_QUERY = {
+    "aws/prefect": "aws.athena.execute_query",
+    "aws/dagster": "x.athena.execute_query",
+    "gcp/prefect": "gcp.bigquery.run_query",
+    "gcp/dagster": "x.athena.execute_query",
+    "sf/prefect": "snowflake.sql.run_query",
+    "sf/dagster": "x.sql.run_query",
+}
 
 
 def _ids():
@@ -224,8 +243,7 @@ def test_benign_apostrophe_does_not_break_output(emitter):
         {
             "taskId": "q1",
             "type": "provider_action",
-            # The Snowflake job names the parameters of an action it cannot run, never their values.
-            "action": "x.sql.run_query" if emitter == "sf/dagster" else "x.athena.execute_query",
+            "action": _QUERY[emitter],
             "params": {
                 "query": BENIGN_APOSTROPHE,
                 "sql": BENIGN_APOSTROPHE,
@@ -269,17 +287,9 @@ def test_multiline_sql_does_not_break_output(emitter):
 # ---------------------------------------------------------------------------
 
 
-# Undefined names that are PRE-EXISTING and deliberately out of scope for this
-# security change: `cprint` (a typo for print) and `success` in the Prefect
-# emitters. They are recorded as acceptance criteria on the Prefect 3 port
-# (issue #631). Allow-listed here so this oracle still fails on any NEW
-# undefined name introduced by identifier work — which is what it is for.
-_KNOWN_PREEXISTING_UNDEFINED = {"cprint", "success"}
-
-
 def _assert_no_undefined_names(code: str) -> None:
     tree = ast.parse(code)
-    bound = set(dir(__import__("builtins"))) | _KNOWN_PREEXISTING_UNDEFINED
+    bound = set(dir(__import__("builtins")))
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             bound.update((a.asname or a.name).split(".")[0] for a in node.names)
@@ -375,11 +385,12 @@ def test_leading_digit_does_not_wire_to_a_sibling(emitter):
     # Emitters differ in idiom: some pass `<op>_result`, some pass the op
     # itself. Either is fine — what matters is that the NAME is the 2024_load
     # binding and never the `_load` sibling's.
-    # NB: some Prefect emitters drop the edge entirely today (`task_results` is
-    # built and never read) — a pre-existing defect tracked on issue #631, not
-    # this change's to fix. So this asserts "if an edge is emitted, it names the
-    # right upstream", which is the identifier-agreement property under test.
-    edge_lines = [ln for ln in code.splitlines() if "report" in ln and "_load" in ln]
+    edge_lines = [
+        ln
+        for ln in code.splitlines()
+        if "report" in ln and "_load" in ln and "futures = [" not in ln
+    ]
+    assert edge_lines, "the edge is lost"
     for ln in edge_lines:
         assert (
             "task_2024_load" in ln
