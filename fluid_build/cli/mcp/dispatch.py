@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from functools import partial
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import yaml
 
@@ -29,6 +30,9 @@ from fluid_build.copilot.store.history import archive_snapshot
 from fluid_build.forge_datamodel.emit.fluid_contract import build_contract_from_logical
 from fluid_build.forge_datamodel.emit.validator import FluidContractValidator
 from fluid_build.util.masked_values import mask_emitted
+
+if TYPE_CHECKING:
+    from fluid_build.schema_manager import ValidationResult
 
 logger = logging.getLogger(__name__)
 
@@ -234,9 +238,9 @@ def _call_tool(
         # The report's message strings reach the client masked; ``read_logical_model`` above
         # returns the model body as it is, since that is the content the caller asked to read.
         return mask_emitted(
-            validator.validate(logical=logical, contract=contract).model_dump(
-                mode="json", by_alias=True
-            )
+            validator.validate(
+                logical=logical, contract=contract, check=_contract_check
+            ).model_dump(mode="json", by_alias=True)
         )
     if name == "diff_models":
         return mask_emitted(diff_logical_models(Path(arguments["old"]), Path(arguments["new"])))
@@ -244,6 +248,51 @@ def _call_tool(
         return _source_catalog(arguments, build_adapter)
 
     raise RuntimeError(f"Unknown tool {name}")
+
+
+def _contract_check(contract: Dict[str, Any]) -> ValidationResult:
+    """What ``fluid validate`` finds in ``contract`` without reading another file: its schema,
+    then governance, binding, packaging and the other contract rules, and the plugin checks.
+
+    The rules get no path, because they would read the contract's workspace, which
+    ``--readable-paths`` may not hold. A client does not see this server's own settings either:
+    :func:`_without_settings` cuts a finding that shows one, and a variable that is unset here is
+    left out."""
+    from fluid_build.cli.validate import validate_loaded_contract
+
+    found = validate_loaded_contract(contract)
+    shown = type(found)(is_valid=found.is_valid, schema_version=found.schema_version)
+    for messages, add in ((found.errors, shown.add_error), (found.warnings, shown.add_warning)):
+        for message in messages:
+            event, pointer, _fix = found.issue_meta.get(message, ("", "", ""))
+            if event == "contract_env_placeholder_unset":
+                continue
+            add(_without_settings(message, pointer), event=event, pointer=pointer)
+    return shown
+
+
+#: The settings that say what an operator lets a contract reach.
+_POLICY_SETTING = re.compile(r"FLUID_[A-Z0-9_]*(?:ALLOWLIST|ALLOWED_DIRS|PREFIXES|SCHEMES)\b")
+
+
+def _without_settings(message: str, pointer: str) -> str:
+    """``message`` without what it says of the operator's policy settings.
+
+    A refusal names the setting to change and what it holds now, for the operator who reads it
+    in a shell. Its first sentence says what is refused, and stays when it shows neither."""
+    from fluid_build.secrets.policy import LISTS_PREFIXES
+
+    def shows_one(text: str) -> bool:
+        return bool(_POLICY_SETTING.search(text)) or LISTS_PREFIXES in text
+
+    if not shows_one(message):
+        return message
+    first = message.split(". ", 1)[0]
+    said = first if not shows_one(first) else f"{pointer or 'the contract'} is refused"
+    return (
+        f"{said}. The rest names a setting of the server's host and is left out: run fluid "
+        "validate there."
+    )
 
 
 def _contract_file(path_arg: str) -> Dict[str, Any]:

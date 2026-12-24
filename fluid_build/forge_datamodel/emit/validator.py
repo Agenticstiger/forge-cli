@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from difflib import SequenceMatcher
-from typing import Any, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional
 
 from fluid_build.copilot.industry.pack import IndustryPack
 from fluid_build.copilot.schemas.data_model import (
@@ -22,6 +22,9 @@ from fluid_build.copilot.schemas.stage_outputs import (
 from fluid_build.forge_datamodel.emit.semantic_quality import (
     lint_logical_semantic_quality,
 )
+
+if TYPE_CHECKING:
+    from fluid_build.schema_manager import ValidationResult
 
 # Fuzzy-match threshold for "naming drift" warnings. 0.72 catches
 # ``hub_customer`` vs canonical ``hub_party`` (ratio ≈ 0.73) while
@@ -53,7 +56,10 @@ class FluidContractValidator:
         logical: Optional[LogicalDraft] = None,
         contract: Optional[Dict[str, Any]] = None,
         industry_pack: Optional[IndustryPack] = None,
+        check: Optional[Callable[[Dict[str, Any]], ValidationResult]] = None,
     ) -> ValidationReport:
+        """The report of a logical draft, a contract or both. ``check`` replaces the check of the
+        contract against its schema, for a caller that runs more than the schema."""
         findings: list[ValidationFinding] = []
         suggestions: list[str] = []
 
@@ -122,10 +128,14 @@ class FluidContractValidator:
             # with. Falls back to ``self.version`` (the configured / latest)
             # for contracts that omit the field.
             target_version = contract.get("fluidVersion") or self.version
-            validation = self.schema_manager.validate_contract(
-                contract,
-                schema_version=target_version,
-                offline_only=True,
+            validation = (
+                check(contract)
+                if check is not None
+                else self.schema_manager.validate_contract(
+                    contract,
+                    schema_version=target_version,
+                    offline_only=True,
+                )
             )
             for err in validation.errors:
                 findings.append(ValidationFinding(message=err, severity="error"))

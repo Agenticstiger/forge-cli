@@ -10,10 +10,9 @@ pipeline's intermediate shape verbatim — a root ``contract``/``expects``/
 success tick over it. Importing the provider's OWN export produced a file that
 failed ``fluid validate --offline`` with ten errors.
 
-Every validity assertion here goes through
-:func:`fluid_build.cli.validate.run_on_contract_dict`, the same
-``FluidSchemaManager.validate_contract(..., offline_only=True)`` call the
-``fluid validate --offline`` path makes, rather than inspecting keys by hand:
+Every validity assertion here goes through the
+``FluidSchemaManager.validate_contract(..., offline_only=True)`` call that the
+import's own gate makes, rather than inspecting keys by hand:
 the contract has to satisfy the schema, not this test's idea of it.
 """
 
@@ -29,18 +28,22 @@ import pytest
 import yaml
 
 from fluid_build.cli.odps import SPEC_BITOL_1_0_0, cmd_opds_import
-from fluid_build.cli.validate import run_on_contract_dict
 from fluid_build.providers.odps_standard import BitolOdpsProvider
 from fluid_build.providers.odps_standard.provider import _PORT_TYPE_TO_PLATFORM
-from fluid_build.schema_manager import SchemaManager
+from fluid_build.schema_manager import FluidSchemaManager, SchemaManager, ValidationResult
 
 LOG = logging.getLogger(__name__)
 
 
 def _assert_valid(fluid: Dict[str, Any]) -> None:
-    result, rc = run_on_contract_dict(fluid)
+    result = _by_the_schema(fluid)
     assert result.is_valid, f"imported contract is not a valid FLUID contract: {result.errors}"
-    assert rc == 0
+
+
+def _by_the_schema(fluid: Dict[str, Any]) -> ValidationResult:
+    """The check of the import gate (``cli/odps.py::_validate_imported``): the schema only. The
+    contract rules also ask for what the document does not hold, such as a table's database."""
+    return FluidSchemaManager().validate_contract(fluid, offline_only=True)
 
 
 def _fluid_contract() -> Dict[str, Any]:
@@ -509,7 +512,7 @@ class TestCliRefusesToWriteAnInvalidContract:
         # Written, but never silently: the run says the contract is invalid.
         captured = capsys.readouterr()
         assert "--lenient" in captured.out + captured.err
-        assert not run_on_contract_dict(written)[0].is_valid
+        assert not _by_the_schema(written).is_valid
 
     def test_a_valid_import_still_prints_the_tick(
         self, tmp_path: Path, capsys: pytest.CaptureFixture

@@ -630,6 +630,7 @@ def test_the_contract_file_path_adds_no_finding_of_its_own():
         "contract_overlay_missing",
     }
     assert _added_itself(validate_mod.run) == set()
+    assert _added_itself(validate_mod._check_contract) == set()
     assert _added_itself(validate_mod._validate_with_version_fallback) == set()
     assert _added_itself(validate_mod._validate_contract_for_version) == set()
 
@@ -638,11 +639,15 @@ def test_the_bundle_path_calls_every_check_the_contract_file_path_calls():
     on_file = set()
     for function in (
         validate_mod.run,
+        validate_mod._check_contract,
         validate_mod._validate_with_version_fallback,
         validate_mod._validate_contract_for_version,
     ):
-        on_file |= _called_with(function, "contract", "target_version", "validation_result")
+        on_file |= _called_with(
+            function, "contract", "target_version", "validation_result", "result"
+        )
     not_checks = {
+        "_check_contract",  # walked above
         "_validate_with_version_fallback",  # walked above
         "_validate_contract_for_version",  # walked above
         "_find_previous_compatible_version",  # picks the schema to retry with

@@ -178,6 +178,16 @@ def test_the_report_of_a_workspace_holds_every_product(workspace: Path) -> None:
     assert len(report["issues"]) == report["summary"]["total"]
 
 
+def test_a_product_of_an_old_version_is_told_to_upgrade(
+    workspace: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _put(workspace, "loans", _document("loans", "0.5.7"))
+
+    assert main(["validate"]) == 1
+
+    assert "upgrade the contract to fluidVersion 0.7.x" in _flat(capsys)
+
+
 def test_quiet_prints_the_products_that_fail_and_nothing_else(
     workspace: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

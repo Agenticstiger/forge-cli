@@ -71,7 +71,7 @@ from ...util.dq_checks import DqCheck, read_rules
 from ..base import UnsupportedBindingError
 from ..naming import TofuExpr, safe_ident, tofu_ref, unique_ident
 from ..provider_match import canonical_cloud
-from ..source import current_contract_source
+from ..source import checked_alone, current_contract_source
 from . import databricks_names as names
 from .databricks_access import quote, quote_table, string_literal
 from .databricks_jobs import (
@@ -836,7 +836,9 @@ def workspace_reference_resolver(contract: Mapping[str, Any]) -> ReferenceResolv
     product id, found from the nearest ``fluid.workspace.yaml`` and
     ``FLUID_UPSTREAM_CONTRACTS``, refusing an id two contracts declare; then its expose, which
     must be bound to a Databricks table that has the column. The upstream is read without an
-    ``--env`` overlay: an overlay that moves its table is not followed."""
+    ``--env`` overlay: an overlay that moves its table is not followed. A contract checked
+    without its file (:func:`~fluid_build.iac.source.contract_alone`) reads no upstream, so its
+    references are taken as they are; the caller says that they were not checked."""
     own_id = contract.get("id")
     cache: Dict[str, Tuple[Optional[Mapping[str, Any]], str]] = {}
 
@@ -884,6 +886,8 @@ def workspace_reference_resolver(contract: Mapping[str, Any]) -> ReferenceResolv
     ) -> Tuple[Optional[str], Optional[str]]:
         """The expose ``expose_id`` names (``consumes[]`` lists the product by it), or, with
         none, the product's one Databricks expose that has ``column``."""
+        if product_id != own_id and checked_alone():
+            return "unread.unread.unread", None
         upstream, why = load(product_id)
         if upstream is None:
             return None, why

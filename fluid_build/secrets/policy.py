@@ -454,6 +454,11 @@ def check_scheme(ref: SecretRef, environ: Optional[Mapping[str, str]] = None) ->
     )
 
 
+#: How a refusal starts to list the prefixes the operator set. Some checks print that sentence
+#: without the setting's name, so a report for someone else than the operator looks for it.
+LISTS_PREFIXES = "The operator allows "
+
+
 def check_prefix(ref: SecretRef, environ: Optional[Mapping[str, str]] = None) -> None:
     """Raise unless ``ref``'s locator is under a prefix the operator allows for its scheme."""
     prefixes = locator_prefixes(environ).get(ref.scheme)
@@ -465,7 +470,7 @@ def check_prefix(ref: SecretRef, environ: Optional[Mapping[str, str]] = None) ->
     raise _policy_error(
         f"{ref.canonical} cannot resolve, because its locator is outside the prefixes "
         f"allowed for {ref.scheme}://",
-        f"The operator allows {ref.scheme}:// references under: {listed}.",
+        f"{LISTS_PREFIXES}{ref.scheme}:// references under: {listed}.",
         f"If this is intended, add a prefix in the operator environment: "
         f'{PREFIXES_ENV}="{ref.scheme}://<prefix>/" (comma-separated, one per entry).',
     )
