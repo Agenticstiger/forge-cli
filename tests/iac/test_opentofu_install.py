@@ -182,8 +182,9 @@ def test_pinned_hash_matches_the_hash_the_workflows_pin():
     text = (
         pathlib.Path(__file__).resolve().parents[2] / ".github" / "workflows" / "iac-tests.yml"
     ).read_text(encoding="utf-8")
-    found = set(re.findall(r"sha256:\s*([0-9a-f]{64})", text))
-    assert oti._PINNED_SHA256[("linux", "amd64")] in found
+    pins = dict(re.findall(r'version:\s*"([\d.]+)"\s+sha256:\s*([0-9a-f]{64})', text))
+    # By version: a pin that moves without its table, or without the workflow, fails here.
+    assert pins.get(oti.PINNED_OPENTOFU_VERSION) == oti._PINNED_SHA256[("linux", "amd64")]
 
 
 @pytest.mark.parametrize("spelling", ["{v}", "v{v}", " {v} ", " v{v}"])

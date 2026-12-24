@@ -320,9 +320,9 @@ def _plan_and_classify(
     try:
         try:
             write_module(module_path, module)
-        except OwnFileRefused:
+        except (OwnFileRefused, IsADirectoryError) as refused:
             written = False  # refused before anything was written: not a file at the name
-            raise
+            return _error(f"the module was not written: {refused}", location)
         # The same locked provider `fluid apply` installs (iac/module.py).
         write_dependency_lock(plugin, workdir)
 
@@ -383,7 +383,8 @@ def _plan_and_classify(
             report = _column_comments.report(report, module_text, doc)
         return report
     finally:
-        (workdir / PLAN_FILE).unlink(missing_ok=True)
+        if not (workdir / PLAN_FILE).is_dir():  # tofu's own error about a folder there is shown
+            (workdir / PLAN_FILE).unlink(missing_ok=True)
         if written:
             _put_back(module_path, found)
 

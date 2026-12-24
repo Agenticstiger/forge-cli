@@ -2580,14 +2580,25 @@ _WORKDIR_LINK_FIXES = [
 ]
 
 
+#: The same for a link at the name of a file OpenTofu keeps in the workdir.
+_STATE_LINK_FIXES = [
+    "A state file: put the file itself in the link's place, or keep the whole workdir in another "
+    + "folder with --workspace-dir (fluid apply, diff and verify) and move the file into it",
+    "The data directory of TF_DATA_DIR: set the variable to the absolute path of the folder the "
+    + "link leads to",
+]
+
+
 def make_workdir(target: StateTarget) -> None:
     """Make ``target``'s workdir, reaching it from its project as forge reaches its own folders.
 
     Each folder below ``target.project`` is opened without following a link (``util/own_files``):
     a link that leads to another folder inside the project is followed, and one that leads
     outside it is refused as ``output_path_leads_outside`` before anything is made or written
-    where it leads. A checkout can hold such a link at ``.fluid``.
+    where it leads. A checkout can hold such a link at ``.fluid``. The names OpenTofu opens
+    itself in the workdir get the same look (:mod:`fluid_build.iac.workdir_names`).
     """
+    from fluid_build.iac.workdir_names import clear_links
     from fluid_build.util.own_files import OwnFileRefused, make_folder
 
     from .security import output_path_leads_outside
@@ -2602,6 +2613,12 @@ def make_workdir(target: StateTarget) -> None:
     except OwnFileRefused as refused:
         raise output_path_leads_outside(
             refused, target.workdir, suggestions=_WORKDIR_LINK_FIXES
+        ) from None
+    try:
+        clear_links(os.path.join(project, below), project=project, env=os.environ)
+    except OwnFileRefused as refused:
+        raise output_path_leads_outside(
+            refused, refused.path, suggestions=_STATE_LINK_FIXES
         ) from None
     _state_owner.take_empty_folder(target)
 

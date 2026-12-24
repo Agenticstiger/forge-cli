@@ -344,6 +344,7 @@ jobs:
               tests/iac/test_state_separate_moto.py
               tests/iac/test_state_shared_key_guard.py
               tests/iac/test_state_shared_key_per_env_moto.py
+              tests/iac/test_workdir_names.py
             pytest-args: "-p no:randomly"
             junit: state-key-migration.xml
             require: |
@@ -353,6 +354,7 @@ jobs:
               state taken apart moto=tests/iac/test_state_separate_moto.py
               shared state check=tests/iac/test_state_shared_key_guard.py
               shared state per environment moto=tests/iac/test_state_shared_key_per_env_moto.py
+              names tofu writes=tests/iac/test_workdir_names.py
           # Governance parity (retention, CMEK, column restrictions, mapped
           # principals, and which exposes a grant's resources reach): tofu validate
           # of each governed GCP shape; a real plan
