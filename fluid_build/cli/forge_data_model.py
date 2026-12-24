@@ -18,6 +18,7 @@ import yaml
 
 from fluid_build import paths
 from fluid_build.cli.console import cprint, cprint_literal
+from fluid_build.copilot.forge_record import FORGE_RECORD
 from fluid_build.copilot.schemas.stage_outputs import LogicalDraft
 from fluid_build.copilot.store.audit_trail import write_audit_event
 from fluid_build.copilot.store.factory import resolve_store
@@ -1173,6 +1174,8 @@ def _maybe_run_custom_technique(args: Any, logger: logging.Logger) -> Optional[i
     # Whatever it was made from, it is the operator's own now, and its sidecar says so: its
     # placeholders are meant (``util/source_names.py``), here and when a contract is made again.
     logical.source_summary["source_kind"] = "custom"
+    # The record in that file is of the forge that made it, not of this one.
+    logical.source_summary.pop(FORGE_RECORD, None)
     engine = getattr(args, "engine", None) or "dbt"
     output_path = Path(args.output)
     contract = _finalize_contract(

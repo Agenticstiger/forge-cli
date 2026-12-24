@@ -321,6 +321,23 @@ def test_all_stages_cached_short_circuits_agents(monkeypatch):
     assert result2 is not None
     # No puts means no cache misses — every stage hit the cursor.
     assert store.put_calls == []
+    # The logical cursor is older than the record; the contract's brings it back.
+    record = result2.logical.source_summary["forge_record"]
+    assert record == result1.logical.source_summary["forge_record"] and record["stages"]
+
+
+def test_a_contract_cursor_of_an_earlier_version_is_the_contract_alone():
+    store = RecordingCheckpointStore()
+    session = StageSession(store=NullBackend())
+    session.run_id = "run-old"
+    coordinator = StageCoordinator(checkpoint_store=store)
+    first = coordinator.from_intent(session, intent=_build_intent(), technique="dimensional")
+    store.put("run-old", "contract_forge", first.contract)
+    store.put_calls.clear()
+
+    again = coordinator.from_intent(session, intent=_build_intent(), technique="dimensional")
+
+    assert again.contract == first.contract and store.put_calls == []
 
 
 # ---------------------------------------------------------------------

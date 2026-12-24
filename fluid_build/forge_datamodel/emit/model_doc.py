@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, Mapping
 
+from fluid_build.copilot.forge_record import FORGE_RECORD
 from fluid_build.copilot.schemas.stage_outputs import LogicalDraft
 
 
@@ -303,7 +304,7 @@ def _source_and_assumptions(logical: LogicalDraft) -> list[str]:
     if logical.source_summary:
         for key in sorted(logical.source_summary):
             value = logical.source_summary[key]
-            if value not in (None, "", [], {}):
+            if key != FORGE_RECORD and value not in (None, "", [], {}):
                 lines.append(f"- {key}: {value}")
     if logical.review_notes:
         for note in logical.review_notes:

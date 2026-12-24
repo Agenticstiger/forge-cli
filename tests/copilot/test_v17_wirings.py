@@ -334,14 +334,11 @@ class TestItem7ProvenanceInContract:
         contract = build_contract_from_logical(logical, annotations=log)
         # Fluid 0.7.x: labels live at the top level of the contract.
         labels = contract.get("labels", {})
-        assert "provenance" in labels
-        # The block round-trips as JSON.
-        import json
+        assert labels["provenance"] == "1 claim, 0 of low confidence"
 
-        block = json.loads(labels["provenance"])
-        assert isinstance(block, list)
-        assert len(block) == 1
-        entry = block[0]
+        from fluid_build.copilot.forge_record import claims
+
+        (entry,) = claims(log)
         assert entry["path"] == "metadata.domain"
         assert entry["confidence"] == 0.95
         assert any(s["kind"] == "catalog_tag" for s in entry["sources"])

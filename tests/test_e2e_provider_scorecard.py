@@ -12,9 +12,25 @@ from scripts.e2e_all_modes import (
     _build_provider_scorecard,
     _build_provider_scorecard_trends,
     _emit_report,
+    _forge_record,
     _load_provider_scorecard_history,
     _provider_scorecard_history_rows,
 )
+
+
+def test_the_stages_and_repairs_are_read_from_the_model_file(tmp_path):
+    record = {
+        "stages": [{"stage": "logical", "agent": "LogicalAgent"}],
+        "repairs": [{"stage": "modeler", "detail": "a loan names no member"}],
+    }
+    model = {"source_summary": {"forge_record": record}}
+    (tmp_path / "library.fluid.yaml.model.json").write_text(json.dumps(model), encoding="utf-8")
+    contract_path = tmp_path / "library.fluid.yaml"
+
+    named = _forge_record(contract_path, {"modelSidecar": "library.fluid.yaml.model.json"})
+    beside = _forge_record(contract_path, {"agenticStageManifest": "logical,contract"})
+
+    assert named == beside == record
 
 
 def test_provider_scorecard_marks_strict_stable_provider_as_pass():
