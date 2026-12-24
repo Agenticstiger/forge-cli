@@ -265,6 +265,10 @@ fakesnow==0.14.1 ; python_full_version >= '3.11'
     # via
     #   --override requirements/ci-constraints.overrides
     #   data-product-forge (pyproject.toml)
+fastavro==1.12.2 ; python_full_version < '3.11'
+    # via data-product-forge (pyproject.toml)
+fastavro==1.14.0 ; python_full_version >= '3.11'
+    # via data-product-forge (pyproject.toml)
 fastjsonschema==2.22.3
     # via nbformat
 fastuuid==0.14.0 ; python_full_version < '3.15'
