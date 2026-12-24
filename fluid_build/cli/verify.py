@@ -210,7 +210,10 @@ Use Cases:
             "skipped (no verifier for its binding, or a reference-only table not "
             "built yet) and no build's post-apply probe read a run record. A run "
             "that verified anything only reports its skips. --warn-only "
-            "downgrades the nothing-verified failure. Also fails when a scale, shift or "
+            "downgrades the nothing-verified failure. Also fails when the last run of an "
+            "acquisition build failed, or passed its dead-letter limit or its row budget "
+            "(--warn-only downgrades it). "
+            "Also fails when a scale, shift or "
             "permute rule cannot be checked from the data, unless the run record of the "
             "landing says the rule was applied to this very file. The record counts only if "
             "this machine's own apply wrote it (a record from another machine or an older "
@@ -317,7 +320,8 @@ Use Cases:
         help=(
             "Downgrade --reconcile-dbt / --reconcile-lineage / --state-drift drift, "
             "a missed freshness objective (qos.freshnessSLO), a masking rule (scale, "
-            "shift or permute) the data cannot show, and the failure of a --strict run that "
+            "shift or permute) the data cannot show, a failed acquisition probe, and the "
+            "failure of a --strict run that "
             "verified nothing, to a warning (exit 0). It downgrades all of these "
             "together. Reports it but does not fail the build."
         ),
@@ -2149,6 +2153,30 @@ def _nothing_verified_fails(
     return True
 
 
+def _acquisition_probes_fail(args: argparse.Namespace, problems: Sequence[str]) -> bool:
+    """Does a ``--strict`` (or ``--fail-on-warning``) run fail on its acquisition probes?
+
+    ``problems`` names each probe that failed (``_acquisition_stage_ext.blocking_problems``), or
+    says that the probes did not run. A failed last load used to be printed and
+    counted as non-critical drift, which ``--strict`` downgrades, so the run exited 0.
+    ``--warn-only`` downgrades it, but not under ``--fail-on-warning``, which fails on any
+    mismatch.
+    """
+    strict = bool(getattr(args, "strict", False))
+    if not problems or not (strict or getattr(args, "fail_on_warning", False)):
+        return False
+    what = f"{len(problems)} acquisition probe(s) failed: {'; '.join(problems)}"
+    if getattr(args, "warn_only", False) and not _fails_on_warning(args):
+        warning(f"--warn-only: {what}. Not failing the build.")
+        return False
+    console_error(
+        f"{'--strict' if strict else '--fail-on-warning'}: {what}. Run the build again with "
+        "fluid apply on this machine, or pass --warn-only (in a generated pipeline, which "
+        "passes no --warn-only, set VERIFY_STRICT=false) if this is expected."
+    )
+    return True
+
+
 def _fails_on_warning(args: argparse.Namespace) -> bool:
     return bool(getattr(args, "fail_on_warning", False))
 
@@ -2979,10 +3007,12 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
     # acquisition stage extension against the current workdir. The
     # extension checks: a run record exists, records landed, run state
     # is SUCCEEDED or PARTIAL, no DLQ overflow, and cost is within
-    # budget. Failures count toward the verify exit code under
-    # ``--strict``.
+    # budget. ``--strict`` fails on those ``blocking_problems`` names
+    # (``_acquisition_probes_fail``), and on probes that did not run.
+    acquisition_problems: List[str] = []
     try:
         from fluid_build.cli._acquisition_stage_ext import (
+            blocking_problems,
             is_acquisition_contract,
             verify_acquisition,
         )
@@ -2995,6 +3025,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             # so run-record lookup works when ``fluid verify`` is called with
             # an absolute contract path from a different working directory.
             acq_results = verify_acquisition(contract, anchor_dir)
+            acquisition_problems = blocking_problems(acq_results)
             for r in acq_results:
                 cprint(f"\n   Build: {r.product_id}/{r.build_id}")
                 for c in r.checks:
@@ -3005,6 +3036,8 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                         mismatch_count += 1
     except Exception as exc:  # noqa: BLE001 — verify must not crash the CLI
         warning(f"Acquisition probes skipped: {exc}")
+        acquisition_problems = [f"the probes did not run ({exc})"]
+        mismatch_count += 1  # so the --out report does not read as a pass
 
     # ── Transformation pattern: dbt run_results probes ─────────────────────
     # When the contract has any dbt build, read the run record the dbt runner
@@ -3236,6 +3269,9 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                 "passes no --warn-only, set VERIFY_STRICT=false)."
             )
             return 1
+
+    if _acquisition_probes_fail(args, acquisition_problems):
+        return 1
 
     # Exit with error code if strict mode and CRITICAL issues found.
     # Non-critical mismatches (e.g. nullable-vs-required constraint
