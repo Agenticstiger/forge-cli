@@ -1,9 +1,14 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""PII tokenization pre-land hook.
+"""PII tokenization pre-land hook. In a build it only scans.
 
-Replaces values in PII-classified columns with a deterministic
+The DuckDB runner calls the hooks of ``preLand`` over a sample of the rows after they have
+landed, to name the columns that look like PII, and drops the records a hook returns: the
+landed file keeps its values. To land a column masked, declare ``policy.privacy.masking``.
+
+A caller that uses the records :meth:`TokenizePiiHook.apply` returns gets the values of
+PII-classified columns replaced with a deterministic
 HMAC-SHA256 hex token (32 hex chars = 128 bits of collision resistance).
 The HMAC key comes from ``FLUID_PII_TOKENIZATION_KEY`` env var or
 explicit ``hmac_key`` constructor argument.

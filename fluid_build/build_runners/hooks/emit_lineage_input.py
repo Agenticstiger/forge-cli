@@ -3,10 +3,8 @@
 
 """Emit-lineage-input hook.
 
-A no-op pass-through that signals the runner to attach an OL ``inputs``
-facet for the current batch — used when the dataset only becomes
-identifiable after the first batch is read (e.g., dlt verified sources
-that lazy-resolve URIs).
+A no-op pass-through. It marks a batch for an OpenLineage ``inputs`` facet, and no runner
+reads the mark: a build that names it gets a warning (``hooks/start.py``).
 """
 
 from __future__ import annotations

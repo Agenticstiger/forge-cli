@@ -214,3 +214,56 @@ def test_a_healthy_last_run_or_none_still_passes(
         write_signed(tmp_path, PRODUCT, BUILD, record)
 
     assert _verify(contract, "--strict") == 0
+
+
+class TestThePiiScan:
+    """``dlp_scan`` and ``tokenize_pii`` name the landed columns that look like PII. Nothing showed
+    what they found, though the values land as they are. It is a note: a scan reads a sample and
+    goes by patterns, so it turns no report red."""
+
+    FOUND = {"loans": ["email", "phone"]}
+
+    @staticmethod
+    def _shown(tmp_path: Path, capsys: Any, *flags: str, **facets: Any) -> "tuple[int, str]":
+        contract = _contract(tmp_path, {"preLand": ["tokenize_pii"]})
+        write_signed(tmp_path, PRODUCT, BUILD, _record(facets=facets))
+        code = _verify(contract, *flags)
+        return code, " ".join(capsys.readouterr().out.split())
+
+    def test_a_column_that_looks_like_pii_is_shown_with_the_way_to_mask_it(self, tmp_path, capsys):
+        _code, shown = self._shown(tmp_path, capsys, pii_findings=self.FOUND)
+        assert "PII scan: loans: email, phone look like PII, by pattern" in shown
+        assert "policy.privacy.masking masks a column" in shown
+
+    def test_a_scan_that_did_not_run_is_shown(self, tmp_path, capsys):
+        why = {"*": {"hook": None, "error": "IOException"}}
+        _code, shown = self._shown(tmp_path, capsys, pii_scan_failures=why)
+        assert "PII scan: every stream was not scanned (IOException)" in shown
+
+    @pytest.mark.parametrize("flags", [(), ("--strict",), ("--fail-on-warning",)], ids=str)
+    def test_a_finding_fails_no_run_and_no_report(self, tmp_path, capsys, flags):
+        out = tmp_path / "report.json"
+        code, shown = self._shown(
+            tmp_path, capsys, *flags, "--out", str(out), pii_findings=self.FOUND
+        )
+        assert code == 0, shown
+        assert json.loads(out.read_text(encoding="utf-8"))["summary"]["mismatch"] == 0
+
+    @pytest.mark.parametrize(
+        ("facets", "note"),
+        [
+            ({"pii_scanned_streams": ["loans"]}, "nothing found in a sample of loans"),
+            ({}, "the last run records no scan"),
+            ({"pii_findings": ["loans"], "pii_scan_failures": "x"}, "the last run records no scan"),
+            (None, "the last run records no scan"),
+        ],
+        ids=["clean", "not-scanned", "odd", "no-facets"],
+    )
+    def test_nothing_found_is_said_only_of_what_was_scanned(self, facets, note):
+        build = {"id": BUILD, "properties": {"preLand": ["dlp_scan"]}}
+        assert acquisition._pii_scan_notes(build, _record(facets=facets)) == [f"PII scan: {note}"]
+
+    @pytest.mark.parametrize("hooks", [["quality_gate"], None, "dlp_scan"])
+    def test_a_build_without_a_scan_has_no_note(self, hooks):
+        build = {"id": BUILD, "properties": {"preLand": hooks}}
+        assert acquisition._pii_scan_notes(build, _record(facets={})) == []

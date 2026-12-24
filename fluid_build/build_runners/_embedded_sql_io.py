@@ -1173,7 +1173,7 @@ def refuse_unapplied_masking(contract: Mapping[str, Any], build: Mapping[str, An
             fix=(
                 "Land the expose with an acquisition build on DuckDB, which masks at landing, "
                 "use the default fluid apply, which checks the masked columns of what it writes, "
-                "or remove the masking rule."
+                "or, if those columns are not sensitive, remove the masking rule."
             ),
             doc=doc_url(),
             extras={"exposeId": expose_id, "columns": columns},
