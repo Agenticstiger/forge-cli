@@ -81,6 +81,7 @@ from fluid_build.observability.secret_redactor import redact_secret_text
 
 from . import _apply_kept_parameters as _kept_parameters
 from . import _apply_policy_removal as policy_removal
+from . import _apply_same_objects as _same_objects
 from . import _apply_table_adoption as _table_adoption
 from . import _apply_table_hold as _table_hold
 from ._apply_cc_report import current_report
@@ -250,7 +251,9 @@ def _apply_via_opentofu(
             raise _plan_failure(eng.plugin, eng.contract, plan, eng.workdir, eng.env)
         changes = runner.change_summary(plan)
         cprint(f"\n  tofu plan: +{changes['add']} ~{changes['change']} -{changes['remove']}")
-        shown = _shown_for_review(eng, changes, tables=tables)
+        shown = _shown_for_review(
+            eng, changes, tables=tables, removals=runner.planned_removals(plan)
+        )
         # A live Iceberg table the plan would update in place is left as it is, unless
         # --allow-iceberg-update (``_apply_table_hold``), whatever brought it in.
         held = _table_hold.to_hold(args, _table_hold.planned_updates(eng.plugin, eng.module, shown))
@@ -261,6 +264,7 @@ def _apply_via_opentofu(
         plan, changes, shown = _plan_holding_tables(
             eng, logger, held, adoption, plan, changes, shown
         )
+        _same_objects.say_moves(runner.planned_moves(plan))
         _record_planned(eng, changes, dry_run)
         destroyed, updated = _review_plan(
             eng,
@@ -343,10 +347,16 @@ def _plan_holding_tables(
     live parameters the contract does not write, the plan made again with those attributes
     in that table's ``ignore_changes``: checked to leave the first with no change at all
     (``_apply_table_hold``), and to remove none of the second (``_apply_kept_parameters``).
+    A live object the plan destroys at one address and declares at another is moved or
+    forgotten in the same second plan (``_apply_same_objects``).
     ``shown`` is the plan the run goes on with as ``tofu show -json`` prints it
     (:func:`_shown_for_review`)."""
     kept = _kept_parameters.kept(eng.plugin, _read(shown))
-    if not _table_hold.hold_still(eng.module_path, {**kept, **held}):
+    if _same_objects.may_find(eng.plugin, runner.planned_removals(plan)):
+        _same_objects.readable(_read(shown))
+    pairs = _same_objects.found(eng.plugin, _read(shown))
+    ignores = _table_hold.hold_still(eng.module_path, {**kept, **held})
+    if not _same_objects.follow(eng.module_path, pairs) and not ignores:
         return plan, changes, shown
     again = runner.tofu_plan(eng.workdir, out_file=_WORKDIR_PLAN, env=eng.env)
     if not again.ok:
@@ -354,6 +364,7 @@ def _plan_holding_tables(
     changes = runner.change_summary(again)
     left = ["live Iceberg tables left as they are"] if held else []
     left += ["table parameters the contract does not write kept"] if kept else []
+    left += ["live objects with a new address kept"] if pairs else []
     cprint(
         f"  tofu plan: +{changes['add']} ~{changes['change']} -{changes['remove']} "
         f"(again: {' and '.join(left)})"
@@ -362,8 +373,11 @@ def _plan_holding_tables(
     _table_hold.check_held(shown, held, adopted=adoption.addresses)
     if kept:
         _kept_parameters.check_kept(eng.plugin, shown)
+    if pairs:
+        _same_objects.check(eng.plugin, shown)
     _table_hold.say_held(logger, held)
     _kept_parameters.say_kept(logger, kept)
+    _same_objects.say(logger, pairs)
     return again, changes, shown
 
 
@@ -372,13 +386,24 @@ _UNREAD: Any = object()
 
 
 def _shown_for_review(
-    eng: _Engine, changes: Mapping[str, int], shown: Any = _UNREAD, *, tables: Sequence[Any] = ()
+    eng: _Engine,
+    changes: Mapping[str, int],
+    shown: Any = _UNREAD,
+    *,
+    tables: Sequence[Any] = (),
+    removals: Sequence[Tuple[str, str]] = (),
 ) -> Any:
     """The saved plan as ``tofu show -json`` prints it, read once for the reviews that need
-    it: the tables to adopt, and an in-place update the plugin may hold
-    (``_apply_table_hold.may_hold``). ``shown`` as it is when a review read it already, and
-    :data:`_UNREAD` when none needs it."""
-    if shown is not _UNREAD or not (tables or _table_hold.may_hold(eng.plugin, changes)):
+    it: the tables to adopt, an in-place update the plugin may hold
+    (``_apply_table_hold.may_hold``), and a removal whose live object another address may
+    declare (``_apply_same_objects.may_find``). ``shown`` as it is when a review read it
+    already, and :data:`_UNREAD` when none needs it."""
+    needed = (
+        tables
+        or _table_hold.may_hold(eng.plugin, changes)
+        or _same_objects.may_find(eng.plugin, removals)
+    )
+    if shown is not _UNREAD or not needed:
         return shown
     return runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
 
@@ -1008,6 +1033,7 @@ def _plan_with_opentofu(
         eng.plugin, eng.module, tables, shown, logger, held=held, owners=found.owners
     )
     plan, changes, shown = _plan_holding_tables(eng, logger, held, adoption, plan, changes, shown)
+    _same_objects.say_moves(runner.planned_moves(plan))
     _, updated = _review_plan(
         eng, args, logger, changes, runner.planned_removals(plan), enforce=False, shown=shown
     )
@@ -1414,6 +1440,9 @@ def _apply_bound_plan(
     recorded = _table_hold.say_bound(args, record, logger)
     _record_planned(eng, changes, dry_run)
     removals = runner.saved_plan_removals(shown)
+    if _same_objects.may_find(eng.plugin, removals):
+        _same_objects.check(eng.plugin, shown)
+    _same_objects.say_moves(_same_objects.moves_in(shown))
     destroyed, updated = _review_plan(
         eng, args, logger, changes, removals, shown=shown, recorded=recorded
     )

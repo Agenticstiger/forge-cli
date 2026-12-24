@@ -30,7 +30,12 @@ from fluid_build.iac import (
     render_tofu_json,
 )
 from fluid_build.iac.base import UnsupportedBindingError
-from fluid_build.iac.module import plugin_removed, required_providers_for, write_dependency_lock
+from fluid_build.iac.module import (
+    plugin_moved,
+    plugin_removed,
+    required_providers_for,
+    write_dependency_lock,
+)
 from fluid_build.iac.packaging import resolve_packaging
 from fluid_build.iac.provider_match import canonical_cloud, first_bound_cloud
 from fluid_build.iac.registry import iac_plugin_unavailable_reason
@@ -153,6 +158,7 @@ def run(args, logger: logging.Logger) -> int:
             resources = plugin.emit(contract, actions)
             data = plugin.emit_data(contract, actions)
             removed = plugin_removed(plugin, contract, actions)
+            moved = plugin_moved(plugin, contract, actions)
             notices = _module_notices(plugin, contract)
         count = sum(len(items) for items in resources.values())
         provider_cfg = provider_config(plugin, contract)
@@ -161,6 +167,7 @@ def run(args, logger: logging.Logger) -> int:
             resources=resources,
             data=data,
             removed=removed,
+            moved=moved,
             # `.tf.json` keys the provider block by the provider's local name.
             provider={plugin.name: provider_cfg} if provider_cfg else None,
         )
@@ -248,7 +255,8 @@ def _say_notices(notices: List[str], logger: logging.Logger) -> None:
     for notice in notices:
         info(logger, "generate_iac_notice", notice=notice)
         # Literally: a plugin's note may quote contract text, which Rich would read as markup.
-        cprint_literal(f"\nNote: {notice}")
+        # Unwrapped: a note can hold a command to copy.
+        cprint_literal(f"\nNote: {notice}", soft_wrap=True)
 
 
 def _refuse_an_unset_aws_account(rendered: str) -> None:

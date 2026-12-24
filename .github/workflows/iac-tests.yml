@@ -270,6 +270,17 @@ jobs:
             junit: lf-tags-moto.xml
             require: |
               LF tags moto=tests/iac/test_iac_lakeformation_tags_moto.py
+          # Lake Formation addresses that name their database: whether a state of an
+          # earlier release keeps each live grant, when the old address stood for one
+          # table, for two, or is in the state beside the new one, depends on how
+          # `moved` and `removed` blocks meet the state, so only a real plan and apply
+          # prove that nothing is destroyed and that the next plan is empty.
+          - name: "Lake Formation addresses moved (tofu vs moto, creds-free)"
+            tests: tests/iac/test_iac_lakeformation_keys_moto.py
+            pytest-args: "-p no:randomly"
+            junit: lf-keys-moto.xml
+            require: |
+              LF keys moto=tests/iac/test_iac_lakeformation_keys_moto.py
           # The default state key names the provider, and the first apply
           # after the upgrade moves the old key's state with `tofu init
           # -migrate-state`. Only a real apply, move and plan prove the plan

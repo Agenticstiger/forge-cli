@@ -38,6 +38,7 @@ owns. See the section at the end of this module and ``aws_storage.py``.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import logging
@@ -48,6 +49,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     Iterator,
     List,
@@ -94,9 +96,18 @@ from ..principals import (
 )
 from ..provider_match import is_cloud
 from ..row_access import RowFilter, row_filters_for
+from ..same_objects import SameObjects
 from ..table_hold import TableHold
 from ..versions import required_providers
-from . import aws_glue_jars, aws_ingest, aws_layout, aws_storage, aws_table_parameters
+from . import (
+    aws_glue_jars,
+    aws_ingest,
+    aws_layout,
+    aws_lf_addresses,
+    aws_storage,
+    aws_table_parameters,
+)
+from .aws_lf_addresses import LakeFormationNames, refuse_shared_places
 from .aws_schema_registry import emit_schema_registry, emit_schema_registry_data
 from .aws_storage import Retention
 
@@ -770,8 +781,56 @@ class AwsIacPlugin:
     def emit(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
     ) -> Dict[str, Any]:
+        return self._emit_with_names(contract, actions)[0]
+
+    def emit_moved(
+        self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
+    ) -> List[Tuple[str, str]]:
+        """The Lake Formation resources whose address in 0.54.0 or earlier did not name
+        their database (``aws_lf_addresses``), where that address stood for one of them."""
+        names, declared = self._lake_formation_names(contract, actions)
+        return names.moved(declared) if names else []
+
+    def standalone_module_notices(self, contract: Mapping[str, Any]) -> List[str]:
+        """The earlier Lake Formation addresses a ``moved`` block cannot follow: ``fluid
+        apply`` learns from its plan what the state holds there, a plain ``tofu apply`` of
+        the module does not (``aws_lf_addresses.LakeFormationNames.by_hand``)."""
+        names, declared = self._lake_formation_names(contract)
+        return names.by_hand(declared) if names else []
+
+    def _lake_formation_names(
+        self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
+    ) -> Tuple[Optional[LakeFormationNames], FrozenSet[str]]:
+        """The names a module of ``contract`` gives and the addresses it declares, ``None``
+        without a second emit for a contract that can have no Lake Formation resource on a
+        table."""
+        governed = any(
+            ((exposure.get("binding") or {}).get("governance") or {}).get("lakeFormation")
+            for exposure in contract.get("exposes") or []
+            if isinstance(exposure, Mapping)
+        )
+        if not governed and not contract.get("builds"):
+            return None, frozenset()
+        resources, names = self._emit_with_names(contract, actions)
+        kinds = aws_lf_addresses.TYPES
+        return names, frozenset(f"{k}.{n}" for k in kinds for n in resources.get(k) or {})
+
+    def same_objects(self, plan: Mapping[str, Any]) -> SameObjects:
+        """What must become of the Lake Formation resources the state holds at an address the
+        module does not declare (``aws_lf_addresses.same_objects``)."""
+        return aws_lf_addresses.same_objects(plan)
+
+    #: The resource types :meth:`same_objects` compares.
+    same_object_types = aws_lf_addresses.TYPES
+
+    def _emit_with_names(
+        self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]]
+    ) -> Tuple[Dict[str, Any], LakeFormationNames]:
+        """:meth:`emit`, and the names it gave the Lake Formation resources."""
         resources: Dict[str, Dict[str, Any]] = {}
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
+        lf_names = LakeFormationNames(cid)
+        refuse_shared_lake_formation_places(contract)
         attribution = tags_for("aws", contract)
         base_tags = {"managed_by": "fluid", **attribution}
         packaging = resolve_packaging(contract)
@@ -842,7 +901,7 @@ class AwsIacPlugin:
                 loc,
                 fmt,
                 cid,
-                tags,
+                lf_names,
                 placement=placement,
                 exclusions=exclusions or {},
                 row_filters=row_filters,
@@ -876,7 +935,7 @@ class AwsIacPlugin:
         _stamp_attribution(resources, attribution)
         # An unset operator setting is refused last, after every refusal the contract decides.
         spark.raise_deferred()
-        return resources
+        return resources, lf_names
 
     def emit_data(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
@@ -3793,6 +3852,34 @@ def lf_masked_views(
     return views
 
 
+def refuse_shared_lake_formation_places(contract: Mapping[str, Any]) -> None:
+    """Refuse two exposes on one Glue table, and two names that fold to one key, where
+    either has ``governance.lakeFormation`` (``aws_lf_addresses.refuse_shared_places``).
+    ``fluid validate`` runs this too."""
+    places = []
+    for index, exposure in enumerate(contract.get("exposes") or []):
+        binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
+        if not isinstance(binding, Mapping) or not is_cloud(binding, "aws"):
+            continue
+        loc = binding.get("location") or {}
+        if not isinstance(loc, Mapping) or not loc.get("database"):
+            continue
+        if not _glue_cataloged(binding, binding.get("format") or "parquet"):
+            continue
+        governance = binding.get("governance")
+        governed = isinstance(governance, Mapping) and bool(governance.get("lakeFormation"))
+        expose = str(_expose_id(exposure) or index)
+        database = str(loc["database"])
+        places.append((expose, database, str(loc.get("table") or ""), governed))
+        if governed and loc.get("table"):
+            # A policy it cannot read is refused by the expose's own check, with its reason.
+            with contextlib.suppress(UnsupportedBindingError, ValueError):
+                views = lf_governance(exposure, binding, index)[2]
+                places.extend((expose, database, view.name, True) for view in views)
+    cid = safe_ident(contract.get("id") or contract.get("name") or "product")
+    refuse_shared_places(places, cid)
+
+
 def lf_governance(
     exposure: Mapping[str, Any], binding: Mapping[str, Any], index: int = 0
 ) -> Tuple[Optional[Dict[int, Tuple[str, ...]]], Dict[int, RowFilter], List[_LfMaskedView]]:
@@ -3850,7 +3937,8 @@ def _refuse_grants_left_no_column(
 
 def _emit_spark_writer_grants(
     resources: Dict[str, Any],
-    cid: str,
+    names: LakeFormationNames,
+    database: Any,
     table: Any,
     table_key: str,
     writers: Sequence["aws_ingest.Writer"],
@@ -3863,6 +3951,7 @@ def _emit_spark_writer_grants(
     for idx, writer in enumerate(writers):
         if writer.principal is None:
             continue  # emr-ec2: the cluster's own role, which forge does not know
+        earlier = f"spark_writer_{table}_{idx}"
         permissions = ["ALTER", "DESCRIBE", "INSERT", "SELECT"]
         if writer.overwrites:
             permissions.append("DELETE")
@@ -3878,9 +3967,7 @@ def _emit_spark_writer_grants(
         }
         if count is not None:
             body = {"count": count, **body}
-        resources.setdefault("aws_lakeformation_permissions", {})[
-            safe_ident(f"{cid}_lf_spark_writer_{table}_{idx}")
-        ] = body
+        names.grant(resources, database, table, body, earlier=earlier)
 
 
 def _where_lake_formation_governs(settings_key: str) -> TofuExpr:
@@ -3906,6 +3993,7 @@ def _emit_default_spark_writer_grants(
     loc: Mapping[str, Any],
     fmt: str,
     cid: str,
+    names: LakeFormationNames,
     writers: Sequence["aws_ingest.Writer"],
     settings_key: Optional[str],
 ) -> None:
@@ -3917,7 +4005,8 @@ def _emit_default_spark_writer_grants(
         return
     _emit_spark_writer_grants(
         resources,
-        cid,
+        names,
+        database,
         table,
         safe_ident(f"{cid}_{database}_{table}"),
         writers,
@@ -3931,7 +4020,7 @@ def _emit_lakeformation(
     loc: Mapping[str, Any],
     fmt: str,
     cid: str,
-    tags: Dict[str, str],
+    names: LakeFormationNames,
     *,
     placement: _Placement = _LEGACY_PLACEMENT,
     exclusions: Optional[Mapping[int, Tuple[str, ...]]] = None,
@@ -3978,7 +4067,7 @@ def _emit_lakeformation(
     gov = (binding.get("governance") or {}).get("lakeFormation") or {}
     if not gov:
         _emit_default_spark_writer_grants(
-            resources, binding, loc, fmt, cid, spark_writers, spark_lf_settings
+            resources, binding, loc, fmt, cid, names, spark_writers, spark_lf_settings
         )
         return
     # LF only meaningfully manages access to Glue-catalog-backed formats
@@ -4028,9 +4117,9 @@ def _emit_lakeformation(
     db_key = safe_ident(f"{cid}_{database}")
     table_key = safe_ident(f"{cid}_{database}_{table}") if table else None
 
-    # 2. Principal grants. Each grant becomes one aws_lakeformation_permissions
-    #    resource targeting either .table or .table_with_columns (when
-    #    columns / excludedColumns is set, and then with SELECT only).
+    # 2. Principal grants: one aws_lakeformation_permissions resource for each principal,
+    #    targeting either .table or .table_with_columns (when columns / excludedColumns
+    #    is set, and then with SELECT only).
     for idx, grant in enumerate(gov.get("grants") or []):
         principal = grant.get("principal")
         perms = list(grant.get("permissions") or [])
@@ -4040,15 +4129,15 @@ def _emit_lakeformation(
             "principal": principal,
             "permissions": perms,
         }
+        # Written also when there is none (``LakeFormationNames.grant`` says why).
         gp = grant.get("permissionsWithGrantOption")
-        if gp:
-            body["permissions_with_grant_option"] = list(gp)
+        body["permissions_with_grant_option"] = list(gp or [])
         cols = grant.get("columns")
         excluded = (exclusions or {}).get(idx) or grant.get("excludedColumns")
         flt = (row_filters or {}).get(idx)
         if flt is not None and table_key:
             _emit_lf_filtered_grant(
-                resources, cid, table, table_key, idx, principal, flt, cols, excluded
+                resources, names, database, table, table_key, idx, principal, flt, cols, excluded
             )
             continue
         if (cols or excluded) and table_key:
@@ -4084,11 +4173,15 @@ def _emit_lakeformation(
             body["permissions"], column_option = _lf_column_grant_permissions(
                 idx, principal, perms, gp or (), excluding=bool(excluded)
             )
-            body.pop("permissions_with_grant_option", None)
-            if column_option:
-                body["permissions_with_grant_option"] = column_option
+            body["permissions_with_grant_option"] = list(column_option or [])
             body["table_with_columns"] = [twc]
-        elif table_key:
+            # The principal's only grant on the table (_check_lf_grant_columns), at the address
+            # a grant on the whole table has: a limit added or removed replaces it in order.
+            resources.setdefault("aws_lakeformation_permissions", {})[
+                names.name("grant", database, table, str(principal), earlier=f"grant_{table}_{idx}")
+            ] = body
+            continue
+        if table_key:
             body["table"] = [
                 {
                     "database_name": tofu_ref(f"aws_glue_catalog_table.{table_key}.database_name"),
@@ -4113,14 +4206,11 @@ def _emit_lakeformation(
             body["database"] = [
                 {"name": _glue_db_ref(db_key, database, referenced=placement.database_referenced)}
             ]
-        # Stable resource key — principal + perms hashed so multiple
-        # grants on the same exposure don't collide.
-        body_key = safe_ident(f"{cid}_lf_grant_{table or database}_{idx}")
-        resources.setdefault("aws_lakeformation_permissions", {})[body_key] = body
+        names.grant(resources, database, table, body, earlier=f"grant_{table or database}_{idx}")
 
     # 2a. The forge Spark jobs that write the table, through Lake Formation.
     if table_key:
-        _emit_spark_writer_grants(resources, cid, table, table_key, spark_writers)
+        _emit_spark_writer_grants(resources, names, database, table, table_key, spark_writers)
 
     # 2b. The S3 bucket policy for the grantees above (by default only those in
     #     another AWS account) is emitted once per bucket, over every exposure
@@ -4129,7 +4219,7 @@ def _emit_lakeformation(
     # 3. LF-tag associations on the table (LF-TBAC): the keys that carry a value,
     #    from :func:`lf_tag_associations`.
     if lf_tags and table_key:
-        _emit_lf_tag_association(resources, cid, table, table_key, lf_tags)
+        _emit_lf_tag_association(resources, cid, names, database, table, table_key, lf_tags)
 
     # 4. Row-level (and optional column-level) filter.
     row_filter = gov.get("rowFilter")
@@ -4156,14 +4246,16 @@ def _emit_lakeformation(
                 # natural row-only-filter behaviour. The empty list is written
                 # out: see _emit_lf_filtered_grant (an omitted one fails apply).
                 col_block = {"column_wildcard": [{"excluded_column_names": []}]}
-            filter_key = safe_ident(f"{cid}_lf_filter_{table}_{filter_name}")
+            filter_key = names.name(
+                "filter", database, table, filter_name, earlier=f"filter_{table}_{filter_name}"
+            )
             resources.setdefault("aws_lakeformation_data_cells_filter", {})[filter_key] = {
                 "table_data": [_lf_filter_table_data(table_key, filter_name, row_expr, col_block)]
             }
 
     # 5. The protected views masked principals read: Lake Formation cannot mask.
     if masked_views and table_key:
-        _emit_lf_masked_views(resources, cid, database, table, table_key, masked_views)
+        _emit_lf_masked_views(resources, cid, names, database, table, table_key, masked_views)
 
 
 def _lf_filter_table_data(
@@ -4183,6 +4275,8 @@ def _lf_filter_table_data(
 def _emit_lf_tag_association(
     resources: Dict[str, Any],
     cid: str,
+    names: LakeFormationNames,
+    database: Any,
     table: str,
     table_key: str,
     lf_tags: Sequence[Mapping[str, str]],
@@ -4221,13 +4315,14 @@ def _emit_lf_tag_association(
         "lf_tag": lf_tag,
     }
     resources.setdefault("aws_lakeformation_resource_lf_tags", {})[
-        safe_ident(f"{cid}_lf_tags_{table}")
+        names.name("tags", database, table, earlier=f"tags_{table}")
     ] = assoc
 
 
 def _emit_lf_filtered_grant(
     resources: Dict[str, Any],
-    cid: str,
+    names: LakeFormationNames,
+    database: Any,
     table: str,
     table_key: str,
     idx: int,
@@ -4247,7 +4342,7 @@ def _emit_lf_filtered_grant(
             "excluded columns, not a column list.",
             ("Restrict its columns with policy.authz.columnRestrictions instead.",),
         )
-    filter_key = safe_ident(f"{cid}_lf_rows_{table}_{flt.name}")
+    filter_key = names.name("rows", database, table, flt.name, earlier=f"rows_{table}_{flt.name}")
     columns_block: Dict[str, Any] = {
         # Always written, [] when nothing is excluded: hashicorp/aws reads an empty
         # set back for an omitted list, and `tofu apply` then fails "Provider produced
@@ -4260,10 +4355,18 @@ def _emit_lf_filtered_grant(
     }
     # SELECT only, as on a column-limited grant: on the filter, never the table.
     resources.setdefault("aws_lakeformation_permissions", {})[
-        safe_ident(f"{cid}_lf_grant_{table}_{idx}")
+        names.name(
+            "filtered_grant",
+            database,
+            table,
+            str(principal),
+            flt.name,
+            earlier=f"grant_{table}_{idx}",
+        )
     ] = {
         "principal": principal,
         "permissions": ["SELECT"],
+        "permissions_with_grant_option": [],
         "data_cells_filter": [
             {
                 "database_name": tofu_ref(f"aws_glue_catalog_table.{table_key}.database_name"),
@@ -4279,6 +4382,7 @@ def _emit_lf_filtered_grant(
 def _emit_lf_masked_views(
     resources: Dict[str, Any],
     cid: str,
+    names: LakeFormationNames,
     database: str,
     table: str,
     table_key: str,
@@ -4288,28 +4392,31 @@ def _emit_lf_masked_views(
     definer), the definer's grants it is validated with, and its principal's grant."""
     db_ref = tofu_ref(f"aws_glue_catalog_table.{table_key}.database_name")
     tbl_ref = tofu_ref(f"aws_glue_catalog_table.{table_key}.name")
-    perms_res = resources.setdefault("aws_lakeformation_permissions", {})
     for view in masked_views:
-        definer_table = safe_ident(f"{cid}_lf_view_definer_{table}_{view.definer}")
-        definer_db = safe_ident(f"{cid}_lf_view_definer_db_{database}_{view.definer}")
-        perms_res.setdefault(
-            definer_table,
+        # Lake Formation's prerequisites for a view: its definer holds SELECT with the
+        # grant option on every table it reads and CREATE_TABLE on the view's database.
+        definer_table = names.grant(
+            resources,
+            database,
+            table,
             {
                 "principal": view.definer,
                 "permissions": ["SELECT"],
                 "permissions_with_grant_option": ["SELECT"],
                 "table": [{"database_name": db_ref, "name": tbl_ref}],
             },
+            earlier=f"view_definer_{table}_{view.definer}",
         )
-        # Lake Formation's prerequisites for a view: its definer holds SELECT with the
-        # grant option on every table it reads and CREATE_TABLE on the view's database.
-        perms_res.setdefault(
-            definer_db,
+        definer_db = names.grant(
+            resources,
+            database,
+            None,
             {
                 "principal": view.definer,
                 "permissions": ["CREATE_TABLE", "DESCRIBE"],
                 "database": [{"name": db_ref}],
             },
+            earlier=f"view_definer_db_{database}_{view.definer}",
         )
         view_key = safe_ident(f"{cid}_{database}_{view.name}")
         resources.setdefault("aws_glue_catalog_table", {})[view_key] = {
@@ -4332,12 +4439,9 @@ def _emit_lf_masked_views(
                 }
             ],
             # Glue validates the view as its definer, so the definer's grants first.
-            "depends_on": [
-                f"aws_lakeformation_permissions.{definer_table}",
-                f"aws_lakeformation_permissions.{definer_db}",
-            ],
+            "depends_on": [definer_table, definer_db],
         }
-        perms_res[safe_ident(f"{cid}_lf_view_grant_{view.name}")] = {
+        view_grant = {
             "principal": view.principal,
             "permissions": ["SELECT", "DESCRIBE"],
             "table": [
@@ -4347,6 +4451,7 @@ def _emit_lf_masked_views(
                 }
             ],
         }
+        names.grant(resources, database, view.name, view_grant, earlier=f"view_grant_{view.name}")
 
 
 def _check_lf_grant_columns(

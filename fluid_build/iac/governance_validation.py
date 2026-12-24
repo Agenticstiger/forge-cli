@@ -61,6 +61,19 @@ def _lf_tag_definition_errors(contract: Mapping[str, Any]) -> List[str]:
     return []
 
 
+def _lf_shared_place_errors(contract: Mapping[str, Any]) -> List[str]:
+    """The refusal of two exposes on one Glue table, and of two names that fold to one key,
+    where Lake Formation governance is involved, which the AWS emitter raises once for the
+    whole contract."""
+    from .providers.aws import refuse_shared_lake_formation_places
+
+    try:
+        refuse_shared_lake_formation_places(contract)
+    except UnsupportedBindingError as exc:
+        return [_message(exc)]
+    return []
+
+
 def aws_plan_errors(contract: Mapping[str, Any]) -> List[str]:
     """The AWS planner's ops the OpenTofu engine does not create yet
     (``refuse_unemitted_ops``), from the planner itself, so ``fluid validate`` refuses
@@ -281,6 +294,7 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     errors.extend(_grant_placement_errors(contract))
     warnings.extend(_gcp.view_grant_warnings(contract))
     errors.extend(_lf_tag_definition_errors(contract))
+    errors.extend(_lf_shared_place_errors(contract))
     for index, exposure in enumerate(contract.get("exposes") or []):
         if not isinstance(exposure, Mapping):
             continue
