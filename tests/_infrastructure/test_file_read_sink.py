@@ -89,12 +89,13 @@ def test_wait_for_open_is_a_positive_control(key):
 
 
 def test_the_file_comes_back_as_it_was_and_no_thread_is_left(key):
-    before = threading.active_count()
+    before = _pipe_threads()
     with PipeWatch(key):
+        assert len(_pipe_threads()) == len(before) + 1
         assert not key.is_file()  # a pipe stands in while the block runs
     assert key.read_bytes() == _KEY and (key.stat().st_mode & 0o777) == 0o640
     assert not key.with_name(key.name + ".watched").exists()
-    assert threading.active_count() == before
+    assert _pipe_threads() == before
 
 
 def test_the_file_comes_back_when_the_block_raises(key):
