@@ -475,8 +475,9 @@ class TestWhatTheServerDoesNotKnow:
 )
 def test_a_column_type_in_openmetadatas_words(native: str, expected: Dict[str, Any]) -> None:
     found = column_type(native)
+    displayed = found.pop("dataTypeDisplay")
 
-    assert found.pop("dataTypeDisplay") == (native or "string")
+    assert displayed == (native or "string")
     assert found == expected
     body = {
         "name": "t",

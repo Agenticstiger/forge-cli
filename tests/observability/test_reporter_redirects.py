@@ -257,7 +257,10 @@ def test_a_catalog_registrar_does_not_follow_a_redirect(two_origins, target):
 
     origin, elsewhere = two_origins
     origin.redirect = (307, elsewhere.url)
-    registrar = _catalog.build_registrar(target, {"endpoint": origin.url, "api_token": _KEY})
+    settings = {"endpoint": origin.url, "api_token": _KEY}
+    if target == "openmetadata":  # it sends nothing without one
+        settings["database_schema"] = "library.loans.public"
+    registrar = _catalog.build_registrar(target, settings)
     assert registrar is not None
 
     registrar.register_payload(_publish_payload())
