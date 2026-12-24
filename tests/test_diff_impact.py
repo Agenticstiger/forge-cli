@@ -172,6 +172,31 @@ def test_a_missing_consumer_link_and_plan_read_unknown_not_no_impact(
     assert resources["status"] == "unknown" and "--plan" in resources["reason"]
 
 
+@pytest.mark.parametrize("count, more", [(1, ""), (7, " and 2 more")])
+def test_the_contracts_nobody_could_read_are_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int, more: str
+) -> None:
+    from fluid_build.api.impact import find_consumers
+
+    monkeypatch.delenv("FLUID_UPSTREAM_CONTRACTS", raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "fluid.workspace.yaml").write_text("name: shop\n", encoding="utf-8")
+    for number in range(count):
+        path = tmp_path / f"broken{number}" / "contract.fluid.yaml"
+        path.parent.mkdir()
+        path.write_text(f"id: shop.p{number}\nsince: 2025-02-30\n", encoding="utf-8")
+    contract = tmp_path / "orders" / "contract.fluid.yaml"
+    contract.parent.mkdir()
+
+    consumers = find_consumers(["shop.orders"], contract, {})
+
+    assert consumers["status"] == "none_in_workspace"
+    counted = "1 contract" if count == 1 else f"{count} contracts"
+    said = f"{counted} could not be read and may be a reader: broken0/contract.fluid.yaml"
+    assert said in consumers["reason"]
+    assert consumers["reason"].endswith(f"contract.fluid.yaml{more}")
+
+
 def test_a_removed_required_field_breaks_the_workspace_reader(
     tmp_path: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:

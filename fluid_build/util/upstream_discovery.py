@@ -33,9 +33,7 @@ import os
 from pathlib import Path
 from typing import AbstractSet, Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
-import yaml
-
-from fluid_build.util.safe_yaml import MAX_YAML_BYTES, UnsafeYamlError, load_yaml_safe
+from fluid_build.util.safe_yaml import MAX_YAML_BYTES, load_yaml_safe
 
 __all__ = [
     "BUILD_OUTPUT_DIRS",
@@ -186,7 +184,9 @@ def _read_discovered_contract(contract_path: Path) -> Tuple[Optional[Dict[str, A
         if size > MAX_YAML_BYTES:
             return None, f"{size} bytes > {MAX_YAML_BYTES} cap"
         data = load_yaml_safe(contract_path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError, UnsafeYamlError) as exc:
+    except Exception as exc:  # noqa: BLE001 - one bad neighbour never stops a command
+        # PyYAML lets more out than ``YAMLError``: a ``ValueError`` for the date 2025-02-30, a
+        # ``KeyError`` for ``!!bool maybe``.
         return None, str(exc)
     if not isinstance(data, Mapping):
         return None, "not a mapping"
@@ -198,11 +198,15 @@ def discover_upstream_products(
     *,
     extra_paths: Optional[Iterable[Path]] = None,
     max_depth: int = 4,
+    unread: Optional[List[Path]] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """Walk *workspace_root* (+ env roots) and return ``{productId: contract}``.
 
     Duplicate productIds resolve last-write-wins — rare in practice, but
     the walk order is deterministic thanks to ``sorted(root.iterdir())``.
+
+    A contract that cannot be read is left out. ``unread`` takes its path, for
+    a caller whose answer would be wrong without it.
     """
     roots = collect_search_roots(workspace_root, extra_paths=extra_paths)
     if not roots:
@@ -214,6 +218,8 @@ def discover_upstream_products(
             data, reason = _read_discovered_contract(contract_path)
             if data is None:
                 _logger.debug("upstream: skipping %s (%s)", contract_path, reason)
+                if unread is not None and contract_path not in unread:
+                    unread.append(contract_path)  # once, when two roots hold it
                 continue
             contract_id = data.get("id")
             if not contract_id or not isinstance(contract_id, str):
