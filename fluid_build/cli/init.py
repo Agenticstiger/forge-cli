@@ -74,13 +74,10 @@ def _latest_fluid_version() -> str:
     Resolved lazily at call time so runtime schema updates (or test patches)
     are respected. Avoids the import-time-constant pattern that silently goes
     stale if ``BUNDLED_VERSIONS`` is repopulated.
-
-    The ``schema_manager`` import is function-local so the heavy ``jsonschema``
-    dependency stays off the ``fluid --help`` / ``build_parser()`` cold path.
     """
-    from fluid_build.schema_manager import FluidSchemaManager
+    from fluid_build._schema_versions import latest_bundled_version
 
-    return FluidSchemaManager.latest_bundled_version()
+    return latest_bundled_version()
 
 
 def require_place_for(folder: Path) -> None:

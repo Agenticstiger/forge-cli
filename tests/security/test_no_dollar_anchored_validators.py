@@ -1388,15 +1388,15 @@ _ACCEPTED: Dict[Tuple[str, str, str], str] = {
         r"^P(?!$)(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$",
     ): "returns a timedelta built from the captured numbers; every caller keeps that",
     (
+        "fluid_build/_schema_versions.py",
+        "bundled_versions",
+        r"^fluid-schema-(\d+\.\d+(?:\.\d+)?)\.json$",
+    ): "reads the version out of a bundled schema's file name",
+    (
         "fluid_build/build_runners/duckdb/runner.py",
         "_canonical_cursor_text",
         r"(?P<head>.*?)(?P<off>Z|[+-]\d{2}:?(?:\d{2})?)$",
     ): "rebuilds a cursor timestamp from its captured parts and refuses nothing",
-    (
-        "fluid_build/cli/version_cmd.py",
-        "_bundled_schema_versions",
-        r"^fluid-schema-(\d+\.\d+(?:\.\d+)?)\.json$",
-    ): "reads the version out of a bundled schema's file name",
     (
         "fluid_build/iac/providers/databricks.py",
         "_canonical_type",
@@ -1427,16 +1427,6 @@ _ACCEPTED: Dict[Tuple[str, str, str], str] = {
         "FluidSchemaManager._load_bundled_schemas",
         r"^fluid-schema-(\d+\.\d+(?:\.\d+)?)\.json$",
     ): "reads the version out of a bundled schema's file name",
-    (
-        "fluid_build/schema_manager.py",
-        "_discover_bundled_versions",
-        r"^fluid-schema-(\d+\.\d+(?:\.\d+)?)\.json$",
-    ): "reads the version out of a bundled schema's file name",
-    (
-        "fluid_build/schema_manager.py",
-        "_schema_version_sort_key",
-        r"^(\d+)\.(\d+)(?:\.(\d+))?(?:-(.+))?$",
-    ): "turns the captured numbers into a sort key",
     # Judgment calls, and a known gap left for a follow-up.
     (
         "fluid_build/providers/snowflake/util/names.py",

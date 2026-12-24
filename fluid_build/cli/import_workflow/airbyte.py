@@ -103,12 +103,11 @@ class AirbyteImporter(Importer):
             kind = primary.get("sourceName", "airbyte_source")
             connection_config = primary.get("connectionConfiguration") or {}
             product_id = f"bronze.airbyte_{source.replace('-', '_')}"
-            # The newest stable bundled schema, never a literal (one goes stale every release);
-            # imported here so jsonschema stays off the --help path.
-            from fluid_build.schema_manager import FluidSchemaManager
+            # The newest stable bundled schema, never a literal: one goes stale every release.
+            from fluid_build._schema_versions import latest_bundled_version
 
             contract = {
-                "fluidVersion": FluidSchemaManager.latest_bundled_version(),
+                "fluidVersion": latest_bundled_version(),
                 "kind": "DataProduct",
                 "id": product_id,
                 "name": f"Imported from Airbyte: {kind}",

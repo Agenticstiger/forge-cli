@@ -16,6 +16,8 @@
 - **`fluid init --dry-run` writes nothing, whatever the mode.** `--quickstart`, `--template`,
   `--blueprint` and `--discover` wrote their files, `--yes` ran AI mode, and `--dir` made its
   folder. Each prints what it would create.
+- `fluid product-new`, `fluid init --discover` and the dbt, Airbyte, Singer, Meltano and dlt importers
+  start faster: they no longer load the schema validator to read the newest schema version.
 
 ### Upgrade notes
 

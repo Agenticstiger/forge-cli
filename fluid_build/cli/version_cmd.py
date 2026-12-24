@@ -17,6 +17,7 @@ import platform
 import sys
 from typing import Any, Dict
 
+from fluid_build._schema_versions import BUNDLED_VERSIONS
 from fluid_build.cli.console import cprint, cprint_json
 from fluid_build.cli.forge_banner import compact_next_line
 
@@ -37,35 +38,9 @@ except ImportError:
 COMMAND = "version"
 
 
-def _bundled_schema_versions() -> list[str]:
-    """Discover bundled FLUID schema versions without importing ``jsonschema``.
-
-    ``register`` runs on every ``fluid --help`` / ``build_parser()`` so it must
-    not import :mod:`fluid_build.schema_manager` (which pulls the heavy
-    ``jsonschema`` dependency at module load). This mirrors the canonical
-    :func:`fluid_build.schema_manager._discover_bundled_versions` with a plain
-    directory glob — schema_manager remains the source of truth for the runtime
-    ``_gather_version_info`` path.
-    """
-    import re
-    from pathlib import Path
-
-    schemas_dir = Path(__file__).resolve().parent.parent / "schemas"
-    pattern = re.compile(r"^fluid-schema-(\d+\.\d+(?:\.\d+)?)\.json$")
-    versions: set[str] = set()
-    if schemas_dir.exists():
-        for schema_file in schemas_dir.glob("fluid-schema-*.json"):
-            match = pattern.match(schema_file.name)
-            if match:
-                versions.add(match.group(1))
-    if not versions:
-        versions.update(["0.7.1", "0.7.2", "0.7.3", "0.7.4"])
-    return sorted(versions, key=lambda v: tuple(int(p) for p in v.split(".")))
-
-
 def register(subparsers: argparse._SubParsersAction):
     """Register unified version command"""
-    supported_versions = ", ".join(_bundled_schema_versions())
+    supported_versions = ", ".join(BUNDLED_VERSIONS)
     p = subparsers.add_parser(
         COMMAND,
         help="Show version and system information",

@@ -35,7 +35,9 @@ from typing import (
 
 import yaml
 
+from . import _schema_versions
 from ._linear_patterns import linear_equivalent
+from ._schema_versions import SCHEMA_FILE_PATTERN
 from ._validation_issues import json_pointer, message_pointer
 from .errors import ValidationError as FluidValidationError
 from .severity import is_error
@@ -65,7 +67,6 @@ except ImportError as e:
 
 # Version constraints
 VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?(?:-(.+))?$")
-SCHEMA_FILE_PATTERN = re.compile(r"^fluid-schema-(\d+\.\d+(?:\.\d+)?)\.json$")
 SCHEMA_REPO_BASE = "https://raw.githubusercontent.com/open-data-protocol/fluid/main/schema"
 LOG = logging.getLogger(__name__)
 
@@ -620,30 +621,6 @@ def schema_validator(schema: Mapping[str, Any], default: Any = None) -> Any:
     return _end_anchored_validator(validator_class)(schema)
 
 
-def _schema_version_sort_key(version: str) -> tuple[int, int, int]:
-    match = VERSION_PATTERN.match(version)
-    if not match:
-        return (0, 0, 0)
-    major, minor, patch_str, _prerelease = match.groups()
-    return (int(major), int(minor), int(patch_str) if patch_str else 0)
-
-
-def _discover_bundled_versions() -> List[str]:
-    schemas_dir = Path(__file__).parent / "schemas"
-    versions = set()
-
-    if schemas_dir.exists():
-        for schema_file in schemas_dir.glob("fluid-schema-*.json"):
-            match = SCHEMA_FILE_PATTERN.match(schema_file.name)
-            if match:
-                versions.add(match.group(1))
-
-    if not versions:
-        versions.update(["0.7.1", "0.7.2", "0.7.3", "0.7.4"])
-
-    return sorted(versions, key=_schema_version_sort_key)
-
-
 @dataclass
 class SchemaVersion:
     """Represents a FLUID schema version with metadata."""
@@ -1000,38 +977,17 @@ class FluidSchemaManager:
     """
 
     # Bundled schema versions (embedded in package)
-    BUNDLED_VERSIONS = _discover_bundled_versions()
+    BUNDLED_VERSIONS = _schema_versions.BUNDLED_VERSIONS
 
-    # Preview / opt-in schema versions: bundled and fully validatable when a
-    # contract explicitly declares ``fluidVersion``, but deliberately EXCLUDED
-    # from ``latest_bundled_version`` so adding one never silently re-defaults
-    # untagged contracts (which would churn plan/bundle digests install-wide —
-    # RFC-streaming-extension §8). Graduate a version by removing it here.
-    #
-    # This mirrors Kubernetes' API-version lifecycle: an *alpha* version is
-    # served (validatable) but disabled-by-default behind a feature gate; it
-    # becomes the default only on promotion to stable/GA. Here PREVIEW_VERSIONS
-    # is the feature gate and removing an entry is the GA promotion.
-    # (0.7.5 was promoted to stable 2026-07-18: Redshift-Serverless/Kinesis
-    # bindingLocation fields + the vector/embeddings vectorConfig output port.
-    # 0.7.6 opened as the next preview, identical at open.)
-    # (0.7.6 was promoted to stable 2026-10-29, against the criteria #752 wrote
-    # down: packaging modes, engine flink, the continuous trigger,
-    # identity-keyed overlay merges, column masking and row filters, and the
-    # exporter fields. 0.7.7 opened as the next preview, identical at open.)
-    PREVIEW_VERSIONS: FrozenSet[str] = frozenset({"0.7.7"})
+    # The opt-in versions; ``_schema_versions`` says what one is and how it graduates.
+    PREVIEW_VERSIONS: FrozenSet[str] = _schema_versions.PREVIEW_VERSIONS
 
     @classmethod
     def latest_bundled_version(cls) -> str:
         """The newest STABLE bundled schema version — the default for untagged
         contracts. Preview versions (``PREVIEW_VERSIONS``) are opt-in only and
         excluded here so they never become the silent default."""
-        stable = [v for v in cls.BUNDLED_VERSIONS if v not in cls.PREVIEW_VERSIONS]
-        if stable:
-            return stable[-1]
-        if cls.BUNDLED_VERSIONS:
-            return cls.BUNDLED_VERSIONS[-1]
-        return "0.7.4"
+        return _schema_versions.newest_stable(cls.BUNDLED_VERSIONS, cls.PREVIEW_VERSIONS)
 
     @classmethod
     def latest_schema_path(cls) -> "Path":

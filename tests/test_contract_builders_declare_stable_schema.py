@@ -25,6 +25,7 @@ from typing import Iterator
 
 import pytest
 
+from fluid_build import _schema_versions
 from fluid_build.schema_manager import FluidSchemaManager
 
 LOG = logging.getLogger("test.contract_builders_declare_stable_schema")
@@ -38,6 +39,7 @@ PINNED = "0.7.4"
 def pinned(monkeypatch: pytest.MonkeyPatch) -> str:
     assert PINNED in FluidSchemaManager.BUNDLED_VERSIONS
     monkeypatch.setattr(FluidSchemaManager, "latest_bundled_version", classmethod(lambda c: PINNED))
+    monkeypatch.setattr(_schema_versions, "latest_bundled_version", lambda: PINNED)
     return PINNED
 
 

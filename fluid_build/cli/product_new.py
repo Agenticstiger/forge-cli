@@ -23,9 +23,7 @@ def register(subparsers: argparse._SubParsersAction):
 
 
 #: The skeleton ``run`` writes. Its ``fluidVersion`` is stamped there, from the
-#: newest stable bundled schema: a literal goes stale every release, and this
-#: module-level dict cannot read the schema at import time without dragging
-#: jsonschema onto the --help path.
+#: newest stable bundled schema: a literal goes stale every release.
 SAMPLE = {
     "kind": "DataProduct",
     "id": "gold.customer360_v1",
@@ -69,10 +67,10 @@ def run(args, logger: logging.Logger) -> int:
         pid = args.id
         base = os.path.join(args.out_dir, pid.replace(".", "_"))
         os.makedirs(base, exist_ok=True)
-        from fluid_build.schema_manager import FluidSchemaManager
+        from fluid_build._schema_versions import latest_bundled_version
 
         contract = {
-            "fluidVersion": FluidSchemaManager.latest_bundled_version(),
+            "fluidVersion": latest_bundled_version(),
             **SAMPLE,
             "id": pid,
             "name": pid.split(".")[-1],
