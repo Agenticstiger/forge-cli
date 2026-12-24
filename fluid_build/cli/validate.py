@@ -208,10 +208,9 @@ Examples:
         metavar="PATH",
         default=None,
         help=(
-            "Write a structured JSON report to PATH. Format: "
-            "{bundleDigest, input, strict, status, summary, issues[]}. "
-            "Applies to .tgz bundles and (when set) routes single-contract "
-            "validation through the same pluggable validator registry."
+            "Write a JSON report to PATH: {input, strict, status, summary, issues[]}, with "
+            "bundleDigest for a .tgz bundle, and for a contract or a workspace also what "
+            "--format json prints."
         ),
     )
     p.add_argument(
@@ -227,12 +226,7 @@ Examples:
         "--probe",
         action="store_true",
         default=False,
-        help=(
-            "NEW in v0.7.3: Extend validation with live external probes for "
-            "acquisition contracts (secret resolution, source connectivity, "
-            "image-signature presence, source schema fingerprint vs baseline). "
-            "Off by default; pure schema validation otherwise."
-        ),
+        help="Refused: no probe ever ran. The error names the commands that check live.",
     )
 
     p.set_defaults(cmd=COMMAND, func=run)
@@ -271,6 +265,7 @@ def run(args, logger: logging.Logger) -> int:
 
         # --format sarif: stdout holds the SARIF log and nothing else.
         _refuse_sarif_with_schema_listing(args)
+        _refuse_probe(args)
 
         # Handle cache clearing
         if args.clear_cache:
@@ -320,9 +315,7 @@ def run(args, logger: logging.Logger) -> int:
 
         # F1: validate the ``--report`` write target when set.
         if getattr(args, "report", None):
-            args.report = str(
-                validate_cli_path(args.report, mode="write", must_exist=False, file_type="report")
-            )
+            args.report = _checked_report_path(args.report, args.contract)
 
         # ── Bundle (.tgz) validation — 11-stage pipeline stage 2 ─────────
         # Detect a .tgz / .tar.gz input and dispatch to the extension-routed
@@ -414,6 +407,7 @@ def run(args, logger: logging.Logger) -> int:
     except CLIError as e:
         duration = time.time() - start_time
         log_operation_failure(logger, "validate_contract", error=e.event, duration=duration)
+        _report_stopped_run(e, args)
         if getattr(args, "format", None) == "sarif":
             return _sarif_failure(e, args)
 
@@ -470,9 +464,28 @@ def run(args, logger: logging.Logger) -> int:
         return e.exit_code
     except Exception as e:
         error = CLIError(1, "cli_unhandled_exception", {"error": str(e)})
+        _report_stopped_run(error, args)
         if getattr(args, "format", None) == "sarif":
             return _sarif_failure(error, args)
         raise error
+
+
+def _checked_report_path(path: str, contract: Any = None) -> str:
+    """The ``--report`` target, as a path this command may write: never ``contract``, the file
+    the run reads, nor another contract that is there."""
+    from fluid_build.cli.security import validate_cli_path
+
+    target = Path(validate_cli_path(path, mode="write", must_exist=False, file_type="report"))
+    if target.exists() and (
+        (contract and Path(contract).exists() and target.samefile(contract))
+        or target.name.lower().endswith((".fluid.yaml", ".fluid.yml", ".fluid.json"))
+    ):
+        raise CLIError(
+            1,
+            "validate_report_is_contract",
+            {"error": f"--report {path} is a contract, and the report would replace it"},
+        )
+    return str(target)
 
 
 def _load_with_overlay_warnings(
@@ -3700,6 +3713,8 @@ def _output_results(
             product=product if isinstance(product, str) else None,
             environment=getattr(args, "env", None) or None,
         )
+    if isinstance(getattr(args, "report", None), str):
+        _write_result_report(args, args.contract, [result], _json_document(result, args, report))
     if args.format == "sarif":
         return _output_sarif_results(result, args, report)
     if args.format == "json":
@@ -3719,6 +3734,25 @@ def _sarif_failure(error: CLIError, args: Any) -> int:
     console_error(f"Validation error: {error.event}")
     _cli_error_sarif(error, args)
     return error.exit_code
+
+
+def _refuse_probe(args: Any) -> None:
+    """``--probe`` was parsed and never read, so a run with it reported a contract valid whose
+    secrets and source nobody had looked at."""
+    if getattr(args, "probe", False) is not True:
+        return
+    raise CLIError(
+        1,
+        "validate_probe_unsupported",
+        {
+            "error": (
+                "--probe is refused, because fluid validate reads the contract only and never "
+                "ran a probe. Leave it out, and check live with: fluid secrets check <contract> "
+                "--resolve (whether each secret exists), fluid doctor --contract <contract> "
+                "--operation apply --live (the identity and the state backend)"
+            )
+        },
+    )
 
 
 def _refuse_sarif_with_schema_listing(args: Any) -> None:
@@ -3870,10 +3904,14 @@ def _cprint_literal(line: str) -> None:
 
 
 def _output_json_results(result: ValidationResult, args, report: Any = None) -> int:
-    """Output results in JSON format; with ``report`` (``--diagnostics``), its
-    ``diagnostics`` block too, after everything the document always had."""
-    import json
+    """Output results in JSON format (:func:`_json_document`)."""
+    _cprint_json(json.dumps(_json_document(result, args, report), indent=2))
+    return _exit_code(result, args)
 
+
+def _json_document(result: ValidationResult, args: Any, report: Any = None) -> Dict[str, Any]:
+    """What ``--format json`` prints of one result; with ``report`` (``--diagnostics``), its
+    ``diagnostics`` block too, after everything the document always had."""
     output: Dict[str, Any] = {"valid": result.is_valid}
     fragment = _fragment_kind(args)
     if fragment is not None:
@@ -3901,9 +3939,66 @@ def _output_json_results(result: ValidationResult, args, report: Any = None) -> 
     output["validation_time"] = result.validation_time
     if report is not None:
         output["diagnostics"] = report.to_dict()
+    return output
 
-    _cprint_json(json.dumps(output, indent=2))
-    return _exit_code(result, args)
+
+def _write_result_report(
+    args: Any, checked: Any, results: Sequence[ValidationResult], document: Mapping[str, Any]
+) -> None:
+    """``--report``: the keys a bundle's report has, then ``document``. A workspace's issues
+    are those of its products, each with the product's name."""
+    from fluid_build.util.masked_values import mask_emitted
+
+    counts = {
+        "error": sum(len(result.errors) for result in results),
+        "warning": sum(len(result.warnings) for result in results),
+        "info": sum(len(result.notes) for result in results),
+    }
+    payload = {
+        "input": str(checked),
+        "strict": bool(args.strict),
+        "status": "fail" if any(_exit_code(result, args) for result in results) else "pass",
+        "summary": {"total": sum(counts.values()), **counts},
+        "issues": [
+            {"product": product["name"], **issue}
+            for product in document.get("products", [])
+            for issue in product.get("issues", [])
+        ],
+        **document,
+    }
+    write_report(args.report, json.dumps(mask_emitted(payload), indent=2) + "\n", atomic=True)
+
+
+def _report_stopped_run(error: CLIError, args: Any) -> None:
+    """``--report`` of a run that ended before it had a result: the failure, so that a report
+    of an earlier run does not stand for this one."""
+    if not isinstance(getattr(args, "report", None), str):
+        return
+    result = _stopped_result(error)
+    try:
+        args.report = _checked_report_path(args.report, args.contract)
+        checked = args.contract or Path.cwd()
+        _write_result_report(args, checked, [result], _json_document(result, args))
+    except Exception as exc:  # noqa: BLE001 - the run already fails with the error it stopped on
+        warn(logging.getLogger(__name__), f"--report was not written ({type(exc).__name__})")
+
+
+def _stopped_result(error: Exception) -> ValidationResult:
+    """A result whose one error says why a contract was not checked."""
+    import fluid_build.cli.validate as _self
+
+    result = _self.ValidationResult(is_valid=False)
+    event = getattr(error, "event", "")
+    result.add_error(
+        _product_failure(error),
+        event=event if event in _STOPPED_EVENTS else "contract_load_failed",
+        pointer="",
+    )
+    return result
+
+
+#: Why a contract was not checked, for the reasons that are not a failure to load it.
+_STOPPED_EVENTS = frozenset({"contract_version_unsupported", "contract_file_not_found"})
 
 
 def _output_text_results(result: ValidationResult, args, logger: logging.Logger) -> int:
@@ -4168,65 +4263,144 @@ def _try_workspace_validate(
     if not products:
         return None
     _refuse_diagnostics_scope(args, "a workspace of products")
+    _refuse_show_schema_scope(args)
 
     ws = load_workspace_config(ws_root)
     ws_name = ws.name or ws_root.name
+    if isinstance(getattr(args, "report", None), str):
+        args.report = _checked_report_path(args.report)
+    as_json = getattr(args, "format", "text") == "json"
+    quiet = getattr(args, "quiet", False) is True
+    if not as_json and not quiet:
+        cprint(
+            f"\nValidating {len(products)} product{'s' if len(products) != 1 else ''} "
+            f"in workspace '{ws_name}'...\n"
+        )
 
-    cprint(
-        f"\nValidating {len(products)} product{'s' if len(products) != 1 else ''} "
-        f"in workspace '{ws_name}'...\n"
-    )
-
-    passed = 0
+    results: list[ValidationResult] = []
+    documents: list[Dict[str, Any]] = []
     failed = 0
     for product in products:
-        try:
-            contract, overlay_warnings, locate, _ = _load_with_overlay_warnings(
-                str(product.contract_path), getattr(args, "env", None), logger
-            )
-            result = schema_manager.validate_contract(
-                contract,
-                offline_only=getattr(args, "offline", False),
-                locate=locate,
-            )
-            if _report_workspace_product(product, result, overlay_warnings, args.strict):
-                passed += 1
-            else:
-                failed += 1
-        except Exception as exc:  # noqa: BLE001
-            _cprint_literal(f"  ❌ {product.name:<20} load error: {exc}")
-            failed += 1
+        result = _check_workspace_product(product, args, schema_manager, logger)
+        failed += _exit_code(result, args)
+        if not as_json and (not quiet or _shown_under_quiet(result, args)):
+            _report_workspace_product(product, result, args)
+        results.append(result)
+        documents.append(
+            {
+                "name": product.name,
+                "contract": str(product.contract_path),
+                **_json_document(result, args),
+            }
+        )
 
+    document = {
+        "workspace": ws_name,
+        "valid": all(result.is_valid for result in results),
+        "products": documents,
+    }
+    if isinstance(getattr(args, "report", None), str):
+        _write_result_report(args, ws_root, results, document)
+    if as_json:
+        _cprint_json(json.dumps(document, indent=2))
+    elif not quiet:
+        _print_workspace_total(len(products), failed)
+    return 1 if failed else 0
+
+
+def _refuse_show_schema_scope(args: Any) -> None:
+    """``--show-schema`` over a workspace, whose products may each have another schema."""
+    if getattr(args, "show_schema", False) is not True:
+        return
+    raise CLIError(
+        1,
+        "validate_show_schema_scope",
+        {
+            "error": (
+                "--show-schema shows the schema of one contract, and this run validates a "
+                "workspace of products: run fluid validate <contract.fluid.yaml> --show-schema"
+            )
+        },
+    )
+
+
+def _print_workspace_total(products: int, failed: int) -> None:
+    passed = products - failed
     cprint("")
     if failed:
         cprint(f"Result: {passed} passed, {failed} failed")
-        return 1
-    cprint(f"All {passed} product{'s' if passed != 1 else ''} valid.")
-    return 0
+    else:
+        cprint(f"All {passed} product{'s' if passed != 1 else ''} valid.")
 
 
-def _report_workspace_product(
-    product: Any, result: ValidationResult, overlay_warnings: list[str], strict: bool
-) -> bool:
-    """Print one workspace product's line, and whether it passed.
+def _check_workspace_product(
+    product: Any, args: Any, schema_manager: FluidSchemaManager, logger: logging.Logger
+) -> ValidationResult:
+    """One product's result. A contract that cannot be loaded, or whose version the flags
+    refuse, is a result with that error."""
+    try:
+        contract, overlay_warnings, locate, _ = _load_with_overlay_warnings(
+            str(product.contract_path), getattr(args, "env", None), logger
+        )
+        version, _selected = _determine_target_version(contract, args, schema_manager, logger)
+        _validate_version_constraints(version, args, logger)
+        result = schema_manager.validate_contract(
+            contract,
+            schema_version=version,
+            offline_only=getattr(args, "offline", False),
+            locate=locate,
+        )
+    except Exception as exc:  # noqa: BLE001 - one product's failure is its result
+        return _stopped_result(exc)
+    _add_overlay_warnings(result, contract, overlay_warnings)
+    return result
 
-    ``--strict`` fails a product on an overlay patch that lands on another
-    entry; its other warnings are not reported here.
-    """
+
+def _product_failure(exc: Exception) -> str:
+    """Why a product was not checked, in one line."""
+    context = getattr(exc, "context", None) or {}
+    if getattr(exc, "event", "") == "contract_version_unsupported":
+        return str(context["message"])
+    flag = {
+        "version_below_minimum": "--min-version",
+        "version_above_maximum": "--max-version",
+    }.get(getattr(exc, "event", ""))
+    if flag:
+        return f"schema version {context['version']} is not {flag} {context['constraint']}"
+    return f"load error: {context.get('error') or context.get('message') or exc}"
+
+
+def _shown_under_quiet(result: ValidationResult, args: Any) -> bool:
+    """A product that fails, and as for one contract (:func:`_print_quiet_overlay_warnings`) one
+    with an overlay warning."""
+    events = (event for event, _pointer, _fix in result.issue_meta.values())
+    return bool(_exit_code(result, args)) or any(e.startswith("contract_overlay") for e in events)
+
+
+#: How many errors and warnings of one product the workspace listing shows.
+_SHOWN_PER_PRODUCT = 3
+
+
+def _report_workspace_product(product: Any, result: ValidationResult, args: Any) -> None:
+    """Print one workspace product's line, with its first errors and warnings."""
+    fails = _exit_code(result, args)
     if not result.is_valid:
         cprint(f"  ❌ {product.name:<20} {len(result.errors)} error(s)")
-        for err in result.errors[:3]:
-            _cprint_literal(f"     {err}")
-    elif overlay_warnings and strict:
+    elif fails:
         cprint(
-            f"  ❌ {product.name:<20} {len(overlay_warnings)} overlay warning(s), "
+            f"  ❌ {product.name:<20} {len(result.warnings)} warning(s), "
             "treated as errors (--strict)"
         )
     else:
         cprint(f"  ✅ {product.name:<20} valid ({product.fluid_version or '?'})")
-    for warning in overlay_warnings:
-        _cprint_literal(f"     ⚠️  {warning}")
-    return result.is_valid and not (overlay_warnings and strict)
+    for mark, findings in (("", result.errors), ("⚠️  ", result.warnings)):
+        for finding in findings[:_SHOWN_PER_PRODUCT]:
+            _cprint_literal(f"     {mark}{finding}")
+        if len(findings) > _SHOWN_PER_PRODUCT:
+            _cprint_literal(
+                f"     {mark}and {len(findings) - _SHOWN_PER_PRODUCT} more: "
+                f"fluid validate {product.contract_path}"
+            )
 
 
 # ---------------------------------------------------------------------------

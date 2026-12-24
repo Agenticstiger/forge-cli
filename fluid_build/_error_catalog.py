@@ -370,6 +370,23 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ["Validate the contract that uses the fragment: fluid validate contract.fluid.yaml"],
         None,
     ),
+    "validate_probe_unsupported": (
+        [
+            "Leave --probe out: fluid validate reads the contract only",
+            "Check that each secret exists with fluid secrets check <contract> --resolve",
+            "Check the identity and the state backend with fluid doctor --contract <contract> "
+            + "--operation apply --live",
+        ],
+        "validate",
+    ),
+    "validate_report_is_contract": (
+        ["Give --report a file of its own, such as runtime/validate-report.json"],
+        "validate",
+    ),
+    "validate_show_schema_scope": (
+        ["Name one contract: fluid validate <contract.fluid.yaml> --show-schema"],
+        "validate",
+    ),
     "diagnostics_scope_unsupported": (
         [
             (

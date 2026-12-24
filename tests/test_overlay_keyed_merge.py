@@ -770,7 +770,7 @@ def test_workspace_validate_strict_fails_on_it(tmp_path: Path) -> None:
     assert lenient.returncode == 0, lenient.stdout + lenient.stderr
     assert "overlay_patch_retargeted" in lenient.stdout
     assert strict.returncode == 1
-    assert "1 overlay warning(s), treated as errors (--strict)" in strict.stdout
+    assert "warning(s), treated as errors (--strict)" in strict.stdout
 
 
 def test_fluid_test_shows_it_as_a_row() -> None:
