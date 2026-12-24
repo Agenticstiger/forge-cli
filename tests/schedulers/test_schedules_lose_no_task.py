@@ -439,3 +439,43 @@ def test_a_contract_that_schedules_other_work_keeps_its_schedule(
 
 def test_an_engine_of_none_asks_for_no_schedule_and_has_no_warning() -> None:
     assert _warnings(_contract(providerActions=ACTIONS, orchestration={"engine": "none"})) == []
+
+
+# ── A section that names no tasks beside builds ─────────────────────────
+
+
+@ENGINES
+@pytest.mark.parametrize("tasks", [{}, {"tasks": []}, {"tasks": None}])
+def test_builds_beside_a_section_without_tasks_are_refused_by_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    engine: str,
+    tasks: Dict[str, Any],
+) -> None:
+    """The file was empty, and the command exited 0 with a warning that named no build."""
+    builds = [
+        _build("load"),
+        _build("nightly", {"type": "schedule", "cron": "0 3 * * *"}),
+        _build("by_hand", {"type": "manual"}),
+    ]
+    section = {"engine": engine, "schedule": "0 5 * * *", **tasks}
+    contract = _contract(orchestration=section, builds=builds)
+
+    with caplog.at_level(logging.ERROR):
+        assert _generate(tmp_path, monkeypatch, contract) == 1
+
+    assert "these builds would not run: load, nightly." in caplog.text
+    assert "--scheduler airflow" in caplog.text and "--build-id" in caplog.text
+    assert not (tmp_path / "out").exists()
+    (warning,) = _warnings(contract)
+    assert warning.startswith("orchestration.tasks:") and "load, nightly" in warning
+    with pytest.raises(ValueError, match="load, nightly"):
+        get_scheduler(engine).generate(contract)
+
+
+@ENGINES
+def test_a_build_that_nothing_schedules_is_not_left_out(engine: str) -> None:
+    builds = [_build("by_hand", {"type": "manual"}), _build("always_on", {"type": "continuous"})]
+
+    assert _warnings(_contract(orchestration={"engine": engine}, builds=builds)) == []

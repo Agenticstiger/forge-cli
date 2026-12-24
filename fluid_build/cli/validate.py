@@ -2873,9 +2873,11 @@ def _check_orchestration_tasks(
     orchestration = contract.get("orchestration")
     tasks = orchestration.get("tasks") if isinstance(orchestration, Mapping) else None
     unscheduled = bool(orchestration) and bool(contract.get("providerActions"))
-    if not tasks and not unscheduled:
-        return
     engine = orchestration.get("engine") if isinstance(orchestration, Mapping) else None
+    # Dagster and Prefect make nothing of a build, so a section with no tasks leaves it out.
+    leaves_out = engine in ("dagster", "prefect") and bool(contract.get("builds"))
+    if not tasks and not unscheduled and not leaves_out:
+        return
     if engine is not None and not isinstance(engine, str):
         return  # the schema's finding; there is no scheduler to ask
     try:

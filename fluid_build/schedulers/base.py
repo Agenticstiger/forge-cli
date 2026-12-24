@@ -17,6 +17,11 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.engines.base import Severity, ValidationIssue
+from fluid_build.util.contract import (
+    get_builds,
+    is_unscheduled_build,
+    unscheduled_trigger_type,
+)
 
 # ---------------------------------------------------------------------------
 # Supporting types
@@ -169,6 +174,38 @@ class ProviderActionsOnly:
             "--build-id <build>` for the build that does the work."
         )
 
+    def builds_left_out(self, contract: Dict[str, Any]) -> str:
+        """Why the engine refuses an ``orchestration`` section that names no tasks beside builds
+        somebody has to schedule, naming each, or ``""``. It makes nothing of a build, so the file
+        was empty, and the command succeeded. The Airflow renderer refuses that section itself."""
+        section = contract.get("orchestration")
+        if self.operations is None or not isinstance(section, dict) or section.get("tasks"):
+            return ""
+        builds = [
+            str(build.get("id") or build.get("name") or f"#{index + 1}")
+            for index, build in enumerate(get_builds(contract))
+            if isinstance(build, dict)
+            and not (is_unscheduled_build(build) or unscheduled_trigger_type(build))
+        ]
+        if not section or not builds:
+            return ""
+        return (
+            f"The orchestration section names no tasks, and these builds would not run: "
+            f"{', '.join(builds)}. The {self.engine} scheduler makes no {self.units} of builds, so "
+            f"the {self.artifact} would be empty and still run green. Give each build a cron "
+            "trigger (execution.trigger) and generate for Airflow (--scheduler airflow), or have "
+            f"{self.engine} run `fluid apply --mode amend-and-build --build-id <build>` for each."
+        )
+
+    def section_issues(self, contract: Dict[str, Any]) -> List[ValidationIssue]:
+        """:meth:`builds_left_out` as an error, for :meth:`ScheduleEngine.validate`."""
+        reason = self.builds_left_out(contract)
+        if not reason:
+            return []
+        return [
+            ValidationIssue(message=reason, severity=Severity.ERROR, field="orchestration.tasks")
+        ]
+
     def issues(self, tasks: List[Any], provider: Any = None) -> List[ValidationIssue]:
         """An error for each refused task, for :meth:`ScheduleEngine.validate`."""
         return [
@@ -191,8 +228,9 @@ class ProviderActionsOnly:
         """A message for each refused task, for :meth:`ScheduleEngine.render_refusals`."""
         orchestration = contract.get("orchestration")
         tasks = orchestration.get("tasks") if isinstance(orchestration, dict) else None
-        if not isinstance(tasks, list):
-            return []
+        if not isinstance(tasks, list) or not tasks:
+            reason = self.builds_left_out(contract)
+            return [f"orchestration.tasks: {reason}"] if reason else []
         return [
             f"orchestration.tasks[{index}].type: {self.reason(task_id, kind)} "
             "Until then `fluid generate schedule` refuses this contract."

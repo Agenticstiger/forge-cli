@@ -105,6 +105,8 @@ class DagsterScheduler(ScheduleEngine):
 
         provider = str(provider or contract.get("provider") or "")
         provider_config = dict(provider_config or {})
+        if not tasks and _TASK_RULE.builds_left_out(contract):
+            raise ValueError(_TASK_RULE.builds_left_out(contract))
         _TASK_RULE.refuse(tasks)
         _TASK_RULE.refuse_without_code(
             tasks, provider, allow=bool(provider_config.pop("allow_unmapped", False))
@@ -156,6 +158,7 @@ class DagsterScheduler(ScheduleEngine):
                 )
             )
 
+        issues.extend(_TASK_RULE.section_issues(contract))
         issues.extend(_TASK_RULE.issues(tasks or [], contract.get("provider")))
         tasks = [t for t in (tasks or []) if isinstance(t, dict)]
 

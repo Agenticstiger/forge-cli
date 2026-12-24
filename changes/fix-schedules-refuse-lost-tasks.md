@@ -10,8 +10,11 @@
   `True`. A BigQuery query without `params.query` ran `SELECT 1`, and a dataset without
   `params.dataset_id` was created as `unknown_dataset`. Each such task is refused now by its id
   and its action, and the command exits 1.
-- **`fluid validate` warns about both** when `orchestration.engine` is `dagster` or `prefect`
-  and the tasks are written in the contract.
+- **A Dagster or Prefect file is no longer empty beside builds.** For an `orchestration`
+  section that names no tasks, both engines wrote a file with nothing in it, and the command
+  exited 0. It now exits 1 and names each build that would not run.
+- **`fluid validate` warns about all three** when `orchestration.engine` is `dagster` or
+  `prefect` and the tasks are written in the contract.
 - **A dbt build is no longer scheduled as a query without SQL.** For a contract with `builds`
   and no `orchestration` section, `fluid generate schedule` gave a build with `engine: dbt` an
   SQL action. It is a dbt action now, and each engine refuses it by name. For Airflow the
@@ -47,5 +50,10 @@
   `providerActions` and schedules nothing else, also beside builds that get no DAG (manual,
   event or continuous ones), where they exited 0 with "No build needs a DAG". Write the work as
   `orchestration.tasks`; the rules above hold for those tasks too.
-- Two more commands stop for these contracts: `fluid generate artifacts` when it writes the
-  schedule, and `fluid validate --strict`, which counts the new warnings as failures.
+- Both engines also exit 1 for an `orchestration` section that names no tasks beside builds.
+  Give each build a cron trigger and generate for Airflow, or have Dagster or Prefect run
+  `fluid apply --mode amend-and-build --build-id <build>` for each.
+- Two more commands stop for these contracts. `fluid generate artifacts` fails when it writes
+  the schedule, and `fluid validate --strict` counts the new warnings as failures. Take one of
+  the ways above, or, if your own scheduler runs the work, set `orchestration.engine: none`:
+  neither command then asks for a schedule.
