@@ -157,7 +157,9 @@ def _unreachable(
 
 
 async def _errors(server: OutputPortMcpServer, *calls: Any) -> List[Any]:
-    """The ``error`` of each call's result, or ``None`` for a call that was served."""
+    """The ``error`` of each call's result, or ``None`` for a call that was served. An answer that
+    is not JSON is a refusal of the MCP SDK, which may check the arguments against the tool's
+    schema before the port sees them: its text."""
     seen: List[Any] = []
     async with open_inmemory_session(
         server.server, **self_attesting_client_kwargs("circuit", "1.0.0", model="circuit-driver")
@@ -165,8 +167,11 @@ async def _errors(server: OutputPortMcpServer, *calls: Any) -> List[Any]:
         for call in calls:
             tool, arguments = call if isinstance(call, tuple) else (call, {})
             result = await client.call_tool(tool, arguments)
-            body = json.loads("".join(getattr(b, "text", "") for b in result.content))
-            seen.append(body.get("error"))
+            text = "".join(getattr(b, "text", "") for b in result.content)
+            try:
+                seen.append(json.loads(text).get("error"))
+            except json.JSONDecodeError:
+                seen.append(text)
     return seen
 
 
@@ -255,7 +260,8 @@ async def test_a_limit_json_reads_as_infinity_is_clamped(server, tool):
     """``1e999`` is valid JSON and ``int()`` of it raises ``OverflowError``."""
     limit = {"limit": float("inf")}
     arguments = limit if tool == "sample" else {**limit, "measures": ["no_such_measure"]}
-    assert "OverflowError" not in await _errors(server, *[(tool, arguments)] * 3)
+    errors = await _errors(server, *[(tool, arguments)] * 3)
+    assert not any("OverflowError" in str(error) for error in errors)
     assert not server.state._circuit._failures
 
 
