@@ -59,6 +59,50 @@ All PRs to `main` must pass these checks before merge:
 
 PRs also require at least **1 approving review** from a [CODEOWNER](https://github.com/Agenticstiger/forge-cli/blob/main/.github/CODEOWNERS).
 
+#### Dependency versions in CI
+
+A job of a pull request, a push or a merge group that installs the project takes the versions that
+`requirements/ci-constraints.txt` records, so a new release of a dependency changes nothing there
+until a pull request moves that file. A job takes them with
+`- uses: ./.github/actions/ci-constraints` before its install, and `tests/test_ci_constraints.py`
+fails on one that does not. Some installs have their own versions: the hash-locked files under
+`requirements/`, the legs that exist to install something else (named in that test), the Lakekeeper
+job, the Security Scan job, and the dry run of `release.yml`, which installs what a release does.
+A new release can also still reach a pull request through what is not an install under that file:
+the dependency budget's resolution (`dep-budget.yml`), the `:latest` emulator images of
+`iac-tests.yml` (LocalStack and the GCP ones), and the one source build of the `credential-pairing`
+job.
+
+`ci.yml` also runs once a day, and there the recorded versions do not apply: jobs without a
+hash-locked file take the newest releases the ranges in `pyproject.toml` allow. A manual run can ask
+for the same (`newest`). The scheduled runs of `iac-tests.yml`, `integration.yml` and
+`integration-emulated-heavy.yml` take the newest too. A red daily run means a release broke
+something that `pip install data-product-forge` now gets. GitHub mails it to whoever last changed
+the `cron` line. It does not gate a release: `release.yml` reads the push run of the commit, else
+the merge queue's, else a manual one.
+
+Move the recorded versions, and commit the result:
+
+```bash
+scripts/ci/compile_requirements.sh ci-constraints                             # after a change to pyproject.toml
+scripts/ci/compile_requirements.sh ci-constraints --upgrade                   # everything
+scripts/ci/compile_requirements.sh ci-constraints --upgrade-package litellm   # one package
+```
+
+Add `--exclude-newer YYYY-MM-DD`, a date a week back, to leave out the newest releases. A pull
+request that moves litellm runs `tests/test_litellm_endpoint_names.py` against it.
+
+A pull request that moves a requirement in `pyproject.toml` past the recorded version, as a
+Dependabot one does for an exact pin (black, deptry, opendp and the like), fails in Lint & Format.
+Run the first command above on its branch.
+
+The Security Scan job takes no constraints, so `pip-audit` sees a fixed release as soon as it is
+out. To move the other jobs off a release with an advisory, use `--upgrade-package`.
+
+Dependabot does not rebuild `ci-constraints.txt`, `ci-security.txt` or
+`ci-credential-pairing.txt`. The daily run fails when one of them has not changed for more than 45
+days, and a maintainer then moves it with the same script. Moving one package resets that count.
+
 #### Merge queue
 
 A merge queue tests each queued pull request once, against the queue's tip, instead of asking every

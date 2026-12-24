@@ -106,8 +106,10 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements/ci-tools.txt
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install CI tools (hash-locked)
-        run: python -m pip install --require-hashes -r requirements/ci-tools.txt
+        run: PIP_CONSTRAINT='' python -m pip install --require-hashes -r requirements/ci-tools.txt
 
       # Sanity check: the environment scopes WHICH secret the lane can read;
       # what gates un-reviewed PR code is the `ci:integration-emulated` label,

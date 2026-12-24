@@ -19,9 +19,35 @@
 # Arguments after the Python version are compiled before the .in file: a lock
 # for a job that installs the project itself names pyproject.toml and the
 # extras the job needs, so the project's own dependencies are locked too.
+#
+# ci-constraints is not a lock a job installs: the pull-request jobs pass it to pip as
+# PIP_CONSTRAINT, so it has no hashes. A run keeps the versions the file already
+# records; --upgrade moves them all and --upgrade-package NAME moves one:
+#
+#   scripts/ci/compile_requirements.sh ci-constraints --upgrade-package litellm
+#
+# --upgrade, --upgrade-package NAME and --exclude-newer DATE go on to uv.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+targets=()
+uv_options=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --upgrade) uv_options+=("$1") ;;
+    --upgrade-package | --exclude-newer)
+      uv_options+=("$1" "$2")
+      shift
+      ;;
+    -*)
+      echo "unknown option: $1" >&2
+      exit 2
+      ;;
+    *) targets+=("$1") ;;
+  esac
+  shift
+done
 
 compile_one() {
   local name="$1" python_version="$2"
@@ -30,6 +56,7 @@ compile_one() {
   if [ -f "requirements/${name}.overrides" ]; then
     extra+=(--override "requirements/${name}.overrides")
   fi
+  extra+=(${uv_options[@]+"${uv_options[@]}"})
   uv pip compile "$@" "requirements/${name}.in" \
     --universal \
     --generate-hashes \
@@ -38,9 +65,8 @@ compile_one() {
     --output-file "requirements/${name}.txt"
 }
 
-targets=("$@")
 if [ "${#targets[@]}" -eq 0 ]; then
-  targets=(ci-tools ci-security ci-typecheck ci-credential-pairing verify-image singer-tap release-tools release-image)
+  targets=(ci-tools ci-security ci-typecheck ci-credential-pairing ci-constraints verify-image singer-tap release-tools release-image)
 fi
 
 for target in "${targets[@]}"; do
@@ -51,6 +77,17 @@ for target in "${targets[@]}"; do
     ci-credential-pairing)
       compile_one "${target}" 3.12 pyproject.toml \
         --extra dev --extra local --extra snowflake --extra databricks --extra test-emulators
+      ;;
+    ci-constraints)
+      uv pip compile pyproject.toml requirements/ci-constraints.in \
+        --extra dev --extra local --extra test-emulators --extra test-emulators-heavy \
+        --extra privacy --extra audit --extra profile --extra postgres --extra aws --extra gcp \
+        --extra snowflake --extra databricks --extra litellm --extra mcp --extra lineage --extra kafka \
+        --override requirements/ci-constraints.overrides \
+        --universal \
+        --python-version 3.10 \
+        ${uv_options[@]+"${uv_options[@]}"} \
+        --output-file requirements/ci-constraints.txt
       ;;
     *)
       echo "unknown lock file: ${target}" >&2
