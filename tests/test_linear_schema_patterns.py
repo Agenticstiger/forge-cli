@@ -59,18 +59,56 @@ pytestmark = [pytest.mark.unit]
 _SCHEMAS = Path(fluid_build.__file__).parent / "schemas"
 _EXAMPLES = int(os.environ.get("FLUID_TEST_PATTERN_EXAMPLES") or 20000)
 
+#: What Python's ``(?i)`` also matches as i, k and s: two dotted and dotless i's, the Kelvin
+#: sign and the long s. ``A-Za-z`` takes all four under ``(?i)`` too.
+_ALSO_MATCHED = {"i": "\u0130\u0131", "k": "\u212a", "s": "\u017f"}
+
+#: One token of a column type pattern: a character escape, a set, or one character.
+_TOKEN = re.compile(r"\\x[0-9a-f]{2}|\\.|\[(?:\\.|[^\]\\])*\]|.", re.S)
+
+
+def _without_the_flag(pattern: str) -> str:
+    """``pattern`` with ``(?i)`` written out, which ECMA-262 does not take as a flag: each
+    letter becomes a set of its cases, ``A-Za-z`` gains what ``(?i)`` also matched with it,
+    and the two quote escapes ECMA-262 refuses are written bare."""
+    assert pattern.startswith("(?i)")
+    out = []
+    for token in _TOKEN.findall(pattern[4:]):
+        if token.startswith("["):
+            token = token.replace("\\'", "'").replace('\\"', '"')
+            token = re.sub(r"(?<!\\)-\]$", r"\\-]", token)
+            if not token.startswith("[^"):
+                token = token.replace("A-Za-z", "A-Za-z" + "".join(_ALSO_MATCHED.values()))
+        elif token in ("\\'", '\\"'):
+            token = token[1]
+        elif len(token) == 1 and token.isascii() and token.isalpha():
+            low = token.lower()
+            token = f"[{low}{low.upper()}{_ALSO_MATCHED.get(low, '')}]"
+        out.append(token)
+    return "".join(out)
+
+
+#: The column type pattern of the bundled 0.7.7 preview: the same values, written so that a
+#: JavaScript validator loads it too.
+PORTABLE_COLUMN_TYPE = _without_the_flag(PREVIEW_COLUMN_TYPE)
+
+#: Each pattern that was rewritten, and what stands for it now: the validator's stand-ins,
+#: and the schema text written without ``(?i)``.
+_SAME_VALUES = {**LINEAR_EQUIVALENTS, PREVIEW_COLUMN_TYPE: PORTABLE_COLUMN_TYPE}
+
 #: The column type pattern each bundled schema file holds.
 _SHIPPED = {
     **{f"fluid-schema-0.7.{minor}.json": RELEASED_COLUMN_TYPE for minor in range(1, 7)},
     "fluid-authoring-schema-0.7.6.json": RELEASED_COLUMN_TYPE,
-    "fluid-schema-0.7.7.json": PREVIEW_COLUMN_TYPE,
+    "fluid-schema-0.7.7.json": PORTABLE_COLUMN_TYPE,
 }
 
 #: Every column type pattern a validator may be handed: the bundled ones, and the 0.7.7
-#: preview's earlier text, which a cached or vendored copy of that schema still holds.
+#: preview's earlier texts, which a cached or vendored copy of that schema still holds.
 _PATTERNS = {
     "0.7.1 to 0.7.6": RELEASED_COLUMN_TYPE,
-    "0.7.7 preview": PREVIEW_COLUMN_TYPE,
+    "0.7.7 preview": PORTABLE_COLUMN_TYPE,
+    "0.7.7 preview with (?i)": PREVIEW_COLUMN_TYPE,
     "earlier 0.7.7 preview": PREVIEW_COLUMN_TYPE_BACKTRACKING,
 }
 
@@ -86,13 +124,18 @@ def test_each_schema_file_holds_the_pattern_the_module_names() -> None:
     found = {}
     for path in sorted(_SCHEMAS.glob("fluid-*schema-*.json")):
         members = _PATTERN_MEMBER.findall(path.read_text(encoding="utf-8"))
-        found[path.name] = [p for p in map(json.loads, members) if "uniqueidentifier" in p]
+        # The one pattern that names a type, spelled plain or each letter in both cases.
+        found[path.name] = [
+            p for p in map(json.loads, members) if "uniqueidentifier" in p or "[uU][uU][iI" in p
+        ]
     assert found == {name: [pattern] for name, pattern in _SHIPPED.items()}
 
 
 def test_every_column_type_pattern_runs_a_linear_one() -> None:
     linear = set(LINEAR_EQUIVALENTS.values())
-    assert {linear_equivalent(p) for p in _PATTERNS.values()} <= linear
+    # The portable text is linear as written, so it runs as it is.
+    assert linear_equivalent(PORTABLE_COLUMN_TYPE) == PORTABLE_COLUMN_TYPE
+    assert {linear_equivalent(p) for p in _PATTERNS.values()} <= linear | {PORTABLE_COLUMN_TYPE}
     assert linear == {RELEASED_COLUMN_TYPE_LINEAR, PREVIEW_COLUMN_TYPE}
     # Only those exact strings are swapped; any other pattern runs as written.
     for pattern in ("^[a-z]+$", RELEASED_COLUMN_TYPE_LINEAR, RELEASED_COLUMN_TYPE + " "):
@@ -256,9 +299,9 @@ def _compare(make: Callable[[_Values], str], seed: int) -> Tuple[Dict[str, int],
                 (re.compile(_end_anchored(shipped)), re.compile(_end_anchored(linear))),
             ],
         )
-        for shipped, linear in LINEAR_EQUIVALENTS.items()
+        for shipped, linear in _SAME_VALUES.items()
     ]
-    accepted = dict.fromkeys(LINEAR_EQUIVALENTS, 0)
+    accepted = dict.fromkeys(_SAME_VALUES, 0)
     wrong: List[str] = []
     for _ in range(_EXAMPLES):
         value = make(values)
@@ -283,6 +326,30 @@ def test_generated_values_match_the_same_way(
     # A generator whose values every pattern refused, or accepted, would prove nothing.
     for count in accepted.values():
         assert least * _EXAMPLES < count < most * _EXAMPLES, accepted
+
+
+def test_the_text_without_the_flag_matches_every_code_point_the_same_way() -> None:
+    """Each code point, in the places a type has: in a name, as an argument, in an enum
+    level, quoted and not."""
+    with_flag, without = re.compile(PREVIEW_COLUMN_TYPE), re.compile(PORTABLE_COLUMN_TYPE)
+    places = (
+        "{}",
+        "{}tring",
+        "{}nt",
+        "big{}erial",
+        "dec{}mal",
+        "varchar({})",
+        "enum(a{})",
+        "enum('{}')",
+    )
+    wrong = [
+        (hex(code), place)
+        for code in range(sys.maxunicode + 1)
+        for place in places
+        if (with_flag.search(place.format(chr(code))) is None)
+        != (without.search(place.format(chr(code))) is None)
+    ]
+    assert wrong == [], wrong[:10]
 
 
 _N = 100_000
