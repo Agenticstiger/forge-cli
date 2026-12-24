@@ -192,7 +192,13 @@ def run_discover(args, logger: logging.Logger, *, uri: str) -> int:
     connection, dropped_params, dropped_fragment = _connection_from_uri(located)
 
     target_dir = Path(getattr(args, "target_dir", None) or ".").resolve()
-    target_dir.mkdir(parents=True, exist_ok=True)
+    dry_run = bool(getattr(args, "dry_run", False))
+    if dry_run:
+        from fluid_build.cli.init import require_place_for
+
+        require_place_for(target_dir)
+    else:
+        target_dir.mkdir(parents=True, exist_ok=True)
 
     named_after = located.path.strip("/")
     outside = False
@@ -222,12 +228,16 @@ def run_discover(args, logger: logging.Logger, *, uri: str) -> int:
             streams=[stream],
         )
         out_path = target_dir / f"contract.{slug}.fluid.yaml"
-        out_path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+        if not dry_run:
+            out_path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
         written.append(out_path)
         cprint(f"  ✓ {out_path.relative_to(target_dir)}  ({len(stream.columns)} cols)")
 
-    logger.info("discover.emitted count=%d uri=%s", len(written), safe_uri)
-    cprint(f"\n✓ Emitted {len(written)} contract(s). Next: `fluid validate <file>`.")
+    if dry_run:
+        cprint(f"\nDry run - would write {len(written)} contract(s) to {target_dir}.")
+    else:
+        logger.info("discover.emitted count=%d uri=%s", len(written), safe_uri)
+        cprint(f"\n✓ Emitted {len(written)} contract(s). Next: `fluid validate <file>`.")
     hint = _credential_hint(located, written_as, dropped_params, dropped_fragment, view.rendered)
     if hint:
         cprint(hint)

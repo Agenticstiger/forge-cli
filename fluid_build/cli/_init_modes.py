@@ -27,25 +27,57 @@ from fluid_build.cli.artifact_envelope import dump_json_with_envelope
 from fluid_build.cli.artifact_paths import workspace_init_receipt_path
 from fluid_build.cli.artifact_receipts import ReceiptBuilder
 from fluid_build.cli.artifact_scan import diff_snapshots, snapshot_workspace
-from fluid_build.cli.console import cprint, literal_error_text
+from fluid_build.cli.console import cprint, cprint_literal, literal_error_text
 from fluid_build.cli.console import error as console_error
 from fluid_build.cli.next_steps import print_next_steps
 from fluid_build.cli.workspace_config import product_parent_dir
 from fluid_build.util.contract import slugify_identifier
 
 
-def _product_dir(project_name: str) -> Path:
+def _product_dir(project_name: str, args: Any = None) -> Path:
     """Where ``fluid init`` writes ``project_name``.
+
+    ``args.dry_run_in`` is the ``--dir`` a dry run names and does not create.
 
     In the workspace's ``products_dir`` when the workspace sets one, else in the current
     folder. The path stays relative to the current folder when the products folder is
     inside it, so a workspace with no setting gives ``Path(project_name)`` as before.
     """
-    parent = product_parent_dir(unset_means_start=True)
+    parent = product_parent_dir(getattr(args, "dry_run_in", None), unset_means_start=True)
     try:
         return parent.resolve().relative_to(Path.cwd().resolve()) / project_name
     except ValueError:
         return parent / project_name
+
+
+def _holds_files(project_dir: Path) -> bool:
+    """Whether ``project_dir`` is there with anything in it but its own ``.git``."""
+    return project_dir.exists() and any(e.name != ".git" for e in project_dir.iterdir())
+
+
+def _refuses_folder(project_dir: Path) -> bool:
+    """Whether a new product may not go into ``project_dir``, saying why.
+
+    The one check of every init mode: a link is refused, since writing into it would write
+    wherever it points, and so is a folder that holds anything but its own ``.git``.
+    """
+    shown = _shown(project_dir, markup=False)
+    if project_dir.is_symlink():
+        console_error(f"'{shown}' is a symlink: refusing to write")
+        return True
+    if _holds_files(project_dir):
+        console_error(f"Directory '{shown}' already exists and is not empty")
+        return True
+    return False
+
+
+def _preview(project_dir: Path, *files: str) -> int:
+    """What ``--dry-run`` prints in place of writing ``files`` into ``project_dir``."""
+    shown = _shown(project_dir, markup=False)
+    cprint("Dry run - would create:")
+    for name in ("", *files):
+        cprint_literal(f"  {shown}/{name}")
+    return 0
 
 
 def _shown(project_dir: Path, *, markup: bool = True) -> str:
@@ -99,36 +131,15 @@ def demo_mode(args, logger: logging.Logger) -> int:
     else:
         cprint(f"🚀 Creating {project_name} with customer analytics...")
 
-    project_dir = _product_dir(project_name)
+    project_dir = _product_dir(project_name, args)
     shown = _shown(project_dir)
 
-    # Guard against symlink attacks.
-    if project_dir.is_symlink():
-        if _init.RICH_AVAILABLE:
-            _init.console.print(f"[red]❌ '{shown}' is a symlink: refusing to write[/red]")
-        else:
-            console_error(f"'{shown}' is a symlink: refusing to write")
-        return 1
-
-    # Check if directory already exists
-    if project_dir.exists() and any(project_dir.iterdir()):
-        if _init.RICH_AVAILABLE:
-            _init.console.print(
-                f"[red]❌ Directory '{shown}' already exists and is not empty[/red]"
-            )
-        else:
-            console_error(f"Directory '{shown}' already exists")
+    if _refuses_folder(project_dir):
         return 1
 
     if args.dry_run:
-        if _init.RICH_AVAILABLE:
-            _init.console.print("[yellow]🔍 Dry run - would create:[/yellow]")
-            _init.console.print(f"  📁 {shown}/")
-            _init.console.print(f"  📄 {shown}/contract.fluid.yaml")
-            _init.console.print(f"  📊 {shown}/data/customers.csv")
-            _init.console.print(f"  📊 {shown}/data/orders.csv")
-            _init.console.print(f"  💾 {shown}/.fluid/db.duckdb")
-        return 0
+        files = ("contract.fluid.yaml", "data/customers.csv", "data/orders.csv")
+        return _preview(project_dir, *files, ".fluid/db.duckdb")
 
     try:
         # Create project directory
@@ -219,7 +230,7 @@ def blank_mode(args, logger: logging.Logger) -> int:
     )
 
     project_name = slugify_identifier(args.name, fallback="my-project")
-    project_dir = _product_dir(project_name)
+    project_dir = _product_dir(project_name, args)
     shown = _shown(project_dir)
 
     if _init.RICH_AVAILABLE:
@@ -234,36 +245,11 @@ def blank_mode(args, logger: logging.Logger) -> int:
     else:
         cprint(f"🔧 Creating minimal project: {project_name}")
 
-    # Guard against symlink attacks.
-    if project_dir.is_symlink():
-        if _init.RICH_AVAILABLE:
-            _init.console.print(f"[red]❌ '{shown}' is a symlink: refusing to write[/red]")
-        return 1
-
-    if project_dir.exists() and any(project_dir.iterdir()):
-        if _init.RICH_AVAILABLE:
-            _init.console.print(
-                f"[red]❌ Directory '{shown}' already exists and is not empty[/red]"
-            )
-        else:
-            console_error(f"Directory '{shown}' already exists and is not empty")
+    if _refuses_folder(project_dir):
         return 1
 
     if getattr(args, "dry_run", False):
-        preview_lines = [
-            f"  📁 {shown}/",
-            f"  📄 {shown}/contract.fluid.yaml",
-            f"  📄 {shown}/.fluid/forge-receipt.json",
-        ]
-        if _init.RICH_AVAILABLE:
-            _init.console.print("[yellow]🔍 Dry run - would create:[/yellow]")
-            for line in preview_lines:
-                _init.console.print(line)
-        else:
-            cprint("Dry run - would create:")
-            for line in preview_lines:
-                cprint(line)
-        return 0
+        return _preview(project_dir, "contract.fluid.yaml", ".fluid/forge-receipt.json")
 
     # Derive a contract id from the workspace name — mirrors what
     # ``fluid forge --blank`` does when no --context is supplied.
@@ -367,7 +353,7 @@ def blueprint_mode(args, logger: logging.Logger) -> int:
 
     fallback_name = str(bp.get("id", "blueprint")).split(".")[-1]
     project_name = slugify_identifier(args.name, fallback=fallback_name)
-    project_dir = _product_dir(project_name)
+    project_dir = _product_dir(project_name, args)
     shown = _shown(project_dir)
 
     if _init.RICH_AVAILABLE:
@@ -382,14 +368,7 @@ def blueprint_mode(args, logger: logging.Logger) -> int:
     else:
         cprint(f"📦 Creating from blueprint: {bp.get('name', blueprint_id)}")
 
-    # Guard against symlink attacks + clobbering a non-empty dir (mirrors blank).
-    if project_dir.is_symlink():
-        console_error(f"'{_shown(project_dir, markup=False)}' is a symlink: refusing to write")
-        return 1
-    if project_dir.exists() and any(project_dir.iterdir()):
-        console_error(
-            f"Directory '{_shown(project_dir, markup=False)}' already exists and is not empty"
-        )
+    if _refuses_folder(project_dir):
         return 1
 
     # Blueprint params — ``product_name`` is required; the rest fall back to
@@ -404,13 +383,7 @@ def blueprint_mode(args, logger: logging.Logger) -> int:
     }
 
     if getattr(args, "dry_run", False):
-        line = f"  📄 {shown}/contract.fluid.yaml  (from {blueprint_id})"
-        if _init.RICH_AVAILABLE:
-            _init.console.print("[yellow]🔍 Dry run - would create:[/yellow]")
-            _init.console.print(line)
-        else:
-            cprint(f"Dry run - would create {shown}/contract.fluid.yaml from {blueprint_id}")
-        return 0
+        return _preview(project_dir, "contract.fluid.yaml", ".fluid/forge-receipt.json")
 
     try:
         contract = render_bundled_contract(bp, params)
@@ -509,13 +482,10 @@ def template_mode(args, logger: logging.Logger) -> int:
         return 1
 
     project_name = slugify_identifier(args.name or template_name, fallback="my-project")
-    project_dir = _product_dir(project_name)
+    project_dir = _product_dir(project_name, args)
     shown = _shown(project_dir)
 
-    # Refuse a link as the product folder, as the other init modes do: copying into it
-    # would write wherever the link points.
-    if project_dir.is_symlink():
-        console_error(f"'{_shown(project_dir, markup=False)}' is a symlink: refusing to write")
+    if _refuses_folder(project_dir):
         return 1
 
     if _init.RICH_AVAILABLE:
@@ -529,6 +499,16 @@ def template_mode(args, logger: logging.Logger) -> int:
         )
     else:
         cprint(f"📦 Creating from template: {template_name}")
+
+    if getattr(args, "dry_run", False):
+        files = _init.template_files(template_name)
+        if files is None:
+            _init.print_template_not_found(template_name)
+            return 1
+        _preview(project_dir, *files, ".fluid/forge-receipt.json")
+        if not _init.is_file_template(template_name):
+            cprint("  and the other files this code template generates")
+        return 0
 
     success = _init.copy_template(project_dir, template_name, logger)
     if not success:

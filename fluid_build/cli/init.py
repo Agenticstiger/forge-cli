@@ -19,13 +19,13 @@ import os
 import re
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from fluid_build.cli.artifact_envelope import dump_json_with_envelope
 from fluid_build.cli.artifact_paths import workspace_init_receipt_path
 from fluid_build.cli.artifact_receipts import ReceiptBuilder
 from fluid_build.cli.artifact_scan import diff_snapshots, snapshot_workspace
-from fluid_build.cli.console import cprint, literal_error_text, success, warning
+from fluid_build.cli.console import cprint, cprint_literal, literal_error_text, success, warning
 from fluid_build.cli.console import error as console_error
 from fluid_build.cli.next_steps import print_next_steps
 from fluid_build.cli.workspace_config import (
@@ -81,6 +81,16 @@ def _latest_fluid_version() -> str:
     from fluid_build.schema_manager import FluidSchemaManager
 
     return FluidSchemaManager.latest_bundled_version()
+
+
+def require_place_for(folder: Path) -> None:
+    """Refuse a new ``folder`` that a run without ``--dry-run`` could not make, making nothing."""
+    from fluid_build.cli._common import check_output_folders
+
+    check_output_folders(str(folder / WORKSPACE_FILENAME))
+    there = next(place for place in (folder, *folder.parents) if place.exists())
+    if not there.is_dir():
+        raise NotADirectoryError(f"{there} is a file, not a folder")
 
 
 def _mark_first_run_complete():
@@ -368,6 +378,28 @@ def register(subparsers: argparse._SubParsersAction):
     p.set_defaults(cmd=COMMAND, func=run)
 
 
+def _enter(args, target_dir: str, logger: logging.Logger, *, dry_run: bool) -> None:
+    """Make ``--dir`` and change into it. A dry run that names a new folder makes nothing: it
+    asks the same rules, and ``args.dry_run_in`` holds the folder for the preview."""
+    from fluid_build.cli.security import validate_cli_path
+
+    # The check of a place to write makes the folders above it, the one to read does not.
+    preview = dry_run and not Path(target_dir).exists()
+    target_path = validate_cli_path(
+        target_dir,
+        mode="read" if preview else "write",
+        must_exist=False,
+        file_type="target directory",
+    )
+    if preview:
+        require_place_for(Path(target_dir))  # as typed: target_path has its links followed
+        args.dry_run_in = target_path
+        return
+    target_path.mkdir(parents=True, exist_ok=True)
+    os.chdir(target_path)
+    logger.debug("Changed working directory to %s", target_path)
+
+
 def run(args, logger: logging.Logger) -> int:
     """Main entry point — routes to appropriate handler."""
 
@@ -392,15 +424,9 @@ def run(args, logger: logging.Logger) -> int:
         # like ``--dir /etc`` (or ``--dir ../../../etc``) is rejected
         # rather than silently scaffolding into a system directory.
         target_dir = getattr(args, "target_dir", None)
+        dry_run = bool(getattr(args, "dry_run", False))
         if target_dir:
-            from fluid_build.cli.security import validate_cli_path
-
-            target_path = validate_cli_path(
-                target_dir, mode="write", must_exist=False, file_type="target directory"
-            )
-            target_path.mkdir(parents=True, exist_ok=True)
-            os.chdir(target_path)
-            logger.debug("Changed working directory to %s", target_path)
+            _enter(args, target_dir, logger, dry_run=dry_run)
 
         # Determine mode (auto-detect if not specified).
         mode = detect_mode(args, logger)
@@ -408,11 +434,27 @@ def run(args, logger: logging.Logger) -> int:
         if mode is None:
             return 1  # Error already displayed or user redirected.
 
-        # A blank init dry-run must stay fully inert: no workspace config,
-        # no receipts, no ~/.fluid marker. Let the handler render its preview
-        # and return directly before any write-side effects occur.
-        if mode == "blank" and getattr(args, "dry_run", False):
-            return blank_mode(args, logger)
+        # Route to appropriate handler.
+        handlers = {
+            "ai": _ai_mode,
+            "blank": blank_mode,
+            "blueprint": blueprint_mode,
+            "template": template_mode,
+        }
+        handler = handlers.get(mode)
+        if handler is None:
+            error(logger, "unknown_mode", mode=mode)
+            return 1
+
+        # A dry run stays fully inert, whatever the mode: no workspace config, no
+        # receipts, no ~/.fluid marker. The handler prints what it would create, and
+        # returns before any of the writes below.
+        if dry_run:
+            result = handler(args, logger)
+            start = getattr(args, "dry_run_in", None) or Path.cwd()
+            if result == 0 and find_workspace_root(start) is None:
+                cprint(f"  {WORKSPACE_FILENAME} and .gitignore, for the workspace")
+            return result
 
         # Snapshot state before any handler runs so we can build a receipt
         # of what this run wrote.  See fluid_build.cli.artifact_scan.
@@ -436,18 +478,6 @@ def run(args, logger: logging.Logger) -> int:
         )
         if not skills_path.exists() and not is_non_interactive:
             _ask_industry(ws_root)
-
-        # Route to appropriate handler.
-        handlers = {
-            "ai": _ai_mode,
-            "blank": blank_mode,
-            "blueprint": blueprint_mode,
-            "template": template_mode,
-        }
-        handler = handlers.get(mode)
-        if handler is None:
-            error(logger, "unknown_mode", mode=mode)
-            return 1
 
         result = handler(args, logger)
         if result == 0:
@@ -905,8 +935,39 @@ def _setup_ai_mode_llm(args) -> str:
     return "template"
 
 
+def _ai_mode_preview(args, logger: logging.Logger) -> int:
+    """What ``--dry-run`` says in place of AI mode, asking nobody."""
+    from fluid_build._optional import is_available
+    from fluid_build.llm.providers import ambiguous_keys_message
+
+    from ._init_modes import _shown
+    from .forge_ai import _interactive
+
+    ambiguous = ambiguous_keys_message(os.environ) if is_available("litellm") else None
+    if ambiguous and not _is_ai_configured():  # the run stops here, choosing none of them
+        cprint_literal(ambiguous)
+        return 1
+    if not _interactive(args):  # the run has no description to give, and uses the template
+        return _template_instead(
+            args,
+            logger,
+            message="No product description to give AI mode here; using a template.",
+            detail="Nothing was asked.",
+        )
+    cprint(
+        "Dry run - would ask your coding agent or the configured LLM for a contract, or use "
+        "the customer-360 template when there is neither. Nothing was asked. Would create:"
+    )
+    parent = product_parent_dir(getattr(args, "dry_run_in", None))
+    product = parent / slugify_identifier(args.name or "my-data-product")
+    cprint_literal(f"  {_shown(product, markup=False)}/contract.fluid.yaml")
+    return 0
+
+
 def _ai_mode(args, logger: logging.Logger) -> int:
     """Let AI design the data product — delegates to forge copilot inline."""
+    if getattr(args, "dry_run", False):
+        return _ai_mode_preview(args, logger)
     if RICH_AVAILABLE:
         console.print(
             Panel(
@@ -1035,7 +1096,7 @@ def detect_mode(args, logger: logging.Logger) -> Optional[str]:
     if getattr(args, "yes", False):
         return "ai"
 
-    cwd = Path.cwd()
+    cwd = getattr(args, "dry_run_in", None) or Path.cwd()
     is_first_time = not (Path.home() / ".fluid").exists()
 
     # --- Inside an existing workspace? Redirect instead of blocking. ---
@@ -1166,12 +1227,59 @@ from fluid_build.cli._init_modes import (  # noqa: E402,F401
 )
 
 
+def _templates_dir(template_name: str) -> Path:
+    return Path(__file__).parent.parent / "templates" / template_name
+
+
+def _forge_template_names() -> List[str]:
+    """The code templates ``fluid forge --template`` knows too."""
+    try:
+        from fluid_build.forge.core.registry import template_registry as _tr
+
+        return sorted(_tr.list_available())
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def is_file_template(template_name: str) -> bool:
+    """Whether the template is a folder of files, and no code template."""
+    return _templates_dir(template_name).exists()
+
+
+def template_files(template_name: str) -> Optional[List[str]]:
+    """What :func:`copy_template` would write, for a dry run; ``None`` for no such template.
+
+    A code template builds its files as it runs: only its contract can be named."""
+    root = _templates_dir(template_name)
+    if not is_file_template(template_name):
+        return ["contract.fluid.yaml"] if template_name in _forge_template_names() else None
+
+    def walk(folder: Path) -> Iterator[Path]:
+        for entry in sorted(folder.iterdir()):
+            if _should_copy_template_entry(entry):
+                yield from walk(entry) if entry.is_dir() else (entry,)
+
+    return [entry.relative_to(root).as_posix() for entry in walk(root)]
+
+
+def print_template_not_found(template_name: str) -> None:
+    """Show every option (directory templates + forge code templates)."""
+    if RICH_AVAILABLE:
+        console.print(f"[yellow]⚠️  Template '{template_name}' not found[/yellow]")
+        console.print(f"Looking in: {_templates_dir(template_name)}")
+        console.print("\nAvailable templates:")
+        console.print("  - customer-360 (customer analytics)")
+        for name in _forge_template_names():
+            console.print(f"  - {name} (code template)")
+    else:
+        warning(f"Template '{template_name}' not found")
+
+
 def copy_template(project_dir: Path, template_name: str, logger: logging.Logger) -> bool:
     """Copy template files to project directory"""
 
     # Find template directory
-    cli_dir = Path(__file__).parent
-    templates_dir = cli_dir.parent / "templates" / template_name
+    templates_dir = _templates_dir(template_name)
 
     if not templates_dir.exists():
         # Bridge to the forge.core.registry — when a name isn't a
@@ -1185,22 +1293,7 @@ def copy_template(project_dir: Path, template_name: str, logger: logging.Logger)
         except Exception as exc:  # noqa: BLE001
             logger.debug("init_template_forge_bridge_failed: %s", exc)
 
-        # Show every option (directory templates + forge code templates).
-        try:
-            from fluid_build.forge.core.registry import template_registry as _tr
-
-            forge_names = sorted(_tr.list_available())
-        except Exception:  # noqa: BLE001
-            forge_names = []
-        if RICH_AVAILABLE:
-            console.print(f"[yellow]⚠️  Template '{template_name}' not found[/yellow]")
-            console.print(f"Looking in: {templates_dir}")
-            console.print("\nAvailable templates:")
-            console.print("  - customer-360 (customer analytics)")
-            for name in forge_names:
-                console.print(f"  - {name} (code template)")
-        else:
-            warning(f"Template '{template_name}' not found")
+        print_template_not_found(template_name)
         return False
 
     try:
