@@ -5,6 +5,10 @@
   cancelled, or passed its dead-letter limit or its row budget, and when the probes did not run.
   `--warn-only` downgrades it to a warning under `--strict`. A run that succeeded with no new rows, a build not
   applied yet, and a run record of another machine still only show.
+- **`fluid verify` reports a Databricks table that `fluid apply` refuses as an error.** It said
+  "no verifier" and skipped the expose, so with a second, healthy expose `--strict` exited 0 on
+  a contract that `fluid apply` and `fluid generate iac` refuse. The error names the kind of the
+  refusal, and the run exits 1 with or without `--strict`, as `fluid diff` does.
 
 ### Upgrade notes
 
