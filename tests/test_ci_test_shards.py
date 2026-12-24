@@ -154,7 +154,7 @@ def test_the_required_checks_are_carried_by_the_result_job_alone() -> None:
 
 def test_the_result_job_runs_after_failures_and_asks_for_nothing_else() -> None:
     result = _jobs()["test-result"]
-    assert result["needs"] == "test"
+    assert result["needs"] == ["test", "provider-sdk"]
     # Without it a job whose `needs` failed is skipped, and a skipped required check passes.
     assert result["if"] == "always()"
     assert result["permissions"] == {"actions": "read"}
@@ -398,6 +398,52 @@ def test_the_check_fails_when_the_jobs_cannot_be_listed(tmp_path: Path) -> None:
     assert done.returncode == 1
     assert "could not list the jobs" in done.stdout
     assert len((tmp_path / "calls.log").read_text().splitlines()) == 3, "tries three times"
+
+
+# ── the jobs that `Test (Python 3.12)` carries besides the shards ─────────────────────────────
+
+
+def _carried_step() -> Dict[str, Any]:
+    return _step(
+        _jobs()["test-result"], "The jobs that count for Python 3.12 besides the shards succeeded"
+    )
+
+
+def _run_carried(needs: Dict[str, str], jobs: str) -> "subprocess.CompletedProcess[str]":
+    """Run the step for ``jobs`` with ``needs``, job id to result, as GitHub hands it over."""
+    listing = {name: {"result": result, "outputs": {}} for name, result in needs.items()}
+    return subprocess.run(
+        ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", _carried_step()["run"]],
+        capture_output=True,
+        text=True,
+        env={"PATH": os.environ["PATH"], "NEEDS": json.dumps(listing), "JOBS": jobs},
+        timeout=60,
+    )
+
+
+def test_every_job_the_result_waits_for_counts() -> None:
+    step = _carried_step()
+    # Also after a failed shard, whose step ends the job otherwise.
+    assert step["if"] == "always() && matrix.python-version == '3.12'"
+    assert step["env"]["NEEDS"] == "${{ toJSON(needs) }}"
+    # A job in `needs` alone would be waited for and never judged.
+    assert ["test", *step["env"]["JOBS"].split()] == _jobs()["test-result"]["needs"]
+
+
+def test_the_carried_jobs_pass_when_each_succeeded_whatever_the_shards_did() -> None:
+    done = _run_carried({"test": "failure", "one": "success", "two": "success"}, "one two")
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("bad", ["failure", "cancelled", "skipped"])
+def test_a_carried_job_that_did_not_succeed_fails_the_check(bad: str) -> None:
+    done = _run_carried({"test": "success", "one": bad, "two": "success"}, "one two")
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert f"::error::one: {bad}" in done.stdout
+
+
+def test_a_carried_job_that_is_not_needed_fails_the_check() -> None:
+    assert _run_carried({"test": "success"}, "one").returncode == 1
 
 
 # ── the split is complete ────────────────────────────────────────────────────────────────────

@@ -13,21 +13,14 @@ from pathlib import Path
 import pytest
 
 from fluid_build.schema_manager import FluidSchemaManager
-
-try:
-    import fluid_provider_sdk  # noqa: F401
-
-    HAS_SDK = True
-except ImportError:
-    HAS_SDK = False
-
-pytestmark = pytest.mark.skipif(not HAS_SDK, reason="fluid-provider-sdk not installed")
+from tests.providers._provider_sdk import needs_provider_sdk
 
 # ---------------------------------------------------------------------------
 # Test Harness (SDK testing subpackage)
 # ---------------------------------------------------------------------------
 
 
+@needs_provider_sdk
 class TestHarnessImports:
     """Verify the testing subpackage is importable and exposes the API."""
 
@@ -54,6 +47,7 @@ class TestHarnessImports:
             assert "exposes" in contract
 
 
+@needs_provider_sdk
 class TestHarnessFixtureContent:
     """Verify fixture contracts have required structure."""
 
@@ -83,6 +77,7 @@ class TestHarnessFixtureContent:
         assert "warehouse" in location or "database" in location
 
 
+@needs_provider_sdk
 class TestHarnessWithLocalProvider:
     """Run the conformance harness against the built-in LocalProvider."""
 
@@ -161,6 +156,7 @@ class TestHarnessWithLocalProvider:
         h.test_get_provider_info_has_description()
 
 
+@needs_provider_sdk
 class TestHarnessValidation:
     """Test that the harness properly catches bad providers."""
 

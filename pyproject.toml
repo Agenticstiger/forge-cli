@@ -953,7 +953,7 @@ google-cloud-dataplex = "google"
 snowflake-connector-python = "snowflake"
 databricks-sdk = "databricks"
 acryl-datahub = "datahub"
-data-product-forge-sdk = ["fluid_sdk", "fluid_provider_sdk"]
+data-product-forge-sdk = "fluid_sdk"
 data-product-forge-custom-scaffold = "data_product_forge_custom_scaffold"
 
 [tool.deptry.per_rule_ignores]
@@ -978,8 +978,11 @@ DEP002 = [
 #   (the airbyte and dlt runners), avro (fallback after fastavro), sklearn (an
 #   environment probe), openapi_spec_validator (bundle validation, off by default),
 #   googleapiclient (the GCP project-access probe reports "not checked" without it;
-#   kept out of [gcp] on purpose: it is large and only this probe uses it).
+#   kept out of [gcp] on purpose: it is large and only this probe uses it),
+#   fluid_provider_sdk (the package fluid-provider-sdk: its classes are used when it is
+#   installed, and forge's own copies otherwise).
 DEP001 = [
+  "fluid_provider_sdk",
   "googleapiclient",
   "git",
   "psutil",
