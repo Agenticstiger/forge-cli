@@ -5,7 +5,7 @@
 pip
 build
 twine
-cyclonedx-bom==7.3.0
+cyclonedx-bom==9.0.2
 # The build backend: pyproject.toml's [build-system] requires, with the same
 # bounds. The build job runs `python -m build --no-isolation`, so the release is
 # built with these locked versions instead of whatever PyPI serves at build time.
