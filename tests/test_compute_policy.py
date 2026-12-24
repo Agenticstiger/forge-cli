@@ -546,7 +546,7 @@ def test_the_policy_is_found_from_the_contract_and_not_from_a_parent_without_a_w
 _CONTRACT = ("products", "loans", "contract.fluid.yaml")
 
 
-def _refused(root: Path) -> str:
+def _refusal_kind(root: Path) -> str:
     with pytest.raises(cp.ComputePolicyError) as caught:
         cp.locate(root.joinpath(*_CONTRACT))
     assert caught.value.kind == "compute-policy-outside-repository"
@@ -557,13 +557,13 @@ def test_a_policy_above_the_repository_is_refused(tmp_path: Path) -> None:
     root = _workspace(tmp_path)
     (root / ".git").rmdir()
     (root / "products" / ".git").mkdir()
-    assert "is not inside the repository" in _refused(root)
+    assert "is not inside the repository" in _refusal_kind(root)
 
 
 def test_a_policy_above_a_contract_in_no_repository_is_refused(tmp_path: Path) -> None:
     root = _workspace(tmp_path)
     (root / ".git").rmdir()
-    _refused(root)
+    _refusal_kind(root)
 
 
 def test_a_git_file_marks_a_repository(tmp_path: Path) -> None:
@@ -587,7 +587,7 @@ def test_a_home_that_is_a_repository_does_not_make_it_a_workspace(
 ) -> None:
     root = _workspace(tmp_path)
     monkeypatch.setenv("HOME", str(root))
-    _refused(root)
+    _refusal_kind(root)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="hard links")
