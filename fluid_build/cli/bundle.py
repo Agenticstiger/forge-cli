@@ -33,7 +33,7 @@ except Exception:  # pragma: no cover
 
 from fluid_build.attribution.keys import environment_from_args
 
-from .._console import _redact_error_str
+from .._console import shown_error
 from ..loader import RefResolutionError, collect_overlay_warnings
 from ..observability.secret_redactor import SecretRedactingFilter
 from ..observability.tracing import traced_stage
@@ -341,7 +341,7 @@ def _dbt_projects(
             _normalize_singular_build_key(compiled), contract_path.resolve()
         )
     except DbtProjectFilesError as e:
-        sys.stderr.write(f"❌ Bundle tgz build failed: {_redact_error_str(e)}\n")
+        sys.stderr.write(f"❌ Bundle tgz build failed: {shown_error(e)}\n")
         return None
     report = "".join(
         f"   dbt project: {build_id} ({len(files)} files, sources/dbt/{build_id}/)\n"
@@ -497,13 +497,13 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             )
 
     except FileNotFoundError as e:
-        sys.stderr.write(f"❌ File not found: {_redact_error_str(e)}\n")
+        sys.stderr.write(f"❌ File not found: {shown_error(e)}\n")
         return 2
     except RefResolutionError as e:
-        sys.stderr.write(f"❌ $ref resolution error: {_redact_error_str(e)}\n")
+        sys.stderr.write(f"❌ $ref resolution error: {shown_error(e)}\n")
         return 2
     except Exception as e:
-        sys.stderr.write(f"❌ Compilation failed: {_redact_error_str(e)}\n")
+        sys.stderr.write(f"❌ Compilation failed: {shown_error(e)}\n")
         return 1
 
     # The overlay is merged into the bundle for good, so an overlay that changes the contract's
@@ -521,7 +521,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         try:
             base = compose_contract(contract_path, None, logger=logger).document
         except Exception as e:
-            sys.stderr.write(f"❌ Compilation failed: {_redact_error_str(e)}\n")
+            sys.stderr.write(f"❌ Compilation failed: {shown_error(e)}\n")
             return 1
         refused = _privacy_overlay.overlay_privacy_refusal(env, base, compiled)
         if refused is not None:
@@ -608,7 +608,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 dbt_projects=dbt_projects,
             )
         except Exception as e:
-            sys.stderr.write(f"❌ Bundle tgz build failed: {_redact_error_str(e)}\n")
+            sys.stderr.write(f"❌ Bundle tgz build failed: {shown_error(e)}\n")
             return 1
 
         packet = packet_digest(Path(out))
@@ -645,12 +645,12 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             try:
                 sig_result = sign_bundle(out, key_ref=key_ref)
             except Exception as e:
-                sys.stderr.write(f"❌ Cosign signing raised: {_redact_error_str(e)}\n")
+                sys.stderr.write(f"❌ Cosign signing raised: {shown_error(e)}\n")
                 return 1
             if sig_result["exit_code"] != 0:
                 sys.stderr.write(
                     f"❌ cosign sign-blob exit {sig_result['exit_code']}: "
-                    f"{_redact_error_str(stderr_last_line(sig_result))}\n"
+                    f"{shown_error(stderr_last_line(sig_result))}\n"
                 )
                 return 1
             mode = "keyed mode" if sig_result.get("key_mode") == "keyed" else "keyless OIDC"
@@ -677,7 +677,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         # every reader of contracts would refuse (or read one key of) is written.
         clash = _json_name_clash(document)
         if clash is not None:
-            sys.stderr.write(_redact_error_str(_json_name_clash_message(*clash)))
+            sys.stderr.write(shown_error(_json_name_clash_message(*clash)))
             return 2
     output = _serialize(document, fmt)
 
@@ -731,7 +731,7 @@ def _attest(
             },
         )
     except Exception as e:
-        sys.stderr.write(f"❌ Attestation write failed: {_redact_error_str(e)}\n")
+        sys.stderr.write(f"❌ Attestation write failed: {shown_error(e)}\n")
         return 1
     sys.stderr.write(
         f"✅ Attestation written (SLSA Provenance v1)\n   intoto: {attest_result['path']}\n"

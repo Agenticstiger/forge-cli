@@ -78,8 +78,7 @@ def test_bundle_json_clash_keeps_a_plain_pointer_as_written(
 
     assert code == 2
     assert (
-        bundle._redact_error_str(bundle._json_name_clash_message("/plain_labels", [1, "1"], "1"))
-        in err
+        bundle.shown_error(bundle._json_name_clash_message("/plain_labels", [1, "1"], "1")) in err
     )
     assert "JSON pointer '/plain_labels'" in err
 

@@ -56,6 +56,7 @@ except ImportError:
 from fluid_build.severity import is_error as _is_error_severity
 from fluid_build.severity import is_warning as _is_warning_severity
 from fluid_build.util.masked_values import mask_printed
+from fluid_build.util.xml_text import make_readable
 
 LOG = logging.getLogger("fluid.cli.test")
 COMMAND = "test"
@@ -1016,6 +1017,7 @@ def _output_junit(report, output_file: Optional[str] = None) -> None:
 
     ts.set("tests", str(total))
     ts.set("failures", str(failures))
+    make_readable(ts)
 
     tree = ET.ElementTree(ts)
 
@@ -1392,6 +1394,7 @@ def _emit_soda_junit(result, datasource: str, output_file: Optional[str], render
         if result.raw_stderr:
             fail.text = redact_secret_text(result.raw_stderr.strip(), short_values=False)[:2000]
 
+    make_readable(ts)
     if output_file:
         write_report(output_file, _xml_document(ET.ElementTree(ts)))
         cprint(f"JUnit XML saved to: {output_file}")

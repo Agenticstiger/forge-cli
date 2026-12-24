@@ -375,7 +375,7 @@ def validate_manifest(tgz_path: Path) -> None:
             if actual != expected:
                 raise ValueError(
                     f"SHA-256 mismatch for {path!r} in {tgz_path}: "
-                    f"expected {expected}, got {actual}"
+                    f"expected {expected!r}, got {actual!r}"
                 )
             verified[path] = actual
 
@@ -384,7 +384,7 @@ def validate_manifest(tgz_path: Path) -> None:
         if actual_merkle != expected_merkle:
             raise ValueError(
                 f"merkle root mismatch in {tgz_path}: "
-                f"expected {expected_merkle}, got {actual_merkle}"
+                f"expected {expected_merkle!r}, got {actual_merkle!r}"
             )
 
 
