@@ -11,8 +11,10 @@ rather than cut to fit: every partition is named, a start the topic no longer ho
 its committed records are errors, and a read that stops short of its end is one too.
 
 One partition is read after another, in offset order, so the same range gives the records in the
-same order each time. Only a record's value is read, as one JSON object by the reader of a
-JSON-lines file (:func:`sources._json_cells`).
+same order each time. A record's value is one JSON object, read by the reader of a JSON-lines
+file (:func:`sources._json_cells`), or an Avro record (:mod:`_avro`) written through a schema
+registry (:mod:`_kafka_registry`). The key is not read, and the headers are looked at for a schema
+id only.
 
 No message holds a value, a key, a broker's address or a client's own text: a failure names the
 topic, the partition, the offset and the client's error code.
@@ -39,7 +41,7 @@ from typing import (
     Tuple,
 )
 
-from fluid_build.profiler import _batches, _kafka_range, sources
+from fluid_build.profiler import _avro, _batches, _kafka_range, _kafka_registry, sources
 from fluid_build.profiler._kafka_client import client_settings
 from fluid_build.profiler._kafka_range import EARLIEST, LATEST, PartitionRange
 from fluid_build.profiler.sources import SourceError
@@ -125,11 +127,12 @@ def read_topic(
     stated = {name: scales[name] for name in names if name in scales}
     held = _batches.Batches(names, stated, f"kafka:{topic}")
     try:
-        with _Client() as client:
+        with _Client() as client, _kafka_registry.Schemas() as schemas:
+            values = _Values(names, stated, schemas)
             for each in client.checked(topic, ranges):
-                for offset, value in client.records(topic, each):
-                    where = _where(topic, each.partition, offset)
-                    held.add(sources._json_cells(_text(value, where), names, stated, where))
+                for message in client.records(topic, each):
+                    where = _where(topic, each.partition, message.offset())
+                    held.add(values.cells(message, where))
         return held.finish()
     finally:
         held.close()
@@ -145,15 +148,76 @@ def _listed(partitions: Sequence[int]) -> str:
     return shown + (", ..." if len(partitions) > LISTED_PARTITIONS else "")
 
 
-def _text(value: Optional[bytes], where: str) -> str:
-    """The text of one record's value; refuses a record a table's row cannot be read from."""
-    if value is None:
-        raise SourceError(
-            f"{where} has no value: it marks a deleted key, and a topic with deletes can't be "
-            "profiled yet"
-        )
-    if len(value) > MAX_VALUE_BYTES:
-        raise SourceError(f"{where} holds a value of more than {MAX_VALUE_BYTES} bytes")
+@dataclass
+class _Values:
+    """Reads the cells of *columns* out of one record after another."""
+
+    columns: Sequence[str]
+    scales: Mapping[str, int]
+    schemas: _kafka_registry.Schemas
+    _readers: Dict[int, _avro.Reader] = field(default_factory=dict)
+
+    def cells(self, message: Any, where: str) -> List[Any]:
+        """The cells of one record; refuses a record a table's row cannot be read from."""
+        value: Optional[bytes] = message.value()
+        if value is None:
+            raise SourceError(
+                f"{where} has no value: it marks a deleted key, and a topic with deletes can't be "
+                "profiled yet"
+            )
+        if len(value) > MAX_VALUE_BYTES:
+            raise SourceError(f"{where} holds a value of more than {MAX_VALUE_BYTES} bytes")
+        try:
+            framed = _kafka_registry.split_frame(value, where)
+        except SourceError:  # too short for a frame: a value without one may be
+            _kafka_registry.refuse_header_id(message, where)
+            raise
+        if framed is not None:
+            schema_id, value = framed
+            if not self.schemas.has(schema_id):  # is it one? A value without a frame may start so
+                _kafka_registry.refuse_header_id(message, where)
+            if self.schemas.of(schema_id, where).data_format == "AVRO":
+                return self._avro_cells(schema_id, value, where)
+        try:
+            return sources._json_cells(_text(value, where), self.columns, self.scales, where)
+        except SourceError:
+            # no JSON object: does a header say why? (a framed one's are asked for once at most, above)
+            if framed is None and not value.lstrip().startswith(b"{"):
+                _kafka_registry.refuse_header_id(message, where)
+            raise
+
+    def _avro_cells(self, schema_id: int, data: bytes, where: str) -> List[Any]:
+        if schema_id not in self._readers:
+            self._readers[schema_id] = self._reader(schema_id, where)
+        try:
+            held = self._readers[schema_id].read(data)
+        except _avro.NoRecord:
+            raise SourceError(f"{where} holds a null instead of a record") from None
+        except _avro.Damaged:
+            raise SourceError(
+                f"{where} does not fit the Avro schema its frame names (id {schema_id}): its data "
+                "is damaged, or a column holds a value its type does not allow (a date outside the "
+                "years 1 to 9999, a decimal with too many digits, a text that is no UUID)"
+            ) from None
+        return [
+            sources._held(sources._wire(item), self.scales.get(name), where, name)
+            for name, item in zip(self.columns, held, strict=True)
+        ]
+
+    def _reader(self, schema_id: int, where: str) -> _avro.Reader:
+        named = f"{where} was written with schema id {schema_id}, which"
+        try:
+            reader = _avro.Reader(self.schemas.of(schema_id, where).schema, self.columns)
+        except _avro.Unreadable as exc:
+            raise SourceError(f"{named} {exc}") from None
+        for name in reader.absent:
+            raise SourceError(f"{named} has no column {name!r}")
+        for name, why in reader.refused.items():
+            raise SourceError(f"{named} types column {name!r} as {why}: it can't be profiled")
+        return reader
+
+
+def _text(value: bytes, where: str) -> str:
     try:
         return value.decode("utf-8")
     except UnicodeDecodeError:
@@ -312,8 +376,8 @@ class _Client:
             f"{where} could not be read: {_MEANING.get(told, 'Kafka error')} ({told})"
         )
 
-    def records(self, topic: str, asked: PartitionRange) -> Iterator[Tuple[int, Optional[bytes]]]:
-        """The offset and value of each committed record of one checked range, in offset order.
+    def records(self, topic: str, asked: PartitionRange) -> Iterator[Any]:
+        """Each committed record of one checked range, in offset order.
 
         Offsets may be missing between them (transaction markers, records of an aborted
         transaction, records compaction removed). The range is done at its last offset, at the
@@ -335,7 +399,7 @@ class _Client:
             due = offset + 1
             self._any_came = True
             self._reported.discard(_GROUP_DENIED)  # the records come without it
-            yield offset, message.value()
+            yield message
 
     def _next(self, topic: str, asked: PartitionRange) -> Any:
         """The next record of the assigned partition; ``None`` when none is left in the range."""
