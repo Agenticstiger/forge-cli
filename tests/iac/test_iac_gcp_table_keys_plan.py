@@ -260,7 +260,7 @@ def test_a_plain_apply_of_the_generated_module_destroys_nothing(
                 for line in shown.splitlines()
                 if f"state mv {kind}.{old} " in line and "adults" in line
             }
-            _tofu, *argv = command.split()
+            argv = command.split()[1:]
             done = runner._run(argv, workdir=str(work), env=tofu_env, command="state")
             assert done.ok, done.stderr
 

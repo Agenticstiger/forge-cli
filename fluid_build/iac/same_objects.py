@@ -8,7 +8,7 @@ is destroyed at one address while another declares it."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Collection, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Collection, Dict, Mapping, Optional, Tuple
 
 
 @dataclass(frozen=True)
