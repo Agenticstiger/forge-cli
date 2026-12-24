@@ -338,6 +338,7 @@ def review(monkeypatch: pytest.MonkeyPatch):
             env={},
             module="{}",
             provider="snowflake",
+            target=argparse.Namespace(place=None),
         )
         args = argparse.Namespace(allow_policy_removal=allow, allow_data_loss=allow_data_loss)
         changes = runner.saved_plan_changes(plan)
@@ -599,6 +600,7 @@ def test_the_plan_review_itself_runs_the_stop(
         env={},
         module="{}",
         provider="snowflake",
+        target=argparse.Namespace(place=None),
     )
     args = argparse.Namespace(allow_policy_removal=False, allow_data_loss=False)
     changes = runner.saved_plan_changes(plan)

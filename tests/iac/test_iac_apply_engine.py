@@ -296,6 +296,7 @@ class TestImportsKeptOnlyByAnApply:
         monkeypatch.setattr(
             engine.runner, "tofu_plan", lambda *a, **k: ok("plan", calls["plan_events"])
         )
+        monkeypatch.setattr(engine.runner, "tofu_show_plan", lambda *a, **k: {})
         monkeypatch.setattr(engine.runner, "tofu_apply", applied)
         return calls
 

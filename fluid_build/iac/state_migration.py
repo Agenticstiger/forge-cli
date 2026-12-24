@@ -109,6 +109,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import (
     Any,
+    Callable,
     Dict,
     FrozenSet,
     Iterable,
@@ -154,6 +155,10 @@ _SOURCE_ALIASES: Dict[str, Tuple[str, ...]] = {
 _PROVIDER_ADDR_RE = re.compile(r'provider\["([^"]+)"\]')
 
 _LOG = logging.getLogger(__name__)
+
+#: Raises when a state's resources, found at a location, are another contract's
+#: (``cli/_apply_state_owner.owner_check``).
+OwnerCheck = Callable[[Sequence[Mapping[str, Any]], Mapping[str, Any]], None]
 
 
 class StateMigrationError(RuntimeError):
@@ -391,6 +396,7 @@ def reconcile_state_key(
     env: Mapping[str, str],
     migrate: bool,
     logger: Optional[logging.Logger] = None,
+    check_owner: Optional[OwnerCheck] = None,
 ) -> StateReconciliation:
     """Make sure ``current`` holds this provider's state, moving it from ``legacy``.
 
@@ -404,7 +410,8 @@ def reconcile_state_key(
     (:func:`.backend.parse_backend`). Returns what was found; raises
     :class:`StateMigrationError` when the old state cannot be attributed or
     the copy fails or does not verify. ``migrate=False`` reports
-    :data:`PENDING` instead of copying.
+    :data:`PENDING` instead of copying. ``check_owner`` raises when the old
+    state is another contract's, before anything is copied or read as this one's.
     """
     log = logger or _LOG
     current_dir = Path(workdir)
@@ -420,6 +427,8 @@ def reconcile_state_key(
             return StateReconciliation(OTHER_PROVIDER, legacy, current, len(old.resources), detail)
         if verdict != "mine":
             raise _ambiguous(legacy, current, detail, provider)
+        if check_owner is not None:
+            check_owner(old.resources, legacy)
         if not migrate:
             return StateReconciliation(PENDING, legacy, current, len(old.resources))
 
@@ -760,6 +769,7 @@ def reconcile_env_state(
     encryption: Optional[Mapping[str, Any]] = None,
     shared: Optional[Mapping[str, Any]] = None,
     logger: Optional[logging.Logger] = None,
+    check_owner: Optional[OwnerCheck] = None,
 ) -> StateReconciliation:
     """Bring state kept before ``env_name`` had a location of its own along, if it is its.
 
@@ -772,6 +782,8 @@ def reconcile_env_state(
     run's ``terraform.encryption`` block and its variables, for the scratch directories.
     ``shared``, the one of ``sources`` every contract without packaging shares, is copied
     (or read by a pending dry run) only after :func:`refuse_undeclared_resources`.
+    ``check_owner`` raises for an old state that is another contract's, before the question is
+    put: which environment it belongs to is then not this contract's to answer.
 
     In order: a location that already holds resources is used and nothing moves; an answer that
     is not ``env_name`` leaves; then the first old location that was ever written decides
@@ -821,6 +833,8 @@ def reconcile_env_state(
                 return replace(found, outcome=OTHER_PROVIDER, detail=detail)
             if verdict != "mine":
                 raise _ambiguous(source, current, detail, provider)
+            if check_owner is not None:
+                check_owner(old.resources, source)
             proven, alike, unread = _look_for_copies(old, siblings, env, encryption)
             if proven:
                 if owner == env_name:
