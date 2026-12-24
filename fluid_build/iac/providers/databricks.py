@@ -3658,6 +3658,25 @@ def managed_objects(
     return tables, list(compiled.jobs)
 
 
+def table_refusal_kinds(contract: Mapping[str, Any], expose_id: str) -> List[str]:
+    """The kind of each refusal ``fluid apply`` makes of the expose's table, once each, and none
+    for an expose that has no Databricks table. :func:`managed_objects` leaves a refused table
+    out, so a caller that misses one asks here why. The kind only: a refusal's message repeats
+    contract values, resolved ones included. A refusal of anything else (no SQL warehouse in the
+    environment, say) is not this expose's."""
+    exposures = [
+        (index, exposure)
+        for index, exposure in enumerate(contract.get("exposes") or [])
+        if isinstance(exposure, Mapping)
+        and exposure.get("exposeId") == expose_id
+        and is_cloud(exposure.get("binding") or {}, "databricks")
+    ]
+    builds = [b for b in contract.get("builds") or [] if isinstance(b, Mapping)]
+    compiled = _Compiled()
+    _resolve_tables(compiled, exposures, contract, validating=True, builds=builds)
+    return list(dict.fromkeys(exc.kind for exc in compiled.refusals))
+
+
 def managed_alerts(
     contract: Mapping[str, Any], env: Optional[Mapping[str, str]] = None
 ) -> List[_alerts.OwnerAlert]:
@@ -3677,6 +3696,7 @@ __all__ = [
     "managed_alerts",
     "managed_objects",
     "normalize_column_type",
+    "table_refusal_kinds",
     "validate_databricks_binding",
 ]
 

@@ -91,7 +91,7 @@ class TestVerifyBigqueryTableNotFound:
         with patch.dict("sys.modules", {"google": None, "google.cloud": None}):
             result = verify_bigquery_table("p", "d", "t", [])
         assert result["status"] == "error"
-        assert result["exists"] is False
+        assert result["exists"] is None  # nothing was looked up
 
 
 # ---------------------------------------------------------------------------
@@ -859,7 +859,7 @@ class TestRunBigqueryTableFormat:
         contract_path = tmp_path / "c.yaml"
         contract_path.write_text("id: t\n")
         args = _make_args(contract=str(contract_path), strict=True)
-        mock_result = {"status": "error", "error": "connection refused", "exists": False}
+        mock_result = {"status": "error", "error": "connection refused", "exists": None}
         with patch(
             "fluid_build.cli.verify.load_contract_with_overlay",
             return_value=self._bq_expose_contract(),

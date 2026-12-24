@@ -35,6 +35,7 @@ from fluid_build.providers.snowflake.util.typefamily import (
     normalize_snowflake_field_name,
     normalize_snowflake_type,
 )
+from fluid_build.util.contract import builds_writing_expose
 from fluid_build.util.masked_values import mask_emitted
 
 from ._common import CLIError, load_contract_with_overlay, write_report
@@ -93,22 +94,54 @@ def _hydrate_dotenv_into_environ(project_root: Path, environment: Optional[str])
 _REFERENCE_PATTERNS: set = {"hybrid-reference", "reference", "external-reference"}
 
 
-def _contract_is_reference_only(contract: Dict[str, Any]) -> bool:
-    """Return ``True`` if any ``builds[].pattern`` is a reference variant.
+def _is_reference_only(contract: Mapping[str, Any], expose_id: Any, expose: Any) -> bool:
+    """Whether a pipeline outside forge-cli writes the expose, so that a missing or an empty
+    table is not a failure: no build of the contract writes it, or reference builds alone do
+    (``builds_writing_expose``: a build that names no ``outputs`` may write every expose).
 
-    Takes an already-loaded contract dict (``load_contract_with_overlay``
-    output) rather than a path, so we avoid a second parse in the verify
-    hot path. The canonical path-based helper lives in
-    ``forge/core/artifact_fanout._contract_is_reference_only``; this one
-    keeps the same predicate shape for dict-holding callers.
+    Per expose, not per contract: one reference build says nothing of the table another build
+    writes. A topic no build writes is not one: ``fluid apply`` creates the topic itself. Nor is
+    an expose no build names beside a forge-cli build that does not say what it writes
+    (:func:`_misplaced`), nor any expose of a contract whose ``builds`` cannot be read.
     """
-    builds = contract.get("builds")
-    if not isinstance(builds, list):
+    builds = contract.get("builds") or []
+    if not isinstance(builds, list) or not all(isinstance(build, Mapping) for build in builds):
         return False
-    for build in builds:
-        if isinstance(build, dict) and build.get("pattern") in _REFERENCE_PATTERNS:
-            return True
-    return False
+    writers = builds_writing_expose(expose_id, builds)
+    if any(build.get("pattern") not in _REFERENCE_PATTERNS for build in writers):
+        return False
+    if any(isinstance(build.get("outputs"), list) for build in writers):
+        return True  # a reference build names the expose
+    if not writers and isinstance(expose, Mapping) and _is_kafka_topic(expose.get("binding")):
+        return False
+    return not any(_misplaced(contract, build) for build in builds)
+
+
+def _misplaced(contract: Mapping[str, Any], build: Mapping[str, Any]) -> bool:
+    """Whether a forge-cli build's ``outputs`` leave open which expose it writes: the list is
+    empty, or names something the contract does not expose (a misspelled id)."""
+    if build.get("pattern") in _REFERENCE_PATTERNS:
+        return False
+    outputs = build.get("outputs")
+    exposed = [
+        expose.get("exposeId") or expose.get("id")
+        for expose in contract.get("exposes") or []
+        if isinstance(expose, Mapping)
+    ]
+    return isinstance(outputs, list) and (
+        not outputs or any(output not in exposed for output in outputs)
+    )
+
+
+def _print_reference_only(exposes: Sequence[Any], total: int) -> None:
+    """Say which exposes are not held to a table that is there and filled."""
+    if not exposes:
+        return
+    names = "every expose" if len(exposes) == total else _named([str(e) for e in exposes])
+    cprint_literal(
+        f"   (reference-only: {names}; no build of forge-cli's own writes it, so a missing "
+        "table is reported as INFO, not treated as a verification failure)"
+    )
 
 
 # Re-exported from the shared Snowflake type-folding module so ``fluid
@@ -210,7 +243,10 @@ Use Cases:
             "skipped (no verifier for its binding, or a reference-only table not "
             "built yet) and no build's post-apply probe read a run record. A run "
             "that verified anything only reports its skips. --warn-only "
-            "downgrades the nothing-verified failure. Also fails when a scale, shift or "
+            "downgrades the nothing-verified failure. Also fails when the last run of an "
+            "acquisition build failed, or passed its dead-letter limit or its row budget "
+            "(--warn-only downgrades it). "
+            "Also fails when a scale, shift or "
             "permute rule cannot be checked from the data, unless the run record of the "
             "landing says the rule was applied to this very file. The record counts only if "
             "this machine's own apply wrote it (a record from another machine or an older "
@@ -317,7 +353,8 @@ Use Cases:
         help=(
             "Downgrade --reconcile-dbt / --reconcile-lineage / --state-drift drift, "
             "a missed freshness objective (qos.freshnessSLO), a masking rule (scale, "
-            "shift or permute) the data cannot show, and the failure of a --strict run that "
+            "shift or permute) the data cannot show, a failed acquisition probe, and the "
+            "failure of a --strict run that "
             "verified nothing, to a warning (exit 0). It downgrades all of these "
             "together. Reports it but does not fail the build."
         ),
@@ -608,8 +645,13 @@ def _no_bigquery_project(dataset: str, table: str) -> Dict[str, Any]:
             f"No project for {dataset}.{table}: the binding names none, and neither "
             "GOOGLE_PROJECT / GOOGLE_CLOUD_PROJECT nor the credentials supply one"
         ),
-        "exists": False,
+        "exists": None,
     }
+
+
+def _bigquery_not_found(exc: BaseException) -> bool:
+    """Whether BigQuery answered that the table is not there (HTTP 404), and nothing else."""
+    return getattr(exc, "code", None) == 404 or type(exc).__name__ == "NotFound"
 
 
 def verify_bigquery_table(
@@ -655,8 +697,14 @@ def verify_bigquery_table(
         # Check if table exists
         try:
             bq_table = client.get_table(table_id)
-        except Exception:
-            return {"status": "error", "error": f"Table not found: {table_id}", "exists": False}
+        except Exception as exc:  # noqa: BLE001 - the reason is the result
+            if _bigquery_not_found(exc):
+                return {"status": "error", "error": f"Table not found: {table_id}", "exists": False}
+            return {
+                "status": "error",
+                "error": f"Table {table_id} could not be read: {exc}",
+                "exists": None,
+            }
 
         # Check dataset region
         bq_dataset = client.get_dataset(f"{project}.{dataset}")
@@ -833,7 +881,7 @@ def verify_bigquery_table(
 
     except Exception as e:
         LOG.error(f"Error verifying table {table}: {e}")
-        return {"status": "error", "error": str(e), "exists": False}
+        return {"status": "error", "error": str(e), "exists": None}
 
 
 def _quote_qualified_snowflake_name(database: str, schema: str, table: str) -> str:
@@ -982,7 +1030,7 @@ def verify_snowflake_table(
         qualified = _quote_qualified_snowflake_name(database, schema, table)
     except ValueError as exc:
         LOG.error("Rejected invalid Snowflake identifier for verify: %s", exc)
-        return {"status": "error", "error": str(exc), "exists": False}
+        return {"status": "error", "error": str(exc), "exists": None}
 
     try:
         from fluid_build.cli import _verify_snowflake_governance as _sf_gov
@@ -1010,7 +1058,8 @@ def verify_snowflake_table(
             if not actual_fields:
                 return {
                     "status": "error",
-                    "error": f"Table not found: {qualified}",
+                    "error": f"Table not found: {qualified} (Snowflake says the same of a "
+                    "table the role has no privilege on)",
                     "exists": False,
                 }
 
@@ -1080,7 +1129,7 @@ def verify_snowflake_table(
         return result
     except Exception as exc:
         LOG.error("Error verifying Snowflake table %s.%s.%s: %s", database, schema, table, exc)
-        return {"status": "error", "error": str(exc), "exists": False}
+        return {"status": "error", "error": str(exc), "exists": None}
 
 
 def _connect_object(uri: str, region: Any) -> Any:
@@ -1191,7 +1240,8 @@ def _unpublished_table(
             f"{state[1]}. Run fluid apply{' --mode amend-and-build' if needs_build else ''}, "
             "then verify again."
         ),
-        "exists": False,
+        # Not published yet, against a publish that failed or that cannot be told.
+        "exists": False if state[0] == "no_record" else None,
     }
 
 
@@ -1312,7 +1362,7 @@ def _verify_local_file(
                 f"local/csv/parquet expose '{expose_name}' has no location.path declared; "
                 "cannot verify"
             ),
-            "exists": False,
+            "exists": None,
         }
 
     from fluid_build.providers.local.local import _is_s3_uri
@@ -2137,8 +2187,8 @@ def _nothing_verified_fails(
         "if the skip is expected"
     )
     if not_built:
-        # "Not built" is every reference-only error with ``exists: False``, which
-        # can also be a client error; the INFO line above each one says which.
+        # "Not built" is a reference-only table the verifier looked for and did not find
+        # (``exists: False``); a check that could not look is an error (``exists: None``).
         next_step = (
             f"Re-run once the external pipeline has built {_named(not_built)} (the INFO "
             f"line above each gives its error), or {waive}."
@@ -2146,6 +2196,30 @@ def _nothing_verified_fails(
     else:
         next_step = f"forge-cli has no verifier for these bindings yet; {waive}."
     console_error(f"{'--strict' if strict else '--fail-on-warning'}: {what}. {next_step}")
+    return True
+
+
+def _acquisition_probes_fail(args: argparse.Namespace, problems: Sequence[str]) -> bool:
+    """Does a ``--strict`` (or ``--fail-on-warning``) run fail on its acquisition probes?
+
+    ``problems`` names each probe that failed (``_acquisition_stage_ext.blocking_problems``), or
+    says that the probes did not run. A failed last load used to be printed and
+    counted as non-critical drift, which ``--strict`` downgrades, so the run exited 0.
+    ``--warn-only`` downgrades it, but not under ``--fail-on-warning``, which fails on any
+    mismatch.
+    """
+    strict = bool(getattr(args, "strict", False))
+    if not problems or not (strict or getattr(args, "fail_on_warning", False)):
+        return False
+    what = f"{len(problems)} acquisition probe(s) failed: {'; '.join(problems)}"
+    if getattr(args, "warn_only", False) and not _fails_on_warning(args):
+        warning(f"--warn-only: {what}. Not failing the build.")
+        return False
+    console_error(
+        f"{'--strict' if strict else '--fail-on-warning'}: {what}. Run the build again with "
+        "fluid apply on this machine, or pass --warn-only (in a generated pipeline, which "
+        "passes no --warn-only, set VERIFY_STRICT=false) if this is expected."
+    )
     return True
 
 
@@ -2323,19 +2397,6 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
 
     anchor_dir = source_contract_dir(contract_path, logger)
 
-    # Bug 6: detect reference-only mode once, used below to downgrade
-    # "table not found" hard-errors to informational notices. The
-    # underlying dbt / Airflow project owns table creation; on the
-    # first pipeline run the table provably doesn't exist yet, so
-    # failing ``verify --strict`` adds no signal — it just blocks
-    # stage 10 publish.
-    reference_only = _contract_is_reference_only(contract)
-    if reference_only:
-        cprint(
-            "   (contract is reference-only — missing tables will be reported as INFO, "
-            "not treated as verification failures)"
-        )
-
     # Hydrate .env files into os.environ so subsequent {{ env.VAR }}
     # resolution (and the Snowflake identifier allowlist) sees values
     # the user already staged in .env. Matches the apply path, which hits
@@ -2445,6 +2506,16 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
         exposes_to_verify = exposes_dict
 
     cprint(f"Exposes to verify: {len(exposes_to_verify)}")
+    # Bug 6: the pipeline that owns such a table may not have run yet, so a missing one is an
+    # INFO line below, not an error.
+    reference_only_ids = {
+        expose_id
+        for expose_id, expose in exposes_to_verify.items()
+        if _is_reference_only(contract, expose_id, expose)
+    }
+    _print_reference_only(
+        [e for e in exposes_to_verify if e in reference_only_ids], len(exposes_to_verify)
+    )
     cprint("=" * 80)
 
     from fluid_build.providers.snowflake.util.config import resolve_snowflake_settings
@@ -2487,7 +2558,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                     + ", ".join(spell(name) for name in exc.extras.get("missing", []))
                     + ". Export them where fluid verify runs, as fluid apply needs them"
                 ),
-                "exists": False,
+                "exists": None,
             }
             continue
 
@@ -2531,7 +2602,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                     expose_name,
                     expose_config,
                     contract=contract,
-                    reference_only=reference_only,
+                    reference_only=expose_name in reference_only_ids,
                 )
         elif _is_kafka_topic(expose_config.get("binding")):
             # The schema the topic's registry subject holds, read over the registry's REST
@@ -2603,7 +2674,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                 expose=expose_config,
                 contract=contract,
                 workdir=anchor_dir,
-                reference_only=reference_only,
+                reference_only=expose_name in reference_only_ids,
             )
 
             results[expose_name] = result
@@ -2691,7 +2762,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                 contract=contract,
                 workdir=Path(contract_path).resolve().parent,
                 options=options_from_args(args),
-                reference_only=reference_only,
+                reference_only=expose_name in reference_only_ids,
                 freshness_critical=not getattr(args, "warn_only", False),
             )
         elif _is_object_store_binding(expose_config.get("binding")):
@@ -2829,14 +2900,14 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             continue
 
         if result["status"] == "error":
-            # Bug 6: downgrade "table missing" to INFO for
-            # reference-only contracts. The external dbt project hasn't
+            # Bug 6: downgrade "table missing" to INFO for a
+            # reference-only expose. The external dbt project hasn't
             # run yet, so the absence of the target table is expected
             # state — not a verification failure. Other errors
             # (auth, bad config, SQL syntax) still fail hard because
             # they indicate real problems regardless of materialization
             # source.
-            if reference_only and result.get("exists") is False:
+            if expose_name in reference_only_ids and result.get("exists") is False:
                 cprint_literal(
                     f"   🔵 INFO: {result.get('error', 'Table not materialized yet')} "
                     "(reference-only — external pipeline owns creation)"
@@ -2979,10 +3050,12 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
     # acquisition stage extension against the current workdir. The
     # extension checks: a run record exists, records landed, run state
     # is SUCCEEDED or PARTIAL, no DLQ overflow, and cost is within
-    # budget. Failures count toward the verify exit code under
-    # ``--strict``.
+    # budget. ``--strict`` fails on those ``blocking_problems`` names
+    # (``_acquisition_probes_fail``), and on probes that did not run.
+    acquisition_problems: List[str] = []
     try:
         from fluid_build.cli._acquisition_stage_ext import (
+            blocking_problems,
             is_acquisition_contract,
             verify_acquisition,
         )
@@ -2995,6 +3068,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             # so run-record lookup works when ``fluid verify`` is called with
             # an absolute contract path from a different working directory.
             acq_results = verify_acquisition(contract, anchor_dir)
+            acquisition_problems = blocking_problems(acq_results)
             for r in acq_results:
                 cprint(f"\n   Build: {r.product_id}/{r.build_id}")
                 for c in r.checks:
@@ -3005,6 +3079,8 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                         mismatch_count += 1
     except Exception as exc:  # noqa: BLE001 — verify must not crash the CLI
         warning(f"Acquisition probes skipped: {exc}")
+        acquisition_problems = [f"the probes did not run ({exc})"]
+        mismatch_count += 1  # so the --out report does not read as a pass
 
     # ── Transformation pattern: dbt run_results probes ─────────────────────
     # When the contract has any dbt build, read the run record the dbt runner
@@ -3236,6 +3312,9 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                 "passes no --warn-only, set VERIFY_STRICT=false)."
             )
             return 1
+
+    if _acquisition_probes_fail(args, acquisition_problems):
+        return 1
 
     # Exit with error code if strict mode and CRITICAL issues found.
     # Non-critical mismatches (e.g. nullable-vs-required constraint

@@ -217,7 +217,7 @@ def freshness_dimension(
             dimension.update(
                 status="skip",
                 message=(
-                    "no snapshot records a write yet; not gated, because the contract is "
+                    "no snapshot records a write yet; not gated, because the expose is "
                     "reference-only and the pipeline that owns the table may not have run"
                 ),
             )
