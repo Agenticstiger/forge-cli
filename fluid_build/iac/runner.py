@@ -14,6 +14,7 @@ embeds them in argv or in the ``.tf.json``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -21,6 +22,8 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
@@ -51,8 +54,10 @@ _DEFAULT_TOFU_TIMEOUT_SECONDS = 1800
 _MIN_REQUIRED_VERSION = (1, 12, 0)
 # S3-native state locking (``use_lockfile``) arrived in OpenTofu 1.10.
 _S3_LOCKFILE_MIN_VERSION = (1, 10, 0)
-# After SIGINT on a timeout, how long tofu gets to release its lock and exit
-# before it is killed.
+# After SIGINT, how long tofu gets to finish the call it is in, give its state lock
+# back and exit before it is killed: the same on a timeout, on Ctrl-C and on a signal. A
+# lock in a bucket or a table is given back over the network, and one that stays behind
+# stops every later run until someone runs ``tofu force-unlock``.
 _TIMEOUT_GRACE_SECONDS = 30
 
 logger = logging.getLogger(__name__)
@@ -214,6 +219,107 @@ def _parse_json_events(stdout: str) -> List[Dict[str, Any]]:
     return events
 
 
+def _kill(child: "subprocess.Popen[str]", own_group: bool) -> None:
+    """Kill ``child``, and with a group of its own whatever is left of that: a tofu that did not
+    end, a wrapper that started it, and the providers.
+
+    tofu stops its providers when it ends by itself. When it is killed they stay: a provider
+    ignores an interrupt and does not notice that tofu is gone (hashicorp/go-plugin,
+    ``server.go``). The group outlives tofu as long as one of them is left.
+    """
+    if not own_group:
+        child.kill()
+        return
+    with contextlib.suppress(ProcessLookupError, PermissionError):  # nothing is left of it
+        os.killpg(child.pid, signal.SIGKILL)
+
+
+def _group_left(child: "subprocess.Popen[str]") -> bool:
+    """Is a process of its group still there, once ``child`` itself has been waited for?"""
+    try:
+        os.killpg(child.pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # there, and ending (macOS says so of one not yet waited for)
+        return True
+    return True
+
+
+def _stop(
+    child: "subprocess.Popen[str]", own_group: bool, cause: Optional[BaseException] = None
+) -> str:
+    """End ``child`` and what it started, and return what it had printed.
+
+    SIGINT first: tofu stops the operation, releases the state lock and ends its providers. A
+    SIGKILL leaves the lock behind, so only a tofu that is still there after the grace period, or
+    a second Ctrl-C, gets one. ``cause`` is what this process was stopped by, ``None`` for a
+    timeout. Another signal that arrives meanwhile waits for tofu too; after a timeout it is
+    raised then, else ``cause`` is what the caller goes on with.
+
+    With a group of its own the interrupt goes to the group, as a terminal sends it, and the
+    group is waited for: the ``tofu`` on PATH can be a wrapper that ends before the tofu it runs.
+    """
+    deadline = time.monotonic() + _TIMEOUT_GRACE_SECONDS
+    interrupted, later = isinstance(cause, KeyboardInterrupt), cause
+    asked, stdout = False, None
+    while True:
+        try:
+            if not asked:
+                asked = True
+                if own_group:
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(child.pid, signal.SIGINT)
+                elif not interrupted:  # else it is in the terminal's group, and has heard it
+                    child.send_signal(signal.SIGINT)
+                logger.warning(
+                    "Stopping OpenTofu: it gets up to %s seconds to give its state lock back.",
+                    _TIMEOUT_GRACE_SECONDS,
+                )
+            if stdout is None:
+                stdout = child.communicate(timeout=max(0.0, deadline - time.monotonic()))[0] or ""
+            while own_group and _group_left(child) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            break
+        except (subprocess.TimeoutExpired, OSError, ValueError):  # ValueError: Windows
+            break
+        except KeyboardInterrupt as exc:
+            if interrupted:
+                _kill(child, own_group)
+                raise
+            interrupted, later = True, later or exc
+        except SystemExit as exc:
+            later = later or exc
+    if own_group or stdout is None:
+        _kill(child, own_group)
+    if stdout is None:
+        stdout = child.communicate()[0] or ""
+    if later is not cause and later is not None:
+        raise later
+    return stdout
+
+
+@contextlib.contextmanager
+def _signals_raise() -> Iterator[None]:
+    """While tofu runs, SIGTERM (a stopped container or pod) and SIGHUP (a closed terminal)
+    raise ``SystemExit(128 + n)`` instead of ending this process at once, so tofu is stopped on
+    the way out. A handler someone else has set is left, and so is a signal that is ignored.
+    For the main thread only."""
+    names = (getattr(signal, name, None) for name in ("SIGTERM", "SIGHUP"))
+    mine = [n for n in names if n is not None and signal.getsignal(n) is signal.SIG_DFL]
+
+    def stop(signum: int, _frame: Any) -> None:
+        signal.signal(signum, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    for signum in mine:
+        signal.signal(signum, stop)
+    try:
+        yield
+    finally:
+        for signum in mine:
+            signal.signal(signum, signal.SIG_DFL)
+
+
 def _run(
     args: List[str],
     *,
@@ -230,27 +336,39 @@ def _run(
     timeout = _resolve_timeout()
     # OpenTofu's data directory (providers, the recorded backend) goes outside the project
     # unless the operator named one: see ``iac/data_dir.py``.
-    child = subprocess.Popen(
-        [tofu, *args],
-        cwd=workdir,
-        env=data_dir.env_for(workdir, env),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        stdout, stderr = child.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        # SIGINT first: tofu's interrupt stops the operation and releases the
-        # state lock. A SIGKILL leaves ``<key>.tflock`` behind and every later
-        # run fails until someone runs ``tofu force-unlock``. Only a tofu that
-        # ignores the interrupt for the grace period is killed.
+    tofu_env = data_dir.env_for(workdir, env)
+    # In the main thread tofu gets a session of its own, so its process group holds tofu and the
+    # providers it starts and nothing else, and one call ends them all. A terminal's Ctrl-C then
+    # reaches this process alone, which passes it on. Where it does not arrive as an exception, in
+    # another thread (``fluid_build.engine`` runs its stages in one), under a handler of the
+    # host's (``asyncio.run`` sets one) or under ``SIG_DFL``, which ends this process at once, tofu
+    # stays where the terminal finds it, as before. A process that ignores Ctrl-C (a background
+    # job of a script) goes on, and its tofu with it.
+    main = threading.current_thread() is threading.main_thread()
+    arrives = signal.getsignal(signal.SIGINT) in (signal.default_int_handler, signal.SIG_IGN)
+    own_group = main and arrives and hasattr(os, "killpg")
+    timed_out = False
+    with _signals_raise() if main else contextlib.nullcontext():
+        child = subprocess.Popen(
+            [tofu, *args],
+            cwd=workdir,
+            env=tofu_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=own_group,
+        )
         try:
-            child.send_signal(signal.SIGINT)
-            stdout, _ = child.communicate(timeout=_TIMEOUT_GRACE_SECONDS)
-        except (subprocess.TimeoutExpired, OSError, ValueError):
-            child.kill()
-            stdout, _ = child.communicate()
+            stdout, stderr = child.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out, stdout = True, _stop(child, own_group)
+        except BaseException as exc:
+            _stop(child, own_group, exc)
+            raise
+        else:
+            if own_group and child.returncode < 0:  # killed from outside, its providers were not
+                _kill(child, own_group)
+    if timed_out:
         # Surface the partial output if any — the timeout itself is the
         # signal (apply engine treats a TofuResult with returncode != 0
         # as a failure). Use returncode=124 to mirror coreutils ``timeout``.

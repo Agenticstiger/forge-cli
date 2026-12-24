@@ -3,7 +3,8 @@
 
 """The environment names cosign and its Sigstore libraries read are classified.
 
-``fluid apply --require-signed`` runs cosign with the process environment. Cosign reads a
+``fluid apply --require-signed`` runs cosign with the process environment, less the sign-ins it
+never reads (``fluid_build/util/cosign_env.py``). Cosign reads a
 ``COSIGN_<FLAG>`` variable for every command-line flag it is not given, so every ``COSIGN_``
 name is protected (a project ``.env`` may not set it) except the two credentials, the key
 password and the hardware key PIN. The ``SIGSTORE_`` and ``TUF_`` names that choose which

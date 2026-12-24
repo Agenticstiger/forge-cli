@@ -57,6 +57,7 @@ from typing import Dict, List, Mapping, Optional, Tuple
 
 from fluid_build.cli._common import CLIError
 from fluid_build.cli.auth import _sanitize_argv
+from fluid_build.util.cosign_env import cosign_env
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +229,7 @@ def _run_cosign(argv: List[str], *, timeout: int = _DEFAULT_TIMEOUT) -> Dict:
             capture_output=True,
             text=True,
             timeout=timeout,
+            env=cosign_env(),
         )
     except subprocess.TimeoutExpired:
         return {

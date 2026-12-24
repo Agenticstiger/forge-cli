@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from fluid_build.api.security import ImageSignatureVerifier, SignatureResult
+from fluid_build.util.cosign_env import cosign_env
 
 LOG = logging.getLogger("fluid.acquire.signature")
 
@@ -54,6 +55,7 @@ class CosignCliVerifier(ImageSignatureVerifier):
                 capture_output=True,
                 text=True,
                 timeout=self.timeout_seconds,
+                env=cosign_env(public_key),
             )
         except subprocess.TimeoutExpired as exc:
             return SignatureResult(image_ref=image_ref, signed=False, error=f"timeout: {exc}")
@@ -86,7 +88,12 @@ class CosignCliVerifier(ImageSignatureVerifier):
         ]
         try:
             r = subprocess.run(
-                cmd, check=False, capture_output=True, text=True, timeout=self.timeout_seconds
+                cmd,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=self.timeout_seconds,
+                env=cosign_env(public_key),
             )
         except subprocess.TimeoutExpired:
             return False
