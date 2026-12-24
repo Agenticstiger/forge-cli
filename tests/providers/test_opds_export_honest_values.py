@@ -4,7 +4,8 @@
 """The Open Data Product Specification export states no promise the contract does not make.
 
 A build schedule is a plan and ``freshnessSLO`` limits the time since the last write, so neither
-is an ``updateFrequency`` service level. A quality target that ODPS cannot hold exactly is left
+is an ``updateFrequency`` service level. The declared objective of a contract with one output
+stays in ``SLA.freshness``. A quality target that ODPS cannot hold exactly is left
 out, not rounded. A service level and a quality target name the output they are about. What is
 left out is named on stderr.
 """
@@ -159,14 +160,11 @@ def test_several_outputs_state_no_service_level_for_the_product(version: str) ->
         assert "several outputs" in left_out[f"/exposes/{index}/qos/freshnessSLO"]
 
 
-def test_an_update_frequency_states_the_declared_objective_of_one_output() -> None:
-    sla = _product(_scheduled(_contract(freshnessSLO="PT26H")))["SLA"]
-    (dimension,) = sla["declarative"]["default"]["dimensions"]
-    assert (dimension["dimension"], dimension["objective"], dimension["unit"]) == (
-        "updateFrequency",
-        26,
-        "hours",
-    )
+def test_one_outputs_objective_is_no_update_frequency() -> None:
+    contract = _scheduled(_contract(availability="99.5%", freshnessSLO="PT26H"))
+    declarative = _product(contract)["SLA"]["declarative"]
+    assert [d["dimension"] for d in declarative["default"]["dimensions"]] == ["uptime"]
+    assert "updateFrequency" not in json.dumps(_product(contract)["SLA"])
 
 
 def test_a_max_age_of_metadata_sla_is_no_update_frequency() -> None:

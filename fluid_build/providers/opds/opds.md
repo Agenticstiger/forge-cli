@@ -235,8 +235,11 @@ value the contract does not state.
   and `type` is `dataset` when the contract says neither.
 
 - `SLA.declarative`: one definition for each output that declares `qos.availability`, as the
-  dimension `uptime`. A build schedule and `qos.freshnessSLO` are never written: neither says how
-  often the data is updated.
+  dimension `uptime`.
+- `SLA.availability.target` and `SLA.freshness` (`slo`, `format`, `maxAgeHours`): for a contract
+  with one output only, from its `qos.availability` and `qos.freshnessSLO`. With several outputs
+  `freshnessSLO` is named on stderr as left out. A build schedule is never written, and neither
+  is the dimension `updateFrequency`.
 - `dataQuality.declarative`: one definition for each output with a rule that states a target.
   Each entry names its output and column. A target is written only when it is a whole
   percentage, its operator is `>=` (or `== 1`) and its `selector` names a column. Only

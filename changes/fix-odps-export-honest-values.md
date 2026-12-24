@@ -10,9 +10,10 @@
 
   Values that are no longer written:
 
-  - `SLA` dimension `updateFrequency` from a build schedule or from
-    `metadata.sla.freshness.maxAgeHours`. A schedule says when a build is planned, not how often
-    the data is updated.
+  - `SLA` dimension `updateFrequency`, from a build schedule, from `qos.freshnessSLO` or from
+    `metadata.sla.freshness.maxAgeHours`. A schedule says when a build is planned, and a
+    freshness objective limits the time since the last write. Neither says how often the data
+    is updated.
   - `SLA.freshness.schedule`, and a `maxAgeHours` worked out from a build schedule.
   - `SLA.freshness` and `SLA.availability.target` for a contract with several outputs. They name
     no output, and they stated the first one's values for the whole product. For a contract with
