@@ -41,6 +41,7 @@ from fluid_build.copilot.pii import classify_contract_schemas
 from fluid_build.copilot.tools.dbt_test_generator import generate_dbt_tests
 from fluid_build.copilot.tools.freshness_emitter import propose_freshness
 from fluid_build.copilot.tools.physical_layout import suggest_physical_layout
+from fluid_build.util import run_files
 
 LOG = logging.getLogger("fluid.copilot.enrichment")
 
@@ -360,35 +361,26 @@ def _persist_artifacts(
 
     root = Path(workspace_root or paths.workspace_root()).resolve()
     out_dir = root / ".fluid" / "agents" / run_id / ENRICHMENT_DIRNAME
-    out_dir.mkdir(parents=True, exist_ok=True)
+
+    def write(name: str, text: str) -> None:
+        run_files.write(root, out_dir / name, text)
 
     # dbt schema.yml-style — multi-doc YAML keeps one model per file
     # under a single dir, but a single combined file is enough for the
     # judge and avoids per-model name collisions on disk.
     if artifacts.get("dbt_tests"):
-        (out_dir / "tests.yml").write_text(
-            yaml.safe_dump_all(artifacts["dbt_tests"], sort_keys=False),
-            encoding="utf-8",
-        )
+        write("tests.yml", yaml.safe_dump_all(artifacts["dbt_tests"], sort_keys=False))
     if artifacts.get("freshness"):
-        (out_dir / "freshness.yml").write_text(
-            yaml.safe_dump(artifacts["freshness"], sort_keys=False),
-            encoding="utf-8",
-        )
+        write("freshness.yml", yaml.safe_dump(artifacts["freshness"], sort_keys=False))
     if artifacts.get("physical_layout"):
-        (out_dir / "layout.json").write_text(
-            json.dumps(artifacts["physical_layout"], indent=2, sort_keys=False),
-            encoding="utf-8",
-        )
+        write("layout.json", json.dumps(artifacts["physical_layout"], indent=2, sort_keys=False))
     pii_artifacts = artifacts.get("pii_tags") or {}
     pii_has_content = bool(pii_artifacts.get("models")) or bool(pii_artifacts.get("totals"))
     if pii_has_content:
-        (out_dir / "pii.json").write_text(
-            json.dumps(pii_artifacts, indent=2, sort_keys=False),
-            encoding="utf-8",
-        )
+        write("pii.json", json.dumps(pii_artifacts, indent=2, sort_keys=False))
     # Summary index so downstream consumers can find everything.
-    (out_dir / "index.json").write_text(
+    write(
+        "index.json",
         json.dumps(
             {
                 "provider": artifacts.get("provider"),
@@ -403,5 +395,4 @@ def _persist_artifacts(
             indent=2,
             sort_keys=False,
         ),
-        encoding="utf-8",
     )

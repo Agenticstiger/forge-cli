@@ -566,6 +566,7 @@ class RunCostTracker:
         provider: str = "",
         model: str = "",
         wall_clock_seconds: float = 0.0,
+        workspace: Optional[Path] = None,
     ) -> Path:
         """Write a ``cost.json`` receipt under ``run_dir`` — always.
 
@@ -585,10 +586,13 @@ class RunCostTracker:
         provider-prefixed model id).
 
         ``run_dir`` is created if missing. The write is atomic — temp
-        file then rename — to keep partial reads safe.
+        file then rename — to keep partial reads safe, and never goes
+        through a link that leads outside the project of ``workspace``,
+        the folder whose ``.fluid`` holds ``run_dir`` (``util/run_files``).
         """
+        from fluid_build.util import run_files
+
         run_dir = Path(run_dir)
-        run_dir.mkdir(parents=True, exist_ok=True)
         breakdown = self.breakdown()
         # Mode: deterministic when nothing was billed; otherwise the
         # provider/model of the single (or aggregate) row. Format favours
@@ -637,12 +641,11 @@ class RunCostTracker:
             ],
         }
         cost_path = run_dir / "cost.json"
-        tmp_path = cost_path.with_suffix(".json.tmp")
-        tmp_path.write_text(
+        run_files.write(
+            run_dir if workspace is None else workspace,
+            cost_path,
             json.dumps(payload, indent=2, sort_keys=True, default=str),
-            encoding="utf-8",
         )
-        tmp_path.replace(cost_path)
         return cost_path
 
     def breakdown(self) -> CostBreakdown:

@@ -261,16 +261,17 @@ class PreviewPanel:
         crashing the run.
         """
         run_dir = self.run_dir
-        run_dir.mkdir(parents=True, exist_ok=True)
         # cost.json — the dollar/token receipt
         _atomic_write(
+            self.target_dir,
             run_dir / "cost.json",
             json.dumps(asdict(self.cost), indent=2, sort_keys=True, default=str),
         )
         # reasoning.md — what the agent thought through
-        _atomic_write(run_dir / "reasoning.md", self.reasoning_markdown or "")
+        _atomic_write(self.target_dir, run_dir / "reasoning.md", self.reasoning_markdown or "")
         # transcript.json — every event the runtime emitted
         _atomic_write(
+            self.target_dir,
             run_dir / "transcript.json",
             json.dumps(list(self.transcript), indent=2, sort_keys=False, default=str),
         )
@@ -292,8 +293,8 @@ class PreviewPanel:
             "cost": asdict(self.cost),
             **(dict(self.extra) if self.extra else {}),
         }
-        self.receipt_path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write(self.receipt_path, json.dumps(receipt, indent=2, sort_keys=True))
+        text = json.dumps(receipt, indent=2, sort_keys=True)
+        _atomic_write(self.target_dir, self.receipt_path, text)
 
     def commit_files(self) -> List[Path]:
         """Materialise every pending file under ``target_dir``.
@@ -312,8 +313,7 @@ class PreviewPanel:
                 raise PreviewError(
                     f"Refusing to write outside target directory: {pending.relpath!r}"
                 ) from exc
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            _atomic_write(dest, pending.content)
+            _atomic_write(self.target_dir, dest, pending.content)
             written.append(dest)
         return written
 
@@ -337,17 +337,15 @@ class PreviewError(RuntimeError):
 # ---------------------------------------------------------------------------
 
 
-def _atomic_write(path: Path, data: str) -> None:
-    """Write ``data`` to ``path`` atomically.
+def _atomic_write(target_dir: str | Path, path: Path, data: str) -> None:
+    """Write ``data`` to ``path``, below ``target_dir``, atomically.
 
-    Writes to a sibling tempfile and renames into place so a crash
-    mid-write never leaves a half-written ``cost.json``/``transcript.json``.
+    A crash mid-write never leaves a half-written ``cost.json``/``transcript.json``,
+    and a link that leads outside the project is never followed (``util/run_files``).
     """
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(data, encoding="utf-8")
-    tmp.replace(path)
+    from fluid_build.util import run_files
+
+    run_files.write(target_dir, path, data)
 
 
 # ---------------------------------------------------------------------------

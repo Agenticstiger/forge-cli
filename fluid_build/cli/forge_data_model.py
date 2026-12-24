@@ -826,6 +826,7 @@ def _persist_run_cost_receipt(
         get_run_tracker().persist_to_run_dir(
             run_dir,
             wall_clock_seconds=wall_clock_seconds,
+            workspace=workspace_root,
         )
     except Exception as exc:  # noqa: BLE001 — never block on a receipt write
         logger.debug("cost_receipt_persist_failed: %s", exc)
@@ -1480,9 +1481,11 @@ def _write_auxiliary_artifacts(args: Any, *, output_path: Path, logical: Logical
 
 def _check_artifact_folders(args: Any, output_path: Path) -> None:
     """Refuse, before the first file is written, a folder that a link below the working
-    folder takes outside it: the contract's (its sidecars sit beside it), and the
-    ``--emit-ddl-dir`` and ``--emit-dimensional-variants`` folders."""
-    from fluid_build.cli._common import check_output_folders
+    folder takes outside it: the contract's (its sidecars sit beside it), the
+    ``--emit-ddl-dir`` and ``--emit-dimensional-variants`` folders, and the ``.fluid`` that
+    takes the run's records: the one of ``FLUID_WORKSPACE_ROOT``, else the cost receipt goes
+    beside the contract and the checkpoints to the working folder."""
+    from fluid_build.cli._common import check_output_folders, check_run_records
 
     folders = (
         getattr(args, "emit_ddl_dir", None),
@@ -1490,6 +1493,7 @@ def _check_artifact_folders(args: Any, output_path: Path) -> None:
     )
     # A file in each named folder: the check covers that folder and every one above it.
     check_output_folders(str(output_path), *(os.path.join(f, "_") for f in folders if f))
+    check_run_records(paths.workspace_override() or output_path.parent, paths.workspace_root())
 
 
 def _safe_child_path(root: Path, filename: str, *, used_names: set[str]) -> Path:

@@ -1462,9 +1462,10 @@ def _write_forge_receipt(
             tool_version=str(tool_version),
         )
 
+        from fluid_build.util import run_files
+
         receipt_path = product_forge_receipt_path(product_root)
-        receipt_path.parent.mkdir(parents=True, exist_ok=True)
-        receipt_path.write_text(payload_bytes, encoding="utf-8")
+        run_files.write(product_root, receipt_path, payload_bytes)
         logger.debug("forge_receipt_written", extra={"path": str(receipt_path)})
     except Exception as exc:  # noqa: BLE001 — never abort forge on receipt failure
         logger.debug("forge_receipt_write_failed", extra={"error": str(exc)})

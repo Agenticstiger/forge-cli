@@ -533,7 +533,10 @@ def _render_show(detail: Dict[str, Any], *, run_dir: Path) -> None:
 
 
 def _run_prune(args: argparse.Namespace, logger: logging.Logger) -> int:
+    from fluid_build.cli._common import check_run_records
+
     root = Path(getattr(args, "root", None) or paths.workspace_root()).resolve()
+    check_run_records(root)  # before a run is moved or deleted
     older_than = getattr(args, "older_than", f"{DEFAULT_PRUNE_CUTOFF_DAYS}d")
     dry_run = bool(getattr(args, "dry_run", False))
     yes = bool(getattr(args, "yes", False))
@@ -597,7 +600,9 @@ def _run_prune(args: argparse.Namespace, logger: logging.Logger) -> int:
     archived_root: Optional[Path] = None
     if archive_mode:
         archived_root = root / ".fluid" / "agents" / ".archived"
-        archived_root.mkdir(parents=True, exist_ok=True)
+        from fluid_build.util import run_files
+
+        run_files.make_folder(root, archived_root)
 
     # Try to delegate to the peer's CheckpointStore.discard for runs
     # written via the canonical layout — it already does the
