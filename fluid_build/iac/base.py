@@ -144,6 +144,12 @@ class IacProviderPlugin(Protocol):
       does not declare, one line each naming the table and the policy as printed text;
       any line stops the apply unless ``--allow-policy-removal``
       (``cli/_apply_policy_removal.py``). A plugin without it plans as before.
+    * ``plan_unbuilt_columns(plan, contract)``: ``(lines, protected)``, the columns
+      ``contract`` declares that a table does not have and something the saved plan creates
+      reads, one line each naming the table, the column and what reads it, and the tables
+      that exist and that the plan puts a mask or a row filter back on. A line stops the apply,
+      whatever its flags, unless a table is protected by it or a build ran just before
+      (``cli/_apply_new_columns.py``). A plugin without it plans as before.
     * ``explain_plan_failure(output, contract, state)``: an
       :class:`UnsupportedBindingError` naming the fix for a failed ``tofu``
       run, or ``None``.
