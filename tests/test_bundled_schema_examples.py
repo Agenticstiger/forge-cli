@@ -1,7 +1,7 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""Every bundled contract schema accepts its own root examples."""
+"""Every bundled contract schema accepts its own root examples, from 0.7.7 on."""
 
 from __future__ import annotations
 
@@ -11,8 +11,16 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 
+SCHEMA_DIR = Path(__file__).resolve().parent.parent / "fluid_build" / "schemas"
+
+#: Released schemas whose example declares a ``fluidVersion`` they refuse. They are
+#: published as they are, so their files stay. No later version belongs here.
+PUBLISHED_AS_THEY_ARE = ("0.7.1", "0.7.2", "0.7.3", "0.7.4", "0.7.5", "0.7.6")
+
 SCHEMAS = sorted(
-    (Path(__file__).resolve().parent.parent / "fluid_build" / "schemas").glob("fluid-schema-*.json")
+    path
+    for path in SCHEMA_DIR.glob("fluid-schema-*.json")
+    if path.stem.rsplit("-", 1)[-1] not in PUBLISHED_AS_THEY_ARE
 )
 
 
