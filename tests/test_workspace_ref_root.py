@@ -89,7 +89,15 @@ def test_the_workspace_root_composes_a_shared_fragment(tmp_path: Path) -> None:
     }
 
 
-@pytest.mark.parametrize("setting", ["refRoot: .", "workspace: {ref_root: .}"])
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "refRoot: .",
+        "workspace: {ref_root: .}",
+        # ``fluid init`` writes a workspace: mapping; the key is added beside it.
+        "workspace: {name: commerce}\nref_root: .",
+    ],
+)
 def test_the_spellings_the_workspace_file_already_uses(tmp_path: Path, setting: str) -> None:
     assert _owner(_workspace(tmp_path, setting))["team"] == "commerce-data"
 

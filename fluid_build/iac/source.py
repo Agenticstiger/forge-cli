@@ -19,7 +19,9 @@ import contextlib
 import contextvars
 import json
 from pathlib import Path
-from typing import Any, Iterator, Optional, Union
+from typing import Any, Iterator, List, Optional, Union
+
+from fluid_build._net import without_lookups
 
 _SOURCE: contextvars.ContextVar[Optional[Path]] = contextvars.ContextVar(
     "iac_contract_source", default=None
@@ -34,6 +36,31 @@ def contract_source(path: Optional[Union[str, Path]]) -> Iterator[None]:
         yield
     finally:
         _SOURCE.reset(token)
+
+
+#: Whether the contract is checked without the files around it (:func:`contract_alone`).
+_ALONE: contextvars.ContextVar[bool] = contextvars.ContextVar("contract_alone", default=False)
+
+
+@contextlib.contextmanager
+def contract_alone() -> Iterator[List[str]]:
+    """Check a contract whose file is not known: no rule in this block looks for its workspace,
+    or looks up a host name. The list it gives holds the names that were not looked up.
+
+    A rule that did would look from the process's directory, which is another project's, or a
+    server's whose caller may not read it, and would send that caller's names to the server's
+    DNS."""
+    token = _ALONE.set(True)
+    try:
+        with contract_source(None), without_lookups() as names:
+            yield names
+    finally:
+        _ALONE.reset(token)
+
+
+def checked_alone() -> bool:
+    """Whether the contract is checked in a :func:`contract_alone` block."""
+    return _ALONE.get()
 
 
 def current_contract_source() -> Optional[Path]:
@@ -66,4 +93,10 @@ def source_contract_file(path: Any) -> Optional[Path]:
     return resolved
 
 
-__all__ = ["contract_source", "current_contract_source", "source_contract_file"]
+__all__ = [
+    "checked_alone",
+    "contract_alone",
+    "contract_source",
+    "current_contract_source",
+    "source_contract_file",
+]

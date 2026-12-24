@@ -11,7 +11,7 @@ HTTP, no auth dance, no extra ports.
 | Tool | Read/Write | What it does |
 |---|---|---|
 | `read_logical_model` | read | Load a `<name>.fluid.yaml.model.json` sidecar and return the typed Logical IR (DV2 or Dimensional). |
-| `validate_contract` | read | Run the FluidContractValidator against a contract path and return the structured `ValidationReport`. |
+| `validate_contract` | read | Run the checks of `fluid validate`, and the semantic lint, on a contract path and return the structured `ValidationReport`. It reads no other file of the workspace and looks up no host name: a warning names what that leaves unchecked. It does not show what the server's own allowlists and secret settings hold. |
 | `diff_models` | read | Structural diff between two `.model.json` sidecars (added/removed/renamed entities). |
 | `search_semantic_memory` | read | Vector-search across `memory/semantic` for similar prior forged models. |
 | `update_entity` | **write** | Patch a single entity (hub / link / satellite / fact / dimension) in a logical sidecar. |

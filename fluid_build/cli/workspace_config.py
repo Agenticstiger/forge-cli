@@ -38,6 +38,7 @@ from fluid_build.cli.artifact_paths import (
     WORKSPACE_CONFIG_FILENAME,
     WORKSPACE_STATE_DIRNAME,
 )
+from fluid_build.util.safe_yaml import load_yaml_safe
 
 # Lives in ``util`` so the build runners can use it (they may not import
 # ``cli``); re-exported here, where every CLI caller imports it from.
@@ -116,7 +117,9 @@ def load_workspace_config(root: Optional[Path] = None) -> WorkspaceDefaults:
     """Load ``fluid.workspace.yaml`` from *root* (or search upward).
 
     Returns an empty :class:`WorkspaceDefaults` if the file is not found
-    or cannot be parsed.
+    or cannot be parsed. A file that parses but is not a mapping (a list, a
+    scalar) sets nothing, and so does a ``workspace`` or ``owner`` that is
+    not one: a malformed file is "no setting", never a crash.
     """
     if root is None:
         root = find_workspace_root()
@@ -128,15 +131,23 @@ def load_workspace_config(root: Optional[Path] = None) -> WorkspaceDefaults:
         return WorkspaceDefaults()
 
     try:
-        raw = yaml.safe_load(ws_path.read_text(encoding="utf-8")) or {}
+        # Bounded: a workspace file is read from a tree that may not be trusted.
+        with open(ws_path, encoding="utf-8") as handle:
+            raw = load_yaml_safe(handle) or {}
     except Exception:  # noqa: BLE001
         LOG.warning("Could not parse %s", ws_path)
         return WorkspaceDefaults()
+    if not isinstance(raw, dict):
+        LOG.warning("Ignoring %s: its root is a %s, not a mapping", ws_path, type(raw).__name__)
+        return WorkspaceDefaults()
 
-    ws = raw.get("workspace") or raw  # top-level key is optional
+    block = raw.get("workspace")  # top-level key is optional
+    ws = block if block and isinstance(block, dict) else raw
     owner = ws.get("owner") or {}
     if isinstance(owner, str):
         owner = {"team": owner}
+    elif not isinstance(owner, dict):
+        owner = {}
 
     return WorkspaceDefaults(
         name=str(ws.get("name") or ""),
@@ -270,6 +281,13 @@ def discover_workspace_products(root: Path) -> List[DiscoveredProduct]:
     except ValueError:
         search_base = root
 
+    if not search_base.is_dir():
+        LOG.warning(
+            "products_dir %r in %s is no folder of the workspace, so no product was found",
+            ws_config.products_dir,
+            root / WORKSPACE_FILENAME,
+        )
+
     products: List[DiscoveredProduct] = []
     for contract_path in _iter_contracts(search_base):
         product_dir = contract_path.parent
@@ -328,5 +346,5 @@ def _iter_contracts(root: Path, max_depth: int = 2, _depth: int = 0):
             elif entry.is_dir() and entry.name not in _IGNORED_DIRS:
                 if max_depth == -1 or _depth < max_depth:
                     yield from _iter_contracts(entry, max_depth, _depth + 1)
-    except PermissionError:
+    except OSError:  # no such folder (a misspelt products_dir), or one that cannot be read
         pass

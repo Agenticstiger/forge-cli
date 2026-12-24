@@ -19,6 +19,7 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
+    Sequence,
     Set,
     Tuple,
     Union,
@@ -604,12 +605,16 @@ class OverlayWarning(NamedTuple):
     message: str
 
 
+#: The warning that ``--env`` matched no overlay (:func:`note_missing_overlay`).
+OVERLAY_NOT_FOUND = "overlay_not_found"
+
 #: Overlay warnings ``fluid validate`` and ``fluid contract-validation`` report
-#: as their own warnings, so that ``--strict`` fails on them: a positional patch
-#: that landed on another entry. ``overlay_entry_added`` is often intended (a
-#: build only prod runs) and ``--strict`` could not be silenced on it, so it
-#: stays a log line.
-STRICT_OVERLAY_WARNINGS = frozenset({"overlay_patch_retargeted"})
+#: as their own warnings, and ``fluid bundle`` records, so that ``--strict``
+#: fails on them: a positional patch that landed on another entry, and an
+#: ``--env`` that is none of the contract's environments.
+#: ``overlay_entry_added`` is often intended (a build only prod runs) and
+#: ``--strict`` could not be silenced on it, so it stays a log line.
+STRICT_OVERLAY_WARNINGS = frozenset({"overlay_patch_retargeted", OVERLAY_NOT_FOUND})
 
 #: The events and the list of the :func:`collect_overlay_warnings` block that
 #: is running, ``None`` outside one. A context variable, as
@@ -882,6 +887,10 @@ class _WorkspaceProblem(NamedTuple):
     #: The sentence a WARNING and an escape error give: the value, what it
     #: resolved to, and why that cannot be the root.
     text: str
+    #: The declared value as a message shows it; for a file that cannot be
+    #: parsed, why. With ``code`` it keys the warn-once registry, and neither
+    #: names a directory, so the same mistake in a fresh directory is no new key.
+    value: str
 
 
 def _workspace_ref_root(contract_dir: Path) -> _WorkspaceRoot:
@@ -889,13 +898,14 @@ def _workspace_ref_root(contract_dir: Path) -> _WorkspaceRoot:
     one the workspace declares, if usable, else the contract's own directory.
 
     ``ref_root`` in the nearest ``fluid.workspace.yaml`` above the contract,
-    a path relative to that file. A project file must not reach outside its
-    own tree (a project ``.env`` may not set ``FLUID_REF_ROOT`` for that
-    reason), so the root must be a directory at or below the file's own,
-    contain the contract, and pass the vetting the DuckDB sandbox gives a
-    workspace grant: not the filesystem root, a home or a temp root, and not
-    above the repository the contract is in. A workspace file planted higher
-    up therefore widens nothing it does not own.
+    a path relative to that file, read at its top level or in its
+    ``workspace:`` mapping (:func:`_declared_ref_root`). A project file must
+    not reach outside its own tree (a project ``.env`` may not set
+    ``FLUID_REF_ROOT`` for that reason), so the root must be a directory at or
+    below the file's own, contain the contract, and pass the vetting the
+    DuckDB sandbox gives a workspace grant: not the filesystem root, a home or
+    a temp root, and not above the repository the contract is in. A workspace
+    file planted higher up therefore widens nothing it does not own.
 
     A value that cannot be used, or a file that cannot be parsed, is ignored:
     the contract keeps its own directory, a WARNING says why
@@ -925,12 +935,9 @@ def _workspace_ref_root(contract_dir: Path) -> _WorkspaceRoot:
             raise ValueError(f"its root is a {type(workspace).__name__}, not a mapping")
     except Exception as exc:  # noqa: BLE001 - a file that cannot be parsed declares nothing
         why = _why_unparseable(exc, source)
-        problem = _WorkspaceProblem("unparseable", f"{source.name} cannot be parsed ({why})")
+        problem = _WorkspaceProblem("unparseable", f"{source.name} cannot be parsed ({why})", why)
         return _workspace_refused(contract_dir, source, problem)
-    block = (
-        workspace.get("workspace") if isinstance(workspace.get("workspace"), dict) else workspace
-    )
-    value = block.get(WORKSPACE_REF_ROOT_KEY, block.get("refRoot"))
+    value = _declared_ref_root(workspace, source)
     if value is None:
         return own
     root = _workspace_root_or_problem(found, value, contract_dir)
@@ -946,6 +953,30 @@ def _workspace_ref_root(contract_dir: Path) -> _WorkspaceRoot:
             ),
         )
     )
+
+
+def _declared_ref_root(workspace: Mapping[str, Any], source: Path) -> Any:
+    """The ``ref_root`` a parsed workspace file declares, ``None`` for none.
+
+    Read in its ``workspace:`` mapping and at its top level: ``fluid init``
+    writes the mapping with envelope keys beside it, and a flat file has only
+    the top level. ``ref_root`` is read before ``refRoot``. When both places
+    set it, to different values, the ``workspace:`` one is used and a WARNING
+    says so (:func:`_note_workspace_ref_root_conflict`).
+    """
+
+    def declared(block: Mapping[str, Any]) -> Any:
+        return block.get(WORKSPACE_REF_ROOT_KEY, block.get("refRoot"))
+
+    top = declared(workspace)
+    block = workspace.get("workspace")
+    inner = declared(block) if isinstance(block, dict) else None
+    if inner is None:
+        return top
+    # Compared as text: a YAML alias can make a value that contains itself.
+    if top is not None and repr(top) != repr(inner):
+        _note_workspace_ref_root_conflict(source, inner, top)
+    return inner
 
 
 def _workspace_refused(
@@ -1011,12 +1042,13 @@ def _workspace_root_or_problem(
         return _WorkspaceProblem(
             "not_a_path",
             f"ref_root must be a directory path relative to the workspace file, got {shown}",
+            shown,
         )
     text = value.strip()
     shown = _shown(repr(text))
 
     def problem(code: str, why: str) -> _WorkspaceProblem:
-        return _WorkspaceProblem(code, f"ref_root {shown} {why}")
+        return _WorkspaceProblem(code, f"ref_root {shown} {why}", shown)
 
     if (
         text.startswith("~")
@@ -1066,23 +1098,58 @@ def _workspace_root_or_problem(
     return root
 
 
-#: Workspace files whose ``ref_root`` was reported as ignored in this process.
-#: Tests reset it with ``.clear()``.
-_NOTED_WORKSPACE_REF_ROOT_IGNORED: Set[str] = set()
+#: The workspace ``ref_root`` problems already reported in this process, each
+#: as ``(code, value)``: once per value and reason, not once per file, because
+#: a service loads each upload from a fresh temp directory and a per-file key
+#: would log the same mistake once per upload. A conflict between the two
+#: places a file may set it is ``("conflict", used, ignored)``. Bounded by
+#: :func:`_first_time`. Tests reset it with ``.clear()``.
+_NOTED_WORKSPACE_REF_ROOT_IGNORED: Set[Any] = set()
+#: What :data:`_NOTED_WORKSPACE_REF_ROOT_IGNORED` reports, as its cap notice names it.
+_WORKSPACE_REF_ROOT = "workspace ref_root"
 
 
 def _note_workspace_ref_root_ignored(source: Path, problem: _WorkspaceProblem) -> None:
-    key = str(source)
+    """WARN, once per value and reason per process, that a workspace's
+    ``ref_root`` was ignored, why, and the file that declares it."""
     text = (
         f"workspace_ref_root_ignored: {problem.text} ({source}). Contracts under it keep their "
         f"own directory as the ref root."
     )
-    extra = {"event": "workspace_ref_root_ignored", "workspace": key, "reason": problem.code}
-    if note_quiet_ref_warning("workspace_ref_root_ignored", key, text, extra):
+    extra = {
+        "event": "workspace_ref_root_ignored",
+        "workspace": str(source),
+        "reason": problem.code,
+    }
+    if note_quiet_ref_warning("workspace_ref_root_ignored", str(source), text, extra):
         return  # another product's workspace, read for a few values: a DEBUG line
-    if not _first_time(_NOTED_WORKSPACE_REF_ROOT_IGNORED, key):
+    key = (problem.code, problem.value)
+    if not _first_time(_NOTED_WORKSPACE_REF_ROOT_IGNORED, key, _WORKSPACE_REF_ROOT):
         return
-    LOG.warning("%s", text, extra=extra)
+    LOG.warning(
+        "%s Logged once per value and reason in this process; a later contract it is ignored "
+        "for gets no warning, but its escape errors say why.",
+        text,
+        extra=extra,
+    )
+
+
+def _note_workspace_ref_root_conflict(source: Path, used: Any, ignored: Any) -> None:
+    """WARN, once per pair of values per process, that a workspace file sets
+    ``ref_root`` in its ``workspace:`` mapping and, to another value, at its
+    top level."""
+    used_text, ignored_text = _shown(repr(used)), _shown(repr(ignored))
+    text = (
+        f"workspace_ref_root_conflict: {source} sets ref_root to {used_text} in its workspace: "
+        f"mapping and to {ignored_text} at its top level; the workspace: one is used. Keep one "
+        f"of them."
+    )
+    extra = {"event": "workspace_ref_root_conflict", "workspace": str(source)}
+    if note_quiet_ref_warning("workspace_ref_root_conflict", str(source), text, extra):
+        return  # another product's workspace, read for a few values: a DEBUG line
+    key = ("conflict", used_text, ignored_text)
+    if _first_time(_NOTED_WORKSPACE_REF_ROOT_IGNORED, key, _WORKSPACE_REF_ROOT):
+        LOG.warning("%s", text, extra=extra)
 
 
 #: FLUID_REF_ROOT values already reported by :func:`_note_ref_root_env_ignored`
@@ -1095,13 +1162,41 @@ _NOTED_REF_ROOT_ENV_IGNORED: Set[str] = set()
 _NOTED_REF_ROOT_ENV_IGNORED_LOCK = threading.Lock()
 
 
-def _first_time(noted: Set[str], key: str) -> bool:
-    """Record ``key`` in a ref-root warn-once registry; ``True`` the first time."""
+#: How many keys one ref-root warn-once registry records. Its keys name no
+#: directory, but a value can still differ per load (each upload declares its
+#: own), so past this a new key is neither recorded nor warned about.
+_MAX_NOTED_REF_ROOT_KEYS = 32
+
+#: Recorded in a registry that is full, so that it says so once.
+_REGISTRY_FULL = object()
+
+
+def _first_time(noted: Set[Any], key: Any, what: str = REF_ROOT_ENV) -> bool:
+    """Record ``key`` in a ref-root warn-once registry; ``True`` the first time.
+
+    ``False`` for a new key once the registry holds
+    :data:`_MAX_NOTED_REF_ROOT_KEYS`: the first such key logs one WARNING,
+    naming ``what`` the registry reports, that later ones go unlogged. Their
+    escape errors still say why their root was not widened, on every load.
+    """
     with _NOTED_REF_ROOT_ENV_IGNORED_LOCK:
         if key in noted:
             return False
-        noted.add(key)
-        return True
+        if len(noted) < _MAX_NOTED_REF_ROOT_KEYS:
+            noted.add(key)
+            return True
+        if _REGISTRY_FULL in noted:
+            return False
+        noted.add(_REGISTRY_FULL)
+    LOG.warning(
+        "ref_root_warnings_capped: %d different %s problems were logged in this process, "
+        "the most it records; later ones are not, but the escape errors of the contracts "
+        "they affect still say why.",
+        _MAX_NOTED_REF_ROOT_KEYS,
+        what,
+        extra={"event": "ref_root_warnings_capped", "registry": what},
+    )
+    return False
 
 
 def _note_ref_root_env_ignored(contract_dir: Path, value: str, problem: str) -> None:
@@ -1520,7 +1615,8 @@ EXPECTED_ENVIRONMENTS_KEY = "expected-environments"
 
 def _base_platforms(contract: Mapping[str, Any]) -> List[str]:
     out: List[str] = []
-    for expose in contract.get("exposes") or []:
+    exposes = contract.get("exposes")
+    for expose in exposes if isinstance(exposes, list) else []:
         binding = expose.get("binding") if isinstance(expose, dict) else None
         platform = binding.get("platform") if isinstance(binding, dict) else None
         if platform and str(platform) not in out:
@@ -1642,12 +1738,21 @@ def note_missing_overlay(
 ) -> None:
     """Report that ``env`` matched no overlay for ``contract_path``, once.
 
-    WARNING for any env but :data:`BASE_ENV_BY_CONVENTION`, naming the env,
-    the overlays that do exist and the platforms the base binds to, because
-    the caller is about to use the base contract where it asked for an
-    environment. INFO for ``dev``, which is the base by convention. Emitted
-    once per (contract, env) per process — one command loads the same
-    contract several times.
+    WARNING for any env but the base's, naming the env, the overlays that do
+    exist and the platforms the base binds to, because the caller is about to
+    use the base contract where it asked for an environment. INFO for
+    :data:`BASE_ENV_BY_CONVENTION` (``dev``) and for an env that names a
+    platform the base binds to (``--env gcp`` on a GCP base), which are the
+    base, as :func:`refuse_declared_missing_overlay` has it. Emitted once per
+    (contract, env) per process: one command loads the same contract several
+    times.
+
+    When the contract has environments (overlay files, or names in its
+    ``environments`` block) and ``env`` is none of them, the name is most likely
+    mistyped: a :func:`collect_overlay_warnings` block gets the warning instead
+    of the log, each time, so that ``--strict`` fails on it. A contract with no
+    environment at all has nothing the name could have missed. ``--env`` also
+    names the state and the run there, so it stays a log line.
 
     ``contract`` (the base) enables the refusal: an env the workspace
     expects (:func:`refuse_declared_missing_overlay`) is an error, every
@@ -1658,46 +1763,86 @@ def note_missing_overlay(
     if contract is not None:
         refuse_declared_missing_overlay(contract_path, env, contract)
     contract_key = str(Path(contract_path).resolve())
-    with _NOTED_MISSING_OVERLAYS_LOCK:
-        if (contract_key, env) in _NOTED_MISSING_OVERLAYS:
-            return
-        _NOTED_MISSING_OVERLAYS.add((contract_key, env))
-    if env == BASE_ENV_BY_CONVENTION:
-        log.info(
-            "overlay_base_env: --env %r has no overlay for %s; using the base contract "
-            "(%s is the base by convention)",
-            env,
-            contract_key,
-            env,
-            extra={"event": "overlay_base_env", "env": env},
-        )
+    platforms = _base_platforms(contract) if contract is not None else []
+    if env == BASE_ENV_BY_CONVENTION or env in platforms:
+        if _first_note_of_missing_overlay(contract_key, env):
+            log.info(
+                "overlay_base_env: --env %r has no overlay for %s; using the base contract (%s)",
+                env,
+                contract_key,
+                f"it binds to {env}" if env in platforms else f"{env} is the base by convention",
+                extra={"event": "overlay_base_env", "env": env},
+            )
         return
     existing = available_overlay_envs(contract_key)
-    platforms = _base_platforms(contract) if contract is not None else []
     environments = contract.get("environments") if contract is not None else None
     in_block = isinstance(environments, dict) and env in environments
-    log.warning(
-        "overlay_not_found: --env %r matched no overlay for %s, so the BASE contract is "
-        "used unchanged%s.%s Overlays that exist: %s. Add an overlay for it under overlays/ "
-        "or pass one of the existing environments.",
-        env,
-        contract_key,
-        f" (it binds to {', '.join(platforms)}, not to {env!r})" if platforms else "",
-        (
-            f" The contract's environments block names {env!r}, but forge-cli applies "
-            "nothing from that block; an overlay is what changes a binding."
-            if in_block
-            else ""
-        ),
-        ", ".join(existing) if existing else "none",
-        extra={
-            "event": "overlay_not_found",
-            "env": env,
-            "available_envs": existing,
-            "base_platforms": platforms,
-            "declared_in_environments_block": in_block,
-        },
+    known = {*existing, *(environments if isinstance(environments, dict) else ())}
+    collecting = _OVERLAY_WARNING_SINK.get()
+    collected = bool(
+        known and env not in known and collecting and OVERLAY_NOT_FOUND in collecting[0]
     )
+    # A bundle records what is collected, and its bytes do not depend on where it was built.
+    shown = Path(contract_key).name if collected else contract_key
+    message = _missing_overlay_message(shown, env, platforms, existing, known, in_block)
+    if collecting and collected:
+        warning = OverlayWarning(OVERLAY_NOT_FOUND, message)
+        if warning not in collecting[1]:
+            collecting[1].append(warning)
+        return
+    if _first_note_of_missing_overlay(contract_key, env):
+        log.warning(
+            "%s",
+            message,
+            extra={
+                "event": OVERLAY_NOT_FOUND,
+                "env": env,
+                "available_envs": existing,
+                "base_platforms": platforms,
+                "declared_in_environments_block": in_block,
+            },
+        )
+
+
+def _missing_overlay_message(
+    shown: str,
+    env: str,
+    platforms: Sequence[str],
+    existing: Sequence[str],
+    known: AbstractSet[str],
+    in_block: bool,
+) -> str:
+    """What is said of ``env``, which has no overlay for the contract file ``shown``."""
+    parts = [
+        f"{OVERLAY_NOT_FOUND}: --env {env!r} matched no overlay for {shown}, so the BASE "
+        "contract is used unchanged"
+        + (f" (it binds to {', '.join(platforms)}, not to {env!r})" if platforms else "")
+        + "."
+    ]
+    if not known:
+        parts.append(
+            "No environment settings were found for the contract (an overlay file or an "
+            f"environments block), so --env {env!r} changes nothing in it."
+        )
+    if in_block:
+        parts.append(
+            f"The contract's environments block names {env!r}, but forge-cli applies "
+            "nothing from that block; an overlay is what changes a binding."
+        )
+    parts.append(
+        f"Overlays that exist: {', '.join(existing) or 'none'}. Add an overlay for it under "
+        "overlays/ or pass one of the existing environments."
+    )
+    return " ".join(parts)
+
+
+def _first_note_of_missing_overlay(contract_key: str, env: str) -> bool:
+    """Whether this process has not yet said that ``env`` has no overlay for the contract."""
+    with _NOTED_MISSING_OVERLAYS_LOCK:
+        if (contract_key, env) in _NOTED_MISSING_OVERLAYS:
+            return False
+        _NOTED_MISSING_OVERLAYS.add((contract_key, env))
+        return True
 
 
 def load_contract_fields(path: Union[str, Path], *fields: str) -> Dict[str, Any]:

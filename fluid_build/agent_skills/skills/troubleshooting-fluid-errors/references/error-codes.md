@@ -50,6 +50,9 @@ Docs pages are relative to https://agenticstiger.github.io/forge_docs/
 | `ERR_FRAGMENT_KIND_UNKNOWN` | Use one of the kinds the error lists, for example: fluid validate --fragment expose <file>. | advanced/production-troubleshooting.html |
 | `ERR_FRAGMENT_ENV_UNSUPPORTED` | Validate the whole contract with the overlay: fluid validate contract.fluid.yaml --env <env>. | advanced/production-troubleshooting.html |
 | `ERR_FRAGMENT_HAS_POINTERS` | Validate the contract that uses the fragment: fluid validate contract.fluid.yaml. | advanced/production-troubleshooting.html |
+| `ERR_VALIDATE_PROBE_UNSUPPORTED` | Leave --probe out: fluid validate reads the contract only. Check that each secret exists with fluid secrets check <contract> --resolve. Check the identity and the state backend with fluid doctor --contract <contract> --operation apply --live. | cli/validate.html |
+| `ERR_VALIDATE_REPORT_IS_CONTRACT` | Give --report a file of its own, such as runtime/validate-report.json. | cli/validate.html |
+| `ERR_VALIDATE_SHOW_SCHEMA_SCOPE` | Name one contract: fluid validate <contract.fluid.yaml> --show-schema. | cli/validate.html |
 | `ERR_DIAGNOSTICS_SCOPE_UNSUPPORTED` | Validate one contract at a time: fluid validate <product>/contract.fluid.yaml --format sarif. Or drop --diagnostics / --format sarif to validate the workspace or bundle as a whole. Run --list-versions or --show-schema without --format sarif. | cli/validate.html |
 | `ERR_SCHEMA_NOT_AVAILABLE` | Run 'fluid validate --list-versions' to see the versions this CLI has. | advanced/typed-cli-errors.html#validation-schema |
 | `ERR_CONTRACT_VERSION_UNSUPPORTED` | Migrate the contract to the current 0.7.x schema. Pre-0.7 contracts (0.4.0 / 0.5.x) are no longer supported. | advanced/typed-cli-errors.html#validation-schema |
@@ -281,6 +284,8 @@ Docs pages are relative to https://agenticstiger.github.io/forge_docs/
 | `ERR_CONTRACT_REFERENCE_OUTSIDE_SCOPE` | List the referenced product in consumes[]: a reference reads only the contract's own product and the products its consumes[] lists. For a product that consumes nothing (a source-aligned one), the operator can name the referenced product in FLUID_QUALITY_REFERENCE_ALLOWLIST (comma-separated product ids, set in the environment of the run, not in a project .env file). | cli/validate.html |
 | `ERR_CONTRACT_EXTENSION` | Fix the extensions block the message names: the plugin that owns that key wrote the message. | cli/validate.html |
 | `ERR_CONTRACT_VALIDATOR_FINDING` | The validator plugin named in brackets wrote this finding: do what it says, or ask that plugin's owner. | cli/validate.html |
+| `ERR_CONTRACT_OVERLAY_MISSING` | Pass --env with the name of an overlay that exists, or add overlays/<env>.yaml for this environment. | cli/validate.html |
+| `ERR_CONTRACT_WORKSPACE_UNREAD` | Run fluid validate on the contract file: it reads the workspace the file is in. | cli/validate.html |
 | `ERR_CONTRACT_OVERLAY` | Key the overlay's list entries by id (exposeId, id) instead of position, so each patch lands on the entry it means. | cli/validate.html |
 | `ERR_CONTRACT_CHECK_FAILED` | A check crashed, so the contract was NOT checked for what it covers: run fluid validate <contract> --verbose and report the error with the contract. | cli/validate.html |
 | `ERR_CONTRACT_FINDING` | Do what the message says at the place it names, then run fluid validate again. | cli/validate.html |

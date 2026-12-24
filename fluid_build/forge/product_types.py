@@ -776,6 +776,7 @@ def validate_composition_for_contract(
     *,
     workspace_root: Optional[Path] = None,
     contract_path: Optional[Path] = None,
+    scan: bool = True,
 ) -> List[CompositionViolation]:
     """Validate ``consumes[]`` composition for a hand-authored contract.
 
@@ -790,6 +791,8 @@ def validate_composition_for_contract(
     resolves the scan root stops at the first workspace boundary
     (``.git`` / ``.fluid`` / ``pyproject.toml`` / …) so it can never
     escape into ``/tmp`` or ``/``.
+
+    ``scan=False`` reads no other contract, so every upstream's type is unknown.
 
     Returns the list of :class:`CompositionViolation`s — empty when
     every consume is consistent OR when the upstream's productType
@@ -816,7 +819,7 @@ def validate_composition_for_contract(
     if not consumes:
         return []
 
-    roots = _resolve_scan_roots(workspace_root, contract_path)
+    roots = _resolve_scan_roots(workspace_root, contract_path) if scan else []
     self_path: Optional[Path] = None
     if contract_path is not None:
         try:
@@ -825,7 +828,7 @@ def validate_composition_for_contract(
             self_path = None
 
     # One scan, one index — reused for every ``consumes[]`` entry below.
-    type_index = _build_product_type_index(roots, self_path)
+    type_index = _build_product_type_index(roots, self_path) if roots else _ProductTypeIndex()
 
     upstream_types: Dict[str, Optional[str]] = {}
     for c in consumes:

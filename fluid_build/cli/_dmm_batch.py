@@ -336,7 +336,9 @@ def load_items(
         try:
             with contextlib.redirect_stdout(printed):
                 contract = dmm.load_contract_with_overlay(label, overlay, log)
-                rc = dmm._validate_fluid_contract(contract, validation_mode, log)
+                rc = dmm._validate_fluid_contract(
+                    contract, validation_mode, log, path=label, env=overlay
+                )
         except Exception as exc:  # noqa: BLE001 - one unreadable contract must not stop the batch
             declared = _declared_id(label)
             failures.append(ItemOutcome(label, declared or label, FAILED, _one_line(exc)))
@@ -356,7 +358,7 @@ def load_items(
                     label,
                     product_id or label,
                     FAILED,
-                    "does not conform to the FLUID schema (--validation-mode strict)",
+                    "fluid validate refuses it (--validation-mode strict)",
                 )
             )
             if product_id:

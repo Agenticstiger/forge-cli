@@ -17,9 +17,11 @@ stdlib-only.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import ipaddress
 import socket
-from typing import Optional, Tuple
+from typing import Any, Iterator, List, Optional, Tuple
 
 # CIDR ranges ``ipaddress.is_private`` does NOT flag but which are nonetheless
 # non-routable / not safe to fetch from. Borrowed from requests-hardened
@@ -146,6 +148,41 @@ def parsed_address(value: object) -> Optional[ipaddress.IPv4Address | ipaddress.
         return None
 
 
+#: The names a :func:`without_lookups` block was asked about; ``None`` outside of one.
+_NOT_LOOKED_UP: contextvars.ContextVar[Optional[List[str]]] = contextvars.ContextVar(
+    "names_not_looked_up", default=None
+)
+
+
+@contextlib.contextmanager
+def without_lookups() -> Iterator[List[str]]:
+    """No name is looked up in this block; the list it gives holds those that would have been.
+
+    For a check on behalf of someone who may write a host name and may not make this machine
+    ask for it. An address is judged as always, and a name as one that does not resolve.
+
+    Nothing in such a block may connect: a gate lets a name pass here that it refuses outside,
+    one that leads to a metadata address, because it does not know where the name leads."""
+    names: List[str] = []
+    token = _NOT_LOOKED_UP.set(names)
+    try:
+        yield names
+    finally:
+        _NOT_LOOKED_UP.reset(token)
+
+
+def _addresses(hostname: str) -> List[Any]:
+    """``getaddrinfo`` of ``hostname``; in a :func:`without_lookups` block, of an address only."""
+    names = _NOT_LOOKED_UP.get()
+    if names is None:
+        return socket.getaddrinfo(hostname, None)
+    try:
+        return socket.getaddrinfo(hostname, None, flags=socket.AI_NUMERICHOST)
+    except socket.gaierror:
+        names.append(hostname)
+        raise
+
+
 def hostname_scope(hostname: str) -> str:
     """Which of :data:`HOST_SCOPES` ``hostname`` falls into.
 
@@ -164,7 +201,7 @@ def hostname_scope(hostname: str) -> str:
     blocked set is written once.
     """
     try:
-        addresses = socket.getaddrinfo(hostname, None)
+        addresses = _addresses(hostname)
     except (socket.gaierror, UnicodeError):  # UnicodeError: no lookup can be made for it
         return "unresolved"
     saw_public = False
@@ -276,7 +313,7 @@ def _hostname_is_link_local(hostname: str) -> bool:
     security block rather than "that container is not running".
     """
     try:
-        addresses = socket.getaddrinfo(hostname, None)
+        addresses = _addresses(hostname)
     except socket.gaierror:
         return False
     for entry in addresses:

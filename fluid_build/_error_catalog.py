@@ -370,6 +370,23 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ["Validate the contract that uses the fragment: fluid validate contract.fluid.yaml"],
         None,
     ),
+    "validate_probe_unsupported": (
+        [
+            "Leave --probe out: fluid validate reads the contract only",
+            "Check that each secret exists with fluid secrets check <contract> --resolve",
+            "Check the identity and the state backend with fluid doctor --contract <contract> "
+            + "--operation apply --live",
+        ],
+        "validate",
+    ),
+    "validate_report_is_contract": (
+        ["Give --report a file of its own, such as runtime/validate-report.json"],
+        "validate",
+    ),
+    "validate_show_schema_scope": (
+        ["Name one contract: fluid validate <contract.fluid.yaml> --show-schema"],
+        "validate",
+    ),
     "diagnostics_scope_unsupported": (
         [
             (
@@ -2240,6 +2257,19 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_overlay_missing": (
+        [
+            "Pass --env with the name of an overlay that exists, or add overlays/<env>.yaml "
+            + "for this environment",
+        ],
+        "validate",
+    ),
+    "contract_workspace_unread": (
+        [
+            "Run fluid validate on the contract file: it reads the workspace the file is in",
+        ],
+        "validate",
+    ),
     "contract_overlay": (
         [
             "Key the overlay's list entries by id (exposeId, id) instead of position, so "
@@ -2461,7 +2491,9 @@ _EXAMPLES: Dict[str, str] = {
     "contract_privacy": _VERBOSE,
     "contract_extension": _VERBOSE,
     "contract_validator_finding": _VERBOSE,
+    "contract_overlay_missing": "fluid validate contract.fluid.yaml --offline --env prod",
     "contract_overlay": "fluid validate contract.fluid.yaml --offline --env prod",
+    "contract_workspace_unread": "fluid validate contract.fluid.yaml",
     "contract_check_failed": _VERBOSE,
     "contract_finding": "fluid validate contract.fluid.yaml --offline",
     # CLIError events that fluid validate also reports as findings

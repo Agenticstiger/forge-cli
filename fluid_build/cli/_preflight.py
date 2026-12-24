@@ -91,6 +91,7 @@ _LOSSY_EVENTS = frozenset(
         "contract_confluent_binding",
         "contract_databricks_binding",
         "contract_vector_binding",
+        "contract_overlay_missing",
         "contract_continuous_trigger",
         "contract_credential_variable_in_a_name",
         "contract_credential_variable_in_sql",
@@ -657,8 +658,7 @@ def _contract_rules(
                 f"the schema check could not run ({type(exc).__name__}: {exc})",
                 event="validation_error",
             )
-    for warning in overlay_warnings:
-        result.add_warning(warning, event="contract_overlay")
+    _validate._add_overlay_warnings(result, contract, overlay_warnings)
     args = SimpleNamespace(
         quiet=True, verbose=False, offline=True, strict=False, contract=contract_path, env=env
     )

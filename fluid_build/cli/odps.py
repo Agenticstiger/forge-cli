@@ -404,12 +404,13 @@ def cmd_opds_import(args: argparse.Namespace, logger: logging.Logger) -> int:
 
 
 def _validate_imported(fluid: Mapping[str, Any]) -> Tuple[bool, str]:
-    """Run the validator the ``fluid validate --offline`` path runs.
+    """Run the schema check ``fluid validate --offline`` starts with.
 
-    Same call as :func:`fluid_build.cli.validate.run_on_contract_dict` makes —
-    the schema version comes from the contract's own ``fluidVersion`` — but
-    without that function's error printing, because this command reports the
-    first problem in one line of its own. Returns ``(is_valid, problem)``.
+    The schema version comes from the contract's own ``fluidVersion``. The contract
+    rules ``fluid validate`` runs after it are not run: they also ask for what the
+    document does not hold (a table's database, a warehouse), which a person adds to
+    the contract. The first problem is reported in one line. Returns
+    ``(is_valid, problem)``.
 
     A jsonschema error quotes the value that failed, and the value comes from a
     document this command was handed — so a poisoned contract could print its

@@ -13,10 +13,11 @@ environment variable that a project ``.env`` cannot set) turns the setting
 off. Precedence: ``ref_root=`` > ``FLUID_REF_ROOT`` > workspace > the
 contract's own directory.
 
-Implemented key spellings: ``ref_root`` and ``refRoot`` (top level, or inside
-a ``workspace:`` mapping); off-switch ``FLUID_IGNORE_WORKSPACE_REF_ROOT``. A
-value or a file that cannot be used is ignored with a WARNING, and every
-escape error of a contract under it says it was ignored and why.
+Implemented key spellings: ``ref_root`` and ``refRoot``, at the top level or
+inside a ``workspace:`` mapping (the mapping wins, with a WARNING, when both
+set it differently); off-switch ``FLUID_IGNORE_WORKSPACE_REF_ROOT``. A value
+or a file that cannot be used is ignored with a WARNING, and every escape
+error of a contract under it says it was ignored and why.
 
 Every test builds its files under ``tmp_path``. The broad-root cases patch the
 sandbox's ``_home_dirs`` / ``_HOMES_PARENTS`` / ``_SYSTEM_TEMP_DIRS`` /
@@ -1001,13 +1002,6 @@ def test_l15_a_ref_root_of_the_wrong_type_is_no_setting_with_a_diagnostic(
         assert not ignored(loader_log), "a null is the setting being absent"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG L-15: fluid validate with no argument crashes (cli_unhandled_exception, "
-    "\"'list' object has no attribute 'get'\") in a workspace whose fluid.workspace.yaml has a "
-    "non-mapping root; the explicit-contract form of the same directory validates (pre-existing, "
-    "cli/workspace_config.py load_workspace_config)",
-)
 def test_l15_validate_with_no_argument_survives_a_workspace_file_with_a_list_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1151,6 +1145,12 @@ _HONOURED_SPELLINGS: Dict[str, str] = {
     "workspace.ref_root": "workspace:\n  name: commerce\n  ref_root: .\n",
     "workspace.refRoot": "workspace:\n  name: commerce\n  refRoot: .\n",
     "ref_root wins over refRoot": "ref_root: .\nrefRoot: ..\n",
+    # The shape ``fluid init`` writes: a ``workspace:`` mapping with envelope
+    # keys beside it, where the docs' top-level ``ref_root`` is added.
+    "top-level ref_root beside a workspace: mapping": "workspace: {name: commerce}\nref_root: .\n",
+    "top-level refRoot beside a workspace: mapping": "workspace: {name: commerce}\nrefRoot: .\n",
+    "the same value in both places": "workspace: {name: commerce, ref_root: .}\nref_root: .\n",
+    "a null in workspace: is no setting": "workspace: {name: commerce, ref_root: null}\nref_root: .\n",
 }
 _IGNORED_SPELLINGS: Dict[str, str] = {
     "refroot": "refroot: .\n",
@@ -1159,34 +1159,65 @@ _IGNORED_SPELLINGS: Dict[str, str] = {
     "REF_ROOT": "REF_ROOT: .\n",
     "reference_root": "reference_root: .\n",
     "ref_root null beats refRoot": "ref_root: null\nrefRoot: .\n",
-    "top-level ref_root beside a workspace: mapping": "workspace: {name: commerce}\nref_root: .\n",
-    "top-level refRoot beside a workspace: mapping": "workspace: {name: commerce}\nrefRoot: .\n",
 }
 
 
 @pytest.mark.parametrize("spelling", sorted(_HONOURED_SPELLINGS))
-def test_l19_the_spellings_that_are_honoured(tmp_path: Path, spelling: str) -> None:
+def test_l19_the_spellings_that_are_honoured(
+    tmp_path: Path, loader_log: List[logging.LogRecord], spelling: str
+) -> None:
     ws = make_ws(tmp_path, _HONOURED_SPELLINGS[spelling])
 
     assert owner_of(ws.contract) == TEAM
+    assert not [r for r in loader_log if r.levelno >= logging.WARNING]
 
 
 @pytest.mark.parametrize("spelling", sorted(_IGNORED_SPELLINGS))
 def test_l19_the_spellings_that_are_not_honoured_are_ignored_without_a_word(
     tmp_path: Path, loader_log: List[logging.LogRecord], spelling: str
 ) -> None:
-    """SG-33 (characterised): an unread key is no setting, and nothing says so.
-
-    The last two are the shape ``fluid init`` writes: a ``workspace:`` mapping
-    with the envelope keys beside it. The ``ref_root`` the docs show at the top
-    level is ignored there, with no diagnostic: it only works inside ``workspace:``.
-    """
+    """SG-33 (characterised): an unread key is no setting, and nothing says so."""
     ws = make_ws(tmp_path, _IGNORED_SPELLINGS[spelling])
 
     with pytest.raises(RefConfinementError, match="escapes the ref root"):
         load_contract(ws.contract)
 
     assert not [r for r in loader_log if r.levelno >= logging.WARNING]
+
+
+def _conflicts(records: List[logging.LogRecord]) -> List[logging.LogRecord]:
+    return [r for r in records if getattr(r, "event", None) == "workspace_ref_root_conflict"]
+
+
+@pytest.mark.parametrize("key", ["ref_root", "refRoot"])
+def test_l19_when_both_places_set_it_the_workspace_mapping_wins_with_a_warning(
+    tmp_path: Path, loader_log: List[logging.LogRecord], key: str
+) -> None:
+    ws = make_ws(tmp_path, f"workspace: {{name: commerce, {key}: .}}\n{key}: shared\n")
+
+    assert owner_of(ws.contract) == TEAM, "the workspace: value applied"
+    assert owner_of(ws.contract) == TEAM
+
+    (warning,) = _conflicts(loader_log)  # once
+    message = warning.getMessage()
+    assert str(ws.root / "fluid.workspace.yaml") in message, message
+    assert "'.' in its workspace: mapping" in message and "'shared' at its top level" in message
+    assert not ignored(loader_log)
+
+
+def test_l19_a_workspace_mapping_value_that_is_refused_is_not_replaced_by_the_top_level_one(
+    tmp_path: Path, loader_log: List[logging.LogRecord]
+) -> None:
+    ws = make_ws(tmp_path, "workspace: {name: commerce, ref_root: shared}\nref_root: .\n")
+
+    with pytest.raises(RefConfinementError, match="escapes the ref root") as err:
+        load_contract(ws.contract)
+
+    assert Path(err.value.root or "") == ws.product
+    assert "does not contain the contract" in str(err.value)
+    assert len(_conflicts(loader_log)) == 1
+    (warning,) = ignored(loader_log)
+    assert "'shared'" in reason(warning)
 
 
 # ── L-20 ────────────────────────────────────────────────────────────────
@@ -1391,13 +1422,6 @@ def test_l24_the_in_memory_forms_get_the_root_the_file_form_gets(
 # ── L-25 ────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG L-25: _NOTED_WORKSPACE_REF_ROOT_IGNORED is keyed by the workspace file's path, "
-    "so a service that loads each upload from a fresh temp directory logs one WARNING per "
-    "upload and grows the set without bound (the FLUID_REF_ROOT registry is keyed on the value "
-    "for exactly this reason)",
-)
 @pytest.mark.slow
 def test_l25_a_thousand_uploads_under_refused_workspaces_log_a_bounded_number_of_warnings(
     tmp_path: Path, loader_log: List[logging.LogRecord]
@@ -1405,13 +1429,33 @@ def test_l25_a_thousand_uploads_under_refused_workspaces_log_a_bounded_number_of
     uploads = 1000
     for i in range(uploads):
         ws = make_ws(tmp_path / f"upload-{i}", setting("refRoot", ".."))
-        with pytest.raises(RefConfinementError):
+        with pytest.raises(RefConfinementError) as err:
             load_contract(ws.contract)
+        # Each upload logs nothing after the first, so its error says why itself.
+        assert "outside the workspace directory" in str(err.value)
 
     assert (
         len(ignored(loader_log)) <= 50
     ), f"{len(ignored(loader_log))} warnings for {uploads} loads"
     assert len(loader._NOTED_WORKSPACE_REF_ROOT_IGNORED) <= 50
+    assert len(ignored(loader_log)) == 1, "the same value and reason in every upload"
+
+
+def test_l25_uploads_that_each_declare_their_own_value_stay_bounded(
+    tmp_path: Path, loader_log: List[logging.LogRecord]
+) -> None:
+    """A value can differ per upload: the registry, and the log, stop at a cap and say so once."""
+    uploads = loader._MAX_NOTED_REF_ROOT_KEYS + 20
+    for i in range(uploads):
+        ws = make_ws(tmp_path / f"upload-{i}", setting("refRoot", f"../elsewhere-{i}"))
+        with pytest.raises(RefConfinementError) as err:
+            load_contract(ws.contract)
+        assert f"'../elsewhere-{i}'" in str(err.value), "past the cap, the error still says why"
+
+    assert len(ignored(loader_log)) == loader._MAX_NOTED_REF_ROOT_KEYS
+    capped = [r for r in loader_log if getattr(r, "event", None) == "ref_root_warnings_capped"]
+    assert len(capped) == 1 and "workspace ref_root" in capped[0].getMessage()
+    assert len(loader._NOTED_WORKSPACE_REF_ROOT_IGNORED) <= loader._MAX_NOTED_REF_ROOT_KEYS + 1
 
 
 def test_l25_the_same_workspace_file_is_reported_once(
