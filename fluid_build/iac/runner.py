@@ -652,6 +652,13 @@ def tofu_apply(workdir: str, *, plan_file: str = "tfplan", env: Mapping[str, str
     )
 
 
+def tofu_refresh(workdir: str, *, targets: Sequence[str], env: Mapping[str, str]) -> TofuResult:
+    """``tofu apply -refresh-only`` of ``targets``: the state takes what the cloud has."""
+    args = ["apply", "-refresh-only", "-auto-approve", "-input=false", "-no-color", "-json"]
+    args.extend(f"-target={address}" for address in targets)
+    return _run(args, workdir=workdir, env=env, command="refresh")
+
+
 def tofu_destroy(workdir: str, *, env: Mapping[str, str]) -> TofuResult:
     """``tofu destroy`` — tear down everything in state (used by rollback)."""
     return _run(

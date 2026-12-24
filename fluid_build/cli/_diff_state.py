@@ -34,6 +34,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable, List, Mapping, NamedTuple, Optional, Tuple
 
+from fluid_build.cli import _apply_column_comments as _column_comments
 from fluid_build.iac import drift as state_drift
 from fluid_build.iac.drift import StateDriftReport
 
@@ -376,7 +377,11 @@ def _plan_and_classify(
             plan, doc = _plan_as_the_apply(plugin, contract, module_path, env)
         except CLIError as exc:
             return _owner_refusal(exc, location) or _error(_cli_error_text(exc), location)
-        return state_drift.report_from_plan(doc, state=location, plan_exit_code=plan.returncode)
+        report = state_drift.report_from_plan(doc, state=location, plan_exit_code=plan.returncode)
+        if plugin.name == "snowflake":
+            module_text = module_path.read_text(encoding="utf-8")
+            report = _column_comments.report(report, module_text, doc)
+        return report
     finally:
         (workdir / PLAN_FILE).unlink(missing_ok=True)
         if written:
