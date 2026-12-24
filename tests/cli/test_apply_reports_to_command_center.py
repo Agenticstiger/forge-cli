@@ -104,7 +104,7 @@ def cc() -> Iterator[Any]:
 
 
 _CONTRACT = {
-    "fluidVersion": "0.7.5",
+    "fluidVersion": "0.7.7",
     "kind": "DataProduct",
     "id": "bronze.customer_subscriptions",
     "name": "Customer Subscriptions",
@@ -164,11 +164,6 @@ def product(tmp_path: Path, monkeypatch) -> Path:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.chdir(tmp_path)
-    # ``fluid apply`` schema-validates on the OpenTofu engine too, and the
-    # fixture's top-level ``version`` (what the run report reads as the
-    # contract version) is not a schema key. These tests cover the report,
-    # not validation, so the pre-apply gate is stood down here.
-    monkeypatch.setattr("fluid_build.cli.apply._gate_contract_for_apply", lambda *a, **k: None)
     (tmp_path / "overlays").mkdir()
     (tmp_path / "overlays" / "gcp.yaml").write_text(yaml.safe_dump(_GCP_OVERLAY), encoding="utf-8")
     contract = tmp_path / "contract.fluid.yaml"
@@ -228,6 +223,21 @@ def _configure(monkeypatch, url: str, *, org: bool = True) -> None:
         monkeypatch.setenv("FLUID_CC_ORG_ID", _ORG)
 
 
+def test_a_contract_that_states_no_version_reports_none(product, tofu, cc, monkeypatch):
+    """Schema 0.7.7 is the first with a root ``version``; an older contract has none to report."""
+    url, recorder = cc
+    _configure(monkeypatch, url)
+    contract = {k: v for k, v in _CONTRACT.items() if k != "version"}
+    contract["fluidVersion"] = "0.7.5"
+    product.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+
+    assert _apply(product) == 0
+
+    (post,) = _by(recorder, "POST")
+    assert post["body"]["metadata"]["contract_version"] is None
+    assert post["body"]["metadata"]["fluid_version"] == "0.7.5"
+
+
 def test_an_apply_is_registered_and_closed_with_what_it_did(product, tofu, cc, monkeypatch, capsys):
     url, recorder = cc
     _configure(monkeypatch, url)
@@ -246,7 +256,7 @@ def test_an_apply_is_registered_and_closed_with_what_it_did(product, tofu, cc, m
     meta = body["metadata"]
     assert meta["product_id"] == "bronze.customer_subscriptions"
     assert meta["contract_version"] == "1.4.0"
-    assert meta["fluid_version"] == "0.7.5"
+    assert meta["fluid_version"] == "0.7.7"
     assert meta["platform"] == "gcp"
     assert meta["environment"] == "gcp"
     assert len(meta["contract_hash"]) == 64
