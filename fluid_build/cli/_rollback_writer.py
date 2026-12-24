@@ -22,6 +22,7 @@ Schema (matches what ``cli/rollback.py`` reads):
           "product_id": "telco.subscriber360_v1",
           "env": "dev",
           "captured_at": "2026-05-02T10:30:00Z",
+          "mode": "replace",
           "provider": "snowflake",
           "location": {
             "database": "TELCO_LAB",
@@ -168,6 +169,7 @@ def collect_snapshots_from_actions(
     env: Optional[str],
     provider: str,
     results: Optional[Iterable[Mapping[str, Any]]] = None,
+    mode: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Walk a plan's action list and return any ``rollback_snapshot``
     markers shaped into the rollback-state schema.
@@ -175,8 +177,8 @@ def collect_snapshots_from_actions(
     Per-action markers (emitted by
     ``providers/snowflake/plan/planner.py::_plan_replace_snapshots``)
     carry: ``backup_name``, ``product_id``, ``expose_id``, ``location``.
-    This function adds ``env``, ``provider``, ``captured_at``, and the
-    restore DDL.
+    This function adds ``env``, ``provider``, ``captured_at``, the restore
+    DDL and, when the caller names it, the apply ``mode``.
 
     When ``results`` is provided, only snapshots whose corresponding
     action SUCCEEDED are recorded — actions that soft-failed (e.g.
@@ -217,6 +219,8 @@ def collect_snapshots_from_actions(
             "location": dict(marker.get("location") or {}),
             "ddl": _restore_ddl_for_snapshot(marker, provider),
         }
+        if mode:
+            snapshot["mode"] = mode
         out.append(snapshot)
     return out
 
@@ -381,6 +385,7 @@ def write_snapshots_for_apply(
     workspace_root: Optional[Path] = None,
     logger: Optional[logging.Logger] = None,
     results: Optional[Iterable[Mapping[str, Any]]] = None,
+    mode: Optional[str] = None,
 ) -> Optional[Path]:
     """End-to-end: collect snapshots from a plan, append to state file.
 
@@ -403,6 +408,7 @@ def write_snapshots_for_apply(
             env=env,
             provider=provider,
             results=results,
+            mode=mode,
         )
         if not snapshots:
             return None

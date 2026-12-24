@@ -264,7 +264,7 @@ def print_main_help(parser: argparse.ArgumentParser) -> None:
         [
             (
                 "rollback",
-                "Restore from auto-snapshot taken before apply --mode replace  [dim]--list[/dim]",
+                "Restore a snapshot that an earlier release recorded  [dim]--list[/dim]",
             ),
             ("verify-signature", "Verify cosign signature + SLSA attestation on a tgz bundle"),
         ],

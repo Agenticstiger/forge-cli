@@ -848,7 +848,12 @@ CORE_COMMANDS: Tuple[CoreCommand, ...] = (
     CoreCommand(
         "rollback",
         "rollback",
-        (_cmd("rollback", "Restore a data product from a prior apply --mode replace snapshot"),),
+        (
+            _cmd(
+                "rollback",
+                "Restore a data product from a snapshot that an earlier release recorded",
+            ),
+        ),
     ),
     CoreCommand(
         "split",
