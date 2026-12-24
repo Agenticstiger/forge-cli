@@ -155,6 +155,31 @@ def test_a_condition_nested_too_deeply_to_print_is_not_executed_not_a_crash() ->
         [{"name": "a"}],
     )
     assert result.passed is False and result.actual == "not executed"
+    # Where the recursion gives out, parsing or printing, depends on the stack left. Both say so.
+    assert "nests too deeply to be checked" in result.message
+
+
+class TestAConditionTooDeepToPrint:
+    def test_the_refusal_says_the_engine_could_not_read_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from sqlglot import expressions as exp
+
+        real = exp.Expression.sql
+
+        def too_deep(self: Any, *args: Any, **kwargs: Any) -> str:
+            if kwargs.get("identify"):
+                raise RecursionError
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(exp.Expression, "sql", too_deep)
+
+        with pytest.raises(qe.ExpressionRefused) as caught:
+            qe.guard_expression("height_cm > 0", dialect="databricks", declared={"height_cm"})
+
+        assert caught.value.reason == (
+            "the expression nests too deeply to be checked as the engine will read it"
+        )
 
 
 def test_bigquery_skips_a_malformed_location_without_losing_the_rest(
