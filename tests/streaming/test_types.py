@@ -83,3 +83,9 @@ def test_semantic_type_error_reaches_schema_gate(contract, tmp_path):
 
 def test_legacy_scalar_emit_unchanged():
     assert _columns([{"name": "id", "type": "int"}]) == [{"name": "id", "type": "int"}]
+
+
+def test_flink_still_refuses_json():
+    """Only the native Spark compiler reads it as text: here it would be a silent string."""
+    with pytest.raises(ValueError, match="unsupported streaming type 'json'"):
+        parse_type({"type": "json"}, path="payload")
