@@ -23,7 +23,6 @@ Key Responsibilities:
 from __future__ import annotations
 
 import argparse
-import asyncio
 import contextlib
 import json
 import logging
@@ -40,6 +39,7 @@ from fluid_build._errors import FluidUserError
 from fluid_build.attribution.keys import environment_scoped, set_environment
 from fluid_build.cli.console import cprint, success, warning
 from fluid_build.observability.tracing import traced_stage as _traced_stage
+from fluid_build.util.run_coroutine import run_blocking
 
 from ._apply_cc_report import reports_apply_run
 
@@ -2949,34 +2949,7 @@ def _run_orchestrated_apply(
     # for the structured log only (DEBUG).
     logger.debug("Starting data product deployment orchestration")
 
-    if asyncio.get_event_loop().is_running():
-        # If we're already in an async context, create a new loop
-        import threading
-
-        result = {}
-        exception = {}
-
-        def run_in_thread():
-            try:
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                result["value"] = loop.run_until_complete(engine.execute_plan())
-            except Exception as e:
-                exception["value"] = e
-            finally:
-                loop.close()
-
-        thread = threading.Thread(target=run_in_thread)
-        thread.start()
-        thread.join()
-
-        if "value" in exception:
-            raise exception["value"]
-
-        execution_result = result["value"]
-    else:
-        # Normal async execution
-        execution_result = asyncio.run(engine.execute_plan())
+    execution_result = run_blocking(engine.execute_plan())
 
     # Generate final report
     _generate_final_report(execution_result, args, context, logger)
