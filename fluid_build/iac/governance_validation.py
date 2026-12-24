@@ -133,7 +133,7 @@ def check_planner(contract: Mapping[str, Any], cloud: str) -> None:
     import logging
     import os
 
-    from ..util.env_templates import UNSET_DEFER, missing_fields, render_contract
+    from ..util.env_templates import missing_fields, render_contract
 
     if first_bound_cloud(contract) != cloud:
         return  # the first expose's cloud plans (``generate_iac.native_actions``)
@@ -143,7 +143,7 @@ def check_planner(contract: Mapping[str, Any], cloud: str) -> None:
     for stand_in in ("placeholder", "1") if unset else ("",):
         environ = {**os.environ, **dict.fromkeys(unset, stand_in)}
         try:
-            filled = render_contract(contract, unset=UNSET_DEFER, environ=environ, logger=quiet)
+            filled = render_contract(contract, environ=environ, logger=quiet)
             return _run_planner(filled, cloud, quiet)
         except Exception as exc:  # noqa: BLE001 - raised below, unless the other one plans
             error = exc
