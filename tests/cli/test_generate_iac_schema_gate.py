@@ -104,11 +104,12 @@ class TestABrokenContract:
         assert "hunter2" not in "".join(generated[1:])
 
     @pytest.mark.parametrize("argv", [("generate", "iac", "iac"), ("plan", "p.json")])
-    def test_the_field_is_named_at_the_top(self, capsys, argv):
+    def test_the_field_is_named(self, capsys, argv):
         _code, out, _err = _run(capsys, _misspelled(), *argv)
-        title, first = [line for line in out.splitlines() if line.strip()][:2]
-        assert title.startswith("❌ ") and "ERR_" in title
-        assert first.startswith("  errors: ") and "exposes[0]" in first and "polcy" in first
+        lines = [line for line in out.splitlines() if line.strip()]
+        assert lines[0].startswith("❌ ") and "ERR_" in lines[0]
+        (errors,) = [line for line in lines if line.startswith("  errors: ")]
+        assert "exposes[0]" in errors and "polcy" in errors
 
     def test_has_an_error_code_of_its_own(self, capsys):
         _code, out, _err = _run(capsys, _misspelled(), "generate", "iac", "iac")

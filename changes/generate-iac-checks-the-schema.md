@@ -3,8 +3,6 @@
 - **`fluid generate iac` checks the contract against the schema first,** as `fluid plan` and
   `fluid apply` do. A misspelled field (`polcy` for `policy`) was left out of the module without a
   word. The command now ends with exit 1, names the field and writes nothing.
-- The error of `fluid plan`, `fluid apply` and `fluid generate iac` on such a contract starts with
-  the errors, so the field is at the top.
 
 ### Upgrade notes
 

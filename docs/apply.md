@@ -327,9 +327,9 @@ and data-loss gates and before `tofu`, the native provider or any build.
 ```text
 $ fluid apply contract.fluid.yaml --yes        # an aws contract: OpenTofu engine
 ❌ apply_contract_invalid  [ERR_APPLY_CONTRACT_INVALID]
-  errors: ["orchestration.engine: 'not-a-real-engine' is not one of ['airflow', 'dagster', 'prefect', 'kubeflow', 'custom', 'none']"]
-  error_count: 1
   command: apply
+  error_count: 1
+  errors: ["orchestration.engine: 'not-a-real-engine' is not one of ['airflow', 'dagster', 'prefect', 'kubeflow', 'custom', 'none']"]
   message: Contract validation failed with 1 error(s); ``fluid apply`` will not proceed on a schema-invalid contract. Run ``fluid validate`` for the full report.
 ```
 

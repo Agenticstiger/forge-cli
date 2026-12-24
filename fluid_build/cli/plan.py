@@ -1262,11 +1262,10 @@ def _gate_contract_for_plan_or_apply(
         raise CLIError(
             1,
             event,
-            # The errors first: they name the fields, and a caller may show the first lines only.
             context={
-                "errors": errors,
-                "error_count": len(errors),
                 "command": command,
+                "error_count": len(errors),
+                "errors": errors,
                 "message": (
                     f"Contract validation failed with {len(errors)} error(s); "
                     f"``fluid {command}`` will not proceed on a schema-invalid "
