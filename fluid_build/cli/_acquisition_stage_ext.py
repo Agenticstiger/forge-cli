@@ -660,7 +660,8 @@ def _render_dagster_job(contract_id: str, build_id: str, schedule: str) -> str:
         "@op\n"
         "def fluid_apply(_):\n"
         "    subprocess.run(\n"
-        f'        ["fluid", "apply", "contracts/{contract_id}.fluid.yaml", "--build", "{build_id}"],\n'
+        f'        ["fluid", "apply", "contracts/{contract_id}.fluid.yaml", '
+        f'"--mode", "amend-and-build", "--build-id", "{build_id}"],\n'
         "        check=True,\n"
         "    )\n\n"
         "@job\n"
@@ -681,7 +682,8 @@ def _render_prefect_deployment(contract_id: str, build_id: str, schedule: str) -
         "@task\n"
         "def fluid_apply():\n"
         "    subprocess.run(\n"
-        f'        ["fluid", "apply", "contracts/{contract_id}.fluid.yaml", "--build", "{build_id}"],\n'
+        f'        ["fluid", "apply", "contracts/{contract_id}.fluid.yaml", '
+        f'"--mode", "amend-and-build", "--build-id", "{build_id}"],\n'
         "        check=True,\n"
         "    )\n\n"
         "@flow\n"
