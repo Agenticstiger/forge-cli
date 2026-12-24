@@ -246,7 +246,7 @@ def test_a_changed_binary_of_the_same_size_and_checksum_is_replaced(monkeypatch,
     was = release.dest.read_bytes()
     # The polynomial of CRC-32 itself: laid over any bytes it leaves their checksum as it is.
     mask = (1 | 0xEDB88320 << 1).to_bytes(5, "little")
-    changed = bytes(a ^ b for a, b in zip(was, mask)) + was[5:]
+    changed = bytes(a ^ b for a, b in zip(was, mask, strict=False)) + was[5:]
     assert changed != was and zlib.crc32(changed) == zlib.crc32(was)
     release.dest.write_bytes(changed)
     assert release.ensure() == [] and release.dest.read_bytes() == was

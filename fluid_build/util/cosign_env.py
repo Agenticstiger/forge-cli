@@ -127,9 +127,7 @@ def cosign_env(key_ref: str = "") -> Dict[str, str]:
         of_dlt = "CREDENTIALS__" in name or name.endswith("__CREDENTIALS")
         return not (name.startswith(_PREFIXES) or name in names or of_dlt)
 
-    return {
-        name: value for name, value in os.environ.items() if name == key_name or stays(name)
-    }
+    return {name: value for name, value in os.environ.items() if name == key_name or stays(name)}
 
 
 __all__ = ["NOT_FOR_COSIGN", "cosign_env"]
