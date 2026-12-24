@@ -136,12 +136,15 @@ def test_a_cli_process_never_lets_litellm_load_the_project_dotenv(project: Path)
     assert seen == {}
 
 
-def test_an_operator_s_own_switch_is_kept(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "0")
+@pytest.mark.parametrize("value", ["0", ""])
+def test_an_operator_s_own_switch_is_kept(
+    project: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", value)
 
     hydrate_dotenv(project)
 
-    assert os.environ["PYTHON_DOTENV_DISABLED"] == "0"
+    assert os.environ["PYTHON_DOTENV_DISABLED"] == value
 
 
 def test_a_project_dotenv_cannot_turn_the_switch_back_on(tmp_path: Path) -> None:

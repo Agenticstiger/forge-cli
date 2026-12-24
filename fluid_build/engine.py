@@ -397,14 +397,15 @@ def _isolated_environment() -> Iterator[None]:
     from fluid_build.credentials.dotenv_store import dotenv_loading_switched_off
     from fluid_build.iac.published_texts import forget_warnings
     from fluid_build.observability.secret_redactor import secrets_of_one_call
-    from fluid_build.secrets._ship_token import TAKEN_NAMES
+    from fluid_build.secrets._ship_token import TAKEN_NAMES, of_one_call
     from fluid_build.util.env_templates import forget_filled_after
     from fluid_build.util.prose_masking import hosted
 
     before = os.environ.copy()
     try:
         with dotenv_loading_switched_off(), forget_filled_after(), hosted(), secrets_of_one_call():
-            yield
+            with of_one_call():
+                yield
     finally:
         forget_warnings()
         for name in set(os.environ) - set(before):

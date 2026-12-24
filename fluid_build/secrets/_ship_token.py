@@ -135,6 +135,21 @@ def take() -> Optional[str]:
         return _TAKEN
 
 
+@contextlib.contextmanager
+def of_one_call() -> Iterator[None]:
+    """Forget at the end of the block a token :func:`take` read inside it. For a process that
+    runs one call after another (``fluid_build.engine``): the next may be another caller's. A
+    stage of ``fluid ship`` is one process with one token and does not need this."""
+    global _TAKEN
+    with _LOCK:
+        before = _TAKEN
+    try:
+        yield
+    finally:
+        with _LOCK:
+            _TAKEN = before
+
+
 def _above_stdio(fd: int) -> int:
     """``fd``, or a copy of it at :data:`_LOWEST_FD` or above when it is lower.
 

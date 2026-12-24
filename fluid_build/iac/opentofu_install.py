@@ -25,6 +25,10 @@ so it works **without root, gpg, cosign, curl, or unzip**, on any OS/arch:
 
 Idempotent: if a usable ``tofu`` is already on ``PATH`` (>= the engine's
 floor), it is returned untouched — so a pre-baked runner image wins.
+
+The verified archive is kept in the user's cache folder, so the next process needs no
+download when the install dir is not on its ``PATH``. It is hashed again before each use, and
+the installed binary is compared with the archive's own entry instead of unpacked again.
 """
 
 from __future__ import annotations
@@ -34,12 +38,15 @@ import io
 import logging
 import os
 import platform
-import stat
+import shutil
 import sys
 import sysconfig
+import tempfile
 import urllib.request
 import zipfile
-from typing import Optional
+import zlib
+from contextlib import suppress
+from typing import IO, Optional
 
 from fluid_build.iac.runner import _MIN_REQUIRED_VERSION, tofu_path, tofu_version
 
@@ -86,13 +93,17 @@ def _platform_tags() -> tuple[str, str]:
     return os_tag, arch_tag
 
 
+def _cache_root() -> str:
+    return os.path.join(os.path.expanduser("~"), ".cache", "fluid", "opentofu")
+
+
 def _install_dir() -> str:
     """A writable dir for the binary — the console-scripts dir (already on PATH,
     holds ``fluid``) when writable, else a user cache dir we add to PATH."""
     scripts = sysconfig.get_path("scripts") or os.path.dirname(sys.executable)
     if scripts and os.path.isdir(scripts) and os.access(scripts, os.W_OK):
         return scripts
-    cache = os.path.join(os.path.expanduser("~"), ".cache", "fluid", "opentofu", "bin")
+    cache = os.path.join(_cache_root(), "bin")
     os.makedirs(cache, exist_ok=True)
     return cache
 
@@ -112,6 +123,66 @@ def _expected_sha(sums_text: str, filename: str) -> str:
         if len(parts) == 2 and parts[1].lstrip("*") == filename:
             return parts[0].lower()
     raise OpenTofuInstallError(f"{filename} not listed in the release SHA256SUMS")
+
+
+def _write_beside(path: str, source: IO[bytes], *, executable: bool = False) -> None:
+    """Write ``source`` to a new file beside ``path`` and rename it over the name, so a run that
+    uses the old file is not disturbed and no reader sees half of the new one."""
+    fd, temp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=f".{os.path.basename(path)}.")
+    try:
+        with os.fdopen(fd, "wb") as out:
+            shutil.copyfileobj(source, out, 1024 * 1024)
+        if executable:
+            # A program every account may run and only its owner may change, as pip installs one.
+            os.chmod(temp, 0o755)  # nosec B103
+        os.replace(temp, path)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(temp)
+        raise
+
+
+def _checked(data: bytes, name: str, expected: str) -> bytes:
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected:
+        raise OpenTofuInstallError(
+            f"SHA-256 mismatch for {name}: expected {expected}, got {actual}; "
+            "refusing to install a tampered or corrupt binary"
+        )
+    return data
+
+
+def _verified_archive(url: str, name: str, expected: str) -> bytes:
+    """The release archive whose SHA-256 is ``expected``: the kept one, else downloaded from
+    ``url``, checked and kept. Not being able to keep it is no reason to stop."""
+    kept = os.path.join(_cache_root(), "archives", name)
+    if not os.path.isabs(kept):  # an account without a home folder: nowhere to keep it
+        return _checked(_download(url), name, expected)
+    with suppress(OSError):
+        with open(kept, "rb") as archive:
+            data = archive.read()
+        if hashlib.sha256(data).hexdigest() == expected:
+            return data
+    data = _checked(_download(url), name, expected)
+    with suppress(OSError):
+        os.makedirs(os.path.dirname(kept), exist_ok=True)
+        _write_beside(kept, io.BytesIO(data))
+    return data
+
+
+def _is_entry(path: str, entry: zipfile.ZipInfo) -> bool:
+    """Whether the file at ``path`` is what ``entry`` unpacks to, by its size and checksum.
+    Reading it costs less than unpacking the archive, some hundred megabytes."""
+    try:
+        if os.path.getsize(path) != entry.file_size or not os.access(path, os.X_OK):
+            return False
+        checksum = 0
+        with open(path, "rb") as binary:
+            while chunk := binary.read(1024 * 1024):
+                checksum = zlib.crc32(chunk, checksum)
+    except OSError:
+        return False
+    return checksum == entry.CRC
 
 
 def ensure_opentofu(
@@ -142,28 +213,22 @@ def ensure_opentofu(
     base = f"{_RELEASE_BASE}/v{version}"
     log.info("Provisioning OpenTofu v%s (%s/%s)…", version, os_tag, arch_tag)
 
-    zip_bytes = _download(f"{base}/{zip_name}")
     expected = (
         _PINNED_SHA256.get((os_tag, arch_tag)) if version == PINNED_OPENTOFU_VERSION else None
     )
     if expected is None:
         sums_text = _download(f"{base}/tofu_{version}_SHA256SUMS").decode("utf-8", "replace")
         expected = _expected_sha(sums_text, zip_name)
-    actual = hashlib.sha256(zip_bytes).hexdigest()
-    if actual != expected:
-        raise OpenTofuInstallError(
-            f"SHA-256 mismatch for {zip_name}: expected {expected}, got {actual} "
-            "— refusing to install a tampered or corrupt binary"
-        )
+    zip_bytes = _verified_archive(f"{base}/{zip_name}", zip_name, expected)
 
     bin_name = "tofu.exe" if os_tag == "windows" else "tofu"
     dest_dir = _install_dir()
     dest = os.path.join(dest_dir, bin_name)
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         # Extract ONLY the tofu entry by name — never extractall (no zip-slip).
-        with zf.open(bin_name) as src, open(dest, "wb") as out:
-            out.write(src.read())
-    os.chmod(dest, os.stat(dest).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        if not _is_entry(dest, zf.getinfo(bin_name)):
+            with zf.open(bin_name) as src:
+                _write_beside(dest, src, executable=True)
 
     # Make it resolvable in THIS process — the engine shells out to `tofu` via a
     # PATH lookup, and dest_dir may not be on the shell PATH (cache-dir case).

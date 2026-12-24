@@ -369,7 +369,7 @@ async def test_a_token_a_stage_takes_does_not_come_back(
             assert name not in os.environ
         reads: list = []
         monkeypatch.setattr(_ship_token, "_read_pipe", lambda number: reads.append(number))
-        monkeypatch.setattr(_ship_token, "_TAKEN", None)
+        # Nor does the process remember it: the next call can be another caller's.
         assert _ship_token.take() is None
         assert reads == []
     finally:
@@ -377,6 +377,21 @@ async def test_a_token_a_stage_takes_does_not_come_back(
             os.close(read_end)
         except OSError:
             pass
+
+
+@pytest.mark.asyncio
+async def test_a_token_the_host_process_was_handed_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Taken before the call, as a stage of ``fluid ship`` takes its own when it starts."""
+    from fluid_build.secrets import _ship_token
+
+    for name in _ship_token.TAKEN_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(_ship_token, "_TAKEN", "the-host-s")
+    _use_stage_run(monkeypatch, "validate", lambda args, logger: 0)
+
+    await engine.validate("contract.fluid.yaml")
+
+    assert _ship_token.take() == "the-host-s"
 
 
 def test_take_removes_exactly_the_names_the_engine_does_not_give_back(
