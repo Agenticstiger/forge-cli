@@ -80,6 +80,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -233,6 +234,9 @@ def run_environment(base: Mapping[str, str], run: str) -> Dict[str, str]:
     The IaC tier folds its prefix to ``fluid-gate-<run>`` (bucket-safe) and names databases
     ``FLUID_GATE_<RUN>_<token>_...``; the shared helper names ``<prefix><hex>`` and the roles
     built on it ``<name>_READER``; the policy test names ``<prefix>_<hex>``.
+
+    This checkout comes first on ``PYTHONPATH``: some live tests start the CLI from another
+    folder, where ``import fluid_build`` would find whatever the environment has installed.
     """
     family = family_for(run)
     env = dict(base)
@@ -242,6 +246,7 @@ def run_environment(base: Mapping[str, str], run: str) -> Dict[str, str]:
             "FLUID_IAC_LIVE_NAME_PREFIX": family.lower().replace("_", "-"),
             "FLUID_SNOWFLAKE_TEST_PREFIX": f"{family}_LIVE_",
             "FLUID_POLICY_LIVE_DB_PREFIX": f"{family}_POLICY",
+            "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT), env.get("PYTHONPATH")])),
         }
     )
     # The policy and provider tiers read SNOWFLAKE_ACCOUNT only, so derive it from the
@@ -256,6 +261,37 @@ def run_environment(base: Mapping[str, str], run: str) -> Dict[str, str]:
     for name in _THREAD_CAPS:
         env.setdefault(name, "1")
     return env
+
+
+def _forge_files(env: Mapping[str, str]) -> Dict[str, str]:
+    """The file ``fluid_build`` is imported from, in the gate and in a process a test starts from
+    another folder; ``""`` for one that cannot import it."""
+    if sys.path[:1] != [str(ROOT)]:
+        sys.path.insert(0, str(ROOT))
+    import fluid_build
+
+    show = "import fluid_build; print(fluid_build.__file__)"
+    with tempfile.TemporaryDirectory() as elsewhere:
+        started = subprocess.run(
+            [sys.executable, "-c", show],
+            cwd=elsewhere,
+            env=dict(env),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    return {"the gate": fluid_build.__file__ or "", "a subprocess": started.stdout.strip()}
+
+
+def forge_from_elsewhere(env: Mapping[str, str]) -> List[str]:
+    """Who imports ``fluid_build`` from outside this checkout: a run would test other code."""
+    package = ROOT / "fluid_build"
+    return [
+        who
+        for who, file in _forge_files(env).items()
+        if not file or Path(file).resolve().parent != package
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -1056,6 +1092,7 @@ def write_report(
         "dirty": facts.get("dirty"),
         "role": facts.get("role"),
         "versions": _versions(),
+        "forge_from_this_checkout": True,  # the gate does not start otherwise
         "selected_tiers": list(selected_tiers),
         "all_tiers": list(all_tiers),
         "pytest_args": [scrub(arg, os.environ) for arg in pytest_args],
@@ -1327,6 +1364,14 @@ def _begin(
     # Resolved here: the tiers run with the repository as their working directory.
     out_dir = (args.report_dir.resolve() if args.report_dir else REPORT_ROOT) / run
     env = run_environment(os.environ, run)
+    elsewhere = forge_from_elsewhere(env)
+    if elsewhere:
+        _say(
+            f"The gate cannot start: {' and '.join(elsewhere)} would import fluid_build from "
+            "outside this checkout, so the run would test other code",
+            file=sys.stderr,
+        )
+        return 2
     _say(f"Snowflake live gate {run}: {len(selected)} tier(s) as role {facts['role']}")
     _say(f"commit {facts['commit']}{' (dirty)' if facts['dirty'] else ''}")
     options = _options_line(args, tiers, selected, pytest_args)

@@ -289,6 +289,27 @@ class TestTheRunsFamily:
         assert env["MKL_NUM_THREADS"] == "1"
 
 
+class TestTheCodeUnderTest:
+    @pytest.fixture
+    def installed(self, tmp_path):
+        """Another ``fluid_build``, as an old install in the environment would be."""
+        package = tmp_path / "site" / "fluid_build"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        return str(package.parent)
+
+    def test_this_checkout_comes_before_another_install(self, installed):
+        env = gate.run_environment({**os.environ, "PYTHONPATH": installed}, RUN)
+
+        assert env["PYTHONPATH"].split(os.pathsep) == [str(_ROOT), installed]
+        assert gate.forge_from_elsewhere(env) == []
+
+    def test_a_subprocess_that_would_import_the_other_install_is_named(self, installed):
+        env = {**os.environ, "PYTHONPATH": installed}
+
+        assert gate.forge_from_elsewhere(env) == ["a subprocess"]
+
+
 # ---------------------------------------------------------------------------
 # The sweep
 # ---------------------------------------------------------------------------
@@ -734,6 +755,7 @@ def run(monkeypatch, tmp_path):
     behaviour: Dict[str, Any] = {
         "tier": lambda tier: _result(tier.name),
         "sweep": gate.SweepResult(FAMILY),
+        "elsewhere": [],
     }
 
     def _preflight(environ, allow_dirty, connect=None):
@@ -742,6 +764,7 @@ def run(monkeypatch, tmp_path):
 
     monkeypatch.setattr(gate, "preflight", _preflight)
     monkeypatch.setattr(gate, "new_run", lambda: RUN)
+    monkeypatch.setattr(gate, "forge_from_elsewhere", lambda _env: behaviour["elsewhere"])
     monkeypatch.setattr(gate, "discover", lambda *a, **k: (list(_FOUND), []))
 
     def _tier(tier, env, out_dir, *, allow_skips, pytest_args=(), timeout=None):
@@ -1139,6 +1162,15 @@ class TestTheGate:
     def test_the_harnesses_get_the_family_through_the_environment(self, run):
         _main(run, "--tier", "policy")
         assert run["env"]["FLUID_POLICY_LIVE_DB_PREFIX"] == f"{FAMILY}_POLICY"
+
+    def test_a_run_that_would_test_other_code_does_not_start(self, run, capsys):
+        run["behaviour"]["elsewhere"] = ["a subprocess"]
+
+        assert _main(run) == 2
+
+        assert run["tiers"] == [] and run["sweeps"] == []
+        said = capsys.readouterr().err
+        assert "a subprocess would import fluid_build from outside this checkout" in said
 
     def test_an_unknown_tier_is_refused(self, run, capsys):
         assert _main(run, "--tier", "nope") == 2
