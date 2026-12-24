@@ -22,7 +22,7 @@ Required Dataplex roles:
 * ``roles/dataplex.glossaryViewer`` for business-glossary entries.
 
 Lazy SDK import: ``google.cloud.dataplex_v1`` lives inside
-:meth:`_clients` so the adapter module loads without the
+:meth:`_client` so the adapter module loads without the
 ``[gcp]`` extra installed.
 
 This adapter applies all 9 patterns documented in
@@ -31,8 +31,11 @@ This adapter applies all 9 patterns documented in
 
 from __future__ import annotations
 
+import importlib
 import logging
-from typing import Any, Dict, List, Optional
+import re
+from collections.abc import Mapping
+from typing import Any, Dict, List, Optional, Tuple
 
 from fluid_build.copilot.catalog._patterns import (
     safe_metadata_call,
@@ -49,6 +52,7 @@ from fluid_build.copilot.catalog.credentials import (
     DataplexCredentials,
 )
 from fluid_build.copilot.catalog.models import (
+    CatalogColumn,
     CatalogLineage,
     CatalogScope,
     CatalogTable,
@@ -57,6 +61,77 @@ from fluid_build.copilot.catalog.models import (
 )
 
 _log = logging.getLogger(__name__)
+
+
+#: Service -> module, client class, the package that has them, what to install.
+_SERVICES: Dict[str, Tuple[str, str, str, str]] = {
+    "catalog": (
+        "google.cloud.dataplex_v1",
+        "CatalogServiceClient",
+        "google-cloud-dataplex",
+        "data-product-forge[gcp]",
+    ),
+    "glossary": (
+        "google.cloud.dataplex_v1",
+        "BusinessGlossaryServiceClient",
+        "google-cloud-dataplex",
+        "data-product-forge[gcp]",
+    ),
+    "lineage": (
+        "google.cloud.datacatalog_lineage_v1",
+        "LineageClient",
+        "google-cloud-datacatalog-lineage",
+        "google-cloud-datacatalog-lineage",
+    ),
+}
+
+#: The end of the key of the system aspect that holds a table's columns. The project before it
+#: is ``dataplex-types`` or its number.
+_SCHEMA_ASPECT = ".global.schema"
+
+
+def _is_tabular(entry: Any) -> bool:
+    """Whether an entry is a table or a view. One that names no type is not left out."""
+    entry_type = str(getattr(entry, "entry_type", None) or "table").rsplit("/", 1)[-1].lower()
+    return bool(re.search(r"(^|-)(table|view)(-|$)", entry_type))
+
+
+def _table_place(entry: Any) -> Dict[str, Optional[str]]:
+    """``name``, ``schema_name`` and ``database`` of an entry, from its fully qualified name
+    (``bigquery:project.dataset.table``), else the last part of its resource name."""
+    qualified = getattr(entry, "fully_qualified_name", None)
+    if not qualified:
+        return {"name": entry.name.split("/")[-1], "schema_name": None, "database": None}
+    # A part that holds a dot itself is quoted with backticks.
+    parts = [part.strip("`") for part in re.findall(r"`[^`]*`|[^.`]+", qualified.split(":", 1)[-1])]
+    padded = [None, None, *parts]
+    return {"name": padded[-1], "schema_name": padded[-2], "database": padded[-3]}
+
+
+def _description(entry: Any) -> Optional[str]:
+    """What the source system says about the entry: an entry has no description of its own."""
+    return getattr(getattr(entry, "entry_source", None), "description", None) or None
+
+
+def _columns(aspects: Mapping[str, Any]) -> List[CatalogColumn]:
+    """The columns the schema aspect lists, or none when the entry has no such aspect."""
+    schema = next((a for key, a in aspects.items() if key.endswith(_SCHEMA_ASPECT)), None)
+    fields = (getattr(schema, "data", None) or {}).get("fields") or []
+
+    def data_type(field: Mapping[str, Any]) -> str:
+        name = field.get("dataType") or field.get("metadataType") or "STRING"
+        return f"ARRAY<{name}>" if field.get("mode") == "REPEATED" else name
+
+    return [
+        CatalogColumn(
+            name=field["name"],
+            data_type=data_type(field),
+            nullable=field.get("mode") != "REQUIRED",
+            description=field.get("description") or None,
+        )
+        for field in fields
+        if field.get("name")
+    ]
 
 
 class DataplexCatalogAdapter(CatalogAdapter):
@@ -70,7 +145,7 @@ class DataplexCatalogAdapter(CatalogAdapter):
 
     def __init__(self, credentials: DataplexCredentials) -> None:
         self._credentials = credentials
-        self._cached_clients: Optional[Dict[str, Any]] = None
+        self._cached_clients: Dict[str, Any] = {}
 
     @classmethod
     def from_resolver(
@@ -92,48 +167,45 @@ class DataplexCatalogAdapter(CatalogAdapter):
     # Lazy SDK import + per-call client lifecycle
     # -----------------------------------------------------------------
 
-    def _clients(self) -> Dict[str, Any]:
-        """Construct the three Dataplex SDK clients we need.
+    def _client(self, service: str) -> Any:
+        """The SDK client of one service, made on first use and kept.
 
-        Dataplex splits its API surface across three clients:
-        ``CatalogServiceClient`` (entries / aspects),
-        ``LineageServiceClient`` (lineage), and
-        ``GlossaryServiceClient`` (business glossary). The adapter
-        materialises all three on first use; subsequent calls reuse
-        the cache.
+        Google splits this surface over three services in two packages: the catalog
+        (entries and aspects) and the business glossary in ``google-cloud-dataplex``,
+        lineage in ``google-cloud-datacatalog-lineage``. Each is made only by the call
+        that needs it, so reading tables never fails over the other two.
         """
-        if self._cached_clients is not None:
-            return self._cached_clients
+        if service in self._cached_clients:
+            return self._cached_clients[service]
+        module, class_name, package, install = _SERVICES[service]
         try:
-            from google.cloud import dataplex_v1  # type: ignore
+            sdk = importlib.import_module(module)
         except ImportError as exc:
             raise CatalogConfigError(
                 message=(
-                    "google-cloud-dataplex is not installed. The Dataplex "
-                    "catalog adapter requires the optional [gcp] extra."
+                    f"{package} is not installed. The Dataplex catalog adapter needs it "
+                    f"to read {service} metadata."
                 ),
-                suggestions=[
-                    'Install via: pip install "data-product-forge[gcp]"',
-                    'Or install all catalogs: pip install "data-product-forge[catalogs]"',
-                ],
+                suggestions=[f'Install via: pip install "{install}"'],
             ) from exc
+        client_class = getattr(sdk, class_name, None)
+        if client_class is None:
+            raise CatalogConfigError(
+                message=f"The installed {package} has no {class_name}.",
+                suggestions=[f'Upgrade it: pip install --upgrade "{install}"'],
+            )
 
         kwargs = self._credentials.to_connection_kwargs()
-        kwargs.pop("project", None)
-        kwargs.pop("location", None)
-        sa_path = kwargs.pop("credentials_path", None)
+        sa_path = kwargs.get("credentials_path")
         try:
             if sa_path:
                 from google.oauth2 import service_account  # type: ignore
 
-                creds = service_account.Credentials.from_service_account_file(sa_path)
-                catalog_client = dataplex_v1.CatalogServiceClient(credentials=creds)
-                lineage_client = dataplex_v1.LineageServiceClient(credentials=creds)
-                glossary_client = dataplex_v1.GlossaryServiceClient(credentials=creds)
+                client = client_class(
+                    credentials=service_account.Credentials.from_service_account_file(sa_path)
+                )
             else:
-                catalog_client = dataplex_v1.CatalogServiceClient()
-                lineage_client = dataplex_v1.LineageServiceClient()
-                glossary_client = dataplex_v1.GlossaryServiceClient()
+                client = client_class()
         except Exception as exc:
             raise CatalogConnectionError(
                 message=f"Dataplex client construction failed: {exc}",
@@ -145,13 +217,8 @@ class DataplexCatalogAdapter(CatalogAdapter):
                 ],
                 original_error=exc,
             ) from exc
-
-        self._cached_clients = {
-            "catalog": catalog_client,
-            "lineage": lineage_client,
-            "glossary": glossary_client,
-        }
-        return self._cached_clients
+        self._cached_clients[service] = client
+        return client
 
     # -----------------------------------------------------------------
     # CatalogAdapter ABC
@@ -164,10 +231,10 @@ class DataplexCatalogAdapter(CatalogAdapter):
         Dataplex entries are richer than tables — they cover BQ
         tables, GCS files, Spanner tables, etc. This adapter
         filters to entries whose entry-type indicates a tabular
-        resource so the modeler-agent prompt sees a familiar shape.
+        resource so the modeler-agent prompt sees a familiar shape,
+        and to the scope's schema (a BigQuery dataset) when it names one.
         """
-        clients = self._clients()
-        catalog = clients["catalog"]
+        catalog = self._client("catalog")
         parent = (
             f"projects/{self._credentials.project}/"
             f"locations/{self._credentials.location}/"
@@ -180,17 +247,23 @@ class DataplexCatalogAdapter(CatalogAdapter):
 
         results: List[CatalogTable] = []
         for entry in entries:
-            fqn = entry.name  # full Dataplex resource name
-            display_name = getattr(entry, "fully_qualified_name", None) or fqn
+            place = _table_place(entry)
+            if not _is_tabular(entry) or (
+                scope.schema_name and place["schema_name"] not in (None, scope.schema_name)
+            ):
+                continue
+            if scope.tables and place["name"] not in scope.tables:
+                continue
             results.append(
                 CatalogTable(
-                    fqn=fqn,
-                    name=display_name.split(".")[-1],
-                    description=getattr(entry, "description", None),
+                    fqn=entry.name,  # full Dataplex resource name
+                    description=_description(entry),
                     catalog_specific={
                         "entry_type": getattr(entry, "entry_type", None),
-                        "fully_qualified_name": display_name,
+                        "fully_qualified_name": getattr(entry, "fully_qualified_name", None)
+                        or entry.name,
                     },
+                    **place,
                 )
             )
         return results
@@ -204,10 +277,9 @@ class DataplexCatalogAdapter(CatalogAdapter):
         Fluid contract's ``dataQuality`` / ``agentPolicy`` blocks
         (Sprint D wires this through).
         """
-        clients = self._clients()
-        catalog = clients["catalog"]
+        self._client("catalog")  # outside the block below: its errors are typed already
         try:
-            entry = catalog.get_entry(name=fqn, view="FULL")
+            entry = self._entry(fqn)
         except Exception as exc:
             raise self._translate_query_error(exc, fqn=fqn) from exc
 
@@ -237,12 +309,18 @@ class DataplexCatalogAdapter(CatalogAdapter):
 
         return CatalogTable(
             fqn=fqn,
-            name=fqn.split("/")[-1],
-            description=getattr(entry, "description", None),
+            **_table_place(entry),
+            description=_description(entry),
+            columns=_columns(aspects),
             data_quality_score=quality_score,
             freshness_sla=freshness_sla,
             catalog_specific={"aspects_count": len(aspects)},
         )
+
+    def _entry(self, fqn: str) -> Any:
+        """One entry with its aspects. ``view`` has no keyword of its own in the SDK, and
+        ``FULL`` gives only the keys of an aspect its entry type does not require."""
+        return self._client("catalog").get_entry(request={"name": fqn, "view": "ALL"})
 
     def get_lineage(self, fqn: str) -> CatalogLineage:
         """Fetch upstream + downstream lineage for ``fqn`` from
@@ -252,27 +330,28 @@ class DataplexCatalogAdapter(CatalogAdapter):
         resource has no lineage data — keeps consumers from
         defensively checking.
         """
-        clients = self._clients()
-        lineage_client = clients["lineage"]
+        lineage_client = self._client("lineage")
 
         upstream: List[LineageRef] = []
         downstream: List[LineageRef] = []
         try:
             parent = f"projects/{self._credentials.project}/locations/{self._credentials.location}"
+            # Lineage knows a table by its fully qualified name (``bigquery:p.d.t``), the
+            # catalog by the resource name of its entry.
+            if fqn.startswith("projects/"):
+                fqn = self._entry(fqn).fully_qualified_name
             up = lineage_client.search_links(
-                parent=parent,
-                target={"fully_qualified_name": fqn},
+                request={"parent": parent, "target": {"fully_qualified_name": fqn}}
             )
             for link in up:
-                src_fqn = getattr(link, "source", {}).fully_qualified_name
+                src_fqn = link.source.fully_qualified_name
                 if src_fqn:
                     upstream.append(LineageRef(fqn=src_fqn, kind="upstream"))
             down = lineage_client.search_links(
-                parent=parent,
-                source={"fully_qualified_name": fqn},
+                request={"parent": parent, "source": {"fully_qualified_name": fqn}}
             )
             for link in down:
-                tgt_fqn = getattr(link, "target", {}).fully_qualified_name
+                tgt_fqn = link.target.fully_qualified_name
                 if tgt_fqn:
                     downstream.append(LineageRef(fqn=tgt_fqn, kind="downstream"))
         except Exception as exc:
@@ -290,11 +369,14 @@ class DataplexCatalogAdapter(CatalogAdapter):
     def list_glossary_terms(self, scope: CatalogScope) -> List[GlossaryTerm]:
         """List business-glossary entries for the configured
         project/location."""
-        clients = self._clients()
-        glossary = clients["glossary"]
+        glossary = self._client("glossary")
         parent = f"projects/{self._credentials.project}/locations/{self._credentials.location}"
         try:
-            terms_list = list(glossary.list_glossary_terms(parent=parent))
+            terms_list = [
+                term
+                for found in glossary.list_glossaries(parent=parent)
+                for term in glossary.list_glossary_terms(parent=found.name)
+            ]
         except Exception as exc:
             # Soft-fail — glossary may simply not be set up.
             _log.debug(

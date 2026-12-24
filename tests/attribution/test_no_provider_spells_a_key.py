@@ -37,7 +37,11 @@ UPPER = {k.upper() for k in keys.CANONICAL_KEYS} | {
 ALLOWED: Dict[str, Set[str]] = {
     # Catalog custom properties and Command Center record fields: not cloud tags.
     "build_runners/catalog_registrars/datahub.py": {"fluid_domain", "fluid_contract"},
-    "build_runners/catalog_registrars/openmetadata.py": {"fluid_domain", "fluid_contract"},
+    "build_runners/catalog_registrars/_openmetadata_model.py": {
+        "fluid_contract",
+        "fluid_domain",
+        "fluid_product_id",
+    },
     "providers/catalogs/fluid_cc/provider.py": {"fluid_contract_id", "fluid_env"},
     # The Glue table parameter that holds the contract document.
     "iac/providers/aws.py": {"fluid_contract"},

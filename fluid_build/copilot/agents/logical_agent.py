@@ -199,6 +199,8 @@ class LogicalAgent:
         except Exception:  # pragma: no cover — defensive
             pass
 
+        _refuse_tables_without_columns(adapter.name, full_catalog_tables)
+
         logical = self._modeler.from_tables(
             session,
             name=name,
@@ -245,6 +247,23 @@ class LogicalAgent:
                 logical.source_summary["lineage_inferred_link_count"] = len(inferred)
 
         return logical
+
+
+def _refuse_tables_without_columns(catalog: str, tables: list) -> None:
+    """Stop before a model is made from a table the catalog gave no columns for."""
+    from fluid_build.copilot.catalog.base import CatalogConfigError
+
+    empty = [table.fqn for table in tables if not table.columns]
+    if not empty:
+        return
+    shown = ", ".join(empty[:5]) + (f" and {len(empty) - 5} more" if len(empty) > 5 else "")
+    raise CatalogConfigError(
+        message=f"The {catalog} catalog lists no columns for {shown}, so there is nothing to model.",
+        suggestions=[
+            "Name the tables that have columns with --tables.",
+            "Or add the missing schema in the catalog and run the command again.",
+        ],
+    )
 
 
 def _translate_catalog_table(catalog_table: Any) -> TableDefinition:

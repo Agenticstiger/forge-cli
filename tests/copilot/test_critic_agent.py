@@ -178,7 +178,7 @@ class TestReviewContract:
     def test_empty_exposes_is_error(self):
         pad = Scratchpad()
         findings = CriticAgent().review_contract(
-            {"exposes": [], "metadata": {"domain": "x"}},
+            {"exposes": [], "domain": "x"},
             scratchpad=pad,
         )
         assert any(f.severity == "error" and "exposes" in f.message for f in findings)
@@ -195,7 +195,7 @@ class TestReviewContract:
         pad = Scratchpad()
         findings = CriticAgent().review_contract(
             {
-                "metadata": {"domain": "commerce"},
+                "domain": "commerce",
                 "exposes": [{"name": "orders"}],
             },
             scratchpad=pad,
@@ -206,7 +206,7 @@ class TestReviewContract:
         pad = Scratchpad()
         findings = CriticAgent().review_contract(
             {
-                "metadata": {"domain": "commerce"},
+                "domain": "commerce",
                 "exposes": [{"name": "orders", "description": "Order events"}],
             },
             scratchpad=pad,

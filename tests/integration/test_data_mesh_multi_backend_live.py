@@ -543,7 +543,11 @@ class TestOpenMetadataMesh:
 
     @pytest.fixture(scope="class")
     def registrar(self) -> OpenMetadataRegistrar:
-        return OpenMetadataRegistrar(base_url=OPENMETADATA_URL, api_token=OPENMETADATA_JWT)
+        return OpenMetadataRegistrar(
+            base_url=OPENMETADATA_URL,
+            api_token=OPENMETADATA_JWT,
+            database_schema=os.environ.get("FLUID_CATALOG_OPENMETADATA_DATABASE_SCHEMA"),
+        )
 
     def test_smoke_publish_each_role(self, registrar, mesh):
         """Smoke level — each role publishes without HTTP-layer error.

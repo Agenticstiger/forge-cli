@@ -10,10 +10,13 @@ first-class Data Contracts entity.
 
 Two-step publish, because OpenMetadata models these separately:
 
-1. ``PUT /api/v1/tables`` creates or updates the table entity and carries
-   the FLUID-native attachments (``fluid_layer``, ``fluid_product_type``,
-   the ODPS spec) in ``extension``, a free-form JSON object the platform
-   preserves. That mirrors how :mod:`datahub` uses ``customProperties``.
+1. ``PUT /api/v1/tables`` creates the table entity in the database schema the
+   operator names (``database_schema``: ``service.database.schema``). A table
+   that is there already is only added to, with a JSON Patch
+   (:func:`._openmetadata_model.additions`). Either way it carries the FLUID-native attachments (``fluid_layer``,
+   ``fluid_product_type``, the ODPS spec) in ``extension``. The server takes
+   only custom properties somebody defined for tables and tags that exist, so
+   both are read first; what it does not know is left out and named.
 2. ``PUT /api/v1/dataContracts/odcs/yaml`` registers the asset's ODCS
    v3.1.0 document as a real ``DataContract``, resolved onto the table
    from step 1.
@@ -44,9 +47,10 @@ entry point builds a payload from its args and delegates to
 
 from __future__ import annotations
 
+import json
 import logging
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass, field, replace
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fluid_build.api.catalog import CatalogRegistrar, RegistrationResult
 from fluid_build.api.catalog_publication import (
@@ -54,6 +58,23 @@ from fluid_build.api.catalog_publication import (
     CatalogPublicationPayload,
 )
 
+from ._openmetadata_model import (
+    CONTRACT_PROPERTY,
+    FLUID_PROPERTIES,
+    PRODUCT_ID_PROPERTY,
+    Refused,
+    additions,
+    contract_mark,
+    database_schema_problem,
+    in_path,
+    keep_known,
+    product_of,
+    quoted_name,
+    spellings,
+    table_request,
+    tables_of,
+    wanted_tags,
+)
 from ._request_plan import (
     PlannedPublish,
     PlannedRequest,
@@ -83,6 +104,8 @@ class OpenMetadataRegistrar(PlannedPublish, CatalogRegistrar):
     target: str = "openmetadata"
     api_token: Optional[str] = field(default=None, repr=False)
     timeout_seconds: int = 30
+    #: The fully qualified name of the database schema the tables go to.
+    database_schema: Optional[str] = None
     # Set only on the copy a dry run plans with (``PlannedPublish.plan``).
     _recorder: Optional[RequestRecorder] = field(default=None, repr=False, compare=False)
 
@@ -90,47 +113,99 @@ class OpenMetadataRegistrar(PlannedPublish, CatalogRegistrar):
         return self.base_url
 
     def _plan_answer(self, request: PlannedRequest, step: int) -> tuple:
-        """An empty OpenMetadata, except that the table the plan just wrote has an id,
-        which the contract import takes from the read that asks for it."""
-        if request.method == "GET" and request.path.startswith("/api/v1/tables/name/"):
-            return 200, {"id": from_step(step)}
+        """An OpenMetadata with no such table yet, that knows FLUID's custom properties and
+        every tag. The table the plan just wrote has an id, which the contract import takes
+        from the read that asks for it."""
+        if request.method == "GET":
+            if request.path.startswith("/api/v1/metadata/types/"):
+                return 200, {"customProperties": [{"name": name} for name in FLUID_PROPERTIES]}
+            if request.path.startswith("/api/v1/tags/name/"):
+                return 200, {}
+            if request.path.startswith("/api/v1/tables/name/") and not request.params:
+                return 200, {"id": from_step(step)}
         return empty_catalog_answer(request, step)
 
+    def plan_notes(self) -> List[str]:
+        return [
+            "The plan assumes that OpenMetadata has the tags and, for tables, the custom "
+            f"properties {', '.join(FLUID_PROPERTIES)}. A publish leaves out those it does not "
+            "find and names them."
+        ]
+
     def register_payload(self, payload: CatalogPublicationPayload) -> RegistrationResult:
+        return self._publish(payload)
+
+    def _publish(
+        self, payload: CatalogPublicationPayload, only: Optional[str] = None
+    ) -> RegistrationResult:
+        """Publish every asset of ``payload`` that is a table, or the one named ``only``."""
         product_urn = f"forge://{payload.product.product_id}"
+        misplaced = database_schema_problem(self.database_schema)
+        if misplaced:
+            return RegistrationResult(
+                target="openmetadata", urn=product_urn, succeeded=False, error=misplaced
+            )
+        try:
+            targets, skipped = tables_of(payload, self.database_schema)
+            if only is not None:
+                targets = {asset: name for asset, name in targets.items() if asset == only}
+                skipped = {asset: why for asset, why in skipped.items() if asset == only}
+            if not targets:
+                why = "; ".join(f"{asset}: {reason}" for asset, reason in skipped.items())
+                raise Refused(f"No expose of this product is a table to publish ({why}).")
+            known = self._known_custom_properties()
+            tags = self._known_tags(payload)
+        except Exception as exc:  # noqa: BLE001
+            return RegistrationResult(
+                target="openmetadata", urn=product_urn, succeeded=False, error=str(exc)
+            )
         last_err: Optional[str] = None
         published: List[str] = []
         # Assets whose table publish landed but whose ODCS Data Contract did
         # not — a partially-applied result the caller must be able to see.
         contract_degraded: Dict[str, str] = {}
+        left_out: Set[str] = {CONTRACT_PROPERTY} - known
+        kept: Dict[str, List[str]] = {}
         for asset in payload.assets:
-            asset_urn = f"forge://{payload.product.product_id}/{asset.asset_id}"
-            payload_body = self._build_payload(payload, asset)
+            if asset.asset_id not in targets:
+                continue
             try:
-                self._put(payload_body)
-                degraded = self._publish_odcs_contract(payload_body["fullyQualifiedName"], asset)
+                name = self._name_there(spellings(targets[asset.asset_id], asset.platform))
+                fqn = self._table_fqn(name)
+                body = table_request(payload, asset, name, self.database_schema, tags)
+                left_out |= keep_known(body, known)
+                before, kept_there = self._write(body, fqn, payload.product.product_id)
+                if kept_there:
+                    kept[fqn] = kept_there
+                extension = {**before, **body.get("extension", {})}
+                degraded = self._publish_odcs_contract(fqn, asset, extension, known)
                 if degraded:
                     contract_degraded[asset.asset_id] = degraded
-                published.append(asset_urn)
+                published.append(f"forge://{payload.product.product_id}/{asset.asset_id}")
             except Exception as exc:  # noqa: BLE001
                 last_err = str(exc)
                 break
-        metadata: Dict[str, Any] = {"published_assets": published}
+        unknown_tags = sorted(wanted_tags(payload) - tags)
+        if published:
+            _report_left_out(sorted(left_out), unknown_tags, skipped, kept)
+        notes: Dict[str, Any] = {
+            "custom_properties_left_out": sorted(left_out),
+            "tags_left_out": unknown_tags,
+            "exposes_skipped": skipped,
+            "kept_in_catalog": kept,
+        }
+        metadata: Dict[str, Any] = {
+            "published_assets": published,
+            **{key: value for key, value in notes.items() if value},
+        }
         if contract_degraded:
             metadata["odcs_contract_degraded"] = contract_degraded
             metadata["partial"] = True
-        if last_err is not None:
-            return RegistrationResult(
-                target="openmetadata",
-                urn=product_urn,
-                succeeded=False,
-                error=last_err,
-                metadata=metadata,
-            )
         return RegistrationResult(
             target="openmetadata",
             urn=product_urn,
-            succeeded=True,
+            succeeded=last_err is None,
+            error=last_err,
             metadata=metadata,
         )
 
@@ -144,43 +219,33 @@ class OpenMetadataRegistrar(PlannedPublish, CatalogRegistrar):
         """Legacy per-expose entry point — build a single-asset payload
         and delegate to :meth:`register_payload`."""
         payload = CatalogPublicationPayload.from_contract(contract, classifications)
-        scoped = tuple(a for a in payload.assets if a.asset_id == expose_id)
-        if not scoped:
+        urn = f"forge://{product_id}/{expose_id}"
+        if not any(asset.asset_id == expose_id for asset in payload.assets):
             return RegistrationResult(
                 target="openmetadata",
-                urn=f"forge://{product_id}/{expose_id}",
+                urn=urn,
                 succeeded=False,
                 error=f"expose_id {expose_id!r} not found in contract {product_id!r}",
             )
+        result = self._publish(payload, only=expose_id)
         # Surface the single-asset URN as the result's primary URN so
         # legacy callers (orchestrator iteration, mocks) keep getting
         # the per-expose URN they expect.
-        urn = f"forge://{product_id}/{expose_id}"
-        try:
-            body = self._build_payload(payload, scoped[0])
-            self._put(body)
-            degraded = self._publish_odcs_contract(body["fullyQualifiedName"], scoped[0])
-        except Exception as exc:  # noqa: BLE001
-            return RegistrationResult(
-                target="openmetadata", urn=urn, succeeded=False, error=str(exc)
-            )
-        metadata: Dict[str, Any] = {}
-        if degraded:
-            metadata = {"odcs_contract_degraded": {expose_id: degraded}, "partial": True}
-        return RegistrationResult(target="openmetadata", urn=urn, succeeded=True, metadata=metadata)
+        return replace(result, urn=urn)
 
     def unregister(self, product_id: str, expose_id: str) -> RegistrationResult:
-
-        urn = f"forge://{product_id}/{expose_id}"
-        try:
-            with self._http_client() as c:
-                r = c.delete(f"/api/v1/tables/name/{product_id}.{expose_id}")
-                r.raise_for_status()
-            return RegistrationResult(target="openmetadata", urn=urn, succeeded=True)
-        except Exception as exc:  # noqa: BLE001
-            return RegistrationResult(
-                target="openmetadata", urn=urn, succeeded=False, error=str(exc)
-            )
+        """Refused, always, and no request is sent: whether forge made the table or only added
+        to it is recorded nowhere."""
+        return RegistrationResult(
+            target="openmetadata",
+            urn=f"forge://{product_id}/{expose_id}",
+            succeeded=False,
+            error=(
+                f"forge does not delete the OpenMetadata table of {product_id}/{expose_id}, since "
+                "it cannot tell a table it made from one it only added to: delete the table in "
+                "OpenMetadata."
+            ),
+        )
 
     # ── helpers ──────────────────────────────────────────────────────
 
@@ -189,6 +254,98 @@ class OpenMetadataRegistrar(PlannedPublish, CatalogRegistrar):
         if self.api_token:
             headers["Authorization"] = f"Bearer {self.api_token}"
         return headers
+
+    def _table_fqn(self, name: str) -> str:
+        return f"{self.database_schema}.{quoted_name(name)}"
+
+    def _get(self, path: str, **params: str) -> Optional[Dict[str, Any]]:
+        """The JSON object at ``path``, or ``None`` when the server has none (404)."""
+        with self._http_client() as c:
+            r = c.get(path, params=params, headers=self._headers())
+            if r.status_code == 404:
+                return None
+            r.raise_for_status()
+            found = r.json()
+        return found if isinstance(found, dict) else {}
+
+    def _read_table(self, fqn: str) -> Optional[Dict[str, Any]]:
+        """The table with this name, one that was deleted and can be restored included."""
+        return self._get(
+            f"/api/v1/tables/name/{in_path(fqn)}",
+            fields="columns,tags,extension",
+            include="all",
+        )
+
+    def _name_there(self, names: Tuple[str, ...]) -> str:
+        """The one of ``names`` OpenMetadata has, else the first: a warehouse that folds names is
+        ingested in upper or in lower case, and a second table beside the real one would help
+        nobody."""
+        there = {
+            spelling: found
+            for spelling in names
+            if (found := self._read_table(self._table_fqn(spelling))) is not None
+        }
+        live = [spelling for spelling, found in there.items() if not found.get("deleted")]
+        return next(iter([*live, *there, *names]))
+
+    def _contract_there(self, entity_id: str) -> Optional[str]:
+        """The name of the table's own data contract. One it only inherits from an OpenMetadata
+        data product is not its own."""
+        found = self._get("/api/v1/dataContracts/entity", entityId=entity_id, entityType="table")
+        return str(found.get("name")) if found and not found.get("inherited") else None
+
+    def _known_custom_properties(self) -> Set[str]:
+        """The custom properties somebody defined for tables. The server refuses a table that
+        carries any other."""
+        found = self._get("/api/v1/metadata/types/name/table", fields="customProperties") or {}
+        return {str(item.get("name")) for item in found.get("customProperties") or []}
+
+    def _known_tags(self, payload: CatalogPublicationPayload) -> Set[str]:
+        """The tags of ``payload`` that exist. A tag's name is ``classification.tag``; the
+        server refuses a table that carries one it does not have."""
+        return {
+            tag
+            for tag in sorted(wanted_tags(payload))
+            if "." in tag and self._get(f"/api/v1/tags/name/{in_path(tag)}") is not None
+        }
+
+    def _write(
+        self, body: Dict[str, Any], fqn: str, product_id: str
+    ) -> Tuple[Dict[str, Any], List[str]]:
+        """Create the table, or add to the one that is there; the custom properties that one had,
+        and what was kept of it.
+
+        A table without a product id is the normal case: OpenMetadata's own ingestion made it.
+        """
+        existing = self._read_table(fqn)
+        if existing is None:
+            self._put(body)
+            return {}, []
+        owner = product_of(existing)
+        if owner and owner != product_id:
+            raise Refused(
+                f"The OpenMetadata table {fqn} was published by the data product {owner}, and "
+                f"this is {product_id}. Give one of the two another table name in "
+                "binding.location.table, or another database schema."
+            )
+        if existing.get("deleted"):
+            raise Refused(
+                f"The table {fqn} was deleted in OpenMetadata and can still be restored there. "
+                "Restore it, or delete it for good, and publish again."
+            )
+        patch, kept = additions(existing, body)
+        if patch:
+            self._patch(fqn, patch)
+        return existing.get("extension") or {}, kept
+
+    def _patch(self, fqn: str, patch: List[Dict[str, Any]]) -> None:
+        with self._http_client() as c:
+            r = c.patch(
+                f"/api/v1/tables/name/{in_path(fqn)}",
+                content=json.dumps(patch),
+                headers={**self._headers(), "Content-Type": "application/json-patch+json"},
+            )
+            r.raise_for_status()
 
     def _put(self, body: Dict[str, Any]) -> None:
 
@@ -207,7 +364,7 @@ class OpenMetadataRegistrar(PlannedPublish, CatalogRegistrar):
         Two sources, in this order, and the order is the whole point:
 
         1. ``extension.odcs_contract`` on the Table entity, which
-           :meth:`_build_payload` wrote verbatim. ``extension`` is a
+           :func:`._openmetadata_model.table_request` wrote verbatim. ``extension`` is a
            free-form JSON object OpenMetadata preserves byte-for-byte, so
            what was written comes back as written. That is the contract as a
            published document carries it: each build keeps only its allow-listed
@@ -236,7 +393,7 @@ class OpenMetadataRegistrar(PlannedPublish, CatalogRegistrar):
         try:
             with self._http_client() as c:
                 r = c.get(
-                    f"/api/v1/tables/name/{fqn}",
+                    f"/api/v1/tables/name/{in_path(fqn)}",
                     params={"fields": "extension"},
                     headers=self._headers(),
                 )
@@ -255,7 +412,7 @@ class OpenMetadataRegistrar(PlannedPublish, CatalogRegistrar):
         try:
             with self._http_client() as c:
                 r = c.get(
-                    f"/api/v1/dataContracts/name/{fqn}/odcs/yaml",
+                    f"/api/v1/dataContracts/name/{in_path(fqn)}/odcs/yaml",
                     headers=self._headers(),
                 )
                 r.raise_for_status()
@@ -275,12 +432,14 @@ class OpenMetadataRegistrar(PlannedPublish, CatalogRegistrar):
         """
 
         with self._http_client() as c:
-            r = c.get(f"/api/v1/tables/name/{fqn}", headers=self._headers())
+            r = c.get(f"/api/v1/tables/name/{in_path(fqn)}", headers=self._headers())
             r.raise_for_status()
             entity_id = r.json().get("id")
         return str(entity_id) if entity_id else None
 
-    def _publish_odcs_contract(self, fqn: str, asset: AssetPayload) -> Optional[str]:
+    def _publish_odcs_contract(
+        self, fqn: str, asset: AssetPayload, extension: Dict[str, Any], known: Set[str]
+    ) -> Optional[str]:
         """Register the asset's ODCS document as a first-class DataContract.
 
         Non-fatal by design. OpenMetadata only grew the Data Contracts entity
@@ -296,11 +455,16 @@ class OpenMetadataRegistrar(PlannedPublish, CatalogRegistrar):
         reads as full success. The degrade is now a WARNING and the reason is
         returned so :meth:`register_payload` can mark the result partial.
 
+        A data contract somebody else wrote is not imported into: ``extension`` (the table's
+        custom properties) says which one forge registered.
+
         Returns ``None`` on success (or when there is nothing to publish), and
         a short reason string when the contract did not land.
         """
         if not asset.odcs_yaml:
             return None
+        import yaml
+
         try:
             entity_id = self._resolve_entity_id(fqn)
             if not entity_id:
@@ -313,7 +477,22 @@ class OpenMetadataRegistrar(PlannedPublish, CatalogRegistrar):
                     reason,
                 )
                 return reason
+            there = self._contract_there(entity_id)
+            if there and there != extension.get(CONTRACT_PROPERTY):
+                LOG.warning(
+                    "The OpenMetadata table %s has the data contract %r, and nothing there says "
+                    "that forge registered it (the custom property %s would). It is kept, and "
+                    "this one is not registered. Delete it there to replace it.",
+                    fqn,
+                    there,
+                    CONTRACT_PROPERTY,
+                )
+                return f"the table has the data contract {there!r}, which is kept"
             self._put_odcs_yaml(entity_id, asset.odcs_yaml)
+            if CONTRACT_PROPERTY in known and not there:
+                # The server names it after the ODCS document and keeps that name for good.
+                name = str(yaml.safe_load(asset.odcs_yaml).get("name"))
+                self._patch(fqn, contract_mark(name, extension))
             LOG.debug("Registered ODCS contract for %s", fqn)
             return None
         except Exception as exc:  # noqa: BLE001
@@ -349,53 +528,38 @@ class OpenMetadataRegistrar(PlannedPublish, CatalogRegistrar):
             )
             r.raise_for_status()
 
-    @staticmethod
-    def _build_payload(payload: CatalogPublicationPayload, asset: AssetPayload) -> Dict[str, Any]:
-        product = payload.product
 
-        # ``extension`` is OpenMetadata's free-form JSON object on the
-        # Table entity. We use it to carry every cross-backend
-        # FLUID-native attachment so an analyst gets the same
-        # ``fluid_layer`` / ``fluid_product_type`` / ``odcs_contract``
-        # whether they're browsing DataHub, OpenMetadata, or Unity.
-        extension: Dict[str, Any] = {}
-        if product.layer:
-            extension["fluid_layer"] = product.layer
-        if product.product_type:
-            extension["fluid_product_type"] = product.product_type
-        if product.domain:
-            extension["fluid_domain"] = product.domain
-        if product.version:
-            extension["fluid_version"] = product.version
-        if asset.odcs_yaml:
-            extension["odcs_contract"] = asset.odcs_yaml
-        if payload.specs.fluid_yaml:
-            extension["fluid_contract"] = payload.specs.fluid_yaml
-        if payload.specs.odps_yaml:
-            extension["odps_spec"] = payload.specs.odps_yaml
-
-        columns = [
-            {
-                "name": c.name,
-                "dataType": (c.native_type or "STRING").upper(),
-                "description": c.description,
-                "tags": [
-                    {"tagFQN": f"PII.{label}"}
-                    for label in (payload.classifications.get(c.name) or ())
-                ],
-            }
-            for c in asset.schema
-        ]
-        body: Dict[str, Any] = {
-            "name": asset.asset_id,
-            "fullyQualifiedName": f"forge.{product.product_id}.{asset.asset_id}",
-            "description": product.description,
-            "tags": [{"tagFQN": t} for t in product.tags],
-            "columns": columns,
-        }
-        if extension:
-            body["extension"] = extension
-        return body
+def _report_left_out(
+    properties: List[str], tags: List[str], skipped: Dict[str, str], kept: Dict[str, List[str]]
+) -> None:
+    for asset, reason in skipped.items():
+        LOG.warning("The expose %s is not published to OpenMetadata: %s.", asset, reason)
+    for table, what in kept.items():
+        LOG.warning(
+            "The OpenMetadata table %s differs from the contract. It keeps what it has, so change "
+            "it there if the contract is right. It has: %s.",
+            table,
+            "; ".join(what),
+        )
+    if properties:
+        LOG.warning(
+            "OpenMetadata has no custom property %s for tables, so the published tables do not "
+            "carry it. Define it under Settings > Custom Properties > Tables (type string) and "
+            "publish again.%s",
+            ", ".join(properties),
+            (
+                f" Without {PRODUCT_ID_PROPERTY} forge cannot tell whether a table belongs to "
+                "another data product."
+                if PRODUCT_ID_PROPERTY in properties
+                else ""
+            ),
+        )
+    if tags:
+        LOG.warning(
+            "OpenMetadata has no tag %s, so the published tables do not carry it. A tag is "
+            "named classification.tag there.",
+            ", ".join(repr(tag) for tag in tags),
+        )
 
 
 # ── Plugin registration ─────────────────────────────────────────────────
@@ -425,6 +589,7 @@ def _build_openmetadata_registrar(config: dict) -> OpenMetadataRegistrar:
         base_url=endpoint,
         api_token=pick_token(config),
         timeout_seconds=pick_int(config, "timeout", 30),
+        database_schema=config.get("database_schema") or None,
     )
 
 
@@ -442,6 +607,7 @@ register_catalog_backend(
                 "FLUID_CATALOG_OPENMETADATA_TOKEN",
                 "OPENMETADATA_JWT_TOKEN",
             ),
+            "database_schema": ("FLUID_CATALOG_OPENMETADATA_DATABASE_SCHEMA",),
         },
         capabilities=frozenset(
             {

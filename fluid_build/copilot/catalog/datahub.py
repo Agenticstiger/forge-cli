@@ -225,7 +225,7 @@ class DataHubCatalogAdapter(CatalogAdapter):
 
         return CatalogTable(
             fqn=urn,
-            name=urn.rsplit(",", 1)[-1].split(")")[0].split(":")[-1],
+            name=_extract_dataset_name(urn),
             description=getattr(props, "description", None) if props else None,
             owner=owner_str,
             tags=tag_dict,
