@@ -406,7 +406,7 @@ fluid test contract.fluid.yaml
 
 ### Related Templates
 
-- **004-external-sql-files**: Move RFM logic to separate SQL files
+- **004-external-sql-files**: Split the RFM logic into SQL stages
 - **005-data-quality-validation**: Add advanced data quality checks
 - **009-testing-your-contract**: Write unit tests for RFM logic
 - **012-pipeline-orchestration**: Advanced DAG configuration

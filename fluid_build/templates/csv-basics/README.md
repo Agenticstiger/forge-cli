@@ -195,8 +195,8 @@ Join customer data with order data:
 fluid init customer-orders --template multi-source
 ```
 
-### 004 - External SQL Files (10 minutes)
-Organize SQL in separate files for maintainability:
+### 004 - SQL Stages (10 minutes)
+Split a transformation into stages of one build:
 ```bash
 fluid init sql-project --template external-sql
 ```

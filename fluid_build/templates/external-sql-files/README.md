@@ -1,4 +1,4 @@
-# External SQL Files - Modular SQL Organization
+# SQL Stages: One Build, Several Steps
 
 **Time to Complete**: 5 minutes  
 **Difficulty**: Beginner  
@@ -6,17 +6,7 @@
 
 ## Overview
 
-Learn how to organize complex SQL transformations in external files for better code organization, maintainability, and team collaboration. This template demonstrates best practices for structuring SQL logic across multiple files.
-
-## Why Use External SQL Files?
-
-**Benefits**:
-- **Better organization**: Keep contract.yaml clean and focused on structure
-- **Reusability**: Share SQL logic across multiple projects
-- **Version control**: Track SQL changes independently
-- **Testing**: Test SQL files in isolation
-- **Collaboration**: Multiple team members can work on different SQL files
-- **IDE support**: Full SQL syntax highlighting and linting
+Learn how to split a transformation into stages of one build, each with its own SQL, where a later stage reads what an earlier one produced. The SQL is written inline in `contract.fluid.yaml`, under `builds[].properties.stages[].properties.sql`.
 
 ## Quick Start
 
@@ -32,11 +22,8 @@ cd my-sales-analytics
 ```
 my-sales-analytics/
 ├── contract.fluid.yaml
-├── data/
-│   └── sales.csv
-└── sql/
-    ├── calculate_revenue.sql
-    └── daily_summary.sql
+└── data/
+    └── sales.csv
 ```
 
 ### 3. Run Locally
@@ -55,7 +42,7 @@ python3 -c "import duckdb; print(duckdb.sql(\"SELECT * FROM 'output/daily_sales_
 ## Expected Output
 
 ### Sales with Revenue Table
-Revenue calculations from external SQL file:
+Revenue calculations from the first stage:
 ```
 sale_id | product_id | quantity | gross_revenue | discount_amount | net_revenue
 1       | 101        | 5        | 149.95        | 0.00            | 149.95
@@ -65,7 +52,7 @@ sale_id | product_id | quantity | gross_revenue | discount_amount | net_revenue
 ```
 
 ### Daily Sales Summary Table
-Aggregated from external SQL file:
+Aggregated by the second stage:
 ```
 sale_date   | total_transactions | unique_customers | total_net_revenue
 2024-01-05  | 1                  | 1                | 149.95
@@ -76,113 +63,47 @@ sale_date   | total_transactions | unique_customers | total_net_revenue
 
 ## Understanding the Pattern
 
-### Contract References SQL Files
-
-Instead of inline SQL in `contract.fluid.yaml`:
+Each stage has a `name`, its `outputs` and its SQL. A stage that reads another stage names it in `dependsOn` and selects from that stage's output:
 
 ```yaml
-outputs:
-  - name: sales_with_revenue
-    type: table
-    sql_file: ./sql/calculate_revenue.sql  # Reference external file
+builds:
+  - id: sales_analytics_pipeline
+    pattern: multi-stage
+    engine: sql
+    properties:
+      stages:
+        - name: calculate_revenue
+          outputs: [sales_with_revenue]
+          properties:
+            sql: |
+              SELECT sale_id, sale_date, ROUND(quantity * unit_price, 2) AS gross_revenue
+              FROM read_csv_auto('data/sales.csv', header=true)
+        - name: daily_summary
+          dependsOn: [calculate_revenue]
+          outputs: [daily_sales_summary]
+          properties:
+            sql: |
+              SELECT sale_date, SUM(gross_revenue) AS total_gross_revenue
+              FROM sales_with_revenue
+              GROUP BY sale_date
 ```
 
-### SQL Files Use Jinja2 Templates
-
-The SQL files support `{{ ref() }}` for dependencies:
-
-```sql
--- sql/calculate_revenue.sql
-SELECT 
-  sale_id,
-  ROUND(quantity * unit_price, 2) AS gross_revenue,
-  ROUND(quantity * unit_price * (1 - discount_pct / 100.0), 2) AS net_revenue
-FROM {{ ref('raw_sales') }}
-```
-
-### SQL Files Can Reference Other Outputs
-
-Build layered transformations:
-
-```sql
--- sql/daily_summary.sql
-SELECT 
-  sale_date,
-  SUM(net_revenue) AS total_net_revenue
-FROM {{ ref('sales_with_revenue') }}  -- References previous output
-GROUP BY sale_date
-```
-
-## Best Practices for SQL Files
-
-### 1. One Logical Transformation Per File
-
-```
-sql/
-├── clean_customers.sql       # Data cleaning
-├── calculate_metrics.sql     # Business logic
-└── create_aggregates.sql     # Aggregations
-```
-
-### 2. Add Comments and Documentation
-
-```sql
--- calculate_revenue.sql
--- Purpose: Calculate gross, discount, and net revenue per transaction
--- Inputs: raw_sales (from CSV)
--- Outputs: sales_with_revenue table
--- Owner: analytics-team
-
-SELECT 
-  sale_id,
-  -- Gross revenue before discounts
-  ROUND(quantity * unit_price, 2) AS gross_revenue,
-  ...
-```
-
-### 3. Use CTEs for Readability
-
-```sql
-WITH revenue_calculations AS (
-  SELECT 
-    sale_id,
-    quantity * unit_price AS gross_revenue
-  FROM {{ ref('raw_sales') }}
-),
-discount_applications AS (
-  SELECT 
-    sale_id,
-    gross_revenue * (discount_pct / 100.0) AS discount_amount
-  FROM revenue_calculations
-)
-SELECT * FROM discount_applications
-```
+Declare the stages in the order they run: a stage comes after the stages it depends on.
 
 ## Success Criteria
 
-- [ ] SQL files created in `sql/` directory
-- [ ] Contract references SQL files via `sql_file:` property
-- [ ] SQL files use `{{ ref() }}` for dependencies
-- [ ] All transformations execute successfully
-- [ ] Output tables match expected schema
-- [ ] SQL files are properly commented
-- [ ] File structure is organized and logical
+- [ ] All stages execute successfully
+- [ ] Output tables match the expected schema
 
 ## Next Steps
 
 ### Related Templates
 
 - **005-data-quality-validation**: Add validations to SQL transformations
-- **009-testing-your-contract**: Write comprehensive tests for SQL files
-- **010-contract-documentation**: Auto-generate docs from SQL comments
-- **006-multiple-outputs**: Create many outputs from organized SQL files
+- **009-testing-your-contract**: Write tests for your transformations
+- **010-contract-documentation**: Generate docs from your contract
+- **006-multiple-outputs**: Create many outputs from one build
 
 ## Resources
 
-- [FLUID SQL File Documentation](https://agenticstiger.github.io/forge_docs/cli/contract.html)
-- [Jinja2 Template Guide](https://agenticstiger.github.io/forge_docs/cli/contract.html)
-- [SQL Best Practices](https://agenticstiger.github.io/forge_docs/)
-
----
-
-**Pro Tip**: Start with inline SQL in contracts, then extract to external files as complexity grows.
+- [Builds, exposes and bindings](https://agenticstiger.github.io/forge_docs/concepts/builds-exposes-bindings.html)

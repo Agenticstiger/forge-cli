@@ -1,4 +1,4 @@
-name: "External SQL Files"
+name: "SQL Stages"
 id: "external-sql-files"
 version: "0.7.1"
 difficulty: "beginner"
@@ -7,10 +7,10 @@ learning_path_order: 4
 track: "foundation"
 
 concepts:
-  - "SQL file organization"
+  - "Multi-stage builds"
   - "Modular transformations"
   - "Reusable SQL patterns"
-  - "Code maintainability"
+  - "Stage dependencies"
 
 prerequisites:
   - "003-multi-source"
@@ -33,6 +33,6 @@ sample_data_included: true
 estimated_file_size: "15KB"
 
 description: |
-  Learn how to organize your SQL transformations in external files for better
-  code organization, reusability, and team collaboration. This template demonstrates
-  best practices for structuring complex SQL logic across multiple files.
+  Learn how to split a SQL transformation into stages of one build, where a
+  later stage reads what an earlier one produced. The SQL is written inline in
+  the contract.

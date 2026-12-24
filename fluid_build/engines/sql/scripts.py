@@ -150,27 +150,47 @@ def _materialisation_header(output_name: Optional[str], reason: Optional[str]) -
     return f"-- Not materialised: {_comment_safe(reason)}\n"
 
 
-def _warn_if_not_topological(names: Sequence[str], depends: Dict[str, List[str]]) -> None:
+#: What both warnings say comes next, so a script that names the files can be changed first.
+STAGE_ORDER_CHANGE = "A later release numbers the files in dependency order, so their names change."
+
+
+def stages_out_of_order(stages: Sequence[Any]) -> List[Tuple[str, str]]:
+    """``(stage, dependency)`` for each stage declared before a stage it depends on.
+
+    Files are numbered by declaration position and a runner executes them in filename order,
+    so these pairs are the ones whose scripts do not run as generated. A dependency outside
+    the build is no ordering problem within it.
+    """
+    # An unnamed stage is named by its position, as the generated file is.
+    named = [
+        (str(stage.get("name", f"stage_{index}")), stage)
+        for index, stage in enumerate(stages)
+        if isinstance(stage, dict)
+    ]
+    position = {name: i for i, (name, _) in enumerate(named)}
+    return [
+        (name, str(dep))
+        for name, stage in named
+        # ``fluid validate`` calls this on a contract the schema may have refused.
+        for dep in (stage.get("dependsOn") if isinstance(stage.get("dependsOn"), list) else [])
+        if str(dep) in position and position[str(dep)] > position[name]
+    ]
+
+
+def _warn_if_not_topological(stages: Sequence[Any]) -> None:
     """Warn when declaration order is not a valid execution order.
 
-    Files are numbered by declaration position and a runner executes them in
-    filename order. That was cosmetic while every script was an inert SELECT;
-    once a stage materialises a view the later script actually needs it to
-    exist. Declaration order is a valid topological order in every shipped
-    contract, so this warns rather than reordering -- renumbering would
-    silently change filenames a user may have scripted against.
+    Declaration order is a valid topological order in every shipped contract, so this warns
+    rather than reordering -- renumbering changes filenames a user may have scripted against.
     """
-    position = {name: i for i, name in enumerate(names)}
-    for name in names:
-        for dep in depends.get(name, []):
-            if dep in position and position[dep] > position[name]:
-                _logger.warning(
-                    "sql_stage_order_not_topological: stage %r is emitted before %r, "
-                    "which it depends on; the generated scripts will not run in "
-                    "filename order. Declare stages in dependency order.",
-                    name,
-                    dep,
-                )
+    for name, dep in stages_out_of_order(stages):
+        _logger.warning(
+            "sql_stage_order_not_topological: stage %r is emitted before %r, which it depends "
+            "on; the generated scripts will not run in filename order. Declare stages in "
+            "dependency order. " + STAGE_ORDER_CHANGE,
+            name,
+            dep,
+        )
 
 
 def generate_scripts(
@@ -346,14 +366,7 @@ def _generate_multi_stage(
     # is materialised as a view under the output it owns. Without that the
     # emitted scripts cannot run: nothing creates a relation by any name.
     outputs = resolve_stage_outputs(stages, log_event="sql_stage_output_name_collision")
-    _warn_if_not_topological(
-        [str(s.get("name")) for s in stages if isinstance(s, dict) and s.get("name")],
-        {
-            str(s.get("name")): list(s.get("dependsOn") or [])
-            for s in stages
-            if isinstance(s, dict) and s.get("name")
-        },
-    )
+    _warn_if_not_topological(stages)
 
     for idx, stage in enumerate(stages):
         if not isinstance(stage, dict):

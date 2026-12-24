@@ -1292,6 +1292,8 @@ def _run_contract_rules(
         # Airflow pools per output table (orchestration.airflow.poolPerOutputTable): a build
         # that writes several tables cannot be serialized with one pool.
         _check_table_pools(validation_result, contract)
+        # SQL stages declared before a stage they depend on: the numbered scripts run wrong.
+        _check_sql_stage_order(validation_result, contract)
         # A hand-declared orchestration.tasks entry the named scheduler refuses to render
         # (``fluid generate schedule`` stops on it): a warning here, before the DAG is made.
         _check_orchestration_tasks(validation_result, contract)
@@ -3274,6 +3276,35 @@ def _env_placeholder_warning(name: str, places: Sequence[str]) -> str:
         f"{{{{ env.{name} }}}} at {_places(places)}: the variable is unset or empty here. "
         "`fluid apply`, `fluid diff` and `fluid generate iac` refuse a contract "
         f"that names it. Export {name} where they run, or correct the placeholder."
+    )
+
+
+def _check_sql_stage_order(
+    validation_result: ValidationResult, contract: Mapping[str, Any]
+) -> None:
+    """Note each SQL stage declared before a stage it depends on.
+
+    A note and not a warning: ``--strict`` keeps passing a contract it passed before.
+    """
+    from fluid_build.engines.sql.scripts import STAGE_ORDER_CHANGE, stages_out_of_order
+
+    notes = []
+    builds = contract.get("builds")
+    for index, build in enumerate(builds if isinstance(builds, list) else []):
+        if not isinstance(build, Mapping) or build.get("engine") != "sql":
+            continue
+        properties = build.get("properties")
+        stages = properties.get("stages") if isinstance(properties, Mapping) else None
+        if build.get("pattern") != "multi-stage" or not isinstance(stages, list):
+            continue
+        notes.extend(
+            f"builds[{index}]: stage '{name}' is declared before '{dep}', which it depends on, "
+            "so the generated SQL files do not run in filename order. Declare stages in "
+            f"dependency order. {STAGE_ORDER_CHANGE}"
+            for name, dep in stages_out_of_order(stages)
+        )
+    _add_findings(
+        validation_result, contract, "contract_sql_stage_order", notes=notes, anchor="builds"
     )
 
 
