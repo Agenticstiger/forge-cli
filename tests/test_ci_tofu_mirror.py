@@ -60,7 +60,12 @@ class TestTheLanesTakeTheMirror:
                 i for i, ref in enumerate(uses) if ref.startswith("opentofu/setup-opentofu@")
             ]
             if not installs or name in FROM_THE_REGISTRY:
-                assert "./.github/actions/tofu-mirror" not in uses, name
+                # None of these is pointed at the mirror; the nightly job may fill it.
+                assert all(
+                    step.get("with", {}).get("fill-only") == "true"
+                    for step in job["steps"]
+                    if step.get("uses") == "./.github/actions/tofu-mirror"
+                ), name
                 continue
             assert uses[installs[0] + 1] == "./.github/actions/tofu-mirror", name
             taking.add(name)
@@ -89,11 +94,20 @@ class TestTheCachedMirrorIsRenewed:
         # A restore-keys prefix would bring back an older week's providers.
         assert "restore-keys" not in text
 
-    def test_a_scheduled_run_sets_nothing(self) -> None:
+    def test_a_scheduled_run_is_pointed_at_nothing(self) -> None:
         steps = yaml.safe_load(ACTION.read_text(encoding="utf-8"))["runs"]["steps"]
         assert steps
         for step in steps:
             assert "github.event_name != 'schedule'" in step["if"], step
+        assert "TF_CLI_CONFIG_FILE" in steps[-1]["run"]
+        assert steps[-1]["if"] == "github.event_name != 'schedule' && inputs.fill-only != 'true'"
+
+    def test_the_nightly_job_fills_the_cache_after_its_direct_check(self) -> None:
+        steps = _jobs()["providers-from-registry"]["steps"]
+        # The same action as the lanes, so the same key.
+        assert steps[-1]["uses"] == "./.github/actions/tofu-mirror"
+        assert steps[-1]["with"] == {"fill-only": "true"}
+        assert steps[-2]["run"] == "python3 scripts/ci/tofu_providers.py direct"
 
 
 class TestTheScript:

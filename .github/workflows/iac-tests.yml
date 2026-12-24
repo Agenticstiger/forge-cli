@@ -117,6 +117,13 @@ jobs:
       - name: init and validate each pinned provider
         run: python3 scripts/ci/tofu_providers.py direct
 
+      # The week's mirror for the pull requests: a cache saved on main is readable
+      # from every branch.
+      - name: Fill the week's provider mirror
+        uses: ./.github/actions/tofu-mirror
+        with:
+          fill-only: "true"
+
   # -------------------------------------------------------------------
   # Stage 1 — unit emit + tofu validate. Fast, no creds.
   # -------------------------------------------------------------------
