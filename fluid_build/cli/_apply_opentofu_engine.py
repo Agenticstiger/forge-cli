@@ -67,6 +67,7 @@ from fluid_build.iac.source import contract_source, source_contract_file
 from fluid_build.iac.state_migration import (
     CURRENT,
     LEFT,
+    MIGRATED,
     NOTHING,
     OTHER_PROVIDER,
     PENDING,
@@ -78,11 +79,13 @@ from fluid_build.iac.state_migration import (
     records_backend,
 )
 from fluid_build.iac.state_migration import reconcile_state_key as _reconcile_state
+from fluid_build.iac.state_owner import StatePlace, place_of
 from fluid_build.observability.secret_redactor import redact_secret_text
 
 from . import _apply_kept_parameters as _kept_parameters
 from . import _apply_policy_removal as policy_removal
 from . import _apply_same_objects as _same_objects
+from . import _apply_state_owner as _state_owner
 from . import _apply_table_adoption as _table_adoption
 from . import _apply_table_hold as _table_hold
 from ._apply_cc_report import current_report
@@ -291,6 +294,7 @@ def _apply_via_opentofu(
         # and row filters) goes onto the tables that already exist BEFORE the apply, so a
         # grant the apply adds lands on a protected table. A failure stops the run here:
         # nothing has been applied.
+        _state_owner.record_owner(eng.target, logger)
         _enforce_access(eng.plugin, "pre_apply", eng.contract)
         _prepare_destroys(eng.plugin, eng.contract, destroyed)
         imported.keep()
@@ -404,13 +408,14 @@ def _shown_for_review(
 ) -> Any:
     """The saved plan as ``tofu show -json`` prints it, read once for the reviews that need
     it: the tables to adopt, an in-place update the plugin may hold
-    (``_apply_table_hold.may_hold``), and a removal whose live object another address may
-    declare (``_apply_same_objects.may_find``). ``shown`` as it is when a review read it
-    already, and :data:`_UNREAD` when none needs it."""
+    (``_apply_table_hold.may_hold``), a removal whose live object another address may declare
+    (``_apply_same_objects.may_find``), and removals from a state two contracts can share.
+    ``shown`` as it is when a review read it already, and :data:`_UNREAD` when none needs it."""
     needed = (
         tables
         or _table_hold.may_hold(eng.plugin, changes)
         or _same_objects.may_find(eng.plugin, removals)
+        or _state_owner.may_remove(eng.target, changes)
     )
     if shown is not _UNREAD or not needed:
         return shown
@@ -604,6 +609,9 @@ def _guard_before_plan(eng: _Engine, args, logger: logging.Logger) -> None:
     # the other cloud's resources, which this plan would destroy.
     guard_state_shared_with_another_cloud(eng.target, eng.provider, eng.env)
 
+    # One location, two contracts: ids that differ only in case or punctuation.
+    _state_owner.check_state(eng.target, eng.env)
+
     # Pre-plan region guard. A module now pins the region its bindings name,
     # and moving a contract's resources to it would not show as a destroy.
     _guard_region_move(eng.plugin, eng.contract, eng.workdir, eng.env)
@@ -773,6 +781,10 @@ def _review_plan(
     _stop_for_refused_removals(eng.plugin, eng.contract, removals, enforce=enforce)
     shown = _shown_for_review(eng, changes, shown)
     _report_refreshed_notices(eng, logger, shown)
+    # Before the data-loss gate, whose flag must not be given without knowing whose they are.
+    _state_owner.review_removals(
+        eng.target, args, logger, changes, _read(shown), eng.env, enforce=enforce
+    )
     # In-place updates that delete data — a dropped column — which the destroy
     # count above never sees (``~`` in the summary, not ``-``).
     lost_in_place = _in_place_changes(eng.plugin, changes, eng.workdir, eng.env, shown)
@@ -1439,6 +1451,7 @@ def _apply_bound_plan(
     _refuse_another_target(eng, args, logger, record)
     if not dry_run:
         reconcile_state_key(eng.target, eng.provider, eng.env, logger, migrate=True)
+    _state_owner.check_state(eng.target, eng.env)
     plan_path = Path(eng.workdir) / _WORKDIR_PLAN
     _write_private(plan_path, saved)
     shown = runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
@@ -1465,6 +1478,7 @@ def _apply_bound_plan(
     if dry_run:
         _preview_outside_opentofu(eng, logger, destroyed, changes)
         return 0
+    _state_owner.record_owner(eng.target, logger)
     _enforce_access(eng.plugin, "pre_apply", eng.contract)
     _prepare_destroys(eng.plugin, eng.contract, destroyed)
     adopted_tables = record.get("adoptedTables")
@@ -2251,6 +2265,9 @@ class StateTarget:
     #: The project folder whose ``.fluid/iac`` holds ``workdir`` (``_iac_root``): the workdir
     #: is reached below it without following a link out of it (:func:`make_workdir`).
     project: Path = Path(".")
+    #: The location, when another contract's id can lead to it (``iac.state_owner``), or
+    #: ``None``: whose the state is is then never asked.
+    place: Optional[StatePlace] = None
 
     @property
     def location(self) -> str:
@@ -2421,7 +2438,7 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
     if backend is None:
         _refuse_state_left_behind(args, root, parts)
     encryption, migrate = _state_encryption(args)
-    return StateTarget(
+    target = StateTarget(
         workdir=workdir,
         backend=backend,
         origin=backend_origin,
@@ -2435,7 +2452,15 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
         owner_env=owner,
         siblings_unlisted=unlisted,
         project=root,
+        place=place_of(
+            contract,
+            spec=backend_spec,
+            backend=backend,
+            folder=root / ".fluid" / "iac" / Path(*parts[:2]),
+        ),
     )
+    _state_owner.check_folder(target)
+    return target
 
 
 #: What to do about a workdir a link leads outside the project, shown with the refusal.
@@ -2470,6 +2495,7 @@ def make_workdir(target: StateTarget) -> None:
         raise output_path_leads_outside(
             refused, target.workdir, suggestions=_WORKDIR_LINK_FIXES
         ) from None
+    _state_owner.take_empty_folder(target)
 
 
 def _owner_answer(args, env: Optional[str]) -> Optional[str]:
@@ -2676,6 +2702,7 @@ def reconcile_state_key(
             env=env,
             migrate=migrate,
             logger=logger,
+            check_owner=_state_owner.owner_check(target),
         )
     except StateMigrationError as exc:
         raise _encryption_failure(str(exc)) or CLIError(
@@ -2854,9 +2881,12 @@ def _reconcile_env_state(
             encryption=_encryption_args(target) or None,
             shared=target.shared_backend,
             logger=logger,
+            check_owner=_state_owner.owner_check(target),
         )
     except StateMigrationError as exc:
         raise _env_state_error(exc, target, ask)
+    if outcome.outcome == MIGRATED:
+        _state_owner.carry_record(target, outcome.legacy, logger)
     line = outcome.summary()
     if line:
         cprint(f"  state move:  {line}")
