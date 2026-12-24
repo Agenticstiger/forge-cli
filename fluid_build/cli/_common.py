@@ -8,7 +8,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Union
 
 # ``CLIError`` and the contract loader moved to the tier-0 shared leaf
 # :mod:`fluid_build._contract_loader` so ``fluid_build.build_runners`` can load
@@ -315,6 +315,41 @@ def check_output_folders(*paths: Optional[str]) -> None:
             from .security import output_path_leads_outside
 
             raise output_path_leads_outside(refused, path) from None
+
+
+def check_run_records(*workspaces: Union[str, Path], folder: str = "") -> None:
+    """Refuse a workspace whose ``.fluid``, or the runs' folder in it, or ``folder`` in that, is a
+    link that leads outside the project (``util/run_files``), before a run writes its records
+    there or ``fluid agents prune`` moves or deletes one. Nothing is made."""
+    from fluid_build.util import run_files
+    from fluid_build.util.own_files import OwnFileRefused
+
+    for workspace in workspaces:
+        try:
+            run_files.check(workspace, *([folder] if folder else []))
+        except OwnFileRefused as refused:
+            from .security import output_path_leads_outside
+
+            raise output_path_leads_outside(
+                refused,
+                refused.path,
+                suggestions=[
+                    "Remove the link, or point it at a folder inside the project",
+                    "Move the runs the link leads to into the project's .fluid/agents to keep them",
+                    "Or name the folder whose .fluid holds the records: FLUID_WORKSPACE_ROOT",
+                ],
+            ) from None
+
+
+def say_not_recorded(what: str, refused: OSError, way_on: str) -> None:
+    """Say on stderr that ``what`` of a finished run was not written, with the link that is the
+    reason (``refused``) and the ``way_on``. The run itself goes on: a record never fails one."""
+    from rich.console import Console
+
+    from fluid_build._console import _redact_error_str, literal_text
+
+    text = f"{what} was not written: {refused}. {way_on}"
+    Console(stderr=True).print(literal_text(_redact_error_str(text), "yellow"))
 
 
 def resolve_edited_file(path: str) -> Path:

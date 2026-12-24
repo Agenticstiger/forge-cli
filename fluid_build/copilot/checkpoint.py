@@ -60,9 +60,8 @@ Layout on disk::
 
     .fluid/agents/.archived/<run-id>/  (after .discard())
 
-Atomic writes mirror ``_preview_panel.py::_atomic_write`` — write to a
-sibling tempfile, then ``os.replace`` (atomic on POSIX; on Windows
-``Path.replace`` is also atomic per Python docs).
+Files are written through ``util/run_files``: to a sibling file that is
+renamed over the name, and never through a link that leads outside the project.
 """
 
 from __future__ import annotations
@@ -80,6 +79,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional, Protocol, runtime_checkable
 
 from fluid_build import paths
+from fluid_build.util import run_files
 
 LOG = logging.getLogger(__name__)
 
@@ -227,25 +227,6 @@ class JsonStageSerializer:
             return parsed
         # No expected type / plain JSON path.
         return json.loads(text)
-
-
-# ---------------------------------------------------------------------------
-# Atomic write helper — mirrors ``_preview_panel._atomic_write``.
-# ---------------------------------------------------------------------------
-
-
-def _atomic_write_text(path: Path, data: str) -> None:
-    """Write ``data`` to ``path`` atomically via tempfile + ``os.replace``.
-
-    Atomic on POSIX and Windows. Concurrent readers on the same file
-    either see the previous bytes or the new bytes — never a half-
-    written JSON document.
-    """
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(data, encoding="utf-8")
-    os.replace(tmp, path)
 
 
 def _utc_now_iso() -> str:
@@ -465,7 +446,8 @@ class FileCheckpointStore:
             }
 
     def _write_manifest(self, run_id: str, manifest: dict[str, Any]) -> None:
-        _atomic_write_text(
+        run_files.write(
+            self._workspace_root,
             self._manifest_path(run_id),
             json.dumps(manifest, indent=2, sort_keys=True, default=str),
         )
@@ -503,7 +485,8 @@ class FileCheckpointStore:
             "cost_usd": float(cost_usd or 0.0),
             "contract_hash": contract_hash,
         }
-        _atomic_write_text(
+        run_files.write(
+            self._workspace_root,
             self._stage_path(run_id, stage),
             json.dumps(record, indent=2, sort_keys=True, default=str),
         )
@@ -666,7 +649,7 @@ class FileCheckpointStore:
         if not run_dir.is_dir():
             return
         archive_root = self._agents_root() / _ARCHIVE_DIRNAME
-        archive_root.mkdir(parents=True, exist_ok=True)
+        run_files.make_folder(self._workspace_root, archive_root)
         dest = archive_root / run_id
         # If a previous discard for the same run-id exists, fold the
         # incoming one into a timestamped sibling so we never lose
@@ -683,9 +666,7 @@ class FileCheckpointStore:
         Lets ``fluid agents list`` distinguish "killed mid-run" from
         "user explicitly paused" without parsing every stage file.
         """
-        path = self._paused_path(run_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_text(path, _utc_now_iso())
+        run_files.write(self._workspace_root, self._paused_path(run_id), _utc_now_iso())
 
     def clear_paused(self, run_id: str) -> None:
         """Remove the ``.paused`` marker, if present (resume entrypoint)."""
