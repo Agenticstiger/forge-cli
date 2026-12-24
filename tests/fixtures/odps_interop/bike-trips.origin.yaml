@@ -1,0 +1,262 @@
+# Written by interop/odps/generate.py. Do not edit; change the source and run the script.
+bike-trips.odps.yaml:
+  values:
+  - at: /product/details/en/name
+    mark: declared
+    from: /name
+  - at: /product/details/en/productID
+    mark: declared
+    from: /id
+  - at: /product/details/en/description
+    mark: declared
+    from: /description
+  - at: /product/details/en/visibility
+    mark: supplied
+  - at: /product/details/en/status
+    mark: supplied
+  - at: /product/details/en/type
+    mark: supplied
+  - at: /product/contract/default/version
+    mark: declared
+    from: /fluidVersion
+  - at: /product/contract/default/id
+    mark: declared
+    from: /id
+  - at: /product/contract/default/url
+    mark: supplied
+  - at: /product/contract/default/buildURL
+    mark: supplied
+  - at: /product/contract/default/checksum
+    mark: supplied
+  - at: /product/contract/trips/id
+    mark: declared
+    from: /exposes/0/exposeId
+  - at: /product/contract/trips/url
+    mark: supplied
+  - at: /product/contract/station_use/id
+    mark: declared
+    from: /exposes/1/contract/id
+  - at: /product/contract/station_use/url
+    mark: supplied
+  - at: /product/SLA/declarative/default/dimensions/0/objective
+    mark: declared
+    from: /exposes/0/qos/availability
+    close: The contract states no measurement period.
+  - at: /product/dataQuality/declarative/default/dimensions/0/objective
+    mark: declared
+    from: /exposes/0/contract/dq/rules/0
+    close: 'ODPS does not say what is counted. Here: Share of rows in which the column has a value.'
+  - at: /product/dataQuality/declarative/default/dimensions/1/objective
+    mark: declared
+    from: /exposes/0/contract/dq/rules/1
+    close: 'ODPS does not say what is counted. Here: Different values, as a share of the rows in which the column
+      has a value.'
+  - at: /product/dataAccess/default/name/en
+    mark: declared
+    from: /exposes/0/title
+  - at: /product/dataAccess/default/description/en
+    mark: declared
+    from: /exposes/0/description
+  - at: /product/dataAccess/default/outputPortType
+    mark: declared
+    from: /exposes/0/binding/format
+  - at: /product/dataAccess/default/format
+    mark: declared
+    from: /exposes/0/binding/format
+  - at: /product/dataAccess/station_use/name/en
+    mark: declared
+    from: /exposes/1/title
+  - at: /product/dataAccess/station_use/description/en
+    mark: declared
+    from: /exposes/1/description
+  - at: /product/dataAccess/station_use/outputPortType
+    mark: declared
+    from: /exposes/1/binding/format
+    close: SQL is how the output is read. ODPS has no format for a database table.
+  leftOut:
+  - from: /exposes/0/qos/freshnessSLO
+    why: It limits the time since the last write. ODPS has no service level for that. updateFrequency states a rhythm,
+      which the contract does not.
+  - from: /exposes/0/contract/dq/rules/2
+    why: The target is 99.5 percent. An ODPS quality objective is a whole number.
+  - from: /kind
+    why: ODPS always describes one data product.
+  - from: /domain
+    why: ODPS keeps it with the legal data holder, which FLUID does not name.
+  - from: /metadata/owner/team
+    why: A team is not the legal data holder.
+  - from: /metadata/productType
+    why: It sorts products by their place in a data mesh. The ODPS type says something else.
+  - from: /builds
+    why: How the product is built stays in the FLUID contract, which the contract profile links.
+  - from: /builds/*/execution/trigger
+    why: A schedule says when a build is planned. It is not a service level.
+  - from: /exposes/*/version
+    why: ODPS has a version of the product, not of an output.
+  - from: /exposes/*/kind
+    why: ODPS has no field for the kind of an output.
+  - from: /exposes/*/binding/platform
+    why: ODPS has no field for the platform.
+  - from: /exposes/*/binding/location
+    why: A path or a table name is not an address for consumers. No accessURL.
+  - from: /exposes/*/contract/schema
+    why: ODPS does not list columns. The contract profile leads to them.
+  - from: /exposes/*/contract/dq/rules/*/id
+    why: ODPS quality targets have no id.
+  - from: /exposes/*/contract/dq/rules/*/severity
+    why: ODPS quality targets have no severity.
+trips.odcs.yaml:
+  values:
+  - at: /id
+    mark: declared
+    from: /exposes/0/exposeId
+  - at: /version
+    mark: declared
+    from: /exposes/0/version
+    close: FLUID gives the version of the output, ODCS asks for the version of the contract.
+  - at: /status
+    mark: supplied
+  - at: /name
+    mark: declared
+    from: /exposes/0/exposeId
+  - at: /dataProduct
+    mark: declared
+    from: /name
+  - at: /domain
+    mark: declared
+    from: /domain
+  - at: /team/name
+    mark: declared
+    from: /metadata/owner/team
+  - at: /schema/0/name
+    mark: declared
+    from: /exposes/0/exposeId
+  - at: /schema/0/businessName
+    mark: declared
+    from: /exposes/0/title
+  - at: /schema/0/physicalType
+    mark: declared
+    from: /exposes/0/kind
+  - at: /schema/0/description
+    mark: declared
+    from: /exposes/0/description
+  - at: /schema/0/properties/0/name
+    mark: declared
+    from: /exposes/0/contract/schema/0/name
+  - at: /schema/0/properties/0/logicalType
+    mark: declared
+    from: /exposes/0/contract/schema/0/type
+  - at: /schema/0/properties/0/physicalType
+    mark: declared
+    from: /exposes/0/contract/schema/0/type
+    close: The type as FLUID spells it, not as the database does.
+  - at: /schema/0/properties/0/required
+    mark: declared
+    from: /exposes/0/contract/schema/0/required
+  - at: /schema/0/properties/0/description
+    mark: declared
+    from: /exposes/0/contract/schema/0/description
+  - at: /schema/0/properties/0/quality/0/id
+    mark: declared
+    from: /exposes/0/contract/dq/rules/0/id
+  - at: /schema/0/properties/0/quality/0/mustBe
+    mark: declared
+    from: /exposes/0/contract/dq/rules/0
+    close: ODCS counts null values, so an output without rows meets the limit. The contract does not say what holds
+      then.
+  - at: /schema/0/properties/0/quality/0/severity
+    mark: declared
+    from: /exposes/0/contract/dq/rules/0/severity
+  - at: /schema/0/properties/0/quality/1/id
+    mark: declared
+    from: /exposes/0/contract/dq/rules/1/id
+  - at: /schema/0/properties/0/quality/1/mustBe
+    mark: declared
+    from: /exposes/0/contract/dq/rules/1
+  - at: /schema/0/properties/0/quality/1/severity
+    mark: declared
+    from: /exposes/0/contract/dq/rules/1/severity
+  - at: /schema/0/properties/1/name
+    mark: declared
+    from: /exposes/0/contract/schema/1/name
+  - at: /schema/0/properties/1/logicalType
+    mark: declared
+    from: /exposes/0/contract/schema/1/type
+  - at: /schema/0/properties/1/physicalType
+    mark: declared
+    from: /exposes/0/contract/schema/1/type
+    close: The type as FLUID spells it, not as the database does.
+  - at: /schema/0/properties/1/required
+    mark: declared
+    from: /exposes/0/contract/schema/1/required
+  - at: /schema/0/properties/2/name
+    mark: declared
+    from: /exposes/0/contract/schema/2/name
+  - at: /schema/0/properties/2/logicalType
+    mark: declared
+    from: /exposes/0/contract/schema/2/type
+  - at: /schema/0/properties/2/physicalType
+    mark: declared
+    from: /exposes/0/contract/schema/2/type
+    close: The type as FLUID spells it, not as the database does.
+  - at: /schema/0/properties/2/required
+    mark: declared
+    from: /exposes/0/contract/schema/2/required
+  - at: /schema/0/properties/3/name
+    mark: declared
+    from: /exposes/0/contract/schema/3/name
+  - at: /schema/0/properties/3/logicalType
+    mark: declared
+    from: /exposes/0/contract/schema/3/type
+  - at: /schema/0/properties/3/physicalType
+    mark: declared
+    from: /exposes/0/contract/schema/3/type
+    close: The type as FLUID spells it, not as the database does.
+  - at: /schema/0/properties/3/required
+    mark: declared
+    from: /exposes/0/contract/schema/3/required
+  - at: /schema/0/properties/4/name
+    mark: declared
+    from: /exposes/0/contract/schema/4/name
+  - at: /schema/0/properties/4/logicalType
+    mark: declared
+    from: /exposes/0/contract/schema/4/type
+  - at: /schema/0/properties/4/physicalType
+    mark: declared
+    from: /exposes/0/contract/schema/4/type
+    close: The type as FLUID spells it, not as the database does.
+  - at: /schema/0/properties/4/description
+    mark: declared
+    from: /exposes/0/contract/schema/4/description
+  - at: /schema/0/properties/4/quality/0/id
+    mark: declared
+    from: /exposes/0/contract/dq/rules/2/id
+  - at: /schema/0/properties/4/quality/0/mustBeLessOrEqualTo
+    mark: declared
+    from: /exposes/0/contract/dq/rules/2
+    close: ODCS counts null values, so an output without rows meets the limit. The contract does not say what holds
+      then.
+  - at: /schema/0/properties/4/quality/0/severity
+    mark: declared
+    from: /exposes/0/contract/dq/rules/2/severity
+  - at: /slaProperties/0/value
+    mark: declared
+    from: /exposes/0/qos/availability
+  leftOut:
+  - from: /exposes/0/qos/freshnessSLO
+    why: It limits the time since the last write. latency in ODCS starts when the data is produced, and frequency
+      states a rhythm. The contract says neither.
+  - from: /exposes/0/binding
+    why: The contract names no server a consumer can reach. No servers.
+  - from: /description
+    why: It describes the product. ODCS asks here for the purpose of the data.
+  - from: /fluidVersion
+    why: It is about the product or its build, not about the data of this output.
+  - from: /kind
+    why: It is about the product or its build, not about the data of this output.
+  - from: /metadata/productType
+    why: It is about the product or its build, not about the data of this output.
+  - from: /builds
+    why: It is about the product or its build, not about the data of this output.
+  - from: /exposes/1
+    why: This contract is about trips. station_use is another output.

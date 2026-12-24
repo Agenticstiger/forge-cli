@@ -83,14 +83,22 @@ def _fixture_contract() -> Dict[str, Any]:
                             {
                                 "id": "c1",
                                 "type": "completeness",
+                                "selector": "customer_id",
                                 "severity": "error",
                                 "threshold": 0.99,
                             },
-                            {"id": "u1", "type": "uniqueness", "severity": "error"},
+                            {
+                                "id": "u1",
+                                "type": "uniqueness",
+                                "selector": "customer_id",
+                                "severity": "error",
+                            },
                             {
                                 "id": "v1",
                                 "type": "valid_values",
+                                "selector": "customer_id",
                                 "severity": "warn",
+                                "threshold": 1.0,
                                 "description": "status is a known value",
                             },
                         ]
@@ -298,20 +306,21 @@ def test_quality_dimensions_come_from_the_rule_type_table() -> None:
 
 def test_the_dimension_table_is_the_odcs_one() -> None:
     from fluid_build.providers.odcs.mappers import quality
-    from fluid_build.providers.opds import opds
+    from fluid_build.providers.opds import statements
 
-    assert opds._DQ_LIBRARY_METRICS is quality._DQ_LIBRARY_METRICS
+    assert statements._DQ_LIBRARY_METRICS is quality._DQ_LIBRARY_METRICS
 
 
 def test_an_odps_dimension_maps_to_itself_and_any_other_type_is_left_out() -> None:
     contract = _fixture_contract()
     contract["exposes"][0]["contract"]["dq"]["rules"] = [
-        {"id": "a", "type": "accuracy", "severity": "error"},
+        {"id": "v", "type": "validity", "selector": "customer_id", "threshold": 0.9},
+        {"id": "a", "type": "accuracy", "selector": "customer_id", "threshold": 0.9},
         {"id": "f", "type": "freshness", "severity": "error"},
         {"id": "s", "type": "schema", "severity": "error"},
     ]
     dq = _export(contract)["artifacts"]["product"]["dataQuality"]
-    assert [d["dimension"] for d in dq["declarative"]["default"]["dimensions"]] == ["accuracy"]
+    assert [d["dimension"] for d in dq["declarative"]["default"]["dimensions"]] == ["validity"]
 
 
 def test_no_dimension_left_means_no_data_quality_block() -> None:
@@ -539,9 +548,13 @@ def test_a_declared_availability_still_maps() -> None:
     contract = _fixture_contract()
     contract["exposes"][0]["qos"] = {"availability": "99.5%"}
     sla = _export(contract)["artifacts"]["product"]["SLA"]
-    assert sla["availability"]["target"] == "99.5%"
     assert sla["declarative"]["default"]["dimensions"] == [
-        {"dimension": "uptime", "objective": "99.5", "unit": "percent"}
+        {
+            "dimension": "uptime",
+            "objective": "99.5",
+            "unit": "percent",
+            "description": "Output churn_file. The contract states no measurement period.",
+        }
     ]
 
 
@@ -550,11 +563,7 @@ def test_a_schedule_alone_gives_no_uptime_dimension() -> None:
     contract["builds"] = [
         {"id": "b", "execution": {"trigger": {"type": "schedule", "cron": "0 * * * *"}}}
     ]
-    sla = _export(contract)["artifacts"]["product"]["SLA"]
-    assert "availability" not in sla
-    assert [d["dimension"] for d in sla["declarative"]["default"]["dimensions"]] == [
-        "updateFrequency"
-    ]
+    assert "SLA" not in _export(contract)["artifacts"]["product"]
 
 
 _SECRET = "S3CR3T"  # pragma: allowlist secret

@@ -1,0 +1,78 @@
+# Written by interop/odps/generate.py. Do not edit; change the source and run the script.
+# ODPS 4.3 is a development draft, not a released version. The product is invented.
+schema: https://opendataproducts.org/v4.3/schema/odps.yaml
+version: '4.3'
+product:
+  details:
+    en:
+      name: City bike trips
+      productID: mobility.bike_trips
+      description: Trips of a city bike scheme, and how often each station is used per day.
+      visibility: organisation
+      status: draft
+      type: derived data
+  contract:
+    default:
+      scope: product
+      type: FLUID
+      version: 0.7.6
+      id: mobility.bike_trips
+      url: https://example.org/contracts/bike-trips.fluid.yaml
+      buildURL: https://example.org/builds/bike-trips.tgz
+      hashType: SHA-256
+      checksum: 9b45f6f02fc56ac6fd9741c7f82fc72bd507df9acf46033363cf9db287dc8b6e
+    trips:
+      scope: data
+      type: ODCS
+      version: 3.1.0
+      id: mobility.bike_trips.trips
+      url: https://example.org/contracts/trips.odcs.yaml
+    station_use:
+      scope: data
+      type: FLUID
+      version: 0.7.6
+      id: bike-station-use
+      url: https://example.org/contracts/bike-trips.fluid.yaml
+  SLA:
+    declarative:
+      default:
+        description:
+          en: Service levels of the output trips.
+        dimensions:
+        - dimension: uptime
+          objective: '99.5'
+          unit: percent
+          description: Output trips. The contract states no measurement period.
+  dataQuality:
+    declarative:
+      default:
+        description:
+          en: Quality targets of the output trips. Targets, not measurements.
+        dimensions:
+        - dimension: completeness
+          objective: 100
+          unit: percentage
+          description: Output trips, column trip_id. Share of rows in which the column has a value.
+        - dimension: uniqueness
+          objective: 100
+          unit: percentage
+          description: Output trips, column trip_id. Different values, as a share of the rows in which the column
+            has a value.
+  dataAccess:
+    default:
+      name:
+        en: Trips
+      description:
+        en: One row per finished trip.
+      outputPortType: file
+      format: Parquet
+      contract:
+        $ref: '#/product/contract/trips'
+    station_use:
+      name:
+        en: Station use
+      description:
+        en: Trips started per station and day.
+      outputPortType: SQL
+      contract:
+        $ref: '#/product/contract/station_use'

@@ -13,7 +13,7 @@ The **OPDS (Open Data Product Specification)** provider converts FLUID contracts
 
 ### 🔧 **Enhanced Functionality**
 - **Governance extraction**: Access policies, compliance metadata, data classification
-- **SLA information**: Freshness schedules, availability targets, quality metrics
+- **SLA information**: The availability each output declares; no schedule or freshness promise
 - **Lineage tracking**: Complete dependency graph and transformation details
 - **Build metadata**: Transformation patterns, execution configuration
 - **Quality metrics**: Data quality rules and monitoring configuration
@@ -157,16 +157,6 @@ python -m fluid_build.cli \
         ]
       }
     },
-    "sla": {
-      "freshness": {
-        "schedule": "15 2 * * *",
-        "maxAgeHours": 24
-      },
-      "availability": {
-        "target": "99.9%",
-        "measurementWindow": "monthly"
-      }
-    },
     "lineage": {
       "upstream": ["silver.crm.core_v1", "silver.billing.accounts_v1"],
       "transformation": {
@@ -232,6 +222,19 @@ python -m fluid_build.cli \
   }
 }
 ```
+
+## What the export states
+
+A document states only what the contract says (`statements.py`). What is left out is listed on
+stderr with the reason.
+
+- `SLA.declarative`: one definition for each output that declares `qos.availability`, as the
+  dimension `uptime`. A build schedule and `qos.freshnessSLO` are never written: neither says how
+  often the data is updated.
+- `dataQuality.declarative`: one definition for each output with a rule that states a target.
+  Each entry names its output, column and operator. A target is written only when it is a whole
+  percentage, its operator is `>=` (or `== 1`) and its `selector` names a column. Only
+  `completeness` and `uniqueness` ask for all rows without a `threshold`.
 
 ## Implementation Details
 

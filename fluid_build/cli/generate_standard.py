@@ -234,6 +234,7 @@ def _write_odps_document(
 
     write_json(out, payload)
     info(logger, "generate_standard_odps_v4_1_ok", out=out)
+    print_left_out(rendered, spec_name)
     # Every format confirms what it wrote and where. Three of the five used to
     # write the file and print nothing at all, which is indistinguishable from
     # a no-op — including on the documented default (`--format odps`).
@@ -246,6 +247,25 @@ def _write_odps_document(
         return 1
     cprint(f"✓ Wrote 1 {spec_name} doc to {out}")
     return 0
+
+
+def print_left_out(rendered, spec_name: str) -> None:
+    """Name on stderr what the export of ``rendered`` did not write, and why."""
+    left_out = rendered.get("left_out") if isinstance(rendered, dict) else None
+    if not left_out:
+        return
+    _print_stderr(f"⚠ Left out of the {spec_name} document ({len(left_out)}):")
+    for entry in left_out:
+        where = f"{entry['contract']}: " if "contract" in entry else ""
+        _print_stderr(_on_one_line(f"  - {where}{entry['from']}: {entry['why']}"))
+
+
+def _on_one_line(line: str) -> str:
+    """``line``, redacted, with every character that could start a new line or reorder the
+    text spelled out: it quotes the contract."""
+    from fluid_build._console import _redact_error_str
+
+    return "".join(c if c.isprintable() else f"\\u{ord(c):04x}" for c in _redact_error_str(line))
 
 
 _ODPS_SPEC_NAME = "Open Data Product Specification v4.1"

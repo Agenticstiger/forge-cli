@@ -1,0 +1,54 @@
+### Changed
+
+- **The Open Data Product Specification export (4.1 and 4.2) states only what the contract
+  says.** It now writes service levels and quality targets for each output, in a definition
+  named like the output's data access profile (`default` for the first), with the output
+  named in its text. A quality target also names its column and its operator. The export
+  lists on stderr what it left out of the document, and why. This includes a `qos` value or
+  a quality rule it has no field for, and a `window` or a rule description it does not write.
+
+  Values that are no longer written:
+
+  - `SLA` dimension `updateFrequency`, from a build schedule, from `qos.freshnessSLO` or from
+    `metadata.sla.freshness.maxAgeHours`. A schedule says when a build is planned, and a
+    freshness objective limits the time since the last write. Neither says how often the data
+    is updated.
+  - `SLA.freshness` (`slo`, `format`, `schedule`, `maxAgeHours`), for the same reason. A
+    `freshness` block of `metadata.sla` is still written as it stands.
+  - `SLA.availability.target`, which stated the first output's availability for the whole
+    product. The `uptime` dimension of each output states it now.
+  - A quality objective that was rounded. A target of 99.5 percent was written as 100; it is
+    now left out, because an objective is a whole number.
+  - The objective 100 of a rule without a `threshold`, for every type but `completeness` and
+    `uniqueness`. A `valid_values` rule needs a `threshold` to state a target.
+  - The quality target of an `accuracy` rule. Its threshold is a limit on values, not a share
+    of rows.
+  - The quality target of a rule whose `operator` is not `>=` (`== 1` is the same as `>= 1`).
+    An objective is a level to reach, so `<= 0.01` read as a target of 1 percent.
+  - The quality target of a rule whose `selector` names no column of the output.
+  - `execution.sla` of a build. It is not a field of the contract and names no output.
+  - A quality target of a rule without a `type`, which was written as `validity`.
+
+### Fixed
+
+- **An output named like a secret keeps its profiles.** For a second output called, say,
+  `user_credentials`, the export dropped the whole data access profile. Its profiles are now
+  named by position (`port2`), and their text names the output.
+- **An availability is no longer rounded up.** `99.99999999999999999%` was written as 100.
+- **ODCS `latency` and `frequency` are no longer read as FLUID promises.** `latency` is the
+  delay until data is available, not the response time `qos.latencyP95` states, and
+  `frequency` is how often data is updated, not the time since the last write
+  `qos.freshnessSLO` limits. Both are kept as they came, under `qos.labels` and in the
+  verbatim copy, so an ODCS round trip writes them unchanged.
+- **`qos.latencyP95` is no longer written to ODCS as `latency`.** It is written as the
+  property `latencyP95`, which the import reads back into `qos.latencyP95`.
+
+### Upgrade notes
+
+- A definition of `metadata.sla.declarative` named like an output's (`default`) is written
+  beside it as `default-2`, not in place of it.
+- A consumer that reads `SLA.availability` or `SLA.freshness` from an exported ODPS document
+  finds neither. Read the dimensions under `SLA.declarative`.
+- A contract imported from ODCS before this release can hold a `qos.latencyP95` or
+  `qos.freshnessSLO` that came from `latency` or `frequency`. Check those values, and keep
+  them only where you mean them.

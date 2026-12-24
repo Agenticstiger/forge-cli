@@ -1,0 +1,21 @@
+# What the publisher adds, because the FLUID contract does not say it.
+# All example.org addresses are placeholders. The file of the same name in this folder stands for each.
+language: en
+
+product:
+  visibility: organisation
+  status: draft
+  type: derived data
+
+contract:
+  url: https://example.org/contracts/bike-trips.fluid.yaml
+  buildURL: https://example.org/builds/bike-trips.tgz
+
+# ODPS needs one access profile with the name "default".
+defaultOutput: trips
+
+# Outputs that also get an ODCS contract. The other ones point to the FLUID contract.
+odcs:
+  trips:
+    url: https://example.org/contracts/trips.odcs.yaml
+    status: draft
