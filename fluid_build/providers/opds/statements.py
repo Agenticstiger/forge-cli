@@ -276,12 +276,11 @@ def _quality_entries(
         covered = [(f"columns {', '.join(columns)} together", _KEY_MEASURE)]
     else:
         covered = [(f"column {column}", _MEASURES.get(rule_type, "")) for column in columns]
-    operator = str(rule.get("operator") or ">=").strip()
     own = rule.get("description")
     own = own.strip() if isinstance(own, str) else ""
     entries = []
     for what, measure in covered:
-        parts = [f"Output {output.name}, {what}.", measure, f"Operator {operator}."]
+        parts = [f"Output {output.name}, {what}.", measure]
         text = " ".join(part for part in parts if part)
         if not written(text):
             return [], _UNNAMEABLE

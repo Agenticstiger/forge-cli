@@ -119,9 +119,6 @@ trips.odcs.yaml:
   - at: /name
     mark: declared
     from: /exposes/0/exposeId
-  - at: /dataProduct
-    mark: declared
-    from: /name
   - at: /domain
     mark: declared
     from: /domain
@@ -243,6 +240,8 @@ trips.odcs.yaml:
     mark: declared
     from: /exposes/0/qos/availability
   leftOut:
+  - from: /name
+    why: ODCS has deprecated its field for the name of the product.
   - from: /exposes/0/qos/freshnessSLO
     why: It limits the time since the last write. latency in ODCS starts when the data is produced, and frequency
       states a rhythm. The contract says neither.

@@ -250,14 +250,25 @@ def _write_odps_document(
 
 
 def print_left_out(rendered, spec_name: str) -> None:
-    """Name on stderr what the export of ``rendered`` did not write, and why."""
-    left_out = rendered.get("left_out") if isinstance(rendered, dict) else None
-    if not left_out:
+    """Name on stderr what the export of ``rendered`` did not write, and why, and each required
+    value it wrote as a default."""
+    if not isinstance(rendered, dict):
         return
-    _print_stderr(f"⚠ Left out of the {spec_name} document ({len(left_out)}):")
-    for entry in left_out:
-        where = f"{entry['contract']}: " if "contract" in entry else ""
-        _print_stderr(_on_one_line(f"  - {where}{entry['from']}: {entry['why']}"))
+    left_out = rendered.get("left_out")
+    if left_out:
+        _print_stderr(f"⚠ Left out of the {spec_name} document ({len(left_out)}):")
+        for entry in left_out:
+            _print_entry(entry, f"{entry['from']}: {entry['why']}")
+    defaulted = rendered.get("defaulted")
+    if defaulted:
+        _print_stderr(f"⚠ Written as a default in the {spec_name} document ({len(defaulted)}):")
+        for entry in defaulted:
+            _print_entry(entry, f"{entry['field']}: {entry['value']}. {entry['why']}")
+
+
+def _print_entry(entry: dict, text: str) -> None:
+    where = f"{entry['contract']}: " if "contract" in entry else ""
+    _print_stderr(_on_one_line(f"  - {where}{text}"))
 
 
 def _on_one_line(line: str) -> str:

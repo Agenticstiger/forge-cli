@@ -5,7 +5,6 @@ id: mobility.bike_trips.trips
 version: 1.0.0
 status: draft
 name: trips
-dataProduct: City bike trips
 domain: mobility
 team:
   name: bike-data

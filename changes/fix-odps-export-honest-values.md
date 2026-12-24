@@ -3,9 +3,10 @@
 - **The Open Data Product Specification export (4.1 and 4.2) states only what the contract
   says.** It now writes service levels and quality targets for each output, in a definition
   named like the output's data access profile (`default` for the first), with the output
-  named in its text. A quality target also names its column and its operator. The export
-  lists on stderr what it left out of the document, and why. This includes a `qos` value or
-  a quality rule it has no field for, and a `window` or a rule description it does not write.
+  named in its text. A quality target also names its column. The export names on stderr each
+  service level, quality target, date and output it left out, and why, and each required
+  value the contract does not state. This includes a `qos` value or a quality rule it has no
+  field for, and a `window` or a rule description it does not write.
 
   Values that are no longer written:
 
@@ -30,6 +31,11 @@
     states no `metadata.created_at` or `metadata.updated_at`.
   - `execution.sla` of a build. It is not a field of the contract and names no output.
   - A quality target of a rule without a `type`, which was written as `validity`.
+  - `details.status` `production` for a `metadata.status` word the export does not know, such as
+    `preview` or `experimental`. It is written as `draft`.
+  - `details.status` `draft` for a contract whose `lifecycle.state` is `active`, `deprecated` or
+    `retired`. It is now `production`, `sunset` or `retired`: the export reads
+    `lifecycle.state`, and `metadata.status` only without it.
 
 ### Fixed
 

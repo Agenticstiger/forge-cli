@@ -149,10 +149,8 @@ _LF_FORMAT_ENUM_4_2 = (
 #: The compression values ODPS 4.2 names for a data access item.
 _LF_COMPRESSIONS = ("none", "gzip", "zstd")
 
-# FLUID status vocabulary → LF status enum. Anything unmapped lands on
-# ``_LF_DEFAULT_STATUS`` (``production`` — the LF v4.1 default for shipped
-# products) rather than carrying an out-of-enum value through to the
-# emitted doc.
+# ``metadata.status`` words → LF status enum. A word that is not here is not carried
+# through to the document, which takes the enum only (:func:`_stated_status`).
 _LF_STATUS_MAP = {
     "draft": "draft",
     "active": "production",
@@ -184,7 +182,37 @@ _LF_STATUS_MAP = {
     "retired": "retired",
     "dead": "retired",
 }
-_LF_DEFAULT_STATUS = "production"
+
+# ``lifecycle.state``, FLUID's field for the status → LF status. ``preview`` has no counterpart.
+_LIFECYCLE_STATUS = {"active": "production", "deprecated": "sunset", "retired": "retired"}
+
+#: Written for a required status the contract does not state.
+_DEFAULT_STATUS = "draft"
+_DEFAULT_VISIBILITY = "private"
+_UNSTATED = "The specification requires it and the contract does not state it."
+_NO_STATUS_WORD = "The specification requires it and has no word for what the contract's {} says."
+
+# ``kind`` → LF product type, for a kind that says what the product is. ``DataProduct`` and
+# ``MLPipeline``, the kinds of the FLUID schema, do not: they get the default.
+_TYPE_BY_KIND = {
+    "dataset": "dataset",
+    "table": "dataset",
+    "view": "analytic view",
+    "analytics": "analytic view",
+    "dashboard": "reports",
+    "report": "reports",
+    "ml": "algorithm",
+    "model": "algorithm",
+    "pipeline": "derived data",
+    "etl": "derived data",
+    "raw": "raw data",
+    "api": "data-driven service",
+    "service": "data-driven service",
+}
+_DEFAULT_TYPE = "dataset"
+
+_NO_BINDING = "It states no binding, so it has no data access profile."
+_NO_PORT_TYPE = "Its binding says none of file, SQL or API, so it has no data access profile."
 
 # FLUID binding.format (and platform-derived formats) → LF format enum.
 # SQL is mapped to JSON since LF's format enum is about *data representation*
@@ -212,11 +240,57 @@ _LF_FORMAT_MAP = {
 _LF_FORMAT_MAP_4_2 = {**_LF_FORMAT_MAP, "jsonl": "JSONL", "ndjson": "JSONL", "parquet": "Parquet"}
 
 
-def _map_lf_status(value: Optional[str]) -> str:
-    """Map a free-form FLUID status to the LF v4.1 status enum."""
-    if not value:
-        return _LF_DEFAULT_STATUS
-    return _LF_STATUS_MAP.get(str(value).strip().lower(), _LF_DEFAULT_STATUS)
+def _stated_status(
+    contract: Mapping[str, Any], metadata: Mapping[str, Any]
+) -> Tuple[Optional[str], str, str]:
+    """The LF status the contract states, or ``None``; the field it is read from; and, when it
+    is ``None``, why. ``lifecycle.state`` decides when it is there, and ``metadata.status`` is
+    read only without it: a contract in ``preview`` is not ``production``."""
+    lifecycle = contract.get("lifecycle")
+    state = lifecycle.get("state") if isinstance(lifecycle, Mapping) else None
+    if state:
+        status = _LIFECYCLE_STATUS.get(str(state).strip().lower())
+        why = "" if status else _NO_STATUS_WORD.format("lifecycle.state")
+        return status, "/lifecycle/state", why
+    word = str(metadata.get("status") or "").strip().lower()
+    status = _LF_STATUS_MAP.get(word)
+    why = "" if status else _NO_STATUS_WORD.format("metadata.status") if word else _UNSTATED
+    return status, "/metadata/status", why
+
+
+def _required_details(
+    contract: Mapping[str, Any],
+    metadata: Mapping[str, Any],
+    defaulted: List[Dict[str, str]],
+) -> Dict[str, str]:
+    """``visibility``, ``status`` and ``type``, which the specification requires. Each one the
+    contract does not state takes a default, and ``defaulted`` takes it too."""
+    status, _source, why = _stated_status(contract, metadata)
+    kind = str(contract.get("kind") or "").lower()
+    required = (
+        ("visibility", metadata.get("visibility"), _DEFAULT_VISIBILITY, _UNSTATED),
+        ("status", status, _DEFAULT_STATUS, why),
+        ("type", _TYPE_BY_KIND.get(kind), _DEFAULT_TYPE, _UNSTATED),
+    )
+    details = {}
+    for field, stated, default, reason in required:
+        if not stated:
+            defaulted.append({"field": field, "value": default, "why": reason})
+        details[field] = stated or default
+    return details
+
+
+def _leave_out_outputs(
+    exposes: List[Any],
+    profiles: List[Tuple[str, Mapping[str, Any], Dict[str, Any]]],
+    left_out: List[Dict[str, str]],
+) -> None:
+    """Name each output that has no data access profile."""
+    accessed = {id(expose) for _key, expose, _item in profiles}
+    for index, expose in enumerate(exposes):
+        if isinstance(expose, Mapping) and id(expose) not in accessed:
+            why = _NO_PORT_TYPE if get_expose_binding(expose) else _NO_BINDING
+            leave_out(left_out, f"/exposes/{index}", why)
 
 
 def _map_lf_format(value: Optional[str], v4_2: bool = False) -> Optional[str]:
@@ -1193,14 +1267,17 @@ class OdpsProvider(BaseProvider):
         opds_artifacts: List[Dict[str, Any]] = []
         processing_errors: List[Dict[str, Any]] = []
         left_out: List[Dict[str, str]] = []
+        defaulted: List[Dict[str, str]] = []
         validation_errors: List[str] = []
         validated = False
 
         for i, contract in enumerate(contracts):
             try:
                 noted: List[Dict[str, str]] = []
-                opds_artifact = self._contract_to_opds(contract, noted)
+                assumed: List[Dict[str, str]] = []
+                opds_artifact = self._contract_to_opds(contract, noted, assumed)
                 left_out.extend(_named_after(noted, contract, len(contracts)))
+                defaulted.extend(_named_after(assumed, contract, len(contracts)))
 
                 # Validate if enabled
                 if self.validate_output:
@@ -1260,6 +1337,8 @@ class OdpsProvider(BaseProvider):
 
         if left_out:
             payload["left_out"] = left_out
+        if defaulted:
+            payload["defaulted"] = defaulted
 
         # Handle output
         if out and out != "-":
@@ -1273,6 +1352,7 @@ class OdpsProvider(BaseProvider):
         self,
         contract: Mapping[str, Any],
         left_out: Optional[List[Dict[str, str]]] = None,
+        defaulted: Optional[List[Dict[str, str]]] = None,
     ) -> Dict[str, Any]:
         """Convert a single FLUID contract to OPDS format.
 
@@ -1289,6 +1369,7 @@ class OdpsProvider(BaseProvider):
             OPDS-compliant artifact dictionary
         """
         left_out = [] if left_out is None else left_out
+        defaulted = [] if defaulted is None else defaulted
         contract_id = contract.get("id")
         if not contract_id:
             raise ProviderError("Contract missing required 'id' field")
@@ -1312,13 +1393,7 @@ class OdpsProvider(BaseProvider):
                     lang_code: {
                         "name": contract.get("name", contract_id),
                         "productID": contract_id,
-                        "visibility": metadata.get("visibility", "private"),
-                        # Map FLUID status to the LF v4.1 enum so the
-                        # emitted doc validates against odps-schema-v4.1.json.
-                        "status": _map_lf_status(metadata.get("status", "draft")),
-                        "type": self._map_fluid_kind_to_opds_type(
-                            contract.get("kind", "DataProduct")
-                        ),
+                        **_required_details(contract, metadata, defaulted),
                         "created": _date_or_none(_to_date(_safe_get(metadata, "created_at"))),
                         "updated": _date_or_none(_to_date(_safe_get(metadata, "updated_at"))),
                         "description": _description_text(contract.get("description", "")),
@@ -1338,7 +1413,7 @@ class OdpsProvider(BaseProvider):
                 if details.get(field) in (None, []):
                     details.pop(field, None)
 
-        self._add_data_access(contract, opds_artifact["product"])
+        self._add_data_access(contract, opds_artifact["product"], left_out)
 
         # Add optional OPDS sections
         sla_info = self._extract_sla_info(contract, left_out)
@@ -1631,26 +1706,7 @@ class OdpsProvider(BaseProvider):
         3D visualisation, algorithm, decision support, automated decision-making,
         data-enhanced product, data-driven service, data-enabled performance, bi-directional
         """
-        kind_lower = kind.lower()
-
-        type_mapping = {
-            "dataproduct": "dataset",
-            "dataset": "dataset",
-            "table": "dataset",
-            "view": "analytic view",
-            "analytics": "analytic view",
-            "dashboard": "reports",
-            "report": "reports",
-            "ml": "algorithm",
-            "model": "algorithm",
-            "pipeline": "derived data",
-            "etl": "derived data",
-            "raw": "raw data",
-            "api": "data-driven service",
-            "service": "data-driven service",
-        }
-
-        return type_mapping.get(kind_lower, "dataset")
+        return _TYPE_BY_KIND.get(kind.lower(), _DEFAULT_TYPE)
 
     def _writes(self, minimum: str) -> bool:
         """Whether this exporter writes ODPS ``minimum`` or a newer version."""
@@ -1659,10 +1715,17 @@ class OdpsProvider(BaseProvider):
         except OpdsVersionError:
             return False
 
-    def _add_data_access(self, contract: Mapping[str, Any], product: Dict[str, Any]) -> None:
+    def _add_data_access(
+        self,
+        contract: Mapping[str, Any],
+        product: Dict[str, Any],
+        left_out: List[Dict[str, str]],
+    ) -> None:
         """Write ``dataAccess`` (an object keyed by profile name, ``default`` first) and, from
         ODPS 4.2, ``contract``, which names the data contract of each profile."""
-        profiles = self._data_access_profiles(contract.get("exposes", []))
+        exposes = contract.get("exposes") or []
+        profiles = self._data_access_profiles(exposes)
+        _leave_out_outputs(exposes, profiles, left_out)
         data_access = {key: item for key, _expose, item in profiles}
         if data_access:
             product["dataAccess"] = data_access

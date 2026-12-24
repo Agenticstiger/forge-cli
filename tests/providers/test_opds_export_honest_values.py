@@ -91,8 +91,9 @@ def _product(contract: Dict[str, Any], version: str = "4.1") -> Dict[str, Any]:
     return _render(contract, version)["artifacts"]["product"]
 
 
-def _left_out(contract: Dict[str, Any]) -> Dict[str, str]:
-    return {entry["from"]: entry["why"] for entry in _render(contract).get("left_out", [])}
+def _left_out(contract: Dict[str, Any], version: str = "4.1") -> Dict[str, str]:
+    rendered = _render(contract, version)
+    return {entry["from"]: entry["why"] for entry in rendered.get("left_out", [])}
 
 
 def _quality(contract: Dict[str, Any], name: str = "default") -> List[Dict[str, Any]]:
@@ -228,8 +229,7 @@ def test_a_quality_target_names_output_column_and_operator() -> None:
         "en": "Quality targets of the output loans. Targets, not measurements."
     }
     assert block["dimensions"][0]["description"] == (
-        "Output loans, column loan_id. Share of rows in which the column has a value. "
-        "Operator >=. Known loans."
+        "Output loans, column loan_id. Share of rows in which the column has a value. Known loans."
     )
 
 
@@ -343,11 +343,7 @@ def test_the_example_states_and_leaves_out_what_the_agreed_mapping_does(version:
 
     assert product["SLA"] == expected["product"]["SLA"]
 
-    quality = copy.deepcopy(product["dataQuality"])
-    for entry in quality["declarative"]["default"]["dimensions"]:
-        assert entry["description"].endswith(" Operator >=.")
-        entry["description"] = entry["description"][: -len(" Operator >=.")]
-    assert quality == expected["product"]["dataQuality"]
+    assert product["dataQuality"] == expected["product"]["dataQuality"]
 
     left_out = {entry["from"] for entry in rendered["left_out"]}
     assert left_out == {
@@ -454,7 +450,7 @@ def test_contract_text_cannot_add_lines_to_stderr(
         {"left_out": [{"from": "/a", "why": "x\n✓ Wrote 1 doc\u202e"}]}, "specification"
     )
     lines = capsys.readouterr().err.splitlines()
-    assert all(line.startswith(("⚠ Left out", "  - ")) for line in lines), lines
+    assert all(line.startswith(("⚠ Left out", "⚠ Written", "  - ")) for line in lines), lines
     assert "\u202e" not in "".join(lines)
 
 
@@ -469,3 +465,105 @@ def test_a_date_the_contract_does_not_state_is_not_written(version: str, held: A
         contract["metadata"].update(created_at=held, updated_at=held)
     details = _product(contract, version)["details"]["en"]
     assert not {"created", "updated"} & set(details)
+
+
+# ── the status is what the contract says ──────────────────────────────────
+
+
+def _status(contract: Dict[str, Any], version: str) -> str:
+    (details,) = _product(contract, version)["details"].values()
+    return details["status"]
+
+
+def _defaulted(contract: Dict[str, Any], version: str = "4.2") -> Dict[str, str]:
+    rendered = OdpsProvider(version=version).render(contract)
+    return {entry["field"]: entry["value"] for entry in rendered.get("defaulted", [])}
+
+
+@pytest.mark.parametrize(
+    ("state", "word", "status", "by_default"),
+    [
+        ("active", None, "production", False),
+        ("deprecated", None, "sunset", False),
+        ("retired", None, "retired", False),
+        ("preview", None, "draft", True),
+        ("preview", "active", "draft", True),
+        ("active", "experimental", "production", False),
+        (None, "active", "production", False),
+        (None, "experimental", "draft", True),
+        (None, "in review", "draft", True),
+        (None, None, "draft", True),
+    ],
+)
+@pytest.mark.parametrize("version", ["4.1", "4.2"])
+def test_the_status_comes_from_the_lifecycle_state(
+    state: Any, word: Any, status: str, by_default: bool, version: str
+) -> None:
+    contract = _contract()
+    if state:
+        contract["lifecycle"] = {"state": state}
+    if word:
+        contract["metadata"]["status"] = word
+    assert _status(contract, version) == status
+    assert ("status" in _defaulted(contract, version)) is by_default
+
+
+# ── a required value the contract does not state is named ─────────────────
+
+
+@pytest.mark.parametrize("version", ["4.1", "4.2"])
+def test_required_values_nobody_stated_are_named(version: str) -> None:
+    assert _defaulted(_contract(), version) == {
+        "visibility": "private",
+        "status": "draft",
+        "type": "dataset",
+    }
+
+
+def test_a_stated_visibility_and_state_are_not_named() -> None:
+    contract = _contract()
+    contract["metadata"]["visibility"] = "public"
+    contract["lifecycle"] = {"state": "active"}
+    assert set(_defaulted(contract)) == {"type"}
+
+
+def test_the_export_names_the_defaults_on_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "contract.fluid.yaml"
+    path.write_text(yaml.safe_dump(_contract()), encoding="utf-8")
+    out = tmp_path / "odps.json"
+    assert generate_standard._export_odps_v4_1(str(path), None, str(out), LOG) == 0
+    err = capsys.readouterr().err
+    for line in ("visibility: private", "status: draft", "type: dataset"):
+        assert line in err
+
+
+# ── the format says how an output is read ─────────────────────────────────
+
+
+def _bound(fmt: str, location: Dict[str, Any], platform: str = "other") -> Dict[str, Any]:
+    contract = _contract()
+    contract["exposes"][0]["binding"] = {
+        "platform": platform,
+        "format": fmt,
+        "location": location,
+    }
+    return contract
+
+
+# ── an output without a data access profile is named ──────────────────────
+
+
+@pytest.mark.parametrize("version", ["4.1", "4.2"])
+def test_an_output_without_a_binding_is_named(version: str) -> None:
+    contract = _contract()
+    contract["exposes"].append({"exposeId": "unbound", "kind": "table"})
+    rendered = OdpsProvider(version=version).render(contract)
+    assert "/exposes/1" in {entry["from"] for entry in rendered["left_out"]}
+
+
+def test_an_output_without_a_port_type_is_named_from_4_2() -> None:
+    contract = _bound("other", {})
+    assert "/exposes/0" in _left_out(contract, "4.2")
+    assert "/exposes/0" not in _left_out(contract, "4.1")
