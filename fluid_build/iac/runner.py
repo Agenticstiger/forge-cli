@@ -300,7 +300,7 @@ def _stop(
 
 @contextlib.contextmanager
 def _signals_raise() -> Iterator[None]:
-    """While tofu runs, SIGTERM (a cancelled CI job, a stopped pod) and SIGHUP (a closed terminal)
+    """While tofu runs, SIGTERM (a stopped container or pod) and SIGHUP (a closed terminal)
     raise ``SystemExit(128 + n)`` instead of ending this process at once, so tofu is stopped on
     the way out. A handler someone else has set is left, and so is a signal that is ignored.
     For the main thread only."""
@@ -340,14 +340,12 @@ def _run(
     # In the main thread tofu gets a session of its own, so its process group holds tofu and the
     # providers it starts and nothing else, and one call ends them all. A terminal's Ctrl-C then
     # reaches this process alone, which passes it on. Where it does not arrive as an exception, in
-    # another thread (``fluid_build.engine`` runs its stages in one) or under a handler of the
-    # host's (``asyncio.run`` sets one), tofu stays where the terminal finds it, as before.
+    # another thread (``fluid_build.engine`` runs its stages in one), under a handler of the
+    # host's (``asyncio.run`` sets one) or under ``SIG_DFL``, which ends this process at once, tofu
+    # stays where the terminal finds it, as before. A process that ignores Ctrl-C (a background
+    # job of a script) goes on, and its tofu with it.
     main = threading.current_thread() is threading.main_thread()
-    arrives = signal.getsignal(signal.SIGINT) in (
-        signal.default_int_handler,
-        signal.SIG_DFL,
-        signal.SIG_IGN,
-    )
+    arrives = signal.getsignal(signal.SIGINT) in (signal.default_int_handler, signal.SIG_IGN)
     own_group = main and arrives and hasattr(os, "killpg")
     timed_out = False
     with _signals_raise() if main else contextlib.nullcontext():

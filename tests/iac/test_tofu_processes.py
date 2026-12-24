@@ -183,7 +183,7 @@ def test_a_timeout_ends_both_too(tmp_path: Path, how: str, grace: float) -> None
 @pytest.mark.parametrize(
     "first, second, code",
     [
-        (signal.SIGINT, signal.SIGTERM, 1),  # what a cancelled CI job sends, seconds apart
+        (signal.SIGINT, signal.SIGTERM, 1),
         (signal.SIGTERM, signal.SIGINT, 143),
         (signal.SIGHUP, signal.SIGTERM, 129),
     ],
@@ -241,7 +241,15 @@ def test_a_wrapper_that_ends_first_does_not_cost_tofu_its_time(tmp_path: Path) -
     assert _gone(pids) == [] and (real / "lock-given-back").exists()
 
 
-@pytest.mark.parametrize("handler, alone", [(signal.default_int_handler, True), (print, False)])
+@pytest.mark.parametrize(
+    "handler, alone",
+    [
+        (signal.default_int_handler, True),
+        (signal.SIG_IGN, True),  # this process goes on, and so does tofu
+        (signal.SIG_DFL, False),  # it would end this process and leave tofu
+        (print, False),
+    ],
+)
 def test_tofu_leaves_the_terminal_only_where_ctrl_c_is_passed_on(
     monkeypatch: pytest.MonkeyPatch, handler: Any, alone: bool
 ) -> None:
