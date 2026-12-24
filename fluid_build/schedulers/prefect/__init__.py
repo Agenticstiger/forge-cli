@@ -25,10 +25,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from fluid_build.engines.base import Severity, ValidationIssue
 from fluid_build.providers.common.codegen_utils import (
     BUILTINS_READ,
+    contract_identifier,
     escape_for_docstring,
     json_literal,
     py_str_literal,
-    sanitize_identifier,
     task_edges,
 )
 from fluid_build.providers.common.operation_code import (
@@ -167,7 +167,7 @@ class PrefectScheduler(ScheduleEngine):
             provider=provider,
             provider_config=provider_config,
         )
-        return {f"{sanitize_identifier(str(contract.get('id') or 'unknown'))}_flow.py": code}
+        return {f"{contract_identifier(contract.get('id') or 'unknown')}_flow.py": code}
 
     def validate(
         self,

@@ -23,10 +23,10 @@ from fluid_build.engines.base import Severity, ValidationIssue
 from fluid_build.providers.common.codegen_utils import (
     airflow_dag_import,
     airflow_standard_import,
+    contract_identifier,
     detect_circular_dependencies,
     generate_file_header,
     py_str_literal,
-    sanitize_identifier,
     shown,
     task_edges,
     task_upstream_ids,
@@ -132,7 +132,7 @@ class AirflowScheduler(ScheduleEngine):
             alerts=alert_plan_or_none(contract),
         )
         say_when_nobody_wrote_it(when, _TASK_RULE.artifact)
-        dag_filename = f"{sanitize_identifier(dag_id or contract_id)}_dag.py"
+        dag_filename = f"{contract_identifier(dag_id or contract_id)}_dag.py"
         return {dag_filename: dag_code}
 
     def validate(
@@ -309,7 +309,7 @@ def _render(
     if alerts is not None:
         rendered = render_alerts(
             alerts,
-            dag_id=sanitize_identifier(dag_id or contract_id),
+            dag_id=contract_identifier(dag_id or contract_id),
             product_id=_plain_product_id(contract_id),
         )
     dag_code += "\n\n" + _generate_imports(uses, extra=rendered.imports)
@@ -380,7 +380,7 @@ def _plain_product_id(contract_id: str) -> str:
     try:
         return validate_identifier(contract_id, kind="contract.id")
     except IdentifierViolation:
-        return sanitize_identifier(contract_id)
+        return contract_identifier(contract_id)
 
 
 def _comment_lines(text: str, width: int = 76) -> List[str]:
@@ -436,7 +436,7 @@ default_args = {{
 
 # DAG definition
 dag = DAG(
-    dag_id={py_str_literal(sanitize_identifier(dag_id or contract_id))},
+    dag_id={py_str_literal(contract_identifier(dag_id or contract_id))},
     default_args=default_args,
     description={py_str_literal(contract_name)},
     schedule={when.cron and py_str_literal(when.cron)},

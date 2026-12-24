@@ -14,6 +14,7 @@ from .._console import cprint
 from ..providers.common.codegen_utils import (
     airflow_dag_import,
     airflow_standard_import,
+    contract_identifier,
     py_str_literal,
     sanitize_identifier,
 )
@@ -292,10 +293,10 @@ def run(args, logger: logging.Logger) -> int:
         # cleaned, which leaves ``/`` (path traversal) and an absolute name
         # (``os.path.join`` discards ``out_dir`` on an absolute right-hand
         # side) in play — either writes the DAG OUTSIDE ``out_dir``.
-        # ``sanitize_identifier`` collapses every non-``[A-Za-z0-9_]`` char
-        # to ``_`` and strips leading digits, yielding a single safe path
-        # component that doubles as a valid Python ``dag_id``.
-        dag_id = sanitize_identifier(c.get("id") or c.get("name") or "fluid_product")
+        # ``contract_identifier`` collapses every non-``[A-Za-z0-9_]`` char
+        # to ``_`` and puts ``task_`` before a leading digit, yielding a single
+        # safe path component that doubles as a valid Python ``dag_id``.
+        dag_id = contract_identifier(c.get("id") or c.get("name") or "fluid_product")
         # No scheduler starts a Flink job, a continuous build or a stream fluid
         # apply keeps running, so a contract with no other build has nothing to
         # schedule and gets no DAG. The test is `fluid generate schedule`'s,

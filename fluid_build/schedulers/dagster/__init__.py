@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from fluid_build.engines.base import Severity, ValidationIssue
 from fluid_build.providers.common.codegen_utils import (
-    sanitize_identifier,
+    contract_identifier,
     task_edges,
 )
 from fluid_build.providers.common.schedule_operations import DAGSTER_OPERATIONS
@@ -116,7 +116,7 @@ class DagsterScheduler(ScheduleEngine):
             provider=provider,
             provider_config=provider_config,
         )
-        return {f"{sanitize_identifier(str(contract.get('id') or 'unknown'))}_pipeline.py": code}
+        return {f"{contract_identifier(contract.get('id') or 'unknown')}_pipeline.py": code}
 
     def validate(
         self,
