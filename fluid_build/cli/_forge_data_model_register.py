@@ -174,7 +174,7 @@ def register_forge_subcommand(subparsers: argparse._SubParsersAction) -> None:
             "Saved credential name to use (created via "
             "`fluid ai setup --source <catalog> --name <credential-id>`). When omitted, the resolver "
             "falls through to env vars and (with --allow-metadata-service) "
-            "to cloud workload-identity."
+            "to cloud workload-identity. A name that is not saved is an error."
         ),
     )
     from_source.add_argument(

@@ -112,15 +112,14 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--allow-metadata-service",
         action="store_true",
         help=(
-            "Permit MCP clients to request the cloud metadata-service credential fallback "
-            "(instance role, workload identity, gcloud ADC) via ``allow_metadata_service``, "
-            "or through an inline credential block that authenticates as this host "
-            "(a named AWS profile, a key file on this host, a netrc login, an Azure CLI or "
-            "browser login, or Google ADC included). "
-            "OFF by default: it uses this host's ambient cloud identity, so a request is "
-            "refused unless the operator opts in. FLUID_ALLOW_METADATA_SERVICE=1 in the "
-            "server's environment opts in too, and goes further: it turns the fallback on "
-            "for every catalog call, including one that does not ask for it."
+            "Permit inline credential blocks that authenticate as this host (instance role, "
+            "workload identity, gcloud ADC, a named AWS profile, a key file on this host, a "
+            "netrc login, an Azure CLI or browser login). "
+            "OFF by default: they use this host's ambient cloud identity, so they are refused "
+            "unless the operator opts in, and so is a client's ``allow_metadata_service``. "
+            "FLUID_ALLOW_METADATA_SERVICE=1 in the server's environment opts in too. Either way "
+            "it holds for a call that does not ask for it. A source named by ``credential_id`` needs "
+            "neither: it is read as the operator saved it."
         ),
     )
     from fluid_build.cli import mcp_output_port as _output_port

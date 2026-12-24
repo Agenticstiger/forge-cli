@@ -200,12 +200,13 @@ def compile_lakekeeper_bindings(
     a table where one declared principal cannot be compiled gets no binding at
     all: with the others alone, stage 8 would revoke that principal's grants. A
     grant whose ``resources`` cannot be evaluated could cover any table, so then
-    no Lakekeeper table gets a binding.
+    no Lakekeeper table gets a binding. A grant with ``conditions`` cannot be
+    compiled either.
     """
     from ..iac.access import normalize_access_grants
     from ..iac.base import UnsupportedBindingError
     from ..iac.column_access import authz_principals
-    from ..iac.principals import LAKEKEEPER, principal_map, resolve_principal
+    from ..iac.principals import LAKEKEEPER, maps_to_nobody, principal_map, resolve_principal
 
     grants = normalize_access_grants(contract)
     written_roles = _written_roles(contract)
@@ -269,6 +270,29 @@ def compile_lakekeeper_bindings(
             mapping = principal_map(binding)
         except UnsupportedBindingError as exc:
             warnings.append(f"Lakekeeper expose '{expose_id}': {exc} No grant was compiled.")
+            blocked.add(_target_key(target))
+            continue
+
+        conditional = sorted(
+            {
+                _logical(grant, written_roles)
+                for grant in grants
+                if grant.conditional
+                and grant.scope.covers(expose_id)
+                and not maps_to_nobody(
+                    _logical(grant, written_roles), mapping, fallback=grant.principal
+                )
+            }
+        )
+        if conditional:
+            warnings.append(
+                f"Lakekeeper expose '{expose_id}': no grant was compiled, because the grant to "
+                f"{', '.join(conditional)} has conditions, which a Lakekeeper grant cannot hold. "
+                "policy-apply leaves the table's grants as they are: one it wrote earlier "
+                "without the conditions stays, and so does access since removed from the "
+                "contract. Remove conditions if the access may hold "
+                "without them; if not, remove the grant and revoke the access in Lakekeeper."
+            )
             blocked.add(_target_key(target))
             continue
 

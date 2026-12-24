@@ -63,7 +63,7 @@ SWITCHES = (
 
 #: A real AWS host: a custom endpoint is not in play, so the backend keeps its checks. The
 #: partitions' domains: commercial, China, the European Sovereign Cloud, and the dual-stack ``api.aws``.
-_AWS_DOMAINS = ("amazonaws.com", "amazonaws.com.cn", "amazonaws.eu", "api.aws")
+AWS_DOMAINS = ("amazonaws.com", "amazonaws.com.cn", "amazonaws.eu", "api.aws")
 #: Characters that would end or interpolate an HCL string in a ``-backend-config`` value, and
 #: anything a URL never holds.
 _UNSAFE = re.compile(r'[\x00-\x20\x7f"\\${}]')
@@ -127,7 +127,7 @@ def s3_endpoint(env: Mapping[str, str]) -> Optional[str]:
             "store's address (scheme, host and port), or unset it to use AWS S3."
         )
     host = host.lower().rstrip(".")  # a fully qualified name may end in a dot
-    if any(host == domain or host.endswith(f".{domain}") for domain in _AWS_DOMAINS):
+    if any(host == domain or host.endswith(f".{domain}") for domain in AWS_DOMAINS):
         return None
     shown = f"[{host}]" if ":" in host else host
     # The default port is the same endpoint however it is written.

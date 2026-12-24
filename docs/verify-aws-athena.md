@@ -122,7 +122,7 @@ name may start with a digit: the query double-quotes both).
 resolves them before it creates the table (`resolve_env_templates_in_contract`),
 so verify looks for the table apply created. That resolver leaves a
 placeholder whose name looks like a credential (`{{ env.X_PASSWORD }}`,
-`_TOKEN`, `_SECRET`, `_API_KEY` and the rest of the redactor's list) literal,
+`_TOKEN`, `_SECRET`, `_KEY`, `_PWD` and the like) literal,
 and so does verify: these values go into the report, the console and
 Athena's query history.
 

@@ -725,7 +725,7 @@ def _rendered_bucket(loc: Mapping[str, Any]) -> str:
     """``location.bucket`` with its ``{{ env.* }}`` templates rendered, or ``""``.
 
     ``""`` when the bucket is absent, names a variable that is unset or empty
-    in this process's environment, or holds a template that is not
+    in this process's environment or looks like a credential, or holds a template that is not
     ``{{ env.* }}``. An empty variable counts as unset: rendering it would
     turn ``acme-{{ env.LAKE_ENV }}-lake`` into ``acme--lake``, a bucket the
     contract does not name.
@@ -733,7 +733,8 @@ def _rendered_bucket(loc: Mapping[str, Any]) -> str:
     raw = str(loc.get("bucket") or "").strip()
     if not raw or _unset_env_vars(raw) or "{{" in ENV_TEMPLATE_RE.sub("", raw):
         return ""
-    return str(resolve_env_templates(raw)).strip()
+    rendered = str(resolve_env_templates(raw)).strip()
+    return "" if "{{" in rendered else rendered
 
 
 def _unset_env_vars(raw: str) -> Tuple[str, ...]:

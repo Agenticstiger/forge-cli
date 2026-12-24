@@ -34,6 +34,7 @@ from fluid_build.providers.common.codegen_utils import (
     escape_for_docstring,
     json_literal,
     py_str_literal,
+    require_gcp_name,
     task_identifier,
     task_upstream_ids,
 )
@@ -457,6 +458,7 @@ def _generate_single_op(
     """Generate code for a single op."""
     action = str(task.get("action") or "")
     params = _task_params(task)
+    require_gcp_name(task.get("taskId"), action, params)
     op_name = _op_name(task, task_vars)
 
     ins_items, skips = _dependency_ins(task, task_vars)
@@ -493,7 +495,7 @@ def _generate_bigquery_op(
     ins_def = _ins_kwarg(ins_items, trailing=True)
 
     if operation == "create_dataset":
-        dataset_id = params.get("dataset_id", "unknown_dataset")
+        dataset_id = params["dataset_id"]
         location = params.get("location", "US")
         # The dataset reference is built by concatenation rather than a
         # generated f-string: repr() escapes quotes but NOT braces, so a ``{``
@@ -563,7 +565,7 @@ def _generate_gcs_op(
     ins_def = _ins_kwarg(ins_items, trailing=True)
 
     if operation == "create_bucket" or operation == "ensure_bucket":
-        bucket_name = params.get("bucket", "unknown-bucket")
+        bucket_name = params["bucket"]
         location = params.get("location", "US")
 
         return f'''@op({ins_def}required_resource_keys={{"gcs_client"}})
@@ -605,7 +607,7 @@ def _generate_pubsub_op(
     ins_def = _ins_kwarg(ins_items, trailing=True)
 
     if operation == "create_topic":
-        topic_name = params.get("topic", "unknown-topic")
+        topic_name = params["topic"]
         return f'''@op({ins_def}required_resource_keys={{"pubsub_client", "gcp_project"}})
 def {op_name}(context):
     """Create Pub/Sub topic: {escape_for_docstring(topic_name)}"""

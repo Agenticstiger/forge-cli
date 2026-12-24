@@ -11,7 +11,8 @@ read against the contract's own schema: it covers the expose's tagged columns an
 outside it.
 
 Every reader of restrictions reads them through :func:`selected_columns` (one entry) or
-:func:`restriction_selections` (all of an expose's), so a tag-selected restriction covers the
+:func:`restriction_selections` (all of an expose's), and an output port, which also leaves out
+what a masking rule names, through :func:`restricted_columns`, so a tag-selected restriction covers the
 same columns everywhere: the cloud emitters (through
 :func:`fluid_build.iac.column_access.restrictions_for`), ``fluid verify``, the MCP output port,
 the profiler, the profile checks and the schema policy engine.
@@ -297,3 +298,54 @@ def restriction_selections(exposure: Any) -> List[Tuple[Any, Tuple[str, ...]]]:
                 f"columnRestrictions[{index}] {exc.reason}", exc.fix
             ) from None
     return out
+
+
+def restricted_columns(exposure: Any) -> Dict[str, str]:
+    """The columns of the expose that a port hands on to nobody, each with the rule that says so:
+    every column that a restriction covers, whatever its ``access`` and principal, or that a
+    privacy ``masking`` rule names, whatever its strategy.
+
+    A port reads or copies with an account of its own, so the platform's masks and column grants
+    do not stand between its clients and the raw values. A name of a nested field restricts its
+    top-level column; each name stands here as its rule writes it, too. Raises
+    :class:`ColumnSelectionError`, its reason starting with where the rule is, when the columns of
+    a rule cannot be told, or when ``policy`` or ``policy.authz`` is no mapping."""
+    found: Dict[str, str] = {}
+
+    def add(name: str, at: str) -> None:
+        covered = top_level_columns(exposure, name)
+        if covered is None:
+            raise ColumnSelectionError(
+                f"{at} names {name!r}, and which column of the expose's schema it means cannot "
+                "be told",
+                "Write the top-level column as exposes[].contract.schema does.",
+            )
+        for column in (name, *covered):
+            found.setdefault(column, at)
+
+    policy = (exposure.get("policy") if isinstance(exposure, Mapping) else None) or {}
+    authz = (policy.get("authz") if isinstance(policy, Mapping) else None) or {}
+    for at, block in (("policy", policy), ("policy.authz", authz)):
+        if not isinstance(block, Mapping):
+            raise ColumnSelectionError(
+                f"{at} is not a mapping, so the columns it restricts cannot be told",
+                f"Write {at} as a mapping, with no '-' before its first key.",
+            )
+    try:
+        selections = restriction_selections(exposure)
+    except ColumnSelectionError as exc:
+        raise ColumnSelectionError(f"policy.authz.{exc.reason}", exc.fix) from None
+    for index, (_restriction, columns) in enumerate(selections):
+        for name in columns:
+            add(name, f"policy.authz.columnRestrictions[{index}]")
+    privacy = policy.get("privacy") or {}
+    rules = (privacy.get("masking") if isinstance(privacy, Mapping) else privacy) or []
+    for index, rule in enumerate(rules if isinstance(rules, list) else [None]):
+        column = rule.get("column") if isinstance(rule, Mapping) else None
+        if not isinstance(column, str) or not column:
+            raise ColumnSelectionError(
+                "policy.privacy.masking is not a list of rules that each name a column",
+                "Write masking as a list, each rule with column and strategy.",
+            )
+        add(column, f"policy.privacy.masking[{index}]")
+    return found

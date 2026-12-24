@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, 
 
 import yaml
 
+from fluid_build._errors import FluidUserError, doc_url
 from fluid_build.util.dbt_jinja import GeneratedJinja, dbt_name, inert, jinja_text, unsafe
 from fluid_build.util.freshness import iso_duration_to_freshness_unit
 from fluid_build.util.upstream_discovery import discover_upstream_products
@@ -209,6 +210,7 @@ def generate_sources(
     metadata_capable = platform in _METADATA_FRESHNESS_PLATFORMS
 
     _refuse_glue_upstreams(contract, build, canonical, upstream_index, platform)
+    _refuse_upstream_credentials(canonical, upstream_index, platform)
 
     # Group tables by (database_expr, schema_expr) so multi-schema lineage
     # lands in separate dbt source blocks.
@@ -372,6 +374,62 @@ def _refuse_glue_upstreams(
     refuse(fields)
 
 
+class UpstreamCredentialError(FluidUserError):
+    """An upstream contract names a credential-shaped variable in a location."""
+
+
+#: ``env_var('NAME'`` as :func:`_normalize_placeholder` writes one.
+_ENV_VAR_CALL_RE = re.compile(r"env_var\('([A-Za-z_][A-Za-z0-9_]*)'")
+
+
+def _refuse_upstream_credentials(
+    canonical: List[Any], upstream_index: Any, platform: Optional[str]
+) -> None:
+    """Refuse an upstream location that reads a credential-shaped variable.
+
+    dbt would write the value into this product's manifest, its compiled SQL and the
+    warehouse's query history. An error, not a fallback,
+    which would read another table without a word.
+    """
+    from fluid_build.observability.secret_redactor import is_credential_variable_name
+
+    for index, port in enumerate(canonical):
+        resolved, expose = _resolve_binding(port, upstream_index, platform=platform)
+        if not isinstance(expose, Mapping):
+            continue
+        for key, field in (
+            ("database_expr", "database"),
+            ("schema_expr", "schema"),
+            ("identifier", "table"),
+        ):
+            names = _ENV_VAR_CALL_RE.findall(resolved.get(key) or "")
+            named = next((name for name in names if is_credential_variable_name(name)), None)
+            if named is None:
+                continue
+            product, exposed = port.get("reference"), port.get("id")
+            raise UpstreamCredentialError(
+                what=(
+                    f"consumes[{index}]: the upstream product {product!r} names the {field} of "
+                    f"its expose {exposed!r} with {named}, which looks like a credential"
+                ),
+                why=(
+                    "dbt would fill it in from this environment and write the value into the "
+                    "manifest, the compiled SQL and the warehouse's query history."
+                ),
+                fix=(
+                    f"Have {product!r} name the {field} plainly, or with a variable outside the "
+                    "password/secret/token/key family."
+                ),
+                doc=doc_url(),
+                extras={
+                    "product": product,
+                    "expose": exposed,
+                    "field": field,
+                    "variable": named,
+                },
+            )
+
+
 def _resolve_binding(
     port: Mapping[str, Any],
     upstream_index: Mapping[str, Mapping[str, Any]],
@@ -462,6 +520,58 @@ def rewrite_placeholders(value: Any) -> Optional[str]:
 
     text = _FLUID_ENV_RE.sub(lambda m: f"{{{{ env_var('{m.group(1)}') }}}}", text)
     text = _SHELL_ENV_RE.sub(lambda m: f"{{{{ env_var('{m.group(1)}') }}}}", text)
+    return text
+
+
+class ModelCredentialError(FluidUserError):
+    """A model's SQL reads a credential-shaped variable."""
+
+
+#: ``env_var('NAME')`` in a model's SQL, in either quote, with or without a default.
+_MODEL_ENV_VAR_RE = re.compile(r"""(?<![\w.])env_var\s*\(\s*(?:'([^'\\]*)'|"([^"\\]*)")\s*[,)]""")
+#: The same for a macro whose name ends so, such as one that wraps it.
+_LIKE_ENV_VAR_RE = re.compile(r"env_var\s*\(\s*['\"]([^'\"]+)['\"]")
+#: The function's name, however it is used, in a text that dbt reads as Jinja.
+_ENV_VAR_WORD_RE = re.compile(r"\benv_var\b")
+_JINJA_RE = re.compile(r"\{[{%]")
+
+
+def model_sql(value: Any, where: str) -> Optional[str]:
+    """A model's SQL with its placeholders rewritten (:func:`rewrite_placeholders`), or
+    :class:`ModelCredentialError` when it reads a credential-shaped variable, or one whose name
+    is not written out: dbt writes the value into the compiled SQL, and the warehouse keeps it in
+    its query history. ``where`` names the field."""
+    from fluid_build.observability.secret_redactor import is_credential_variable_name
+
+    text = rewrite_placeholders(value)
+    plain = _MODEL_ENV_VAR_RE.findall(text or "")
+    names = dict.fromkeys(_LIKE_ENV_VAR_RE.findall(text or ""))
+    named = [name for name in names if is_credential_variable_name(name)]
+    if named:
+        raise ModelCredentialError(
+            what=f"{where} reads {', '.join(named)}, which looks like a credential",
+            why=(
+                "dbt would fill it in and write the value into the compiled SQL, the run logs "
+                "and the warehouse's query history."
+            ),
+            fix=(
+                "If the value is not a secret, rename the variable outside the "
+                "password/secret/token/key family, and keep a secret out of the SQL."
+            ),
+            doc=doc_url(),
+            extras={"field": where, "variables": named},
+        )
+    if _JINJA_RE.search(text or "") and len(_ENV_VAR_WORD_RE.findall(text or "")) != len(plain):
+        raise ModelCredentialError(
+            what=f"{where} uses env_var without a variable's name written out",
+            why="Whether the variable holds a credential cannot be told then.",
+            fix=(
+                "Write env_var('NAME'), with the name in quotes, or env_var('NAME', 'default'). "
+                "Beside Jinja, the word may not stand in a comment or be a column's name either."
+            ),
+            doc=doc_url(),
+            extras={"field": where, "variables": []},
+        )
     return text
 
 

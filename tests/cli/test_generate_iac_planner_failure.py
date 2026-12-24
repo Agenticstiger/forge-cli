@@ -199,11 +199,12 @@ class TestNativeActions:
         assert generate_iac.native_actions(_contract(), LOG) == []
 
     @pytest.mark.parametrize("location", [{"project": "library"}, None], ids=["read", "unread"])
-    def test_another_clouds_planner_error_is_not_reported_as_aws_s(self, monkeypatch, location):
-        """With another cloud first, AWS never plans: an AWS module is made without its plan."""
+    def test_with_another_cloud_first_aws_plans_only_when_asked_for(self, monkeypatch, location):
         _planner_that_raises(monkeypatch, KeyError("path"))
         contract = _contract(_expose(platform="gcp", location=location), _expose("fines"))
-        assert generate_iac.native_actions(contract, LOG, target="aws") == []
+        assert generate_iac.native_actions(contract, LOG, target="kafka") == []
+        with pytest.raises(PlannerFailedError, match="could not be planned for AWS"):
+            generate_iac.native_actions(contract, LOG, target="aws")
 
     @pytest.mark.parametrize("platform", ["glue", "athena", "s3", "Glue", "redshift"])
     def test_an_aws_service_as_the_platform_is_planned_as_aws(self, monkeypatch, platform):
@@ -350,7 +351,7 @@ class TestAnotherCloudAskedFor:
     def test_apply(self):
         """``fluid apply`` and ``fluid diff`` build their module with ``emit_module``."""
         module, actions = emit_module(get_iac_plugin("gcp"), self._contract(), None, LOG)
-        assert actions == []
+        assert actions and all(action["op"].startswith("bq.") for action in actions)
         assert "google_bigquery_table" in json.loads(module)["resource"]
         with pytest.raises(PlannerFailedError):
             emit_module(get_iac_plugin("aws"), self._contract(), None, LOG)

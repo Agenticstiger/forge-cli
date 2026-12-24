@@ -14,8 +14,8 @@ unavailable, setup fails closed unless the operator explicitly sets
 Honours the four V1.5 design north-stars:
 
 * **World-class.** Recommends the best auth method per catalog
-  (Snowflake key-pair, Unity OAuth M2M, BigQuery ADC, Glue IAM
-  role, DataHub OAuth, DMM token); legacy methods (passwords,
+  (Snowflake key-pair, Unity OAuth M2M, BigQuery ADC, AWS
+  profile, DataHub token, DMM token); legacy methods (passwords,
   long-lived PATs) are still selectable but flagged as
   "not recommended."
 * **Lightweight.** Wizard imports lazily — running it doesn't pull
@@ -96,14 +96,13 @@ _AUTH_METHODS: Dict[str, List[Tuple[str, str, bool]]] = {
         ("service_account_json", "Service Account JSON file", False),
     ],
     "glue": [
-        ("iam_role", "IAM Role via STS / profile (recommended)", True),
+        ("iam_role", "AWS profile, which may assume a role (recommended)", True),
         ("instance_profile", "EC2 / Lambda instance profile", False),
         ("sso", "AWS SSO (aws sso login)", False),
         ("iam_key", "IAM access key + secret (legacy)", False),
     ],
     "datahub": [
-        ("oauth", "OAuth (recommended for production)", True),
-        ("pat", "Personal Access Token", False),
+        ("pat", "Access token (recommended)", True),
         ("none", "No auth (dev / local only)", False),
     ],
     "datamesh_manager": [
@@ -189,8 +188,7 @@ _FIELD_PROMPTS: Dict[str, Dict[str, List[Tuple[str, str, bool, Optional[str]]]]]
     "glue": {
         "iam_role": [
             ("region", "AWS region (e.g. us-east-1)", False, None),
-            ("profile_name", "AWS profile name (optional; defaults to 'default')", False, ""),
-            ("role_arn", "Role ARN to assume (optional)", False, ""),
+            ("profile_name", "AWS profile name (needed to assume a role; optional)", False, ""),
         ],
         "instance_profile": [
             ("region", "AWS region", False, None),
@@ -207,14 +205,9 @@ _FIELD_PROMPTS: Dict[str, Dict[str, List[Tuple[str, str, bool, Optional[str]]]]]
         ],
     },
     "datahub": {
-        "oauth": [
-            ("server", "DataHub GMS server (e.g. https://datahub.example.com:8080)", False, None),
-            ("oauth_client_id", "OAuth client ID", False, None),
-            ("oauth_client_secret", "OAuth client secret", True, None),
-        ],
         "pat": [
-            ("server", "DataHub GMS server", False, None),
-            ("token", "Personal access token", True, None),
+            ("server", "DataHub GMS server (e.g. https://datahub.example.com:8080)", False, None),
+            ("token", "Access token", True, None),
         ],
         "none": [
             ("server", "DataHub GMS server (no-auth dev mode)", False, None),
@@ -246,6 +239,18 @@ def setup_source(
         _emit(
             console,
             f"Unknown source catalog: {source!r}. Supported: {', '.join(sorted(_AUTH_METHODS))}.",
+            kind="error",
+        )
+        return 1
+
+    from fluid_build.copilot.catalog.credentials import sources_file_is_unreadable
+
+    if sources_file_is_unreadable(SOURCES_PATH):
+        # Saving would replace the file, and every source in it, with this one.
+        _emit(
+            console,
+            f"{SOURCES_PATH} cannot be read as a list of sources, so nothing was saved. Repair it "
+            "first: it is a YAML file with a mapping under sources, and you must be able to read it.",
             kind="error",
         )
         return 1

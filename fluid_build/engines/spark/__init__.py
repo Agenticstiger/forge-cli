@@ -145,6 +145,11 @@ def _generate_spark_job(
             lines.append(f"    StructField({field}, {_spark_type(c['type'])}, nullable=True),")
         lines.append("])\n\n")
 
+    lines.append("# ── Paths ─────────────────────────────────────────────────────────\n")
+    lines.append("# TODO: Replace with your own source and sink")
+    lines.append('INPUT_PATH = "s3a://<your-bucket>/input/"')
+    lines.append(f"OUTPUT_PATH = {py_str_literal(f's3a://<your-bucket>/output/{expose_id}/')}\n\n")
+
     # Transformation function
     lines.append("# ── Transformation ────────────────────────────────────────────────\n")
     lines.append("def transform(spark, source_df):")
@@ -198,15 +203,19 @@ def _generate_spark_job(
     lines.append("")
     lines.append("# ── Main ──────────────────────────────────────────────────────────\n")
     lines.append("def main():")
+    lines.append('    if "://<" in INPUT_PATH + OUTPUT_PATH:')
+    lines.append(
+        '        raise SystemExit("Set INPUT_PATH and OUTPUT_PATH in this file to your own paths.")'
+    )
     contract_name = contract.get("name", "fluid-spark-job")
     app_name = py_str_literal(contract_name)
     lines.append(f"    spark = SparkSession.builder.appName({app_name}).getOrCreate()\n")
     lines.append("    try:")
     lines.append("        # ── Read ──")
     lines.append(
-        "        # TODO: Replace with your actual data source (Parquet, Delta, JDBC, etc.)"
+        "        # Parquet here; replace the reader for another source (Delta, JDBC, etc.)"
     )
-    lines.append('        source_df = spark.read.parquet("s3a://my-bucket/input/")\n')
+    lines.append("        source_df = spark.read.parquet(INPUT_PATH)\n")
 
     if multi_stage:
         lines.append("        # ── Execute stages ──")
@@ -219,12 +228,9 @@ def _generate_spark_job(
         lines.append("        result_df = transform(spark, source_df)\n")
 
     lines.append("        # ── Write ──")
-    lines.append("        # TODO: Replace with your actual data sink")
     lines.append("        result_df.write \\")
     lines.append('            .mode("overwrite") \\')
-    lines.append(
-        f"            .parquet({py_str_literal(f's3a://my-bucket/output/{expose_id}/')})\n"
-    )
+    lines.append("            .parquet(OUTPUT_PATH)\n")
     lines.append("    finally:")
     lines.append("        spark.stop()\n")
     lines.append("")

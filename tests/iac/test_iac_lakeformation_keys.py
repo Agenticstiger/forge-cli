@@ -1023,6 +1023,8 @@ def test_a_saved_plan_that_destroys_a_live_grant_is_refused(
     monkeypatch.setattr(engine, "_review_plan", reviewed)
     eng = SimpleNamespace(
         plugin=get_iac_plugin("aws"),
+        provider="aws",
+        contract=copy.deepcopy(TWO),
         workdir=str(tmp_path),
         env={},
         target=SimpleNamespace(place=None),

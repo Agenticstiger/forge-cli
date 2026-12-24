@@ -250,7 +250,7 @@ _SAMPLE_ACTIONS = {
             "project": "demo",
             "region": "us-central1",
             "service_name": "fluid-demo",
-            "image": "gcr.io/fluid-forge/runner:latest",
+            "image": "europe-west1-docker.pkg.dev/garden-dev/jobs/readings:1.4",
             "cpu": "1",
             "memory": "512Mi",
             "concurrency": 1,

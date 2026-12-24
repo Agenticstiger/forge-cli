@@ -19,7 +19,7 @@ import json
 import logging
 import time
 import timeit
-from typing import Callable, Dict
+from typing import Any, Callable, Dict
 
 import pytest
 
@@ -126,6 +126,43 @@ MASKED = {
     "a camelCase key with a prefix": json.dumps({"accessToken": SECRET, "dbPassword": SECRET}),
     "a camelCase assignment with a prefix": f"dbPassword={SECRET} awsSecretAccessKey={SECRET}",
     "a credential member holding an object": json.dumps({"credentials": {"value": SECRET}}),
+    # a value is no word of the name that follows it
+    "a bearer token before such a name": f'{{"msg": "Bearer {SECRET} api key: zx81abcd9"}}',
+    "a basic sign-in before such a name": f'{{"msg": "Basic {BASIC} secret key: zx81abcd9"}}',
+    # names as people write them in a sentence, and servers in an error
+    **{
+        f"{name}, {how}": form.format(name=name, value=SECRET)
+        for name in (
+            *("bearer token", "Bearer auth", "basic auth", "Basic authentication"),
+            *("API key", "api keys", "API token", "Access key", "Secret key", "Private key"),
+            *("AWS secret access key", "Signing key", "Shared access key", "HMAC key"),
+            "AWS S3 secret key",
+            *("Integration key", "Genie key", "Distortion key"),
+        )
+        for how, form in {
+            "with a colon": "Sent with {name}: {value} today",
+            "with a sign": "{name}={value}",
+            "in quotes": '{name}: "{value}"',
+            "in backticks": "{name}: `{value}`",
+            "as a member": '{{"{name}": "{value}"}}',
+            "in a list": "{name}: ['{value}']",
+            "in a list of two": "{name}: ['a1b2c3d4', '{value}']",
+            "as a list member": '{{"{name}": ["{value}"], "id": 1}}',
+            "with another quote inside": '{name}: "O\'Brien-{value}"',
+            "with an early escaped quote": '{name}: "Zq9\\"{value}"',
+            "in an object": '{{"{name}": {{"prod": "{value}"}}}}',
+            "in an object in an object": '{{"{name}": {{"prod": {{"value": "{value}"}}}}}}',
+            "after an arrow": "'{name}' => '{value}'",
+            "in quotes with a word first": '{name}: "Zq abc {value}"',
+            "longer than one read": "{name}: Zq9" + "a" * 300 + "{value}",
+            "as bytes": "{name}: b'{value}'",
+            "with a space in quotes": '{name}: "Zq9 abcd {value} 1234"',
+            "with an escaped quote": '{name}: "Zq9abcde\\"{value}"',
+            "after another one": "API key: Zx81kL9mN2,{name}: {value}",
+            "after a line break in a text": 'text: "a\\n{name}: {value}"',
+        }.items()
+    },
+    "a bearer token with no sign": f"Invalid bearer token {SECRET}{SECRET} was sent",
     "an encrypted key": (
         "-----BEGIN ENCRYPTED PRIVATE KEY-----\n" + SECRET + "\n-----END ENCRYPTED PRIVATE KEY-----"
     ),
@@ -151,7 +188,96 @@ UNTOUCHED = [
     "mysql --skip-password loans",
     "tool --max-token 100 --pass 3",
     "maxTokens=100 tokenCount=3",
+    "basic auth: disabled",
+    "Secret key: <your-secret-key>",
+    "The primary key: bed_id_2024, the partition key: planted_on_2024",
+    "Account key: garden-beds-2024",
+    "The basic idea: use tokens2024 sparingly",
+    'basic auth: "disabled"',
+    "basic auth: from 1Password",
+    "basic auth: HTTP/1.1",
+    "Basic auth HTTP/1.1 header",
+    '{"basic auth": false}',
+    "Signing key: HMAC-SHA256",
+    "Signing key: ed25519",
+    "Private key: /etc/keys/rsa_key.p8",
+    "Private key: <garden key 2024>",
+    "Signing key: 2026-12-01",
 ]
+#: The console masks any word after ``API key:``, so these hold for the other layers.
+UNTOUCHED_BUT_ON_THE_CONSOLE = [
+    "API key: required",
+    "Set the API key: ask the garden team",
+    "API key: see 1Password",
+    "API key: 3 of 4 rotated",
+    "API key: ${GARDEN_API_KEY}",
+    '{"API key":null,"id":1}',
+    "API keys: [1, 2, 3, 4]",
+    "Access key: InvalidAccessKeyIdByGardenException",
+]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "abc123def456",  # pragma: allowlist secret
+        "glpat-" + "aB3dE5fG7h" * 2,
+        "AKIA" + "Z7Y6X5W4V3U2T1S0",
+    ],
+)
+def test_a_value_is_no_word_of_the_name_after_it(value: str) -> None:
+    sign_in = "" if value.startswith(("glpat", "AKIA")) else "Bearer "
+    for text in (
+        json.dumps({"msg": f"{sign_in}{value} api key: zx81abcd9"}),
+        f'"{sign_in}{value} secret key: zx81abcd9"',
+    ):
+        assert value not in redact_secret_text(text), text
+
+
+def test_a_bearer_token_keeps_its_name() -> None:
+    assert redact_secret_text(f"bearer token: {SECRET}") == f"bearer token: {MASK}"
+    assert redact_secret_text(f"Bearer {SECRET}") == f"Bearer {MASK}"
+    assert redact_secret_text(f"bearer token: {MASK}") == f"bearer token: {MASK}"
+
+
+def _logged(template: str, args: Any) -> str:
+    record = logging.LogRecord("fluid", 20, __file__, 1, template, args, None)
+    SecretRedactingFilter().filter(record)
+    return record.getMessage()
+
+
+@pytest.mark.parametrize("name", ["bearer token", "Bearer auth", "basic auth", "API key"])
+def test_the_log_filter_masks_an_argument_after_such_a_name(name: str) -> None:
+    assert _logged(f"{name}: %s, %d", (SECRET, 3)) == f"{name}: {MASK}, 3"
+    assert _logged(f'{name}="%s"', (SECRET,)) == f'{name}="{MASK}"'
+    assert _logged(f"{name}: %(it)s", ({"it": SECRET},)) == f"{name}: {MASK}"
+    assert "Qz7" not in _logged(f"{name}: [%s]", (SECRET,))
+    assert "Qz7" not in _logged(f"{name}: %s:%s", ("gardener1", SECRET))
+
+
+def test_a_masked_list_after_such_a_name_keeps_the_text_around_it() -> None:
+    assert redact_secret_text(f"API keys: ['{SECRET}'] for 2") == f"API keys: {MASK} for 2"
+    masked = redact_secret_text(json.dumps({"API keys": [SECRET, SECRET], "id": 1}))
+    assert json.loads(masked) == {"API keys": MASK, "id": 1}
+
+
+def test_a_text_that_holds_the_inner_name_is_not_changed_by_it() -> None:
+    text = "fluid_said_0_api_key and fluid_said_7_api_key"
+    assert redact_secret_text(text) == text
+    assert redact_secret_text(f"{text}; API key: {SECRET}") == f"{text}; API key: {MASK}"
+
+
+def test_the_log_filter_keeps_an_argument_that_is_no_value() -> None:
+    assert _logged("API key: %s", ("required",)) == "API key: required"
+    assert _logged("basic auth: %s", ("disabled",)) == "basic auth: disabled"
+    assert _logged("primary key: %s", ("bed_id_2024",)) == "primary key: bed_id_2024"
+    assert _logged("API key: %d of %d", (3, 4)) == "API key: 3 of 4"
+
+
+@pytest.mark.parametrize("layer", sorted(set(LAYERS) - {"console"}))
+@pytest.mark.parametrize("text", UNTOUCHED_BUT_ON_THE_CONSOLE)
+def test_a_spaced_name_with_no_value_after_it_stays(layer: str, text: str) -> None:
+    assert LAYERS[layer](text) == text
 
 
 def _read(text: str) -> str:
@@ -319,6 +445,20 @@ HOSTILE: Dict[str, Callable[[int], str]] = {
     + "a " * (1_250 * n),
     "many encoded schemes": lambda n: "a%3A%2F%2F" * (625 * n) + "@",
     "many braces": lambda n: "Pwd={" + "a" * (5_000 * n),
+    "many quoted words": lambda n: '"a b c d ' * (700 * n) + " key",
+    "a spaced key name and a very long run": lambda n: ("API key: 1" + "a" * 250) * (20 * n),
+    "a spaced key name and many stars": lambda n: "API key: " + "*" * (5_000 * n) + "x",
+    "a spaced key name and a long path": lambda n: "API key: projects/a/secrets/"
+    + "_" * (5_000 * n)
+    + "%",
+    "many spaced key names with a value": lambda n: "API key: a1b2c3d4e5 " * (500 * n),
+    "many open lists": lambda n: "API key: [1 " * (500 * n),
+    "a value that mixes its letters": lambda n: "API key: " + "aB" * (2_500 * n),
+    "many bearer names": lambda n: "bearer token " * (1_250 * n),
+    "a bearer name and a long run of spaces": lambda n: "bearer token" + " " * (5_000 * n) + ":",
+    "many spaced key names": lambda n: "secret access key " * (900 * n),
+    "a spaced key name and a long run of spaces": lambda n: "API key" + " " * (5_000 * n) + ":",
+    "a spaced key name and a long value": lambda n: "API key: " + "a" * (5_000 * n) + "1",
     "a key and a long run of spaces": lambda n: "password=" + " " * (5_000 * n) + "x",
     "a short key and a long run of spaces": lambda n: "pwd=" + " " * (5_000 * n) + "x",
     "many open members": lambda n: '{"secret": [' * (625 * n),

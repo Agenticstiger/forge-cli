@@ -1389,6 +1389,22 @@ def _run_contract_rules(
                 gov_warnings,
                 anchor="exposes",
             )
+            # A label that needs a held-back variable: plan and apply refuse it whatever the
+            # variable holds, so --strict makes this an error.
+            from fluid_build.iac.published_texts import unfilled_label_warning, unfilled_labels
+
+            _add_findings(
+                validation_result,
+                contract,
+                "contract_credential_variable_in_a_label",
+                warnings=[
+                    unfilled_label_warning(*found)
+                    + " `fluid plan` and `fluid apply` refuse it. If the value is not a secret, "
+                    "rename the variable outside the password/secret/token/key family."
+                    for found in unfilled_labels(contract)
+                ],
+                anchor="labels",
+            )
         except Exception as exc:  # noqa: BLE001 - reported below, never skipped
             # A check that could not run checked nothing: the contract is not reported valid.
             # A contract with schema errors is not valid already, and the check reads shapes
@@ -1510,6 +1526,50 @@ def _run_contract_rules(
             validation_result.add_warning(
                 f"Environment-placeholder check could not run ({type(exc).__name__}: {exc}); "
                 "the contract was NOT checked for {{ env.NAME }} variables that are unset",
+                event="contract_check_failed",
+                pointer="",
+            )
+
+        # --- A name or a place that needs a credential-shaped variable (WARNING) ---
+        # plan, apply and generate iac refuse it whatever the variable holds, and so
+        # does a build (iac/unfilled_names.py). A warning like the one above, so
+        # --strict makes it an error.
+        try:
+            from fluid_build.iac.unfilled_names import credential_variables_in_sql, unfilled_names
+            from fluid_build.util.acquisition_credentials import credential_variables_elsewhere
+
+            for event, needs, found in (
+                (
+                    "contract_credential_variable_in_a_name",
+                    "one in a name or a location",
+                    unfilled_names(contract),
+                ),
+                (
+                    "contract_credential_variable_in_sql",
+                    "one in SQL",
+                    credential_variables_in_sql(contract),
+                ),
+                (
+                    "contract_credential_variable_in_a_setting",
+                    "one in a setting that is no sign-in",
+                    credential_variables_elsewhere(contract),
+                ),
+            ):
+                held: Dict[str, List[str]] = {}
+                for field, name in found:
+                    held.setdefault(name, []).append(field)
+                for name, places in held.items():
+                    _add_findings(
+                        validation_result,
+                        contract,
+                        event,
+                        warnings=[_credential_variable_warning(name, places, needs)],
+                        anchor=places[0].split(".")[0].split("[")[0],
+                    )
+        except Exception as exc:  # noqa: BLE001 — reported, never swallowed
+            validation_result.add_warning(
+                f"Credential-variable check could not run ({type(exc).__name__}: {exc}); "
+                "the contract was NOT checked for names that need a credential-shaped variable",
                 event="contract_check_failed",
                 pointer="",
             )
@@ -3006,11 +3066,26 @@ def _check_glue_layout(
             info(logger, f"Glue table layout check skipped: {exc}")
 
 
+def _places(places: Sequence[str]) -> str:
+    """The first fields of ``places``, and how many more."""
+    return ", ".join(places[:3]) + (f" and {len(places) - 3} more" if len(places) > 3 else "")
+
+
+def _credential_variable_warning(name: str, places: Sequence[str], needs: str) -> str:
+    """What ``fluid validate`` says of a name, a place or a query that needs a held-back
+    variable."""
+    return (
+        f"{{{{ env.{name} }}}} at {_places(places)}: a variable whose name looks like a "
+        "credential's is not filled in. `fluid plan`, `fluid apply` and `fluid generate iac` "
+        f"refuse a contract that needs {needs}. If the value is not a secret, "
+        "rename the variable outside the password/secret/token/key family."
+    )
+
+
 def _env_placeholder_warning(name: str, places: Sequence[str]) -> str:
     """What ``fluid validate`` says of a variable the contract names and this environment lacks."""
-    shown = ", ".join(places[:3]) + (f" and {len(places) - 3} more" if len(places) > 3 else "")
     return (
-        f"{{{{ env.{name} }}}} at {shown}: the variable is unset or empty here. "
+        f"{{{{ env.{name} }}}} at {_places(places)}: the variable is unset or empty here. "
         "`fluid apply`, `fluid diff` and `fluid generate iac` refuse a contract "
         f"that names it. Export {name} where they run, or correct the placeholder."
     )

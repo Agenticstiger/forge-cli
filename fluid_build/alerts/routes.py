@@ -225,14 +225,10 @@ _SECRET_WORDS = frozenset(
     | {"secretaccesskey"}
 )
 #: A word that ends or starts with one of these is a credential's (``accesstoken``, ``dbpassword``,
-#: ``tokenvalue``, ``passwordhash``), unless it is one of :data:`_NOT_SECRET_WORDS`.
+#: ``tokenvalue``, ``passwordhash``), unless it is one of the redactor's ``ORDINARY_WORDS`` or of :data:`_NO_SECRETS`.
 _SECRET_ENDINGS = ("secret", "token", "password", "passwd", "passphrase", "apikey", "credential")
-#: Ordinary words that start with a credential's name: ``tokens`` (``max_tokens``) counts a
-#: quantity.
-_NOT_SECRET_WORDS = frozenset(
-    {"tokens", "tokenize", "tokenized", "tokenizer", "tokenizers", "tokenization"}
-    | {"secretary", "secretaries", "secretariat"}
-)
+#: Further words that start with a credential's name: ``max_tokens`` counts a quantity.
+_NO_SECRETS = frozenset({"tokens", "tokenization", "secretariat"})
 
 
 def secret_option_key(key: str) -> bool:
@@ -245,6 +241,7 @@ def secret_option_key(key: str) -> bool:
     from fluid_build.observability.secret_redactor import (
         _SENSITIVE_KEY_NAMES,
         _SENSITIVE_KEY_PARTS,
+        ORDINARY_WORDS,
     )
 
     if re.sub(r"[^a-z0-9]", "", key.lower()) in _SENSITIVE_KEY_NAMES:
@@ -261,7 +258,7 @@ def secret_option_key(key: str) -> bool:
                 return True
     return any(
         word.endswith(_SECRET_ENDINGS)
-        or (word.startswith(_SECRET_ENDINGS) and word not in _NOT_SECRET_WORDS)
+        or (word.startswith(_SECRET_ENDINGS) and word not in ORDINARY_WORDS | _NO_SECRETS)
         for word in words
     )
 

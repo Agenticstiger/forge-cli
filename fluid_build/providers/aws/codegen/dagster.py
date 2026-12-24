@@ -22,6 +22,7 @@ from typing import Any, Dict, Iterable, List, Sequence, Tuple
 from fluid_build.providers.common.codegen_utils import (
     convert_schedule_to_cron,
     escape_for_docstring,
+    first_set,
     json_literal,
     py_str_literal,
     task_identifier,
@@ -437,12 +438,14 @@ def {op_name}(context):
     params = json.loads({json_literal(params)})
 
     # Execute provider action
-    {_generate_op_implementation(action, params, service)}
+    {_generate_op_implementation(task_id, action, params, service)}
 
     return {{"status": "success", "task_id": {py_str_literal(task_id)}}}'''
 
 
-def _generate_op_implementation(action: str, params: Dict[str, Any], service: str) -> str:
+def _generate_op_implementation(
+    task_id: Any, action: str, params: Dict[str, Any], service: str
+) -> str:
     """Generate op implementation code."""
     if service == "s3":
         return """s3_client = context.resources.aws_s3_resource
@@ -462,16 +465,25 @@ def _generate_op_implementation(action: str, params: Dict[str, Any], service: st
             logger.info(f"Database already exists: {database}")"""
 
     elif service == "athena":
-        return """athena_client = context.resources.aws_athena_resource
+        location = first_set(
+            task_id,
+            action,
+            "params.output_location",
+            params.get("output_location"),
+            params.get("outputLocation"),
+            where="the task's params",
+        )
+        results = py_str_literal(location)
+        return f"""athena_client = context.resources.aws_athena_resource
     query = params.get("query")
     database = params.get("database", "default")
     if query:
         response = athena_client.start_query_execution(
             QueryString=query,
-            QueryExecutionContext={'Database': database},
-            ResultConfiguration={'OutputLocation': params.get("outputLocation", "s3://athena-results/")}
+            QueryExecutionContext={{'Database': database}},
+            ResultConfiguration={{'OutputLocation': {results}}}
         )
-        logger.info(f"Started Athena query: {response['QueryExecutionId']}")"""
+        logger.info(f"Started Athena query: {{response['QueryExecutionId']}}")"""
 
     elif service == "lambda":
         return """lambda_client = context.resources.aws_lambda_resource

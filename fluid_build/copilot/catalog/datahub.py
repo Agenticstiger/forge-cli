@@ -16,11 +16,10 @@ Required DataHub privileges:
 
 Auth methods (recommended → legacy):
 
-* ``oauth`` — preferred for production. Configure an OAuth client in
-  your IDP (Okta / Azure AD / Auth0) and pair with DataHub's
-  acl-based RBAC.
-* ``pat`` — personal access token. Acceptable when issued with
-  short expiry and rotated regularly.
+* ``pat`` — a DataHub access token, or one your identity provider
+  issued. Give it a short expiry and rotate it regularly.
+* ``oauth`` (a client id and secret) is refused: nothing here
+  exchanges them for a token.
 * ``none`` — no-auth dev path. The adapter logs a warning so
   operators know they're in dev-mode.
 

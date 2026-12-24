@@ -115,7 +115,11 @@ def _airflow(contract: Dict[str, Any]) -> str:
 def _dagster_scheduler(contract: Dict[str, Any]) -> str:
     from fluid_build.schedulers.dagster import DagsterScheduler
 
-    (code,) = DagsterScheduler().generate(contract, provider="gcp").values()
+    (code,) = (
+        DagsterScheduler()
+        .generate(contract, provider="gcp", provider_config={"project": "garden-dev"})
+        .values()
+    )
     return code
 
 

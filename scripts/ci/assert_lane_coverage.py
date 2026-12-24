@@ -20,6 +20,10 @@ the lane provisioned, and the lane fails unless that area actually ran.
 A pass is a testcase with no ``skipped``/``failure``/``error`` child. xfail is
 recorded as a skip by pytest's JUnit writer, so an area whose only outcome is a
 documented xfail counts as not covered — which is the honest reading.
+
+``--require`` is satisfied by one passing test in a file. ``--no-skips PATH`` asks more of
+a file whose every test is a claim of its own: none of them may be skipped, so a module
+cannot stay green on the one test that still runs.
 """
 
 from __future__ import annotations
@@ -67,6 +71,17 @@ def passed_files(report: Path) -> list[str]:
     return out
 
 
+def skipped_cases(report: Path, needle: str) -> tuple[int, list[str]]:
+    """How many testcases ``needle`` has in the report, and the names of the skipped ones."""
+    wanted = normalise(needle)
+    cases = [
+        case
+        for case in ET.parse(report).getroot().iter("testcase")
+        if _covers(wanted, normalise(case.get("file") or case.get("classname", "")))
+    ]
+    return len(cases), [c.get("name", "?") for c in cases if c.find("skipped") is not None]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path, help="pytest --junitxml output")
@@ -76,6 +91,13 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         metavar="LABEL=PATH_SUBSTRING",
         help="an area that must contribute at least one passing test",
+    )
+    parser.add_argument(
+        "--no-skips",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="a test file none of whose tests may be skipped",
     )
     args = parser.parse_args(argv)
 
@@ -98,6 +120,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"  MISS {label}: 0 passing (looked for {needle})")
             missing.append(label)
+
+    for path in args.no_skips:
+        total, skipped = skipped_cases(args.report, path)
+        if not total or skipped:
+            what = ", ".join(skipped) if skipped else "no test of it is in the report"
+            print(f"::error::{path}: nothing may be skipped there: {what}")
+            return 1
+        print(f"  OK   {path}: {total} ran, none skipped")
 
     if missing:
         # Print what was actually seen — a needle that no longer matches any

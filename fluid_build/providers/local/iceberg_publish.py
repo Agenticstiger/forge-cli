@@ -459,9 +459,10 @@ def _rendered(expose: Mapping[str, Any], *, unset: str) -> Dict[str, str]:
     """The binding's catalogue URL, warehouse, namespace and table, ``{{ env.NAME }}`` rendered.
 
     ``unset`` is :func:`~fluid_build.util.binding_paths.resolve_env_placeholders`'s:
-    ``"defer"`` leaves a variable that has no value as written.
+    ``"defer"`` leaves a variable that has no value as written. A credential-shaped one always
+    stays as written: these names are printed.
     """
-    from fluid_build.util.binding_paths import resolve_env_placeholders
+    from fluid_build.util.env_templates import render_contract
 
     namespace, table = _table_names(expose)
     _binding, location = _binding_parts(expose)
@@ -471,7 +472,7 @@ def _rendered(expose: Mapping[str, Any], *, unset: str) -> Dict[str, str]:
         "namespace": namespace,
         "table": table,
     }
-    return {k: v.strip() for k, v in resolve_env_placeholders(written, unset=unset).items()}
+    return {k: v.strip() for k, v in render_contract(written, unset=unset, strip=False).items()}
 
 
 _FIELDS = {
@@ -490,7 +491,7 @@ def _templated(value: str) -> bool:
 
 def _credential_problem(expose: Mapping[str, Any]) -> Optional[Problem]:
     """A credential-shaped variable in a setting that is sent to the catalogue and printed."""
-    from fluid_build.observability.secret_redactor import is_sensitive_key_name
+    from fluid_build.observability.secret_redactor import is_credential_variable_name
     from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE
 
     namespace, table = _table_names(expose)
@@ -498,7 +499,9 @@ def _credential_problem(expose: Mapping[str, Any]) -> Optional[Problem]:
     written = (location.get("uri"), location.get("warehouse"), namespace, table)
     for key, value in zip(_FIELDS, written, strict=True):
         names = sorted(
-            name for name in ENV_PLACEHOLDER_RE.findall(_text(value)) if is_sensitive_key_name(name)
+            name
+            for name in ENV_PLACEHOLDER_RE.findall(_text(value))
+            if is_credential_variable_name(name)
         )
         if names:
             field = _FIELDS[key][0]
@@ -852,14 +855,16 @@ def with_default_landings(contract: Mapping[str, Any]) -> Dict[str, Any]:
 
 def landing_file(expose: Mapping[str, Any]) -> str:
     """The Parquet file the engine writes for ``expose``, and the writer publishes."""
-    from fluid_build.util.binding_paths import local_provider_landing, resolve_env_placeholders
+    from fluid_build.util.binding_paths import local_provider_landing
+    from fluid_build.util.env_templates import render_contract
 
     _binding, location = _binding_parts(expose)
     path = _text(location.get("path"))
     if not path:
         return f"runtime/out/{expose.get('exposeId')}.parquet"
     # Rendered first: a suffix rule applied to ``{{ env.NAME }}`` would cut it apart.
-    path = str(resolve_env_placeholders(path, unset="defer"))
+    # A path that keeps a placeholder is refused where it is anchored (``resolve_binding_path``).
+    path = str(render_contract(path, unset="defer", strip=False))
     return path if _templated(path) else local_provider_landing(path, "parquet")[0]
 
 

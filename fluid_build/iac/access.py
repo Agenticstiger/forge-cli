@@ -46,7 +46,12 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Iterable, Mapping, Optional, Tuple
 
-from ..providers._access_grants import GrantScope, grant_resources, parse_grant_scope
+from ..providers._access_grants import (
+    GrantScope,
+    grant_resources,
+    has_conditions,
+    parse_grant_scope,
+)
 
 #: Principal type prefixes the ``accessPolicy`` schema documents.
 USER = "user"
@@ -85,6 +90,9 @@ class AccessGrant:
     #: the text ``"[]"`` (:func:`grant_resources`), which a resource written ``"[]"`` holds too;
     #: this tells the two apart for the messages that describe them.
     empty_list: bool = False
+    #: The grant has ``conditions`` (:func:`has_conditions`). Nothing here reads them, so an
+    #: emitter that writes the grant would give the access without them: it refuses instead.
+    conditional: bool = False
 
     @property
     def scope(self) -> GrantScope:
@@ -175,6 +183,7 @@ def _from_access_policy(contract: Mapping[str, Any]) -> Tuple[AccessGrant, ...]:
                 permissions=_normalize_permissions(entry.get("permissions")),
                 resources=resources,
                 empty_list=isinstance(raw, list) and not raw,
+                conditional=has_conditions(entry),
             )
         )
     return tuple(grants)
@@ -234,9 +243,10 @@ def normalize_access_grants(contract: Mapping[str, Any]) -> Tuple[AccessGrant, .
     (deprecated, schema-invalid) is appended for back-compat. Both are read
     rather than either/or so a contract mid-migration does not silently drop
     half its grants. Duplicates — same principal, type, and permission set —
-    collapse, and order is stable for deterministic emit.
+    collapse, and order is stable for deterministic emit. A grant with ``conditions`` is no
+    duplicate of one without.
     """
-    seen: set[Tuple[str, str, Tuple[str, ...], Tuple[str, ...], bool]] = set()
+    seen: set[Tuple[str, str, Tuple[str, ...], Tuple[str, ...], bool, bool]] = set()
     out: list[AccessGrant] = []
     for grant in _from_access_policy(contract) + _from_legacy_metadata_policies(contract):
         if not grant.permissions:
@@ -247,6 +257,7 @@ def normalize_access_grants(contract: Mapping[str, Any]) -> Tuple[AccessGrant, .
             grant.permissions,
             grant.resources,
             grant.empty_list,
+            grant.conditional,
         )
         if key in seen:
             continue

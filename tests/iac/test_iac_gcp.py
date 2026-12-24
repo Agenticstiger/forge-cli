@@ -330,7 +330,7 @@ class TestGcpPlannedActions:
                     "project": "p",
                     "region": "us-central1",
                     "service_name": "fluid-demo",
-                    "image": "gcr.io/fluid-forge/runner:latest",
+                    "image": "europe-west1-docker.pkg.dev/garden-dev/jobs/readings:1.4",
                     "cpu": "1",
                     "memory": "512Mi",
                     "concurrency": 4,
@@ -345,7 +345,7 @@ class TestGcpPlannedActions:
         assert svc["location"] == "us-central1"
         assert svc["deletion_protection"] is False
         container = svc["template"]["containers"][0]
-        assert container["image"] == "gcr.io/fluid-forge/runner:latest"
+        assert container["image"] == "europe-west1-docker.pkg.dev/garden-dev/jobs/readings:1.4"
         assert container["env"] == [{"name": "FLUID_PROJECT", "value": "p"}]
         assert svc["template"]["scaling"] == {"min_instance_count": 0, "max_instance_count": 10}
 

@@ -642,6 +642,7 @@ def run_from_source_command(args: Any, logger: logging.Logger) -> int:
 
     # Lazy imports keep ``fluid forge --help`` cold-start fast: the
     # catalog SDKs only load when this command actually runs.
+    from fluid_build.copilot.catalog.base import CatalogError
     from fluid_build.copilot.catalog.credentials import CredentialResolver
     from fluid_build.copilot.catalog.models import CatalogScope
     from fluid_build.forge_datamodel.from_catalog.pipeline import run_from_catalog
@@ -654,17 +655,21 @@ def run_from_source_command(args: Any, logger: logging.Logger) -> int:
         _print_copilot_generation_error(exc)
         return 1
 
-    # Resolver honours the V1.5 plan's A/B/B picks: keyring + YAML
-    # primary, env vars fallback, metadata-service only when
+    # The source --credential-id names (keyring + YAML), or, without a
+    # name, env vars, and the metadata service only when
     # --allow-metadata-service is set.
     resolver = CredentialResolver(
         allow_metadata_service=getattr(args, "allow_metadata_service", False),
     )
-    adapter = _build_catalog_adapter(
-        source=args.source,
-        resolver=resolver,
-        credential_id=args.credential_id,
-    )
+    try:
+        adapter = _build_catalog_adapter(
+            source=args.source,
+            resolver=resolver,
+            credential_id=args.credential_id,
+        )
+    except CatalogError as exc:
+        _print_from_source_error(exc)
+        return 1
 
     # Scope: pull the (database, schema, catalog, tables) bundle off
     # the parsed args. The Pydantic model validates required fields
@@ -740,16 +745,7 @@ def run_from_source_command(args: Any, logger: logging.Logger) -> int:
             engine=args.engine,
         )
     except Exception as exc:  # noqa: BLE001 — surface the typed error cleanly
-        # Catalog errors carry actionable suggestions in the
-        # ``suggestions`` attribute; surface them so the operator
-        # has a clear next-action.
-        suggestions = getattr(exc, "suggestions", None)
-        cprint("[red]from-source failed:[/red]", end=" ")
-        cprint_literal(exc)
-        if suggestions:
-            cprint("Suggestions:")
-            for s in suggestions:
-                cprint_literal(f"  • {s}")
+        _print_from_source_error(exc)
         return 1
 
     # H22 — persist cost.json under .fluid/agents/<run-id>/ even for
@@ -838,6 +834,18 @@ from fluid_build.cli._forge_data_model_jdbc import (  # noqa: E402,F401
     _map_jdbc_type_to_logical,
     _run_from_jdbc_source,
 )
+
+
+def _print_from_source_error(exc: Exception) -> None:
+    """Catalog errors carry actionable suggestions in the ``suggestions``
+    attribute; surface them so the operator has a clear next-action."""
+    cprint("[red]from-source failed:[/red]", end=" ")
+    cprint_literal(exc)
+    suggestions = getattr(exc, "suggestions", None)
+    if suggestions:
+        cprint("Suggestions:")
+        for s in suggestions:
+            cprint_literal(f"  • {s}")
 
 
 def _build_catalog_adapter(

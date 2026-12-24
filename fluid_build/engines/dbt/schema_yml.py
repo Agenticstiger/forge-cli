@@ -838,7 +838,7 @@ def _snowflake_name_jinja(text: str, what: str) -> Tuple[Optional[str], Optional
     is written as it is; each ``{{ env.NAME }}`` becomes dbt's ``env_var('NAME')``, and the text
     beside it stays as written. A placeholder must read a plain variable name, and not a
     credential-shaped one (:func:`~fluid_build.engines.dbt.profiles.contract_jinja`)."""
-    from fluid_build.observability.secret_redactor import is_sensitive_key_name
+    from fluid_build.observability.secret_redactor import is_credential_variable_name
     from fluid_build.util.env_templates import ENV_TEMPLATE_RE
 
     try:
@@ -853,7 +853,7 @@ def _snowflake_name_jinja(text: str, what: str) -> Tuple[Optional[str], Optional
     odd = next((name for name in names if not _PLAIN_VARIABLE.fullmatch(name)), None)
     if odd is not None:
         return None, f"a placeholder that reads {odd!r}, which is not a plain variable name"
-    refused = next((name for name in names if is_sensitive_key_name(name)), None)
+    refused = next((name for name in names if is_credential_variable_name(name)), None)
     if refused is not None:
         return None, f"a contract value reads {refused}, a credential-shaped variable"
     emitted = ENV_TEMPLATE_RE.sub(lambda match: f"{{{{ env_var('{match.group(1)}') }}}}", text)
