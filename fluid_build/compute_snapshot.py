@@ -60,10 +60,12 @@ def take(
 ) -> Tuple[Optional[bytes], List[str]]:
     """``(the policy bytes to pack or None, warnings)`` for a bundle of ``contract``.
 
-    Raises :class:`~fluid_build.compute_policy.ComputePolicyError` for a contract that names a
-    class the policy cannot answer for, with what ``fluid validate`` says about it. A contract
-    that names no class is never refused: a policy file that cannot be used is left out, with a
-    warning."""
+    Raises :class:`~fluid_build.compute_policy.ComputePolicyError` when the policy file at the
+    workspace root cannot be used, whether or not a class is named: a bundle without it would run
+    on other settings than the contract does. A contract that names a class is also refused with
+    what ``fluid validate`` says about it. The one file that is left out with a warning is a
+    policy above the trusted root, which is not this workspace's, for a contract naming no
+    class."""
     named = bool(cp.declared_classes(contract))
     if not named and not targets_snowflake(contract):
         return None, []
@@ -78,6 +80,10 @@ def take(
             data, policy = cp.read_policy(path)
     except cp.ComputePolicyError as exc:
         problem = exc
+    if problem is not None and problem.kind != "compute-policy-outside-repository":
+        raise cp.ComputePolicyError(
+            problem.kind, f"{problem} {problem.remediation}".strip(), problem.remediation
+        )
     if not named:
         if problem is None:
             return data, []

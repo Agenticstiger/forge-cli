@@ -141,10 +141,37 @@ def test_no_policy_file_means_no_snapshot(tmp_path: Path) -> None:
     assert COMPUTE_POLICY_MEMBER not in _members()
 
 
-def test_a_contract_naming_no_class_bundles_beside_a_broken_policy(tmp_path: Path) -> None:
+def test_an_unusable_policy_at_the_root_refuses_the_bundle(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     _write(tmp_path, _contract(), policy="fluidComputePolicy: 9\n")
-    assert _bundle() == 0
-    assert COMPUTE_POLICY_MEMBER not in _members()
+    assert _bundle() != 0
+    assert not Path("out.tgz").exists()
+    assert cp.POLICY_FILENAME in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["no-class", "class-named"])
+def test_a_policy_above_the_trusted_root_is_not_packed(tmp_path: Path, named: bool) -> None:
+    """A workspace above a contract that is in no repository is not the contract's."""
+    product = tmp_path / "product"
+    product.mkdir()
+    contract = _contract(**({"computeClass": "transform-small"} if named else {}))
+    (product / "contract.fluid.yaml").write_text(yaml.safe_dump(contract, sort_keys=False))
+    (tmp_path / "fluid.workspace.yaml").write_text("version: 1\n")
+    (tmp_path / cp.POLICY_FILENAME).write_text(_POLICY)
+    code = _run(
+        bundle_run,
+        "bundle",
+        "product/contract.fluid.yaml",
+        "--format",
+        "tgz",
+        "--out",
+        "out.tgz",
+    )
+    if named:
+        assert code != 0 and not Path("out.tgz").exists()
+    else:
+        assert code == 0 and COMPUTE_POLICY_MEMBER not in _members()
 
 
 @pytest.mark.parametrize(
