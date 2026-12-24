@@ -352,7 +352,10 @@ def test_anomaly_detection_table_rule_with_threshold_maps_to_row_count():
         for t in doc["models"][0]["tests"]
         if isinstance(t, dict) and "dbt_expectations.expect_table_row_count_to_be_between" in t
     )
-    assert rc["dbt_expectations.expect_table_row_count_to_be_between"] == {"min_value": 100}
+    assert rc["dbt_expectations.expect_table_row_count_to_be_between"] == {
+        "min_value": 100,
+        "config": {"severity": "warn"},
+    }
 
 
 def test_schema_rule_emits_sentinel_test_name():
