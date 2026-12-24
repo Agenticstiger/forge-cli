@@ -778,6 +778,13 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "same_object_destroyed": (
+        [
+            "Nothing was applied: the live access grants, tags and filters are as they were",
+            "Make the plan again; for a saved plan, run 'fluid plan --tofu' again",
+        ],
+        None,
+    ),
     "plan_allow_iceberg_update_needs_tofu": (
         [
             "Run 'fluid plan <contract> --tofu --allow-iceberg-update', or give the flag "

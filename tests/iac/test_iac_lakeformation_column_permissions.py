@@ -47,6 +47,7 @@ import pytest
 
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.providers.aws import AwsIacPlugin
+from fluid_build.iac.providers.aws_lf_addresses import LakeFormationNames
 from fluid_build.schema_manager import FluidSchemaManager
 
 pytestmark = [pytest.mark.unit, pytest.mark.provider]
@@ -125,6 +126,12 @@ def _table_of(body: Dict[str, Any]) -> Optional[str]:
 
 #: The demo's shape: the steward reads every column, the analyst every column
 #: but msisdn, the auditor an allow-list; all ask for SELECT and DESCRIBE.
+
+
+def _named(principal: str) -> str:
+    return LakeFormationNames("lf_columns").name("grant", "crm", "customers", principal)
+
+
 DEMO = _contract(
     [
         _grant(STEWARD, ["SELECT", "DESCRIBE"]),
@@ -156,14 +163,16 @@ class TestAColumnLimitedGrantCarriesSelectOnly:
             ]
             assert same_principal_same_table == [], same_principal_same_table
 
-    def test_one_resource_per_grant_at_the_address_it_had(self):
-        # The demo's state already holds these addresses; nothing is renumbered
-        # and nothing is added, so no moved block is needed.
-        assert sorted(_emitted(DEMO)) == [
-            "lf_columns_lf_grant_customers_0",
-            "lf_columns_lf_grant_customers_1",
-            "lf_columns_lf_grant_customers_2",
+    def test_one_resource_per_grant_and_a_move_from_the_address_it_had(self):
+        moved = AwsIacPlugin().emit_moved(DEMO)
+        kind = "aws_lakeformation_permissions"
+        (expose,) = DEMO["exposes"]
+        grants = expose["binding"]["governance"]["lakeFormation"]["grants"]
+        assert moved == [
+            (f"{kind}.lf_columns_lf_grant_customers_{idx}", f"{kind}.{_named(g['principal'])}")
+            for idx, g in enumerate(grants)
         ]
+        assert sorted(_emitted(DEMO)) == sorted(_named(g["principal"]) for g in grants)
 
     def test_a_grant_without_a_column_limit_keeps_every_permission(self):
         (steward,) = [b for b in _emitted(DEMO).values() if b["principal"] == STEWARD]
@@ -308,7 +317,7 @@ class TestOneGrantPerPrincipalBesideAColumnLimit:
         contract = _contract(
             [_grant(ANALYST, []), _grant(ANALYST, ["SELECT"], excluded=["msisdn"])]
         )
-        assert sorted(_emitted(contract)) == ["lf_columns_lf_grant_customers_1"]
+        assert sorted(_emitted(contract)) == [_named(ANALYST)]
 
     def test_other_principals_beside_a_column_limit_are_untouched(self):
         assert len(_emitted(DEMO)) == 3

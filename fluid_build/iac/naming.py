@@ -56,6 +56,12 @@ def bounded_ident(text: str, limit: int, sep: str = "_") -> str:
     return f"{text[: limit - 9]}{sep}{_digest(text, 8)}"
 
 
+def short_digest(value: str) -> str:
+    """The first 12 hex digits of ``value``'s SHA-256: what keeps apart the names of one module
+    whose folded parts could meet."""
+    return _digest(value, 12)
+
+
 def _digest(value: str, length: int) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:length]
 

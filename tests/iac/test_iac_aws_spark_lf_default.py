@@ -15,6 +15,7 @@ import pytest
 
 from fluid_build.iac import get_iac_plugin
 from fluid_build.iac.module import build_module
+from fluid_build.iac.providers.aws_lf_addresses import LakeFormationNames
 from tests.iac.test_iac_aws_spark_infra import (  # noqa: F401 - operator_policy is a fixture
     _TOFU,
     CONTRACT,
@@ -27,7 +28,9 @@ from tests.iac.test_iac_aws_spark_infra import (  # noqa: F401 - operator_policy
 pytestmark = [pytest.mark.unit, pytest.mark.provider]
 
 SETTINGS = "commerce_orders_stream_lf_settings"
-GRANT = "commerce_orders_stream_lf_spark_writer_order_lines_0"
+GRANT = LakeFormationNames("commerce_orders_stream").name(
+    "grant", "commerce", "order_lines", f"${{aws_iam_role.{KEY}.arn}}"
+)
 DEFAULTS = f"data.aws_lakeformation_data_lake_settings.{SETTINGS}.create_table_default_permissions"
 
 
@@ -83,7 +86,7 @@ def test_a_table_in_another_catalog_gets_no_lake_formation_grant():
     resources: dict = {}
     writers = [aws_ingest.Writer("${aws_iam_role.r.arn}", False)]
     aws._emit_default_spark_writer_grants(
-        resources, binding, loc, "iceberg", "c", writers, SETTINGS
+        resources, binding, loc, "iceberg", "c", LakeFormationNames("c"), writers, SETTINGS
     )
     assert resources == {}
 

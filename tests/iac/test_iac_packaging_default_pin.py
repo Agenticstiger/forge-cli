@@ -45,6 +45,7 @@ from fluid_build.iac import (
     render_tofu_json,
 )
 from fluid_build.iac.base import UnsupportedBindingError
+from fluid_build.iac.module import plugin_moved, plugin_removed
 from fluid_build.iac.packaging import (
     CONTAINER_KINDS,
     LEGACY,
@@ -134,6 +135,8 @@ def _expected_module_bytes(contract_path: Path) -> tuple[str, bytes]:
         required_providers=plugin.required_providers,
         resources=resources,
         data=plugin.emit_data(contract, []),
+        removed=plugin_removed(plugin, contract, []),
+        moved=plugin_moved(plugin, contract, []),
         provider={plugin.name: provider_cfg} if provider_cfg else None,
     )
     return provider, render_tofu_json(document).encode("utf-8")
