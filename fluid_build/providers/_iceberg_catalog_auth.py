@@ -101,6 +101,40 @@ AUTH_OWNED_PROPERTIES: Tuple[str, ...] = (
 #: the auth session's headers with putIfAbsent, so a configured one would win.
 AUTHORIZATION_HEADER_PROPERTY = "header.authorization"
 
+#: Catalog properties, by how the name starts, that name a receiver of the catalog's
+#: credential or the class that fetches storage credentials (Iceberg's
+#: ``S3V4RestSignerClient``, ``RESTCatalogProperties`` and ``AwsClientProperties``;
+#: 1.11.0 reads ``signer.*`` as well and 1.12.0 ``rest.remote-signing.*``). The operator
+#: or the catalog sets them, not a contract.
+_CREDENTIAL_RECEIVER_PREFIXES: Tuple[str, ...] = (
+    "s3.signer.",
+    "signer.",
+    "rest.remote-signing.",
+    "client.credentials-provider",
+)
+
+#: How the names end that say where a client renews its storage credentials: under
+#: ``client.``, ``gcs.oauth2.`` and ``adls.``.
+_CREDENTIAL_RECEIVER_SUFFIX = "refresh-credentials-endpoint"
+
+#: The ``Host`` header of every catalog request.
+_HOST_HEADER_PROPERTY = "header.host"
+
+
+def chooses_credential_receiver(name: str) -> bool:
+    """Does the catalog property ``name`` choose who receives the credential?
+
+    Read without regard to case, like the header above: a wrongly cased name
+    does nothing in Iceberg, and refusing it says so.
+    """
+    lowered = name.strip().lower()
+    return (
+        lowered.startswith(_CREDENTIAL_RECEIVER_PREFIXES)
+        or lowered.endswith(_CREDENTIAL_RECEIVER_SUFFIX)
+        or lowered == _HOST_HEADER_PROPERTY
+    )
+
+
 #: The NAMES of the catalog properties whose value is a secret (checked for
 #: an inlined literal; the names themselves are not secret).
 INLINE_CHECKED_KEYS: Tuple[str, ...] = ("credential", "token")

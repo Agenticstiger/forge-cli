@@ -18,8 +18,8 @@ Where forge stands, as of this file:
   a schema bump, not silently (``validation.py::DEFAULT_API_VERSION``, pinned by
   ``test_odps_v11_type.py``). Nothing here changes that.
 * It reads v1.1.0 documents: all five official examples validate and import.
-* It does not yet carry every v1.1.0 field through import then export. The
-  probes below say which fields it carries and which it loses.
+* It carries every v1.1.0 field through import then export, except ``vendor``
+  inside ``description.customProperties``, which waits for ODCS v3.2.0.
 
 The fixtures in ``tests/fixtures/odps/upstream-v1.1.0/`` are the five files of
 ``docs/examples`` at tag v1.1.0 (commit 04995037fc003ead1da27f65a40a09eb0664b591
@@ -52,11 +52,12 @@ pytestmark = pytest.mark.unit
 
 EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "fixtures" / "odps" / "upstream-v1.1.0"
 
-CLEAN_EXAMPLES = ("simple-data-product", "variables", "vendor-custom-properties")
 ALL_EXAMPLES = (
     "customer-data-product",
     "deprecated-data-product",
-    *CLEAN_EXAMPLES,
+    "simple-data-product",
+    "variables",
+    "vendor-custom-properties",
 )
 
 Steps = Tuple[Any, ...]
@@ -132,58 +133,11 @@ def test_example_imports(name: str, tmp_path: Path) -> None:
     assert fluid["id"] == _load(name)["id"]
 
 
-@pytest.mark.parametrize("name", CLEAN_EXAMPLES)
+@pytest.mark.parametrize("name", ALL_EXAMPLES)
 def test_example_round_trips_unchanged(name: str, tmp_path: Path) -> None:
     product = _round_trip(EXAMPLES_DIR / f"{name}.odps.yaml", tmp_path)
 
     assert product == _load(name)
-
-
-_DEPRECATED_EXAMPLE_REASON = (
-    "RFC-0051: `deprecated` on an input or output port is lost on export: import keeps it "
-    "only in the verbatim source copy and the port mapper does not replay it"
-)
-
-
-def _without_port_deprecated(doc: Dict[str, Any]) -> Dict[str, Any]:
-    """The document minus the port-level `deprecated` flags: what forge writes today."""
-    doc = copy.deepcopy(doc)
-    for kind in ("inputPorts", "outputPorts"):
-        for port in doc.get(kind) or []:
-            port.pop("deprecated", None)
-    return doc
-
-
-@pytest.mark.xfail(strict=True, raises=KnownGap, reason=_DEPRECATED_EXAMPLE_REASON)
-def test_deprecated_example_round_trips_unchanged(tmp_path: Path) -> None:
-    expected = _load("deprecated-data-product")
-    product = _round_trip(EXAMPLES_DIR / "deprecated-data-product.odps.yaml", tmp_path)
-
-    if product != expected:
-        # Exactly those flags and nothing else, or this is a new defect and not the gap.
-        assert product == _without_port_deprecated(expected)
-        raise KnownGap(_DEPRECATED_EXAMPLE_REASON)
-
-
-_CUSTOMER_EXAMPLE_REASON = (
-    "two output ports share the name `rawtransactions` (versions 1.0.0 and 2.0.0) and an "
-    "expose id is unique, so export refuses; import keeps one pass-through entry per id and "
-    "`fluid validate` accepts the duplicate. Input ports that share a name collapse to one "
-    "too (see the same-name input probe below)"
-)
-
-
-@pytest.mark.xfail(strict=True, raises=KnownGap, reason=_CUSTOMER_EXAMPLE_REASON)
-def test_customer_example_round_trips_unchanged(tmp_path: Path) -> None:
-    product = _round_trip_or_gap(
-        EXAMPLES_DIR / "customer-data-product.odps.yaml",
-        tmp_path,
-        refusal="Duplicate output port name",
-        reason=_CUSTOMER_EXAMPLE_REASON,
-    )
-
-    # Reached only once the refusal is gone; whatever still differs is then a new ledger entry.
-    assert product == _load("customer-data-product")
 
 
 # ---------------------------------------------------------------------------
@@ -285,47 +239,34 @@ SUPPORTED = (
     (("authoritativeDefinitions",), _definitions("ad")),
     (("support", 0, "id"), "sup"),
     (("team", "members", 0, "id"), "member-id"),
-)
-
-# Import does keep the whole source document (extensions.odps.metadata.source), but nothing
-# on the export side reads that copy, and the mappers replay only the keys they know.
-_LOST = "lost on export: import keeps it only in the verbatim source copy"
-_NO_HOME = f"{_LOST}, and the product mapper does not replay it"
-_NO_PORT_HOME = f"{_LOST}, and the port mapper does not replay it"
-
-# What forge loses. Each one is a strict xfail: it must fail, and for this reason.
-GAPS = (
     # RFC-0038 and RFC-0041, product and output port level.
-    (("context",), _CONTEXT, f"RFC-0038 context at the product level, {_NO_HOME}"),
-    (("outputPorts", 0, "context"), _CONTEXT, f"RFC-0038 context on a port, {_NO_PORT_HOME}"),
-    (("synonyms",), _SYNONYMS, f"RFC-0041 synonyms at the product level, {_NO_HOME}"),
-    (("outputPorts", 0, "synonyms"), _SYNONYMS, f"RFC-0041 synonyms on a port, {_NO_PORT_HOME}"),
-    # RFC-0051 at the product level and on input and output ports.
-    (("deprecated",), True, f"RFC-0051 deprecated at the product level, {_NO_HOME}"),
-    (
-        ("inputPorts", 0, "deprecated"),
-        True,
-        f"RFC-0051 deprecated on an input port, {_NO_PORT_HOME}",
-    ),
-    (
-        ("outputPorts", 0, "deprecated"),
-        True,
-        f"RFC-0051 deprecated on an output port, {_NO_PORT_HOME}",
-    ),
+    (("context",), _CONTEXT),
+    (("outputPorts", 0, "context"), _CONTEXT),
+    (("synonyms",), _SYNONYMS),
+    (("outputPorts", 0, "synonyms"), _SYNONYMS),
+    # RFC-0051 at the product level and on input and output ports. A flag that says false is
+    # a statement too.
+    (("deprecated",), True),
+    (("deprecated",), False),
+    (("inputPorts", 0, "deprecated"), True),
+    (("outputPorts", 0, "deprecated"), True),
     # Optional `id` on the port objects themselves.
-    (("inputPorts", 0, "id"), "in", f"optional id on an input port, {_NO_PORT_HOME}"),
-    (("outputPorts", 0, "id"), "out", f"optional id on an output port, {_NO_PORT_HOME}"),
-    # Not new in v1.1.0: a port is named, and one name can carry several versions. Output
-    # ports with a shared name are refused (see the customer example); input ports are
-    # silently collapsed to the first, because the export keeps one input port per name.
+    (("inputPorts", 0, "id"), "in"),
+    (("outputPorts", 0, "id"), "out"),
+    # Not new in v1.1.0: a port is named, and one name can carry several versions.
     (
         ("inputPorts",),
         [
             {"name": "source", "version": "1.0.0", "contractId": "upstream.source"},
             {"name": "source", "version": "2.0.0", "contractId": "upstream.source.v2"},
         ],
-        "two input ports that share a name (versions 1.0.0 and 2.0.0) collapse to the first: "
-        "the export keeps one input port per name (mappers/ports.py, the expects path)",
+    ),
+    (
+        ("outputPorts",),
+        [
+            {"name": "orders", "version": "1.0.0", "contractId": "conformance.probe.orders"},
+            {"name": "orders", "version": "2.0.0", "contractId": "conformance.probe.orders.v2"},
+        ],
     ),
 )
 
@@ -347,29 +288,6 @@ def test_field_survives_import_then_export(path: Steps, value: Any, tmp_path: Pa
     product = _round_trip(_plant(path, value), tmp_path)
 
     assert _read(product, path) == value
-
-
-@pytest.mark.parametrize(
-    ("path", "value", "reason"),
-    [
-        pytest.param(
-            path,
-            value,
-            reason,
-            id=_pid(path),
-            marks=pytest.mark.xfail(strict=True, raises=KnownGap, reason=reason),
-        )
-        for path, value, reason in GAPS
-    ],
-)
-def test_field_is_lost_between_import_and_export(
-    path: Steps, value: Any, reason: str, tmp_path: Path
-) -> None:
-    # An error in _plant or in the round trip is a failure here, not the documented gap.
-    product = _round_trip(_plant(path, value), tmp_path)
-
-    if _read(product, path) != value:
-        raise KnownGap(reason)
 
 
 _VENDOR_IN_DESCRIPTION_REASON = (

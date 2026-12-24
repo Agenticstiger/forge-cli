@@ -16,9 +16,10 @@ Required IAM permissions (least-privilege):
   tag inheritance)
 
 The adapter uses boto3's standard credential chain: ``[iam_role]``
-auth_method picks up profile / role-assume; ``[iam_key]`` injects
-explicit access keys; ``[instance_profile]`` defers to IMDS (only
-fires when ``--allow-metadata-service`` is on).
+auth_method picks up a profile, which may assume a role (a
+``role_arn`` of the source itself is refused); ``[iam_key]`` injects
+explicit access keys; ``[instance_profile]`` defers to boto3's
+default chain, which ends at the machine's role.
 
 Lazy SDK import: ``boto3`` lives inside :meth:`_client` — the
 existing AWS provider already uses this pattern at

@@ -130,15 +130,9 @@ _KEY_QUALIFIERS = frozenset(
     }
 )  # fmt: skip
 _NAME_PARTS = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])")
-#: Words that contain a credential's name and are not one (``--author``, ``--tokenizer``,
-#: ``spark.authenticate``): they are left out before a name is judged.
-_NOT_CREDENTIAL_WORDS = frozenset(
-    {
-        "author", "authors", "authored", "authority", "authorities", "authorized", "authorised",
-        "authenticate", "authenticated", "authentication", "tokenizer", "tokenizers", "tokenize",
-        "tokenized", "secretary", "secretaries",
-    }
-)  # fmt: skip
+#: Ways to sign in, which contain a credential's name and are not one (``spark.authenticate``). They
+#: are left out before a name is judged, and so are the redactor's ``ORDINARY_WORDS``.
+_WAYS_TO_SIGN_IN = frozenset({"authenticate", "authenticated", "authentication"})
 #: A name that ends in one of these holds a reference to a secret, or a setting about it, not the
 #: secret (``--password-file``, ``--token-url``, ``--secret-name``, ``--auth-type``): its value is
 #: left to the free-text scan, which still finds a password inside a URL.
@@ -271,7 +265,9 @@ def sensitive_name(name: str) -> bool:
     listed = [part.lower() for part in _NAME_PARTS.split(name) if part]
     if not listed or listed[-1] in _REFERENCE_SUFFIXES or listed[0] in _SWITCH_PREFIXES:
         return False  # ``--password-file``: a path to a secret is not the secret
-    kept = [part for part in listed if part not in _NOT_CREDENTIAL_WORDS]
+    from fluid_build.observability.secret_redactor import ORDINARY_WORDS
+
+    kept = [part for part in listed if part not in ORDINARY_WORDS | _WAYS_TO_SIGN_IN]
     if not kept:
         return False
     joined = "_".join(kept)

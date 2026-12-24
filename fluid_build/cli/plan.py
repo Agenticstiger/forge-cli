@@ -433,6 +433,7 @@ def run(args, logger: logging.Logger) -> int:
         # plan generation or write. A failure raises ``CLIError`` →
         # non-zero exit, no plan.json written.
         _gate_contract_for_plan_or_apply(contract, logger, command="plan")
+        refuse_credential_variables(contract)
         _warn_unusable_build_ids(contract)
         _note_local_masking(contract)
         _warn_unapplied_masking(contract)
@@ -1153,6 +1154,29 @@ def compile_managed_streaming(
         raise
 
 
+def check_managed_streaming_placement(contract: Dict[str, Any], logger: logging.Logger) -> None:
+    """Refuse a contract whose sovereignty policy blocks where a managed Flink build puts data or
+    runs (``streaming/placement.py``), and log once what does not refuse. Before anything is
+    deployed or written: no module holds these builds, so the check of the modules misses them.
+
+    Raises:
+        SovereigntyViolationError: naming each place, the policy and what to write.
+    """
+    from fluid_build.policy.sovereignty import placement_view
+    from fluid_build.streaming.placement import check_managed_placement
+
+    from ._common import resolve_env_templates_in_contract
+
+    if not contract.get("sovereignty"):
+        return
+    view = placement_view(contract)
+    if "{{" in json.dumps(view, default=str):
+        # The regions an apply would use, as in :func:`_policy_engine_verdict`.
+        view = resolve_env_templates_in_contract(view, purpose=_PLAN_EMIT_PURPOSE, unset="defer")
+    for finding in check_managed_placement(contract, view):
+        logger.warning(finding)
+
+
 def _gate_contract_for_plan_or_apply(
     contract: Dict[str, Any],
     logger: logging.Logger,
@@ -1312,6 +1336,30 @@ def refuse_profile_bindings(contract: Any) -> None:
                 + " with format: json",
             },
         )
+
+
+def refuse_credential_variables(contract: Any, *, sql: bool = True) -> None:
+    """Exit 1 (``credential_variable_refused``) when a name, a location, a SQL text or a
+    setting that is no sign-in of ``contract``, as loaded, needs a credential-shaped variable
+    (``iac/unfilled_names.py``).
+
+    ``fluid plan`` and ``fluid apply`` ask here, whatever engine the contract applies with: one
+    that lands on a cloud and runs its SQL on this machine, or spans two clouds, builds no
+    module. ``fluid generate iac`` and the module's build ask again, on the rendered contract.
+    ``sql=False`` is for an apply mode that runs and deploys no SQL, ``reconcile`` and
+    ``maintain``: they still look a table up by its name.
+    """
+    from fluid_build.iac.base import UnsupportedBindingError
+    from fluid_build.iac.unfilled_names import refuse_unfilled_names
+
+    try:
+        refuse_unfilled_names(contract, sql=sql)
+    except UnsupportedBindingError as exc:
+        raise CLIError(
+            1,
+            "credential_variable_refused",
+            {"kind": exc.kind, "error": str(exc), "remediation": list(exc.remediation)},
+        ) from exc
 
 
 def _refuse_local_iceberg(contract: Dict[str, Any]) -> None:
@@ -1668,9 +1716,12 @@ def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger)
     import copy
 
     # Function-local: ``iac`` pulls every provider plugin, off the ``fluid --help`` cold path.
+    from fluid_build.forge.core.apply_modes import needs_build, parse_mode
     from fluid_build.iac import get_iac_plugin
     from fluid_build.iac.cutover import resolve_engine
+    from fluid_build.iac.published_texts import LABEL_REFUSALS
     from fluid_build.iac.source import contract_source, source_contract_file
+    from fluid_build.iac.unfilled_names import UNFILLED_NAME
     from fluid_build.spark.policy import SparkPolicyError
     from fluid_build.util.env_templates import missing_fields
 
@@ -1678,15 +1729,21 @@ def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger)
     from .generate_iac import _resolve_provider
 
     requested = getattr(args, "provider", None) or "auto"
+    builds_only = needs_build(parse_mode(getattr(args, "mode", None)))
 
     def provider_of(document: Dict[str, Any]) -> Optional[str]:
         try:
             return _resolve_provider(document, requested)
         except CLIError as exc:
-            # A --provider that contradicts the contract is apply's error as well; any other
-            # contract the provider cannot be told from goes to the native engine there.
-            if getattr(exc, "event", None) == "generate_iac_provider_mismatch":
-                raise
+            # A --provider that contradicts the contract, or none on a contract with two
+            # clouds, is apply's error as well; any other contract the provider cannot be told
+            # from goes to the native engine there. plan.json is for one mode, and apply
+            # refuses it in another.
+            if exc.event in ("generate_iac_provider_mismatch", "generate_iac_ambiguous_provider"):
+                from ._apply_opentofu_engine import asks_for_the_provider
+
+                if asks_for_the_provider(exc, document, logger, builds_only=builds_only):
+                    raise
             return None
 
     # Decided before anything is resolved: a contract that does not apply through OpenTofu
@@ -1747,7 +1804,7 @@ def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger)
                 _module, actions = emit_module(
                     plugin, resolved, None, quiet, offline=True, check_placement=False
                 )
-        note_tasks_left_out_before(plugin, actions)
+        note_tasks_left_out_before(plugin, resolved, actions)
     except SparkPolicyError as exc:
         if exc.listable:
             # An operator allowlist the contract names something outside of: set where
@@ -1770,8 +1827,8 @@ def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger)
         context = exc.context or {}
         kind = str(context.get("kind") or "")
         needs = (getattr(plugin, "environment_refusals", None) or {}).get(kind)
-        if needs is None and not unset:
-            raise
+        if (needs is None and not unset) or kind in {UNFILLED_NAME, *LABEL_REFUSALS}:
+            raise  # a refused variable name or label is not waiting for a value
         waiting = list(unset)
         if needs and needs not in waiting:
             waiting.append(needs)
@@ -1784,18 +1841,19 @@ def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger)
         skipped(unset, f"{type(exc).__name__}: {exc}")
 
 
-def note_tasks_left_out_before(plugin: Any, actions: List[Any]) -> None:
+def note_tasks_left_out_before(plugin: Any, contract: Any, actions: List[Any]) -> None:
     """Name each Snowflake task that an earlier release left out of the module and an apply now
-    creates: it starts by itself, and each run costs compute. Only for the Snowflake module: the
-    first expose's cloud plans, whatever cloud ``plugin`` builds for."""
-    if getattr(plugin, "name", None) != "snowflake" or not any(
-        isinstance(action, dict) and (action.get("quoted_names") or action.get("open_length_types"))
-        for action in actions
-    ):
+    creates: it starts by itself, and each run costs compute. Only for the Snowflake module:
+    the actions may be Snowflake's while ``plugin`` builds another one, such as Kafka's."""
+    if getattr(plugin, "name", None) != "snowflake" or not actions:
         return
     from fluid_build._console import one_line
+    from fluid_build.iac.provider_match import binds_cloud, first_bound_cloud
     from fluid_build.providers.snowflake.plan.planner import tasks_left_out_before
 
+    another_first = (
+        binds_cloud(contract, "snowflake") and first_bound_cloud(contract) != "snowflake"
+    )
     _print_notes(
         [
             f"the Snowflake task {one_line(task)} is part of this plan. Earlier releases left it "
@@ -1807,7 +1865,9 @@ def note_tasks_left_out_before(plugin: Any, actions: List[Any]) -> None:
                 if starts
                 else "suspended, as enabled: false asks."
             )
-            for task, why, starts in tasks_left_out_before(actions)
+            for task, why, starts in tasks_left_out_before(
+                actions, another_platform_first=another_first
+            )
         ]
     )
 

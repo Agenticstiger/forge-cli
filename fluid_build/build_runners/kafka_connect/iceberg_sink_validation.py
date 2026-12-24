@@ -63,6 +63,15 @@ Snowflake-managed table for the same expose. Per sink build:
   worker or the server resolves it itself. Those lists are the operator's, so
   a missing entry is a warning here and an error in the preflight, which
   checks it before the variable is read;
+* a storage host an override map names (``gcs.service.host``,
+  ``adls.connection-string.*``, a setting of Hadoop), or an ``abfss://`` location, receives the
+  storage credential of the worker or the server, with and without
+  ``sink.catalogAuth``, so the operator lists it unless it is Google's or Azure's: a
+  missing entry is a warning here and an error in the preflight;
+* a broker or a token endpoint that a Kafka setting of the sink or the source names
+  (``iceberg.kafka.*``, ``consumer.override.*`` and its siblings) receives the
+  worker's Kafka login, so the operator lists it in the same way; a setting that
+  weakens that login is refused;
 * the ``binding.location`` text a derived sink config carries must not start
   with ``env:`` or hold ``${`` or a control character, and ``client.region``
   must be one host label.
@@ -108,7 +117,7 @@ from typing import (
 )
 from urllib.parse import urlsplit
 
-from ..._net import _is_metadata_address, is_public_address
+from ..._net import _is_metadata_address
 from ...providers._iceberg_catalog import (
     BIGQUERY_LOCATION,
     BIGQUERY_PROJECT_ID,
@@ -139,6 +148,7 @@ from ...providers._iceberg_catalog_auth import (
     FORBIDDEN_TEXT_PATTERN,
     INLINE_CHECKED_KEYS,
     CatalogAuth,
+    chooses_credential_receiver,
     is_literal_secret,
     parse_catalog_auth,
     raw_catalog_auth,
@@ -176,7 +186,22 @@ _IMPL_CATALOGS: Mapping[str, str] = {
 }
 
 
-def executing_build(contract: Mapping[str, Any], build_id: Any) -> Optional[Mapping[str, Any]]:
+def _builds_run_as(
+    contract: Mapping[str, Any], build_id: Any, engine: Optional[str]
+) -> List[Mapping[str, Any]]:
+    """The builds of ``engine`` (of any engine for ``None``) that run under ``build_id``."""
+    return [
+        build
+        for build in contract.get("builds") or []
+        if isinstance(build, Mapping)
+        and build.get("id", "unknown") == build_id
+        and (engine is None or str(build.get("engine") or "").strip().lower() == engine)
+    ]
+
+
+def executing_build(
+    contract: Mapping[str, Any], build_id: Any, engine: Optional[str] = None
+) -> Optional[Mapping[str, Any]]:
     """The build a runner whose run context carries ``build_id`` executes.
 
     ``build_acquisition_run_context`` ids a build ``build.get("id", "unknown")``
@@ -184,12 +209,11 @@ def executing_build(contract: Mapping[str, Any], build_id: Any) -> Optional[Mapp
     here. Both streaming runners read their properties from this build and the
     preflight checks this build, so the two can never look at different ones;
     they used to read ``builds[0]`` while the preflight checked ``build_id``.
-    ``None`` when no build carries the id.
+    A build needs no id, so several may run as ``unknown``: a runner names its ``engine``, and two
+    of that engine cannot be told apart. ``None`` then, and when no build carries the id.
     """
-    for build in contract.get("builds") or []:
-        if isinstance(build, Mapping) and build.get("id", "unknown") == build_id:
-            return build
-    return None
+    found = _builds_run_as(contract, build_id, engine)
+    return found[0] if len(found) == 1 else None
 
 
 @dataclass(frozen=True)
@@ -329,6 +353,7 @@ def iceberg_sink_preflight(
     contract: Mapping[str, Any],
     build_id: Any,
     *,
+    engine: Optional[str] = None,
     log: Optional[logging.Logger] = None,
 ) -> Optional[str]:
     """Run-time twin of ``fluid validate``: ONE build's sink errors, or ``None``.
@@ -347,9 +372,15 @@ def iceberg_sink_preflight(
     template is read from the contract as written when the runner runs inside
     :func:`contract_as_written`, as the acquisition dispatcher runs it.
     """
-    build = executing_build(contract, build_id)
-    if build is None:
+    found = _builds_run_as(contract, build_id, engine)
+    if len(found) > 1:
+        return (
+            f"iceberg sink preflight failed: {len(found)} builds run as {build_id!r}, so the one "
+            "to check cannot be told. Give each build an id of its own"
+        )
+    if not found:
         return None
+    build = found[0]
     run_only: List[str] = []
     token = _AT_RUN.set(run_only)
     try:
@@ -374,6 +405,13 @@ def _validate(contract: Mapping[str, Any], *, builds: Optional[Iterable[Any]] = 
     expose_ids = {e.get("exposeId") or e.get("id") for e in iceberg_exposes}
 
     candidates = (contract.get("builds") or []) if builds is None else builds
+    for engine in ("kafka-connect", "debezium") if builds is None else ():
+        nameless = len(_builds_run_as(contract, "unknown", engine))
+        if nameless > 1:
+            errors.append(
+                f"{nameless} {engine} builds run as 'unknown', so the run cannot tell them apart. "
+                "Give each build an id of its own"
+            )
     for build in candidates:
         if not isinstance(build, Mapping):
             continue
@@ -381,13 +419,15 @@ def _validate(contract: Mapping[str, Any], *, builds: Optional[Iterable[Any]] = 
         from fluid_build.build_runners._sink_changes import build_change_errors
 
         errors.extend(build_change_errors(contract, build))
+        errors.extend(source_connector_errors(build, warnings))
+        errors.extend(sink_map_errors(build))
         runtime = iceberg_sink_plan(build)
         if runtime is None:
             # Not a build that writes an Iceberg sink forge-cli knows of, so
             # nothing reads its catalogAuth. A hand-written sink config it
             # pushes anyway is still read for a variable reference.
             _check_unread_catalog_auth(build, errors)
-            errors.extend(unplanned_sink_reference_errors(build))
+            errors.extend(unplanned_sink_reference_errors(build, warnings))
             continue
         _check_build(contract, build, runtime, iceberg_exposes, expose_ids, errors, warnings)
 
@@ -468,6 +508,15 @@ def _check_build(
     _check_catalog_auth(bid, sink, runtime, targets, errors, warnings)
     _check_unpaired_references(bid, sink, runtime, errors)
     _check_inlined_secrets(bid, sink, runtime, warnings)
+    pushed = targets if runtime.derives else ()  # a hand-written config holds none of the binding
+    _check_pushed_settings(
+        f"iceberg sink (build {bid!r})",
+        runtime,
+        pushed,
+        errors,
+        warnings,
+        sink,
+    )
 
     # The catalog checks read each expose the sink writes. A Debezium Server
     # sink writes several only when they resolve to one catalog, so a message
@@ -1227,7 +1276,39 @@ def _check_catalog_auth(
                 "(Iceberg uses a token over a credential when it gets both). Remove those "
                 f"keys from {label}, or remove sink.{CATALOG_AUTH_FIELD}"
             )
-        _check_override_references(head, auth, runtime, label, mapping, clashing, errors)
+        # The operator pairs the credential with the catalog and the token
+        # endpoint only, so nothing else may choose a receiver.
+        receivers = [
+            key
+            for key in mapping
+            if str(key).lower().startswith(prefix)
+            and chooses_credential_receiver(str(key)[len(prefix) :])
+        ]
+        if receivers:
+            errors.append(
+                f"{head}: {label} sets {', '.join(map(str, receivers))}. With "
+                f"sink.{CATALOG_AUTH_FIELD} the sink signs requests where the catalog tells it and "
+                "gets storage credentials from the catalog or from "
+                f"{_CREDENTIAL_CHAIN[runtime.engine]} own credential chain, so that the catalog's "
+                "credential goes only to the hosts the operator paired with it. "
+                f"Remove those keys from {label}, or remove sink.{CATALOG_AUTH_FIELD}"
+            )
+        # Debezium Server reads its sink settings as one map, and SmallRye Config
+        # drops the quotes around a map's key, so ``"uri"`` would be ``uri`` there
+        # and another key in every check here.
+        quoted = [
+            key for key in mapping if runtime.engine == "debezium" and re.search(r'["\\]', str(key))
+        ]
+        if quoted:
+            errors.append(
+                f"{head}: {label} has the key {', '.join(map(str, quoted))}. Debezium Server drops "
+                "the quotes around a key, so it could read another setting than the one written, "
+                "and no setting's name holds a quote or a backslash. Write the setting's name "
+                "without a quote or a backslash"
+            )
+        _check_override_references(
+            head, auth, runtime, label, mapping, [*clashing, *receivers, *quoted], errors
+        )
 
     _check_catalog_auth_reach(head, auth, refused, runtime, targets, errors, warnings)
 
@@ -1354,8 +1435,12 @@ def _check_unpaired_references(
             )
 
 
-def unplanned_sink_reference_errors(build: Mapping[str, Any]) -> List[str]:
-    """The ``env:`` errors of a sink config a build pushes without an :class:`IcebergSinkPlan`.
+def unplanned_sink_reference_errors(
+    build: Mapping[str, Any], warnings: Optional[List[str]] = None
+) -> List[str]:
+    """The ``env:``, storage host and Kafka login errors of a sink config a build pushes without
+    an :class:`IcebergSinkPlan`. A host the operator has yet to list goes to ``warnings``
+    when ``fluid validate`` gives that list; a runner gives none, and it is an error.
 
     :func:`iceberg_sink_plan` is ``None`` for a build that neither declares
     ``sink.format: iceberg`` nor derives, yet an embedded Debezium Server
@@ -1403,6 +1488,15 @@ def unplanned_sink_reference_errors(build: Mapping[str, Any]) -> List[str]:
     # refuses one there, _check_unread_catalog_auth), and no other check reads
     # its config at run time: the scan runs whatever the sink block holds.
     _check_unpaired_references(build.get("id", "?"), {}, plan, errors)
+    # A runner gives no list for warnings: this is the run, where a missing entry is an error.
+    unlisted = [] if warnings is None else warnings
+    token = _AT_RUN.set([]) if warnings is None else None
+    try:
+        head = f"sink connector (build {build.get('id', '?')!r})"
+        _check_pushed_settings(head, plan, (), errors, unlisted, {})
+    finally:
+        if token is not None:
+            _AT_RUN.reset(token)
     return [_redacted(e) for e in errors]
 
 
@@ -1624,6 +1718,30 @@ def _destination_host(url: str, source: str, role: str, receives: str) -> Tuple[
     return host, ""
 
 
+#: Loopback and private networks, named one by one: "not public" would take in the ranges that wrap
+#: a public IPv4 address (NAT64, 6to4, Teredo).
+_NEAR_NETWORKS = tuple(
+    ipaddress.ip_network(cidr)
+    for cidr in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "100.64.0.0/10",
+        "::1/128",
+        "fc00::/7",
+    )
+)
+
+
+def _is_near(host: str) -> bool:
+    """Is ``host`` ``localhost``, or an address on this machine or in a private network?"""
+    address = _ip_literal(host.strip("[]"))
+    if address is None:
+        return is_loopback(host)
+    return any(address.version == net.version and address in net for net in _NEAR_NETWORKS)
+
+
 def _unlisted_host(host: str) -> Optional[str]:
     """Why ``host`` needs a host-list entry the operator has not given, or ``None``.
 
@@ -1641,11 +1759,10 @@ def _unlisted_host(host: str) -> Optional[str]:
     """
     if _on_allowlist(host, host_allowlist()):
         return None
-    if _ip_literal(host) is not None:
-        return (
-            f"is a public address not in {HOST_ALLOWLIST_ENV}" if is_public_address(host) else None
-        )
-    return None if is_loopback(host) else f"is a name not in {HOST_ALLOWLIST_ENV}"
+    if _is_near(host):
+        return None
+    kind = "name" if _ip_literal(host) is None else "public address"
+    return f"is a {kind} not in {HOST_ALLOWLIST_ENV}"
 
 
 def _check_catalog_auth_destinations(
@@ -1747,6 +1864,515 @@ def _unallowed_destinations(
         "with a port never matches. A loopback host needs no entry, and a private IP address "
         "needs only the pairing"
     )
+
+
+#: Iceberg's ``GCPProperties.GCS_SERVICE_HOST``: ``PrefixedStorage`` gives it to the Google
+#: client's ``setHost``, and that client signs in on every request it sends there
+#: (apache-iceberg-1.10.0 gcp/.../gcs/PrefixedStorage.java:65-78; google-cloud-java
+#: ``HttpTransportOptions.getHttpRequestInitializer``).
+_GCS_HOST = "gcs.service.host"
+#: ``AzureProperties.ADLS_CONNECTION_STRING_PREFIX``, then the account: the client's endpoint, set
+#: after its SAS token, key, token or default credential (azure/.../AzureProperties.java,
+#: ``applyClientConfiguration``).
+_ADLS_ENDPOINT_PREFIX = "adls.connection-string."
+
+
+#: Google's and Microsoft's own hosts for storage, tokens and OneLake: a credential sent there
+#: stays with the service it is for.
+_THEIR_HOSTS = (
+    ".googleapis.com",
+    ".core.windows.net",
+    ".core.usgovcloudapi.net",
+    ".core.chinacloudapi.cn",
+    ".storage.azure.net",
+    ".fabric.microsoft.com",
+    "login.microsoftonline.com",
+    "login.microsoftonline.us",
+    "login.chinacloudapi.cn",
+    "login.partner.microsoftonline.cn",
+)
+#: An Azure location names its account's host (``ADLSLocation``), and the client signs in there.
+#: The host is what follows the first ``@``. A second one stays in, and :func:`_destination_host`
+#: refuses it.
+_AZURE_LOCATION_RE = re.compile(r"(?:abfss?|wasbs?|adl)://([^/?#]+)", re.IGNORECASE)
+#: Where an override map holds settings of Hadoop, which ``HadoopFileIO`` signs in with: the Kafka
+#: Connect sink copies ``iceberg.hadoop.*`` into its Configuration (``CatalogUtils``), Debezium
+#: Server the whole map (``IcebergChangeConsumer``).
+_HADOOP_SETTINGS: Mapping[str, Tuple[str, ...]] = {
+    "kafka-connect": ("iceberg.hadoop.",),
+    "debezium": ("fs.", "dfs.", "hadoop.", "google.cloud."),
+}
+#: Requests to S3 are signed, as for ``s3.endpoint``; a managed identity's endpoint is asked for a
+#: token and is sent none. That does not hold for ``msi.authority``.
+_HADOOP_SENDS_NOTHING_RE = re.compile(r"fs\.s3[an]?\.|fs\.azure\.account\.oauth2\.msi\.endpoint")
+#: Settings that name a class or a command which hands out the storage credential.
+_HADOOP_CODE_RE = re.compile(
+    r"fs\.azure\.shellkeyprovider\.script(\..+)?|fs\.azure\.account\.keyprovider(\..+)?"
+    r"|fs\.azure\.(account\.oauth|sas\.token|delegation\.token)\.provider\.type(\..+)?"
+    r"|(fs\.gs|google\.cloud)\.auth\.access\.token\.provider(\.impl)?"
+)
+#: Hadoop's own token providers, and its provider of a key that the settings hold.
+_HADOOP_OWN_CODE_RE = re.compile(
+    r"org\.apache\.hadoop\.fs\.azurebfs\.(oauth2\.\w+|services\.SimpleKeyProvider)"
+    r"|org\.apache\.hadoop\.fs\.azure\.SimpleKeyProvider"
+)
+#: Settings that name a host, by their last word or, for one account, by the word before it.
+_HADOOP_HOST_RE = re.compile(r"\.url\Z|\.(endpoint|authority)(\.|\Z)|^dfs\.adls\..*\.hostname\Z")
+_AZURE_HTTPS_SWITCH = "fs.azure.always.use.https"
+
+
+def _override_settings(runtime: IcebergSinkPlan) -> Iterator[Tuple[str, str, str]]:
+    """``(field, key, value)`` of each override, the key in small letters as the sink reads it.
+
+    Every spelling of a key counts, so that one in capitals, which does nothing, cannot stand for
+    the one that works.
+    """
+    for label, mapping in runtime.overrides:
+        for key, value in mapping.items():
+            if value is None:
+                continue
+            # SmallRye Config drops a quote or a backslash in a Debezium Server key.
+            text = re.sub(r'["\\]', "", str(key)) if runtime.engine == "debezium" else str(key)
+            yield f"{label} {key}", text.strip().lower(), str(value).strip()
+
+
+def _hadoop_settings(runtime: IcebergSinkPlan) -> Iterator[Tuple[str, str, str]]:
+    """``(field, name, value)`` of each override that is a setting of Hadoop."""
+    for field, key, value in _override_settings(runtime):
+        for prefix in _HADOOP_SETTINGS.get(runtime.engine, ()):
+            if key.startswith(prefix):
+                yield field, key[len(prefix) :] if prefix == "iceberg.hadoop." else key, value
+
+
+def _azure_hosts(field: str, value: str) -> Iterator[Tuple[str, str]]:
+    for account in _AZURE_LOCATION_RE.findall(value):
+        yield field, f"https://{account.split('@', 1)[-1]}"
+
+
+def _storage_hosts(
+    runtime: IcebergSinkPlan, targets: Sequence[Mapping[str, Any]]
+) -> Iterator[Tuple[str, str]]:
+    """``(field, URL)`` of each host that the contract names and the sink signs in to for storage.
+
+    ``s3.endpoint`` is not one: a request to S3 is signed for the host it goes to and never holds
+    the secret key. ``gcs.no-auth`` sends no credential, unless a token is set beside it. A
+    location counts under any key that Iceberg reads.
+    """
+    prefix = _property_prefix(runtime).lower()
+    settings = list(_override_settings(runtime))
+    catalog = [(f, k[len(prefix) :], v) for f, k, v in settings if k.startswith(prefix)]
+    # As Iceberg reads it: this spelling of the key, and "true" without a space. Another spelling
+    # that says otherwise may be the one that wins in a Debezium Server.
+    no_auth: Any = None
+    twins = set()
+    for _label, mapping in runtime.overrides:
+        no_auth = mapping.get(f"{_property_prefix(runtime)}gcs.no-auth", no_auth)
+        for key, value in mapping.items():
+            if re.sub(r'["\\]', "", str(key)).strip().lower() == f"{prefix}gcs.no-auth":
+                twins.add(str(value).lower())
+    token = any(name == "gcs.oauth2.token" for _field, name, _value in catalog)
+    for field, name, value in catalog:
+        anonymous = str(no_auth).lower() == "true" and twins == {"true"} and not token
+        if name.startswith(_ADLS_ENDPOINT_PREFIX) or (name == _GCS_HOST and not anonymous):
+            yield field, value
+    for field, name, value in _hadoop_settings(runtime):
+        if _HADOOP_SENDS_NOTHING_RE.match(name):
+            continue
+        if _HADOOP_HOST_RE.search(name) or re.match(r"(?i)https?://", value):
+            # ``fs.azure.abfs.endpoint`` and some others hold ``host`` or ``host:port`` alone.
+            yield field, value if "://" in value or not value else f"https://{value}"
+    for field, key, value in settings:
+        if _read_by_iceberg(runtime, key):
+            yield from _azure_hosts(field, value)
+    for target in targets:
+        location = (target.get("binding") or {}).get("location")
+        for key, value in location.items() if isinstance(location, Mapping) else ():
+            yield from _azure_hosts(f"binding.location.{key}", str(value))
+
+
+def _check_pushed_settings(
+    head: str,
+    runtime: IcebergSinkPlan,
+    targets: Sequence[Mapping[str, Any]],
+    errors: List[str],
+    warnings: List[str],
+    sink: Mapping[str, Any],
+) -> None:
+    """Every host that the settings of a connector name and a credential of its worker reaches."""
+    if runtime.engine not in _CREDENTIAL_CHAIN:
+        return
+    _check_storage_hosts(head, runtime, targets, errors, warnings)
+    _check_catalog_sign_in(head, runtime, targets, errors, warnings)
+    if raw_catalog_auth(sink) is None:  # its own check lists the catalog's host
+        _check_catalog_hosts(head, runtime, targets, sink, errors, warnings)
+    if runtime.engine == "kafka-connect":
+        _check_kafka_login(head, runtime.overrides, errors, warnings)
+
+
+def _check_catalog_hosts(
+    head: str,
+    runtime: IcebergSinkPlan,
+    targets: Sequence[Mapping[str, Any]],
+    sink: Mapping[str, Any],
+    errors: List[str],
+    warnings: List[str],
+) -> None:
+    """The operator lists the host of a REST, Nessie or Hive catalog, also without
+    ``sink.catalogAuth`` (:func:`_check_named_hosts`)."""
+    prefix = _property_prefix(runtime).lower()
+    keys = {f"{prefix}uri", f"{prefix}nessie.uri"}  # Nessie reads its own key before ``uri``
+    keys.add(
+        "hive.metastore.uris"
+        if runtime.engine == "debezium"
+        else "iceberg.hadoop.hive.metastore.uris"
+    )
+    settings = list(_override_settings(runtime))
+    written = [(field, value) for field, key, value in settings if key in keys]
+    chosen = {runtime.type_key.lower(), runtime.impl_key.lower()}
+    any_kind = any(key in chosen for _field, key, _value in settings)
+    for target in () if _overrides_the_uri(runtime) else targets:
+        binding = target.get("binding") or {}
+        location = binding.get("location")
+        kind = catalog_kind_info(iceberg_catalog_kind(binding, sink)).runtime_type
+        if isinstance(location, Mapping) and (any_kind or kind in ("rest", "nessie", "hive")):
+            written.append(("binding.location.uri", str(location.get("uri") or "").strip()))
+    named: List[Tuple[str, str]] = []
+    for field, value in written:
+        entries = value.split(",")  # Hive's client takes several, with any scheme
+        if re.match(r"(?i)https?://", value):
+            named.append((field, value))  # whole: a comma may stand before an ``@``
+            del entries[0]
+        elif re.match(r"(?i)jdbc:(?!//)", value):
+            del entries[0]
+        for entry in entries:
+            metastore = re.match(r"\s*[\w+.-]+://([^/?#]*)", entry)
+            if metastore:
+                named.append((field, f"https://{metastore.group(1).strip()}"))
+    _check_named_hosts(
+        head,
+        "catalog",
+        "the sink's catalog requests",
+        named,
+        errors,
+        warnings,
+        known_hosts=_CATALOG_HOSTS,
+    )
+
+
+#: Google's and Microsoft's own Iceberg REST catalogs, which need no entry.
+_CATALOG_HOSTS = ("biglake.googleapis.com", "onelake.table.fabric.microsoft.com")
+#: The auth types of Iceberg's REST catalog that sign in with what the contract itself gives them,
+#: or, for ``sigv4``, send a signature. Any other value is ``google`` or the name of a class
+#: (``AuthManagers.loadAuthManager``).
+_AUTH_TYPES_OF_THE_CONTRACT = frozenset({"none", "basic", "oauth2", "sigv4"})
+
+
+def _check_catalog_sign_in(
+    head: str,
+    runtime: IcebergSinkPlan,
+    targets: Sequence[Mapping[str, Any]],
+    errors: List[str],
+    warnings: List[str],
+) -> None:
+    """With ``rest.auth.type: google`` the catalog's host gets the worker's Google credential
+    (``GoogleAuthManager``, Iceberg 1.10.0), also as the delegate of ``sigv4``."""
+    prefix = _property_prefix(runtime).lower()
+    types = {f"{prefix}rest.auth.type", f"{prefix}rest.auth.sigv4.delegate-auth-type"}
+    settings = list(_override_settings(runtime))
+    if all(
+        value.lower() in _AUTH_TYPES_OF_THE_CONTRACT or _waits_on_a_template(value)
+        for _field, key, value in settings
+        if key in types
+    ):
+        return
+    named = [(field, value) for field, key, value in settings if key == f"{prefix}uri"]
+    if not _overrides_the_uri(runtime):
+        for target in targets:
+            location = (target.get("binding") or {}).get("location")
+            if isinstance(location, Mapping):
+                named.append(("binding.location.uri", str(location.get("uri") or "")))
+    credential = f"{_CREDENTIAL_CHAIN[runtime.engine]} Google credential"
+    _check_named_hosts(
+        head,
+        "catalog",
+        credential,
+        named,
+        errors,
+        warnings,
+        https_only=True,
+        known_hosts=_CATALOG_HOSTS,
+    )
+
+
+def _overrides_the_uri(runtime: IcebergSinkPlan) -> bool:
+    """Does an override replace the catalog's address of the binding, so that it is not sent?"""
+    key = f"{_property_prefix(runtime)}uri"
+    return any(mapping.get(key) for _label, mapping in runtime.overrides)
+
+
+def _check_storage_hosts(
+    head: str,
+    runtime: IcebergSinkPlan,
+    targets: Sequence[Mapping[str, Any]],
+    errors: List[str],
+    warnings: List[str],
+) -> None:
+    """A storage host that the contract names gets the sink's storage credential, so the operator
+    lists it (:func:`_check_named_hosts`)."""
+    credential = f"{_CREDENTIAL_CHAIN[runtime.engine]} storage credential"
+    for field, name, value in _hadoop_settings(runtime):
+        if name == _AZURE_HTTPS_SWITCH and value.lower() != "true":
+            errors.append(
+                f"{head}: {field} turns https off, and {credential} would cross the network in "
+                "clear text. Remove it"
+            )
+        elif _HADOOP_CODE_RE.fullmatch(name) and not _HADOOP_OWN_CODE_RE.fullmatch(value):
+            errors.append(
+                f"{head}: {field} chooses code that handles {credential}. Set it where the sink "
+                "runs, or name one of Hadoop's own classes"
+            )
+    named = _storage_hosts(runtime, targets)
+    _check_named_hosts(head, "storage", credential, named, errors, warnings)
+
+
+def _check_named_hosts(
+    head: str,
+    role: str,
+    credential: str,
+    named: Iterable[Tuple[str, str]],
+    errors: List[str],
+    warnings: List[str],
+    *,
+    https_only: bool = False,
+    known_hosts: Sequence[str] = _THEIR_HOSTS,
+) -> None:
+    """Every ``(field, URL)`` of ``named`` receives ``credential``, so the operator lists its host.
+
+    Google's and Microsoft's own hosts and a loopback or private address need no entry
+    (:func:`_unlisted_host`). What no entry clears is HARD: text the sink expands later, a
+    ``user:password@`` part, a metadata address. The rest is a warning in ``fluid validate``,
+    which may run without the operator's list, and stops the run.
+    """
+    unlisted: List[str] = []
+    hosts: List[str] = []
+    for field, value in named:
+        if not value or _rendered_at_run(value):
+            continue
+        scheme, _separator, rest = value.partition("://")
+        plain = scheme.lower() == "http"
+        if not re.match(r"(?i)https?://", value) and not re.search(FORBIDDEN_TEXT_PATTERN, value):
+            errors.append(
+                f"{head}: {field} must be an http:// or https:// URL, so that the {role} host it "
+                "names can be checked"
+            )
+            continue
+        host, problem = _destination_host(
+            f"https://{rest}" if plain else value, field, role, credential
+        )
+        if problem:
+            errors.append(f"{head}: {problem}")
+            continue
+        if plain and https_only and not _is_near(host):
+            errors.append(f"{head}: {_not_https(field, role, credential)}")
+            continue
+        theirs = f".{host}".endswith(tuple(f".{h.lstrip('.')}" for h in known_hosts)) and not plain
+        why = None if theirs else _unlisted_host(host)
+        if why is not None:
+            unlisted.append(f"{field} names {host!r}, which {why}")
+            hosts.append(host)
+    if not unlisted:
+        return
+    entries = ",".join(dict.fromkeys([*host_allowlist(), *hosts]))
+    issue = (
+        f"{head}: {'; '.join(dict.fromkeys(unlisted))}. That host would receive {credential}, "
+        "so the run refuses until the operator allows it. If this is intended, add the entry "
+        f'{_OPERATOR_ONLY}; this keeps the ones set here: export {HOST_ALLOWLIST_ENV}="{entries}". '
+        "Leave the port off. A loopback host and a private IP address need no entry"
+    )
+    run_only = _AT_RUN.get()
+    if run_only is None:
+        warnings.append(issue)
+    else:
+        errors.append(issue)
+        run_only.append(issue)
+
+
+#: Settings of a connector that go on top of the worker's own Kafka client settings:
+#: ``IcebergSinkConfig`` puts ``iceberg.kafka.*`` over the worker's properties file, Kafka Connect
+#: the others over its ``consumer.*``, ``producer.*`` and ``admin.*`` (``Worker``; its default
+#: policy, ``All``, allows any key).
+_KAFKA_GROUPS = ("iceberg.kafka.", "consumer.override.", "producer.override.", "admin.override.")
+#: One entry of ``bootstrap.servers`` as Kafka reads it (``Utils.HOST_PORT_PATTERN``).
+_BROKER_RE = re.compile(r"(?:[0-9a-zA-Z\-%._]*://)?(\[[0-9a-fA-F:.]+\]|[0-9a-zA-Z\-_.]+):[0-9]+")
+#: The login modules a contract may bring a login of its own for: Kafka's, Kerberos and AWS's.
+_LOGIN_MODULE_RE = re.compile(
+    r"\s*(?:org\.apache\.kafka\.common\.security\.[\w.]+|com\.sun\.security\.auth\.module\.Krb5LoginModule"
+    r"|software\.amazon\.msk\.auth\.iam\.IAMLoginModule)\s+(?:required|requisite|sufficient|optional)\b"
+)
+#: A login that a config provider of the worker holds whole. The run refuses it by a rule of its
+#: own (``refuse_contract_expressions``), with the reason.
+_PROVIDED_RE = re.compile(r"\$\{[^{}]+\}")
+#: Handlers that send no more than the login they are for: Kafka's own OAuth handler, whose token
+#: endpoint is checked, and AWS's, which signs a request for the broker.
+_KNOWN_HANDLERS = frozenset(
+    {
+        "org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginCallbackHandler",
+        "org.apache.kafka.common.security.oauthbearer.secured.OAuthBearerLoginCallbackHandler",
+        "software.amazon.msk.auth.iam.IAMClientCallbackHandler",
+        "software.amazon.msk.auth.iam.IAMOAuthBearerLoginCallbackHandler",
+    }
+)
+#: Code or a command that handles the login or the broker's certificate.
+_LOGIN_CODE_RE = re.compile(
+    r"sasl\..*\.class|sasl\.kerberos\.kinit\.cmd|ssl\.engine\.factory\.class"
+    r"|ssl\.trustmanager\.algorithm|security\.providers"
+)
+
+
+def _brokers(value: str) -> Optional[List[str]]:
+    """The hosts of a ``bootstrap.servers`` list, or ``None`` for one that cannot be read."""
+    found = [_BROKER_RE.fullmatch(entry.strip()) for entry in value.split(",") if entry.strip()]
+    return [match.group(1) for match in found if match] if found and all(found) else None
+
+
+def sink_map_errors(build: Mapping[str, Any]) -> List[str]:
+    """A Kafka Connect sink's settings must be maps: the checks read nothing else, and the runner
+    would send it."""
+    if str(build.get("engine") or "").strip().lower() != "kafka-connect":
+        return []
+    connect = (build.get("properties") or {}).get("kafka-connect") or {}
+    return [
+        f"sink connector (build {build.get('id', '?')!r}): properties.kafka-connect.{key} must be "
+        "a map of settings"
+        for key in ("sink_connector_config", "iceberg_catalog_overrides")
+        if connect.get(key) and not isinstance(connect[key], Mapping)
+    ]
+
+
+def source_connector_errors(
+    build: Mapping[str, Any],
+    warnings: Optional[List[str]] = None,
+    *,
+    connection: Optional[Mapping[str, Any]] = None,
+) -> List[str]:
+    """What the sink's checks find in the settings a build gives its SOURCE connector.
+
+    The contract writes two of its maps freely: the ``connection`` of a source that forge builds
+    no JDBC or Debezium config for (``kafka_connect.runner._jdbc_config``), and the
+    ``extra_config`` of a Debezium connector on Kafka Connect. A runner passes the ``connection``
+    it runs with and no ``warnings``; a host the operator has yet to list is an error then.
+    """
+    props = build.get("properties") or {}
+    engine = str(build.get("engine") or "").strip().lower()
+    if engine == "kafka-connect":
+        written = (
+            (props.get("source") or {}).get("connection") if connection is None else connection
+        )
+        label = "source.connection"
+    elif engine == "debezium":
+        dbz = props.get("debezium") or {}
+        if (dbz.get("deployment") or {}).get("mode") == "embedded":
+            return []  # Debezium Server: no worker, and it gets no extra_config
+        written, label = dbz.get("extra_config"), "debezium.extra_config"
+    else:
+        return []
+    if not written:
+        return []
+    bid = build.get("id", "?")
+    if not isinstance(written, Mapping):
+        return [f"source connector (build {bid!r}): properties.{label} must be a map of settings"]
+    plan = IcebergSinkPlan(
+        engine="kafka-connect",
+        derives=False,
+        type_key="iceberg.catalog.type",
+        impl_key="iceberg.catalog.catalog-impl",
+        overrides=((label, written),),
+        warehouse_override=(label, None),
+    )
+    errors: List[str] = []
+    unlisted = [] if warnings is None else warnings
+    token = _AT_RUN.set([]) if warnings is None else None
+    try:
+        _check_unpaired_references(bid, {}, plan, errors)
+        _check_pushed_settings(f"source connector (build {bid!r})", plan, (), errors, unlisted, {})
+    finally:
+        if token is not None:
+            _AT_RUN.reset(token)
+    return [_redacted(e) for e in errors]
+
+
+def _check_kafka_login(
+    head: str,
+    maps: Sequence[Tuple[str, Mapping[str, Any]]],
+    errors: List[str],
+    warnings: List[str],
+) -> None:
+    """A broker that a connector's Kafka settings name gets the worker's Kafka login.
+
+    So the operator lists each broker and the token endpoint (:func:`_check_named_hosts`). What
+    weakens the login is HARD: clear text to a broker that is not near, no check of the broker's
+    name, code of the contract's choice, and another mechanism for the worker's login. A contract
+    may bring a login of its own, which a worker whose settings the sink cannot read needs.
+    """
+    credential = "the Kafka Connect worker's Kafka login"
+    effective: Dict[str, str] = {}
+    for _label, mapping in maps:  # in merge order: the last map wins
+        effective.update({str(k): "" if v is None else str(v) for k, v in mapping.items()})
+    named: List[Tuple[str, str]] = []
+    tokens: List[Tuple[str, str]] = []
+    for label, mapping in maps:
+        for key, raw in mapping.items():
+            text = str(key).strip().lower()
+            group = next((g for g in _KAFKA_GROUPS if text.startswith(g)), None)
+            if group is None:
+                continue
+            field, name = f"{label} {key}", text[len(group) :]
+            value = "" if raw is None else str(raw).strip()
+            login = effective.get(f"{group}sasl.jaas.config", "")
+            servers = effective.get(f"{group}bootstrap.servers", "")
+            if any(map(_waits_on_a_template, (value, login, servers))):
+                continue  # the run reads them rendered
+            problem = ""
+            if name in ("bootstrap.servers", "bootstrap.controllers"):
+                brokers = _brokers(value)
+                if brokers is None:
+                    problem = "is not a list of host:port that can be read here"
+                named.extend((field, f"https://{host}") for host in brokers or ())
+            elif name == "sasl.oauthbearer.token.endpoint.url":
+                tokens.append((field, value or "-"))
+            elif name == "security.protocol":
+                near = [_is_near(host) for host in _brokers(servers) or ()]
+                if value.upper() not in ("SASL_SSL", "SSL", "PLAINTEXT") and not (
+                    value.upper() == "SASL_PLAINTEXT" and near and all(near)
+                ):
+                    problem = (
+                        "allows clear text, and only a loopback or private broker that "
+                        f"{group}bootstrap.servers names may be sent a login that way. Use SASL_SSL"
+                    )
+            elif name == "ssl.endpoint.identification.algorithm" and value.lower() != "https":
+                problem = "turns off the check of the broker's name. Remove it"
+            elif _LOGIN_CODE_RE.fullmatch(name) and value not in _KNOWN_HANDLERS:
+                problem = "chooses code that handles the login. Set it on the worker"
+            elif name == "sasl.jaas.config" and not _brings_a_login(value):
+                problem = "names no login module of Kafka, Kerberos or AWS (the value is not shown)"
+            elif name == "sasl.mechanism" and not _brings_a_login(login):
+                problem = (
+                    "changes how the worker's login is sent. Bring a login with "
+                    f"{group}sasl.jaas.config, or remove it"
+                )
+            if problem:
+                errors.append(f"{head}: {field} {problem}. It goes on top of {credential}")
+    _check_named_hosts(head, "Kafka", credential, named, errors, warnings)
+    _check_named_hosts(head, "Kafka", credential, tokens, errors, warnings, https_only=True)
+
+
+def _waits_on_a_template(value: str) -> bool:
+    """Under ``fluid validate``, does ``value`` hold a ``{{ env.* }}`` that the run renders?"""
+    return _AT_RUN.get() is None and bool(ENV_PLACEHOLDER_RE.search(value))
+
+
+def _brings_a_login(jaas: str) -> bool:
+    return bool(_LOGIN_MODULE_RE.match(jaas) or _PROVIDED_RE.fullmatch(jaas.strip()))
 
 
 def _check_inlined_secrets(

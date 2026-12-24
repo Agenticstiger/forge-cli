@@ -453,15 +453,23 @@ class TestTheApplyPathFiltersToo:
         assert events[0]["planner_actions_count"] == 3
         assert events[0]["actions_count"] == 1
 
-    def test_the_apply_path_really_calls_the_filter(self):
-        """Wiring pin — the fix is in native_actions, not only in cli/plan.py."""
-        import inspect
+    def test_the_apply_path_really_calls_the_filter(self, monkeypatch):
+        """Wiring pin: the fix is in native_actions, not only in cli/plan.py."""
+        import logging as _logging
 
         from fluid_build.cli import generate_iac
 
-        assert "_drop_referenced_container_actions(" in inspect.getsource(
-            generate_iac.native_actions
+        planned = list(self._SF_ACTIONS)
+
+        class Native:
+            def plan(self, contract):
+                return planned
+
+        monkeypatch.setattr("fluid_build.cli._common.build_provider", lambda *a, **k: Native())
+        kept = generate_iac.native_actions(
+            self._contract_sf(SHARED), _logging.getLogger("t"), target="snowflake"
         )
+        assert [a["op"] for a in kept] == ["sf.table.ensure"]
 
 
 class TestTheSummaryOnlyClaimsKindsThePlatformMaps:

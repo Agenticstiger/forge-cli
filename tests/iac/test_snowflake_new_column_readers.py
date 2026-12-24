@@ -164,7 +164,11 @@ def _plan(
                 },
             }
         )
-    return {"format_version": "1.2", "resource_changes": changes}
+    return {
+        "format_version": "1.2",
+        "resource_changes": changes,
+        "prior_state": {"values": {"root_module": {}}},
+    }
 
 
 @pytest.fixture
@@ -292,7 +296,7 @@ def test_an_apply_of_a_saved_plan_stops(monkeypatch: pytest.MonkeyPatch, tmp_pat
         module="{}",
         provider="snowflake",
         report=None,
-        target=None,
+        target=argparse.Namespace(place=None),
     )
     record = {"planFile": "plan.tfplan", "sha256": "sha256:" + "0" * 64}
     with pytest.raises(CLIError) as stopped:
@@ -325,6 +329,7 @@ def test_the_plan_preview_says_the_apply_will_stop(monkeypatch, capsys) -> None:
         env={},
         module="{}",
         provider="snowflake",
+        target=argparse.Namespace(place=None),
     )
     runner = engine.runner
     changes, removals = runner.saved_plan_changes(plan), runner.saved_plan_removals(plan)
@@ -926,6 +931,7 @@ def test_one_cause_gives_one_stop(apply, capsys, monkeypatch, enforce) -> None:
         env={},
         module="{}",
         provider="snowflake",
+        target=argparse.Namespace(place=None),
     )
     changes = engine.runner.saved_plan_changes(plan)
     removals = engine.runner.saved_plan_removals(plan)
@@ -951,6 +957,7 @@ def test_both_stops_on_one_plan_are_each_said(apply, capsys, monkeypatch) -> Non
         env={},
         module="{}",
         provider="snowflake",
+        target=argparse.Namespace(place=None),
     )
     changes = engine.runner.saved_plan_changes(plan)
     removals = engine.runner.saved_plan_removals(plan)

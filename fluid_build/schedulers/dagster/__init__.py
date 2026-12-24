@@ -25,11 +25,13 @@ from fluid_build.providers.common.codegen_utils import (
     convert_schedule_to_cron,
     escape_for_docstring,
     py_str_literal,
+    require_gcp_name,
     sanitize_identifier,
     task_edges,
 )
 from fluid_build.schedulers._codegen import (
     dependencies,
+    gcp_project,
     name_of,
     own_name,
     params_of,
@@ -247,7 +249,7 @@ def _generate_resources(provider: Optional[str], config: Dict[str, Any]) -> str:
     provider_lower = (provider or "").lower()
 
     if provider_lower == "gcp":
-        project = py_str_literal(setting(config, "project", "my-project"))
+        project = py_str_literal(gcp_project(config))
         region = py_str_literal(setting(config, "region", "us-central1"))
         return f'''# GCP Resources
 @resource
@@ -312,6 +314,8 @@ def _generate_single_op(
     name = name_of(task_id(task), names)
     action = str(task.get("action") or "")
     params = params_of(task, "dagster")
+    if (provider or "").lower() == "gcp":
+        require_gcp_name(task_id(task), action, params)
     depends_on = dependencies(task)
 
     if depends_on:
@@ -355,7 +359,7 @@ def {name}(context):
 
 def _generate_bq_op(name: str, operation: str, params: Dict[str, Any], ins_def: str) -> str:
     if operation == "create_dataset":
-        dataset_id = str(params.get("dataset_id", "unknown_dataset"))
+        dataset_id = str(params["dataset_id"])
         dataset_literal = py_str_literal(dataset_id)
         return f'''@op({ins_def}required_resource_keys={{"bigquery_client", "gcp_config"}})
 def {name}(context):

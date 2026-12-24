@@ -138,11 +138,11 @@ def _template_names(text: Any) -> List[str]:
 
 def names_a_secret(text: Any) -> bool:
     """``text`` holds an ``{{ env.NAME }}`` placeholder whose name reads as a secret's
-    (:func:`~fluid_build.observability.secret_redactor.is_sensitive_key_name`, the rule that
+    (:func:`~fluid_build.observability.secret_redactor.is_credential_variable_name`, the rule that
     keeps such a placeholder unfilled when a contract is rendered)."""
-    from fluid_build.observability.secret_redactor import is_sensitive_key_name
+    from fluid_build.observability.secret_redactor import is_credential_variable_name
 
-    return any(is_sensitive_key_name(name) for name in _template_names(text))
+    return any(is_credential_variable_name(name) for name in _template_names(text))
 
 
 def _placeholders(text: Any) -> str:

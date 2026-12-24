@@ -206,6 +206,7 @@ report = AthenaOperator(
     query='SELECT 1',
     database='lake',
     output_location='s3://aws-athena-query-results-123456789012-eu-west-1/',
+    result_configuration={'ExpectedBucketOwner': '123456789012'},
     aws_conn_id='aws_default',
     dag=dag,
 )

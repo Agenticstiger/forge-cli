@@ -219,6 +219,7 @@ from ..principals import (
     resolve_principal,
 )
 from ..provider_match import canonical_cloud, is_cloud
+from ..published_texts import all_label_refusals, label_refusals, published_texts
 from ..versions import required_providers
 from . import databricks_alerts as _alerts
 from . import databricks_metrics as _metric_views
@@ -1425,6 +1426,7 @@ def _compile(
 ) -> _Compiled:
     """The whole module for ``contract``, and every refusal, in one pass (``key_lookup``:
     :func:`_rebuild_scripts`)."""
+    contract = published_texts(contract)
     compiled = _Compiled()
     refusals = compiled.refusals
     _refuse_build_hosts(contract, refusals)
@@ -1439,6 +1441,10 @@ def _compile(
     )
     if not exposures and not job_builds:
         return compiled
+    # A job carries the contract's labels too, so they are checked with no expose bound here.
+    # ``fluid validate`` reads it before a variable is filled in, and warns of a placeholder.
+    of_labels = label_refusals if validating else all_label_refusals
+    refusals.extend(of_labels(contract, "databricks", bound=True))
     if _set(contract.get("packaging")):
         refusals.append(_packaging_refusal("the contract"))
 
@@ -3658,6 +3664,25 @@ def managed_objects(
     return tables, list(compiled.jobs)
 
 
+def table_refusal_kinds(contract: Mapping[str, Any], expose_id: str) -> List[str]:
+    """The kind of each refusal ``fluid apply`` makes of the expose's table, once each, and none
+    for an expose that has no Databricks table. :func:`managed_objects` leaves a refused table
+    out, so a caller that misses one asks here why. The kind only: a refusal's message repeats
+    contract values, resolved ones included. A refusal of anything else (no SQL warehouse in the
+    environment, say) is not this expose's."""
+    exposures = [
+        (index, exposure)
+        for index, exposure in enumerate(contract.get("exposes") or [])
+        if isinstance(exposure, Mapping)
+        and exposure.get("exposeId") == expose_id
+        and is_cloud(exposure.get("binding") or {}, "databricks")
+    ]
+    builds = [b for b in contract.get("builds") or [] if isinstance(b, Mapping)]
+    compiled = _Compiled()
+    _resolve_tables(compiled, exposures, contract, validating=True, builds=builds)
+    return list(dict.fromkeys(exc.kind for exc in compiled.refusals))
+
+
 def managed_alerts(
     contract: Mapping[str, Any], env: Optional[Mapping[str, str]] = None
 ) -> List[_alerts.OwnerAlert]:
@@ -3677,6 +3702,7 @@ __all__ = [
     "managed_alerts",
     "managed_objects",
     "normalize_column_type",
+    "table_refusal_kinds",
     "validate_databricks_binding",
 ]
 

@@ -170,6 +170,19 @@ def principal_map(binding: Mapping[str, Any]) -> Optional[PrincipalMap]:
     return out
 
 
+def maps_to_nobody(
+    raw: Any, mapping: Optional[PrincipalMap], *, fallback: Optional[str] = None
+) -> bool:
+    """Whether ``mapping`` gives logical principal ``raw`` no identity on this cloud (``[]``), so
+    that a grant to it writes nothing. ``fallback`` is :func:`resolve_principal`'s."""
+    if mapping is None:
+        return False
+    identities = mapping.get(logical_key(raw))
+    if identities is None and fallback is not None:
+        identities = mapping.get(logical_key(fallback))
+    return identities == ()
+
+
 def _reserved_tld(identity: str) -> Optional[str]:
     """The reserved top-level domain ``identity`` ends in, if any."""
     _, _, member = identity.partition(":")
@@ -524,6 +537,7 @@ __all__ = [
     "gcp_grants",
     "grant_key",
     "logical_key",
+    "maps_to_nobody",
     "member_grant",
     "principal_map",
     "resolve_principal",

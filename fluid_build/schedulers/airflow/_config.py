@@ -10,7 +10,18 @@ renderer refuses a task that needs it; no placeholder is ever written into a DAG
 """
 
 import os
-from typing import Any, Dict
+from typing import Any, Dict, Optional
+
+
+def _project_of_the_exposes(contract: Dict[str, Any]) -> Optional[str]:
+    """The project that the exposes on GCP name, if they name one and the same."""
+    from fluid_build.iac.provider_match import is_cloud
+
+    bindings = [e.get("binding") for e in contract.get("exposes") or [] if isinstance(e, dict)]
+    places = [binding.get("location") for binding in bindings if is_cloud(binding, "gcp")]
+    found = {str(p["project"]) for p in places if isinstance(p, dict) and p.get("project")}
+    [project] = found if len(found) == 1 else [None]
+    return None if project is None or "{{" in project else project
 
 
 def resolve_provider_config(provider: str, contract: Dict[str, Any]) -> Dict[str, Any]:
@@ -28,8 +39,12 @@ def resolve_provider_config(provider: str, contract: Dict[str, Any]) -> Dict[str
             )
             config = {"project": project, "region": region}
         except ValueError:
-            # No project anywhere: leave it out. A task that needs one is refused.
-            config = {"region": metadata.get("gcp_region") or "us-central1"}
+            # No setting names a project. The one the contract's exposes are in, if they agree;
+            # else leave it out, and a task that needs one is refused.
+            config = {
+                "region": metadata.get("gcp_region") or "us-central1",
+                "project": _project_of_the_exposes(contract),
+            }
     elif provider == "aws":
         config = {
             "region": metadata.get("aws_region")

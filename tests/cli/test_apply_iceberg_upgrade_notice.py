@@ -149,6 +149,7 @@ def test_the_review_prints_the_notice_before_the_data_loss_gate(
         workdir=".",
         env={},
         module=None,
+        target=SimpleNamespace(place=None),
     )
     changes = {"add": 1, "change": 0, "remove": 1}
     removals = [(f"snowflake_table.{KEY}", "snowflake_table")]

@@ -275,6 +275,13 @@ def _holds_ref(node: Any) -> bool:
     return False
 
 
+def has_conditions(entry: Mapping[str, Any]) -> bool:
+    """Whether an ``accessPolicy.grants[]`` entry holds only under ``conditions``: absent, null
+    and an empty mapping are none, and any other value is one, whether it can be read or not."""
+    conditions = entry.get("conditions")
+    return conditions is not None and not (isinstance(conditions, Mapping) and not conditions)
+
+
 def _read_grantees(expose: Mapping[str, Any], contract: Mapping[str, Any]) -> FrozenSet[str]:
     """The principal of each unconditional read grant of ``accessPolicy`` covering ``expose``."""
     if not isinstance(contract, Mapping):
@@ -304,8 +311,7 @@ def _read_grantees(expose: Mapping[str, Any], contract: Mapping[str, Any]) -> Fr
             continue
         if not EVERY_ROW_VERBS & _verbs(entry.get("permissions")):
             continue
-        conditions = entry.get("conditions")
-        if conditions is not None and not (isinstance(conditions, Mapping) and not conditions):
+        if has_conditions(entry):
             continue
         # A scope this cannot read covers no expose, so its principal reads only the rows
         # a filter lets through; ``""`` used to read as every expose here.
@@ -368,6 +374,7 @@ __all__ = [
     "every_row_readers",
     "identity_key",
     "grant_resources",
+    "has_conditions",
     "logical_key",
     "parse_grant_scope",
     "read_grant_scope",

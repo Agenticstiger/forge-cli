@@ -1524,17 +1524,14 @@ def _with_secret(place: str) -> Dict[str, Any]:
     return contract
 
 
-@pytest.mark.parametrize(
-    "place",
-    [
-        "description",
-        "ai-instructions",
-        "table synonym",
-        "column synonym",
-        "dimension description",
-        "metric description",
-    ],
-)
+@pytest.mark.parametrize("place", ["ai-instructions", "table synonym", "column synonym"])
+def test_a_secret_of_the_contract_is_refused_in_a_label_that_a_view_shows(place: str) -> None:
+    with pytest.raises(UnsupportedBindingError, match="holds a credential") as refused:
+        _module(_with_secret(place))
+    assert _SECRET not in f"{refused.value} {refused.value.remediation}"
+
+
+@pytest.mark.parametrize("place", ["description", "dimension description", "metric description"])
 def test_a_secret_of_the_contract_is_masked_in_the_text_of_a_view(place: str) -> None:
     contract = _with_secret(place)
     resources = _module(contract)

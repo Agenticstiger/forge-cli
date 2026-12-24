@@ -25,6 +25,7 @@ from fluid_build.build_runners.dbt.profiles import (
     _build_generated_dbt_profile,
     _create_temp_dbt_profiles_dir,
 )
+from fluid_build.observability.secret_redactor import is_credential_variable_name
 from fluid_build.util.env_templates import EnvTemplateError
 
 pytestmark = pytest.mark.unit
@@ -50,7 +51,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in list(os.environ):
         if name.startswith(
             ("DATABRICKS_", "REDSHIFT_", "PG", "DBT_", "AWS_", "DBX_")
-        ) or profiles._is_credential_name(name):
+        ) or is_credential_variable_name(name):
             monkeypatch.delenv(name, raising=False)
 
 

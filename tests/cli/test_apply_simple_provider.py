@@ -476,3 +476,24 @@ class TestFluidApply:
         contract = _contract([_expose("events_out", "kafka")])
         assert _apply(copy.deepcopy(contract), "--provider", "local") == 0
         assert _landed(workspace) == []
+
+
+class TestARemovedProviderThatIsNotTheChosenOne:
+    def test_it_is_refused_by_name_and_not_handed_to_the_chosen_one(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The last expose chooses snowflake; the gcp one, which the policy removed, would
+        # otherwise land as that provider's placeholder file.
+        from fluid_build import providers as registry
+
+        registry.discover_providers(LOG)
+        monkeypatch.setenv("FLUID_PLUGINS_BLOCKLIST", "gcp")
+        monkeypatch.delitem(registry.PROVIDERS, "gcp", raising=False)
+        monkeypatch.setattr(registry, "POLICY_BLOCKED", {"gcp"})
+        contract = _contract([_expose("a", "gcp"), _expose("b", "snowflake")])
+
+        with pytest.raises(CLIError) as exc:
+            _simple_apply_provider(contract, LOG)
+
+        assert exc.value.event == "apply_platform_unsupported"
+        assert "gcp (blocked by FLUID_PLUGINS_ALLOWLIST/BLOCKLIST)" in exc.value.context["error"]

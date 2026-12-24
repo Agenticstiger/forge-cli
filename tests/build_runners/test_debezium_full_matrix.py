@@ -403,6 +403,7 @@ class TestKafkaConnectMode:
 # ── Debezium Server (embedded) ─────────────────────────────────────────
 
 
+@pytest.mark.usefixtures("listed_catalogs")
 class TestDebeziumServerEmbedded:
     def test_config_generated_when_binary_missing(self, tmp_path: Path):
         contract = _base_contract(
@@ -596,6 +597,7 @@ class TestResolveServerBinary:
         assert resolve_server_binary("x; rm -rf /") is None
 
 
+@pytest.mark.usefixtures("listed_catalogs")
 class TestEmbeddedBinaryNotExecuted:
     """Integration: a malicious ``server_binary`` must be rejected BEFORE any
     subprocess is spawned (fail-closed)."""

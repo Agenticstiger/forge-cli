@@ -146,11 +146,51 @@ _SECRET_WORDS = frozenset(
     {"key", "pass", "passphrase", "passwd", "password", "passwords", "pwd", "secret", "token"}
 )
 #: The name of a thing in AWS, whole: a secret's own name says ``secret:``, as a credential would.
-_ARN = re.compile(r"arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:[0-9]*:[^\s:]+(?::[\w/.*+=@-]+)*")
+_ARN = re.compile(r"arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:[0-9]*:[\w/.*+@-]+(?::[\w/.*+@-]+)*")
 #: The last word of a key that names a person or a body, though it begins like ``auth``.
 _PARTY_WORDS = frozenset({"author", "authority", "authors"})
 #: Keys that hold the value of the block they are in (``password: {value: ...}``).
 _VALUE_KEYS = frozenset({"default", "literal", "text", "value"})
+#: The same where the member may as well say something else about it: ``password: {raw: ...}``, and
+#: ``password: {prod: ..., test: ...}``, one for each place.
+_ONE_KEYS = frozenset(
+    {"cleartext", "content", "current", "data", "plain", "plaintext", "previous", "primary"}
+    | {"raw", "secondary", "dev", "prod", "production", "qa", "staging", "test"}
+)
+#: The last word of a mapping of several (``passwords: {admin: ...}``), and whether each member is
+#: one. A member of the others is one when no ordinary word looks like it: ``tokens: {model: ...}``.
+_SEVERAL = {word: True for word in ("passphrases", "passwds", "passwords", "pwds")}
+_SEVERAL |= {word: False for word in ("apikeys", "keys", "secrets", "tokens")}
+#: What a member of such a mapping is called when it says something about them all.
+_ABOUT_ALL = frozenset(
+    {
+        "alg",
+        "algorithm",
+        "count",
+        "engine",
+        "enabled",
+        "expiry",
+        "field",
+        "file",
+        "format",
+        "length",
+        "lifetime",
+    }
+    | {"limit", "manager", "max", "min", "model", "mount", "name", "namespace", "owner", "path"}
+    | {"policy", "prefix", "project", "provider", "ref", "rotation", "scope", "source", "store"}
+    | {"ttl", "type", "unit", "url", "vault", "version"}
+)
+#: An entry that names what its value is: ``{name: DB_PASSWORD, value: ...}``.
+_ENTRY_NAMES = frozenset({"key", "name", "variable"})
+_ENTRY_VALUES = frozenset({"val", "value", "values"})
+#: The key a value found in such a mapping or entry is read under.
+_HELD = "secret"
+#: What no person, body or provider is called (``author: Zq8vN2mK4pL7wR1t``).
+_RANDOM = re.compile(r"(?=\D*\d)(?=[^a-z]*[a-z])(?=[^A-Z]*[A-Z])[A-Za-z0-9_+=-]{12,}")
+#: Words in small letters and small numbers, joined: a name as often as a credential.
+_WORDS = re.compile(r"[a-z]+(?:[-_ ./](?:[a-z]+|\d{1,3}))*")
+#: Where a secret is kept, as an address: ``vault://kv/garden``.
+_ADDRESS = re.compile(r"[a-z][a-z0-9+.-]*://[^@?\s]+")
 
 
 def mask_published(value: _T) -> _T:
@@ -160,18 +200,41 @@ def mask_published(value: _T) -> _T:
     wherever else it stands. A placeholder stays, and so does the text around one unless that holds
     a credential itself. A key that says where a secret is kept, or which mode of authentication
     is used, keeps its value. ``value`` itself is returned when there is nothing to mask."""
-    from fluid_build.observability.secret_redactor import collect_secret_values, redact_secret_text
-
     judged = _map_strings(value, lambda _key, text: _PLACEHOLDER.sub(_STAND_IN, text))
-    held = _map_strings(judged, lambda key, text: text if _is_secret_text(key, text) else "")
-    secrets = collect_secret_values(held)
+    secrets = contract_secrets(judged)
 
     @functools.lru_cache(maxsize=None)  # for this call: a contract repeats most of its texts
     def mask(text: str) -> str:
-        return redact_secret_text(text, extra_secrets=secrets)
+        return mask_record_text(text, secrets)
 
     masked = _published(value, _walk(judged, mask), mask, None)
     return value if masked == value else masked  # type: ignore[no-any-return]
+
+
+def mask_record_text(text: str, secrets: Tuple[str, ...]) -> str:
+    """``text`` of a published record with its credentials masked: the contract's own ``secrets``,
+    and one this process knows only from 6 characters on. ``AWS_SECRET_ACCESS_KEY=test`` of an
+    emulator is a word of ordinary text, and masking it would write another record on each
+    machine."""
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    return redact_secret_text(text, extra_secrets=secrets, short_values=False)
+
+
+def contract_secrets(contract: Any) -> Tuple[str, ...]:
+    """The values ``contract`` holds under a credential's key, less its placeholders."""
+    from fluid_build.observability.secret_redactor import collect_secret_values
+
+    held: List[str] = []
+
+    def keep(key: Optional[str], text: str) -> str:
+        judged = _PLACEHOLDER.sub(_STAND_IN, text)
+        if _is_secret_text(key, judged):
+            held.append(judged)
+        return text
+
+    _map_strings(contract, keep)
+    return collect_secret_values({"password": held})
 
 
 def _map_strings(value: Any, change: Callable[[Optional[str], str], str], key: Any = None) -> Any:
@@ -179,21 +242,123 @@ def _map_strings(value: Any, change: Callable[[Optional[str], str], str], key: A
     if isinstance(value, str):
         return change(key if isinstance(key, str) else None, value)
     if isinstance(value, dict):
-        return {name: _map_strings(item, change, name) for name, item in value.items()}
+        return {
+            name: _map_strings(item, change, _key_of(key, name, value))
+            for name, item in value.items()
+        }
     if isinstance(value, (list, tuple)):
         return type(value)(_map_strings(item, change, key) for item in value)
     return value
 
 
+def _key_of(key: Optional[str], name: Any, block: Any) -> Optional[str]:
+    """The key ``block[name]`` is read under, ``block`` being under ``key``: its own name, unless
+    the key above it (``passwords: {admin: ...}``) or the name beside it (``{key: DB_PASSWORD,
+    value: ...}``) says that it is a credential."""
+    own, item = name if isinstance(name, str) else None, block[name]
+    if own is not None and own.lower() in _ENTRY_VALUES and _says_credential(block, item):
+        return _HELD
+    if _holds_secret(key):
+        if own in _VALUE_KEYS or (
+            _last_word(key) not in _SEVERAL and own in _ONE_KEYS and _may_be_held(item)
+        ):
+            return _HELD
+        if _last_word(key) not in _SEVERAL:
+            return _HELD if _is_random(own, item) else own
+    if own is None or not _is_several(key):
+        return own
+    every = _SEVERAL[_last_word(key)]
+    if own.lower() in _ABOUT_ALL and isinstance(item, (str, int, float)):
+        # ``passwords: {source: ..., target: ...}`` holds two, whatever ``source`` says elsewhere.
+        told = every and not isinstance(item, (int, float)) and not _is_word(item)
+        return _HELD if _is_random(own, item) or (told and _may_be_held(item)) else own
+    if own.lower() in _ABOUT_ALL or _is_credential_key(own) or _is_reference(own):
+        return own
+    if isinstance(item, (dict, list, tuple)):
+        return key  # ``passwords: {prod: {admin: ...}}``
+    if isinstance(item, (int, float)):
+        return _HELD if every else own  # a number among tokens counts them
+    return _HELD if _may_be_held(item) and (every or not _is_word(item)) else own
+
+
+def _says_credential(block: Any, item: Any) -> bool:
+    """Whether an entry says that its value, ``item``, is a credential."""
+    for other, called in block.items():
+        if not (isinstance(other, str) and other.lower() in _ENTRY_NAMES):
+            continue
+        if isinstance(called, str) and (
+            _holds_secret(called)
+            or _is_several(called)
+            or (_is_random(None, item) and _is_held_back(called))
+        ):
+            # ``{key: token, value: event_date}`` names a column as often.
+            column = other.lower() == "key" and called.lower() in ("key", "secret", "token")
+            if not (column and _is_word(item)):
+                return True
+    return False
+
+
+def _is_held_back(called: str) -> bool:
+    """Whether ``called`` is the name of a variable that holds a credential, as such an entry
+    writes one: ``{name: FLUID_ENCRYPTION_KEY, value: ...}``. Not ``SECRET_NAME``. A name
+    such as ``S3_KEY`` is one as well, so only a value that looks random is masked by it."""
+    from fluid_build.observability.secret_redactor import is_credential_variable_name
+
+    written_so = re.fullmatch(r"[A-Z][A-Z0-9_]*", called) is not None
+    return written_so and not _names_a_thing(called) and is_credential_variable_name(called)
+
+
+def _is_several(key: Optional[str]) -> bool:
+    """Whether ``key`` names several credentials: ``passwords``, ``api_keys``."""
+    return _last_word(key) in _SEVERAL and (
+        _is_credential_key(key) or _is_credential_key(str(key)[:-1])
+    )
+
+
+def _is_reference(own: str) -> bool:
+    """``secretRef``, ``valueFrom``: what is under it says where the credential is."""
+    return _last_word(own) in ("from", "ref", "refs")
+
+
+def _is_random(own: Any, item: Any) -> bool:
+    """Whether ``item`` is nothing anyone calls a thing, and ``own`` does not say that it is a name."""
+    if not isinstance(item, str) or _RANDOM.fullmatch(item) is None:
+        return False
+    if not isinstance(own, str):
+        return True
+    return not _names_a_thing(own) and own.lower() not in ("id", "key", "name", "path")
+
+
+def _is_word(item: Any) -> bool:
+    return isinstance(item, str) and _WORDS.fullmatch(item) is not None
+
+
+def _may_be_held(item: Any) -> bool:
+    """Whether ``item`` in a mapping of credentials can be one: no flag, short number or address."""
+    from fluid_build.observability.secret_redactor import collect_secret_values
+
+    if not isinstance(item, str):
+        return True
+    if _ADDRESS.fullmatch(item) or _ARN.fullmatch(item):
+        return False
+    long_number = item.isdigit() and len(item) >= 4
+    return "{{" in item or long_number or bool(collect_secret_values({"password": item}))
+
+
 def _is_secret_text(key: Optional[str], text: str) -> bool:
     """Whether ``text`` is a credential for its ``key``, and so one wherever else it stands."""
-    from fluid_build.observability.secret_redactor import is_auth_mode_key_name
+    from fluid_build.observability import secret_redactor as redactor
 
     if text == _STAND_IN or _refers(key, text):
         return False
-    if _is_credential_field(key, text) or _last_word(key) == "authentication":
-        return True
-    return is_auth_mode_key_name(key) and _last_word(key) not in _PARTY_WORDS
+    if _last_word(key) in _PARTY_WORDS | {"provider"} and _RANDOM.fullmatch(text):
+        return redactor._is_sensitive_key(key)
+    if redactor.is_auth_mode_key_name(key or ""):
+        return _last_word(key) not in _PARTY_WORDS and not redactor.is_auth_mode_word(text)
+    # Not under a bare ``key``, which holds an identifier as often.
+    return redactor._is_secret_holding_key(key) and (
+        _is_credential_field(key, text) or _last_word(key) == "authentication"
+    )
 
 
 def _refers(key: Optional[str], text: str) -> bool:
@@ -214,13 +379,8 @@ def _published(value: Any, masked: Any, mask: Mask, key: Optional[str]) -> Any:
     if isinstance(value, dict) and isinstance(masked, dict):
         # Masking keeps the entries and their order, and may change a key.
         out = {}
-        # ``{name: DB_PASSWORD, value: ...}``, as a list of variables is written.
-        entry = value.get("name") if _holds_secret(value.get("name")) else None
         for (name, item), (shown, hidden) in zip(value.items(), masked.items(), strict=True):
-            inner = key if name in _VALUE_KEYS and _holds_secret(key) else name
-            if name == "value" and entry:
-                inner = entry
-            out[shown] = _published(item, hidden, mask, inner if isinstance(inner, str) else None)
+            out[shown] = _published(item, hidden, mask, _key_of(key, name, value))
         return out
     if isinstance(value, (list, tuple)) and isinstance(masked, (list, tuple)):
         return type(value)(_published(v, m, mask, key) for v, m in zip(value, masked, strict=True))
@@ -240,7 +400,12 @@ def _published(value: Any, masked: Any, mask: Mask, key: Optional[str]) -> Any:
 
 
 def _last_word(key: Any) -> str:
-    words = _KEY_WORDS.findall(key) if isinstance(key, str) else []
+    return _last_word_of(key) if isinstance(key, str) else ""
+
+
+@functools.lru_cache(maxsize=4096)
+def _last_word_of(key: str) -> str:
+    words = _KEY_WORDS.findall(key)
     return words[-1].lower() if words else ""
 
 
@@ -425,8 +590,12 @@ def _is_credential_field(key: Any, value: Any) -> bool:
 
 def _is_credential_key(key: Any) -> bool:
     """Whether ``key`` names a credential rather than a thing, a mode or a location."""
-    if not isinstance(key, str):
-        return False
+    # A mapping stands where a name is expected in some documents, and no cache takes one.
+    return isinstance(key, str) and _is_credential_name(key)
+
+
+@functools.lru_cache(maxsize=4096)
+def _is_credential_name(key: str) -> bool:
     if key in _IDENTITY_NAMES or key in _KIND_NAME_FIELDS or key in _POINTER_NAMES:
         return False
     from fluid_build.observability import secret_redactor as redactor

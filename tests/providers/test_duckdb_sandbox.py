@@ -37,6 +37,7 @@ from fluid_build.providers._duckdb_sandbox import (  # noqa: E402
     secure_duckdb_connect,
 )
 from tests._growth_support import assert_linear_growth  # noqa: E402
+from tests._infrastructure.live_needs import extension_missing
 
 SECRET = "TOP-SECRET-VALUE-0451"  # pragma: allowlist secret
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -719,7 +720,7 @@ def test_a_sqlite_source_outside_the_allowed_directories_is_refused(layout, monk
         probe.execute("INSTALL sqlite; LOAD sqlite")
         probe.close()
     except duckdb.Error:
-        pytest.skip("the sqlite extension is not installable here (offline)")
+        raise extension_missing("the sqlite extension is not installable here (offline)")
 
     def contract_for(db: Path, out: Path) -> Dict[str, Any]:
         contract = _acquisition_contract("unused", out)
@@ -776,7 +777,7 @@ def test_a_url_is_refused_even_with_its_extension_loaded():
     try:
         con = secure_duckdb_connect(allow=DuckDBAllowlist.none(), extensions=["httpfs"])
     except duckdb.Error:
-        pytest.skip("httpfs is not installable here (offline)")
+        raise extension_missing("httpfs is not installable here (offline)")
     with pytest.raises(duckdb.PermissionException):
         con.execute("SELECT * FROM read_csv('https://example.invalid/x.csv')")
     with pytest.raises(duckdb.PermissionException):
@@ -1524,9 +1525,7 @@ def _with_extension(name: str) -> Any:
     try:
         return secure_duckdb_connect(allow=DuckDBAllowlist.none(), extensions=[name])
     except duckdb.Error as exc:
-        raise pytest.skip.Exception(
-            f"the {name} extension is not installable here (offline)"
-        ) from exc
+        raise extension_missing(f"the {name} extension is not installable here (offline)") from exc
 
 
 _DUCKDB_2 = sandbox.duckdb_version(duckdb) >= (2, 0, 0)
@@ -1537,7 +1536,7 @@ def _seed_sqlite(db: Path) -> None:
     try:
         seed.execute("INSTALL sqlite; LOAD sqlite")
     except duckdb.Error:
-        pytest.skip("the sqlite extension is not installable here (offline)")
+        raise extension_missing("the sqlite extension is not installable here (offline)")
     seed.execute(f"ATTACH '{db}' AS s (TYPE sqlite)")
     seed.execute(f"CREATE TABLE s.t AS SELECT '{SECRET}' AS v")
     seed.close()
@@ -1575,7 +1574,7 @@ def test_from_duckdb_2_a_loaded_sqlite_scanner_is_bounded_by_the_allowlist(tmp_p
             allow=DuckDBAllowlist.none().with_dirs(inside), extensions=["sqlite"]
         )
     except duckdb.Error as exc:
-        raise pytest.skip.Exception("the sqlite extension is not installable here") from exc
+        raise extension_missing("the sqlite extension is not installable here") from exc
     assert con.execute(f"SELECT v FROM sqlite_scan('{inside}/x.sqlite', 't')").fetchall() == [
         (SECRET,)
     ]

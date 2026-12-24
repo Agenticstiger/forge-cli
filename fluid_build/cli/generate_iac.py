@@ -41,6 +41,7 @@ from fluid_build.iac.placement import check_module_placement
 from fluid_build.iac.provider_match import canonical_cloud, first_bound_cloud
 from fluid_build.iac.registry import iac_plugin_unavailable_reason
 from fluid_build.iac.source import contract_source, source_contract_file
+from fluid_build.iac.unfilled_names import refuse_unfilled_names
 from fluid_build.util.excerpt import excerpt
 
 from ._common import CLIError, load_contract_with_overlay, resolve_env_templates_in_contract
@@ -138,6 +139,7 @@ def run(args, logger: logging.Logger) -> int:
         from fluid_build.cli.plan import refuse_profile_bindings
 
         refuse_profile_bindings(contract)
+        refuse_unfilled_names(contract)
         # Packaging-modes PR1 (RFC-packaging-modes.md): resolve the packaging
         # block at the entry point. Read-only for now — the resolution is
         # computed (so an invalid `packaging` block fails fast with a typed
@@ -165,10 +167,16 @@ def run(args, logger: logging.Logger) -> int:
             removed = plugin_removed(plugin, contract, actions)
             moved = plugin_moved(plugin, contract, actions)
             notices = _module_notices(plugin, contract)
+            providers = dict(required_providers_for(plugin, contract))  # the plugin keeps its own
+            # What ``fluid apply`` asks the cloud before it runs the module, a module that is
+            # applied without it has to ask itself.
+            checks = getattr(plugin, "standalone_module_checks", None)
+            if callable(checks):
+                checks(contract, resources, data, providers)
         count = sum(len(items) for items in resources.values())
         provider_cfg = provider_config(plugin, contract)
         document = assemble_tofu_document(
-            required_providers=required_providers_for(plugin, contract),
+            required_providers=providers,
             resources=resources,
             data=data,
             removed=removed,
@@ -468,17 +476,46 @@ def native_actions(
     it unset and resolves the account as before.
 
     ``target`` is the cloud the module is for (the IaC plugin's name). The first expose's
-    provider plans whatever ``--provider`` names, so on a multi-cloud contract one cloud's
-    planner may fail while another cloud's module is asked for. That module takes nothing
-    from its plan, so the failure stops only a run for the planner's cloud, or one that names
-    no target.
+    provider plans on every contract, as before; its failure stops only a run for its own cloud,
+    or one that names none. When that expose is on another platform, the cloud asked for plans
+    as well, and the module gets its actions, such as a Snowflake task.
     """
+    asked = _asked_beside_the_first(contract, target)
+    if asked is None:
+        return _planned_actions(contract, logger, offline, target)
+    # Offline: these actions reach no module, so its account is not looked up for them.
+    _planned_actions(contract, logger, True, target)
+    return _planned_actions(contract, logger, offline, target, asked)
+
+
+def _asked_beside_the_first(
+    contract, target: Optional[str]
+) -> Optional[tuple[str, Dict[str, Any]]]:
+    """``(target, location)`` of the first expose on ``target`` when the contract's first expose
+    is on another platform, else ``None``."""
+    if target not in _PLANNED_CLOUDS or first_bound_cloud(contract) == target:
+        return None
+    for expose in contract.get("exposes") or []:
+        binding = expose.get("binding") if isinstance(expose, dict) else None
+        if provider_match.is_cloud(binding, target):
+            return target, binding.get("location") or {}
+    return None
+
+
+def _planned_actions(
+    contract,
+    logger: logging.Logger,
+    offline: bool,
+    target: Optional[str],
+    asked: Optional[tuple[str, Dict[str, Any]]] = None,
+) -> list:
+    """:func:`native_actions` with ``asked``, a ``(provider, location)``, or the first expose's."""
     provider = None  # until the contract's provider is read
     planning = False
     try:
         from ._common import build_provider, resolve_provider_from_contract
 
-        name, loc = resolve_provider_from_contract(contract)
+        name, loc = asked or resolve_provider_from_contract(contract)
         # The provider name as ``build_provider`` resolves it.
         provider = (name or os.getenv("FLUID_PROVIDER") or "").strip().lower().replace("-", "_")
         if canonical_cloud(provider) in ("aws", "gcp"):

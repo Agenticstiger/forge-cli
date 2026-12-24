@@ -82,7 +82,8 @@ def held(tofu, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
                     "change": {"actions": ["delete"], "before": {}, "after": None},
                 }
                 for address in gone
-            ]
+            ],
+            "prior_state": {"values": {"root_module": {}}},
         }
         events = [
             {

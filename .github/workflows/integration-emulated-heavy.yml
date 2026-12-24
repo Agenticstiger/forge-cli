@@ -476,7 +476,8 @@ jobs:
           python scripts/ci/assert_lane_coverage.py lakekeeper.xml \
             --require "Lakekeeper + Kafka Connect=tests/integration/test_lakekeeper_kafka_connect_live.py" \
             --require "Lakekeeper OAuth2 (Keycloak) catalogAuth=tests/integration/test_lakekeeper_oauth_live.py" \
-            --require "Local Iceberg publish=tests/integration/test_local_iceberg_lakekeeper_live.py"
+            --require "Local Iceberg publish=tests/integration/test_local_iceberg_lakekeeper_live.py" \
+            --no-skips tests/integration/test_lakekeeper_oauth_live.py
 
       # Saved whether or not the tests passed: the download does not depend on
       # them. Only a verified install is saved; the test's one-shot writes the

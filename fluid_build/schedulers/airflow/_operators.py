@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Set, Tuple
 from fluid_build.providers._sql_safety import validate_ident, validate_sql_type_name
 from fluid_build.providers.common.codegen_utils import (
     _stringify_keys,
+    first_set,
     json_literal,
     py_str_literal,
 )
@@ -260,14 +261,9 @@ class TaskContext:
 
 
 def _need(ctx: TaskContext, what: str, *values: Any) -> Any:
-    """The first of ``values`` that is set, or a refusal: a made-up name or id is never written."""
-    for value in values:
-        if value not in (None, "", [], {}):
-            return value
-    raise ValueError(
-        f"task {ctx.task_id!r} ({ctx.action}): {what} is not set. Set it in the task's params "
-        "or the provider settings; the renderer does not invent one."
-    )
+    """The first of ``values`` that is set, or a refusal (:func:`first_set`)."""
+    where = "the task's params or the provider settings"
+    return first_set(ctx.task_id, ctx.action, what, *values, where=where)
 
 
 def _data(value: Any) -> str:
@@ -595,14 +591,20 @@ def _aws_operator(ctx: TaskContext) -> Emitted:
             ],
         )
     if service == "athena":
-        # The account-scoped bucket is the one Athena creates for a workgroup
-        # that sets no result location of its own.
+        # Neither forge nor a query creates the default bucket, and its name follows from
+        # the account id, so the query fails unless that account owns it. A location the
+        # contract sets may rightly be in another account's bucket.
+        own = params.get("output_location") or params.get("outputLocation")
         output = _need(
             ctx,
             "params.output_location (or the account id, for the default results bucket)",
-            params.get("output_location"),
-            params.get("outputLocation"),
+            own,
             f"s3://aws-athena-query-results-{account_id}-{region}/" if account_id else None,
+        )
+        owner = (
+            []
+            if own
+            else [("result_configuration", _data({"ExpectedBucketOwner": str(account_id)}))]
         )
         return _op(
             ctx,
@@ -611,6 +613,7 @@ def _aws_operator(ctx: TaskContext) -> Emitted:
                 ("query", py_str_literal(_need(ctx, "params.query", params.get("query")))),
                 ("database", py_str_literal(params.get("database", "default"))),
                 ("output_location", py_str_literal(output)),
+                *owner,
                 ("aws_conn_id", "'aws_default'"),
             ],
         )

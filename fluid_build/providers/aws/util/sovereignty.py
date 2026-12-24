@@ -217,7 +217,7 @@ class SovereigntyValidator:
 
         A non-boolean ``dataResidency`` is not schema-valid, but two such shapes
         exist in the wild — a list (this module's own former docstring and a
-        stale fixture) and a dict (what ``cli/init_scan.py`` emits). They are
+        stale fixture) and a dict (what an earlier ``fluid import`` wrote). They are
         read **only as a fallback when ``allowedRegions`` is absent**, never
         merged into it.
 
@@ -238,7 +238,7 @@ class SovereigntyValidator:
         if isinstance(legacy, (list, tuple, set)):
             regions = [str(r) for r in legacy]
         elif isinstance(legacy, dict):
-            # ``{"allowedRegions": [...]}`` — the init_scan shape. Reading it as
+            # ``{"allowedRegions": [...]}``: the earlier import shape. Reading it as
             # a plain container tested the dict's KEYS, so a legitimate region
             # was refused and the tag value came out as the literal string
             # "allowedRegions".

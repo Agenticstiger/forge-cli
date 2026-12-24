@@ -103,6 +103,16 @@ def _cli_error_text(exc: CLIError) -> str:
     return str(context.get("error") or context.get("detail") or context.get("message") or exc.event)
 
 
+def _owner_refusal(exc: CLIError, state: Optional[str] = None) -> Optional[StateDriftReport]:
+    """The report for a stop of ``_apply_state_owner``: whose the state is and the ways on, which
+    hold commands with full paths, so all of it and not its tail. ``None`` for any other error."""
+    from ._apply_state_owner import EVENTS
+
+    if exc.event not in EVENTS:
+        return None
+    return _error(" ".join([_cli_error_text(exc), *exc.suggestions]), state, limit=4000)
+
+
 def _local_state_present(workdir: Path) -> bool:
     """Has an apply left local state in ``workdir``?
 
@@ -225,8 +235,11 @@ def _check(contract: Mapping[str, Any], args: Any, logger: logging.Logger) -> St
     try:
         target = resolve_state_target(args, resolved, provider)
     except CLIError as exc:
+        stopped = _owner_refusal(exc)
+        if stopped is not None:
+            return stopped
         if exc.event == "apply_state_in_start_folder":
-            # A move command with two long paths: the whole of it, not its tail.
+            # A move command with two long paths: all of it, not its tail.
             return _error(_cli_error_text(exc), limit=2000)
         what = (
             "the state encryption setting"
@@ -283,6 +296,7 @@ def _plan_and_classify(
         read_target,
         recorded_legacy_backend,
     )
+    from ._apply_state_owner import check_state
 
     workdir: Path = target.workdir
     location = target.location
@@ -334,7 +348,7 @@ def _plan_and_classify(
         try:
             read = read_target(target, plugin.name, env, logger, ask="read")
         except CLIError as exc:
-            return _error(_read_refusal(exc, target), location)
+            return _owner_refusal(exc, location) or _error(_read_refusal(exc, target), location)
         if read is target and target.backend is None and not _local_state_present(workdir):
             # The state kept without an environment is not this one's (a sibling holds a copy
             # of it, or it is another cloud's): nothing is applied here to compare.
@@ -354,13 +368,14 @@ def _plan_and_classify(
         # another region; the refresh would find them gone and this pass would
         # call that "deleted outside the apply".
         try:
+            check_state(target, env, announce=False)
             _guard_region_move(plugin, contract, str(workdir), env)
             # The apply's one-time revocation of an older access list's stale
             # grants, so this plan shows what the apply will do.
             _reconcile_with_state(plugin, module_path, str(workdir), env, logger, announce=False)
             plan, doc = _plan_as_the_apply(plugin, module_path, env)
         except CLIError as exc:
-            return _error(_cli_error_text(exc), location)
+            return _owner_refusal(exc, location) or _error(_cli_error_text(exc), location)
         return state_drift.report_from_plan(doc, state=location, plan_exit_code=plan.returncode)
     finally:
         (workdir / PLAN_FILE).unlink(missing_ok=True)

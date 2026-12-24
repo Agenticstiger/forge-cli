@@ -506,8 +506,9 @@ class AtlasCredentials(BaseModel):
     password: SecretStr | None = None
 ```
 
-The `CredentialResolver` chain (inline → keyring → sources.yaml →
-env vars) is built-in; just register the env-var names in the
+The `CredentialResolver` chain (inline, then the source that
+`credential_id` names, from the keyring and sources.yaml, or, without
+a name, env vars) is built-in; just register the env-var names in the
 resolver's per-catalog table.
 
 ### 5. Register the optional extra

@@ -57,8 +57,9 @@ What is checked is what the emitter's own pass says it provisions
    and starts the job as the fix.
 7. **The owner breach alert.** An expose that asks for data quality monitoring, in a contract
    with ``metadata.owner.email``, has one SQL alert (``iac/providers/databricks_alerts.py``),
-   found by its display name in ``GET /api/2.0/alerts`` (paged). None, several, paused, or
-   emailing anyone but the owner is CRITICAL with ``fluid apply`` as the fix; an evaluation
+   found by its display name in ``GET /api/2.0/alerts`` (paged). None, several, paused,
+   emailing anyone but the owner, or with another query, source column, comparison, threshold,
+   aggregation or schedule is CRITICAL with ``fluid apply`` as the fix; an evaluation
    state of ERROR is CRITICAL with the GRANT an admin runs (the alert's identity most likely
    cannot read ``system.data_quality_monitoring.table_results``); TRIGGERED is the table in
    breach. ``skip`` when no alert is expected.
@@ -906,14 +907,70 @@ def _alert_recipients(alert: Mapping[str, Any]) -> List[str]:
     )
 
 
+def _mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _is_zero(threshold: Any) -> bool:
+    """Whether an alert's threshold is the number 0, however the workspace spells it."""
+    value = _mapping(_mapping(threshold).get("value"))
+    try:
+        return set(value) == {"double_value"} and float(value["double_value"]) == 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _alert_differences(live: Mapping[str, Any], alert: Any) -> Tuple[List[str], List[str]]:
+    """``(what differs, what the workspace did not serve)`` among the parts of a live alert
+    that decide when it fires: its query, the column it reads, the comparison, the threshold
+    the aggregation and the schedule, against those ``fluid apply`` sets
+    (``OwnerAlert.body``). Only a part that is absent counts as not served: an empty query, or
+    a threshold that is a column instead of a value, differs. White space is compared as one
+    space, so a query the workspace only laid out anew is the same query."""
+    want = alert.body("")
+    evaluation, schedule = _mapping(live.get("evaluation")), _mapping(live.get("schedule"))
+    source = _mapping(evaluation.get("source"))
+    threshold = evaluation.get("threshold")
+    parts = {
+        "query": (live.get("query_text"), want["query_text"]),
+        "source column": (source.get("name"), want["evaluation"]["source"]["name"]),
+        "comparison": (
+            evaluation.get("comparison_operator"),
+            want["evaluation"]["comparison_operator"],
+        ),
+        "schedule": (
+            schedule.get("quartz_cron_schedule"),
+            want["schedule"]["quartz_cron_schedule"],
+        ),
+    }
+    missing = [part for part, (found, _) in parts.items() if found is None]
+    differs = [
+        part
+        for part, (found, wanted) in parts.items()
+        if found is not None and str(found).split() != str(wanted).split()
+    ]
+    if threshold in (None, {}, {"value": None}, {"value": {}}):
+        missing.append("threshold")
+    elif not _is_zero(threshold):
+        differs.append("threshold")
+    if source.get("aggregation"):
+        # forge-cli sets none, and one changes what the alert reads.
+        differs.append("aggregation")
+    return differs, missing
+
+
 def _alerts_dimension(client: Any, expected: Sequence[Any]) -> Dict[str, Any]:
     """The owner breach alert of the expose (``iac/providers/databricks_alerts.py``): there
-    exactly once, running, emailing ``metadata.owner.email`` only, and able to evaluate.
-    ``skip`` when the expose asks for no monitoring or the contract names no owner email.
+    exactly once, running, emailing ``metadata.owner.email`` only, firing on what the contract
+    asks (:func:`_alert_differences`), and able to evaluate. ``skip`` when the expose asks for
+    no monitoring or the contract names no owner email.
 
-    An alert in breach (TRIGGERED) or running another query is a warning, ``warn``: the
-    alert works, and a breach is the data's state, not drift, so ``--strict`` does not fail
-    on it. One that has not evaluated yet is a note."""
+    The alert is found by its name. One that checks something else is not the owner's alert, and
+    fails. An alert in breach (TRIGGERED) is a warning, ``warn``: the alert works, and a breach is
+    the data's state, not drift, so ``--strict`` does not fail on it. So is one the workspace
+    serves without a part of its definition, or on another SQL warehouse than this environment
+    names. One that has not evaluated yet is a note."""
+    from fluid_build.iac.providers.databricks import WAREHOUSE_ENV
     from fluid_build.iac.providers.databricks_alerts import RESULTS_TABLE
 
     if not expected:
@@ -959,6 +1016,7 @@ def _alerts_dimension(client: Any, expected: Sequence[Any]) -> Dict[str, Any]:
             continue
         live = hits[0]
         state, when = _alert_state(live)
+        differs, missing = _alert_differences(live, alert)
         entries[-1].update({"state": state, "last_evaluated_at": when})
         schedule = live.get("schedule") if isinstance(live.get("schedule"), Mapping) else {}
         if schedule.get("pause_status") == "PAUSED":
@@ -986,7 +1044,7 @@ def _alerts_dimension(client: Any, expected: Sequence[Any]) -> Dict[str, Any]:
                     "action": f"Ask an admin: {grant}",
                 }
             )
-        elif state == "TRIGGERED":
+        elif state == "TRIGGERED" and not differs:
             warn = True
             warnings.append(
                 f"{alert.full_name} is in breach: Databricks judged it Unhealthy"
@@ -996,10 +1054,29 @@ def _alerts_dimension(client: Any, expected: Sequence[Any]) -> Dict[str, Any]:
             )
         elif state == "UNKNOWN":
             warnings.append(f"alert {name!r} has not evaluated yet")
-        if str(live.get("query_text") or "").strip() != alert.query().strip():
+        if differs:
+            findings.append(
+                {
+                    "alert": name,
+                    "message": f"alert {name!r} does not check what the contract asks: its "
+                    f"{', '.join(differs)} is not what fluid apply sets",
+                    "action": "Run fluid apply, which sets it again. If this stays, or two alerts "
+                    "have the name after that, the alert found is not the one of the apply: share "
+                    "the apply's alert with the identity running fluid verify, and delete the "
+                    "other",
+                }
+            )
+        if missing:
             warn = True
             warnings.append(
-                f"alert {name!r} runs another query than the contract's: fluid apply resets it"
+                f"the workspace served alert {name!r} without its {', '.join(missing)}, so "
+                "verify cannot tell that it checks what the contract asks"
+            )
+        warehouse, named = live.get("warehouse_id"), os.environ.get(WAREHOUSE_ENV)
+        if warehouse and named and warehouse != named:
+            warn = True
+            warnings.append(
+                f"alert {name!r} runs on another SQL warehouse than {WAREHOUSE_ENV} names here"
             )
     return {
         "status": "fail" if findings else ("warn" if warn else "pass"),
@@ -1221,6 +1298,20 @@ def _shape_dimensions(
     }
 
 
+def _no_table(refused: Sequence[str]) -> Dict[str, Any]:
+    """The result for an expose the emitter names no table for: an error with the kinds of the
+    refusal when ``fluid apply`` refuses its table, else ``unsupported``."""
+    if refused:
+        return _error(
+            f"fluid apply refuses this contract ({', '.join(refused)}), so it names no table "
+            "for this expose; run fluid validate on it for the reason"
+        )
+    return {
+        "status": "unsupported",
+        "error": "The Databricks provider manages no Unity Catalog table for this expose",
+    }
+
+
 def verify_databricks_expose(
     expose_id: str,
     expose: Mapping[str, Any],
@@ -1232,7 +1323,8 @@ def verify_databricks_expose(
     """Verify one Databricks-bound expose. Returns the shape the other verifiers return.
 
     ``status`` is ``match``, ``mismatch`` (with a ``severity``), ``error`` or
-    ``unsupported`` (the emitter manages no table for this expose). Never raises
+    ``unsupported`` (the emitter manages no table for this expose). A table missing because
+    ``fluid apply`` refuses the contract is an ``error``, as in ``fluid diff``. Never raises
     for a configuration, SDK or HTTP failure: the reason is the result.
     ``reference_only`` downgrades a missing table to the INFO every verifier
     gives one (an external pipeline owns its creation).
@@ -1240,7 +1332,11 @@ def verify_databricks_expose(
     """
     from fluid_build.cli._common import resolve_env_templates_in_contract
     from fluid_build.iac.base import UnsupportedBindingError
-    from fluid_build.iac.providers.databricks import managed_alerts, managed_objects
+    from fluid_build.iac.providers.databricks import (
+        managed_alerts,
+        managed_objects,
+        table_refusal_kinds,
+    )
 
     try:
         # What fluid apply provisions, from the contract as apply reads it: with its
@@ -1248,6 +1344,8 @@ def verify_databricks_expose(
         resolved = resolve_env_templates_in_contract(copy.deepcopy(dict(contract or {})))
         tables, jobs = managed_objects(resolved, os.environ)
         owner_alerts = [a for a in managed_alerts(resolved, os.environ) if a.expose_id == expose_id]
+        table = next((t for t in tables if t.expose_id == expose_id), None)
+        refused = table_refusal_kinds(resolved, expose_id) if table is None else []
     except UnsupportedBindingError as exc:
         # An emitter refusal repeats contract values, ``{{ env.X }}`` ones resolved from
         # the environment included: name its kind, and let fluid validate give the reason.
@@ -1257,12 +1355,8 @@ def verify_databricks_expose(
         )
     except Exception as exc:  # noqa: BLE001 — the emitter's refusal is the result
         return _error(f"Could not work out what fluid apply provisions: {_failure(exc)}")
-    table = next((t for t in tables if t.expose_id == expose_id), None)
     if table is None:
-        return {
-            "status": "unsupported",
-            "error": "The Databricks provider manages no Unity Catalog table for this expose",
-        }
+        return _no_table(refused)
     target = table.full_name
 
     try:

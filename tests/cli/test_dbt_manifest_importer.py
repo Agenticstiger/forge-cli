@@ -426,7 +426,7 @@ class TestLegacyScanRouting:
         written = project / "contract.gold.jaffle_shop.fluid.yaml"
         assert written.exists()
         contract = yaml.safe_load(written.read_text(encoding="utf-8"))
-        # … with manifest fidelity (typed columns), not the regex scanner's toys.
+        # … with manifest fidelity (typed columns).
         orders = _expose(contract, "orders")
         assert _column(orders, "order_id")["type"] == "number(38,0)"
 
@@ -440,20 +440,52 @@ class TestLegacyScanRouting:
         assert rc == 0
         assert (tmp_path / "out.fluid.yaml").exists()
 
-    def test_scan_without_manifest_falls_back_to_regex_scanner(self, tmp_path, capsys):
-        from fluid_build.cli import import_cmd
 
-        project = tmp_path / "no-manifest"
+class TestAProjectWithoutAManifest:
+    """The SQL files name no column type, test, group or owner, so there is nothing to make a
+    contract from: the import stops and names the next command."""
+
+    @staticmethod
+    def _project(root: Path) -> Path:
+        project = root / "garden shop"
         (project / "models").mkdir(parents=True)
-        (project / "dbt_project.yml").write_text("name: bare_project\nversion: '1.0'\n")
-        (project / "models" / "orders.sql").write_text("SELECT order_id, status FROM raw.orders\n")
-        rc = import_cmd.run(_scan_args(project), logging.getLogger("test"))
-        assert rc == 0
-        # No manifest-importer artifact; the advisory told the user about dbt parse.
-        assert not list(project.glob("contract.gold.*"))
-        # Rich line-wraps the advisory — compare whitespace-normalized.
-        flat = " ".join(capsys.readouterr().out.split())
+        (project / "dbt_project.yml").write_text("name: garden\nversion: '1.0'\n")
+        (project / "models" / "plants.sql").write_text("SELECT plant_id, email FROM raw.plants\n")
+        return project
+
+    @pytest.mark.parametrize("yes", [True, False])
+    def test_the_directory_import_refuses_it_and_writes_nothing(self, tmp_path, capsys, yes):
+        from fluid_build.cli import import_cmd
+        from fluid_build.cli._errors import SchemaValidationError
+
+        project = self._project(tmp_path)
+        before = sorted(project.rglob("*"))
+        args = _scan_args(project)
+        args.yes = yes
+
+        with pytest.raises(SchemaValidationError) as refused:
+            import_cmd.run(args, logging.getLogger("test"))
+
+        assert "no target/manifest.json" in refused.value.what
+        assert "`dbt parse`" in refused.value.fix
+        assert "target-path" in refused.value.fix
+        # A path with a space is quoted.
+        assert f"`fluid import dbt '{project.resolve()}'`" in refused.value.fix
+        assert sorted(project.rglob("*")) == before
+        assert "Migration Complete" not in capsys.readouterr().out
+
+    def test_the_command_exits_1_with_the_next_step(self, tmp_path, capsys):
+        from fluid_build.cli import main
+
+        project = self._project(tmp_path)
+
+        assert main(["import", "--dir", str(project), "--yes"]) == 1
+
+        captured = capsys.readouterr()
+        flat = " ".join((captured.out + captured.err).split())
         assert "dbt parse" in flat
+        assert "Migration Complete" not in flat
+        assert not list(project.glob("*.fluid.yaml"))
 
 
 # ── ImportReport accounting ─────────────────────────────────────────────
