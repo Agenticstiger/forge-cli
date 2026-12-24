@@ -51,6 +51,7 @@ from ...attribution.keys import tags_for
 from ...providers.aws.util import warehouse as _warehouse
 from ...spark import names
 from ..base import UnsupportedBindingError
+from ..default_bucket import ACCOUNT_BUCKET
 from ..naming import TofuExpr, bounded_ident, safe_ident, tofu_ref
 from ..packaging import ContainerDecision, resolve_packaging
 from . import aws_glue_jars, aws_identity
@@ -358,7 +359,9 @@ def _emit_registration_role(
     region = _region(blocks, loc.get("region"))
     documents = blocks.data.setdefault("aws_iam_policy_document", {})
     documents[f"{key}_trust"] = aws_identity.registration_trust(ctx.account)
-    documents[f"{key}_access"] = aws_identity.registration_document(bucket, prefix, region=region)
+    documents[f"{key}_access"] = aws_identity.registration_document(
+        bucket, prefix, region=region, account=ctx.account
+    )
     blocks.resources.setdefault("aws_iam_role", {})[key] = {
         "name": names.registration_role_name(ctx.product, digest),
         "description": (
@@ -1046,8 +1049,6 @@ def _bucket_ref(
 #: What a forge role's S3 grant may name: a bucket name and a prefix with no IAM
 #: wildcard (``*``, ``?``), policy variable (``$``) or ``..`` segment.
 _BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
-#: The account's shared fallback bucket, named literally.
-_ACCOUNT_BUCKET = re.compile(r"[0-9]{12}-fluid-data")
 _PREFIX = re.compile(r"[A-Za-z0-9._=-]+(?:/[A-Za-z0-9._=-]+)*/")
 
 
@@ -1099,7 +1100,7 @@ def _shared_bucket(
 ) -> bool:
     """Whether the output's bucket holds other products' data: the account's
     ``<account>-fluid-data`` fallback, or a platform pool (packaging ``shared``)."""
-    if _warehouse.bucket_uses_fallback(loc) or _ACCOUNT_BUCKET.fullmatch(str(loc.get("bucket"))):
+    if _warehouse.bucket_uses_fallback(loc) or ACCOUNT_BUCKET.fullmatch(str(loc.get("bucket"))):
         return True
     decision = resolve_packaging(contract).decision_for("bucket", expose.get("exposeId"))
     return decision is ContainerDecision.REFERENCED

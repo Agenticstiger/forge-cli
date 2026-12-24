@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
-from ...observability.secret_redactor import collect_secret_values, redact_secret_text
+from ...observability.secret_redactor import collect_secret_values
 from ...providers._iceberg_catalog import (
     FAMILY_GLUE,
     STORAGE_PROVIDERS,
@@ -46,6 +46,7 @@ from ...providers._iceberg_catalog import (
     iceberg_external_volume_name,
 )
 from ...providers._sql_safety import validate_ident
+from ...util.masked_values import contract_secrets, mask_record_text
 from .. import column_types
 from ..base import UnsupportedBindingError
 from ..contract_record import contract_record_yaml
@@ -53,6 +54,7 @@ from ..importer import ImportBlock
 from ..naming import safe_ident, tofu_ref
 from ..packaging import ContainerDecision, PackagingResolution, resolve_packaging
 from ..provider_match import is_cloud
+from ..published_texts import published_texts, refuse_labels
 from ..versions import required_providers
 from . import (
     snowflake_adoption,
@@ -226,6 +228,7 @@ def validate_snowflake_column_types(contract: Mapping[str, Any]) -> Tuple[List[s
     ``orchestration.tasks`` entries the Snowflake planner cannot turn into one task as
     written (``snowflake_tasks``). ``fluid
     validate`` runs this, so ``generate iac`` finds nothing new."""
+    from . import snowflake_account
     from .snowflake_bindings import binding_shape_findings
 
     errors: List[str] = []
@@ -241,6 +244,8 @@ def validate_snowflake_column_types(contract: Mapping[str, Any]) -> Tuple[List[s
     # The orchestration.tasks entries the Snowflake planner would read two ways or could not
     # schedule (``snowflake_tasks.py``), refused by the emitter too.
     refusals.extend(snowflake_tasks.task_findings(contract))
+    # The account a binding names: Snowflake's identifier rules (``snowflake_account.py``).
+    refusals.extend(snowflake_account.account_findings(contract))
     for refusal in refusals + snowflake_identifiers.identifier_findings(contract):
         errors.append(f"{refusal} {' '.join(refusal.remediation)}".strip())
     # What a semantic view refuses (``snowflake_semantics``); what it does not carry is
@@ -494,6 +499,8 @@ class SnowflakeIacPlugin:
         from .snowflake_bindings import refuse_binding_shape
 
         refuse_binding_shape(contract)
+        refuse_labels(contract, "snowflake")
+        contract = published_texts(contract)
         task_refusals = snowflake_tasks.task_findings(contract, on_snowflake=True)
         if task_refusals:
             raise task_refusals[0]
@@ -577,19 +584,34 @@ class SnowflakeIacPlugin:
         """The data sources the module reads, one part per module, merged by ``merge_data``:
         the account's region, when an expose declares one (``data.snowflake_current_account``
         with a postcondition that fails the plan when the account is in another region,
-        ``snowflake_region.py``), each role a grant, mask or row filter names
+        ``snowflake_region.py``; the same block carries the check of a declared account locator,
+        ``snowflake_account.py``), each role a grant, mask or row filter names
         (``data.snowflake_account_roles`` with a postcondition that fails the plan when the
         role does not exist, :func:`snowflake_governance.role_checks`), and the plan-time
         guards of tables created with plain lower case columns (``snowflake_columns.py``).
         The module looks up no container."""
+        from . import snowflake_account
         from .snowflake_region import emit_account_data, merge_data
 
         return merge_data(
             emit_account_data(contract),
+            snowflake_account.emit_account_data(contract),
             _role_checks(contract),
             snowflake_columns.guards(contract),
             snowflake_retention.kind_reads(contract),
         )
+
+    def session_check_targets(self, contract: Mapping[str, Any]) -> List[str]:
+        """The data sources whose postconditions check the session's account and region
+        (:meth:`emit_data`). The engine plans them before it imports anything, as
+        ``tofu import`` only warns when one fails, and before it applies a saved plan."""
+        from . import snowflake_account
+        from .snowflake_region import emit_account_data, merge_data
+
+        data = merge_data(
+            emit_account_data(contract), snowflake_account.emit_account_data(contract)
+        )
+        return sorted(f"data.{kind}.{name}" for kind, blocks in data.items() for name in blocks)
 
     def credential_env(self, env: Mapping[str, str]) -> Dict[str, str]:
         """Bridge forge-cli's ``SNOWFLAKE_ACCOUNT`` to the v2 provider env.
@@ -962,6 +984,16 @@ class SnowflakeIacPlugin:
         columns: the provider lists them in an order that holds for a 64-bit build only."""
         snowflake_governance.check_row_filter_host(module, tofu_platform)
 
+    def check_session(self, contract: Mapping[str, Any], env: Mapping[str, str]) -> List[Any]:
+        """Refuse a declared ``<organization>-<account>`` name that is not the account ``env``
+        (``tofu``'s environment) or the profile the provider reads names, before the plan; the
+        plan's own check reads only the account locator (``snowflake_account.py``). Returns the
+        declared names it could not compare (``snowflake_account.NotCompared``), none when each
+        was compared."""
+        from . import snowflake_account
+
+        return snowflake_account.check_session(contract, env)
+
     def provider_block(self) -> Dict[str, Any]:
         """Enable the v2 provider's preview resources the emitter relies on.
 
@@ -1000,14 +1032,19 @@ class SnowflakeIacPlugin:
         own check's words, so at most one answers and their order does not matter; the first
         answer is returned. The region check (``snowflake_region.py``) is the first, the role
         check (:func:`snowflake_governance.missing_role_failure`) the second and the column
-        guard (``snowflake_columns.py``) the third. Each answers only when its check is the
-        plan's only error, so a plan that failed two of them is shown whole."""
+        guard (``snowflake_columns.py``) the third and the account check
+        (``snowflake_account.py``) the fourth. The first three answer only when their check is
+        the plan's only error, so a plan that failed two of them is shown whole. The account
+        check answers whenever it failed: the rest was read from the wrong account, and the raw
+        output of its failure holds the account of the session."""
+        from . import snowflake_account
         from .snowflake_region import explain_region_failure
 
         explainers = (
             explain_region_failure,
             snowflake_governance.missing_role_failure,
             snowflake_columns.explain_guard_failure,
+            snowflake_account.explain_account_failure,
         )
         for explain in explainers:
             refusal = explain(output or "")
@@ -1927,7 +1964,9 @@ def _build_horizon_table_comment(
     # truncated at a ``;`` / ``"`` / space inside the password the way the
     # pattern layer would. Scoping them to this call keeps one contract's
     # inline strings from altering redaction anywhere else in the run.
-    return redact_secret_text("\n\n".join(sections), extra_secrets=collect_secret_values(contract))
+    held = {*collect_secret_values(contract), *contract_secrets(contract)}
+    longest_first = tuple(sorted(held, key=lambda secret: (-len(secret), secret)))
+    return mask_record_text("\n\n".join(sections), longest_first)
 
 
 # Snowflake object types granted via ``on_account_object``; every other

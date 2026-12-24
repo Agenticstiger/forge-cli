@@ -329,8 +329,9 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
         help=(
             "the records of a kafka:<topic> --source to read: <partition>:<start>-<end> for every "
             "partition, separated by commas, the record at <end> not read (0:0-1200,1:0-1180); a "
-            "start may be 'earliest' and an end 'latest'. Values are JSON objects; the record key "
-            "is not read, and a topic with deletes (records without a value, as a compacted "
+            "start may be 'earliest' and an end 'latest'. Values are JSON objects, or Avro or JSON "
+            "records written through the schema registry that SCHEMA_REGISTRY_REST_ENDPOINT names; "
+            "the record key is not read, and a topic with deletes (records without a value, as a compacted "
             "entity stream holds) can't be profiled yet. For several exposes, "
             "--offsets <exposeId>=<ranges>"
         ),

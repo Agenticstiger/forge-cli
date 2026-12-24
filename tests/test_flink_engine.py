@@ -95,7 +95,8 @@ def test_a_flink_build_is_not_inline_sql(engine: str) -> None:
         "pattern": "embedded-logic",
         "properties": {"sql": "--", "language": "python"},
     }
-    assert is_embedded_sql_build(python) is True  # unchanged
+    # Inline still, and refused by its language: tests/test_code_language_beside_sql.py.
+    assert is_embedded_sql_build(python) is True
 
 
 def _args(contract_path: Path, *, dry_run: bool) -> argparse.Namespace:

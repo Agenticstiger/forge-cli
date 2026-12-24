@@ -153,6 +153,13 @@ def test_render_text_leaves_an_unset_placeholder_for_the_caller_to_judge():
     assert render_text("plain", environ={}) == "plain"
 
 
+@pytest.mark.parametrize("name", ["DB_PASSWORD", "FLUID_ENCRYPTION_KEY", "APP_PWD"])
+def test_render_text_leaves_a_credential_shaped_placeholder_unless_told(name):
+    text, env = f"a-{{{{ env.{name} }}}}", {name: "v"}
+    assert render_text(text, environ=env) == text
+    assert render_text(text, environ=env, sensitive=SENSITIVE_RENDER) == "a-v"
+
+
 def test_placeholder_names_come_in_the_order_first_written_each_once():
     value = {"a": "{{ env.B }} {{ env.A }}", "b": ["{{ env.B }}", {"c": "{{ env.C }}"}], "n": 1}
     assert placeholder_names(value) == ["B", "A", "C"]

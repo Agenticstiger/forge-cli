@@ -370,6 +370,23 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ["Validate the contract that uses the fragment: fluid validate contract.fluid.yaml"],
         None,
     ),
+    "validate_probe_unsupported": (
+        [
+            "Leave --probe out: fluid validate reads the contract only",
+            "Check that each secret exists with fluid secrets check <contract> --resolve",
+            "Check the identity and the state backend with fluid doctor --contract <contract> "
+            + "--operation apply --live",
+        ],
+        "validate",
+    ),
+    "validate_report_is_contract": (
+        ["Give --report a file of its own, such as runtime/validate-report.json"],
+        "validate",
+    ),
+    "validate_show_schema_scope": (
+        ["Name one contract: fluid validate <contract.fluid.yaml> --show-schema"],
+        "validate",
+    ),
     "diagnostics_scope_unsupported": (
         [
             (
@@ -1199,6 +1216,14 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ["Run 'fluid validate' on the contract first; --type must be source|exposure|dq"],
         None,
     ),
+    "credential_variable_refused": (
+        [
+            "If the value is not a secret, rename the variable the message names outside the "
+            + "password/secret/token/key family, in the contract and where it is set",
+            "Write a name or a location in the contract itself, and keep a secret out of SQL",
+        ],
+        "validate",
+    ),
     "data_profile_binding_refused": (
         [
             "A kind data_profile expose stores JSON profile states, never rows: bind it to "
@@ -1838,6 +1863,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_connector_name_clash": (
+        [
+            "Leave the build whose connector runs as it is (the one that ran last), and set "
+            + "connector_name, and for Debezium server_name too, on the other build",
+        ],
+        "validate",
+    ),
     "contract_duplicate_expose_id": (
         [
             "Give each expose its own exposeId: rename the later expose the message names "
@@ -2098,6 +2130,43 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_credential_variable_in_a_name": (
+        [
+            "If the value is not a secret, rename the variable the message names outside the "
+            + "password/secret/token/key family, in the contract and where it is set",
+            "Or write the name or the location in the contract itself",
+        ],
+        "validate",
+    ),
+    "contract_credential_variable_in_a_label": (
+        [
+            "If the value is not a secret, rename the variable the message names outside the "
+            + "password/secret/token/key family, in the contract and where it is set",
+            "Or write the label's value in the contract itself",
+        ],
+        "validate",
+    ),
+    "contract_credential_variable_in_a_setting": (
+        [
+            "A sign-in belongs under its own key (password, token, user, headers) in "
+            + "properties.source.connection, in the engine's connector settings or in its "
+            + "deployment.auth. An Iceberg catalog's belongs in properties.sink.catalogAuth, which "
+            + "takes the variable's name (credentialEnv, tokenEnv)",
+            "A dbt project reads a secret itself, with env_var() in its own profiles.yml, not "
+            + "through properties.vars",
+            "If the value is not a secret, rename the variable the message names outside the "
+            + "password/secret/token/key family, in the contract and where it is set",
+        ],
+        "validate",
+    ),
+    "contract_credential_variable_in_sql": (
+        [
+            "If the value is not a secret, rename the variable the message names outside the "
+            + "password/secret/token/key family, in the contract and where it is set",
+            "Keep a secret out of the SQL: let the engine sign in with it",
+        ],
+        "validate",
+    ),
     "contract_build_id": (
         [
             "Rename the id the message names: a letter or _ first, then at most 127 letters, "
@@ -2199,6 +2268,19 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         [
             "The validator plugin named in brackets wrote this finding: do what it says, or "
             + "ask that plugin's owner",
+        ],
+        "validate",
+    ),
+    "contract_overlay_missing": (
+        [
+            "Pass --env with the name of an overlay that exists, or add overlays/<env>.yaml "
+            + "for this environment",
+        ],
+        "validate",
+    ),
+    "contract_workspace_unread": (
+        [
+            "Run fluid validate on the contract file: it reads the workspace the file is in",
         ],
         "validate",
     ),
@@ -2312,6 +2394,7 @@ _EXAMPLES: Dict[str, str] = {
         "exposes:\n- exposeId: orders_raw\n  contract:\n    id: sales.orders_raw.orders_raw\n"
     ),
     "contract_duplicate_build_id": _BUILD,
+    "contract_connector_name_clash": _BUILD,
     "contract_sql_stage_order": _BUILD,
     "contract_duplicate_expose_id": _EXPOSE,
     "contract_producer_invalid": _VERBOSE,
@@ -2378,6 +2461,9 @@ _EXAMPLES: Dict[str, str] = {
     ),
     "contract_governance": _VERBOSE,
     "contract_semantic_view": _VERBOSE,
+    "contract_credential_variable_in_a_label": (
+        "# exposes[]\nlabels:\n  team: beds  # or {{ env.TEAM_NAME }}, not {{ env.TEAM_KEY }}\n"
+    ),
     "contract_compute_class": _VERBOSE,
     "contract_storage_layout": (
         "# exposes[].binding\nplatform: aws\nformat: parquet\nlocation:\n"
@@ -2389,6 +2475,25 @@ _EXAMPLES: Dict[str, str] = {
         "# exposes[].binding\nplatform: aws\nformat: parquet\nlocation:\n"
         '  bucket: "{{ env.LAKE_BUCKET }}"  # export LAKE_BUCKET before apply\n'
         "  path: orders/\n"
+    ),
+    "contract_credential_variable_in_a_name": (
+        "# exposes[].binding\nplatform: aws\nformat: parquet\nlocation:\n"
+        '  bucket: "{{ env.TEAM_BUCKET }}"  # not {{ env.TEAM_KEY }}\n'
+        "  path: orders/\n"
+    ),
+    "contract_credential_variable_in_a_setting": (
+        "# builds[]\n- id: ingest_orders\n  pattern: acquisition\n  engine: duckdb\n"
+        "  properties:\n    source:\n      kind: postgres\n      mode: full_refresh\n"
+        "      connection:\n        host: db.example.org\n"
+        "        password: '{{ env.ORDERS_DB_PASSWORD }}'\n"
+        "      streams:\n      - public.orders\n    sink:\n      format: parquet\n"
+        "  outputs:\n  - orders_raw\n"
+    ),
+    "contract_credential_variable_in_sql": (
+        "# builds[]\n- id: ingest_orders\n  pattern: embedded-logic\n  engine: sql\n"
+        "  properties:\n    sql: SELECT * FROM orders WHERE region = '{{ env.TEAM_REGION }}'\n"
+        "  execution:\n    trigger:\n      type: schedule\n      cron: 0 2 * * *\n"
+        "    runtime:\n      platform: local\n"
     ),
     "contract_build_id": "id: sales.orders_raw\n",
     "contract_packaging": _VERBOSE,
@@ -2402,7 +2507,9 @@ _EXAMPLES: Dict[str, str] = {
     "contract_privacy": _VERBOSE,
     "contract_extension": _VERBOSE,
     "contract_validator_finding": _VERBOSE,
+    "contract_overlay_missing": "fluid validate contract.fluid.yaml --offline --env prod",
     "contract_overlay": "fluid validate contract.fluid.yaml --offline --env prod",
+    "contract_workspace_unread": "fluid validate contract.fluid.yaml",
     "contract_check_failed": _VERBOSE,
     "contract_finding": "fluid validate contract.fluid.yaml --offline",
     # CLIError events that fluid validate also reports as findings

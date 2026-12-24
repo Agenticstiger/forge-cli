@@ -189,7 +189,7 @@ def run_daily_summary(context):
             QueryString=query,
             QueryExecutionContext={"Database": database},
             ResultConfiguration={
-                "OutputLocation": params.get("outputLocation", "s3://athena-results/")
+                "OutputLocation": "s3://financial-data-lake-{{account_id}}/results/daily_summary/"
             },
         )
         logger.info(f"Started Athena query: {response['QueryExecutionId']}")

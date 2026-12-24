@@ -37,6 +37,9 @@ The record outlives the workspace: a data directory is keyed by the workdir's pa
 the workspace does not reset it, and a later run at that path against another backend gets tofu's
 own "Backend configuration changed" (:func:`reset_hint` says where to delete it).
 
+**Clean-up.** A directory whose workdir was deleted from a temporary folder is removed after 7 days
+(:mod:`fluid_build.iac.data_dir_cleanup`, which reads the note :func:`ensure` leaves in each).
+
 **Scratch directories** (the ``-migrate-state`` copy, the state probes) are temporary and removed
 whole, so each keeps its data inside itself (:func:`scratch_env`) rather than leave one cache
 directory per run behind.
@@ -115,9 +118,14 @@ def _base(env: Mapping[str, str]) -> Path:
     return Path(tempfile.gettempdir()) / f"fluid-tofu-data-{_user()}"
 
 
+def name_for(real: str) -> str:
+    """The name of the data directory of the workdir whose real path is ``real``."""
+    text = os.path.normcase(real)
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:_HASH_CHARS]
+
+
 def _key(workdir: PathLike) -> str:
-    real = os.path.normcase(os.path.realpath(os.fspath(workdir)))
-    return hashlib.sha256(real.encode("utf-8", "surrogateescape")).hexdigest()[:_HASH_CHARS]
+    return name_for(os.path.realpath(os.fspath(workdir)))
 
 
 def data_dir_for(workdir: PathLike, env: Mapping[str, str]) -> Path:
@@ -176,6 +184,9 @@ def ensure(workdir: PathLike, env: Mapping[str, str]) -> Path:
         ) from None
     _check_private(chosen.parent)
     _check_private(chosen)
+    from fluid_build.iac.data_dir_cleanup import note_use
+
+    note_use(chosen, workdir)
     return chosen
 
 

@@ -100,18 +100,18 @@ def build_acquisition_run_context(
     from fluid_build.api.hooks import HookChain
     from fluid_build.api.runner import RunContext
     from fluid_build.api.source import SinkSpec, SourceSpec
+    from fluid_build.util.acquisition_credentials import resolve_source
 
     from ._cost import InMemoryCostTracker
     from ._lineage import resolve_lineage_emitter
     from ._state import FileStateStore
-    from .base import _resolve_env_placeholders
 
     props = get_acquisition_build_props(build)
     source_dict = props.get("source")
     if not source_dict:
         LOG.error("acquisition build missing properties.source")
         return None
-    source_dict = _resolve_env_placeholders(source_dict)
+    source_dict = resolve_source(source_dict)
     source = SourceSpec.from_dict(source_dict)
     sink = SinkSpec.from_dict(props.get("sink"))
 
@@ -713,10 +713,20 @@ def enforce_schema_policy_or_raise(ctx: Any, runner: Any) -> None:
     try:
         current_fp = runner.fingerprint(ctx)
         current = list(current_fp.columns or [])
-    except Exception:
+    except (AttributeError, NotImplementedError):
         # Runner doesn't support fingerprinting yet (e.g. some engines
         # only know the upstream schema after the connector is created).
         # Skip the check rather than blocking the run.
+        return
+    except Exception as exc:  # noqa: BLE001 - the run itself reports a source it cannot read
+        # The type alone: the message can quote a connection string.
+        LOG.warning(
+            "schema_gate_skipped build=%s streams=%s err=%s: the source's columns could not be "
+            "read, so this run is not compared with the declared schema",
+            getattr(ctx, "build_id", None),
+            ",".join(str(s) for s in getattr(ctx.source, "streams", None) or []) or "-",
+            type(exc).__name__,
+        )
         return
     if not current:
         return

@@ -367,7 +367,7 @@ def _resolve_env(value: Any, *, field_name: str, where: str) -> Optional[str]:
     at the filesystem root. A location is not a place to guess; this one also
     refuses a credential-shaped variable, which the runtime resolver renders.
 
-    A credential-shaped variable (``is_sensitive_key_name``: password, secret,
+    A credential-shaped variable (``is_credential_variable_name``: password, secret,
     token, key ...) is refused too. The resolved location is printed in the
     build output and kept in the apply log, and an upstream contract is a file
     this build discovered, not one its author named, so it must not be able to
@@ -375,11 +375,15 @@ def _resolve_env(value: Any, *, field_name: str, where: str) -> Optional[str]:
     """
     if value is None or value == "":
         return None
-    from fluid_build.observability.secret_redactor import is_sensitive_key_name
+    from fluid_build.observability.secret_redactor import is_credential_variable_name
 
     text = str(value)
     sensitive = sorted(
-        {m.group(1) for m in ENV_PLACEHOLDER_RE.finditer(text) if is_sensitive_key_name(m.group(1))}
+        {
+            m.group(1)
+            for m in ENV_PLACEHOLDER_RE.finditer(text)
+            if is_credential_variable_name(m.group(1))
+        }
     )
     if sensitive:
         names = ", ".join(sensitive)

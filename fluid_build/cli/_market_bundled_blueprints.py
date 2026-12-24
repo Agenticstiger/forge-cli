@@ -277,8 +277,11 @@ _SNOWFLAKE_PARAMS: List[Dict[str, Any]] = _COMMON_PARAMS + [
         "name": "sf_account",
         "required": False,
         "type": "string",
-        "default": "your_account",
-        "description": "Snowflake account identifier.",
+        # No made-up account: the rules refuse a name Snowflake would not give one, and a
+        # well-formed one is somebody's. The connector reads this variable too.
+        "default": "{{ env.SNOWFLAKE_ACCOUNT }}",
+        "description": "Snowflake account identifier. By default the one that "
+        "SNOWFLAKE_ACCOUNT holds.",
     },
     {
         "name": "sf_database",
@@ -346,8 +349,9 @@ BUNDLED_BLUEPRINTS: List[Dict[str, Any]] = [
         "id": "fluid.starter-snowflake",
         "name": "Starter Data Product (Snowflake)",
         "description": "Quickstart for Snowflake: a minimal Bronze data product bound to a "
-        "Snowflake table. Edit binding.location.account/database/schema, then "
-        "`fluid validate` and `fluid plan --provider snowflake`.",
+        "Snowflake table. Set SNOWFLAKE_ACCOUNT, or remove binding.location.account if you sign "
+        "in without it; edit database and schema, then `fluid validate` and "
+        "`fluid plan --provider snowflake`.",
         "category": "starter",
         "version": "1.0.0",
         "labels": {

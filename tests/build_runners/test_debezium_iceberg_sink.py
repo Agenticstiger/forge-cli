@@ -27,7 +27,7 @@ from fluid_build.providers._iceberg_catalog import (
     ResolvedIcebergCatalog,
 )
 
-pytestmark = [pytest.mark.unit]
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("listed_catalogs")]
 
 
 def _glue(**kw: Any) -> ResolvedIcebergCatalog:

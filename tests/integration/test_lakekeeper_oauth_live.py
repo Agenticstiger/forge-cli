@@ -33,8 +33,10 @@ of a Lakekeeper that requires a Keycloak-issued token:
 Stack: the stack of ``test_lakekeeper_kafka_connect_live`` (its compose file is
 imported, not copied, so every image pin stays in one place) plus a compose
 override that adds Keycloak (pinned by a multi-arch digest, dev mode, a realm
-imported from a JSON file this module writes) and turns on Lakekeeper's OpenID
-authentication (``LAKEKEEPER__OPENID_PROVIDER_URI`` +
+imported from a JSON file this module writes), an nginx front that serves
+Lakekeeper over https, and a one-shot that gives the worker a truststore. The
+certificate authority is made for each run (``_throwaway_tls``). The override
+turns on Lakekeeper's OpenID authentication (``LAKEKEEPER__OPENID_PROVIDER_URI`` +
 ``LAKEKEEPER__OPENID_AUDIENCE``; authorization stays ``allowall``, because the
 point is authentication). The realm follows Lakekeeper's own Keycloak recipe
 (docs/docs/authentication.md, lakekeeper v0.13.6): a confidential client with
@@ -86,6 +88,7 @@ from fluid_build.providers._iceberg_catalog import (
 )
 from fluid_build.providers._iceberg_catalog_auth import catalog_auth_of
 from tests.integration._iceberg_objectstore_live import _docker_available
+from tests.integration._throwaway_tls import write_certificates
 
 # The unauthenticated module's stack and its catalog-agnostic plumbing. Only
 # what does not depend on auth is imported; everything that talks to the
@@ -134,19 +137,6 @@ pytestmark = [
     ),
 ]
 
-#: The three tests that derive a sink config. Since the Iceberg sink destination
-#: policy (CHANGELOG Unreleased, Security), a ``sink.catalogAuth`` credential
-#: reaches only https hosts, a loopback one included, and this stack serves
-#: Lakekeeper and Keycloak over http. The founder chose (2026-11-04) to skip them
-#: until the stack runs TLS (Trello XgF5xhrM, "Live Lakekeeper OAuth2 test: run
-#: the stack over TLS"). The fourth test talks to Lakekeeper directly.
-_NEEDS_TLS_STACK = pytest.mark.skip(
-    reason=(
-        "catalogAuth hosts must be https; this stack serves Lakekeeper and Keycloak over "
-        "http until the TLS follow-up lands"
-    )
-)
-
 _REALM = "fluid"
 _CLIENT_ID = "fluid-sink"
 #: The client scope whose Audience mapper adds :data:`_AUDIENCE` to ``aud``.
@@ -166,11 +156,14 @@ _LK_VAR_NAME = "LK_CREDENTIAL"
 #: A variable the worker does not have.
 _UNSET_VAR_NAME = "LK_MISSING"
 
-#: Worker-side (compose network) addresses. Lakekeeper validates a token's
-#: ``iss`` against the discovery document it fetches from here; a token the
-#: worker fetches from the same host carries that issuer.
-_KEYCLOAK_REALM_URI = f"http://keycloak:8080/realms/{_REALM}"
+#: Worker-side (compose network) addresses, both https: forge sends a
+#: ``catalogAuth`` credential to no other. Keycloak names the request's host as a
+#: token's ``iss``, so this issuer is among those Lakekeeper is told to accept.
+_KEYCLOAK_HOST = "keycloak"
+_CATALOG_HOST = "catalog-tls"
+_KEYCLOAK_REALM_URI = f"https://{_KEYCLOAK_HOST}:8443/realms/{_REALM}"
 _TOKEN_ENDPOINT = f"{_KEYCLOAK_REALM_URI}/protocol/openid-connect/token"
+_CATALOG_FRONT = f"https://{_CATALOG_HOST}:8443"
 
 _UNAUTHORIZED_PREFIX = "org.apache.iceberg.exceptions.NotAuthorizedException: Not authorized: "
 
@@ -184,16 +177,26 @@ _UNAUTHORIZED_PREFIX = "org.apache.iceberg.exceptions.NotAuthorizedException: No
 #: is issued by ``http://127.0.0.1:<port>/...``, not ``http://keycloak:8080/...``.
 #: Lakekeeper's own Keycloak example accepts the host-side issuer the same way
 #: (examples/access-control-simple/docker-compose.yaml, v0.13.6). The worker's
-#: tokens carry the provider's issuer.
+#: tokens carry the https issuer they were fetched from.
+#:
+#: Lakekeeper itself stays on http for this module's own requests; the worker
+#: reaches it through ``catalog-tls``, and ``LAKEKEEPER__BASE_URI`` makes every
+#: address Lakekeeper hands a client that https one.
 _AUTH_OVERRIDE = r"""
 services:
   keycloak:
     image: quay.io/keycloak/keycloak:26.7.5@sha256:37dbaf6f0722c9ec246335f36e1ef8b2e6cb960f7c27e0d8c615121a3d475a85
-    command: ["start-dev", "--import-realm"]
+    command:
+      - start-dev
+      - --import-realm
+      - --https-certificate-file=/opt/keycloak/conf/tls.pem
+      - --https-certificate-key-file=/opt/keycloak/conf/tls.key
     environment:
       JAVA_OPTS_KC_HEAP: -Xms64m -Xmx512m
     volumes:
       - ./realm.json:/opt/keycloak/data/import/realm.json:ro
+      - ./keycloak.pem:/opt/keycloak/conf/tls.pem:ro
+      - ./keycloak.key:/opt/keycloak/conf/tls.key:ro
     ports:
       - "127.0.0.1:${LK_KEYCLOAK_PORT}:8080"
     healthcheck:
@@ -209,14 +212,76 @@ services:
     environment:
       LAKEKEEPER__OPENID_PROVIDER_URI: http://keycloak:8080/realms/fluid
       LAKEKEEPER__OPENID_AUDIENCE: lakekeeper
-      LAKEKEEPER__OPENID_ADDITIONAL_ISSUERS: http://127.0.0.1:${LK_KEYCLOAK_PORT}/realms/fluid
+      LAKEKEEPER__OPENID_ADDITIONAL_ISSUERS: http://127.0.0.1:${LK_KEYCLOAK_PORT}/realms/fluid,https://keycloak:8443/realms/fluid
+      LAKEKEEPER__BASE_URI: https://catalog-tls:8443
     depends_on:
       keycloak:
         condition: service_healthy
 
+  catalog-tls:
+    image: nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    volumes:
+      - ./catalog-tls.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./catalog-tls.pem:/etc/nginx/tls.pem:ro
+      - ./catalog-tls.key:/etc/nginx/tls.key:ro
+    depends_on:
+      lakekeeper:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --no-check-certificate -O /dev/null https://127.0.0.1:8443/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # The worker's truststore: the JDK's own authorities and the run's one.
+  truststore:
+    image: confluentinc/cp-kafka-connect:7.9.10@sha256:b174fd9317b1864a22b01da266407a802a56c5d1ab9ee77aef03d2df9854fdc9
+    restart: "no"
+    user: "0"
+    volumes:
+      - ./ca.pem:/run/test-ca.pem:ro
+      - truststore:/trust
+    entrypoint: ["/bin/bash", "-euc"]
+    command:
+      - |
+        home="$$(dirname "$$(dirname "$$(readlink -f "$$(command -v java)")")")"
+        cp "$$home/lib/security/cacerts" /trust/truststore.jks
+        chmod 0644 /trust/truststore.jks
+        keytool -importcert -noprompt -alias fluid-test-ca -file /run/test-ca.pem \
+          -keystore /trust/truststore.jks -storepass changeit
+
   connect:
+    depends_on:
+      truststore:
+        condition: service_completed_successfully
+      catalog-tls:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    volumes:
+      - truststore:/trust:ro
     environment:
       LK_CREDENTIAL: ${LK_SINK_CREDENTIAL}
+      KAFKA_OPTS: -Djavax.net.ssl.trustStore=/trust/truststore.jks -Djavax.net.ssl.trustStorePassword=changeit
+
+volumes:
+  truststore: {}
+"""
+
+#: The front that gives Lakekeeper https. It passes on the request's own host.
+_CATALOG_TLS_CONF = """\
+server {
+  listen 8443 ssl;
+  server_name catalog-tls;
+  ssl_certificate /etc/nginx/tls.pem;
+  ssl_certificate_key /etc/nginx/tls.key;
+  location / {
+    proxy_pass http://lakekeeper:8181;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-Host $http_host;
+  }
+}
 """
 
 
@@ -425,6 +490,10 @@ def _bootstrap_lakekeeper(stack: _AuthStack) -> str:
     merged = {**(config.get("defaults") or {}), **(config.get("overrides") or {})}
     prefix = merged.get("prefix")
     assert prefix, f"Lakekeeper /v1/config carries no prefix: {config}"
+    # An address a client is told to use instead must be the https front: a plain one would
+    # take the worker's later requests, and its token, off TLS.
+    elsewhere = str(merged.get("uri") or _CATALOG_FRONT)
+    assert elsewhere.startswith(_CATALOG_FRONT), f"Lakekeeper points clients at {elsewhere}"
     return str(prefix)
 
 
@@ -433,6 +502,10 @@ def auth_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_AuthStack]
     workdir = tmp_path_factory.mktemp("lakekeeper-oauth-live")
     (workdir / "docker-compose.yml").write_text(_COMPOSE)
     (workdir / "docker-compose.auth.yml").write_text(_AUTH_OVERRIDE)
+    write_certificates(workdir, _KEYCLOAK_HOST, _CATALOG_HOST)
+    tls_conf = workdir / "catalog-tls.conf"
+    tls_conf.write_text(_CATALOG_TLS_CONF)
+    tls_conf.chmod(0o644)
     client_secret = secrets.token_urlsafe(24)
     realm_file = workdir / "realm.json"
     realm_file.write_text(json.dumps(_realm(client_secret), indent=2))
@@ -484,6 +557,7 @@ def auth_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_AuthStack]
             "420",
             "keycloak",
             "lakekeeper",
+            "catalog-tls",
             "connect",
             timeout=600,
         )
@@ -507,8 +581,10 @@ def auth_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_AuthStack]
 
 
 def _oauth2_contract(product_id: str, table: str, credential_env: str) -> Dict[str, Any]:
-    """The unauthenticated module's Lakekeeper contract plus ``sink.catalogAuth``."""
-    contract = _contract(product_id, _lakekeeper_location(table))
+    """The unauthenticated module's Lakekeeper contract plus ``sink.catalogAuth``, with the
+    catalog reached through the https front."""
+    location = {**_lakekeeper_location(table), "uri": f"{_CATALOG_FRONT}/catalog"}
+    contract = _contract(product_id, location)
     contract["builds"][0]["properties"]["sink"]["catalogAuth"] = {
         "type": "oauth2",
         "credentialEnv": credential_env,
@@ -516,6 +592,16 @@ def _oauth2_contract(product_id: str, table: str, credential_env: str) -> Dict[s
         "scope": _SCOPE,
     }
     return contract
+
+
+@pytest.fixture(autouse=True)
+def _operator_allows_the_stack(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The two operator lists a run needs before a catalog credential may go to a named host
+    (docs: ``sink.catalogAuth``), set here for the compose network's names."""
+    hosts = (_CATALOG_HOST, _KEYCLOAK_HOST)
+    pairs = [f"{name}@{host}" for name in (_LK_VAR_NAME, _UNSET_VAR_NAME) for host in hosts]
+    monkeypatch.setenv("FLUID_ACQUISITION_SECRET_REF_ALLOWLIST", ",".join(pairs))
+    monkeypatch.setenv("FLUID_ACQUISITION_DEPLOYMENT_HOST_ALLOWLIST", ",".join(hosts))
 
 
 def _derive(contract: Mapping[str, Any], topic: str) -> Dict[str, str]:
@@ -595,7 +681,6 @@ def _wait_failed(stack: _AuthStack, name: str, *, deadline_s: float = 180) -> Di
 # ---------------------------------------------------------------------------
 
 
-@_NEEDS_TLS_STACK
 def test_catalog_auth_oauth2_streams_into_an_auth_required_lakekeeper(
     request: pytest.FixtureRequest,
 ):
@@ -650,7 +735,6 @@ def test_catalog_auth_oauth2_streams_into_an_auth_required_lakekeeper(
             _delete_connector(stack, connector)
 
 
-@_NEEDS_TLS_STACK
 def test_stored_connector_config_holds_the_reference_not_the_secret(
     auth_stack: _AuthStack, request: pytest.FixtureRequest
 ):
@@ -701,7 +785,6 @@ def test_stored_connector_config_holds_the_reference_not_the_secret(
             _delete_connector(stack, connector)
 
 
-@_NEEDS_TLS_STACK
 def test_unset_credential_variable_fails_the_task_and_writes_nothing(
     auth_stack: _AuthStack, request: pytest.FixtureRequest
 ):

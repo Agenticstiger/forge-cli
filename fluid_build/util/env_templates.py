@@ -27,7 +27,7 @@ The rules, for every caller:
   ``generate artifacts`` (``cli/_common.py``: apply renders it strictly).
   ``tests/test_env_templates_defer_sites.py`` pins the list, so nothing passes
   through unresolved by accident.
-* A credential-shaped name (:func:`~fluid_build.observability.secret_redactor.is_sensitive_key_name`)
+* A credential-shaped name (:func:`~fluid_build.observability.secret_redactor.is_credential_variable_name`)
   is never rendered, whatever the mode: the rendered contract is written to
   ``main.tf.json``, to state, to a table COMMENT or to a catalog. It stays as
   written, with one warning per name, and is not "missing": policy refuses it.
@@ -168,10 +168,16 @@ def placeholder_names(value: Any) -> List[str]:
 
 
 def render_text(
-    text: str, environ: Optional[Mapping[str, str]] = None, *, strip: bool = True
+    text: str,
+    environ: Optional[Mapping[str, str]] = None,
+    *,
+    strip: bool = True,
+    sensitive: str = SENSITIVE_REFUSE,
 ) -> str:
     """``text`` with each ``{{ env.NAME }}`` replaced by the variable's value, leaving the
-    placeholder of an unset variable as written (the :data:`UNSET_DEFER` rule).
+    placeholder of an unset variable as written (the :data:`UNSET_DEFER` rule), and that of a
+    credential-shaped one, unless the caller says ``sensitive=SENSITIVE_RENDER``: a name that
+    :func:`render_contract` held back is not filled in by the next reader of the field.
 
     The single-string primitive for a caller that decides for itself what an
     unrendered placeholder means (a provider's optional field with a default). A
@@ -180,10 +186,15 @@ def render_text(
     """
     if not isinstance(text, str) or "{{" not in text:
         return text
+    from fluid_build.observability.secret_redactor import is_credential_variable_name
+
     env = os.environ if environ is None else environ
 
     def sub(match: "re.Match[str]") -> str:
-        value = env.get(match.group(1).strip())
+        name = match.group(1).strip()
+        if sensitive == SENSITIVE_REFUSE and is_credential_variable_name(name):
+            return match.group(0)
+        value = env.get(name)
         return match.group(0) if value is None else value
 
     out = ENV_TEMPLATE_RE.sub(sub, text)
@@ -223,7 +234,7 @@ def render_contract(
         raise ValueError(
             f"sensitive must be {SENSITIVE_REFUSE!r} or {SENSITIVE_RENDER!r}, not {sensitive!r}"
         )
-    from fluid_build.observability.secret_redactor import is_sensitive_key_name
+    from fluid_build.observability.secret_redactor import is_credential_variable_name
 
     env = os.environ if environ is None else environ
     log = logger or _DEFAULT_LOG
@@ -251,7 +262,7 @@ def render_contract(
 
         def sub(match: "re.Match[str]") -> str:
             name = match.group(1).strip()
-            if sensitive == SENSITIVE_REFUSE and is_sensitive_key_name(name):
+            if sensitive == SENSITIVE_REFUSE and is_credential_variable_name(name):
                 refuse_sensitive(name)
                 return match.group(0)
             rendered = env.get(name)
@@ -311,7 +322,9 @@ def remember_filled(written: Any, rendered: Any) -> None:
                 for index, (old, new) in enumerate(zip(before, after, strict=False)):
                     compare(old, new, f"{where}[{index}]")
             elif isinstance(before, str) and isinstance(after, str):
-                text = before if ENV_TEMPLATE_RE.search(before) else after
+                # A text masked as a whole has lost its placeholder, and shows no value either.
+                masked = "***REDACTED***" in before
+                text = before if masked or ENV_TEMPLATE_RE.search(before) else after
                 # A contract that was rendered before: the text its author wrote.
                 known[(where, after)] = known.get((where, text), text)
 
@@ -339,7 +352,8 @@ def as_written(contract: Mapping[str, Any]) -> Any:
     operator's, and its name does not say whether it is a secret (``DATABASE_URL``). A contract
     no variable was filled into is returned as it is. For a product this process has rendered no
     contract of, what was filled into any contract is put back: a wrong placeholder there is
-    better than a value."""
+    better than a value. A program that handles several contracts puts each into
+    :func:`forget_filled_after`, so that none shows another's placeholder."""
     with _FILLED_LOCK:
         mine = _FILLED.get(str(contract.get("id")))
         texts = dict(mine) if mine is not None else {}
@@ -613,7 +627,7 @@ def check_host_templates(
     Raises :class:`EnvTemplateError` naming the variable and the field, never the
     rendered value.
     """
-    from fluid_build.observability.secret_redactor import is_sensitive_key_name
+    from fluid_build.observability.secret_redactor import is_credential_variable_name
     from fluid_build.secrets.policy import variable_allowed
 
     env = os.environ if environ is None else environ
@@ -630,7 +644,7 @@ def check_host_templates(
             return  # a path (a REST stream's ``endpoint: /v1/users``), not an address
         for raw in ENV_TEMPLATE_RE.findall(text):
             name = raw.strip()
-            if is_sensitive_key_name(name):
+            if is_credential_variable_name(name):
                 raise _host_refusal(name, where, credential=True, stage=stage)
         authority = _authority_of(text, url)
         if authority is None:
@@ -1243,8 +1257,9 @@ def _blocks_of(contract: Mapping[str, Any], base: str, build: Mapping[str, Any])
         where = f"{properties}.source"
         named.append((where, source))
         judged.append((where, source))
-        if isinstance(source.get("connection"), Mapping):
-            judged.append((f"{where}.connection", source["connection"]))
+        connection = _map_at(source, ("connection",))
+        if connection is not None:
+            judged.append((f"{where}.connection", connection))
     extra = _map_at(props, _EXTRA_CONFIG)
     if extra is not None:
         where = _dotted(properties, _EXTRA_CONFIG)
@@ -1285,8 +1300,8 @@ def _blocks_of(contract: Mapping[str, Any], base: str, build: Mapping[str, Any])
     if registry is not None:
         # A source kind that is no JDBC kind has its connection passed into the source connector config
         # as it is, the registry's URL beside it: its converter keys reach the registry too.
-        connection = source.get("connection") if isinstance(source, Mapping) else None
-        reaches = _converter_settings(connection) if isinstance(connection, Mapping) else {}
+        connection = _map_at(source, ("connection",))
+        reaches = _converter_settings(connection) if connection is not None else {}
         if reaches:
             converters.append((f"{properties}.source.connection", reaches))
         label = _dotted(properties, _SCHEMA_REGISTRY)
@@ -1370,7 +1385,7 @@ def missing_fields(value: Any, environ: Optional[Mapping[str, str]] = None) -> D
     not waiting for a value. What ``fluid validate`` warns about; the same
     variables :func:`render_contract` refuses.
     """
-    from fluid_build.observability.secret_redactor import is_sensitive_key_name
+    from fluid_build.observability.secret_redactor import is_credential_variable_name
 
     env = os.environ if environ is None else environ
     found: Dict[str, List[str]] = {}
@@ -1380,7 +1395,7 @@ def missing_fields(value: Any, environ: Optional[Mapping[str, str]] = None) -> D
             if "{{" in node:
                 for raw in ENV_TEMPLATE_RE.findall(node):
                     name = raw.strip()
-                    if not is_sensitive_key_name(name) and not _has_value(env.get(name)):
+                    if not is_credential_variable_name(name) and not _has_value(env.get(name)):
                         found.setdefault(name, []).append(where)
         elif isinstance(node, list):
             for index, item in enumerate(node):

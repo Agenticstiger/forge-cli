@@ -6,7 +6,11 @@
 from __future__ import annotations
 
 import json
+import re
+import subprocess
 import sys
+from datetime import timezone
+from pathlib import Path
 
 import pytest
 
@@ -15,10 +19,12 @@ pytest.importorskip("duckdb")
 kafka = pytest.importorskip("confluent_kafka")
 
 from fluid_build.cli import main  # noqa: E402
-from fluid_build.profiler import _batches, _kafka_source, sources  # noqa: E402
+from fluid_build.profiler import _batches, _kafka_registry, _kafka_source, sources  # noqa: E402
 from fluid_build.profiler.sources import SourceError  # noqa: E402
+from fluid_build.schema_registry import clients  # noqa: E402
 from tests.profiler import _duck_world as world  # noqa: E402
 from tests.profiler import _kafka as topics  # noqa: E402
+from tests.profiler import _registry  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -49,7 +55,7 @@ def _refused(offsets, columns=("id",)):
 # --- The same records, the same profile ---------------------------------------------------------
 
 
-@pytest.mark.parametrize(
+WORLDS = pytest.mark.parametrize(
     "shape, partitions, hold_from",
     [
         ("plain", 1, None),
@@ -63,9 +69,27 @@ def _refused(offsets, columns=("id",)):
         ("empty-child", 4, 0),
     ],
 )
+
+
+@WORLDS
 def test_a_topic_gives_the_profile_its_records_give_as_parquet(
     tmp_path, monkeypatch, brokers, shape, partitions, hold_from
 ):
+    _same_profile(tmp_path, monkeypatch, brokers, shape, partitions, hold_from, None)
+
+
+@WORLDS
+def test_records_of_a_schema_registry_give_the_profile_they_give_as_parquet(
+    tmp_path, monkeypatch, brokers, shape, partitions, hold_from
+):
+    pytest.importorskip("fastavro")
+    with _registry.registry() as registry:
+        monkeypatch.setenv("SCHEMA_REGISTRY_REST_ENDPOINT", registry.url)
+        _same_profile(tmp_path, monkeypatch, brokers, shape, partitions, hold_from, registry)
+        assert len(registry.asked) >= 3 * (len(world.TABLES) - 1)
+
+
+def _same_profile(tmp_path, monkeypatch, brokers, shape, partitions, hold_from, registry):
     folder = tmp_path / "gym"
     world.write_tables(folder, members=240, seed=7, shape=shape)
     world.write_contract(folder)
@@ -73,14 +97,16 @@ def test_a_topic_gives_the_profile_its_records_give_as_parquet(
     assert as_parquet.startswith("{")
     offsets = {}
     for at, table in enumerate(world.TABLES):
-        sent = topics.spread(topics.rows_of(folder / f"{table}.parquet"), partitions, seed=at)
+        parquet = folder / f"{table}.parquet"
+        written = registry and topics.Framed(registry, parquet, first=100 * at + 1)
+        sent = topics.spread(topics.rows_of(parquet), partitions, seed=at, written=written)
         if not sent:  # a topic is made by its first record
             sent = [(0, b'{"not": "read"}')]
             offsets[table] = "0:1-1," + EMPTY
         else:
             offsets[table] = topics.ranges(sent, topics.MOCK_PARTITIONS)
         topics.send(brokers, f"gym.{table}", sent)
-        (folder / f"{table}.parquet").unlink()
+        parquet.unlink()
     monkeypatch.setattr(sources, "HOLD_FROM_ROWS", hold_from)
     monkeypatch.setattr(_batches, "BATCH_ROWS", 97)
     monkeypatch.chdir(folder)
@@ -125,6 +151,147 @@ def test_two_tables_of_one_topic_get_the_same_end(brokers, monkeypatch):
     monkeypatch.setattr(_kafka_source._Client, "_checked", then_more)
     first, second = _kafka_source.resolve([(VISITS, f"0:0-latest,{EMPTY}")] * 2)
     assert first == second == f"0:0-4,{EMPTY}"
+
+
+def test_every_avro_type_gives_the_value_a_parquet_file_gives(tmp_path, brokers, monkeypatch):
+    """The types the worlds above do not hold, at the ends of their range."""
+    import io
+
+    import duckdb
+
+    fastavro = pytest.importorskip("fastavro")
+    unit = {"timestamp-millis": "TIMESTAMP_MS", "timestamp-micros": "TIMESTAMPTZ"}
+    unit["local-timestamp-micros"] = "TIMESTAMP"
+    kinds = {
+        "id": ("long", "BIGINT", ["-9223372036854775808", "9223372036854775807"]),
+        "small": ("int", "INTEGER", ["-2147483648", "2147483647"]),
+        "level": (
+            {"type": "enum", "name": "L", "symbols": ["LOW", "HIGH"]},
+            "VARCHAR",
+            ["LOW", "HIGH"],
+        ),
+        "tag": (
+            {"type": "string", "logicalType": "uuid"},
+            "UUID",
+            ["00000000-0000-0000-0000-000000000000", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"],
+        ),
+        "day": ({"type": "int", "logicalType": "date"}, "DATE", ["0001-01-01", "9999-12-31"]),
+        "paid": (
+            {"type": "bytes", "logicalType": "decimal", "precision": 38, "scale": 9},
+            "DECIMAL(38,9)",
+            ["-" + "9" * 29 + "." + "9" * 9, "0.000000001"],
+        ),
+        **{
+            name.replace("-", "_"): (
+                {"type": "long", "logicalType": name},
+                kind,
+                ["0001-01-01 00:00:00", "9999-12-31 23:59:59.999"],
+            )
+            for name, kind in unit.items()
+        },
+    }
+    parquet = tmp_path / "all.parquet"
+    con = duckdb.connect()
+    con.execute("SET TimeZone = 'UTC'")
+    rows = " UNION ALL ".join(
+        "SELECT "
+        + ", ".join(f"'{held[at]}'::{sql} AS {name}" for name, (_, sql, held) in kinds.items())
+        for at in (0, 1)
+    )
+    con.execute(f"COPY ({rows}) TO '{parquet}' (FORMAT parquet)")
+    written = con.execute(f"SELECT * FROM '{parquet}'").fetchall()
+    con.close()
+    fields = [{"name": name, "type": avro} for name, (avro, _, _) in kinds.items()]
+    schema = {"type": "record", "name": "R", "fields": fields}
+    sent = []
+    for row in written:
+        # DuckDB gives a TIMESTAMP_MS without a zone, which fastavro would write as local time
+        row = [
+            each.replace(tzinfo=timezone.utc) if name == "timestamp_millis" else each
+            for name, each in zip(kinds, row, strict=True)
+        ]
+        out = io.BytesIO()
+        fastavro.schemaless_writer(
+            out, fastavro.parse_schema(schema), dict(zip(kinds, row, strict=True))
+        )
+        sent.append((0, _registry.framed(9, out.getvalue())))
+    with _registry.registry() as registry:
+        monkeypatch.setenv("SCHEMA_REGISTRY_REST_ENDPOINT", registry.url)
+        registry.holds(9, schema)
+        topics.send(brokers, "gym.visits", sent)
+        ours = sources.read_columns(VISITS, list(kinds), offsets=f"0:0-2,{EMPTY}").values
+    theirs = sources.read_columns(str(parquet), list(kinds), hold=False).values
+    for name in kinds:
+        assert list(ours[name]) == list(theirs[name]), name
+        assert [str(each) for each in ours[name]] == [str(each) for each in theirs[name]], name
+
+
+def test_framed_json_records_give_what_plain_ones_give(brokers, monkeypatch):
+    plain = _records(4)
+    with _registry.registry() as registry:
+        monkeypatch.setenv("SCHEMA_REGISTRY_REST_ENDPOINT", registry.url)
+        for schema_id in (3, 300):
+            registry.holds(schema_id, {"type": "object"}, schemaType="JSON")
+        ids = [3, None, 300, 3]  # a plain record between framed ones is read as it is
+        sent = [
+            (0, value if schema_id is None else _registry.framed(schema_id, value))
+            for schema_id, (_, value) in zip(ids, plain, strict=True)
+        ]
+        topics.send(brokers, "gym.visits", sent)
+        assert _ids(f"0:0-4,{EMPTY}") == [0, 1, 2, 3]
+        assert [path for path, _ in registry.asked] == ["/schemas/ids/3", "/schemas/ids/300"]
+
+
+def _avro(kind, name="id"):
+    return {"type": "record", "name": "R", "fields": [{"name": name, "type": kind}]}
+
+
+@pytest.mark.parametrize(
+    "schema, data, said",
+    [
+        (_avro("long"), b"\x02\x02", "0 does not fit the Avro schema its frame names (id 9): its"),
+        (_avro("long"), b"", "offset 0 does not fit the Avro schema"),
+        (_avro("long", "TOLD"), b"\x02", "schema id 9, which has no column 'id'"),
+        (_avro("double"), b"\x00" * 8, "id 9, which types column 'id' as a double, which holds no"),
+        (_avro(["null", "R"]), b"\x00", "id 9, which refers to itself, which is not supported"),
+        ("TOLD", b"\x00", "with schema id 9, which is not JSON that can be read"),
+    ],
+)
+def test_an_avro_record_that_is_not_read_is_refused_by_its_place_and_schema(
+    brokers, monkeypatch, schema, data, said
+):
+    with _registry.registry() as registry:
+        monkeypatch.setenv("SCHEMA_REGISTRY_REST_ENDPOINT", registry.url)
+        registry.holds(9, schema)
+        topics.send(brokers, "gym.visits", [(0, _registry.framed(9, data))])
+        message = _refused(f"0:0-1,{EMPTY}")
+    assert f"{VISITS} partition 0 offset 0 " in message and said in message
+    assert "TOLD" not in message
+
+
+def test_a_decimal_of_a_registry_is_held_at_the_scale_its_type_states(brokers, monkeypatch):
+    money = {"type": "bytes", "logicalType": "decimal", "precision": 6, "scale": 3}
+    with _registry.registry() as registry:
+        monkeypatch.setenv("SCHEMA_REGISTRY_REST_ENDPOINT", registry.url)
+        registry.holds(9, _avro(money))
+        values = [_registry.framed(9, b"\x04" + n.to_bytes(2, "big")) for n in (1250, 1255)]
+        topics.send(brokers, "gym.visits", [(0, value) for value in values])
+
+        def held(offsets):
+            read = sources.read_columns(VISITS, ["id"], offsets=offsets, scales={"id": 2})
+            return [str(item) for item in read.values["id"]]
+
+        assert held(f"0:0-1,{EMPTY}") == ["1.25"]
+        with pytest.raises(SourceError, match="offset 1: column 'id' holds a number with more"):
+            held(f"0:0-2,{EMPTY}")
+
+
+def test_an_id_in_a_record_header_is_refused_by_the_records_place(brokers):
+    brokers.produce(
+        "gym.visits", value=b"\x02", partition=0, headers=[("__value_schema_id", b"\x01")]
+    )
+    assert brokers.flush(30) == 0
+    assert _refused(f"0:0-1,{EMPTY}").startswith(f"{VISITS} partition 0 offset 0 names its schema")
 
 
 # --- What is refused ----------------------------------------------------------------------------
@@ -194,6 +361,44 @@ def test_only_a_caller_that_gives_offsets_reads_a_topic(tmp_path):
         sources.read_columns(str(tmp_path / "visits.parquet"), ["id"], offsets="0:0-1")
 
 
+def test_fluid_apply_brings_no_reader_of_topics_and_asks_no_registry_by_it():
+    """The commands that deploy import the profiler's package, and nothing that reads a topic or
+    asks the operator's registry for a schema without an entry on the allowlist."""
+    script = (
+        "import sys\n"
+        "import fluid_build.cli.apply, fluid_build.cli.verify, fluid_build.cli.plan\n"
+        "import fluid_build.build_runners, fluid_build.schema_registry.verify\n"
+        "import fluid_build.profiler.sources\n"
+        "from fluid_build.schema_registry.clients import ConfluentRegistry\n"
+        "assert not ConfluentRegistry('https://registry.example')._operator_supplied\n"
+        "names = ('_avro', '_kafka_registry', '_kafka_source', '_kafka_client')\n"
+        "print([name for name in names if f'fluid_build.profiler.{name}' in sys.modules])\n"
+    )
+    done = subprocess.run(  # noqa: S603 - this interpreter, on the text above
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=120
+    )
+    assert (done.returncode, done.stdout.strip()) == (0, "[]"), done.stderr[-2000:]
+    package = Path(sources.__file__).parents[1]
+    texts = {
+        str(each.relative_to(package)): each.read_text(encoding="utf-8")
+        for each in package.rglob("*.py")
+    }
+
+    def holding(pattern):
+        return {name for name, text in texts.items() if re.search(pattern, text)}
+
+    inside = r"\((?:[^()]|\([^()]*\))*"  # a call's arguments, up to what is looked for
+    assert holding(r"\b_kafka_registry\b") == {"profiler/_kafka_source.py"}
+    assert holding(r"\b_kafka_source\b(?!\.py)") == {
+        "cli/_profile_offsets.py",
+        "profiler/sources.py",
+    }
+    assert holding(rf"\bConfluentRegistry{inside}operator_supplied=") == {
+        "profiler/_kafka_registry.py"
+    }
+    assert holding(rf"\bread_columns{inside}\boffsets=") == {"profiler/runner.py"}
+
+
 def test_a_missing_client_says_what_to_install(monkeypatch):
     monkeypatch.setenv("KAFKA_BOOTSTRAP_SERVERS", "broker.example.com:9093")
     monkeypatch.setitem(sys.modules, "confluent_kafka", None)
@@ -233,6 +438,9 @@ class _Message:
 
     def offset(self):
         return self._offset
+
+    def headers(self):
+        return None
 
     def value(self):
         return json.dumps({"id": self._offset}).encode()
@@ -290,6 +498,53 @@ def test_the_first_record_past_the_range_ends_it_and_is_not_read(scripted):
     for past in (5, 7):  # the offset of the range's end itself, after a gap, and a later one
         scripted(_Message(0), _Message(past), _Message(past + 1))
         assert _ids("0:0-5") == [0]
+
+
+def test_headers_are_asked_for_only_where_a_value_needs_them(scripted, monkeypatch):
+    asked = []
+
+    def record(offset, value):
+        made = _Message(offset)
+        made.value = lambda: value
+        made.headers = lambda: asked.append(offset) or [("__value_schema_id", b"\x01")]
+        return made
+
+    # a JSON object is read as it is, whatever its headers say
+    scripted(record(0, b'{"id": 5}'), record(1, b' {"id": 6}'), held=(0, 2))
+    assert _ids("0:0-2") == [5, 6] and asked == []
+    # an object that lacks the column is told as that
+    scripted(record(0, b'{"no": 5}'), held=(0, 1))
+    assert "column 'id' is absent" in _refused("0:0-1") and asked == []
+    # no object, and a value whose first bytes only look like a frame: no registry is asked
+    monkeypatch.delenv("SCHEMA_REGISTRY_REST_ENDPOINT", raising=False)
+    for at, value in enumerate([b"\x02\xff", b"\x04ab", b"\x00", b"\x00\x00\x00\x00\x05\x02"]):
+        scripted(record(0, value), held=(0, 1))
+        assert "names its schema in the record header __value_schema_id" in _refused("0:0-1")
+        assert len(asked) == at + 1
+    # a framed record is asked once, though its value is no JSON object either
+    monkeypatch.setattr(
+        _kafka_registry.Schemas,
+        "of",
+        lambda _self, at, _where: clients.RegisteredSchema(at, "JSON", "{}", False, False),
+    )
+    framed = record(0, _registry.framed(7, b"[]"))
+    framed.headers = lambda: asked.append("framed")
+    scripted(framed, held=(0, 1))
+    assert "names its schema" not in _refused("0:0-1")
+    assert asked.count("framed") == 1
+
+
+def test_headers_are_asked_for_once_for_each_schema(brokers, monkeypatch):
+    asked = []
+    monkeypatch.setattr(_kafka_registry, "refuse_header_id", lambda *given: asked.append(given))
+    with _registry.registry() as registry:
+        monkeypatch.setenv("SCHEMA_REGISTRY_REST_ENDPOINT", registry.url)
+        for schema_id in (3, 4):
+            registry.holds(schema_id, _avro("long"))
+        sent = [(0, _registry.framed(3 + at % 2, bytes([2 * at]))) for at in range(20)]
+        topics.send(brokers, "gym.visits", sent)
+        assert _ids(f"0:0-20,{EMPTY}") == list(range(20))
+    assert len(asked) == 2
 
 
 def test_an_account_with_no_permission_on_a_group_still_reads(scripted):
@@ -442,7 +697,7 @@ def test_the_command_says_when_offsets_of_the_range_hold_no_record(
     real = _kafka_source._Client.records
 
     def compacted(self, topic, asked):
-        return (each for each in real(self, topic, asked) if each[0] != 5)
+        return (each for each in real(self, topic, asked) if each.offset() != 5)
 
     monkeypatch.setattr(_kafka_source._Client, "records", compacted)
     assert _command(tmp_path, monkeypatch, brokers, "0:0-60," + EMPTY) == 0

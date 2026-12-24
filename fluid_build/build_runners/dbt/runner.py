@@ -42,13 +42,13 @@ from fluid_build.util.contract import (
     is_continuous_build,
     trigger_type_of,
 )
-from fluid_build.util.env_templates import EnvTemplateError
+from fluid_build.util.env_templates import EnvTemplateError, render_contract
 
 from .._path_safety import confine_to_workspace
 from ..base import (
     SENSITIVE_ENV_KEY_RE,
     _print_typed_error,
-    _resolve_env_placeholders,
+    _refuse_credentials_in_dbt_vars,
     leave_to_its_scheduler,
     refuse_continuous_trigger,
     unknown_trigger,
@@ -1067,7 +1067,9 @@ def build_dbt_command(
 
     dbt_vars = props.get("vars")
     if dbt_vars:
-        dbt_args += ["--vars", json.dumps(_resolve_env_placeholders(dbt_vars))]
+        # dbt hands them to every model, so none carries a credential.
+        _refuse_credentials_in_dbt_vars(build)
+        dbt_args += ["--vars", json.dumps(render_contract(dbt_vars, strip=False))]
 
     # Destructive apply modes (``replace`` / ``replace-and-build``)
     # force dbt to fully rebuild incremental models. ``--full-refresh``

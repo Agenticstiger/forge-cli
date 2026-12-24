@@ -84,12 +84,24 @@ jobs:
       - name: Verify nested fidelity, task recovery and schema-drift refusal
         env:
           FLUID_TEST_FLINK_ICEBERG: "1"
-        run: pytest -q tests/integration/test_flink_iceberg_live.py
+        run: pytest -q tests/integration/test_flink_iceberg_live.py --junitxml=flink-iceberg.xml
       - name: Verify a session build through the SQL Gateway, a savepoint upgrade and a gateway restart
         env:
           FLUID_TEST_FLINK_SESSION: "1"
-        run: pytest -q tests/integration/test_flink_session_live.py
+        run: pytest -q tests/integration/test_flink_session_live.py --junitxml=flink-session.xml
       - name: Verify column rules and a dead letter, the source read once, and the subset vectors on Flink
         env:
           FLUID_TEST_FLINK_RULES: "1"
-        run: pytest -q tests/integration/test_flink_rules_live.py
+        run: pytest -q tests/integration/test_flink_rules_live.py --junitxml=flink-rules.xml
+      # pytest exits 0 on an all-skipped run. This does not.
+      - name: Assert the three Flink proofs ran, with nothing skipped
+        if: always()
+        run: |
+          status=0
+          python scripts/ci/assert_lane_coverage.py flink-iceberg.xml --no-skips \
+            --require "Flink Iceberg recovery=tests/integration/test_flink_iceberg_live.py" || status=1
+          python scripts/ci/assert_lane_coverage.py flink-session.xml --no-skips \
+            --require "Flink session build=tests/integration/test_flink_session_live.py" || status=1
+          python scripts/ci/assert_lane_coverage.py flink-rules.xml --no-skips \
+            --require "Flink column rules=tests/integration/test_flink_rules_live.py" || status=1
+          exit "$status"

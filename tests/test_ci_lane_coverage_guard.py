@@ -16,6 +16,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ci" / "assert_lane_coverage.py"
 _spec = importlib.util.spec_from_file_location("assert_lane_coverage", _SCRIPT)
 assert _spec and _spec.loader
@@ -140,3 +142,97 @@ def test_a_dotted_module_containing_py_is_not_mangled(tmp_path: Path) -> None:
     assert guard.normalise("tests.pytest_helpers") == "tests/pytest_helpers"
     report = _report(tmp_path, '<testcase classname="tests.pytest_helpers" name="test_thing"/>')
     assert guard.main([str(report), "--require", "Helpers=tests/pytest_helpers.py"]) == 0
+
+
+def _cases(*outcomes: str) -> str:
+    name = "tests.integration.test_garden"
+    bodies = {"pass": "", "skip": "<skipped/>"}
+    return "".join(
+        f'<testcase classname="{name}" name="test_{i}">{bodies[o]}</testcase>'
+        for i, o in enumerate(outcomes)
+    )
+
+
+class TestNoSkips:
+    PATH = "tests/integration/test_library_live.py"
+    MODULE = "tests.integration.test_library_live"
+
+    def _report(self, tmp_path: Path, *cases: str) -> Path:
+        return _report(tmp_path, "".join(cases))
+
+    def _case(self, name: str, outcome: str = "", module: str = MODULE) -> str:
+        return f'<testcase classname="{module}" name="{name}">{outcome}</testcase>'
+
+    def test_a_report_without_a_skip_passes(self, tmp_path: Path) -> None:
+        report = self._report(tmp_path, self._case("test_a"), self._case("test_b"))
+        assert guard.main([str(report), "--require", f"Garden={self.PATH}", "--no-skips"]) == 0
+
+    def test_one_skipped_test_fails_although_another_passed(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        report = self._report(
+            tmp_path,
+            self._case("test_a"),
+            self._case("test_b", '<skipped type="pytest.skip" message="no server"/>'),
+        )
+        assert guard.main([str(report), "--require", f"Garden={self.PATH}"]) == 0
+        assert guard.main([str(report), "--no-skips"]) == 1
+        assert "test_b: no server" in capsys.readouterr().out
+
+    def test_a_listed_skip_passes_and_prints_its_reason(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        skipped = '<skipped type="pytest.skip" message="no token"/>'
+        report = self._report(tmp_path, self._case("test_a"), self._case("test_b[one]", skipped))
+        for what in (self.PATH, f"{self.PATH}::test_b"):
+            args = [str(report), "--no-skips", "--allow-skip", f"{what}=needs a token"]
+            assert guard.main(args) == 0
+            assert f"SKIP {what}: needs a token" in capsys.readouterr().out
+
+    def test_a_list_entry_no_skip_uses_fails(self, tmp_path: Path) -> None:
+        report = self._report(tmp_path, self._case("test_a"))
+        args = [str(report), "--no-skips", "--allow-skip", f"{self.PATH}=needs a token"]
+        assert guard.main(args) == 1
+
+    def test_an_entry_for_one_test_does_not_cover_another(self, tmp_path: Path) -> None:
+        skipped = '<skipped type="pytest.skip" message="no token"/>'
+        report = self._report(
+            tmp_path, self._case("test_b", skipped), self._case("test_bc", skipped)
+        )
+        args = [str(report), "--no-skips", "--allow-skip", f"{self.PATH}::test_b=needs a token"]
+        assert guard.main(args) == 1
+
+    def test_an_xfail_ran_and_is_no_skip(self, tmp_path: Path) -> None:
+        report = self._report(
+            tmp_path, self._case("test_a", '<skipped type="pytest.xfail" message="known"/>')
+        )
+        assert guard.main([str(report), "--no-skips"]) == 0
+
+    def test_a_module_skipped_while_it_is_collected_is_seen(self, tmp_path: Path) -> None:
+        report = self._report(
+            tmp_path,
+            self._case(self.MODULE, '<skipped message="collection skipped"/>', module=""),
+        )
+        assert guard.main([str(report), "--no-skips"]) == 1
+        args = [str(report), "--no-skips", "--allow-skip", f"{self.PATH}=needs a library"]
+        assert guard.main(args) == 0
+
+    def test_a_registry_outage_fails_although_the_file_is_listed(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        outage = (
+            '<skipped type="pytest.skip" '
+            'message="tofu init could not reach the provider registry: 502"/>'
+        )
+        report = self._report(tmp_path, self._case("test_a", outage))
+        args = [str(report), "--no-skips", "--allow-skip", f"{self.PATH}=needs a token"]
+        assert guard.main(args) == 1
+        assert "Run the job again" in capsys.readouterr().out
+
+    @pytest.mark.parametrize(
+        "args",
+        [["--allow-skip", "tests/x.py=why"], ["--no-skips", "--allow-skip", "tests/x.py="]],
+    )
+    def test_an_entry_needs_a_reason_and_the_rule(self, tmp_path: Path, args: list) -> None:
+        report = self._report(tmp_path, self._case("test_a"))
+        assert guard.main([str(report), *args]) == 2

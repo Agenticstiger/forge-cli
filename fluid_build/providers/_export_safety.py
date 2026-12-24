@@ -352,12 +352,15 @@ def _text_is_internal(text: str) -> bool:
     published document already shows elsewhere, and stays. A build carries none at all:
     :func:`carried_build` takes no key that can hold one.
     """
-    from fluid_build.observability.secret_redactor import is_sensitive_key_name, redact_secret_text
+    from fluid_build.observability.secret_redactor import (
+        is_credential_variable_name,
+        redact_secret_text,
+    )
     from fluid_build.util.env_templates import placeholder_names
 
     if _SECRET_PLACEHOLDER.search(text) or _holds_userinfo(text) or _signed_url(text):
         return True
-    if any(is_sensitive_key_name(name) for name in placeholder_names(text)):
+    if any(is_credential_variable_name(name) for name in placeholder_names(text)):
         return True
     # ``known_values=False``: what a document carries must not depend on the secrets this
     # process happened to register (a bucket named like a password in the environment).

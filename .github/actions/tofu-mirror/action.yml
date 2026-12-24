@@ -1,0 +1,43 @@
+name: OpenTofu providers from a mirror
+description: >-
+  Make a mirror of the providers forge pins the only place `tofu init` looks in the later
+  steps of the job (scripts/ci/tofu_providers.py). The mirror is kept in the Actions cache
+  for one ISO week, so a constraint such as `~> 6.0` still moves to newer releases. A
+  scheduled run sets nothing and asks the registry, as a person's `tofu init` does.
+inputs:
+  fill-only:
+    description: >-
+      "true" builds and saves the mirror when the cache has none, in a scheduled run too,
+      and points nothing at it. The nightly job on main does this, so a pull request
+      finds the week's mirror instead of every job building one at once.
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - id: key
+      if: github.event_name != 'schedule' || inputs.fill-only == 'true'
+      shell: bash
+      env:
+        PINS: ${{ hashFiles('fluid_build/iac/versions.py', 'fluid_build/iac/providers/locks/*', 'scripts/ci/tofu_providers.py') }}
+      run: echo "key=tofu-mirror-${RUNNER_OS}-${RUNNER_ARCH}-$(date -u +%G-W%V)-${PINS}" >> "${GITHUB_OUTPUT}"
+    - id: restore
+      if: github.event_name != 'schedule' || inputs.fill-only == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ runner.temp }}/tofu-mirror
+        key: ${{ steps.key.outputs.key }}
+    - if: (github.event_name != 'schedule' || inputs.fill-only == 'true') && steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      run: python3 scripts/ci/tofu_providers.py mirror "${RUNNER_TEMP}/tofu-mirror"
+    - if: (github.event_name != 'schedule' || inputs.fill-only == 'true') && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ runner.temp }}/tofu-mirror
+        key: ${{ steps.key.outputs.key }}
+    - if: github.event_name != 'schedule' && inputs.fill-only != 'true'
+      shell: bash
+      run: |
+        python3 scripts/ci/tofu_providers.py config "${RUNNER_TEMP}/tofu-mirror" "${RUNNER_TEMP}/tofurc"
+        echo "TF_CLI_CONFIG_FILE=${RUNNER_TEMP}/tofurc" >> "${GITHUB_ENV}"
+        # tests/iac then fails, not skips, on a provider it cannot get.
+        echo "FLUID_TEST_PROVIDER_MIRROR=1" >> "${GITHUB_ENV}"

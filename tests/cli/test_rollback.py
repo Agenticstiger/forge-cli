@@ -226,6 +226,40 @@ class TestSelectSnapshot:
         )
         assert s["backup_name"] == "b_new"
 
+    def test_latest_as_the_apply_recorded_it(self):
+        """The apply writes ``captured_at``; ``timestamp`` alone was read, so every key was
+        empty and the oldest snapshot was restored as the most recent."""
+        taken = {"b_old": "2026-04-20", "b_new": "2026-04-23", "b_mid": "2026-04-22"}
+        snaps = []
+        for name, day in taken.items():
+            snap = _snap(backup_name=name)
+            del snap["timestamp"]
+            snaps.append({**snap, "captured_at": f"{day}T10:00:00Z"})
+        chosen = rollback._select_snapshot(snaps, env="dev", product=_snap()["product_id"])
+        assert chosen["backup_name"] == "b_new"
+
+    def test_of_two_taken_together_the_later_entry_is_the_latest(self):
+        snaps = [_snap(backup_name="first"), _snap(backup_name="second")]
+        chosen = rollback._select_snapshot(snaps, env="dev", product=_snap()["product_id"])
+        assert chosen["backup_name"] == "second"
+
+    def test_what_the_apply_writes_is_listed_with_its_time_and_mode(self, tmp_path, capsys):
+        from fluid_build.cli._rollback_writer import write_snapshots_for_apply
+
+        marker = {"backup_name": "b1", "location": {"database": "d", "schema": "s", "table": "t"}}
+        written = write_snapshots_for_apply(
+            [{"id": "a", "rollback_snapshot": marker}],
+            contract={"id": "library.loans"},
+            env="dev",
+            provider="snowflake",
+            workspace_root=tmp_path,
+            mode="replace",
+        )
+        (entry,) = json.loads(written.read_text(encoding="utf-8"))["snapshots"]
+        rollback._print_snapshot_list([entry], env_filter=None, product_filter=None)
+        shown = capsys.readouterr().out
+        assert entry["captured_at"] in shown and "replace" in shown
+
     def test_named_snapshot_match(self):
         snaps = [
             _snap(backup_name="b1"),

@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from functools import partial
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import yaml
 
@@ -29,6 +30,9 @@ from fluid_build.copilot.store.history import archive_snapshot
 from fluid_build.forge_datamodel.emit.fluid_contract import build_contract_from_logical
 from fluid_build.forge_datamodel.emit.validator import FluidContractValidator
 from fluid_build.util.masked_values import mask_emitted
+
+if TYPE_CHECKING:
+    from fluid_build.schema_manager import ValidationResult
 
 logger = logging.getLogger(__name__)
 
@@ -234,9 +238,9 @@ def _call_tool(
         # The report's message strings reach the client masked; ``read_logical_model`` above
         # returns the model body as it is, since that is the content the caller asked to read.
         return mask_emitted(
-            validator.validate(logical=logical, contract=contract).model_dump(
-                mode="json", by_alias=True
-            )
+            validator.validate(
+                logical=logical, contract=contract, check=_contract_check
+            ).model_dump(mode="json", by_alias=True)
         )
     if name == "diff_models":
         return mask_emitted(diff_logical_models(Path(arguments["old"]), Path(arguments["new"])))
@@ -244,6 +248,51 @@ def _call_tool(
         return _source_catalog(arguments, build_adapter)
 
     raise RuntimeError(f"Unknown tool {name}")
+
+
+def _contract_check(contract: Dict[str, Any]) -> ValidationResult:
+    """What ``fluid validate`` finds in ``contract`` without reading another file: its schema,
+    then governance, binding, packaging and the other contract rules, and the plugin checks.
+
+    The rules get no path, because they would read the contract's workspace, which
+    ``--readable-paths`` may not hold. A client does not see this server's own settings either:
+    :func:`_without_settings` cuts a finding that shows one, and a variable that is unset here is
+    left out."""
+    from fluid_build.cli.validate import validate_loaded_contract
+
+    found = validate_loaded_contract(contract)
+    shown = type(found)(is_valid=found.is_valid, schema_version=found.schema_version)
+    for messages, add in ((found.errors, shown.add_error), (found.warnings, shown.add_warning)):
+        for message in messages:
+            event, pointer, _fix = found.issue_meta.get(message, ("", "", ""))
+            if event == "contract_env_placeholder_unset":
+                continue
+            add(_without_settings(message, pointer), event=event, pointer=pointer)
+    return shown
+
+
+#: The settings that say what an operator lets a contract reach.
+_POLICY_SETTING = re.compile(r"FLUID_[A-Z0-9_]*(?:ALLOWLIST|ALLOWED_DIRS|PREFIXES|SCHEMES)\b")
+
+
+def _without_settings(message: str, pointer: str) -> str:
+    """``message`` without what it says of the operator's policy settings.
+
+    A refusal names the setting to change and what it holds now, for the operator who reads it
+    in a shell. Its first sentence says what is refused, and stays when it shows neither."""
+    from fluid_build.secrets.policy import LISTS_PREFIXES
+
+    def shows_one(text: str) -> bool:
+        return bool(_POLICY_SETTING.search(text)) or LISTS_PREFIXES in text
+
+    if not shows_one(message):
+        return message
+    first = message.split(". ", 1)[0]
+    said = first if not shows_one(first) else f"{pointer or 'the contract'} is refused"
+    return (
+        f"{said}. The rest names a setting of the server's host and is left out: run fluid "
+        "validate there."
+    )
 
 
 def _contract_file(path_arg: str) -> Dict[str, Any]:
@@ -554,10 +603,11 @@ def _prune(value: Any) -> Any:
 
 
 def _metadata_service_opt_in(arguments: Dict[str, Any], *, allow_metadata_service: bool) -> bool:
-    """Return whether this call may use the metadata-service credential fallback.
+    """Return whether the client asked for this host's cloud identity and the operator allows it.
 
-    The client's ``allow_metadata_service`` argument can only *request* the
-    fallback. Granting it is the operator's call, made at server start with
+    The client's ``allow_metadata_service`` argument can only *request* it, and
+    changes nothing for a source named by ``credential_id``, which is read as it
+    was saved. Granting it is the operator's call, made at server start with
     ``fluid mcp serve --allow-metadata-service`` or with
     ``FLUID_ALLOW_METADATA_SERVICE=1`` in the server's own environment (the
     same switch :class:`CredentialResolver` honours). A request without that
@@ -573,13 +623,12 @@ def _metadata_service_opt_in(arguments: Dict[str, Any], *, allow_metadata_servic
     if _operator_allows_metadata_service(allow_metadata_service):
         return True
     raise McpToolRefusal(
-        "Source-catalog tools refused allow_metadata_service over MCP: the "
-        "cloud metadata-service credential fallback (instance role, workload "
-        "identity, gcloud ADC) uses this host's ambient cloud identity and "
-        "must be enabled by the operator. Retry without allow_metadata_service "
-        "and pass credentials.credential_id, or restart the server with "
-        "--allow-metadata-service (or FLUID_ALLOW_METADATA_SERVICE=1 in the "
-        "server's environment)."
+        "Source-catalog tools refused allow_metadata_service over MCP: this "
+        "server was started without --allow-metadata-service (or "
+        "FLUID_ALLOW_METADATA_SERVICE=1 in its environment). Retry without "
+        "allow_metadata_service and pass credentials.credential_id: a saved "
+        "source is read with the identity the operator saved for it, which may "
+        "be this host's cloud identity."
     )
 
 
@@ -634,6 +683,13 @@ def _gate_inline_host_identity(resolver: Any) -> None:
         if reason is not None:
             catalog = kwargs.get("catalog_name") or "catalog"
             instead = inline_credential_forms(credentials)
+            restart = (
+                ", or restart the server with "
+                "--allow-metadata-service (or FLUID_ALLOW_METADATA_SERVICE=1 in the "
+                "server's environment)"
+            )
+            if catalog == "datahub" and credentials.auth_method == "oauth":
+                restart = "; --allow-metadata-service and FLUID_ALLOW_METADATA_SERVICE=1 do not change this"
             raise McpToolRefusal(
                 f"Source-catalog tools refused inline {catalog} credentials: the block "
                 f"{reason}, so it would authenticate as this host rather than as the "
@@ -642,9 +698,7 @@ def _gate_inline_host_identity(resolver: Any) -> None:
                 "server, and nothing this host holds may stand in for it."
                 + (f" {instead}" if instead else "")
                 + " Otherwise pass credentials.credential_id (a source the operator "
-                "saved with fluid ai setup), or restart the server with "
-                "--allow-metadata-service (or FLUID_ALLOW_METADATA_SERVICE=1 in the "
-                "server's environment)."
+                f"saved with fluid ai setup){restart}."
             )
         return pin_to_own_material(credentials)
 
@@ -675,8 +729,7 @@ def _build_source_adapter_impl(
     rejects ``inline`` so a malicious LLM client cannot push raw
     secrets through the tool surface.
 
-    Likewise ``allow_metadata_service: true`` (the cloud metadata-service
-    / ADC fallback) is refused unless the server was started with
+    Likewise ``allow_metadata_service: true`` is refused unless the server was started with
     ``--allow-metadata-service`` or ``FLUID_ALLOW_METADATA_SERVICE=1`` —
     see :func:`_metadata_service_opt_in`. The same opt-in governs inline
     credentials whose ``auth_method`` selects the host's identity — see

@@ -23,9 +23,9 @@ import signal
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from . import data_dir
+from . import data_dir, data_dir_cleanup
 from .credentials import TOFU_WRAPPER_ENV_NAMES
 from .s3_endpoint import (
     DEFAULT_REGION,
@@ -466,7 +466,21 @@ def _run_init(args: List[str], workdir: str, env: Mapping[str, str]) -> TofuResu
 
 def _after_good_init(workdir: str, env: Mapping[str, str], s3: _S3Init) -> None:
     """What follows an ``init`` that worked: the older release's ``.terraform`` is removed from
-    forge's own workdir, and an S3 workdir records where its state was initialised."""
+    forge's own workdir, so are the data directories of workdirs deleted from a temporary folder, and an S3 workdir
+    records where its state was initialised."""
+    removed = data_dir_cleanup.remove_unused(workdir, env)
+    if removed:
+        logger.info(
+            json.dumps(
+                {
+                    "event": "tofu_data_dirs_removed",
+                    "message": "Removed OpenTofu data directories (providers and the recorded "
+                    "backend) of workspaces deleted from a temporary folder, unused for "
+                    f"{data_dir_cleanup.keep_days()} days.",
+                    "directories": removed,
+                }
+            )
+        )
     if data_dir.remove_old_data_dir(workdir, env):
         logger.info(
             json.dumps(
@@ -562,16 +576,27 @@ def tofu_plan(workdir: str, *, out_file: str = "tfplan", env: Mapping[str, str])
     )
 
 
-def tofu_plan_check(workdir: str, *, env: Mapping[str, str]) -> TofuResult:
+def tofu_plan_check(
+    workdir: str, *, env: Mapping[str, str], targets: Sequence[str] = ()
+) -> TofuResult:
     """``tofu plan`` to look, never to apply: no refresh, no lock, nothing saved.
 
     Without ``-out`` there is no plan file, so no copy of the state reaches the disk.
     ``-refresh=false`` compares the module with the state as recorded, and
     ``-lock=false`` reads a state another run holds
-    (opentofu.org/docs/cli/commands/plan).
+    (opentofu.org/docs/cli/commands/plan). ``targets`` limits the plan to those addresses
+    (``-target``); a data source is read, and its postconditions checked, either way.
     """
     return _run(
-        ["plan", "-input=false", "-no-color", "-json", "-refresh=false", "-lock=false"],
+        [
+            "plan",
+            "-input=false",
+            "-no-color",
+            "-json",
+            "-refresh=false",
+            "-lock=false",
+            *(f"-target={target}" for target in targets),
+        ],
         workdir=workdir,
         env=env,
         command="plan-check",
@@ -845,6 +870,19 @@ def saved_plan_removals(shown: Mapping[str, Any]) -> List[Tuple[str, str]]:
         for change, actions in _managed_changes(shown)
         if "delete" in actions
     ]
+
+
+def saved_plan_placed(shown: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    """The resources a saved plan creates, updates or imports, each with its planned ``values``
+    (the shape :func:`tofu_state_resources` gives). One it only deletes or leaves alone puts
+    nothing anywhere."""
+    placed: List[Mapping[str, Any]] = []
+    for change, actions in _managed_changes(shown):
+        detail = change["change"]
+        if {"create", "update"} & set(actions) or detail.get("importing"):
+            after = detail.get("after")
+            placed.append({**change, "values": after if isinstance(after, Mapping) else {}})
+    return placed
 
 
 def gitlab_plan_report(shown: Mapping[str, Any]) -> str:

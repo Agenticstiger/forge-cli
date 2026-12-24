@@ -10,7 +10,6 @@ under the name ``fluid init --scan``. The functionality moved verbatim into
 
 import argparse
 import logging
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -59,13 +58,31 @@ class TestImportCmdRun:
         args = _make_args(provider="local")
         mock_detector = MagicMock()
         mock_detector.scan.return_value = {
-            "project_type": "dbt",
+            "project_type": "sql",
             "metadata": {},
-            "models": [],
+            "files": [],
             "sensitive_columns": [],
         }
         mock_gen.return_value = [
-            {"name": "c1", "version": FluidSchemaManager.latest_bundled_version()}
+            {
+                "fluidVersion": FluidSchemaManager.latest_bundled_version(),
+                "kind": "DataProduct",
+                "id": "garden.plants",
+                "name": "c1",
+                "metadata": {"owner": {"team": "garden"}},
+                "exposes": [
+                    {
+                        "exposeId": "plants",
+                        "kind": "table",
+                        "binding": {
+                            "platform": "local",
+                            "format": "csv",
+                            "location": {"path": "plants.csv"},
+                        },
+                        "contract": {"schema": [{"name": "plant_id", "type": "string"}]},
+                    }
+                ],
+            }
         ]
 
         with patch("fluid_build.cli.import_cmd.detect_project_type", return_value=mock_detector):
@@ -81,61 +98,63 @@ class TestImportCmdRun:
         result = run(args, logger)
         assert result == 1
 
-    def test_scan_zero_model_dbt_fails_without_writing_contract(
-        self, tmp_path, logger, monkeypatch
+    @pytest.mark.parametrize("rich", [True, False])
+    def test_a_contract_that_fails_validation_is_not_written(
+        self, tmp_path, logger, capsys, monkeypatch, rich
     ):
+        from rich.console import Console
+
+        from fluid_build.cli import import_cmd
+
+        (tmp_path / "plants.sql").write_text("SELECT 1")
+        broken = {"fluidVersion": "0.7.6", "kind": "DataProduct", "id": "garden", "exposes": []}
+        monkeypatch.setattr(import_cmd, "generate_contracts_from_scan", lambda *_a: [broken])
+        monkeypatch.setattr(import_cmd, "RICH_AVAILABLE", rich)
+        monkeypatch.setattr(import_cmd, "console", Console(width=400))
+
+        assert import_cmd.run(_make_args(target_dir=str(tmp_path)), logger) == 1
+
+        out = capsys.readouterr().out
+        assert "No contract written" in out and "metadata" in out
+        assert "Migration Complete" not in out
+        assert not list(tmp_path.glob("*.fluid.yaml"))
+
+    @pytest.mark.parametrize("provider", ["local", "gcp", "aws", "snowflake"])
+    @pytest.mark.parametrize(
+        ("name", "text"),
+        [
+            ("plants.sql", "SELECT 1"),
+            ("main.tf", 'resource "google_bigquery_dataset" "garden" {}'),
+            ("lake.tf", 'resource "snowflake_database" "garden" {}'),
+            ("bucket.tf", 'resource "aws_s3_bucket" "garden" {}'),
+        ],
+    )
+    def test_what_the_scan_writes_passes_validation(self, tmp_path, logger, provider, name, text):
+        import yaml
+
+        from fluid_build.cli.import_cmd import run
+        from fluid_build.cli.validate import validate_loaded_contract
+
+        (tmp_path / name).write_text(text)
+
+        assert run(_make_args(target_dir=str(tmp_path), provider=provider), logger) == 0
+
+        (written,) = tmp_path.glob("*.fluid.yaml")
+        contract = yaml.safe_load(written.read_text(encoding="utf-8"))
+        assert validate_loaded_contract(contract).errors == []
+
+    def test_a_databricks_table_is_refused_for_what_the_scan_cannot_know(
+        self, tmp_path, logger, capsys
+    ):
+        """A Databricks table needs a catalog, a schema and columns, and SQL files name none."""
         from fluid_build.cli.import_cmd import run
 
-        monkeypatch.chdir(tmp_path)
-        args = _make_args(provider="local")
-        mock_detector = MagicMock()
-        mock_detector.scan.return_value = {
-            "project_type": "dbt",
-            "metadata": {"project_name": "empty-dbt", "target_platform": "duckdb"},
-            "models": [],
-            "sensitive_columns": [],
-        }
+        (tmp_path / "plants.sql").write_text("SELECT 1")
 
-        with patch("fluid_build.cli.import_cmd.detect_project_type", return_value=mock_detector):
-            with patch("fluid_build.cli.import_cmd.RICH_AVAILABLE", False):
-                result = run(args, logger)
+        assert run(_make_args(target_dir=str(tmp_path), provider="databricks"), logger) == 1
 
-        assert result == 1
-        assert list(tmp_path.glob("*.fluid.yaml")) == []
-
-    @patch("fluid_build.cli.import_cmd.show_migration_summary")
-    @patch("fluid_build.cli.import_cmd.apply_governance_policies")
-    @patch("fluid_build.cli.import_cmd.generate_contracts_from_scan")
-    @patch("fluid_build.cli.import_cmd.show_scan_results")
-    def test_scan_with_sensitive_columns_calls_governance(
-        self,
-        _mock_show,
-        mock_gen,
-        mock_governance,
-        _mock_summary,
-        tmp_path,
-        logger,
-        monkeypatch,
-    ):
-        from fluid_build.cli.import_cmd import run
-
-        monkeypatch.chdir(tmp_path)
-        args = _make_args(provider="local")
-        mock_detector = MagicMock()
-        mock_detector.scan.return_value = {
-            "project_type": "sql",
-            "metadata": {},
-            "files": [],
-            "sensitive_columns": [{"col": "email", "type": "EMAIL"}],
-        }
-        mock_gen.return_value = [{"name": "sql-import"}]
-        mock_governance.return_value = [{"name": "sql-import"}]
-
-        with patch("fluid_build.cli.import_cmd.detect_project_type", return_value=mock_detector):
-            with patch("fluid_build.cli.import_cmd.RICH_AVAILABLE", False):
-                result = run(args, logger)
-        assert result == 0
-        mock_governance.assert_called_once()
+        assert "No contract written" in capsys.readouterr().out
+        assert not list(tmp_path.glob("*.fluid.yaml"))
 
     def test_bad_target_dir_returns_1(self, tmp_path, logger):
         """``--dir`` pointing to a non-existent path should fail fast."""
@@ -161,25 +180,6 @@ class TestShowScanResults:
                 show_scan_results(results)
         calls = " ".join(str(c) for c in mock_cprint.call_args_list)
         assert "dbt" in calls
-
-    def test_rich_dbt_type_with_metadata(self):
-        from fluid_build.cli.import_cmd import show_scan_results
-
-        results = {
-            "project_type": "dbt",
-            "metadata": {
-                "project_name": "myproj",
-                "target_platform": "gcp",
-                "target_database": "",
-            },
-            "models": [{"name": "m1"}, {"name": "m2"}],
-            "sensitive_columns": [],
-        }
-        with patch("fluid_build.cli.import_cmd.RICH_AVAILABLE", True):
-            with patch("fluid_build.cli.import_cmd.console") as mock_con:
-                mock_con.print = MagicMock()
-                show_scan_results(results)
-        mock_con.print.assert_called()
 
     def test_rich_terraform_type(self):
         from fluid_build.cli.import_cmd import show_scan_results
@@ -208,88 +208,6 @@ class TestShowScanResults:
                 mock_con.print = MagicMock()
                 show_scan_results(results)
         mock_con.print.assert_called()
-
-    def test_sensitive_columns_rendered_in_table(self):
-        from fluid_build.cli.import_cmd import show_scan_results
-
-        results = {
-            "project_type": "dbt",
-            "metadata": {},
-            "models": [],
-            "sensitive_columns": [
-                {
-                    "model": "users",
-                    "column": "email",
-                    "type": "EMAIL",
-                    "confidence": 0.85,
-                    "method": "heuristic",
-                },
-                {
-                    "model": "orders",
-                    "column": "ssn",
-                    "type": "SSN",
-                    "confidence": 0.95,
-                    "method": "heuristic",
-                },
-            ],
-        }
-        with patch("fluid_build.cli.import_cmd.RICH_AVAILABLE", True):
-            with patch("fluid_build.cli.import_cmd.console") as mock_con:
-                with patch("fluid_build.cli.import_cmd.Table") as mock_table_cls:
-                    mock_table = MagicMock()
-                    mock_table_cls.return_value = mock_table
-                    mock_con.print = MagicMock()
-                    show_scan_results(results)
-        mock_table.add_row.assert_called()
-
-    def test_eu_database_shows_gdpr_hint(self):
-        from fluid_build.cli.import_cmd import show_scan_results
-
-        results = {
-            "project_type": "dbt",
-            "metadata": {
-                "project_name": "eu_proj",
-                "target_platform": "gcp",
-                "target_database": "eu-west-db",
-            },
-            "models": [],
-            "sensitive_columns": [],
-        }
-        with patch("fluid_build.cli.import_cmd.RICH_AVAILABLE", True):
-            with patch("fluid_build.cli.import_cmd.console") as mock_con:
-                mock_con.print = MagicMock()
-                show_scan_results(results)
-        calls = " ".join(str(c) for c in mock_con.print.call_args_list)
-        assert "EU" in calls or "GDPR" in calls
-
-    def test_many_sensitive_columns_truncated(self):
-        from fluid_build.cli.import_cmd import show_scan_results
-
-        sensitive = [
-            {
-                "model": "m",
-                "column": f"col_{i}",
-                "type": "EMAIL",
-                "confidence": 0.8,
-                "method": "h",
-            }
-            for i in range(15)
-        ]
-        results = {
-            "project_type": "dbt",
-            "metadata": {},
-            "models": [],
-            "sensitive_columns": sensitive,
-        }
-        with patch("fluid_build.cli.import_cmd.RICH_AVAILABLE", True):
-            with patch("fluid_build.cli.import_cmd.console") as mock_con:
-                with patch("fluid_build.cli.import_cmd.Table") as mock_table_cls:
-                    mock_table = MagicMock()
-                    mock_table_cls.return_value = mock_table
-                    mock_con.print = MagicMock()
-                    show_scan_results(results)
-        # Only 10 rows shown
-        assert mock_table.add_row.call_count == 10
 
 
 # ===========================================================================
@@ -350,90 +268,6 @@ class TestDbtDetector:
         from fluid_build.cli.import_cmd import DbtDetector
 
         assert DbtDetector().can_detect(tmp_path) is False
-
-    def test_parse_model_extracts_columns(self, tmp_path, logger):
-        from fluid_build.cli.import_cmd import DbtDetector
-
-        sql_file = tmp_path / "orders.sql"
-        sql_file.write_text("SELECT id, name, amount FROM raw.orders")
-        model = DbtDetector()._parse_model(sql_file, logger)
-        assert model is not None
-        assert model["name"] == "orders"
-        assert any(c["name"] == "amount" for c in model["columns"])
-
-    def test_parse_model_with_table_materialization(self, tmp_path, logger):
-        from fluid_build.cli.import_cmd import DbtDetector
-
-        sql_file = tmp_path / "facts.sql"
-        sql_file.write_text("{{ config(materialized='table') }}\nSELECT id FROM raw.facts")
-        model = DbtDetector()._parse_model(sql_file, logger)
-        assert model["materialization"] == "table"
-
-    def test_parse_model_with_incremental_materialization(self, tmp_path, logger):
-        from fluid_build.cli.import_cmd import DbtDetector
-
-        sql_file = tmp_path / "inc.sql"
-        sql_file.write_text("{{ config(materialized='incremental') }}\nSELECT id FROM t")
-        model = DbtDetector()._parse_model(sql_file, logger)
-        assert model["materialization"] == "incremental"
-
-    def test_parse_model_returns_none_on_missing_file(self, tmp_path, logger):
-        from fluid_build.cli.import_cmd import DbtDetector
-
-        non_existent = tmp_path / "nope.sql"
-        model = DbtDetector()._parse_model(non_existent, logger)
-        assert model is None
-
-    def test_detect_pii_finds_email(self):
-        from fluid_build.cli.import_cmd import DbtDetector
-
-        models = [{"name": "users", "columns": [{"name": "email_address"}, {"name": "user_id"}]}]
-        findings = DbtDetector()._detect_pii(models)
-        assert any(f["type"] == "EMAIL" for f in findings)
-
-    def test_detect_pii_finds_phone(self):
-        from fluid_build.cli.import_cmd import DbtDetector
-
-        models = [{"name": "contacts", "columns": [{"name": "phone_number"}]}]
-        findings = DbtDetector()._detect_pii(models)
-        assert any(f["type"] == "PHONE" for f in findings)
-
-    def test_detect_pii_finds_credit_card(self):
-        from fluid_build.cli.import_cmd import DbtDetector
-
-        models = [{"name": "payments", "columns": [{"name": "credit_card_num"}]}]
-        findings = DbtDetector()._detect_pii(models)
-        assert any(f["type"] == "CREDIT_CARD" for f in findings)
-
-    def test_detect_pii_finds_ssn(self):
-        from fluid_build.cli.import_cmd import DbtDetector
-
-        models = [{"name": "hr", "columns": [{"name": "social_security_number"}]}]
-        findings = DbtDetector()._detect_pii(models)
-        assert any(f["type"] == "SSN" for f in findings)
-
-    def test_detect_pii_finds_name(self):
-        from fluid_build.cli.import_cmd import DbtDetector
-
-        models = [{"name": "people", "columns": [{"name": "first_name"}]}]
-        findings = DbtDetector()._detect_pii(models)
-        assert any(f["type"] == "NAME" for f in findings)
-
-    def test_detect_pii_no_pii(self):
-        from fluid_build.cli.import_cmd import DbtDetector
-
-        models = [{"name": "metrics", "columns": [{"name": "revenue"}, {"name": "count"}]}]
-        findings = DbtDetector()._detect_pii(models)
-        assert findings == []
-
-    def test_scan_parses_project_name(self, tmp_path, logger):
-        from fluid_build.cli.import_cmd import DbtDetector
-
-        (tmp_path / "dbt_project.yml").write_text("name: analytics\nversion: 1.0.0\n")
-        with patch("fluid_build.cli.import_cmd.RICH_AVAILABLE", False):
-            results = DbtDetector().scan(tmp_path, logger)
-        assert results["project_type"] == "dbt"
-        assert results["metadata"]["project_name"] == "analytics"
 
 
 # ===========================================================================
@@ -580,42 +414,6 @@ class TestSqlFileDetector:
             results = SqlFileDetector().scan(tmp_path, logger)
         assert results["project_type"] == "sql"
         assert results["metadata"]["files_count"] == 2
-
-
-# ===========================================================================
-# _safe_yaml_load — file-size cap
-# ===========================================================================
-
-
-class TestSafeYamlLoad:
-    def test_loads_small_file(self, tmp_path):
-        from fluid_build.cli.import_cmd import _safe_yaml_load
-
-        f = tmp_path / "small.yml"
-        f.write_text("name: ok\nversion: 1.0\n")
-        result = _safe_yaml_load(f)
-        assert result == {"name": "ok", "version": 1.0}
-
-    def test_refuses_oversize_file(self, tmp_path):
-        from fluid_build.cli.import_cmd import _safe_yaml_load
-
-        f = tmp_path / "huge.yml"
-        f.write_text("name: " + "x" * 200)  # ~200 bytes
-        with pytest.raises(ValueError, match="exceeds"):
-            _safe_yaml_load(f, max_bytes=100)
-
-    def test_raises_value_error_for_missing_file(self, tmp_path):
-        from fluid_build.cli.import_cmd import _safe_yaml_load
-
-        with pytest.raises(ValueError, match="Cannot stat"):
-            _safe_yaml_load(tmp_path / "nope.yml")
-
-    def test_empty_file_returns_none(self, tmp_path):
-        from fluid_build.cli.import_cmd import _safe_yaml_load
-
-        f = tmp_path / "empty.yml"
-        f.write_text("")
-        assert _safe_yaml_load(f) is None
 
 
 # ===========================================================================

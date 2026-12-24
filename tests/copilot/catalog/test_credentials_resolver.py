@@ -12,8 +12,8 @@ guarantees the plan promises:
 
 1. **No credential leakage.** ``SecretStr`` redacts in ``repr`` /
    JSON / dict-dump.
-2. **Resolution priority.** Inline beats credential_id beats
-   keyring beats YAML beats env beats metadata-service.
+2. **Resolution priority.** Inline beats credential_id (keyring, then
+   YAML, and nothing else). Without a name, env beats metadata-service.
 3. **Fail-closed.** Missing credentials raise
    :class:`CredentialNotFoundError` with actionable suggestions.
 4. **MCP defense.** ``allow_metadata_service=False`` (default)
@@ -334,9 +334,8 @@ class TestFailClosed:
         assert any("fluid ai setup" in s for s in exc_info.value.suggestions)
 
     def test_credential_id_present_but_not_in_storage(self, tmp_path):
-        """Asking for ``credential_id='nonexistent'`` falls through to
-        env vars (not present here either) and then fails closed —
-        rather than silently constructing an empty credential."""
+        """Asking for ``credential_id='nonexistent'`` is refused by name,
+        rather than answered with an empty credential."""
         sources_path = tmp_path / "sources.yaml"
         _write_sources_yaml(sources_path, {"sources": {}})
         resolver = CredentialResolver(

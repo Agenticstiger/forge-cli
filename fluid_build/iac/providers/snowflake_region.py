@@ -138,11 +138,11 @@ def _template_names(text: Any) -> List[str]:
 
 def names_a_secret(text: Any) -> bool:
     """``text`` holds an ``{{ env.NAME }}`` placeholder whose name reads as a secret's
-    (:func:`~fluid_build.observability.secret_redactor.is_sensitive_key_name`, the rule that
+    (:func:`~fluid_build.observability.secret_redactor.is_credential_variable_name`, the rule that
     keeps such a placeholder unfilled when a contract is rendered)."""
-    from fluid_build.observability.secret_redactor import is_sensitive_key_name
+    from fluid_build.observability.secret_redactor import is_credential_variable_name
 
-    return any(is_sensitive_key_name(name) for name in _template_names(text))
+    return any(is_credential_variable_name(name) for name in _template_names(text))
 
 
 def _placeholders(text: Any) -> str:
@@ -538,6 +538,13 @@ def _error_count(output: str) -> int:
     return len(_JSON_ERROR_RE.findall(output)) + len(_HUMAN_ERROR_RE.findall(output))
 
 
+def region_digest_condition(declared: str) -> str:
+    """The OpenTofu expression over ``self.region`` that holds when the account is in
+    ``declared``, with no text of ``declared`` in it (:func:`_digest_condition`). Raises a
+    :class:`ValueError` for what :func:`region_problem` refuses."""
+    return _digest_condition(declared)
+
+
 def explain_region_failure(output: str) -> Optional[UnsupportedBindingError]:
     """One clean line for a plan that failed the region check and reported no other error,
     naming the declared region (when the module names it) and the account's. ``None`` for any
@@ -582,6 +589,7 @@ __all__ = [
     "is_known_region",
     "merge_data",
     "names_a_secret",
+    "region_digest_condition",
     "region_findings",
     "region_notices",
     "region_postconditions",

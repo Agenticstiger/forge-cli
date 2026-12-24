@@ -21,6 +21,7 @@ import pytest
 duckdb = pytest.importorskip("duckdb")
 
 from fluid_build.profiler import disclosure, sources  # noqa: E402
+from tests._infrastructure.live_needs import extension_missing
 
 #: What a profile holds when nothing sets it, before the fixture below holds every read.
 DEFAULT_HOLD = sources.HOLD_FROM_ROWS
@@ -422,7 +423,7 @@ def test_sql_on_a_connection_that_reads_a_database_is_refused(tmp_path):
             "sqlite", f"sqlite:///{path}", operator_supplied=True, read_only=True
         )
     except duckdb.Error as exc:  # pragma: no cover - the sqlite scanner is not installable here
-        pytest.skip(str(exc))
+        raise extension_missing(str(exc)) from exc
     held = sources.HeldColumns(attached.connection, [], {}, "the beds")
     try:
         for sql in (

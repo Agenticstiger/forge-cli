@@ -74,7 +74,9 @@ def test_snowflake_starter_derives_upper_table_identifier():
     contract = render_bundled_contract(bp, {"product_name": "Customer Signups"})
     loc = contract["exposes"][0]["binding"]["location"]
     assert loc["table"] == "CUSTOMER_SIGNUPS"
-    assert loc["account"] and loc["database"] and loc["schema"]
+    # The account is the operator's: no made-up name, which the account rule would refuse.
+    assert loc["account"] == "{{ env.SNOWFLAKE_ACCOUNT }}"
+    assert loc["database"] and loc["schema"]
 
 
 @pytest.mark.parametrize(
@@ -242,3 +244,19 @@ def test_blueprint_mode_writes_valid_provider_contract(
 
     _result, code = run_on_contract_dict(data, strict=False, logger=_LOG)
     assert code == 0, data
+
+
+@pytest.mark.parametrize("blueprint_id", [b["id"] for b in list_bundled_blueprints()])
+def test_fluid_validate_accepts_each_new_starter(tmp_path, monkeypatch, capsys, blueprint_id):
+    """The command itself, on the file ``fluid init`` writes. Without the variables the starter
+    names it warns; with them it has no finding."""
+    from fluid_build.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SNOWFLAKE_ACCOUNT", raising=False)
+    assert blueprint_mode(_bp_args(blueprint=blueprint_id), _LOG) == 0
+    contract = str(tmp_path / "demo" / "contract.fluid.yaml")
+
+    assert main(["validate", contract]) == 0, capsys.readouterr()
+    monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "library-lending")
+    assert main(["validate", contract, "--strict"]) == 0, capsys.readouterr()

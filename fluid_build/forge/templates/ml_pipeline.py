@@ -77,9 +77,9 @@ class MLPipelineTemplate(ProjectTemplate):
         spec = TemplateSpec(
             template_name="ml_pipeline",
             product_type="ADP",
-            pattern="embedded-logic",
+            pattern="hybrid-reference",
             engine="python",
-            properties={"model": "ml_pipeline.train"},
+            properties={"model": "main"},
             expose_id="model_predictions",
             binding_format="parquet",
             description_suffix="ML training + inference pipeline",

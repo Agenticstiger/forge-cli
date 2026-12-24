@@ -29,6 +29,7 @@ from fluid_build.iac.contract_record import contract_record_yaml, record_holds_m
 from fluid_build.iac.providers.aws import AwsIacPlugin, _recorded_product_id
 from fluid_build.iac.providers.snowflake import SnowflakeIacPlugin
 from fluid_build.iac.providers.snowflake_ownership import product_of
+from fluid_build.observability import secret_redactor
 from fluid_build.util import env_templates
 
 pytestmark = pytest.mark.unit
@@ -387,6 +388,151 @@ def test_the_order_of_the_fields_does_not_change_the_record(
         contract = resolve_env_templates_in_contract({key: written[key] for key in order})
         records.add(contract_record_yaml(contract, sort_keys=True))
     assert len(records) == 1
+
+
+#: A credential in a mapping or an entry, which the key above it or beside it names.
+IN_A_MAPPING = {
+    "a mapping of passwords": {"passwords": {"admin": PASSWORD}},
+    "of a plain word": {"passwords": {"admin": "plumorchard"}},
+    "by a user": {"passwords": {"etl_user": PASSWORD, "user": PASSWORD, "stage": PASSWORD}},
+    "of an app": {"passwds": {"app_id": PASSWORD}, "passphrases": {"admin_host": PASSWORD}},
+    "a mapping of tokens": {"tokens": {"prod": PASSWORD, "stage": PASSWORD, "region": PASSWORD}},
+    "a mapping of secrets": {"secrets": {"beds": PASSWORD, "env": PASSWORD}},
+    "a mapping of keys": {"apiKeys": {"prod_env": PASSWORD}, "apikeys": {"prod": PASSWORD}},
+    "a mapping under password": {"password": {"raw": PASSWORD}},
+    "a mapping under token": {"token": {"current": PASSWORD, "previous": PASSWORD}},
+    "a word as the value": {"password": {"value": "plumorchard"}, "token": {"text": PASSWORD}},
+    "an address as the value": {
+        "secret": {"value": f"https://api.garden.test/hook/{PASSWORD}"},
+        "passwords": {"value": f"https://api.garden.test/hook/{PASSWORD}"},
+    },
+    "an entry of one word": {
+        "env": [{"name": name, "value": "plumorchard"} for name in ("token", "TOKEN", "secret")]
+    },
+    "an entry called pwd": {
+        "env": [{"key": key, "value": "plumorchard"} for key in ("pwd", "passwd", "passphrase")]
+    },
+    "from one to the other": {
+        "passwords": {"source": "Winter!4471plum-orchard-4471", "owner": PASSWORD}
+    },
+    "by a settings word": {
+        "tokens": {"provider": "Zq8vN2mK4pL7wR1t"},  # pragma: allowlist secret
+        "api_keys": {"project": "Zq8vN2mK4pL7wR1t"},  # pragma: allowlist secret
+        "secret": {"source": "Zq8vN2mK4pL7wR1t"},  # pragma: allowlist secret
+    },
+    "one for each place": {"password": {"prod": PASSWORD}, "client_secret": {"test": PASSWORD}},
+    "two mappings deep": {"passwords": {"prod": {"admin": PASSWORD}}},
+    "a list in a mapping": {"api_keys": {"prod": [PASSWORD]}},
+    "an entry with key": {"env": [{"key": "DB_PASSWORD", "value": PASSWORD}]},
+    "an entry with name": {"env": [{"name": "DB_PASSWORD", "value": PASSWORD}]},
+    "an entry of a variable": {
+        "env": [{"name": "FLUID_ENCRYPTION_KEY", "value": "Zq8vN2mK4pL7wR1t"}]
+    },
+    "an entry in capitals": {"env": [{"Name": "DB_PASSWORD", "Value": PASSWORD}]},
+    "an entry of several": {"env": [{"name": "API_TOKENS", "values": [PASSWORD]}]},
+    "an entry in lower case": {"env": [{"value": PASSWORD, "key": "db.password"}]},
+    "an entry of a plain word": {"env": [{"key": "DB_PASSWORD", "value": "plumorchard"}]},
+    "a number": {"passwords": {"admin": 44712290}},
+    "a number as text": {"passwords": {"admin": "44712290"}, "password": {"raw": "44712290"}},
+    "a random author": {"author": "Zq8vN2mK4pL7wR1t"},  # pragma: allowlist secret
+    "a random provider": {"auth_provider": "Zq8vN2mK4pL7wR1t"},  # pragma: allowlist secret
+}
+#: The same shapes with nothing to hide: where a credential is kept, or how much of something.
+NOT_IN_A_MAPPING = [
+    {"password": {"secretRef": {"name": "beds", "key": "pw"}}},
+    {"password": {"valueFrom": {"secretKeyRef": {"name": "beds", "key": "pw"}}}},
+    {"password": {"policy": "strong", "max_age_seconds": 86400, "env": "DB_LOGIN2"}},
+    {"secret": {"name": "GardenDbPassword2024", "key": "dbPassword2024x"}},
+    {"passwords": {"provider": "vault", "policy": "strong-2", "source": "kv/garden"}},
+    {"password": {"description": "The hash", "method": "SHA256", "dataType": "string"}},
+    {"secret": {"name": "beds", "path": "kv/garden", "provider": "vault", "version": "3"}},
+    {"secret": {"project": "garden-test", "version": "latest"}},
+    {"secret": {"namespace": "garden-prod2", "vault": "beds2", "mount": "kv2", "field": "pw"}},
+    {"secrets": {"beds": "vault://kv/garden/beds", "manager": "aws2", "prefix": "garden2"}},
+    {"secrets": {"beds": "garden-secret", "manager": "aws", "region": "eu-central-1"}},
+    {"tokens": {"algorithm": "RS256", "region": "eu-central-1"}},
+    {"secrets": {"beds": "arn:aws:secretsmanager:eu-central-1:000000000000:secret:beds"}},
+    {"tokens": {"prompt": 4000, "completion": 12000, "model": "beds-4", "unit": "word"}},
+    {"token": {"type": "bearer", "audience": "garden2", "ttl": "3600s", "lifetime": "1h"}},
+    {"api_keys": {"owner": "garden2", "rate_per_hour": 4000}},
+    {"env": [{"key": "REGION", "value": "eu-central-1"}, {"name": "beds", "value": "twelve"}]},
+    {"columns": [{"key": "token", "value": "event_date"}]},
+    {"env": [{"name": "SECRET_NAME", "value": "beds2"}, {"name": "SORT_KEY", "value": "bed2"}]},
+    {
+        "env": [
+            {"name": "S3_KEY", "value": "raw/readings/2024"},
+            {"name": "HASH_KEY", "value": "b2"},
+        ]
+    },
+    {"passwords": {"admin": "{{ secrets.ADMIN }}"}},
+    {"auth": {"mode": "jwt", "issuer": "https://garden.test", "audience": "beds"}},
+]
+
+
+@TARGETS
+@pytest.mark.parametrize("shape", IN_A_MAPPING.values(), ids=IN_A_MAPPING)
+def test_a_credential_in_a_mapping_is_masked(target: str, shape: Any) -> None:
+    contract = _contract(target, shape)
+    module = json.dumps(_resources(target, contract))
+    assert PASSWORD not in module
+    for value in ("44712290", "plumorchard", "Zq8vN2mK4pL7wR1t"):
+        assert value not in module
+    old = yaml.safe_dump(contract, sort_keys=False)
+    assert record_holds_more(old, contract)
+    assert not record_holds_more(contract_record_yaml(contract, sort_keys=False), contract)
+
+
+@TARGETS
+def test_a_credential_in_a_mapping_is_masked_wherever_it_stands(target: str) -> None:
+    contract = _contract(target, {"passwords": {"admin": PASSWORD}, "note": f"ask {PASSWORD}"})
+    assert PASSWORD not in json.dumps(_resources(target, contract))
+
+
+@pytest.mark.parametrize("shape", NOT_IN_A_MAPPING, ids=str)
+def test_a_mapping_that_holds_no_credential_is_recorded_as_it_is(shape: Any) -> None:
+    contract = _contract("glue", shape)
+    recorded = contract_record_yaml(contract, sort_keys=False)
+    assert recorded == yaml.safe_dump(contract, sort_keys=False)
+    assert not record_holds_more(recorded, contract)
+
+
+class TestAValueTheEnvironmentHolds:
+    """The record is the same on every machine, but for a credential no word looks like."""
+
+    @pytest.fixture(autouse=True)
+    def _known(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(secret_redactor, "_known_secret_set", set())
+        monkeypatch.setattr(secret_redactor, "_known_secrets", ())
+
+    @TARGETS
+    def test_a_short_one_changes_nothing(self, target: str) -> None:
+        contract = _contract(target, {"path": "test/raw"}, description="A test of the beds")
+        before = _resources(target, contract)
+        secret_redactor.register_secret("test", credential_key=True)
+        assert _resources(target, contract) == before
+
+    @TARGETS
+    def test_a_long_one_is_masked(self, target: str) -> None:
+        secret_redactor.register_secret(PASSWORD)
+        contract = _contract(target, {"note": PASSWORD})
+        assert PASSWORD not in json.dumps(_resources(target, contract))
+
+    @TARGETS
+    def test_a_short_one_inside_a_long_one_leaves_nothing_of_it(self, target: str) -> None:
+        connection = {
+            "password": "ab12",  # pragma: allowlist secret
+            "api_key": "Zq7-ab12-Plumorchard",  # pragma: allowlist secret
+            "note": "",
+        }  # pragma: allowlist secret
+        connection["note"] = f"use {connection['api_key']} here"
+        assert "umorchard" not in json.dumps(_resources(target, _contract(target, connection)))
+
+    @TARGETS
+    def test_a_short_one_of_the_contract_itself_is_masked(self, target: str) -> None:
+        contract = _contract(target, {"password": "x9q4", "note": "ask x9q4, not x9q40"})
+        recorded = yaml.safe_load(_record(target, contract))
+        connection = recorded["builds"][0]["properties"]["connection"]
+        assert connection["note"] == "ask ***REDACTED***, not x9q40"
 
 
 class TestAsWritten:

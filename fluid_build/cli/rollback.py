@@ -5,10 +5,14 @@
 
 Closes principle 05 of the 11-stage pipeline design ("operators get
 explicit control over destruction"). When ``fluid apply --mode
-replace*`` creates an auto-snapshot before destructive DDL, that
-snapshot is recorded in ``.fluid/rollback-state.json``. This command
+replace*`` created an auto-snapshot before destructive DDL, that
+snapshot was recorded in ``.fluid/rollback-state.json``. This command
 reads the state file and restores the product from the most recent
 snapshot (or a named one).
+
+No apply records a snapshot today: the clouds apply through OpenTofu, which
+takes none, and neither does the local provider. The command serves the
+state files that earlier releases wrote.
 
 CLI surface::
 
@@ -36,7 +40,7 @@ committed to the product repo as an audit trail:
       "version": "1",
       "snapshots": [
         {
-          "timestamp": "2026-04-23T10:00:00Z",
+          "captured_at": "2026-04-23T10:00:00Z",
           "env": "dev",
           "product_id": "silver.telco.subscriber360_v1",
           "backup_name": "backup_silver_telco_subscriber360_v1_1714000000",
@@ -74,14 +78,14 @@ _STATE_VERSION = "1"
 def register(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         COMMAND,
-        help="Restore a data product from a prior apply --mode replace snapshot",
+        help="Restore a data product from a snapshot that an earlier release recorded",
         description=(
             "Reads ``.fluid/rollback-state.json`` in the current working "
             "directory and restores the named product from the most recent "
-            "snapshot (or a specific one via --snapshot). Each snapshot was "
-            "created automatically by an earlier ``fluid apply --mode "
-            "replace*`` invocation; see the state-file format documented "
-            "in fluid_build/cli/rollback.py's module docstring."
+            "snapshot (or a specific one via --snapshot). The snapshots are "
+            "those that ``fluid apply --mode replace*`` of an earlier release "
+            "recorded. No apply records one today: back up a target yourself "
+            "before you replace it."
         ),
         epilog=(
             "Examples:\n"
@@ -216,10 +220,10 @@ def _read_state(path: Path) -> Dict[str, Any]:
             {
                 "path": str(path),
                 "hint": (
-                    "no rollback state found. Did you run ``fluid apply "
-                    "--mode replace`` (or replace-and-build) previously? "
-                    "Rollback only works for products with at least one "
-                    "prior destructive apply."
+                    "no rollback state found. No apply records a snapshot "
+                    "today, so there is one only where ``fluid apply --mode "
+                    "replace`` of an earlier release wrote it. Restore the "
+                    "target from your warehouse's own history or backup."
                 ),
             },
         )
@@ -312,9 +316,14 @@ def _select_snapshot(
                 "available": [s.get("backup_name") for s in matching],
             },
         )
-    # Sort by timestamp descending; ISO-8601 sorts correctly as strings.
-    matching.sort(key=lambda s: s.get("timestamp", ""), reverse=True)
-    return matching[0]
+    # ISO-8601 sorts correctly as text; of two taken in one second, the one recorded later.
+    return max(enumerate(matching), key=lambda item: (_taken_at(item[1]), item[0]))[1]
+
+
+def _taken_at(snapshot: Dict[str, Any]) -> str:
+    """When ``snapshot`` was taken: ``captured_at``, as ``cli/_rollback_writer.py`` records it,
+    or ``timestamp``, as this command's own format named it before. Empty when neither is there."""
+    return str(snapshot.get("captured_at") or snapshot.get("timestamp") or "")
 
 
 # ---------------------------------------------------------------------------
@@ -806,16 +815,16 @@ def _print_snapshot_list(
         if env_filter or product_filter:
             cprint(
                 f"[rollback] no snapshots found for env={env_filter!r} "
-                f"product={product_filter!r}. Either no "
-                f"``apply --mode replace*`` has run, or the filters "
-                f"don't match the recorded state.",
+                f"product={product_filter!r}. Check the filters "
+                f"against ``fluid rollback --list``; no apply records "
+                f"a snapshot today.",
                 markup=False,
             )
         else:
             cprint(
-                "[rollback] no snapshots recorded yet. The state "
-                "file is created on the first ``apply --mode "
-                "replace`` / ``replace-and-build`` invocation.",
+                "[rollback] no snapshots recorded. No apply records "
+                "one today; only ``apply --mode replace*`` of an "
+                "earlier release did.",
                 markup=False,
             )
         return
@@ -833,7 +842,7 @@ def _print_snapshot_list(
         # shift as new snapshots are appended).
         cprint(
             f"{idx + 1:>3}  "
-            f"{_shown(snap.get('timestamp', '—')):<26}  "
+            f"{_shown(_taken_at(snap) or '—'):<26}  "
             f"{_shown(snap.get('env', '—')):<8}  "
             f"{_shown(snap.get('mode', '—')):<20}  "
             f"{_shown(snap.get('product_id', '—')):<42}  "
@@ -860,9 +869,9 @@ def run(args: argparse.Namespace, _logger: Optional[logging.Logger] = None) -> i
     if getattr(args, "list_snapshots", False):
         if not state_path.exists():
             cprint(
-                f"[rollback] no state file at {state_path}. "
-                "The file is created on the first ``apply --mode "
-                "replace`` / ``replace-and-build`` invocation.",
+                f"[rollback] no state file at {state_path}. No apply "
+                "records a snapshot today; only ``apply --mode "
+                "replace*`` of an earlier release wrote one.",
                 markup=False,
             )
             return 0
@@ -924,7 +933,7 @@ def run(args: argparse.Namespace, _logger: Optional[logging.Logger] = None) -> i
     cprint(
         f"[rollback] env={args.env} product={product} "
         f"provider={provider} snapshot={_shown(snapshot.get('backup_name'))} "
-        f"timestamp={_shown(snapshot.get('timestamp'))} dry-run={args.dry_run}",
+        f"timestamp={_shown(_taken_at(snapshot) or '—')} dry-run={args.dry_run}",
         markup=False,
         soft_wrap=True,
     )

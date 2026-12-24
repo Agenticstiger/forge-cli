@@ -113,6 +113,8 @@ jobs:
       # and would block every PR regardless of its content — a gate that
       # blocks everything gets deleted, not fixed. Catching what a change
       # ADDS is the job; auditing history is a separate, deliberate exercise.
+      # --no-verify: without it the tool asks outside services (AWS, Slack, Stripe and others)
+      # whether a key it finds is real, and drops one they call false.
       - name: Secret scan (detect-secrets on changed files)
         env:
           # Empty on a push build; set on pull_request and, from the queue's base, on a
@@ -143,7 +145,7 @@ jobs:
           # one impossible filename and then scans nothing. Silently scanning
           # nothing is the failure this step exists to prevent.
           # shellcheck disable=SC2086
-          detect-secrets-hook --baseline .secrets.baseline ${CHANGED}
+          detect-secrets-hook --no-verify --baseline .secrets.baseline ${CHANGED}
 
   # ── import-linter — architecture / cycle gate ───────────────────────
   # Runs the declarative contracts under ``[tool.importlinter]`` in
@@ -448,7 +450,7 @@ jobs:
     name: Test (Python ${{ matrix.python-version }})
     # `test` holds the shards. Every other job here is no required check of its own: the 3.12
     # result carries it (JOBS in the last step names it too).
-    needs: [test, provider-sdk, credential-pairing]
+    needs: [test, live-databases, provider-sdk, credential-pairing]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -533,7 +535,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           # Each name is also in `needs` above. Skipped or cancelled is not a pass.
-          JOBS: provider-sdk credential-pairing
+          JOBS: live-databases provider-sdk credential-pairing
         run: |
           red=0
           for job in $JOBS; do
@@ -1188,6 +1190,94 @@ jobs:
           tests/providers/test_sql_literal_postgres_live.py
 
   # ──────────────────────────────────────────────────────────────
+  # The DuckDB runner's Postgres and MySQL sources against real servers
+  # (ATTACH, empty temporary secret, READ_ONLY, COPY), on the DuckDB floor and
+  # on 2.x. `Test (Python 3.12)`, a required check, needs this job and fails
+  # unless it succeeded.
+  # ──────────────────────────────────────────────────────────────
+  live-databases:
+    name: Live Postgres and MySQL (DuckDB ${{ matrix.label }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: floor
+            spec: ""
+          - label: 2.x
+            spec: "duckdb>=2,<3"
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_PASSWORD: fluid-ci-only  # pragma: allowlist secret
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+      mysql:
+        image: mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+        env:
+          MYSQL_ROOT_PASSWORD: fluid-ci-only  # pragma: allowlist secret
+          MYSQL_DATABASE: test
+        ports:
+          - 33306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pfluid-ci-only"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: ./.github/actions/ci-constraints
+
+      - name: Install, then the DuckDB version of this leg
+        env:
+          SPEC: ${{ matrix.spec }}
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,local]"
+          if [ -z "$SPEC" ]; then
+            floor=$(python -c "from fluid_build.providers._duckdb_sandbox import MIN_DUCKDB_VERSION as v; print('.'.join(map(str, v)))")
+            # Another DuckDB than the recorded one, so this install drops the constraints.
+            PIP_CONSTRAINT='' python -m pip install "duckdb==${floor}"
+          else
+            python -m pip install "$SPEC"
+          fi
+          python -c "import duckdb; print('duckdb', duckdb.__version__)"
+      - name: Round trips through both servers
+        env:
+          FLUID_TEST_DUCKDB_EXTENSIONS_REQUIRED: "1"
+          FLUID_TEST_LIVE_DATABASES_REQUIRED: "1"
+          FLUID_TEST_POSTGRES_HOST: 127.0.0.1
+          FLUID_TEST_POSTGRES_PORT: "55433"
+          FLUID_TEST_POSTGRES_USER: postgres
+          FLUID_TEST_POSTGRES_PASSWORD: fluid-ci-only  # pragma: allowlist secret
+          FLUID_TEST_POSTGRES_DB: postgres
+          FLUID_TEST_MYSQL_HOST: 127.0.0.1
+          FLUID_TEST_MYSQL_PORT: "33306"
+          FLUID_TEST_MYSQL_USER: root
+          FLUID_TEST_MYSQL_PASSWORD: fluid-ci-only  # pragma: allowlist secret
+          FLUID_TEST_MYSQL_DB: test
+        run: |
+          python -m pytest -q -p no:randomly \
+            "tests/build_runners/test_duckdb_runner.py::TestDuckdbPostgresLive" \
+            "tests/build_runners/test_duckdb_runner.py::TestDuckdbMysqlLive" \
+            --junitxml=live-databases.xml
+          python scripts/ci/assert_lane_coverage.py live-databases.xml \
+            --require "Postgres=tests/build_runners/test_duckdb_runner/TestDuckdbPostgresLive" \
+            --require "MySQL=tests/build_runners/test_duckdb_runner/TestDuckdbMysqlLive"
+
+  # ──────────────────────────────────────────────────────────────
   # DuckDB versions. pyproject.toml takes duckdb>=1.5.0,<3, so every other job
   # gets a 2.x (the recorded one; the newest in the daily run), never the floor and never
   # 1.5 (DuckDB 2 needs Python 3.11 or newer: the Python 3.10 jobs get 1.5.x).
@@ -1278,6 +1368,9 @@ jobs:
           # The quickstart and example suites fail, rather than skip, without
           # duckdb (as in the DuckDB end-to-end job).
           FLUID_REQUIRE_DUCKDB: "1"
+          # A test that needs a DuckDB extension fails instead of skipping
+          # (tests/_infrastructure/live_needs.py).
+          FLUID_TEST_DUCKDB_EXTENSIONS_REQUIRED: "1"
         run: |
           python -m pytest -q \
             tests/providers/test_duckdb_compat.py \

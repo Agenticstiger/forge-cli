@@ -1192,6 +1192,26 @@ _ACCEPTED: Dict[Tuple[str, str, str], str] = {
         r"(?:(?P<seconds>\d+(?:\.\d+)?)S)?)?$",
     ): "matches text.strip(); the span is built from the captured numbers",
     (
+        "fluid_build/observability/spoken_names.py",
+        "names_an_argument",
+        "<run time: pattern>",
+    ): "finds a log template that names a credential; its argument is masked, not let through",
+    (
+        "fluid_build/observability/sql_credentials.py",
+        "mask_sql_credentials",
+        "<run time: pattern>",
+    ): "finds a statement about a user in a text; what it finds is masked, not let through",
+    (
+        "fluid_build/observability/sql_credentials.py",
+        "sets_an_argument",
+        "<run time: pattern>",
+    ): "finds a log template that sets a credential; its argument is masked, not let through",
+    (
+        "fluid_build/util/prose_masking.py",
+        "mask_prose",
+        "<run time: pattern>",
+    ): "finds a credential's name in a text; what follows it is masked, not let through",
+    (
         "fluid_build/cli/_acquisition_stage_ext.py",
         "_validate_cron",
         r"^[0-9*/,\-?LW#]+$",
@@ -1481,6 +1501,7 @@ _ACCEPTED: Dict[Tuple[str, str, str], str] = {
 #: The entries that cover more than one call, with the number read; every other entry
 #: covers one. So a new call with a listed pattern in a listed function is reported.
 _ACCEPTED_CALLS: Dict[Tuple[str, str, str], int] = {
+    ("fluid_build/util/prose_masking.py", "mask_prose", "<run time: pattern>"): 2,
     (
         "fluid_build/providers/odcs/mappers/sla.py",
         "_as_availability_pct",

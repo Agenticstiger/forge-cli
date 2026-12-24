@@ -1749,7 +1749,7 @@ def secret_registry():
     forget_known_secrets()
 
 
-def test_a_failed_action_never_prints_or_records_a_resolved_secret(
+def test_sql_that_names_a_credential_is_refused_before_it_runs(
     tmp_path, printed, caplog, monkeypatch, secret_registry
 ):
     secret = "sk-live-SUPERSECRET-0123456789"  # pragma: allowlist secret
@@ -1763,7 +1763,8 @@ def test_a_failed_action_never_prints_or_records_a_resolved_secret(
     contract = _silver(root, build=build)
     with caplog.at_level(logging.DEBUG):
         assert _run(root, contract) == 1
-    assert any("Conversion Error" in line for line in printed), "the error is still reported"
+    assert not any("Conversion Error" in line for line in printed), "the SQL did not run"
+    assert any("PARTNER_API_TOKEN" in line for line in printed)
     assert not [line for line in printed if secret in line]
     assert secret not in caplog.text
-    assert secret not in (tmp_path / "runtime/out/local_apply_log.jsonl").read_text()
+    assert not (tmp_path / "runtime/out/local_apply_log.jsonl").exists()

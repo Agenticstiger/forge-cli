@@ -19,6 +19,7 @@ from typing import Any, Dict
 import pytest
 import yaml
 
+from fluid_build.cli._common import CLIError
 from fluid_build.iac.providers import databricks as dbx
 from tests.iac._databricks_cli import make_contract
 
@@ -122,21 +123,30 @@ def test_artifacts_list_databricks_for_a_templated_owner_email_as_for_a_written_
 
 @pytest.mark.usefixtures("databricks_env")
 def test_no_rendered_value_reaches_plan_json_or_the_manifest(tmp_path: Path, capfd, caplog):
-    # The domain is a field the block records: a rendered secret there would be written.
-    placeholder = "{{ env.%s }}" % SECRET_NAME
-    contract = _mkdir_contract(tmp_path, "{{ env.FLUID_OWNER_EMAIL }}", domain=placeholder)
+    contract = _mkdir_contract(tmp_path, "{{ env.FLUID_OWNER_EMAIL }}")
     with caplog.at_level(logging.DEBUG):
         plan = _plan(tmp_path, contract)
         manifest = _artifacts(tmp_path, contract)
-    # The credential-shaped placeholder was refused, not dropped by an emitter refusal.
-    assert plan["attribution"]["product"]["fluid_domain"] == placeholder
-    assert manifest["attribution"]["product"]["fluid_domain"] == placeholder
+    assert _databricks(plan["attribution"])["status"] == "emitted"
     said = capfd.readouterr()
     for text in (json.dumps(plan), json.dumps(manifest), said.out, said.err, caplog.text):
         assert SECRET_VALUE not in text
         # Rendered for the emitters only: values the block does not record are written nowhere.
         assert OWNER not in text
         assert CANARY_VALUE not in text
+
+
+@pytest.mark.usefixtures("databricks_env")
+def test_a_domain_that_names_a_credential_is_refused(tmp_path: Path, capfd, caplog):
+    """The domain is a label, and a credential's variable is not filled in there: the plan stops
+    before it writes anything, and shows the variable's name, never its value."""
+    contract = _mkdir_contract(tmp_path, OWNER, domain="{{ env.%s }}" % SECRET_NAME)
+    with caplog.at_level(logging.DEBUG), pytest.raises(CLIError) as refused:
+        _plan(tmp_path, contract)
+    assert not (tmp_path / "plan.json").exists()
+    said = capfd.readouterr()
+    shown = f"{refused.value} {refused.value.context} {said.out} {said.err} {caplog.text}"
+    assert SECRET_NAME in shown and SECRET_VALUE not in shown
 
 
 def test_the_render_for_the_block_logs_nothing_and_keeps_a_secret_literal(monkeypatch, caplog):

@@ -3,9 +3,9 @@
 
 """`fluid import` — migrate an existing dbt / Terraform / SQL project to FLUID.
 
-Scans a directory for recognizable project metadata, asks for confirmation,
-then generates one or more FLUID contracts based on the discovered models
-(or Terraform resources, or bare SQL files).  Previously exposed as
+Finds out what a directory holds. A dbt project goes to the manifest importer
+(``fluid import dbt``); for Terraform and bare SQL files the scan asks for
+confirmation, then writes a starter contract, if it passes ``fluid validate``.  Previously exposed as
 ``fluid init --scan``; extracted into its own top-level command so that
 ``fluid init`` stays focused on "create a new project" and this migration
 path has a clear, discoverable home.
@@ -17,19 +17,19 @@ import argparse
 import json
 import logging
 import os
-import re
+import shlex
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import yaml
 
 from fluid_build._console import literal_error_text
+from fluid_build.cli._errors import FluidUserError, SchemaValidationError
 from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.util.contract import slugify_identifier
 
-from ._logging import error, info
+from ._logging import error
 from .init_scan import (
-    apply_governance_policies,
     generate_contracts_from_scan,
     show_migration_summary,
 )
@@ -38,7 +38,6 @@ try:
     from rich.console import Console
     from rich.panel import Panel
     from rich.prompt import Confirm
-    from rich.table import Table
 
     RICH_AVAILABLE = True
     console = Console()
@@ -46,36 +45,11 @@ except ImportError:  # pragma: no cover
     Console = None  # type: ignore[assignment]
     Panel = None  # type: ignore[assignment]
     Confirm = None  # type: ignore[assignment]
-    Table = None  # type: ignore[assignment]
     RICH_AVAILABLE = False
     console = None
 
 
 COMMAND = "import"
-
-# Maximum size (bytes) for YAML files we parse during scanning.  Real
-# dbt_project.yml / profiles.yml files are typically a few kilobytes;
-# anything larger than this cap is almost certainly malicious or corrupt
-# and we refuse to load it rather than DoS the process.
-_YAML_MAX_BYTES = 10 * 1024 * 1024  # 10 MB
-
-
-def _safe_yaml_load(path: Path, max_bytes: int = _YAML_MAX_BYTES) -> Any:
-    """Load a YAML file with an upper bound on file size.
-
-    Raises :class:`ValueError` if the file exceeds *max_bytes*.  Otherwise
-    returns the parsed YAML document (``None`` for empty files).
-    """
-    try:
-        size = path.stat().st_size
-    except OSError as exc:
-        raise ValueError(f"Cannot stat {path}: {exc}") from exc
-    if size > max_bytes:
-        raise ValueError(
-            f"Refusing to parse {path.name}: {size:,} bytes exceeds {max_bytes:,}-byte cap"
-        )
-    with open(path, encoding="utf-8") as f:
-        return yaml.safe_load(f)
 
 
 def _positive_int(text: str) -> int:
@@ -201,8 +175,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         pipeline / Singer tap config / dbt manifest) into FLUID contracts via
         :mod:`fluid_build.cli.import_workflow`.
       - ``fluid import [--dir <path>]`` — legacy directory scan for
-        dbt / Terraform / SQL projects. A dbt project with a
-        ``target/manifest.json`` routes to the manifest importer.
+        dbt / Terraform / SQL projects. A dbt project goes to the manifest
+        importer, and is refused while it has no ``target/manifest.json``.
     """
     parser = subparsers.add_parser(
         COMMAND,
@@ -349,158 +323,10 @@ class ProjectDetector:
 
 
 class DbtDetector(ProjectDetector):
-    """Detect and parse dbt projects"""
+    """Detect dbt projects. :mod:`fluid_build.cli.import_workflow.dbt` reads them."""
 
     def can_detect(self, path: Path) -> bool:
         return (path / "dbt_project.yml").exists()
-
-    def scan(self, path: Path, logger: logging.Logger) -> Dict[str, Any]:
-        """Scan dbt project"""
-
-        results = {"project_type": "dbt", "models": [], "sensitive_columns": [], "metadata": {}}
-
-        # Parse dbt_project.yml (size-capped to prevent DoS on malicious files)
-        dbt_project_path = path / "dbt_project.yml"
-        project = _safe_yaml_load(dbt_project_path) or {}
-
-        results["metadata"]["project_name"] = project.get("name", "unknown")
-        results["metadata"]["version"] = project.get("version", "1.0.0")
-
-        if RICH_AVAILABLE:
-            console.print(
-                f"\n📦 Found dbt project: [bold]{results['metadata']['project_name']}[/bold]"
-            )
-
-        # Find models
-        models_dir = path / "models"
-        if models_dir.exists():
-            sql_files = list(models_dir.rglob("*.sql"))
-
-            if RICH_AVAILABLE:
-                console.print(f"🔍 Scanning {len(sql_files)} SQL models...")
-
-            for sql_file in sql_files:
-                model = self._parse_model(sql_file, logger)
-                if model:
-                    results["models"].append(model)
-
-        # Parse profiles.yml for target (if exists).  Also size-capped —
-        # ~/.dbt/profiles.yml lives in the user's home and we don't want
-        # a corrupt/huge file there to hang the import.
-        profiles_path = Path.home() / ".dbt" / "profiles.yml"
-        if profiles_path.exists():
-            try:
-                profiles = _safe_yaml_load(profiles_path) or {}
-            except ValueError as exc:
-                # Non-fatal: scanner still works without profile metadata.
-                info(logger, "profiles_yaml_skipped", reason=str(exc))
-                profiles = {}
-            if results["metadata"]["project_name"] in profiles:
-                profile = profiles[results["metadata"]["project_name"]]
-                target_name = profile.get("target", "dev")
-                outputs = profile.get("outputs", {})
-                if target_name in outputs:
-                    target = outputs[target_name]
-                    results["metadata"]["target_platform"] = target.get("type")
-                    results["metadata"]["target_database"] = target.get("database")
-                    results["metadata"]["target_schema"] = target.get("schema")
-
-        # Detect PII
-        results["sensitive_columns"] = self._detect_pii(results["models"])
-
-        return results
-
-    def _parse_model(self, sql_file: Path, logger: logging.Logger) -> Optional[Dict[str, Any]]:
-        """Parse a dbt SQL model file"""
-
-        try:
-            content = sql_file.read_text(encoding="utf-8")
-
-            # Extract model name from file
-            model_name = sql_file.stem
-
-            # Try to extract column references from SQL
-            # This is simplified - real implementation would use SQL parser
-            columns = []
-
-            # Look for SELECT statements
-            select_pattern = r"SELECT\s+(.*?)\s+FROM"
-            matches = re.findall(select_pattern, content, re.IGNORECASE | re.DOTALL)
-
-            if matches:
-                col_text = matches[0]
-                # Split by comma and clean
-                col_names = [
-                    c.strip().split()[-1].split(".")[-1]
-                    for c in col_text.split(",")
-                    if c.strip() and c.strip() != "*"
-                ]
-                columns = [{"name": c, "type": "unknown"} for c in col_names if c]
-
-            # Check for config in file
-            config_pattern = r"{{[\s]*config\((.*?)\)[\s]*}}"
-            config_match = re.search(config_pattern, content, re.DOTALL)
-
-            materialization = "view"  # default
-            if config_match:
-                if "materialized='table'" in config_match.group(1):
-                    materialization = "table"
-                elif "materialized='incremental'" in config_match.group(1):
-                    materialization = "incremental"
-
-            return {
-                "name": model_name,
-                "path": str(sql_file),
-                "materialization": materialization,
-                "columns": columns,
-                "raw_sql": content,
-            }
-
-        except Exception as e:
-            if logger:
-                info(logger, "model_parse_failed", file=str(sql_file), error=str(e))
-            return None
-
-    def _detect_pii(self, models: List[Dict]) -> List[Dict[str, Any]]:
-        """Detect PII with confidence scores"""
-
-        pii_keywords = {
-            "ssn": {"patterns": ["ssn", "social_security", "social"], "confidence": 0.90},
-            "email": {"patterns": ["email", "e_mail", "mail"], "confidence": 0.85},
-            "phone": {"patterns": ["phone", "telephone", "mobile", "cell"], "confidence": 0.80},
-            "credit_card": {
-                "patterns": ["credit_card", "cc_number", "card_num"],
-                "confidence": 0.95,
-            },
-            "address": {"patterns": ["address", "street", "zip", "postal"], "confidence": 0.70},
-            "name": {
-                "patterns": ["first_name", "last_name", "full_name", "customer_name"],
-                "confidence": 0.60,
-            },
-            "dob": {"patterns": ["birth_date", "dob", "date_of_birth"], "confidence": 0.85},
-        }
-
-        findings = []
-
-        for model in models:
-            for col in model.get("columns", []):
-                col_lower = col["name"].lower()
-
-                for pii_type, pii_data in pii_keywords.items():
-                    for pattern in pii_data["patterns"]:
-                        if pattern in col_lower:
-                            findings.append(
-                                {
-                                    "model": model["name"],
-                                    "column": col["name"],
-                                    "type": pii_type.upper(),
-                                    "confidence": pii_data["confidence"],
-                                    "method": "column_name_heuristic",
-                                }
-                            )
-                            break  # Only report once per column
-
-        return findings
 
 
 class TerraformDetector(ProjectDetector):
@@ -607,23 +433,7 @@ def show_scan_results(results: Dict[str, Any]):
     project_type = results["project_type"]
     console.print(f"Project Type: [bold cyan]{project_type.upper()}[/bold cyan]")
 
-    if project_type == "dbt":
-        console.print(
-            f"Project Name: [bold]{results['metadata'].get('project_name', 'N/A')}[/bold]"
-        )
-        console.print(f"Models Found: [bold]{len(results.get('models', []))}[/bold]")
-
-        # Show target platform
-        target_platform = results["metadata"].get("target_platform")
-        if target_platform:
-            console.print(f"Target Platform: [bold]{target_platform.upper()}[/bold]")
-
-            # Infer jurisdiction
-            target_db = results["metadata"].get("target_database", "")
-            if "eu" in target_db.lower():
-                console.print("  [yellow]→ Detected EU region (GDPR considerations)[/yellow]")
-
-    elif project_type == "terraform":
+    if project_type == "terraform":
         console.print(f"Files Found: [bold]{results['metadata'].get('files_count', 0)}[/bold]")
         target = results["metadata"].get("target_platform")
         if target:
@@ -631,38 +441,6 @@ def show_scan_results(results: Dict[str, Any]):
 
     elif project_type == "sql":
         console.print(f"SQL Files: [bold]{results['metadata'].get('files_count', 0)}[/bold]")
-
-    # Show PII detection results
-    sensitive = results.get("sensitive_columns", [])
-    if sensitive:
-        console.print(
-            f"\n🔒 [yellow bold]Sensitive Data Detected:[/yellow bold] {len(sensitive)} columns\n"
-        )
-
-        if RICH_AVAILABLE:
-            table = Table(show_header=True, header_style="bold")
-            table.add_column("Model", style="cyan")
-            table.add_column("Column", style="yellow")
-            table.add_column("Type", style="red")
-            table.add_column("Confidence", justify="right")
-
-            for finding in sensitive[:10]:  # Show top 10
-                confidence = finding["confidence"]
-                color = "red" if confidence > 0.9 else "yellow" if confidence > 0.7 else "white"
-
-                table.add_row(
-                    finding["model"],
-                    finding["column"],
-                    finding["type"],
-                    f"[{color}]{confidence:.0%}[/{color}]",
-                )
-
-            console.print(table)
-
-            if len(sensitive) > 10:
-                console.print(f"\n  ... and {len(sensitive) - 10} more")
-    else:
-        console.print("\n✅ [green]No obvious PII detected[/green]")
 
     console.print()
 
@@ -718,8 +496,69 @@ def run(args: Any, logger: logging.Logger) -> int:
     return _run_directory_scan_import(args, logger)
 
 
+def _import_dbt_project(args: Any, logger: logging.Logger, project: Path) -> int:
+    """Import a dbt project from its manifest, or refuse it when it has none.
+
+    The project's SQL alone names no column type, test, group or owner, so a contract made from
+    it would be guesses, and ``fluid validate`` refused what the guesses gave."""
+    from fluid_build.cli.import_workflow.dbt import locate_manifest
+
+    if locate_manifest(project) is None:
+        raise SchemaValidationError(
+            what="this dbt project has no target/manifest.json, so no contract was written",
+            why=(
+                "The manifest holds the column types, tests, groups, owners and ref() lineage "
+                "the contract is made from. The SQL files alone do not say them."
+            ),
+            fix=(
+                "Run `dbt parse` in the project (it needs no connection to the warehouse), "
+                f"then `fluid import dbt {shlex.quote(str(project))}`. If dbt writes its target "
+                "folder elsewhere (target-path), name the manifest.json there instead of the "
+                "project."
+            ),
+            doc="https://agenticstiger.github.io/forge_docs/cli/import.html",
+            extras={"tool": "dbt", "project": str(project)},
+        )
+    if RICH_AVAILABLE:
+        console.print(
+            "📦 Found [bold]target/manifest.json[/bold]: using the faithful dbt manifest importer."
+        )
+    else:
+        cprint("Found target/manifest.json: using the dbt manifest importer.")
+    from fluid_build.cli._import_workflow_handler import run_import_from_tool
+
+    return run_import_from_tool(args, logger, tool="dbt", source=str(project))
+
+
+def _pass_validation(
+    contracts: List[Dict[str, Any]], project_type: str, logger: logging.Logger
+) -> bool:
+    """Whether ``fluid validate`` accepts every generated contract; names what it refuses."""
+    from fluid_build.cli.validate import validate_loaded_contract
+
+    problems = [
+        str(problem)
+        for contract in contracts
+        for problem in validate_loaded_contract(contract, logger=logger).errors
+    ]
+    if not problems:
+        return True
+    lines = [
+        f"❌ No contract written: the one generated from this {project_type} project does not "
+        "pass `fluid validate`:",
+        *(f"  - {problem}" for problem in problems),
+        "Write one by hand from `fluid init my-project --blank`.",
+    ]
+    for line in lines:
+        if RICH_AVAILABLE:
+            console.print(literal_error_text(line, "red"))
+        else:
+            cprint_literal(line)
+    return False
+
+
 def _run_directory_scan_import(args: Any, logger: logging.Logger) -> int:
-    """Directory-scan import (dbt / Terraform / SQL)."""
+    """Directory-scan import (dbt through its manifest / Terraform / SQL)."""
     # Resolve the directory to scan — default is cwd.  We temporarily
     # chdir into it so any helpers that read ``Path.cwd()`` see the
     # expected working directory, and we restore the original cwd on
@@ -777,34 +616,9 @@ def _run_directory_scan_import(args: Any, logger: logging.Logger) -> int:
                 cprint("Try: fluid demo  or  fluid init my-project --quickstart")
             return 1
 
-        # dbt projects with a parsed manifest route to the faithful
-        # manifest importer (fluid_build.cli.import_workflow.dbt) — the
-        # regex scanner below is only the degraded fallback, so the two
-        # dbt paths never diverge in fidelity.
+        # A dbt project has one importer, the one that reads its manifest.
         if isinstance(detector, DbtDetector):
-            from fluid_build.cli.import_workflow.dbt import locate_manifest
-
-            if locate_manifest(target_path) is not None:
-                if RICH_AVAILABLE:
-                    console.print(
-                        "📦 Found [bold]target/manifest.json[/bold] — using the "
-                        "faithful dbt manifest importer."
-                    )
-                else:
-                    cprint("Found target/manifest.json — using the dbt manifest importer.")
-                from fluid_build.cli._import_workflow_handler import run_import_from_tool
-
-                return run_import_from_tool(args, logger, tool="dbt", source=str(target_path))
-            advice = (
-                "No target/manifest.json found — falling back to the simplified "
-                "SQL scan. For a faithful import (typed columns, ref() lineage, "
-                "dq rules from tests), run `dbt parse` first, then re-run "
-                "`fluid import`."
-            )
-            if RICH_AVAILABLE:
-                console.print(f"[yellow]💡 {advice}[/yellow]")
-            else:
-                cprint(f"Hint: {advice}")
+            return _import_dbt_project(args, logger, target_path)
 
         # Scan the project
         scan_results = detector.scan(target_path, logger)
@@ -828,9 +642,10 @@ def _run_directory_scan_import(args: Any, logger: logging.Logger) -> int:
                 cprint_literal(f"\n❌ {exc}")
             return 1
 
-        # Apply governance if PII detected
-        if scan_results.get("sensitive_columns"):
-            contracts = apply_governance_policies(contracts, scan_results, logger)
+        # Nothing is written, and no success is reported, for a contract that the
+        # next command would refuse.
+        if not _pass_validation(contracts, scan_results["project_type"], logger):
+            return 1
 
         # Write contracts to the scanned directory.  Filenames are
         # sanitized to prevent path-traversal from maliciously named
@@ -864,6 +679,9 @@ def _run_directory_scan_import(args: Any, logger: logging.Logger) -> int:
 
         return 0
 
+    except FluidUserError:
+        # A typed refusal already says what, why and what to do next.
+        raise
     except Exception as e:
         error(logger, "import_failed", error=str(e))
         if RICH_AVAILABLE:

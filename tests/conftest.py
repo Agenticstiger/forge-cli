@@ -271,6 +271,22 @@ def _forget_filled_in_contract_text():
 
 
 @pytest.fixture(autouse=True)
+def _restore_policy_blocked_providers():
+    """Take back the provider names a test's plugin policy removed.
+
+    ``fluid_build.providers.POLICY_BLOCKED`` is kept for the process: a test that discovered
+    providers under a blocklist left the names blocked for the tests after it. The module is
+    not imported for this, as above."""
+    name = "fluid_build.providers"
+    before = set(getattr(sys.modules.get(name), "POLICY_BLOCKED", ()))
+    yield
+    blocked = getattr(sys.modules.get(name), "POLICY_BLOCKED", None)
+    if blocked is not None and blocked != before:
+        blocked.clear()
+        blocked.update(before)
+
+
+@pytest.fixture(autouse=True)
 def _stop_leaked_monitoring_threads():
     """Drain every MonitoringSystem's background worker threads after each
     test.
@@ -974,6 +990,7 @@ def _disable_ssrf_guard_for_unit_tests(request):
     _real_guard_files = (
         "tests/util/test_safe_http.py",
         "tests/build_runners/test_deployment_host_policy_real_pin_hook.py",
+        "tests/profiler/test_kafka_registry.py",
     )
     if any(marker in fspath for marker in _real_guard_files):
         yield

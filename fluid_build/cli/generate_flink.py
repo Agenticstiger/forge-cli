@@ -64,7 +64,10 @@ def _quote(value: str) -> str:
 def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     from fluid_build._contract_loader import CLIError, load_contract_with_overlay
     from fluid_build.cli.console import cprint
-    from fluid_build.cli.plan import _gate_contract_for_plan_or_apply
+    from fluid_build.cli.plan import (
+        _gate_contract_for_plan_or_apply,
+        check_managed_streaming_placement,
+    )
     from fluid_build.cli.security import validate_cli_path
     from fluid_build.streaming.compiler import compile_contract, validation_warnings
 
@@ -88,6 +91,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 ),
             },
         )
+    # As ``fluid generate iac`` does: no file for a place the contract's policy blocks.
+    check_managed_streaming_placement(contract, logger)
     from fluid_build.util.own_files import write_text
 
     output = Path(output)

@@ -905,20 +905,25 @@ def _quoted_names(*build_target: Any) -> Dict[str, List[str]]:
     return {"quoted_names": names} if names else {}
 
 
-def tasks_left_out_before(actions: Iterable[Mapping[str, Any]]) -> List[Tuple[str, str, bool]]:
+def tasks_left_out_before(
+    actions: Iterable[Mapping[str, Any]], *, another_platform_first: bool = False
+) -> List[Tuple[str, str, bool]]:
     """``(task, why, starts by itself)`` for each task that an earlier release left out.
 
     A table's name that is no plain identifier (``LOAN-EVENTS``), or a column's type with ``max``
-    or nothing in its brackets (``varchar(max)``), used to end the whole plan, and the module was
-    built without the tasks of ``orchestration.tasks``. An apply creates them now, so ``fluid
-    plan`` names them. A name whose placeholder is not filled in here says nothing."""
+    or nothing in its brackets (``varchar(max)``), used to end the whole plan, and on a contract
+    whose first expose is on another platform Snowflake did not plan at all: the module was built
+    without the tasks of ``orchestration.tasks``. An apply creates them now, so ``fluid plan``
+    names them. A name whose placeholder is not filled in here says nothing."""
     ops = [action for action in actions if isinstance(action, Mapping)]
-    whys = [
+    whys = ["the contract's first expose is on another platform"] if another_platform_first else []
+    whys += [
         f"of the name {name}"
         for op in ops
         for name in op.get("quoted_names") or []
         if "{{" not in name
-    ] + [f"of the column type {t}" for op in ops for t in op.get("open_length_types") or []]
+    ]
+    whys += [f"of the column type {t}" for op in ops for t in op.get("open_length_types") or []]
     if not whys:
         return []
     started = {op.get("name") for op in ops if op.get("op") == "sf.task.resume"}

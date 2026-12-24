@@ -66,7 +66,7 @@ def _linear_contract(emitter, *, dep=True):
         "taskId": "load_table",
         "type": "provider_action",
         "action": b,
-        "params": {"database": "d", "dataset": "d", "sql": "SELECT 1", "query": "SELECT 1"},
+        "params": {"database": "d", "dataset_id": "d", "sql": "SELECT 1", "query": "SELECT 1"},
     }
     if dep:
         second["dependsOn"] = ["make_bucket"]

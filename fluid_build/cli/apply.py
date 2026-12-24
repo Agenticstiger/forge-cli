@@ -33,7 +33,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Tuple
 
 from fluid_build._console import literal_error_text
 from fluid_build._errors import FluidUserError
@@ -292,6 +292,7 @@ def _gate_contract_for_apply(
     *,
     local_iceberg: bool = True,
     local_masking: bool = True,
+    sql: bool = True,
 ) -> None:
     """Reject pre-0.7 + schema-invalid contracts before any DDL.
 
@@ -300,13 +301,16 @@ def _gate_contract_for_apply(
     one place (DRY). ``fluid apply`` calls this on the contract it is about
     to apply — whether loaded from a ``.fluid.yaml`` or extracted from a
     pre-built ``plan.json`` — so an end-of-life or structurally-broken
-    contract never reaches a provider with exit 0.
+    contract never reaches a provider with exit 0. ``sql`` is
+    ``refuse_credential_variables``'s.
 
     Raises:
         CLIError: ``contract_version_unsupported`` for pre-0.7 contracts,
-            ``apply_contract_invalid`` for schema-invalid contracts.
+            ``apply_contract_invalid`` for schema-invalid contracts,
+            ``credential_variable_refused`` for one that needs a credential-shaped variable
+            in a name, a location or SQL.
     """
-    from fluid_build.cli.plan import _gate_contract_for_plan_or_apply
+    from fluid_build.cli.plan import _gate_contract_for_plan_or_apply, refuse_credential_variables
 
     _gate_contract_for_plan_or_apply(
         contract,
@@ -315,6 +319,7 @@ def _gate_contract_for_apply(
         local_iceberg=local_iceberg,
         local_masking=local_masking,
     )
+    refuse_credential_variables(contract, sql=sql)
 
 
 def _gate_build_ids_for_apply(contract: Dict[str, Any]) -> None:
@@ -2050,8 +2055,11 @@ def _run_reconcile_mode(
     try:
         contract = _load_apply_source(args, None, logger)
         # Reconcile writes no file, so the local Iceberg refusal is not its to make.
-        _gate_contract_for_apply(contract, logger, local_iceberg=False)
+        _gate_contract_for_apply(contract, logger, local_iceberg=False, sql=False)
         _gate_selected_build_for_apply(contract, build_id)
+        _ask_whose_default_bucket(
+            contract, only=_spark_exposes(contract), writes=True, creates=False, dry_run=dry_run
+        )
     except CLIError as exc:
         _log_apply_failure(logger, start_time, exc)
         raise
@@ -2070,6 +2078,61 @@ def _run_reconcile_mode(
         workspace=_spark_workspace(args, None),
         confirm=ask,
         run_id=get_or_create_run_id(),
+    )
+
+
+def _spark_exposes(contract: Mapping[str, Any]) -> FrozenSet[str]:
+    """The exposes that the contract's Spark runs write or maintain: all of them for a build that
+    names no output, or when its Spark builds cannot be read, which the compile reports."""
+    from fluid_build.build_runners.spark._desired import spark_builds
+
+    exposes = [e for e in contract.get("exposes") or [] if isinstance(e, Mapping)]
+    every = frozenset(str(e.get("exposeId")) for e in exposes)
+    try:
+        builds = spark_builds(contract)
+    except ValueError:
+        return every
+    if any(not build.get("outputs") for build in builds):
+        return every
+    written = {str(output) for build in builds for output in build["outputs"]}
+    blocks = {str(e.get("exposeId")): (e.get("iceberg") or {}).get("maintenance") for e in exposes}
+    # Glue's own optimizers run without forge.
+    maintained = {name for name, b in blocks.items() if b and b.get("backend", "spark") == "spark"}
+    return every & (written | maintained)
+
+
+def _leaves_aws_alone(args: Any) -> bool:
+    """Whether ``--provider`` names another cloud. Without it the contract has one cloud, and one
+    without AWS has no table there to ask about."""
+    from fluid_build.iac.provider_match import canonical_cloud
+
+    requested = getattr(args, "provider", None) or "auto"
+    return requested != "auto" and canonical_cloud(requested) != "aws"
+
+
+def _ask_whose_default_bucket(
+    contract: Mapping[str, Any],
+    *,
+    dry_run: bool,
+    writes: bool = False,
+    builds: bool = False,
+    creates: bool = True,
+    only: Optional[FrozenSet[str]] = None,
+) -> None:
+    """``cli/_default_bucket.py::check_default_bucket``, before anything is created or started. A
+    contract with no table there asks nothing. ``writes``: the mode loads data, ``builds``: it
+    runs the builds; a Spark build writes whatever the mode, as every apply starts it. ``creates``:
+    the mode runs OpenTofu, which creates the buckets the contract names. ``only``: the exposes that
+    the mode touches."""
+    from fluid_build.cli._default_bucket import check_default_bucket
+
+    check_default_bucket(
+        contract,
+        only=only,
+        writes=writes or _spark_exposes(contract),
+        builds=builds,
+        creates=creates,
+        preview=dry_run,
     )
 
 
@@ -2125,7 +2188,10 @@ def _run_maintain_mode(
         )
     try:
         contract = _load_apply_source(args, None, logger)
-        _gate_contract_for_apply(contract, logger, local_iceberg=False)
+        _gate_contract_for_apply(contract, logger, local_iceberg=False, sql=False)
+        _ask_whose_default_bucket(
+            contract, only=_spark_exposes(contract), writes=True, creates=False, dry_run=dry_run
+        )
     except CLIError as exc:
         _log_apply_failure(logger, start_time, exc)
         raise
@@ -2395,13 +2461,16 @@ def _declared_platforms(contract: Dict[str, Any]) -> Tuple[List[_Declared], List
     return lands, runs
 
 
-def _note_unprovisioned_topics(contract: Dict[str, Any], args: Any) -> None:
+def _note_unprovisioned_topics(
+    contract: Dict[str, Any], args: Any, engine_contract: Optional[Dict[str, Any]] = None
+) -> None:
     """Say which declared Kafka topics this run leaves, and the command that provisions them.
 
     ``kafka`` is a companion cloud (``iac.provider_match.COMPANION_CLOUDS``): beside another
     cloud's tables the run applies those, and the topics are a second pass with their own
     state (``--provider kafka``). Only a contract that opted in (a ``binding.properties.topic``
     block) is told; one that names topics to describe them hears nothing new.
+    ``engine_contract`` is the one the engine is picked from, without a managed job's tables.
     """
     from fluid_build.iac.kafka_topics import declares_topic_block, topic_specs
 
@@ -2410,7 +2479,8 @@ def _note_unprovisioned_topics(contract: Dict[str, Any], args: Any) -> None:
     from fluid_build.cli.generate_iac import _resolve_provider
 
     try:
-        if _resolve_provider(contract, getattr(args, "provider", None) or "auto") == "kafka":
+        picked_from = contract if engine_contract is None else engine_contract
+        if _resolve_provider(picked_from, getattr(args, "provider", None) or "auto") == "kafka":
             return
     except Exception:  # noqa: BLE001 - a note must never fail an apply
         return
@@ -3431,7 +3501,7 @@ def _run_in_project(args, logger: logging.Logger) -> int:
         _log_apply_failure(logger, start_time, Exception("User interrupted"))
         logger.warning("⚠️ Execution interrupted by user")
         return 130
-    from fluid_build.cli.plan import compile_managed_streaming
+    from fluid_build.cli.plan import check_managed_streaming_placement, compile_managed_streaming
 
     streaming = compile_managed_streaming(source_contract, logger, command="apply")
     from fluid_build.streaming.compiler import has_unmanaged_work
@@ -3455,6 +3525,11 @@ def _run_in_project(args, logger: logging.Logger) -> int:
                     "error": "Apply the whole managed streaming contract; partial build selection is not supported",
                 },
             )
+        # Before the hooks, kubectl and the SQL gateway.
+        check_managed_streaming_placement(source_contract, logger)
+        _ask_whose_default_bucket(
+            source_contract, writes=True, creates=False, dry_run=effective_dry_run
+        )
         hook_rc = _run_apply_hooks_for_source(args, source_contract, logger)
         if hook_rc:
             return hook_rc
@@ -3473,8 +3548,24 @@ def _run_in_project(args, logger: logging.Logger) -> int:
                 markup=False,
             )
         return 0
-    apply_engine = resolve_apply_engine(args, logger, contract=source_contract)
-    _note_unprovisioned_topics(source_contract, args)
+    # The cloud of a table that a managed job writes is no question for the engine: it applies
+    # the contract without that job, as ``fluid plan`` checks it.
+    engine_contract = source_contract
+    if mixed:
+        from fluid_build.streaming.compiler import without_managed
+
+        engine_contract = without_managed(source_contract)
+    try:
+        apply_engine = resolve_apply_engine(
+            args, logger, contract=engine_contract, builds_only=needs_build(resolved_mode)
+        )
+    except CLIError:
+        # What is wrong with the contract itself comes before the question which cloud to apply.
+        _gate_contract_for_apply(
+            source_contract, logger, local_masking=not needs_build(resolved_mode)
+        )
+        raise
+    _note_unprovisioned_topics(source_contract, args, engine_contract)
 
     gate = check_data_loss_gate(
         resolved_mode,
@@ -3520,12 +3611,27 @@ def _run_in_project(args, logger: logging.Logger) -> int:
                 bool(getattr(args, "dry_run", False)),
                 apply_engine,
             )
+        on_aws = apply_engine != "opentofu" or not _leaves_aws_alone(args)
+        every_table = on_aws or mixed or needs_build(resolved_mode)
+        _ask_whose_default_bucket(
+            source_contract,
+            writes=mixed,
+            builds=needs_build(resolved_mode),
+            # An apply of another cloud touches nothing on AWS but what a Spark job writes there:
+            # those start whatever --provider names.
+            only=None if every_table else _spark_exposes(source_contract),
+            creates=on_aws,
+            dry_run=effective_dry_run,
+        )
     except CLIError as exc:
         _log_apply_failure(logger, start_time, exc)
         raise
     # Warn-only, on every engine (OpenTofu, the build modes, the native engine).
     _warn_on_federated_consumes_drift(args, source_contract, logger)
     if mixed:
+        if not resolved_build_id or resolved_build_id in {a.build_id for a in streaming}:
+            # Not for a build of the engines alone: the managed half is not touched then.
+            check_managed_streaming_placement(source_contract, logger)
         if getattr(args, "config_override", None):
             # Read before the managed half starts: an invalid override must refuse the whole
             # apply, not follow a job that is already deployed.

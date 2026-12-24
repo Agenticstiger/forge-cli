@@ -105,6 +105,7 @@ from fluid_build.providers._duckdb_sandbox import (  # noqa: E402
     sandbox_refusal_hint,
     secure_duckdb_connect,
 )
+from tests._infrastructure.live_needs import extension_missing
 
 # The probe is the sibling suite's, not a copy: a second one that drifted would
 # quietly weaken whichever file still held the old spelling.
@@ -156,7 +157,7 @@ def _with_httpfs(allow: DuckDBAllowlist) -> Any:
         # ``raise pytest.skip.Exception`` rather than ``pytest.skip(...)``, which
         # raises the same class: a helper that otherwise returns a value and then
         # falls off the end reads to CodeQL as an implicit ``return None``.
-        raise pytest.skip.Exception("httpfs is not installable here (offline)") from None
+        raise extension_missing("httpfs is not installable here (offline)") from None
 
 
 def _ca_directories() -> List[str]:
@@ -705,7 +706,7 @@ def test_the_candidate_list_matches_the_one_duckdb_names(monkeypatch: pytest.Mon
             extensions=["httpfs"],
         )
     except duckdb.Error:
-        pytest.skip("httpfs is not installable here (offline)")
+        raise extension_missing("httpfs is not installable here (offline)")
     try:
         with pytest.raises(duckdb.Error) as excinfo:
             con.execute(f"SELECT * FROM read_csv_auto('{UNREACHABLE}') LIMIT 0")

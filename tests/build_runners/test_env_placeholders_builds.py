@@ -132,8 +132,13 @@ def test_the_build_resolver_still_renders_a_credential_shaped_name(monkeypatch):
     assert rendered == {"password": "pw"}  # pragma: allowlist secret
 
 
-def test_a_dbt_target_variable_that_is_unset_is_refused(tmp_path: Path):
-    from fluid_build.build_runners.dbt.runner import _resolve_env_placeholders as dbt_resolve
+def test_a_dbt_variable_that_is_unset_is_refused(tmp_path: Path, monkeypatch):
+    from fluid_build.build_runners.dbt import runner
 
-    with pytest.raises(EnvTemplateError):
-        dbt_resolve({"target": "{{ env.DBT_TARGET }}"})
+    (tmp_path / "dbt_project.yml").write_text("name: marts\nversion: '1.0'\n")
+    monkeypatch.delenv("DBT_TARGET", raising=False)
+    monkeypatch.setattr(runner, "_resolve_dbt_executable", lambda *_a, **_k: "/usr/bin/dbt")
+    build = {"id": "b", "engine": "dbt", "properties": {"vars": {"t": "{{ env.DBT_TARGET }}"}}}
+    with pytest.raises(EnvTemplateError) as info:
+        runner.build_dbt_command(build, tmp_path)
+    assert info.value.extras["missing"] == ["DBT_TARGET"]

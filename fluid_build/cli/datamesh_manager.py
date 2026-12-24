@@ -37,7 +37,7 @@ try:
 except ImportError:
     RICH_AVAILABLE = False
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 from fluid_build._contract_loader import CLIError
 from fluid_build.cli import _odcs_version
@@ -418,8 +418,16 @@ def _make_provider(args) -> DataMeshManagerProvider:
     return provider_cls(**kwargs)
 
 
-def _validate_fluid_contract(contract: dict, validation_mode: str, logger: logging.Logger) -> int:
-    """Validate an already-loaded FLUID contract on the publish path.
+def _validate_fluid_contract(
+    contract: dict,
+    validation_mode: str,
+    logger: logging.Logger,
+    *,
+    path: Optional[str] = None,
+    env: Optional[str] = None,
+) -> int:
+    """Validate an already-loaded FLUID contract on the publish path. ``path`` is the file it
+    was loaded from and ``env`` its overlay, for the rules that read what lies beside it.
 
     **Validation target is the contract's own declared ``fluidVersion``**,
     within the 0.7.x line. A 0.7.1 contract validates against
@@ -444,7 +452,9 @@ def _validate_fluid_contract(contract: dict, validation_mode: str, logger: loggi
     import fluid_build.cli.datamesh_manager as _self
 
     try:
-        _result, rc = _self.run_on_contract_dict(contract, strict=False, logger=logger)
+        _result, rc = _self.run_on_contract_dict(
+            contract, strict=False, logger=logger, contract_path=path, env=env
+        )
     except Exception as exc:  # noqa: BLE001
         log_method = logger.error if validation_mode == "strict" else logger.warning
         log_method(
@@ -454,7 +464,7 @@ def _validate_fluid_contract(contract: dict, validation_mode: str, logger: loggi
             exc_info=True,
         )
         if validation_mode == "strict":
-            console_error(f"Error: FLUID schema validation could not run: {exc}")
+            console_error(f"Error: the contract could not be validated: {exc}")
             return 1
         return 0
 
@@ -463,12 +473,12 @@ def _validate_fluid_contract(contract: dict, validation_mode: str, logger: loggi
 
     if validation_mode == "strict":
         console_error(
-            "Publish aborted: contract does not conform to the bundled FLUID schema. "
+            "Publish aborted: fluid validate refuses the contract. "
             "Re-run with --validation-mode warn to publish anyway."
         )
         return rc
 
-    cprint("⚠️  Publishing despite FLUID schema errors (--validation-mode is 'warn').")
+    cprint("⚠️  Publishing despite validation errors (--validation-mode is 'warn').")
     return 0
 
 
@@ -535,7 +545,13 @@ def _cmd_publish(args, logger=None):
         # and continues, preserving backward compatibility).
         validation_mode = getattr(args, "validation_mode", "warn")
         with stdout_to_stderr(machine):
-            rc = _validate_fluid_contract(contract, validation_mode, log)
+            rc = _validate_fluid_contract(
+                contract,
+                validation_mode,
+                log,
+                path=paths[0],
+                env=getattr(args, "overlay", None),
+            )
         if rc != 0:
             return rc
 

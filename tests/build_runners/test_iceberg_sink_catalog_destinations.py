@@ -333,8 +333,11 @@ def test_a_credential_travels_over_https_only(auth, field, engine_name):
     assert any(label in e and "https://" in e for e in errors), errors
 
 
-def test_an_unauthenticated_http_catalog_is_unchanged():
+def test_an_unauthenticated_http_catalog_runs_once_its_host_is_listed(monkeypatch):
     contract = _kc_contract(None, location=_location("http://lakekeeper:8181/catalog"))
+    monkeypatch.setenv(HOST_ALLOWLIST, "")
+    assert "'lakekeeper'" in iceberg_sink_preflight(contract, "ingest")
+    monkeypatch.setenv(HOST_ALLOWLIST, "lakekeeper")
     assert validate_iceberg_sink(contract) == ([], [])
     assert iceberg_sink_preflight(contract, "ingest") is None
 

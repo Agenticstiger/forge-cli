@@ -235,7 +235,7 @@ def test_embedded_config_without_sink_format_is_read_by_validate():
     problems = _unpaired(_errors(contract))
     assert len(problems) == 1 and "debezium.server.sink.config token" in problems[0]
     assert _VARIABLE not in problems[0]
-    assert unplanned_sink_reference_errors(contract["builds"][0]) == problems
+    assert _unpaired(unplanned_sink_reference_errors(contract["builds"][0])) == problems
 
 
 def test_embedded_run_refuses_a_config_without_sink_format_and_starts_nothing(

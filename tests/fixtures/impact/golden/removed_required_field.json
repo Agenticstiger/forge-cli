@@ -29,7 +29,7 @@
     }
   },
   "governance_and_target": {
-    "status": "unchanged",
+    "status": "changed",
     "broad_grant_added": false,
     "grants": {
       "added": [],
@@ -37,7 +37,15 @@
     },
     "targets": [],
     "partitioning": [],
-    "policy": [],
+    "policy": [
+      {
+        "path": "exposes[0].version",
+        "kind": "version_not_bumped",
+        "severity": "breaking",
+        "description": "expose 'orders' has a breaking change, and its version stayed at 1.0.0: raise the major version",
+        "expose_id": "orders"
+      }
+    ],
     "inputs": []
   },
   "resource_impact": {

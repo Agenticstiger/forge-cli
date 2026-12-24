@@ -13,15 +13,20 @@ Both read; neither registers. Registration is OpenTofu's (``iac/providers/``).
 * :class:`GlueRegistry` calls ``glue:GetSchemaVersion`` through boto3, imported on
   first use from the ``[aws]`` extra. It authenticates as the caller's IAM identity.
 
-Errors are :class:`RegistryError`, which quotes the registry's own message.
+Errors are :class:`RegistryError`, which quotes the registry's own message, but for
+:meth:`ConfluentRegistry.get_schema`: its errors have a code alone.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import ssl
+import threading
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from urllib.parse import quote, urlsplit
 
 from fluid_build._errors import spell
@@ -56,8 +61,78 @@ class SubjectVersion:
     schema_id: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class RegisteredSchema:
+    """The schema a registry holds under one id, as a record's frame names it."""
+
+    schema_id: int
+    data_format: str  # AVRO | JSON | PROTOBUF
+    schema: str
+    has_references: bool
+    has_rules: bool
+
+
+#: The codes of :meth:`ConfluentRegistry.get_schema` for a failure the registry gave no code for.
+REFUSED_ADDRESS = "refused-address"
+UNTRUSTED = "untrusted-certificate"
+NO_TLS = "no-tls"
+NO_HTTP = "no-http"
+PROXY = "proxy"
+UNREACHABLE = "unreachable"
+TOO_LARGE = "too-large"
+TOO_SLOW = "too-slow"
+NO_SCHEMA = "no-schema"
+
+
 def _segment(text: Union[str, int]) -> str:
     return quote(str(text), safe="")
+
+
+def _failure_code(failure: BaseException) -> str:
+    """The code of a request that brought no answer: a refusal is never told as an outage."""
+    import httpx
+
+    from fluid_build._errors import FluidUserError
+    from fluid_build.util.safe_http import UnsafeURLError
+
+    if isinstance(failure, FluidUserError):  # the host policy, on the pinned address
+        return REFUSED_ADDRESS
+    if isinstance(failure, UnsafeURLError):  # a name that does not resolve may do so in a moment
+        return UNREACHABLE if isinstance(failure.__cause__, OSError) else REFUSED_ADDRESS
+    if isinstance(failure, OSError):  # httpx's own errors are none: SSL_CERT_FILE was not read
+        return UNTRUSTED
+    cause: Optional[BaseException] = failure
+    while cause is not None:
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            return UNTRUSTED
+        if isinstance(cause, ssl.SSLError) and not isinstance(cause, ssl.SSLEOFError):
+            return NO_TLS  # an end in the middle of it may be a registry that restarts
+        cause = cause.__cause__ or cause.__context__
+    if isinstance(failure, httpx.ProxyError):
+        return PROXY
+    return NO_HTTP if isinstance(failure, httpx.RemoteProtocolError) else UNREACHABLE
+
+
+def _within(seconds: float, ask: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
+    """What *ask* gives, or a :data:`TOO_SLOW` error after *seconds*.
+
+    A client's own timeout is for one read of the socket: an answer that comes a byte at a time
+    never meets it, and a name lookup has none. So *ask* runs beside, on a daemon thread, which
+    holds up neither this call nor the end of the process.
+    """
+    answer: "Future[Dict[str, Any]]" = Future()
+
+    def run() -> None:
+        try:
+            answer.set_result(ask())
+        except BaseException as exc:  # noqa: BLE001 - handed to the caller
+            answer.set_exception(exc)
+
+    threading.Thread(target=run, name="schema-registry", daemon=True).start()
+    try:
+        return answer.result(timeout=seconds)
+    except FutureTimeout:
+        raise RegistryError("the registry's answer took too long", code=TOO_SLOW) from None
 
 
 class ConfluentRegistry:
@@ -65,17 +140,26 @@ class ConfluentRegistry:
 
     ``credential`` is the resolved ``user:password`` (an API key and secret), sent as
     HTTP Basic auth, the way Confluent's own clients send ``basic.auth.user.info``.
-    Only ``fluid apply`` passes one, after the secrets policy cleared the host
-    (``verify.py::verify_at_apply``); the client then refuses a non-https URL, except
-    on loopback.
+    ``fluid apply`` passes one after the secrets policy cleared the host
+    (``verify.py::verify_at_apply``), and ``fluid profile`` passes the operator's own to the
+    registry the operator named; the client then refuses a non-https URL, except on loopback.
+
+    ``operator_supplied`` says that the operator's environment named ``url``, not a contract:
+    the host needs no allowlist entry then, and a metadata address stays refused.
     """
 
     def __init__(
-        self, url: str, *, timeout: float = 10.0, credential: Optional[str] = None
+        self,
+        url: str,
+        *,
+        timeout: float = 10.0,
+        credential: Optional[str] = None,
+        operator_supplied: bool = False,
     ) -> None:
         self.url = url
         self.timeout = timeout
         self._credential = credential
+        self._operator_supplied = operator_supplied
         self._client: Any = None
 
     def _http(self) -> Any:
@@ -91,13 +175,25 @@ class ConfluentRegistry:
                 token = base64.b64encode(self._credential.encode()).decode()
                 headers["Authorization"] = f"Basic {token}"
             host = urlsplit(self.url).hostname
+            guard = request_guard(
+                self.url, engine="schema registry", operator_supplied=self._operator_supplied
+            )
+            more: Dict[str, Any] = {}
+            if (
+                self._operator_supplied
+                and self.url.lower().startswith("http:")
+                and is_loopback(host)
+            ):
+                # nothing for this machine goes by way of a proxy, a login in plain text least of all
+                more["trust_env"] = False
             self._client = safe_httpx_client(
                 base_url=self.url.rstrip("/") + "/",
                 allow_private=True,
                 require_https=self._credential is not None and not is_loopback(host),
                 timeout=self.timeout,
                 headers=headers,
-                event_hooks={"request": [request_guard(self.url, engine="schema registry")]},
+                event_hooks={"request": [guard]},
+                **more,
             )
         return self._client
 
@@ -159,6 +255,67 @@ class ConfluentRegistry:
             schema=str(body["schema"]),
             schema_id=str(body.get("id")) if body.get("id") is not None else None,
         )
+
+    def get_schema(self, schema_id: int, *, max_bytes: int, seconds: float) -> RegisteredSchema:
+        """``GET /schemas/ids/{id}``: the schema a record's frame names.
+
+        The answer is asked for uncompressed, cut off past ``max_bytes`` while it is read, and
+        given up on after ``seconds``. Every :class:`RegistryError` it raises has a ``code``: the
+        registry's own, the HTTP status, or one of the codes named beside this class.
+        """
+        path = f"schemas/ids/{int(schema_id)}"
+        try:
+            body = _within(seconds, lambda: self._capped(path, max_bytes))
+        except RegistryError as exc:
+            # closes what is open; a thread still in a name lookup may send its one request yet
+            if exc.code == TOO_SLOW:
+                self.close()
+            raise
+        schema, kind = body.get("schema"), body.get("schemaType")
+        if not isinstance(schema, str):
+            raise RegistryError("the registry's answer holds no schema", code=NO_SCHEMA)
+        rules = body.get("ruleSet")
+        return RegisteredSchema(
+            schema_id=int(schema_id),
+            # a registry leaves the type out for Avro; anything but a text is no type
+            data_format="AVRO" if kind is None else kind if isinstance(kind, str) else "",
+            schema=schema,
+            has_references=bool(body.get("references")),
+            # {"domainRules": []} holds none; anything but an object is not understood, so it counts
+            has_rules=any(rules.values()) if isinstance(rules, dict) else bool(rules),
+        )
+
+    def _capped(self, path: str, max_bytes: int) -> Dict[str, Any]:
+        """The JSON object at ``path``, of at most ``max_bytes``."""
+        held = bytearray()
+        try:
+            with self._http().stream(
+                "GET", path, headers={"Accept-Encoding": "identity"}
+            ) as response:
+                for chunk in response.iter_raw():
+                    held += chunk
+                    if len(held) > max_bytes:
+                        raise RegistryError("the registry's answer is too large", code=TOO_LARGE)
+        except RegistryError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - httpx, DNS, TLS and policy errors alike
+            raise RegistryError(
+                f"the registry could not be asked ({type(exc).__name__})", code=_failure_code(exc)
+            ) from None
+        try:
+            body = json.loads(held)
+        except (ValueError, RecursionError):
+            body = None
+        if response.status_code != 200:  # a redirect is not followed, so it is no answer either
+            code = body.get("error_code") if isinstance(body, dict) else None
+            raise RegistryError(
+                f"the registry answered with HTTP {response.status_code}",
+                # its codes are a status, or one with two more digits (40403); no other number is one
+                code=code if type(code) is int and 400 <= code <= 59999 else response.status_code,
+            )
+        if not isinstance(body, dict):
+            raise RegistryError("the registry's answer is no JSON object", code=NO_SCHEMA)
+        return body
 
     def check_compatibility(
         self, subject: str, version: Union[str, int], schema: str, data_format: str

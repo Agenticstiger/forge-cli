@@ -50,26 +50,23 @@ class AlertWorkspace(StubWorkspace):
         paused: bool = False,
         query: Optional[str] = None,
         lifecycle: str = "ACTIVE",
-    ) -> None:
+    ) -> Dict[str, Any]:
+        """The alert an apply of ``_watched()`` creates, as the workspace lists it, with the
+        parts given changed."""
         (expected,) = managed_alerts(_watched(), {"DATABRICKS_WAREHOUSE_ID": "wh-1"})
-        self.alerts.append(
-            {
-                "id": f"alert-{len(self.alerts) + 1}",
-                "display_name": name,
-                "lifecycle_state": lifecycle,
-                "query_text": expected.query() if query is None else query,
-                "schedule": {"pause_status": "PAUSED" if paused else "UNPAUSED"},
-                "evaluation": {
-                    "state": state,
-                    "last_evaluated_at": "2026-11-30T21:00:00Z",
-                    "notification": {
-                        "subscriptions": [
-                            {"user_email": email} for email in (recipients or [OWNER])
-                        ]
-                    },
-                },
-            }
+        alert = copy.deepcopy(expected.body("wh-1"))
+        alert.update(
+            id=f"alert-{len(self.alerts) + 1}", display_name=name, lifecycle_state=lifecycle
         )
+        if query is not None:
+            alert["query_text"] = query
+        alert["schedule"]["pause_status"] = "PAUSED" if paused else "UNPAUSED"
+        alert["evaluation"].update(state=state, last_evaluated_at="2026-11-30T21:00:00Z")
+        alert["evaluation"]["notification"]["subscriptions"] = [
+            {"user_email": email} for email in (recipients or [OWNER])
+        ]
+        self.alerts.append(alert)
+        return alert
 
     def answer(self, method: str, path: str, query: Dict[str, Any]) -> Dict[str, Any]:
         if path == "/api/2.0/alerts":
@@ -180,14 +177,131 @@ def test_an_alert_in_breach_is_a_warning_not_a_failure(workspace):
     assert result["severity"]["level"] != "CRITICAL"
 
 
-def test_a_changed_query_is_a_warning_not_a_failure(workspace):
-    workspace.add_alert(query="SELECT 0 AS unhealthy")
+def _put(alert: Dict[str, Any], path: str, value: Any) -> None:
+    """Set ``path`` (dotted) of ``alert``, or take it out when ``value`` is ``None``."""
+    *parents, last = path.split(".")
+    for key in parents:
+        alert = alert[key]
+    if value is None:
+        alert.pop(last)
+    else:
+        alert[last] = value
+
+
+@pytest.mark.parametrize(
+    "path, value, part",
+    [
+        ("query_text", "SELECT 0 AS unhealthy", "query"),
+        ("query_text", "", "query"),
+        ("evaluation.threshold", {"value": {"double_value": 1000000}}, "threshold"),
+        ("evaluation.threshold", {"column": {"name": "unhealthy"}}, "threshold"),
+        ("evaluation.threshold", {"value": {"string_value": "0"}}, "threshold"),
+        ("evaluation.threshold", {"value": {"double_value": "many"}}, "threshold"),
+        ("evaluation.comparison_operator", "LESS_THAN", "comparison"),
+        ("evaluation.source.name", "healthy", "source column"),
+        ("evaluation.source.aggregation", "STDDEV", "aggregation"),
+        ("schedule.quartz_cron_schedule", "0 0 0 1 1 ? 2099", "schedule"),
+    ],
+)
+def test_an_alert_that_checks_something_else_is_not_the_owners(workspace, path, value, part):
+    _put(workspace.add_alert(), path, value)
     result = verify(workspace, _watched())
     dim = _dimension(result)
 
+    assert dim["status"] == "fail"
+    assert f"its {part} is not what fluid apply sets" in dim["message"]
+    if value and value != "healthy":  # a word of the messages too
+        assert str(value) not in str(result)  # another person's text is not repeated
+    assert result["status"] == "mismatch"
+    assert result["severity"]["level"] == "CRITICAL"
+    assert any(action.startswith("Run fluid apply") for action in result["severity"]["actions"])
+
+
+@pytest.mark.parametrize("threshold", [None, {}, {"value": None}, {"value": {}}])
+def test_a_threshold_without_a_value_is_one_not_served(workspace, threshold):
+    workspace.add_alert()["evaluation"]["threshold"] = threshold
+    dim = _dimension(verify(workspace, _watched()))
+
     assert dim["status"] == "warn"
-    assert any("runs another query" in w for w in dim["warnings"])
+    assert any("without its threshold" in w for w in dim["warnings"])
+
+
+def test_a_breach_of_another_alert_is_not_told_as_the_tables(workspace):
+    workspace.add_alert(state="TRIGGERED", query="SELECT 1 AS unhealthy")
+    dim = _dimension(verify(workspace, _watched()))
+
+    assert dim["status"] == "fail"
+    assert not any("is in breach" in w for w in dim["warnings"])
+
+
+def test_each_part_that_differs_is_named_once(workspace):
+    alert = workspace.add_alert(query="SELECT 0 AS unhealthy")
+    _put(alert, "evaluation.comparison_operator", "LESS_THAN")
+    (finding,) = _dimension(verify(workspace, _watched()))["findings"]
+
+    assert "its query, comparison is not what fluid apply sets" in finding["message"]
+
+
+@pytest.mark.parametrize(
+    "path, part",
+    [
+        ("query_text", "query"),
+        ("evaluation.threshold", "threshold"),
+        ("evaluation.comparison_operator", "comparison"),
+        ("evaluation.source", "source column"),
+        ("schedule.quartz_cron_schedule", "schedule"),
+    ],
+)
+def test_a_part_the_workspace_does_not_serve_is_a_warning(workspace, path, part):
+    _put(workspace.add_alert(), path, None)
+    result = verify(workspace, _watched())
+    dim = _dimension(result)
+
+    assert dim["status"] == "warn" and dim["findings"] == []
+    assert any(f"without its {part}" in w for w in dim["warnings"])
     assert result["status"] == "match"
+
+
+@pytest.mark.parametrize(
+    "path, value",
+    [
+        ("evaluation.threshold", {"value": {"double_value": 0.0}}),
+        ("evaluation.threshold", {"value": {"double_value": "0"}}),
+        ("evaluation.source.display", "unhealthy"),
+        ("evaluation.notification.retrigger_seconds", "86400"),
+        ("effective_run_as", {"user_name": "svc"}),
+    ],
+)
+def test_how_the_workspace_spells_the_same_alert_is_no_difference(workspace, path, value):
+    _put(workspace.add_alert(), path, value)
+    dim = _dimension(verify(workspace, _watched()))
+
+    assert dim["status"] == "pass" and dim["warnings"] == []
+
+
+@pytest.mark.parametrize("space", [" ", "\r\n", "\n\n  "], ids=["one line", "crlf", "indented"])
+def test_a_query_laid_out_anew_is_the_same_query(workspace, space):
+    alert = workspace.add_alert()
+    alert["query_text"] = space.join(alert["query_text"].split()) + "\n"
+
+    assert _dimension(verify(workspace, _watched()))["status"] == "pass"
+
+
+def test_a_query_that_differs_in_one_word_is_another_query(workspace):
+    alert = workspace.add_alert()
+    alert["query_text"] = alert["query_text"].replace("latest = 1", "latest = 2")
+
+    assert _dimension(verify(workspace, _watched()))["status"] == "fail"
+
+
+def test_another_warehouse_is_a_warning(workspace, monkeypatch):
+    workspace.add_alert()
+    monkeypatch.setenv("DATABRICKS_WAREHOUSE_ID", "wh-2")
+    dim = _dimension(verify(workspace, _watched()))
+
+    assert dim["status"] == "warn"
+    assert any("another SQL warehouse" in w for w in dim["warnings"])
+    assert "wh-1" not in str(dim)
 
 
 def test_no_evaluation_yet_is_a_note(workspace):

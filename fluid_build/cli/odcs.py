@@ -461,6 +461,10 @@ def _run_odcs_import(args):
     # Write FLUID contract
     write_report(args.output, _contract_text(fluid_contract, args.format))
 
+    from fluid_build.cli._import_runs import note_what_runs
+
+    note_what_runs(fluid_contract)
+
     # Check our own work before claiming success. The importer used to print
     # "✓ Imported" for a file `fluid validate` then rejected — an ODCS document
     # with `slaProperties` or property-level `classification` produced a

@@ -25,10 +25,12 @@ from fluid_build.providers.common.codegen_utils import (
     convert_schedule_to_cron,
     escape_for_docstring,
     py_str_literal,
+    require_gcp_name,
     sanitize_identifier,
     task_edges,
 )
 from fluid_build.schedulers._codegen import (
+    gcp_project,
     name_of,
     own_name,
     params_of,
@@ -231,7 +233,7 @@ def _generate_config(provider: Optional[str], config: Dict[str, Any]) -> str:
     provider_lower = (provider or "").lower()
 
     if provider_lower == "gcp":
-        project = py_str_literal(setting(config, "project", "my-project"))
+        project = py_str_literal(gcp_project(config))
         region = py_str_literal(setting(config, "region", "us-central1"))
         return f"""# GCP Configuration
 GCP_PROJECT = {project}
@@ -271,6 +273,8 @@ def _generate_single_task(
     name = name_of(task_id(task_spec), names)
     action = str(task_spec.get("action") or "")
     params = params_of(task_spec, "prefect")
+    if (provider or "").lower() == "gcp":
+        require_gcp_name(task_id(task_spec), action, params)
     provider_lower = (provider or "").lower()
     doc_action = escape_for_docstring(action)
 
@@ -281,7 +285,7 @@ def _generate_single_task(
 
         if provider_lower == "gcp" and service == "bigquery":
             if operation == "create_dataset":
-                dataset_id = str(params.get("dataset_id", "unknown_dataset"))
+                dataset_id = str(params["dataset_id"])
                 dataset_literal = py_str_literal(dataset_id)
                 return f'''@task(retries=3, retry_delay_seconds=30, timeout_seconds=600)
 def {name}():

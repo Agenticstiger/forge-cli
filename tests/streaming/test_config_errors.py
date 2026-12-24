@@ -6,7 +6,7 @@
 import copy
 import json
 
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from fluid_build.streaming.compiler import compile_contract, managed_config, validation_errors
@@ -76,6 +76,7 @@ def test_at_most_five_lines_then_a_count(contract):
 
 @settings(max_examples=60, suppress_health_check=[HealthCheck.function_scoped_fixture])
 @given(st.text(min_size=8, max_size=40, alphabet=st.characters(blacklist_categories=("Cs",))))
+@example(value="(value n")  # words of forge's own "(value not shown)"
 def test_no_random_value_in_any_leaf_reaches_the_message(contract, value):
     marker = "Z!" + value.replace("'", "") + "!Z"
     for leaf in (
@@ -85,13 +86,22 @@ def test_no_random_value_in_any_leaf_reaches_the_message(contract, value):
         ("deployment", "parallelism"),
         ("deployment", "state"),
     ):
+        # What forge writes for this leaf without the drawn text. A drawn value can be words
+        # of that message, and is a leak only where the message would not hold it anyway.
+        control = copy.deepcopy(contract)
+        _cfg(control)[leaf[0]][leaf[1]] = "Z!control!Z"
+        try:
+            compile_contract(control)
+            forges_own = ""
+        except ValueError as exc:
+            forges_own = str(exc)
         broken = copy.deepcopy(contract)
         _cfg(broken)[leaf[0]][leaf[1]] = marker
         try:
             compile_contract(broken)
         except ValueError as exc:
             assert marker not in str(exc)
-            assert value not in str(exc)
+            assert value not in str(exc) or value in forges_own
 
 
 def test_validate_json_carries_the_same_text(contract, tmp_path, capsys):

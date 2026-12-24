@@ -95,6 +95,22 @@ def split_type(raw: Any) -> Tuple[str, str]:
     return text[:cut].strip(), text[cut:].replace(" ", "")
 
 
+#: The types a Glue table holds as text, each with why. A native Spark build writes the same
+#: tables, so its compiler reads them the same way (``spark/compiler.py``).
+KEPT_AS_TEXT = {
+    "json": "which Hive has no json type for",
+    "jsonb": "which Hive has no jsonb type for",
+    "variant": "which Hive has no variant type for",
+    "super": "which Hive has no super type for",
+    "time": "which Hive has no time-of-day type for",
+    "interval": "which Hive has no interval column type for",
+    "bignumeric": "whose digits beyond 38 no Hive decimal holds",
+}
+
+#: What says that the text is wanted.
+KEPT_AS_TEXT_FIX = "Declare string to store the text on purpose; this warning then goes away."
+
+
 def exposes_of(contract: Any) -> List[Any]:
     """The contract's ``exposes`` when it is a list, else none: a schema-invalid contract
     is the schema check's to report, and the type gate skips what it cannot read."""

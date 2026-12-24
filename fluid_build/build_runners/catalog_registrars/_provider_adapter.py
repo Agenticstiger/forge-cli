@@ -12,35 +12,14 @@ Together they make every catalog backend reachable from both surfaces.
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from fluid_build.api.catalog import CatalogRegistrar, RegistrationResult
+from fluid_build.util.run_coroutine import run_blocking
 
 LOG = logging.getLogger("fluid.acquire.catalog.provider_adapter")
-
-
-def _run_coro_blocking(coro):
-    """Run *coro* to completion and return the result, regardless of
-    whether the current thread already has a running event loop.
-
-    The acquisition stage's ``publish_acquisition`` is sync but the
-    typical CLI caller (``publish.py::run_async``) invokes it from
-    inside ``asyncio.run(...)``. In that case ``asyncio.run`` from
-    within the loop raises ``RuntimeError: asyncio.run() cannot be
-    called from a running event loop``. The thread-pool short-hop
-    sidesteps that by spinning the coroutine on a brand-new loop in a
-    worker thread.
-    """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-        return ex.submit(asyncio.run, coro).result()
 
 
 @dataclass
@@ -82,7 +61,7 @@ class ProviderBackedRegistrar(CatalogRegistrar):
                 asset.contract_yaml = _yaml.safe_dump(contract, sort_keys=False)
             except Exception:  # noqa: BLE001 — best-effort serialisation
                 LOG.debug("contract_yaml round-trip failed for %s", product_id, exc_info=True)
-            publish_result = _run_coro_blocking(provider.publish(asset))
+            publish_result = run_blocking(provider.publish(asset))
         except Exception as exc:  # noqa: BLE001
             return RegistrationResult(target=self.target, urn=urn, succeeded=False, error=str(exc))
         return RegistrationResult(
@@ -97,7 +76,7 @@ class ProviderBackedRegistrar(CatalogRegistrar):
         urn = f"forge://{product_id}/{expose_id}"
         try:
             provider = self._resolved_provider()
-            ok = _run_coro_blocking(provider.delete(product_id))
+            ok = run_blocking(provider.delete(product_id))
         except Exception as exc:  # noqa: BLE001
             return RegistrationResult(target=self.target, urn=urn, succeeded=False, error=str(exc))
         return RegistrationResult(target=self.target, urn=urn, succeeded=bool(ok))

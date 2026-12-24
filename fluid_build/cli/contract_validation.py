@@ -1857,6 +1857,10 @@ class ContractValidator:
             )
         ]
         fqn = ".".join(str(p) for p in parts if p)
+        if local_file:
+            # A local schema holds the null counts of the columns this contract requires.
+            asked = self.validation_provider.required_columns(expose)
+            fqn = f"{fqn}|{json.dumps(sorted(asked.items()))}"
         return f"{self.provider_name}:{fqn or expose_id}"
 
     def _build_snowflake_config(self) -> Dict[str, Any]:

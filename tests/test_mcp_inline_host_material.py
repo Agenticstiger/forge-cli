@@ -690,15 +690,17 @@ class TestDataHubHostConfiguration:
                 allow_inline_credentials=True,
             )
         assert "oauth" in _refusal(exc.value)
+        assert "restart the server" not in _refusal(exc.value)
+        assert "do not change this" in _refusal(exc.value)
         assert endpoint.requests == []
 
-    def test_oauth_with_opt_in_sends_the_hosts_system_login(self, host, endpoint, monkeypatch):
-        """Positive control: why ``oauth`` is the host's. The caller's client
-        credentials never reach the wire; this host's system login does."""
+    def test_oauth_with_opt_in_is_refused_too(self, host, endpoint, monkeypatch):
+        """The caller's client credentials would never reach the wire, and this host's
+        system login would, so nothing is sent."""
         _needs("datahub")
         monkeypatch.setenv("DATAHUB_SYSTEM_CLIENT_ID", _SYSTEM_ID)
         monkeypatch.setenv("DATAHUB_SYSTEM_CLIENT_SECRET", _SYSTEM_VALUE)
-        with pytest.raises(Exception):
+        with pytest.raises(Exception, match="'oauth' is not supported"):
             _call_tool(
                 "source_catalog",
                 _args("datahub", self._oauth_block(endpoint.url)),
@@ -706,8 +708,7 @@ class TestDataHubHostConfiguration:
                 allow_inline_credentials=True,
                 allow_metadata_service=True,
             )
-        assert endpoint.authorizations
-        assert set(endpoint.authorizations) == {f"Basic {_SYSTEM_ID}:{_SYSTEM_VALUE}"}
+        assert endpoint.requests == []
 
     def test_the_hosts_client_certificate_is_refused(self, host, endpoint, monkeypatch):
         cert = host.home / ".datahub" / "client.pem"

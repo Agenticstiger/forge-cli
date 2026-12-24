@@ -57,6 +57,9 @@ from dataclasses import asdict, dataclass, field
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from fluid_build.cli._live_client import LIVE_TIMEOUT_S as _LIVE_TIMEOUT_S
+from fluid_build.cli._live_client import aws_client as _aws_client
+
 #: The report's format. A field is only ever added under this name; a change that
 #: removes or renames one bumps it, as pip's inspect report does.
 REPORT_FORMAT = "fluid-preflight/1"
@@ -88,7 +91,11 @@ _LOSSY_EVENTS = frozenset(
         "contract_confluent_binding",
         "contract_databricks_binding",
         "contract_vector_binding",
+        "contract_overlay_missing",
         "contract_continuous_trigger",
+        "contract_credential_variable_in_a_name",
+        "contract_credential_variable_in_sql",
+        "contract_credential_variable_in_a_setting",
         "contract_packaging",
         "contract_spark",
         "contract_spark_identity",
@@ -651,8 +658,7 @@ def _contract_rules(
                 f"the schema check could not run ({type(exc).__name__}: {exc})",
                 event="validation_error",
             )
-    for warning in overlay_warnings:
-        result.add_warning(warning, event="contract_overlay")
+    _validate._add_overlay_warnings(result, contract, overlay_warnings)
     args = SimpleNamespace(
         quiet=True, verbose=False, offline=True, strict=False, contract=contract_path, env=env
     )
@@ -1334,26 +1340,6 @@ def _error_number(exc: BaseException) -> Optional[int]:
     if isinstance(number, int) and not isinstance(number, bool) and number > 0:
         return number
     return None
-
-
-#: A live check answers within this, or fails: a runner with no route out must not
-#: hang on SDK retries.
-_LIVE_TIMEOUT_S = 10
-
-
-def _aws_client(service: str, *, path_style: bool = False) -> Any:
-    import boto3
-    from botocore.config import Config
-
-    config = Config(
-        connect_timeout=_LIVE_TIMEOUT_S,
-        read_timeout=_LIVE_TIMEOUT_S,
-        # One attempt in every retry mode: legacy mode reads ``max_attempts`` as
-        # retries after the first try, so ``max_attempts: 1`` would send twice.
-        retries={"total_max_attempts": 1},
-        **({"s3": {"addressing_style": "path"}} if path_style else {}),
-    )
-    return boto3.client(service, config=config)
 
 
 def _aws_identity() -> str:

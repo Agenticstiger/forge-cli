@@ -23,7 +23,7 @@ from fluid_build.providers._iceberg_catalog import (
     known_catalog_kinds,
 )
 
-pytestmark = [pytest.mark.unit]
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("listed_catalogs")]
 
 
 def _contract(*, binding=None, kc=None, outputs=None, sink_format="iceberg", with_expose=True):

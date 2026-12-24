@@ -507,7 +507,10 @@ def _contract(product_id: str, location: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _derive(contract: Mapping[str, Any], topic: str) -> Dict[str, str]:
     """The sink config exactly as the Kafka Connect runner derives it."""
-    assert iceberg_sink_preflight(contract, "stream_orders") is None
+    with pytest.MonkeyPatch.context() as operator:
+        # The worker reaches the catalog by its name in the compose network.
+        operator.setenv("FLUID_ACQUISITION_DEPLOYMENT_HOST_ALLOWLIST", "lakekeeper")
+        assert iceberg_sink_preflight(contract, "stream_orders") is None
     binding = find_iceberg_expose_binding(contract)
     assert binding is not None, "the contract's Iceberg expose was not found"
     resolved = resolve_iceberg_catalog(binding, contract=contract)

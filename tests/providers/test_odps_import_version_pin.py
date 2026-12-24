@@ -21,10 +21,9 @@ a document that may be foreign or hostile, so it is honoured only when it names
 a version this build bundles. The rejection cases below are one per reason, and
 each asserts both halves: the fallback *and* the warning that names the value.
 
-What is asserted of the imported contract goes through
-:func:`fluid_build.cli.validate.run_on_contract_dict` — the same
-``offline_only`` validation the CLI gate runs — rather than through this file's
-own idea of the schema.
+What is asserted of the imported contract goes through the ``offline_only``
+schema validation the CLI gate runs, rather than through this file's own idea of
+the schema.
 
 These cases were written while 0.7.6 was the preview and 0.7.5 the stable
 default, so "preview" stood for "has the fields" and "stable" for "lacks them".
@@ -42,12 +41,11 @@ from typing import Any, Dict, Optional
 import pytest
 import yaml
 
-from fluid_build.cli.validate import run_on_contract_dict
 from fluid_build.providers.odcs.mappers.extras import FLUID_EXTRAS_PROPERTY
 from fluid_build.providers.odcs.provider import OdcsProvider
 from fluid_build.providers.odps_standard import BitolOdpsProvider
 from fluid_build.providers.odps_standard.provider import _supports_expose_contract_id
-from fluid_build.schema_manager import SchemaManager
+from fluid_build.schema_manager import FluidSchemaManager, SchemaManager, ValidationResult
 
 #: The version that added the five fields :func:`_contract_with_the_fields` uses.
 WITH_FIELDS = "0.7.6"
@@ -75,9 +73,14 @@ def _capture_provider_logs(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def _assert_valid(fluid: Dict[str, Any]) -> None:
-    result, rc = run_on_contract_dict(fluid)
+    result = _by_the_schema(fluid)
     assert result.is_valid, f"imported contract is not a valid FLUID contract: {result.errors}"
-    assert rc == 0
+
+
+def _by_the_schema(fluid: Dict[str, Any]) -> ValidationResult:
+    """The check of the import gate (``cli/odps.py::_validate_imported``): the schema only. The
+    contract rules also ask for what the document does not hold, such as a table's database."""
+    return FluidSchemaManager().validate_contract(fluid, offline_only=True)
 
 
 def _write(path: Path, doc: Dict[str, Any]) -> Path:
@@ -338,7 +341,7 @@ class TestTheHeadlineCase:
         _assert_valid(imported)
         assert imported["fluidVersion"] == recorded
 
-        # Three of the five come back as the fields they were written as.
+        # All five come back as the fields they were written as.
         assert imported["metadata"]["team"] == source["metadata"]["team"]
         assert _expose(imported)["contract"]["id"] == PORT_CONTRACT_ID
         assert _expose(imported)["binding"]["location"]["host"] == ("acme.snowflakecomputing.com")
@@ -352,14 +355,9 @@ class TestTheHeadlineCase:
         assert imported["description"] == source["description"]
         assert imported["extensions"]["odps"]["metadata"]["description"] == source["description"]
 
-        # ``consumers`` does not survive an ODPS round trip at all. It is
-        # recorded (in the sibling ODCS ``fluidExtras`` root, next to the
-        # fluidVersion this change rescues), but the ODPS importer merges only
-        # each sibling's first EXPOSE into the port stub and discards the
-        # sibling document's root, so every root-level FLUID block recorded
-        # there is dropped. Independent of the version pin: it was dropped when
-        # the import pinned to stable too.
-        assert "consumers" not in imported
+        # ``consumers`` has no field in the product document. It comes back from the root the
+        # sibling ODCS recorded, next to the fluidVersion this change rescues.
+        assert imported["consumers"] == source["consumers"]
 
     @pytest.mark.parametrize("recorded", _RECORDED_WITH_THE_FIELDS)
     def test_the_product_doc_still_round_trips_zero_diff(

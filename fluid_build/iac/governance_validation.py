@@ -28,7 +28,7 @@ from .access import grants_covering, normalize_access_grants
 from .base import UnsupportedBindingError
 from .governance_notes import row_level_policy_refusals
 from .principals import gcp_grants, principal_map
-from .provider_match import binds_cloud, first_bound_cloud, is_cloud
+from .provider_match import binds_cloud, is_cloud
 
 
 def _message(exc: UnsupportedBindingError) -> str:
@@ -135,8 +135,8 @@ def check_planner(contract: Mapping[str, Any], cloud: str) -> None:
 
     from ..util.env_templates import missing_fields, render_contract
 
-    if first_bound_cloud(contract) != cloud:
-        return  # the first expose's cloud plans (``generate_iac.native_actions``)
+    if not binds_cloud(contract, cloud):
+        return
     quiet = logging.Logger(f"{__name__}.offline_plan")
     quiet.disabled = True
     unset = missing_fields(contract)
@@ -205,13 +205,14 @@ def _aws_refusal(
 
 def _grant_placement_errors(contract: Mapping[str, Any]) -> List[str]:
     """What the GCP emitter refuses about where a grant may be placed, in one pass: a scope
-    it cannot read, and a bucket or a table resource that a grant names only some of the
-    exposes of."""
+    it cannot read, conditions it does not write, and a bucket or a table resource that a
+    grant names only some of the exposes of."""
     from .providers import gcp as _gcp
 
     errors: List[str] = []
     for refuse in (
         _gcp.refuse_unmapped_grant_scopes,
+        _gcp.refuse_conditional_grants,
         _gcp.refuse_shared_bucket_grants,
         _gcp.refuse_shared_table_grants,
     ):
@@ -311,15 +312,24 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     warnings.extend(governance_warnings)
     # Labels that meet one tag name, a value or a count a Snowflake tag cannot hold: refused
     # by the emitter too.
+    from ..util.prose_masking import mask_prose, own_secrets
     from .providers.snowflake_tags import validate_snowflake_tags
 
     tag_errors, tag_warnings = validate_snowflake_tags(contract)
-    errors.extend(tag_errors)
+    # A tag error names the label's key, and a key can hold a credential too.
+    own = own_secrets(contract)
+    errors.extend(mask_prose(error, own) for error in tag_errors)
     warnings.extend(tag_warnings)
     # Two columns the module would write under one name (``loan_id`` and ``LOAN_ID``): refused
     # by the emitter too.
     from .providers.snowflake_columns import validate_snowflake_columns
 
+    # A label or a tag that holds a credential, refused by every emitter; one in a description is
+    # masked where it is published.
+    from .published_texts import label_refusals, masked_fields, text_warning
+
+    errors.extend(_message(refusal) for refusal in label_refusals(contract))
+    warnings.extend(text_warning(where) for where in masked_fields(contract))
     column_errors, column_warnings = validate_snowflake_columns(contract)
     errors.extend(column_errors)
     warnings.extend(column_warnings)
@@ -328,10 +338,11 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     # AWS Iceberg tables in another catalog: Lake Formation cannot reach them,
     # so the remedy the warning below gives would itself be refused.
     elsewhere: List[str] = []
-    try:
-        _gov.refuse_mixed_dataset_encryption(contract)
-    except UnsupportedBindingError as exc:
-        errors.append(_message(exc))
+    for refuse in (_gov.refuse_mixed_dataset_encryption, _gov.refuse_shared_policy_tags):
+        try:
+            refuse(contract)
+        except UnsupportedBindingError as exc:
+            errors.append(_message(exc))
     errors.extend(_grant_placement_errors(contract))
     warnings.extend(_gcp.view_grant_warnings(contract))
     errors.extend(_lf_tag_definition_errors(contract))

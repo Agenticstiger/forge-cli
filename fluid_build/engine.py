@@ -15,7 +15,7 @@ Phase 1 scope
 
 * Async surface: every public callable is ``async``. The underlying
   stage code is synchronous + uses argparse internally; this wrapper
-  runs each stage in ``asyncio.to_thread`` (no behavior change). One
+  runs each stage in a worker thread (no behavior change). One
   stage (``publish``) already had an ``async def run_async`` upstream
   — we wire to that directly without the thread hop.
 
@@ -60,14 +60,21 @@ all-in-one summary.
    global and not safe for concurrent threaded use — the lock is the
    pragmatic Phase 1 fix. Two ``await engine.validate(...)`` calls in
    the same process will not run in parallel even when wrapped in
-   ``asyncio.gather``. Phase 2 (pure-function stages, structured
+   ``asyncio.gather``. They run in the order they came, and a call that
+   waits blocks neither the event loop nor a worker of its default
+   thread pool, ``publish`` included. The queue has no limit: a host that
+   serves several callers limits how many calls one of them may have
+   waiting. Phase 2 (pure-function stages, structured
    output) removes the need for stdout capture and this lock.
 
 2. **Cancellation is best-effort**: every wrapper except ``publish``
-   dispatches via ``asyncio.to_thread``, and Python threads cannot be
-   cancelled. When the awaiting task is cancelled, the stage thread
-   keeps running — possibly for hours against a real cloud. Callers
-   must assume side-effects continue after ``CancelledError``.
+   dispatches to a worker thread, and Python threads cannot be
+   cancelled. A call that is cancelled or times out while it waits for its
+   turn never runs, as long as its event loop is free to notice in time.
+   Once it runs, it goes on: when the awaiting task is
+   cancelled, the stage thread keeps running — possibly for hours against
+   a real cloud. Callers must assume side-effects continue after
+   ``CancelledError``.
 
 3. **A call leaves ``os.environ`` as it found it**: a stage may load
    the process-CWD dotenv files into the process environment, or add,
@@ -80,7 +87,7 @@ all-in-one summary.
    python-dotenv's ``load_dotenv`` does nothing in the whole process
    while a call runs, unless the operator exported the switch with a
    value that leaves loading on (``publish`` awaits with both in place). A stage that
-   stops being awaited because of a timeout or a cancelled task keeps running
+   has started and stops being awaited because of a timeout or a cancelled task keeps running
    in its thread and restores when it ends; ``publish`` restores when it
    is cancelled. A host changes ``os.environ`` between engine calls and,
    after a timeout, once that stage has ended (taking ``_STAGE_LOCK``
@@ -150,13 +157,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextvars
 import io
 import json
 import logging
 import os
 import re
 import threading
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as wait_for_futures
+from contextlib import contextmanager, redirect_stderr, redirect_stdout, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -259,7 +269,7 @@ def _truncate(text: str, limit: int = 200) -> str:
 # ------------
 #
 # ``await engine.apply(...)`` (and every other ``_run_sync_stage`` call)
-# dispatches via ``asyncio.to_thread``. Python threads CANNOT be cancelled.
+# dispatches to a worker thread. Python threads CANNOT be cancelled.
 # When a consumer's task is cancelled (timeout, client disconnect, shutdown)
 # the awaiter receives ``CancelledError`` but the underlying stage thread
 # keeps running — possibly for hours against a real cloud. Provider
@@ -281,7 +291,81 @@ def _truncate(text: str, limit: int = 200) -> str:
 # first and puts it back at the end. The lock above serialises engine calls and
 # nothing else, so the restore can undo a change that a host thread makes to
 # ``os.environ`` while a stage runs.
+#
+# Several callers in one process
+# ------------------------------
+#
+# The secrets a call registers for masking are not known to the next one, which may
+# be another caller's. The lock keeps two calls from seeing each other's. What the
+# host registers stays, also during a call. The host's own log lines are masked for
+# the last 64 secrets of earlier calls too (or all of the last call, if it had
+# more), so a line written soon after a call holds none of them.
+#
+# What the caller gets is masked inside the call: ``stderr``, the texts of an
+# exception and of a publish report. ``stdout`` and the artifacts are returned
+# as the stage wrote them. A text that an exception builds itself, in its own
+# ``__str__`` from an object it holds, is not masked in the exception: log it,
+# and give the caller its type and exit code. Do not use the redactor on a text
+# for a caller: while another call runs, it knows that call's secrets.
+#
+# Let the host register its own secrets before the first call: what a thread
+# registers is counted by when the thread started.
+#
+# Every call shares the secrets that the host registered. Give the host's process
+# only credentials that all callers may use. A host that runs
+# ``fluid_build.cli`` functions without this module has none of this: it is
+# judged as a command line is, with the environment and every registered secret
+# as its own.
 _STAGE_LOCK = threading.Lock()
+
+# Waiting for a turn
+# ------------------
+#
+# Calls wait for the lock in one worker thread of the engine's own, in the order
+# they came, and a stage runs there when its turn comes. Not in the loop's
+# default pool: enough waiting calls would take every worker of it, and a running
+# publish needs one. Not in the event loop either: a publish holds the lock
+# while it awaits, so a second one that blocked the loop would wait for ever.
+_turns = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fluid-engine")
+
+
+def _start_anew_in_a_child() -> None:
+    """A forked child has the worker's pool without its thread, and the lock as it was, perhaps
+    held by a thread that does not exist there."""
+    global _STAGE_LOCK, _turns
+    _STAGE_LOCK = threading.Lock()
+    _turns = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fluid-engine")
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_start_anew_in_a_child)
+
+
+async def _take_turn() -> threading.Lock:
+    """Wait for the stage lock without blocking the loop; the caller releases what this returns.
+    A caller that is cancelled while it waits gives its turn back."""
+    lock = _STAGE_LOCK
+    loop = asyncio.get_running_loop()
+
+    def wait() -> bool:
+        lock.acquire()
+        if loop.is_closed():  # nobody is left who would release it
+            lock.release()
+            return False
+        return True
+
+    def give_back(turn: Future[bool]) -> None:
+        if turn.result():
+            lock.release()
+
+    turn = _turns.submit(wait)
+    try:
+        await asyncio.wrap_future(turn)
+    except BaseException:
+        if not turn.cancel():  # it has the lock already, or will get it
+            turn.add_done_callback(give_back)
+        raise
+    return lock
 
 
 @contextmanager
@@ -299,23 +383,30 @@ def _isolated_environment() -> Iterator[None]:
     ``monkeypatch`` does, and never empties the mapping (``unittest.mock.patch.dict``
     clears it and fills it again), so a reader in another thread never sees an
     environment with nothing in it. What ``dotenv_store`` recorded about the call is
-    put back with it, and what it filled into contracts is forgotten. A name the call took
-    out on purpose is not put back: the store token ``fluid ship`` hands a stage
-    (``secrets._ship_token.TAKEN_NAMES``) is read once and its pipe closed, and neither the token nor the number of the closed pipe
-    may return to an environment that later children inherit.
+    put back with it, and what it filled into contracts and the secrets it registered are
+    forgotten (``secret_redactor.secrets_of_one_call``): the next call may be another caller's.
+    So what leaves the call is masked inside it (:func:`_masked_at_the_end`). A name the call
+    took out on purpose is not put back: the store token ``fluid ship`` hands a stage
+    (``secrets._ship_token.TAKEN_NAMES``) is read once and its pipe closed, and neither the
+    token nor the number of the closed pipe may return to an environment that later children
+    inherit.
 
     Use it inside :data:`_STAGE_LOCK`: it is not safe against another thread that
     writes ``os.environ`` at the same time.
     """
     from fluid_build.credentials.dotenv_store import dotenv_loading_switched_off
+    from fluid_build.iac.published_texts import forget_warnings
+    from fluid_build.observability.secret_redactor import secrets_of_one_call
     from fluid_build.secrets._ship_token import TAKEN_NAMES
     from fluid_build.util.env_templates import forget_filled_after
+    from fluid_build.util.prose_masking import hosted
 
     before = os.environ.copy()
     try:
-        with dotenv_loading_switched_off(), forget_filled_after():
+        with dotenv_loading_switched_off(), forget_filled_after(), hosted(), secrets_of_one_call():
             yield
     finally:
+        forget_warnings()
         for name in set(os.environ) - set(before):
             os.environ.pop(name, None)
         for name, value in before.items():
@@ -645,10 +736,80 @@ def _logger(stage: str) -> logging.Logger:
     return logging.getLogger(f"fluid.engine.{stage}")
 
 
+def _mask_buffer(buffer: io.StringIO) -> None:
+    """Mask what ``buffer`` holds, while the registry still knows the call's secrets."""
+    masked = _masked_text(buffer.getvalue())
+    buffer.seek(0)
+    buffer.truncate()
+    buffer.write(masked)
+
+
+#: The texts an exception keeps outside its ``args`` and its own attributes.
+_EXCEPTION_FIELDS = ("strerror", "filename", "filename2", "msg", "reason", "text", "code")
+#: What a host tells errors and reports apart by, as long as it is a plain name.
+_KEPT_FIELDS = frozenset({"event", "error_slug", "docs_url", "exit_code"})
+
+
+def _mask_value(name: str, value: Any) -> Any:
+    from fluid_build.observability.secret_redactor import redact_known_values
+    from fluid_build.util.masked_values import _is_plain_name, mask_emitted
+
+    if isinstance(value, bytes):
+        text = value.decode("utf-8", "surrogateescape")
+        return _masked_text(text).encode("utf-8", "surrogateescape")
+    if isinstance(value, str) and _is_plain_name(value):
+        # A name that a report is joined on, unless it is a secret this process knows.
+        return redact_known_values(value, short_values=False)
+    return mask_emitted({name: value})[name]
+
+
+def _mask_object(thing: Any) -> None:
+    """Mask the texts of ``thing``, an exception or a report, in place. Its type, its numbers, what
+    a host tells it apart by and what cannot be set stay as they are."""
+    from fluid_build.util.masked_values import _is_plain_name
+
+    def kept(name: str, value: Any) -> bool:
+        return name == "docs_url" or not isinstance(value, str) or _is_plain_name(value)
+
+    failed = isinstance(thing, BaseException)
+    own = getattr(thing, "__dict__", {})
+    names = [name for name in own if name not in _KEPT_FIELDS or not kept(name, own[name])]
+    event = own.get("event") if kept("event", own.get("event")) else None
+    names += [name for name in _EXCEPTION_FIELDS if failed and name not in names]
+    for name in ["args"] * failed + names:
+        try:
+            value = getattr(thing, name, None)
+            if not isinstance(value, (str, bytes, dict, list, tuple)):
+                continue
+            if event is not None and value in (event, (event,)):
+                continue  # ``message`` and ``args`` of a CLIError repeat its event
+            masked = _mask_value(name, value)
+            if masked != value:
+                setattr(thing, name, masked)
+        except Exception:  # noqa: BLE001 - masking never replaces the error it is for
+            continue
+
+
+def _mask_exception(exc: BaseException) -> None:
+    """Mask ``exc`` and what led to it: the host may hand it on after the call. A text that an
+    exception builds itself, from an object it holds, stays."""
+    seen: set[int] = set()
+    waiting: list[Any] = [exc]
+    while waiting:
+        one = waiting.pop()
+        if not isinstance(one, BaseException) or id(one) in seen:
+            continue
+        seen.add(id(one))
+        _mask_object(one)
+        group = getattr(one, "exceptions", None)
+        waiting += [one.__cause__, one.__context__]
+        waiting += group if isinstance(group, (list, tuple)) else ()
+
+
 def _masked_text(text: str) -> str:
     """``text`` as it leaves in a result: a registered value, a ``key=value`` secret and a URL
     password are masked. A JSON document is masked string by string and written again only when
-    something changed, so it still parses; the exceptions that produced the text stay as they were.
+    something changed, so it still parses.
     """
     from fluid_build.observability.secret_redactor import redact_secret_text
     from fluid_build.util.masked_values import mask_emitted
@@ -699,15 +860,29 @@ class _BufferingHandler(logging.Handler):
         # What the buffer holds becomes ``StageResult.stderr`` and the text of an
         # ``EngineError``: the records are masked at this handler. The shared filter
         # changes the record in place, so handlers that run after this one (root
-        # handlers, test capture) see the masked record. The exception objects stay as
-        # they were.
-        self.addFilter(SecretRedactingFilter())
+        # handlers, test capture) see the masked record.
+        masks = SecretRedactingFilter()
+        masks.for_the_host = False
+        self.addFilter(masks)
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
             self._buffer.write(self.format(record) + "\n")
         except Exception:  # pragma: no cover - never let logging crash the stage
             self.handleError(record)
+
+
+@contextmanager
+def _masked_at_the_end(stderr_buf: io.StringIO) -> Iterator[None]:
+    """Mask what leaves a call while its secrets are known: the error output and an exception.
+    Use it inside :func:`_isolated_environment`, which forgets them."""
+    try:
+        yield
+    except BaseException as exc:
+        _mask_exception(exc)
+        raise
+    finally:
+        _mask_buffer(stderr_buf)
 
 
 def _build_namespace(stage_module: Any, overrides: dict[str, Any]) -> argparse.Namespace:
@@ -796,6 +971,7 @@ async def _run_sync_stage(
     result_cls: type[StageResult] = StageResult,
     *,
     read_artifacts: Optional[Callable[[int, argparse.Namespace], dict[str, Any]]] = None,
+    read_stdout: Optional[Callable[[str], dict[str, Any]]] = None,
     timeout: Optional[float] = None,
 ) -> StageResult:
     """Run a sync ``cli/<stage>.run(args, logger) -> int`` in a worker
@@ -850,16 +1026,20 @@ async def _run_sync_stage(
     ``__artifact_read_error__`` artifact key — readback failures should
     never crash the engine call.
 
+    ``read_stdout`` does the same with the captured stdout. An error text it
+    builds is masked there: the call's secrets are forgotten when it ends.
+
     Timeout
     -------
 
     When ``timeout`` is set, the stage call is bounded by
     ``asyncio.wait_for``. On timeout, the awaiter receives
-    ``TimeoutError`` — but the underlying thread keeps running (Python
+    ``TimeoutError`` — but a stage that has started keeps running (Python
     threads aren't cancellable, see module docstring), so the stage's
     changes to ``os.environ`` stay in place until it ends and are undone
     then, together with any change the host made to ``os.environ`` in
-    between. Use this as a soft signal that something's stuck, not a hard
+    between. The time spent waiting for a turn counts, and a stage that has
+    not started by then does not run. Use this as a soft signal that something's stuck, not a hard
     kill.
     """
     stdout_buf = io.StringIO()
@@ -881,8 +1061,15 @@ async def _run_sync_stage(
         previous_level = stage_logger.level
         stage_logger.setLevel(logging.DEBUG)
         try:
-            with _isolated_environment(), redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+            with (
+                _isolated_environment(),
+                _masked_at_the_end(stderr_buf),
+                redirect_stdout(stdout_buf),
+                redirect_stderr(stderr_buf),
+            ):
                 exit_code = stage_module.run(ns, engine_log)
+                if read_stdout is not None:
+                    artifacts_buf.update(read_stdout(stdout_buf.getvalue()))
                 # Run the readback INSIDE the lock+redirect so concurrent
                 # calls can't race on shared artifact paths (the
                 # third-pass review's P1 plan-readback race).
@@ -901,21 +1088,32 @@ async def _run_sync_stage(
             stage_logger.setLevel(previous_level)
             stage_logger.removeHandler(capture_handler)
 
+    # Taken once: by the worker when the stage starts, or by a caller that gave up before.
+    claimed = threading.Lock()
+
     def _locked_invoke() -> int:
         with _STAGE_LOCK:
-            return _invoke()
+            return _invoke() if claimed.acquire(blocking=False) else 0
 
-    coro = asyncio.to_thread(_locked_invoke)
-    if timeout is not None:
-        exit_code = await asyncio.wait_for(coro, timeout=timeout)
-    else:
-        exit_code = await coro
+    # As ``asyncio.to_thread``, in the engine's own worker (see ``_turns``).
+    turn = _turns.submit(contextvars.copy_context().run, _locked_invoke)
+    try:
+        exit_code = await asyncio.wait_for(asyncio.wrap_future(turn), timeout=timeout)
+    except BaseException:
+        if not claimed.acquire(blocking=False) and not turn.done():
+            # The stage goes on. ``asyncio.run`` waits for the loop's own workers before it
+            # returns, so one of them waits for the stage: until it ends, the output and the
+            # environment of the process are the stage's.
+            with suppress(RuntimeError):  # the pool is closed already
+                asyncio.get_running_loop().run_in_executor(None, wait_for_futures, [turn])
+        raise
 
     return result_cls(
         exit_code=exit_code,
         _artifacts=artifacts_buf,
         stdout=stdout_buf.getvalue(),
-        stderr=_masked_text(stderr_buf.getvalue()),
+        # Masked inside the call. Not again here: another call may run, with its own secrets.
+        stderr=stderr_buf.getvalue(),
     )
 
 
@@ -951,11 +1149,21 @@ async def validate(
     """
     from fluid_build.cli import validate as _validate
 
-    def _readback(exit_code: int, _ns: argparse.Namespace) -> dict[str, Any]:
-        # Readback runs INSIDE _run_sync_stage's lock, so the stdout
-        # buffer we read from is the one we just captured.
-        del exit_code, _ns
-        return {}  # validate's readback uses stdout; populated below.
+    def _read_report(stdout: str) -> dict[str, Any]:
+        """Best-effort parse of the JSON report, read from the stdout as written: the report is a
+        document for the caller and only the error texts around it are masked, inside the call."""
+        if output_format != "json" or not stdout.strip():
+            return {}
+        try:
+            return {"report": json.loads(stdout)}
+        except json.JSONDecodeError as exc:
+            # Stage emitted non-JSON despite format=json. Surface a
+            # sentinel so consumers can distinguish "parse failed" from
+            # "no output" (the prior silent-pass behaviour was opaque).
+            return {
+                "report_parse_error": _masked_text(f"{type(exc).__name__}: {exc}"),
+                "report_raw_excerpt": _masked_text(stdout)[:200],
+            }
 
     ns = _build_namespace(
         _validate,
@@ -978,23 +1186,9 @@ async def validate(
         _validate,
         ns,
         ValidateStageResult,
-        read_artifacts=_readback,
+        read_stdout=_read_report,
         timeout=timeout,
     )
-    # Best-effort parse of the JSON report, read from the stdout as written: the
-    # report is a document for the caller and only the error texts around it are
-    # masked. Stdout is the only artifact
-    # source for validate; nothing else can race on it, so reading it
-    # back outside the lock is safe.
-    if output_format == "json" and result.stdout.strip():
-        try:
-            result._artifacts["report"] = json.loads(result.stdout)
-        except json.JSONDecodeError as exc:
-            # Stage emitted non-JSON despite format=json. Surface a
-            # sentinel so consumers can distinguish "parse failed" from
-            # "no output" (the prior silent-pass behaviour was opaque).
-            result._artifacts["report_parse_error"] = _masked_text(f"{type(exc).__name__}: {exc}")
-            result._artifacts["report_raw_excerpt"] = _masked_text(result.stdout)[:200]
     return result
 
 
@@ -1266,7 +1460,7 @@ async def publish(
 
     Unlike the other stages, ``publish`` already exposes an async
     ``publish_contract`` function in the CLI module — we call it
-    directly instead of going through ``asyncio.to_thread``.
+    directly instead of going through a worker thread.
 
     Config caching
     --------------
@@ -1296,7 +1490,7 @@ async def publish(
     Because ``publish_contract`` is natively async (no thread hop),
     ``CancelledError`` propagates cleanly through this wrapper IF
     ``publish_contract`` itself observes cancellation in its inner
-    awaits. Other wrappers (which dispatch via ``asyncio.to_thread``)
+    awaits. Other wrappers (which dispatch to a worker thread)
     cannot be cancelled cleanly (see the module docstring). A cancelled publish
     puts ``os.environ`` back at once; the module docstring has the rest.
     """
@@ -1309,69 +1503,72 @@ async def publish(
 
         config = FluidConfig()
 
-    # Note: publish skips the to_thread dispatch because ``publish_contract``
-    # is natively async, and it takes ``_STAGE_LOCK`` inside ``_do_publish``.
-    # Concurrent publish calls in the same process would still hit the
-    # stdout-redirect contamination issue, so we use a fd-scoped capture
-    # via per-call buffers but document that concurrent publishes share
-    # process-global stdout/stderr. The environment scope adds no await.
+    # Note: publish skips the worker thread because ``publish_contract``
+    # is natively async. It takes its turn like every other call, so two of
+    # them do not overlap, but other tasks of the loop run meanwhile and share
+    # the process-global stdout/stderr that it captures.
     stdout_buf = io.StringIO()
     stderr_buf = io.StringIO()
     stage_logger = logging.getLogger(_publish.__name__)
     capture_handler = _BufferingHandler(stderr_buf)
-    stage_logger.addHandler(capture_handler)
-    previous_level = stage_logger.level
-    stage_logger.setLevel(logging.DEBUG)
 
-    async def _do_publish() -> Any:
-        with _STAGE_LOCK:
-            with _isolated_environment(), redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
-                return await _publish.publish_contract(
-                    contract_path=Path(contract),
-                    catalog_name=catalog or "default",
-                    config=config,
-                    dry_run=dry_run,
-                    verify_only=verify_only,
-                    skip_health_check=skip_health_check,
-                    verbose=verbose,
-                    endpoint_override=endpoint_override,
-                )
+    async def _do_publish() -> tuple[int, dict[str, Any], str]:
+        """``(exit code, artifacts, the error's text)``, all of it masked inside the call."""
+        lock = await _take_turn()
+        try:
+            stage_logger.addHandler(capture_handler)
+            previous_level = stage_logger.level
+            stage_logger.setLevel(logging.DEBUG)
+            try:
+                with _isolated_environment(), _masked_at_the_end(stderr_buf):
+                    try:
+                        with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                            report = await _publish.publish_contract(
+                                contract_path=Path(contract),
+                                catalog_name=catalog or "default",
+                                config=config,
+                                dry_run=dry_run,
+                                verify_only=verify_only,
+                                skip_health_check=skip_health_check,
+                                verbose=verbose,
+                                endpoint_override=endpoint_override,
+                            )
+                    except Exception as exc:  # noqa: BLE001 - upstream failure surfacing
+                        # Logged while the registry knows the call's secrets, and not into the
+                        # caller's ``stderr``: a host with no handler gets the traceback on its
+                        # own. The error itself goes nowhere and stays as it is.
+                        log.exception("publish failed")
+                        return 2, {}, _masked_text(f"{type(exc).__name__}: {exc}")
+                    _mask_object(report)
+                    success = bool(getattr(report, "success", False))
+                    return (0 if success else 1), {"publish": report}, ""
+            finally:
+                stage_logger.setLevel(previous_level)
+                stage_logger.removeHandler(capture_handler)
+        finally:
+            lock.release()
 
     try:
         if timeout is not None:
-            upstream_result = await asyncio.wait_for(_do_publish(), timeout=timeout)
+            outcome = await asyncio.wait_for(_do_publish(), timeout=timeout)
         else:
-            upstream_result = await _do_publish()
-        success = bool(getattr(upstream_result, "success", False))
-        return PublishStageResult(
-            exit_code=0 if success else 1,
-            _artifacts={"publish": upstream_result},
-            stdout=stdout_buf.getvalue(),
-            stderr=_masked_text(stderr_buf.getvalue()),
-        )
+            outcome = await _do_publish()
     except (KeyboardInterrupt, SystemExit, asyncio.CancelledError):
         # Let these propagate — they're not stage failures, they're
-        # process-level signals or async cancellation. ``TimeoutError``
-        # from ``asyncio.wait_for`` is a CancelledError subclass in
-        # asyncio internals and propagates as a TimeoutError to the
-        # caller, which we want — that's the timeout signal.
+        # process-level signals or async cancellation.
         raise
-    except Exception as exc:  # noqa: BLE001 - upstream failure surfacing
-        from fluid_build.observability.secret_redactor import redact_secret_text
-
-        log.exception("publish failed")
-        return PublishStageResult(
-            exit_code=2,
-            stdout=stdout_buf.getvalue(),
-            # The exception itself is not changed: the text added to ``stderr`` is masked.
-            stderr=_masked_text(stderr_buf.getvalue())
-            + "\n"
-            + redact_secret_text(f"{type(exc).__name__}: {exc}", short_values=False)
-            + "\n",
-        )
-    finally:
-        stage_logger.setLevel(previous_level)
-        stage_logger.removeHandler(capture_handler)
+    except Exception as exc:  # noqa: BLE001 - the timeout of ``wait_for``, or a stage set up wrong
+        # Another call may run by now. Without a handler, logging would write into its ``stderr``.
+        if log.hasHandlers():
+            log.exception("publish failed")
+        outcome = (2, {}, f"{type(exc).__name__}: {exc}")
+    exit_code, artifacts, failure = outcome
+    return PublishStageResult(
+        exit_code=exit_code,
+        _artifacts=artifacts,
+        stdout=stdout_buf.getvalue(),
+        stderr=stderr_buf.getvalue() + (f"\n{failure}\n" if failure else ""),
+    )
 
 
 # ── Phase 1.1: remaining 11-stage commands ────────────────────────────

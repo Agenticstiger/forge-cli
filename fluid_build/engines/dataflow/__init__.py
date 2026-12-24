@@ -89,14 +89,16 @@ def _generate_pipeline(
         f"Apache Beam pipeline for '{escape_for_docstring(expose_id)}'.",
         "",
         "Run locally:",
-        "    python pipeline.py --runner DirectRunner",
+        "    python pipeline.py --runner DirectRunner --input <file pattern> --output <path>",
         "",
         "Run on Dataflow:",
         "    python pipeline.py \\",
         "        --runner DataflowRunner \\",
-        "        --project my-gcp-project \\",
+        "        --project <your-project> \\",
         "        --region us-central1 \\",
-        "        --temp_location gs://my-bucket/temp/",
+        "        --temp_location gs://<your-bucket>/temp/ \\",
+        "        --input gs://<your-bucket>/input/* \\",
+        f"        --output gs://<your-bucket>/output/{escape_for_docstring(expose_id)}",
         '"""',
         "",
         "import argparse",
@@ -149,12 +151,12 @@ def _generate_pipeline(
     lines.append("    parser = argparse.ArgumentParser()")
     lines.append("    parser.add_argument(")
     lines.append('        "--input",')
-    lines.append('        default="gs://my-bucket/input/*",')
+    lines.append("        required=True,")
     lines.append('        help="Input file pattern or BigQuery table reference",')
     lines.append("    )")
     lines.append("    parser.add_argument(")
     lines.append('        "--output",')
-    lines.append(f"        default={py_str_literal(f'gs://my-bucket/output/{expose_id}')},")
+    lines.append("        required=True,")
     lines.append('        help="Output location (GCS path or BigQuery table)",')
     lines.append("    )")
     lines.append("    known_args, pipeline_args = parser.parse_known_args(argv)\n")

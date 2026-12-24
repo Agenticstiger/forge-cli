@@ -24,20 +24,19 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Sequence
 
-from .changelog_expose_rules import diff_expose_fields
+from .changelog_expose_rules import diff_expose_fields, version_beside_a_break
+from .changelog_policy_rules import diff_agent_policy, diff_sovereignty
 from .changelog_rules import (
-    diff_agent_policy,
     diff_columns,
     diff_consumes,
     diff_duplicates,
     diff_identity,
     diff_metadata,
     diff_quality_severity,
-    diff_sovereignty,
     iter_expose_pairs,
 )
 from .changelog_stream_rules import diff_streams
-from .changelog_types import Change, ChangelogReport
+from .changelog_types import SEV_BREAKING, Change, ChangelogReport
 
 
 class ContractValidationError(ValueError):
@@ -97,8 +96,7 @@ def compare_contracts(
     # Consumes / upstream lineage.
     report.extend(diff_consumes(baseline, new))
 
-    # Agent policy + sovereignty.
-    report.extend(diff_agent_policy(baseline, new))
+    # Where the data may lie.
     report.extend(diff_sovereignty(baseline, new))
 
     # What streaming builds read (builds[].properties.stream).
@@ -138,11 +136,28 @@ def compare_contracts(
             continue
         # Both present — diff inside.
         assert base_expose is not None and new_expose is not None
-        report.extend(diff_columns(base_expose, new_expose, expose_id, idx))
-        report.extend(diff_quality_severity(base_expose, new_expose, expose_id, idx))
+        changes = [
+            *diff_columns(base_expose, new_expose, expose_id, idx),
+            *diff_quality_severity(base_expose, new_expose, expose_id, idx),
+            # What AI systems may do with it.
+            *diff_agent_policy(base_expose, new_expose, expose_id, idx),
+        ]
         # Its version, service levels and quality rules added or removed, and a
         # change to any field nothing compares (``EXPOSE_FIELDS``).
-        report.extend(diff_expose_fields(base_expose, new_expose, expose_id, idx))
+        changes += diff_expose_fields(base_expose, new_expose, expose_id, idx)
+        if any(change.severity == SEV_BREAKING for change in changes):
+            changes += version_beside_a_break(
+                f"exposes[{idx}].version",
+                f"expose '{expose_id}'",
+                base_expose.get("version"),
+                new_expose.get("version"),
+            )
+        report.extend(changes)
+
+    # The contract's own version (0.7.7), where both state one. Another product's is not its next.
+    versions = baseline.get("version"), new.get("version")
+    if report.has_breaking and None not in versions and baseline.get("id") == new.get("id"):
+        report.extend(version_beside_a_break("version", "the contract", *versions))
 
     return report
 
@@ -198,10 +213,14 @@ def _schema_manager() -> Iterator[Any]:
         yield FluidSchemaManager(cache_dir=Path(cache))
 
 
-#: The checks whose errors a baseline may carry: a build or expose id used twice. The change that
-#: removes the repeat is diffed against the contract that has it, so the baseline is not refused for it
-#: (the contract being compared still is).
-_BASELINE_MAY_REPEAT = ("contract_duplicate_build_id", "contract_duplicate_expose_id")
+#: The checks whose errors a baseline may carry: a build or expose id used twice, or a connector
+#: name two builds share. The change that removes the repeat is diffed against the contract that
+#: has it, so the baseline is not refused for it (the contract being compared still is).
+_BASELINE_MAY_REPEAT = (
+    "contract_duplicate_build_id",
+    "contract_duplicate_expose_id",
+    "contract_connector_name_clash",
+)
 
 
 def _schema_errors(

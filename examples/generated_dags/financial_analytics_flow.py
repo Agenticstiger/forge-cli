@@ -162,7 +162,7 @@ def run_daily_summary() -> Dict[str, Any]:
             QueryString=query,
             QueryExecutionContext={"Database": database},
             ResultConfiguration={
-                "OutputLocation": params.get("outputLocation", "s3://athena-results/")
+                "OutputLocation": "s3://financial-data-lake-{{account_id}}/results/daily_summary/"
             },
         )
         query_id = response["QueryExecutionId"]

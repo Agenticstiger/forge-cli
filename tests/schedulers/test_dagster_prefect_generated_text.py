@@ -117,10 +117,12 @@ def generate(
 ) -> str:
     # Most of these tasks name actions no engine runs: the text must stay data in their
     # log-only form too, which a caller has to ask for.
+    # A GCP file needs a project; a test that sets none gets this one.
+    project = {"project": "garden-dev"} if provider == "gcp" else {}
     files = scheduler_cls().generate(
         contract,
         provider=provider,
-        provider_config={**(provider_config or {}), "allow_unmapped": True},
+        provider_config={**project, **(provider_config or {}), "allow_unmapped": True},
         schedule_intent=schedule_intent,
     )
     assert len(files) == 1
@@ -494,7 +496,8 @@ def test_params_that_are_not_a_mapping_are_ignored(scheduler_cls, params):
 
 @pytest.mark.parametrize("scheduler_cls", SCHEDULERS)
 @pytest.mark.parametrize(
-    "provider, config", [("gcp", {"project": None, "region": ""}), ("aws", {})]
+    "provider, config",
+    [("gcp", {"region": None}), ("gcp", {"region": ""}), ("aws", {"region": ""})],
 )
 def test_a_null_or_empty_setting_takes_the_default(scheduler_cls, provider, config):
     code = generate(scheduler_cls, make_contract(), provider, config)
@@ -566,7 +569,14 @@ def _chain(
     ids: List[str], action: Callable[[int], str], edge_key: str = "dependsOn"
 ) -> List[Dict[str, Any]]:
     return [
-        task(i, action(n), None, [ids[n - 1]] if n else None, edge_key) for n, i in enumerate(ids)
+        task(
+            i,
+            action(n),
+            {"dataset_id": "garden_beds"} if action(n).endswith("create_dataset") else None,
+            [ids[n - 1]] if n else None,
+            edge_key,
+        )
+        for n, i in enumerate(ids)
     ]
 
 
@@ -689,6 +699,7 @@ def test_generate_schedule_writes_a_file_that_keeps_the_name_as_text(
     from fluid_build.cli import main
 
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "garden-dev")
     name = f'Orders"""\n{STRAY}("a")\n"""'
     contract = {
         "fluidVersion": "0.7.2",

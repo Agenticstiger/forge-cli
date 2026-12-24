@@ -11,7 +11,7 @@ HTTP, no auth dance, no extra ports.
 | Tool | Read/Write | What it does |
 |---|---|---|
 | `read_logical_model` | read | Load a `<name>.fluid.yaml.model.json` sidecar and return the typed Logical IR (DV2 or Dimensional). |
-| `validate_contract` | read | Run the FluidContractValidator against a contract path and return the structured `ValidationReport`. |
+| `validate_contract` | read | Run the checks of `fluid validate`, and the semantic lint, on a contract path and return the structured `ValidationReport`. It reads no other file of the workspace and looks up no host name: a warning names what that leaves unchecked. It does not show what the server's own allowlists and secret settings hold. |
 | `diff_models` | read | Structural diff between two `.model.json` sidecars (added/removed/renamed entities). |
 | `search_semantic_memory` | read | Vector-search across `memory/semantic` for similar prior forged models. |
 | `update_entity` | **write** | Patch a single entity (hub / link / satellite / fact / dimension) in a logical sidecar. |
@@ -52,7 +52,7 @@ Every `tools/call` is checked against:
 
    | Catalog | Accepted with `--allow-inline-credentials` alone |
    |---|---|
-   | Glue | `auth_method: iam_key` with `access_key_id` and `secret_access_key`, and no `profile_name` |
+   | Glue | `auth_method: iam_key` with `access_key_id` and `secret_access_key`, and no `profile_name` or `role_arn` |
    | BigQuery, Dataplex | Nothing. Their credential models take a key only as a file path, which names this host's file. Use a saved `credential_id`. |
    | Unity | `auth_method: pat` with `token`, or `oauth_m2m` with `oauth_client_id` and `oauth_client_secret`, on a host with no netrc file |
    | Snowflake | `auth_method: password` with `password`, or `oauth` with `oauth_token` |
@@ -83,10 +83,9 @@ Every `tools/call` is checked against:
      block that sets `profile_name`; BigQuery and Dataplex `adc` (the
      default) and `oidc`; Unity `azure_ad` (this host's `az login`) and
      `google_id` (this host's Google ADC); Snowflake `sso` (a browser
-     login on this host); DataHub `none`, and DataHub `oauth`, whose
-     client id and secret the adapter does not send, so the DataHub SDK
-     falls back to this host's `DATAHUB_SYSTEM_CLIENT_ID` and
-     `DATAHUB_SYSTEM_CLIENT_SECRET`.
+     login on this host); DataHub `none`. DataHub `oauth` is refused in
+     any case: forge-cli does not exchange a client id and secret for a
+     token, so send the token with `pat`.
    - **Missing or blank material** for its auth method (below).
    - **This host's configuration in its place.** The DataHub and
      Databricks SDKs reach the `server` / `host` the block names with
@@ -116,8 +115,8 @@ Every `tools/call` is checked against:
 
    A saved source is not checked. `credentials.credential_id` names a
    source the operator configured, so it may point at a key file (for
-   example a `service_account_path` under `/var/run/secrets`) and
-   resolves as before.
+   example a `service_account_path` under `/var/run/secrets`). It is read
+   as it was saved, or refused (item 6).
 
    An accepted block also stays the caller's at the SDK. Some catalog
    SDKs read settings from the server's environment and config files
@@ -146,8 +145,10 @@ Every `tools/call` is checked against:
    The DataHub SDK sends the block's token; its `DATAHUB_*` logins apply
    only to blocks refused above. The Data Mesh Manager client sends the
    block's key. BigQuery and Dataplex accept no inline block. A saved
-   source, and any block with `--allow-metadata-service`, reads this
-   host's settings as before.
+   source, and any block with `--allow-metadata-service`, reads these
+   settings of this host. A DataHub source without a login is refused
+   where `DATAHUB_SYSTEM_CLIENT_ID` and `DATAHUB_SYSTEM_CLIENT_SECRET`
+   are set.
 
    A blank or whitespace-only value is not credential material. An SDK
    reads an empty key as "none supplied" and falls back to its default
@@ -171,30 +172,28 @@ Every `tools/call` is checked against:
    `~/.aws` files, and a profile with no keys of its own
    (`[default] region = us-east-1` is what `aws configure set region`
    writes) still ends boto3's chain at the container or instance role.
-6. **Metadata-service credential fallback.** The source-catalog tools
+6. **This host's cloud identity.** The source-catalog tools
    (`list_source_tables`, `inspect_source_table`, `list_source_lineage`,
    `list_source_glossary`, and `forge_from_source` with a catalog
-   `source`) take an `allow_metadata_service` argument that requests the
-   resolver's fallback to this host's ambient cloud identity (instance
-   role, workload identity, gcloud ADC); a JDBC `source` ignores it
-   (item 7). That identity usually carries broad scopes, so using it is
-   the operator's decision, not the client's:
+   `source`) read a source that `credentials.credential_id` names as the
+   operator saved it, in the home folder of the user the server runs as.
+   A name that is not saved is refused: neither credentials in the
+   server's environment nor its cloud identity (instance role, workload
+   identity, gcloud ADC) stands in for it.
 
-   | Server started with | Client sends `allow_metadata_service: true` | Client omits it / sends `false` |
-   |---|---|---|
-   | neither opt-in (default) | tool error naming `--allow-metadata-service` | fallback off |
-   | `--allow-metadata-service` | fallback on for that call | fallback off |
-   | `FLUID_ALLOW_METADATA_SERVICE=1` in the server's environment | fallback on | fallback on (the env var enables it process-wide, as for the CLI) |
+   To let clients read with this host's cloud identity, save a source with
+   `auth_method` `adc` (BigQuery, Dataplex) or `instance_profile` (Glue).
+   Every client that may call the tools can then read with it, without
+   `--allow-metadata-service`, so give that identity no more than the
+   catalog needs. The SDKs look at the server's environment variables
+   before the machine's own role.
 
-   "Fallback off" holds at the SDK too. Without the opt-in, a region or
-   project variable alone (`AWS_REGION`, `GOOGLE_CLOUD_PROJECT`) is not
-   treated as a credential, so when nothing else resolves the call fails
-   with "No credentials resolved" rather than using the host identity.
-   Credentials the operator put in the server's environment
-   (`AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY`, `AWS_PROFILE`,
-   `GOOGLE_APPLICATION_CREDENTIALS`) still resolve.
+   The `allow_metadata_service` argument of these tools is refused unless
+   the server runs with `--allow-metadata-service` or
+   `FLUID_ALLOW_METADATA_SERVICE=1`. It does not change how a named source
+   is read, and a JDBC `source` ignores it (item 7).
 
-   The same opt-in covers inline credentials that would authenticate as
+   That opt-in covers inline credentials that would authenticate as
    the host (item 5): through their `auth_method`, a named AWS profile, a
    path to a file on this host, this host's netrc or DataHub settings, or
    material that is missing or blank. So without it an inline block never
@@ -208,8 +207,8 @@ Every `tools/call` is checked against:
    for the operator there.
 
    The refusal is an error, not a silent downgrade, so an agent can tell
-   the user why the call failed. Prefer a saved `credential_id`; enable the
-   fallback only on a host whose ambient identity is scoped to what the
+   the user why the call failed. Prefer a saved `credential_id`; use the
+   flag only on a host whose ambient identity is scoped to what the
    MCP client should be able to read.
 
 7. **JDBC sources (`forge_from_source`).** A `forge_from_source` call

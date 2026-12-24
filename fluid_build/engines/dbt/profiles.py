@@ -169,7 +169,7 @@ def contract_jinja(value: Any) -> Tuple[Optional[str], Optional[str]]:
     Checked as emitted, after the translation: ``{{ env.X }}`` inside an
     ``env_var`` default only becomes a second, nested call there.
     """
-    from fluid_build.observability.secret_redactor import is_sensitive_key_name
+    from fluid_build.observability.secret_redactor import is_credential_variable_name
 
     text = str(value).strip() if value is not None else ""
     if not text:
@@ -178,7 +178,7 @@ def contract_jinja(value: Any) -> Tuple[Optional[str], Optional[str]]:
     if any(marker in _ENV_VAR_JINJA_RE.sub("", emitted) for marker in _JINJA_MARKERS):
         return None, "a contract value carries Jinja"
     names = _ENV_VAR_JINJA_RE.findall(emitted)
-    refused = next((name for name in names if is_sensitive_key_name(name)), None)
+    refused = next((name for name in names if is_credential_variable_name(name)), None)
     if refused:
         return None, f"a contract value reads {refused}, a credential-shaped variable"
     return emitted, None

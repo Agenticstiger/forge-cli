@@ -1339,35 +1339,9 @@ def run(args, logger: logging.Logger) -> int:
             return 1
 
     try:
-        # Run the async discovery function
-        if asyncio.get_event_loop().is_running():
-            # If we're already in an async context, create a new loop
-            import threading
+        from fluid_build.util.run_coroutine import run_blocking
 
-            result = {}
-            exception = {}
-
-            def run_in_thread():
-                try:
-                    loop = asyncio.new_event_loop()
-                    asyncio.set_event_loop(loop)
-                    result["value"] = loop.run_until_complete(run_market_discovery(args, logger))
-                except Exception as e:
-                    exception["value"] = e
-                finally:
-                    loop.close()
-
-            thread = threading.Thread(target=run_in_thread)
-            thread.start()
-            thread.join()
-
-            if "value" in exception:
-                raise exception["value"]
-
-            return result["value"]
-        else:
-            # Normal async execution
-            return asyncio.run(run_market_discovery(args, logger))
+        return run_blocking(run_market_discovery(args, logger))
 
     except KeyboardInterrupt:
         logger.warning("⚠️ Market discovery interrupted by user")

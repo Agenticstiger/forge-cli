@@ -15,7 +15,7 @@ import json
 import random
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.profiler import sources
 from tests.profiler import _duck_world as world
@@ -81,13 +81,86 @@ def rows_of(parquet: Path) -> List[Dict[str, Any]]:
 
 
 def spread(
-    rows: Sequence[Mapping[str, Any]], partitions: int, seed: int
+    rows: Sequence[Mapping[str, Any]],
+    partitions: int,
+    seed: int,
+    written: Optional[Callable[[Mapping[str, Any], random.Random], bytes]] = None,
 ) -> List[Tuple[int, Optional[bytes]]]:
-    """The records in another order, each on one of *partitions* partitions."""
+    """The records in another order, each on one of *partitions* partitions: as plain JSON, or as
+    *written* gives them."""
     drawn = random.Random(seed)  # noqa: S311 - a fixed order for a test, no secret
     shuffled = list(rows)
     drawn.shuffle(shuffled)
-    return [(drawn.randrange(partitions), as_json(row)) for row in shuffled]
+    if written is None:
+        return [(drawn.randrange(partitions), as_json(row)) for row in shuffled]
+    return [(drawn.randrange(partitions), written(row, drawn)) for row in shuffled]
+
+
+def avro_type(duckdb_type: str) -> Any:
+    """The Avro type a column of *duckdb_type* is written as, each with a null beside it."""
+    if duckdb_type.startswith("DECIMAL("):
+        precision, scale = (int(each) for each in duckdb_type[8:-1].split(","))
+        held: Any = {"type": "bytes", "logicalType": "decimal"}
+        held.update(precision=precision, scale=scale)
+    else:
+        held = {
+            "BIGINT": "long",
+            "INTEGER": "int",
+            "VARCHAR": "string",
+            "BOOLEAN": "boolean",
+            "DATE": {"type": "int", "logicalType": "date"},
+            "TIMESTAMP": {"type": "long", "logicalType": "local-timestamp-micros"},
+            "TIMESTAMP WITH TIME ZONE": {"type": "long", "logicalType": "timestamp-micros"},
+        }[duckdb_type]
+    return ["null", held]
+
+
+def types_of(parquet: Path) -> Dict[str, str]:
+    import duckdb
+
+    con = duckdb.connect()
+    try:
+        read = con.execute(f"DESCRIBE SELECT * FROM '{parquet}'").fetchall()
+        return {name: kind for name, kind, *_rest in read}
+    finally:
+        con.close()
+
+
+class Framed:
+    """Writes rows as a schema registry's clients do: by one of three schemas a topic holds.
+
+    An Avro schema, a later version of it (its fields in another order, with one more), and a JSON
+    schema, under the ids from *first* on.
+    """
+
+    def __init__(self, registry: Any, parquet: Path, first: int) -> None:
+        import fastavro
+
+        fields = [
+            {"name": name, "type": avro_type(kind)} for name, kind in types_of(parquet).items()
+        ]
+        added = {"name": "added_later", "type": {"type": "map", "values": "double"}}
+        self.first = first
+        self.schemas = []
+        for at, held in enumerate((fields, [added, *reversed(fields)])):
+            schema = {"type": "record", "name": "Row", "namespace": "gym", "fields": held}
+            registry.holds(first + at, schema)
+            self.schemas.append(fastavro.parse_schema(schema))
+        registry.holds(first + 2, {"type": "object"}, schemaType="JSON")
+
+    def __call__(self, row: Mapping[str, Any], drawn: random.Random) -> bytes:
+        import io
+
+        import fastavro
+
+        at = drawn.randrange(3)
+        out = io.BytesIO()
+        if at == 2:
+            out.write(as_json(row))
+        else:
+            held = {**row, "added_later": {"a": 0.5}} if at else row
+            fastavro.schemaless_writer(out, self.schemas[at], held)
+        return b"\x00" + (self.first + at).to_bytes(4, "big") + out.getvalue()
 
 
 def ranges(sent: Sequence[Tuple[int, Optional[bytes]]], partitions: int) -> str:

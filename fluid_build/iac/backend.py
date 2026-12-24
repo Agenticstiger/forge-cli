@@ -344,6 +344,13 @@ def parse_backend(
     raise ValueError(f"unsupported state backend {named} — use s3:// or gcs://")
 
 
+def names_its_key(spec: Optional[str]) -> bool:
+    """True when a spec :func:`parse_backend` takes spells its key or prefix itself, so its
+    state is where the operator put it and not at a default."""
+    rest = (spec or "").strip().partition("://")[2]
+    return bool(_S3_REGION_TAIL_RE.sub("", rest).partition("/")[2])
+
+
 def is_shared_default(block: Mapping[str, Any]) -> bool:
     """True for the default location every contract without a ``packaging`` block shares:
     the s3 key :data:`LEGACY_STATE_KEY`, or a gcs bucket with no prefix. Meant for a

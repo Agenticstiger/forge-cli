@@ -61,6 +61,8 @@ on:
       - ".github/workflows/iac-tests.yml"
       - "requirements/ci-constraints.txt"
       - ".github/actions/ci-constraints/**"
+      - "scripts/ci/tofu_providers.py"
+      - ".github/actions/tofu-mirror/**"
   push:
     branches: [main]
   schedule:
@@ -89,6 +91,39 @@ on:
 permissions: {}
 
 jobs:
+  # -------------------------------------------------------------------
+  # The jobs below take the providers from a mirror. Nightly, each pinned
+  # provider is fetched from the registry itself, the way a user's `tofu init`
+  # fetches it, so that way stays tested.
+  # -------------------------------------------------------------------
+  providers-from-registry:
+    name: "Pinned providers from the registry"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    if: >-
+      github.event_name == 'schedule'
+      || (github.event_name == 'workflow_dispatch' && inputs.stage == 'stage1-2')
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install OpenTofu
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4  # v2.0.2
+        with:
+          tofu_version: 1.13.11
+          checksums: 3bbd03884e96daa05e11c94ae3d785ba4506d945993c636868eb9b847e3298ba  # pragma: allowlist secret
+
+      - name: init and validate each pinned provider
+        run: python3 scripts/ci/tofu_providers.py direct
+
+      # The week's mirror for the pull requests: a cache saved on main is readable
+      # from every branch.
+      - name: Fill the week's provider mirror
+        uses: ./.github/actions/tofu-mirror
+        with:
+          fill-only: "true"
+
   # -------------------------------------------------------------------
   # Stage 1 — unit emit + tofu validate. Fast, no creds.
   # -------------------------------------------------------------------
@@ -136,6 +171,8 @@ jobs:
         with:
           tofu_version: ${{ matrix.tofu.version }}
           checksums: ${{ matrix.tofu.sha256 }}
+
+      - uses: ./.github/actions/tofu-mirror
 
       - uses: ./.github/actions/ci-constraints
 
@@ -294,14 +331,17 @@ jobs:
           # earlier answer made, on local state and against moto. State at the key
           # every contract without packaging shares is copied only when a plan
           # of this contract against it destroys nothing, which only a real
-          # plan proves. The encrypted rows need OpenTofu 1.13 and skip on the
-          # older leg, so they are run but not required.
+          # plan proves. The command that takes a state of two contracts apart
+          # is run as it is printed, and both plan as before. The encrypted rows
+          # need OpenTofu 1.13 and skip on the older leg, so they are run but not
+          # required.
           - name: "per-provider state key and its migration (tofu vs moto, creds-free)"
             tests: >-
               tests/iac/test_iac_state_key_migration_moto.py
               tests/iac/test_state_env_owner.py
               tests/iac/test_state_env_owner_encrypted.py
               tests/iac/test_state_env_owner_moto.py
+              tests/iac/test_state_separate_moto.py
               tests/iac/test_state_shared_key_guard.py
               tests/iac/test_state_shared_key_per_env_moto.py
             pytest-args: "-p no:randomly"
@@ -310,6 +350,7 @@ jobs:
               state key migration=tests/iac/test_iac_state_key_migration_moto.py
               state environment owner=tests/iac/test_state_env_owner.py
               state environment owner moto=tests/iac/test_state_env_owner_moto.py
+              state taken apart moto=tests/iac/test_state_separate_moto.py
               shared state check=tests/iac/test_state_shared_key_guard.py
               shared state per environment moto=tests/iac/test_state_shared_key_per_env_moto.py
           # Governance parity (retention, CMEK, column restrictions, mapped
@@ -329,7 +370,7 @@ jobs:
               AWS column restrictions=tests/iac/test_iac_aws_column_restrictions.py
               GCP governance validate=tests/iac/test_iac_gcp_governance.py
           # BigQuery table shapes (partitioning, clustering, nested columns,
-          # decimal precision and scale): a real plan and apply with
+          # decimal precision and scale) and addresses: a real plan and apply with
           # terraform-provider-google against the same BigQuery stand-in.
           # Whether a change to a live table is planned in place or as a
           # replacement the data-loss gate refuses is the provider's call, so
@@ -340,12 +381,14 @@ jobs:
               tests/iac/test_iac_gcp_layout_plan.py
               tests/iac/test_iac_gcp_nested_columns_plan.py
               tests/iac/test_iac_gcp_decimal_parameters_plan.py
+              tests/iac/test_iac_gcp_table_keys_plan.py
             pytest-args: "-p no:randomly"
             junit: bigquery-table-shapes.xml
             require: |
               GCP layout plan=tests/iac/test_iac_gcp_layout_plan.py
               GCP nested columns plan=tests/iac/test_iac_gcp_nested_columns_plan.py
               GCP decimal parameters plan=tests/iac/test_iac_gcp_decimal_parameters_plan.py
+              GCP table keys plan=tests/iac/test_iac_gcp_table_keys_plan.py
           # Databricks: the real `fluid` CLI, `tofu` and the databricks/databricks
           # provider against an in-process Unity Catalog stand-in. What the
           # data-loss gate decides depends on what the provider plans for a live
@@ -446,6 +489,8 @@ jobs:
           tofu_version: ${{ matrix.tofu.version }}
           checksums: ${{ matrix.tofu.sha256 }}
 
+      - uses: ./.github/actions/tofu-mirror
+
       - uses: ./.github/actions/ci-constraints
 
       - name: Install Python deps
@@ -527,6 +572,8 @@ jobs:
         with:
           tofu_version: ${{ matrix.tofu.version }}
           checksums: ${{ matrix.tofu.sha256 }}
+
+      - uses: ./.github/actions/tofu-mirror
 
       - uses: ./.github/actions/ci-constraints
 
@@ -794,7 +841,7 @@ jobs:
       # Same security model as the local dev path (no SA-key files
       # ever exist on disk).
       - name: Authenticate to GCP via WIF
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093  # v3.0.0
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_TEST_SA }}
