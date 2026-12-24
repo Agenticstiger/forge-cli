@@ -104,7 +104,9 @@ def test_a_mixed_contract_fails_for_the_table_its_own_build_writes(
     assert _verify(contract) == 1
 
     text = _printed(capsys)
-    assert "Error: Output file not found" in text and "loans.csv" in text
+    assert "Error: Output file not found" in text
+    # A path longer than the terminal is wide is printed over two lines, cut anywhere.
+    assert "loans.csv" in text.replace(" ", "")
     assert "Error: 1" in text
     assert "Not built yet (reference-only): 1" in text
     assert "(reference-only: books;" in text
