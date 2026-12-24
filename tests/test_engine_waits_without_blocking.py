@@ -51,12 +51,18 @@ def _finishes(main: Callable[[], Awaitable[Any]]) -> Any:
 
 
 class _Calls:
-    """Stages and publishes that say when two of them run at once."""
+    """Stages and publishes that say when two of them run at once.
+
+    A publish ends only once ``go_on`` is set, which it is unless a test clears it: a check that
+    needs one still running must not depend on how fast the machine is. ``begun`` waits for the
+    start of one for the same reason."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.running = 0
         self.overlaps = 0
         self.order: List[str] = []
+        self.go_on = threading.Event()
+        self.go_on.set()
         monkeypatch.setattr(publish, "publish_contract", self._publish)
 
     def _begin(self, name: str) -> None:
@@ -68,10 +74,16 @@ class _Calls:
         self._begin(str(options["contract_path"]))
         try:
             await asyncio.sleep(0.03)
+            while not self.go_on.is_set():
+                await asyncio.sleep(0.001)
             await asyncio.to_thread(str)  # as the catalog registrars do
         finally:
             self.running -= 1
         return SimpleNamespace(success=True)
+
+    async def begun(self, name: str) -> None:
+        while name not in self.order:
+            await asyncio.sleep(0.001)
 
     def publish(self, name: str, **options: Any) -> Awaitable[Any]:
         return engine.publish(name, config=object(), **options)
@@ -104,9 +116,14 @@ def test_publishes_at_the_same_time_all_finish(calls: _Calls, lock: Any) -> None
 def test_waiting_stages_leave_a_publish_its_workers(calls: _Calls) -> None:
     async def main() -> List[Any]:
         asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(2))
+        calls.go_on.clear()
         first = asyncio.ensure_future(calls.publish("c.yaml"))
-        await asyncio.sleep(0.01)
-        return list(await asyncio.gather(first, *(calls.stage(f"s{n}") for n in range(4))))
+        await calls.begun("c.yaml")
+        stages = [asyncio.ensure_future(calls.stage(f"s{n}")) for n in range(4)]
+        await asyncio.sleep(0.05)  # their workers wait for the lock
+        assert calls.order == ["c.yaml"]
+        calls.go_on.set()
+        return list(await asyncio.gather(first, *stages))
 
     assert [result.exit_code for result in _finishes(main)] == [0] * 5
     assert calls.order[0] == "c.yaml" and calls.overlaps == 0
@@ -116,7 +133,7 @@ def test_the_loop_goes_on_while_a_publish_waits(calls: _Calls) -> None:
     async def main() -> int:
         go_on = threading.Event()
         stage = asyncio.ensure_future(calls.stage("slow", lambda: int(not go_on.wait(10))))
-        await asyncio.sleep(0.05)
+        await calls.begun("slow")
         waiting = asyncio.ensure_future(calls.publish("c.yaml"))
         ticks = 0
         for _ in range(10):
@@ -134,14 +151,16 @@ def test_the_loop_goes_on_while_a_publish_waits(calls: _Calls) -> None:
 @pytest.mark.parametrize("which", ["running", "waiting"])
 def test_a_cancelled_publish_leaves_the_lock_free(calls: _Calls, lock: Any, which: str) -> None:
     async def main() -> Any:
+        calls.go_on.clear()
         first = asyncio.ensure_future(calls.publish("first.yaml"))
-        await asyncio.sleep(0.01)
+        await calls.begun("first.yaml")
         second = asyncio.ensure_future(calls.publish("second.yaml"))
         await asyncio.sleep(0.01)
         gone, stays = (first, second) if which == "running" else (second, first)
         gone.cancel()
         with pytest.raises(asyncio.CancelledError):
             await gone
+        calls.go_on.set()
         assert (await stays).exit_code == 0
         await asyncio.sleep(0.05)
         return await calls.publish("third.yaml")
@@ -156,7 +175,7 @@ def test_a_publish_that_times_out_while_it_waits_never_runs(calls: _Calls, lock:
     async def main() -> Any:
         go_on = threading.Event()
         stage = asyncio.ensure_future(calls.stage("slow", lambda: int(not go_on.wait(10))))
-        await asyncio.sleep(0.05)
+        await calls.begun("slow")
         late = await calls.publish("late.yaml", timeout=0.05)
         go_on.set()
         await stage
@@ -170,7 +189,8 @@ def test_a_stage_that_timed_out_holds_the_lock_until_it_ends(calls: _Calls, lock
     async def main() -> Any:
         go_on = threading.Event()
         with pytest.raises(asyncio.TimeoutError):
-            await calls.stage("slow", lambda: int(not go_on.wait(10)), timeout=0.05)
+            # Long enough to begin on a busy machine: one that has not is only given up.
+            await calls.stage("slow", lambda: int(not go_on.wait(10)), timeout=1)
         assert lock.locked()
         waiting = asyncio.ensure_future(calls.publish("c.yaml"))
         await asyncio.sleep(0.05)
@@ -187,16 +207,18 @@ def test_a_stage_given_up_while_it_waits_never_runs(calls: _Calls, lock: Any, ho
     """Also the one that is next, whose worker waits for the lock already: it may be an apply."""
 
     async def main() -> Any:
+        calls.go_on.clear()
         first = asyncio.ensure_future(calls.publish("c.yaml"))
-        await asyncio.sleep(0.01)
-        options = {"timeout": 0.01} if how == "timed out" else {}
+        await calls.begun("c.yaml")
+        options = {"timeout": 0.05} if how == "timed out" else {}
         gone = [asyncio.ensure_future(calls.stage(name, **options)) for name in ("next", "later")]
-        await asyncio.sleep(0.005)
+        await asyncio.sleep(0.05)  # the worker has the next one, which waits for the lock
         if how == "cancelled":
             for one in gone:
                 one.cancel()
         outcomes = await asyncio.gather(*gone, return_exceptions=True)
         assert not first.done() and all(isinstance(one, BaseException) for one in outcomes)
+        calls.go_on.set()
         await first
         return await calls.stage("last")
 
@@ -261,7 +283,7 @@ def test_a_publish_that_times_out_writes_nothing_into_the_running_call(
     async def main() -> List[Any]:
         go_on = threading.Event()
         stage = asyncio.ensure_future(calls.stage("slow", lambda: int(not go_on.wait(10))))
-        await asyncio.sleep(0.05)
+        await calls.begun("slow")
         late = await calls.publish("late.yaml", timeout=0.05)
         go_on.set()
         return [await stage, late]

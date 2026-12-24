@@ -17,6 +17,7 @@ only.
 
 from __future__ import annotations
 
+import functools
 import re
 
 #: White space, also as a JSON text or a repr writes a line break and a tab.
@@ -67,17 +68,19 @@ _DOUBLE = rf"""
 """
 
 
+@functools.lru_cache(maxsize=None)
 def _rule(pattern: str) -> "re.Pattern[str]":
+    """``pattern`` at its first use. Every command loads this module, and most need none of them."""
     return re.compile(pattern, re.I | re.X)
 
 
-_SET = _rule(rf"{_START} (?: {_WORD} ) {_GAP}{{1,32}} {_SINGLE}")
-_IDENTIFIED_BY = _rule(rf"{_START} {_IDENTIFIED} {_GAP}{{1,32}} (?: {_SINGLE} | {_DOUBLE} )")
-_LISTED = _rule(
+_SET = rf"{_START} (?: {_WORD} ) {_GAP}{{1,32}} {_SINGLE}"
+_IDENTIFIED_BY = rf"{_START} {_IDENTIFIED} {_GAP}{{1,32}} (?: {_SINGLE} | {_DOUBLE} )"
+_LISTED = (
     rf"(?<=[(,]) {_GAP}{{0,64}} (?: --[^\r\n]{{0,128}}(?:[\r\n]|\\{{1,2}}[nr]) {_GAP}{{0,64}} )? (?: {_LISTED_WORD} ) {_GAP}{{1,32}} {_SINGLE}"
     rf" (?= {_GAP}{{0,64}} (?: [,)] | -- | /\* ) )"
 )
-_ABOUT_A_USER = _rule(
+_ABOUT_A_USER = (
     rf"{_START} (?: (?:create|alter|replace) \s{{1,32}} (?:or \s{{1,32}} replace \s{{1,32}})?"
     r" (?:user|role) \b"
     r" | grant \b [^;]{1,256}? \b to \s{1,32} (?!(?:are|is|be|was|were)\b) \S{1,128} "
@@ -114,16 +117,16 @@ def mask_sql_credentials(text: str, mark: str) -> str:
 
     lowered = text.lower()
     if any(word in lowered for word in ("pass", "_key", "_token", "_secret", "_string")):
-        text = _SET.sub(masked, text)
+        text = _rule(_SET).sub(masked, text)
     if "identified" in lowered:
-        about_a_user = _ABOUT_A_USER.search(text) is not None
-        text = _IDENTIFIED_BY.sub(identified, text)
+        about_a_user = _rule(_ABOUT_A_USER).search(text) is not None
+        text = _rule(_IDENTIFIED_BY).sub(identified, text)
     if any(word in lowered for word in ("secret", "token", "credentials")):
-        text = _LISTED.sub(listed, text)
+        text = _rule(_LISTED).sub(listed, text)
     return text
 
 
-_QUOTED_ARGUMENT = _rule(
+_QUOTED_ARGUMENT = (
     rf"{_START} (?: {_WORD} | {_LISTED_WORD} | {_IDENTIFIED} ) {_GAP}{{1,32}}"
     r" (?: (?:[en]|u&)? (?: \\?['\"] | \$\w{0,32}\$ ) [^'\"\r\n]{0,64} )? %"
 )
@@ -132,7 +135,11 @@ _QUOTED_ARGUMENT = _rule(
 def sets_an_argument(template: str) -> bool:
     """Whether a log template may set a credential from an argument (``PASSWORD '%s'``), which can
     bring its quotes along (``PASSWORD %r``)."""
-    return _QUOTED_ARGUMENT.search(template) is not None
+    lowered = template.lower()
+    words = ("pass", "_key", "token", "secret", "credentials", "connection_string", "identified")
+    if not any(word in lowered for word in words):
+        return False
+    return _rule(_QUOTED_ARGUMENT).search(template) is not None
 
 
 __all__ = ["mask_sql_credentials", "sets_an_argument"]

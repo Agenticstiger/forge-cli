@@ -30,6 +30,7 @@ from fluid_build.observability.spoken_names import (
     NO_VALUE,
     STANDS_FOR_ONE,
     WORD_THAT_GOES_ON,
+    compiled,
     give_spoken_names_back,
     join_spoken_names,
 )
@@ -50,15 +51,15 @@ from .masked_values import (
 #: A text with none of these holds no credential's shape: it is not judged further.
 _MAY_HOLD_ONE = re.compile(r"[:=@]|--|\S{16}|(?i:bearer|basic)")
 #: ``password: ``, ``token = ``, and ``password=`` before what is no value.
-_KEYED = re.compile(
+_KEYED = (
     r"(?P<key>[\w\"'`])(?:(?:\s*:\s+|\s+=\s+)" + WORD_THAT_GOES_ON + r"|"
     r"\s*[:=]\s*" + NO_VALUE + r")"
 )
 #: ``the --password flag``
-_FLAG = re.compile(
+_FLAG = (
     r"(?<![\w-])--(?=[\w-]+[\"'`]?" + GOES_ON + r"[ \t]+[a-z]{2,15}[ \t]+[a-z]{1,15}" + END + r")"
 )
-_SCHEME = re.compile(
+_SCHEME = (
     r"\b(?:[Aa]uthorization\s*:\s*)?(?:[Bb]earer|BEARER|[Bb]asic|BASIC)\s+(?:"
     r"(?:"
     + KIND
@@ -77,7 +78,7 @@ _SCHEME = re.compile(
     + r")"
 )
 #: ``bearer token: Zx81...``: the redactor takes the word after ``bearer`` for the value.
-_SCHEME_VALUE = re.compile(
+_SCHEME_VALUE = (
     r"(?P<head>\b(?i:bearer|basic)\s+"
     + KIND
     + r"(?:\s*[:=]\s*(?!"
@@ -89,7 +90,7 @@ _SCHEME_VALUE = re.compile(
 )
 #: ``API key: Zx81...``: the redactor knows the name as one word (``api_key``) only. Not ``account
 #: key``, which is a column as often.
-_SPACED_KEY = re.compile(
+_SPACED_KEY = (
     r"(?P<head>\b(?i:api|access|private|secret|signing|secret access) (?i:keys?|token)\s*[:=]\s*(?!"
     + WORD_THAT_GOES_ON
     + r"|"
@@ -98,7 +99,7 @@ _SPACED_KEY = re.compile(
 )
 #: The mark that ends a bold key, which the redactor takes for the value: ``**Password:** ...``.
 _MARKUP = re.compile(r"(?<=[:=])[*_]{1,3}(?=\s)")
-_ARN = re.compile(
+_ARN = (
     r"\barn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:[0-9]*:[\w/.*+@-]{1,512}(?::[\w/.*+@-]{1,256}){0,4}"
     + END
 )
@@ -245,7 +246,7 @@ def mask_prose(text: str, secrets: Tuple[str, ...] = ()) -> str:
 
     def after_a_name(value: str) -> str:
         for named in (_SCHEME_VALUE, _SPACED_KEY):
-            value = named.sub(lambda match: match["head"] + REDACTED, value)
+            value = compiled(named).sub(lambda match: match["head"] + REDACTED, value)
         return value
 
     def mask(value: str) -> str:
@@ -256,7 +257,7 @@ def mask_prose(text: str, secrets: Tuple[str, ...] = ()) -> str:
         return _TAIL.sub(REDACTED, after_a_name(give_spoken_names_back(value, names)))
 
     plain = _MARKUP.sub("", text)
-    named = _SCHEME_VALUE.search(plain) or _SPACED_KEY.search(plain)
+    named = compiled(_SCHEME_VALUE).search(plain) or compiled(_SPACED_KEY).search(plain)
     # ``PASSWORD '...'`` holds none of the signs the check below looks for.
     named = named or mask_sql_credentials(plain, REDACTED) != plain
     if literal(plain) == plain and not named:
@@ -286,8 +287,8 @@ def is_credential_label(key: Any, text: str) -> bool:
 
 def _set_aside(text: str) -> str:
     """``text`` less the values that are none, each taken out whole and with nothing in its place."""
-    text = _SCHEME.sub("", _ARN.sub("", text))
-    return _FLAG.sub("", _KEYED.sub(lambda match: match["key"], text))
+    text = compiled(_SCHEME).sub("", compiled(_ARN).sub("", text))
+    return compiled(_FLAG).sub("", compiled(_KEYED).sub(lambda match: match["key"], text))
 
 
 __all__ = ["hosted", "is_credential_label", "mask_prose", "own_secrets", "text_secrets"]
