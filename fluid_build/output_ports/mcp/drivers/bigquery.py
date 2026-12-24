@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.providers._sql_safety import validate_ident, validate_sql_expression_allowlist
 
+from .._circuit import engine_work
 from .base import (
     DriverDescriptor,
     EngineDriver,
@@ -121,7 +122,8 @@ class BigQueryDriver(EngineDriver):
                 "google-cloud-bigquery is not installed; install via the "
                 "'gcp' extra: pip install 'data-product-forge[gcp]'"
             ) from exc
-        client = self._get_client(bigquery)
+        with engine_work():
+            client = self._get_client(bigquery)
         rendered = sql.replace(":p_", "@p_")
         guard_against_injection_markers(rendered, dialect="bigquery")
         query_parameters = [

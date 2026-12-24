@@ -99,7 +99,7 @@ def tool_sample(
     requested = arguments.get("limit", 10)
     try:
         limit = int(requested)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: JSON's 1e999
         limit = 10
     cap = state.policy.max_sample_rows
     effective = min(max(limit, 1), cap)
@@ -138,7 +138,7 @@ def _resolve_limit(requested: Any, *, cap: int) -> int:
         return max(1, cap)
     try:
         value = int(requested)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: JSON's 1e999
         return max(1, cap)
     return min(max(value, 1), cap)
 

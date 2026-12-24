@@ -131,6 +131,7 @@ def test_postgres_execute_rewrites_named_placeholders_to_psycopg_form():
     fake_cursor.description[0].name = "customer_id"
     fake_cursor.fetchall.return_value = [("C1",)]
     fake_conn.cursor.return_value = fake_cursor
+    fake_conn.closed = False
     driver._connection = fake_conn
 
     sql_in = 'SELECT customer_id FROM "public"."users" WHERE segment = :p_0'
@@ -155,6 +156,7 @@ def test_postgres_a_literal_percent_survives_pyformat_binding():
     fake_cursor.description = []
     fake_cursor.fetchall.return_value = []
     fake_conn.cursor.return_value = fake_cursor
+    fake_conn.closed = False
     driver._connection = fake_conn
 
     sql = "SELECT count(*) FROM t WHERE (region LIKE 'EU%') AND (segment = :p_0)"
@@ -171,6 +173,7 @@ def test_postgres_a_literal_percent_survives_pyformat_binding():
 def test_postgres_close_is_idempotent():
     driver = PostgresDriver(expose=_pg_expose(), contract={})
     fake_conn = MagicMock()
+    fake_conn.closed = False
     driver._connection = fake_conn
     driver.close()
     driver.close()  # second call must not raise
@@ -280,6 +283,7 @@ def test_postgres_runs_each_request_in_a_read_only_transaction_it_rolls_back():
     fake_conn = MagicMock()
     fake_conn.transaction.return_value = transaction
     fake_conn.cursor.return_value = fake_cursor
+    fake_conn.closed = False
     driver._connection = fake_conn
 
     driver.execute(sql="SELECT id FROM t", params=(), timeout_seconds=2)
@@ -356,6 +360,36 @@ def test_postgres_refuses_a_privileged_role_when_an_as_of_target_has_row_filters
     with pytest.raises(RowFilterUnavailable, match="pg_read_all_data"):
         driver._get_connection()
     assert driver._connection is None
+
+
+@pytest.mark.parametrize(
+    ("options", "environment", "passed"),
+    [
+        ({}, None, 10),
+        ({"connect_timeout": 3}, None, 3),
+        ({}, "25", None),
+        ({"connect_timeout": 3}, "25", 3),
+    ],
+    ids=["default", "option", "environment", "option-over-environment"],
+)
+def test_postgres_gives_up_connecting_after_ten_seconds_unless_told_otherwise(
+    monkeypatch, options, environment, passed
+):
+    """Requests connect one after another, so at psycopg's own 130 seconds a host that answers
+    nothing never fails five times within a minute. psycopg reads the variable itself."""
+    import sys
+
+    monkeypatch.delenv("PGCONNECT_TIMEOUT", raising=False)
+    if environment is not None:
+        monkeypatch.setenv("PGCONNECT_TIMEOUT", environment)
+    driver, connection = _connecting(monkeypatch, (False, []), filtered=False)
+    driver.connection_options = options
+    asked = []
+    monkeypatch.setattr(
+        sys.modules["psycopg"], "connect", lambda **given: asked.append(given) or connection
+    )
+    driver._get_connection()
+    assert [given.get("connect_timeout") for given in asked] == [passed]
 
 
 def test_the_privileged_roles_are_pinned():
