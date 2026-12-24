@@ -205,6 +205,13 @@ jobs:
             docker compose -f tests/iac/_gcp_emulator/docker-compose.yml logs --tail=50 || true
             exit 1
           }
+          for url in http://localhost:4443/storage/v1/b http://localhost:8085; do
+            curl -sf --retry 60 --retry-delay 2 --retry-all-errors "$url" >/dev/null || {
+              echo "::error::no answer from $url."
+              docker compose -f tests/iac/_gcp_emulator/docker-compose.yml logs --tail=50 || true
+              exit 1
+            }
+          done
 
       - name: Run heavy emulated integration tests
         timeout-minutes: 35
@@ -225,9 +232,23 @@ jobs:
           PUBSUB_EMULATOR_HOST: "localhost:8085"
           FLUID_GCP_BIGQUERY_EMULATOR: "http://localhost:9050"
           FLUID_GCP_STORAGE_EMULATOR: "http://localhost:4443"
-        run: python -m pytest -v -m emulated_heavy --junitxml=emulated-heavy.xml
+        # The files are named, so this job collects only what it can run: the other live
+        # files belong to the jobs below and to flink-iceberg.yml.
+        # tests/test_ci_heavy_lanes.py fails when a marked file has no job.
+        run: |
+          python -m pytest -v -m emulated_heavy \
+            tests/iac/test_iac_gcp_emulator_e2e.py \
+            tests/iac/test_iac_cross_project_gcp_emulator.py \
+            tests/iac/test_iac_aws_localstack_e2e.py \
+            tests/providers/test_bigquery_emulated_happy_path.py \
+            tests/providers/test_bigquery_emulated_embedded_sql_chain.py \
+            tests/providers/test_gcp_floci_emulated.py \
+            tests/providers/test_aws_localstack_happy_path.py \
+            tests/spark/test_spark_localstack.py \
+            --junitxml=emulated-heavy.xml
 
-      # pytest exits 0 on an all-skipped run. This does not.
+      # pytest exits 0 on an all-skipped run. This does not, and it fails on any skip that
+      # is not named here with what it would take to run the test.
       - name: Assert the lane actually exercised its emulators
         if: always()
         run: |
@@ -236,11 +257,17 @@ jobs:
             --require "GCP cross-project=tests/iac/test_iac_cross_project_gcp_emulator.py"
             --require "BigQuery happy path=tests/providers/test_bigquery_emulated_happy_path.py"
             --require "BigQuery embedded-SQL chain=tests/providers/test_bigquery_emulated_embedded_sql_chain.py"
+            --require "floci GCP=tests/providers/test_gcp_floci_emulated.py"
+            --no-skips
           )
           if [ "${{ steps.gate.outputs.localstack }}" = "true" ]; then
             requirements+=(--require "AWS LocalStack=tests/providers/test_aws_localstack_happy_path.py")
             requirements+=(--require "AWS IaC round-trips=tests/iac/test_iac_aws_localstack_e2e.py")
             requirements+=(--require "Spark lane on LocalStack=tests/spark/test_spark_localstack.py")
+          else
+            requirements+=(--allow-skip "tests/providers/test_aws_localstack_happy_path.py=needs LOCALSTACK_AUTH_TOKEN")
+            requirements+=(--allow-skip "tests/iac/test_iac_aws_localstack_e2e.py=needs LOCALSTACK_AUTH_TOKEN")
+            requirements+=(--allow-skip "tests/spark/test_spark_localstack.py=needs LOCALSTACK_AUTH_TOKEN")
           fi
           python scripts/ci/assert_lane_coverage.py emulated-heavy.xml "${requirements[@]}"
 
@@ -284,8 +311,8 @@ jobs:
   # via `docker compose` against pinned tags; no DataHub Cloud token
   # is involved. Tests run via the `tests/integration/test_catalog_datahub_live.py`
   # + `tests/integration/test_catalog_datahub_lineage_e2e.py` matrix
-  # (gated on `DATAHUB_GMS_URL` being set — skip-clean if the boot
-  # times out).
+  # (gated on `DATAHUB_GMS_URL`). A boot that times out runs no test, and
+  # the job's coverage check then fails it.
   datahub-integration:
     name: DataHub Quickstart integration
     runs-on: ubuntu-latest
@@ -337,7 +364,7 @@ jobs:
             sleep 4
           done
           if ! curl -sf http://localhost:8080/config >/dev/null 2>&1; then
-            echo "::warning::DataHub GMS did not come up in 6 minutes — skipping tests"
+            echo "::warning::DataHub GMS did not come up in 6 minutes: the job fails below"
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -349,7 +376,19 @@ jobs:
         run: |
           python -m pytest -v \
             tests/integration/test_catalog_datahub_live.py \
-            tests/integration/test_catalog_datahub_lineage_e2e.py
+            tests/integration/test_catalog_datahub_lineage_e2e.py \
+            tests/integration/test_data_mesh_multi_backend_live.py \
+            --junitxml=datahub.xml
+
+      # A DataHub that did not boot leaves no report, and a run that proved nothing is red.
+      - name: Assert the lane actually exercised DataHub
+        if: always()
+        run: |
+          python scripts/ci/assert_lane_coverage.py datahub.xml --no-skips \
+            --require "DataHub catalog=tests/integration/test_catalog_datahub_live.py" \
+            --require "DataHub lineage=tests/integration/test_catalog_datahub_lineage_e2e.py" \
+            --require "DataHub data mesh=tests/integration/test_data_mesh_multi_backend_live.py" \
+            --allow-skip "tests/integration/test_data_mesh_multi_backend_live.py::test_smoke_publish_each_role=needs an OpenMetadata and its token, which this job does not start"
 
       - name: Collect DataHub logs on failure
         if: failure()
@@ -473,11 +512,10 @@ jobs:
       - name: Assert the lane actually exercised Lakekeeper
         if: always()
         run: |
-          python scripts/ci/assert_lane_coverage.py lakekeeper.xml \
+          python scripts/ci/assert_lane_coverage.py lakekeeper.xml --no-skips \
             --require "Lakekeeper + Kafka Connect=tests/integration/test_lakekeeper_kafka_connect_live.py" \
             --require "Lakekeeper OAuth2 (Keycloak) catalogAuth=tests/integration/test_lakekeeper_oauth_live.py" \
-            --require "Local Iceberg publish=tests/integration/test_local_iceberg_lakekeeper_live.py" \
-            --no-skips tests/integration/test_lakekeeper_oauth_live.py
+            --require "Local Iceberg publish=tests/integration/test_local_iceberg_lakekeeper_live.py"
 
       # Saved whether or not the tests passed: the download does not depend on
       # them. Only a verified install is saved; the test's one-shot writes the
@@ -600,7 +638,7 @@ jobs:
       - name: Assert the lane actually linted
         if: always()
         run: |
-          python scripts/ci/assert_lane_coverage.py jenkins-linter.xml \
+          python scripts/ci/assert_lane_coverage.py jenkins-linter.xml --no-skips \
             --require "Jenkins declarative linter=tests/integration/test_jenkins_declarative_linter_live.py"
 
       - name: Jenkins log
@@ -765,14 +803,19 @@ jobs:
         run: python -m pytest -v -m emulated_heavy tests/integration/test_confluent_schema_registry_live.py tests/integration/test_kafka_topic_live.py tests/integration/test_profile_kafka_live.py tests/integration/test_profile_kafka_registry_live.py --junitxml=confluent-sr.xml
 
       # pytest exits 0 on an all-skipped run. This does not.
+      # The allowlist comment is for a test name below that ends in "secret", which the
+      # secret scan reads as a key and its value.
       - name: Assert the lane actually exercised the registry
         if: always()
-        run: |
-          python scripts/ci/assert_lane_coverage.py confluent-sr.xml \
+        run: |  # pragma: allowlist secret
+          python scripts/ci/assert_lane_coverage.py confluent-sr.xml --no-skips \
             --require "Confluent schema registry=tests/integration/test_confluent_schema_registry_live.py" \
             --require "Kafka topics=tests/integration/test_kafka_topic_live.py" \
             --require "Kafka topic profiles=tests/integration/test_profile_kafka_live.py" \
-            --require "Profiles of registry records=tests/integration/test_profile_kafka_registry_live.py"
+            --require "Profiles of registry records=tests/integration/test_profile_kafka_registry_live.py" \
+            --allow-skip "tests/integration/test_profile_kafka_live.py::test_an_account_that_may_read_the_topic_alone_reads_it_over_tls=needs a SASL_SSL listener of the broker (FLUID_KAFKA_LIVE_SECURE_*); this job starts a plaintext one" \
+            --allow-skip "tests/integration/test_profile_kafka_live.py::test_a_wrong_password_and_an_unknown_authority_are_named_without_a_secret=needs a SASL_SSL listener of the broker (FLUID_KAFKA_LIVE_SECURE_*); this job starts a plaintext one" \
+            --allow-skip "tests/integration/test_profile_kafka_registry_live.py::test_a_registry_that_asks_for_a_login_gets_it=needs a registry that asks for a login (FLUID_SR_LIVE_SECURE_*); this job starts one without"
 
       - name: Collect container logs on failure
         if: failure()
@@ -919,9 +962,9 @@ jobs:
         if: always()
         run: |
           status=0
-          python scripts/ci/assert_lane_coverage.py s3-state-moto.xml \
+          python scripts/ci/assert_lane_coverage.py s3-state-moto.xml --no-skips \
             --require "moto=tests/iac/test_iac_state_backend_s3_compatible.py" || status=1
-          python scripts/ci/assert_lane_coverage.py s3-state-seaweedfs.xml \
+          python scripts/ci/assert_lane_coverage.py s3-state-seaweedfs.xml --no-skips \
             --require "SeaweedFS=tests/iac/test_iac_state_backend_s3_compatible.py" || status=1
           exit "$status"
 
@@ -1022,7 +1065,7 @@ jobs:
       - name: Assert the lane actually ran Debezium Server
         if: always()
         run: |
-          python scripts/ci/assert_lane_coverage.py debezium-server-runner.xml \
+          python scripts/ci/assert_lane_coverage.py debezium-server-runner.xml --no-skips \
             --require "Debezium Server runner=tests/integration/test_debezium_server_runner_live.py"
 
       - name: Upload JUnit
