@@ -373,7 +373,7 @@ def _plan_and_classify(
             # The apply's one-time revocation of an older access list's stale
             # grants, so this plan shows what the apply will do.
             _reconcile_with_state(plugin, module_path, str(workdir), env, logger, announce=False)
-            plan, doc = _plan_as_the_apply(plugin, module_path, env)
+            plan, doc = _plan_as_the_apply(plugin, contract, module_path, env)
         except CLIError as exc:
             return _owner_refusal(exc, location) or _error(_cli_error_text(exc), location)
         return state_drift.report_from_plan(doc, state=location, plan_exit_code=plan.returncode)
@@ -383,7 +383,9 @@ def _plan_and_classify(
             _put_back(module_path, found)
 
 
-def _plan_as_the_apply(plugin: Any, module_path: Path, env: Any) -> Tuple[Any, Mapping[str, Any]]:
+def _plan_as_the_apply(
+    plugin: Any, contract: Mapping[str, Any], module_path: Path, env: Any
+) -> Tuple[Any, Mapping[str, Any]]:
     """``(plan, shown)`` of the module at ``module_path``, made again when the first plan
     would remove live table parameters the apply keeps (``_apply_kept_parameters``), or
     destroy a live object another address declares (``_apply_same_objects``), so it shows
@@ -392,22 +394,25 @@ def _plan_as_the_apply(plugin: Any, module_path: Path, env: Any) -> Tuple[Any, M
     from . import _apply_same_objects as _same_objects
     from . import _apply_table_hold as _table_hold
 
-    plan, shown = _saved_plan(module_path.parent, env)
+    plan, shown = _saved_plan(plugin, contract, module_path.parent, env)
     pairs = _same_objects.found(plugin, shown)
     ignores = _table_hold.hold_still(module_path, _kept_parameters.kept(plugin, shown))
     if _same_objects.follow(module_path, pairs) or ignores:
-        plan, shown = _saved_plan(module_path.parent, env)
+        plan, shown = _saved_plan(plugin, contract, module_path.parent, env)
         _kept_parameters.check_kept(plugin, shown)
         _same_objects.check(plugin, shown)
     return plan, shown
 
 
-def _saved_plan(workdir: Path, env: Any) -> Tuple[Any, Mapping[str, Any]]:
+def _saved_plan(
+    plugin: Any, contract: Mapping[str, Any], workdir: Path, env: Any
+) -> Tuple[Any, Mapping[str, Any]]:
     from fluid_build.iac import runner
 
     plan = runner.tofu_plan_detailed(str(workdir), out_file=PLAN_FILE, env=env)
     if plan.returncode not in (0, runner.PLAN_HAS_CHANGES):
-        raise CLIError(1, "opentofu_plan_failed", {"error": _refresh_failure(plan)})
+        why = _refresh_failure(plan, plugin, contract, str(workdir), env)
+        raise CLIError(1, "opentofu_plan_failed", {"error": why})
     shown = runner.tofu_show_plan(str(workdir), plan_file=PLAN_FILE, env=env)
     if shown is None:
         raise CLIError(
@@ -464,16 +469,29 @@ def _put_back(module_path: Path, found: _Found) -> None:
             os.symlink(found.link, module_path)
 
 
-def _refresh_failure(plan: Any) -> str:
+def _refresh_failure(
+    plan: Any,
+    plugin: Any,
+    contract: Mapping[str, Any],
+    workdir: str,
+    env: Mapping[str, str],
+) -> str:
     """Why the refresh plan failed: a state-encryption refusal with its first fix (the
-    migration only an apply can run), else the tail of tofu's output."""
-    from ._apply_opentofu_engine import _encryption_failure, _tail
+    migration only an apply can run), else the plugin's explanation, as ``fluid apply`` gives
+    it, else the tail of tofu's output. tofu's own output of a failed account check holds the
+    account the session is in, and the explanation does not."""
+    from ._apply_opentofu_engine import _encryption_failure, _explained_failure, _tail
 
-    encrypted = _encryption_failure((plan.stdout or "") + (plan.stderr or ""))
-    if encrypted is None:
-        return "the refresh plan failed: " + _tail(plan.stderr or plan.stdout, _MAX_DETAIL_CHARS)
-    fix = (encrypted.suggestions or [""])[0]
-    return f"{_cli_error_text(encrypted)} {fix}".strip()
+    output = (plan.stdout or "") + (plan.stderr or "")
+    encrypted = _encryption_failure(output)
+    if encrypted is not None:
+        fix = (encrypted.suggestions or [""])[0]
+        return f"{_cli_error_text(encrypted)} {fix}".strip()
+    explained = _explained_failure(plugin, contract, output, workdir, env)
+    if explained is not None:
+        fix = (explained.suggestions or [""])[0]
+        return f"the refresh plan failed: {_cli_error_text(explained)} {fix}".strip()
+    return "the refresh plan failed: " + _tail(plan.stderr or plan.stdout, _MAX_DETAIL_CHARS)
 
 
 def is_clean(report: Optional[StateDriftReport]) -> bool:

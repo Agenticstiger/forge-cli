@@ -128,6 +128,13 @@ class IacProviderPlugin(Protocol):
       subprocess, so a plugin calls it only when its module depends on the build. The engine
       runs it after the module is written and before ``tofu init``, for a plan, an apply and
       an apply of a saved plan.
+    * ``check_session(contract, env)``: raises :class:`UnsupportedBindingError` when an account
+      the contract names is not the one the provider is given in ``env`` (``tofu``'s
+      environment) or its profile, and returns the declared accounts it could not compare
+      (each with a ``label`` and a ``reason``; none when all were compared). The engine runs it
+      after the module is written and before ``tofu init``, for a plan, an apply, its dry run, an
+      apply of a saved plan and the apply after a build, and says what was not compared in one
+      line. The plan's own checks (a data source's postconditions) cover what ``tofu`` can read.
     * ``review_table_adoption(change, declared)``: ``(differences, updates)`` of
       one table the saved plan imports (a ``tofu show -json`` resource change,
       and the table's body in the module); any difference refuses the run.

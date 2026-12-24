@@ -8,10 +8,12 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Dict, List, Optional
 
 import pytest
 
+from fluid_build.cli import _apply_opentofu_engine as engine
 from fluid_build.iac import get_iac_plugin
 from fluid_build.iac.importer import ImportBlock
 from fluid_build.iac.providers.gcp_addresses import ROW_POLICY, TABLE, TRIGGER, same_objects
@@ -200,6 +202,30 @@ class TestAnImportOfWhatTheStateHolds:
         state = [{"type": TABLE, "address": f"{TABLE}.{address}", "values": {"id": held_id}}]
         block = ImportBlock(to=f"{TABLE}.library_adults", id=import_id)
         assert get_iac_plugin("gcp").held_elsewhere(block, state) is held
+
+    @pytest.mark.parametrize("held", [True, False])
+    def test_a_table_held_at_its_earlier_address_asks_for_nothing(self, monkeypatch, held):
+        """Neither a check of the session, which comes before an import, nor an import."""
+        contract = _contract(_expose("adults"), _expose("children"))
+        tables = _places(_emit(contract))
+        adults = f"{TABLE}.{tables['library_adults.loans']}"
+        in_state = {block.to for block in get_iac_plugin("gcp").discover_imports(contract)}
+        place = self.AT if held else self.AT.replace("adults", "staff")
+        earlier = {"type": TABLE, "address": f"{TABLE}.library_loans", "values": {"id": place}}
+        asked: List[str] = []
+
+        def tofu_import(_workdir: str, address: str, _id: str, **_env: Any) -> Any:
+            asked.append(address)
+            return engine.runner.TofuResult("import", 0, "", "")
+
+        runner = engine.runner
+        monkeypatch.setattr(runner, "tofu_state_list", lambda *_a, **_k: [*in_state - {adults}])
+        monkeypatch.setattr(runner, "tofu_state_resources", lambda *_a, **_k: [earlier])
+        monkeypatch.setattr(runner, "tofu_import", tofu_import)
+        monkeypatch.setattr(engine, "_check_session", lambda *_a: asked.append("session"))
+        log = logging.getLogger("test.table_keys")
+        engine._adopt_existing(get_iac_plugin("gcp"), contract, [], "/w", {}, log)
+        assert asked == ([] if held else ["session", adults])
 
 
 # ── which address a state follows ────────────────────────────────────────

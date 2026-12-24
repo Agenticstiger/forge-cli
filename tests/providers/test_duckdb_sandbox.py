@@ -330,7 +330,7 @@ def _acquisition_contract(source_glob: str, out_path: Path) -> Dict[str, Any]:
     }
 
 
-def test_acquisition_reads_its_declared_source_and_nothing_beside_it(layout, monkeypatch):
+def test_acquisition_reads_its_declared_source_and_nothing_beside_it(layout, monkeypatch, caplog):
     from fluid_build.build_runners._acquisition_common import build_acquisition_run_context
     from fluid_build.build_runners.duckdb.runner import (
         _connect_for_destination,
@@ -344,8 +344,10 @@ def test_acquisition_reads_its_declared_source_and_nothing_beside_it(layout, mon
     contract = _acquisition_contract(str(landing / "*.csv"), out)
 
     # A landing directory outside the contract's is the operator's to allow.
-    with pytest.raises(DuckDBSandboxError, match="FLUID_DUCKDB_ALLOWED_DIRS"):
-        execute_duckdb_build(contract["builds"][0], contract, layout["contract_dir"])
+    assert execute_duckdb_build(contract["builds"][0], contract, layout["contract_dir"]) == 1
+    (refused,) = [r.getMessage() for r in caplog.records if "duckdb.refused" in r.getMessage()]
+    assert "resolves outside the directories" in refused
+    assert "FLUID_DUCKDB_ALLOWED_DIRS" in refused
     assert not out.exists()
 
     monkeypatch.setenv("FLUID_DUCKDB_ALLOWED_DIRS", str(landing))
@@ -704,7 +706,7 @@ def test_contract_tests_action_grants_its_outputs_copy_sibling_only(layout, monk
     assert not (shared / "result.parquet").exists()
 
 
-def test_a_sqlite_source_outside_the_allowed_directories_is_refused(layout, monkeypatch):
+def test_a_sqlite_source_outside_the_allowed_directories_is_refused(layout, monkeypatch, caplog):
     """The engine attaches a SQLite source before the sandbox's lock, when no
     allowlist applies yet (and through DuckDB 1.5 the sqlite scanner did not
     honour one), so the declared source path was attached wherever it pointed:
@@ -739,8 +741,11 @@ def test_a_sqlite_source_outside_the_allowed_directories_is_refused(layout, monk
     seed(cookies, SECRET)
     stolen = layout["contract_dir"] / "out" / "stolen.parquet"
     contract = contract_for(cookies, stolen)
-    with pytest.raises(DuckDBSandboxError, match="FLUID_DUCKDB_ALLOWED_DIRS"):
-        execute_duckdb_build(contract["builds"][0], contract, layout["contract_dir"])
+    # The refusal fails this build, with a run record, and nothing is landed.
+    assert execute_duckdb_build(contract["builds"][0], contract, layout["contract_dir"]) == 1
+    (refused,) = [r.getMessage() for r in caplog.records if "duckdb.refused" in r.getMessage()]
+    assert "resolves outside the directories" in refused
+    assert "FLUID_DUCKDB_ALLOWED_DIRS" in refused
     assert not stolen.exists()
 
     # A sqlite file in the contract's directory still lands.
