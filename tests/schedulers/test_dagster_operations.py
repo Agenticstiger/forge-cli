@@ -362,7 +362,8 @@ DAGSTER_PYTHON = os.environ.get("FLUID_DAGSTER_PYTHON", "")
 
 @pytest.mark.skipif(not DAGSTER_PYTHON, reason="FLUID_DAGSTER_PYTHON names no Python with Dagster")
 @pytest.mark.parametrize("cloud", list(CONFIG))
-def test_the_real_dagster_loads_the_job(tmp_path: Path, cloud: str) -> None:
+@pytest.mark.parametrize("schedule", ["0 5 * * 1", "manual"])
+def test_the_real_dagster_loads_the_job(tmp_path: Path, cloud: str, schedule: str) -> None:
     """Every row of the cloud in one chain, written backwards: the job must hold each op once, run
     them in the order of the edges, and be scheduled when and where the contract says."""
     tasks: List[Dict[str, Any]] = []
@@ -370,9 +371,10 @@ def test_the_real_dagster_loads_the_job(tmp_path: Path, cloud: str) -> None:
         after = {"dependencies": [tasks[-1]["taskId"]]} if tasks else {}
         tasks.append(task(row, CASES[row][0], **after))
     path = tmp_path / "generated_job.py"
+    given = contract(cloud, tasks[::-1])
+    given["orchestration"]["schedule"] = schedule
     path.write_text(
-        render_job(contract(cloud, tasks[::-1]), provider=cloud, provider_config=CONFIG[cloud]),
-        encoding="utf-8",
+        render_job(given, provider=cloud, provider_config=CONFIG[cloud]), encoding="utf-8"
     )
 
     loader = Path(__file__).with_name("_load_dagster_job.py")
@@ -389,8 +391,5 @@ def test_the_real_dagster_loads_the_job(tmp_path: Path, cloud: str) -> None:
     ops = [t["taskId"].replace(".", "_") for t in tasks]
     before = [[], *([op] for op in ops)]
     assert built["edges"] == dict(zip(ops, before, strict=False))
-    assert built["schedule"] == {
-        "job": built["job"],
-        "cron": "0 5 * * 1",
-        "timezone": "Europe/Berlin",
-    }
+    on = {"job": built["job"], "cron": "0 5 * * 1", "timezone": "Europe/Berlin"}
+    assert built["schedules"] == ([] if schedule == "manual" else [on])

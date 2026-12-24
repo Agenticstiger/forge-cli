@@ -145,7 +145,7 @@ def main(path: str, failing: List[str]) -> None:
         for name, value in BLOCKS.items():
             Secret(value=value).save(name)
         state = flow(return_state=True)
-    schedule = served.pop("schedule")
+    schedule = served.pop("schedule", None)
     print(
         json.dumps(
             {
@@ -153,7 +153,7 @@ def main(path: str, failing: List[str]) -> None:
                 "flow": flow.name,
                 "tasks": {task.name: task.retries for task in tasks},
                 "served": served,
-                "schedule": {"cron": schedule.cron, "timezone": schedule.timezone},
+                "schedule": schedule and {"cron": schedule.cron, "timezone": schedule.timezone},
                 "state": state.type.value,
                 "ran": ran,
                 "calls": CALLS,

@@ -9,8 +9,6 @@ import pytest
 
 from fluid_build.providers.common.codegen_utils import (
     calculate_code_metrics,
-    convert_schedule_to_airflow,
-    convert_schedule_to_cron,
     detect_circular_dependencies,
     escape_for_docstring,
     escape_sql_for_python,
@@ -55,57 +53,6 @@ class TestSanitizeIdentifier:
         result = sanitize_identifier(kw)
         assert keyword.iskeyword(result) is False
         assert result.isidentifier() is True
-
-
-# ── convert_schedule_to_cron ─────────────────────────────────────────
-class TestConvertScheduleToCron:
-    @pytest.mark.parametrize(
-        "keyword,expected",
-        [
-            ("@hourly", "0 * * * *"),
-            ("@daily", "0 0 * * *"),
-            ("@weekly", "0 0 * * 0"),
-            ("@monthly", "0 0 1 * *"),
-            ("@yearly", "0 0 1 1 *"),
-            ("@annually", "0 0 1 1 *"),
-        ],
-    )
-    def test_keywords(self, keyword, expected):
-        assert convert_schedule_to_cron(keyword) == expected
-
-    def test_keyword_case_insensitive(self):
-        assert convert_schedule_to_cron("@DAILY") == "0 0 * * *"
-
-    def test_passthrough_cron(self):
-        assert convert_schedule_to_cron("5 4 * * *") == "5 4 * * *"
-
-    def test_default_fallback(self):
-        assert convert_schedule_to_cron("every 6 hours") == "0 2 * * *"
-
-
-# ── convert_schedule_to_airflow ──────────────────────────────────────
-class TestConvertScheduleToAirflow:
-    @pytest.mark.parametrize("kw", ["@hourly", "@daily", "@weekly", "@monthly", "@yearly", "@once"])
-    def test_native_keywords(self, kw):
-        assert convert_schedule_to_airflow(kw) == kw
-
-    def test_passthrough_cron(self):
-        assert convert_schedule_to_airflow("0 12 * * 1-5") == "0 12 * * 1-5"
-
-    @pytest.mark.parametrize(
-        "word,expected",
-        [
-            ("hourly", "@hourly"),
-            ("Weekly", "@weekly"),
-            ("monthly", "@monthly"),
-            ("annually", "@yearly"),
-        ],
-    )
-    def test_bare_words_are_the_keywords(self, word, expected):
-        assert convert_schedule_to_airflow(word) == expected
-
-    def test_default(self):
-        assert convert_schedule_to_airflow("garbage") == "@daily"
 
 
 # ── generate_file_header ─────────────────────────────────────────────

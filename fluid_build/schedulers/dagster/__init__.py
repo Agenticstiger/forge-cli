@@ -21,11 +21,13 @@ from fluid_build.providers.common.codegen_utils import (
 )
 from fluid_build.providers.common.schedule_operations import DAGSTER_OPERATIONS
 from fluid_build.schedulers._codegen import checked_contract, intended_section, need, task_id
+from fluid_build.schedulers._schedule_rule import schedule_refusals
 from fluid_build.schedulers.base import (
     ProviderActionsOnly,
     ScheduleEngine,
     ScheduleGenerationResult,
     ScheduleIntent,
+    missing_upstreams,
 )
 from fluid_build.schedulers.registry import register_scheduler
 
@@ -157,20 +159,10 @@ class DagsterScheduler(ScheduleEngine):
                 )
             )
 
-        task_id_set = set(task_ids)
-        for task in tasks:
-            for dep, key in task_edges(task):
-                if dep not in task_id_set:
-                    issues.append(
-                        ValidationIssue(
-                            message=f"Task '{task.get('taskId')}' depends on non-existent task '{dep}'",
-                            severity=Severity.ERROR,
-                            field=f"orchestration.tasks[{task.get('taskId')}].{key}",
-                        )
-                    )
-
+        issues.extend(missing_upstreams(tasks))
         return issues
 
     def render_refusals(self, contract: Dict[str, Any]) -> List[str]:
-        """A message for each ``orchestration.tasks`` entry this engine refuses to render."""
-        return _TASK_RULE.refusals(contract)
+        """A message for each ``orchestration.tasks`` entry this engine refuses to render, and for
+        a schedule it cannot read."""
+        return [*_TASK_RULE.refusals(contract), *schedule_refusals(contract, _TASK_RULE.engine)]

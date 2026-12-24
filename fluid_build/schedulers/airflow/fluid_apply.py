@@ -763,8 +763,8 @@ def _cron_field_ok(field: str, index: int) -> bool:
     return all(_cron_element_ok(e, index) for e in elements)
 
 
-def _validate_schedule(value: Any, build_id: str) -> str:
-    """Return the trigger's cron, or raise when Airflow would not load it.
+def cron_or_preset(value: Any, where: str) -> str:
+    """Return the cron, or raise when Airflow would not load it. ``where`` begins the message.
 
     Airflow parses a cron ``schedule=`` with croniter and refuses the whole
     DAG file when it does not parse, so a schedule is checked here to the
@@ -775,23 +775,21 @@ def _validate_schedule(value: Any, build_id: str) -> str:
     seconds first, and the two disagree on when the build runs.
     """
     if not isinstance(value, str):
-        raise ScheduleRenderError(
-            f"build {build_id!r}: trigger schedule must be a string, got {type(value).__name__}"
-        )
+        raise ScheduleRenderError(f"{where} must be a string, got {type(value).__name__}")
     text = value.strip()
     if text.lower() in _CRON_PRESETS:
         return text.lower()
     fields = text.split()
     if len(fields) != len(_CRON_FIELDS):
         raise ScheduleRenderError(
-            f"build {build_id!r}: trigger schedule {value!r} is not a five-field cron "
+            f"{where} {value!r} is not a five-field cron "
             "expression (minute hour day-of-month month day-of-week) or an Airflow preset "
             "such as @daily"
         )
     for index, field in enumerate(fields):
         if not _cron_field_ok(field, index):
             raise ScheduleRenderError(
-                f"build {build_id!r}: trigger schedule {value!r}: {field!r} is not a valid "
+                f"{where} {value!r}: {field!r} is not a valid "
                 f"{_CRON_FIELDS[index][0]} field (values {_CRON_FIELDS[index][1]}-"
                 f"{_CRON_FIELDS[index][2]})"
             )
@@ -799,30 +797,36 @@ def _validate_schedule(value: Any, build_id: str) -> str:
     # next run, so the scheduler fails on it after the DAG has loaded.
     if "#" in fields[_DAY_OF_WEEK] and fields[_DAY_OF_MONTH] not in ("*", "?"):
         raise ScheduleRenderError(
-            f"build {build_id!r}: trigger schedule {value!r}: a DAY#n day of week needs "
-            "* or ? as the day of month"
+            f"{where} {value!r}: a DAY#n day of week needs " "* or ? as the day of month"
         )
     return " ".join(fields)
 
 
-def _validate_timezone(value: Any, build_id: str) -> str:
+def _validate_schedule(value: Any, build_id: str) -> str:
+    """:func:`cron_or_preset` for the trigger of a build."""
+    return cron_or_preset(value, f"build {build_id!r}: trigger schedule")
+
+
+def known_timezone(value: Any, where: str) -> str:
+    """The IANA zone ``value`` names, UTC without one. ``where`` begins the message."""
     tz = "UTC" if value in (None, "") else value
     if not isinstance(tz, str) or not _TIMEZONE_RE.fullmatch(tz):
-        raise ScheduleRenderError(f"build {build_id!r}: trigger timezone {value!r} is not valid")
+        raise ScheduleRenderError(f"{where} {value!r} is not valid")
     try:
         zoneinfo.ZoneInfo(tz)
     except (ValueError, OSError) as exc:  # ZoneInfoNotFoundError is a KeyError, not these
         # ``America`` or ``Etc`` names a directory of the tz database, not a zone.
-        raise ScheduleRenderError(
-            f"build {build_id!r}: trigger timezone {tz!r} is not an IANA zone"
-        ) from exc
+        raise ScheduleRenderError(f"{where} {tz!r} is not an IANA zone") from exc
     except zoneinfo.ZoneInfoNotFoundError as exc:
         # A host without a tz database cannot judge; Airflow will.
         if zoneinfo.available_timezones():
-            raise ScheduleRenderError(
-                f"build {build_id!r}: trigger timezone {tz!r} is not an IANA zone"
-            ) from exc
+            raise ScheduleRenderError(f"{where} {tz!r} is not an IANA zone") from exc
     return tz
+
+
+def _validate_timezone(value: Any, build_id: str) -> str:
+    """:func:`known_timezone` for the trigger of a build."""
+    return known_timezone(value, f"build {build_id!r}: trigger timezone")
 
 
 def _retries(build: Dict[str, Any]) -> int:

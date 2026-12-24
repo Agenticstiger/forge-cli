@@ -32,6 +32,7 @@ import pytest
 import yaml
 
 from fluid_build.providers.common.schedule_operations import DAGSTER_OPERATIONS, PREFECT_OPERATIONS
+from fluid_build.schedulers.airflow import AirflowScheduler
 from fluid_build.schedulers.base import ScheduleIntent
 from fluid_build.schedulers.dagster import DagsterScheduler
 from fluid_build.schedulers.prefect import PrefectScheduler
@@ -248,7 +249,7 @@ def assert_names_are_free(code: str, scheduler_cls: Any, provider: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Text fields: name, action, parameter values, schedule text, timezone
+# Text fields: name, action, parameter values. A schedule or a timezone is read or refused
 # ---------------------------------------------------------------------------
 
 TEXT_FIELDS = {
@@ -256,11 +257,6 @@ TEXT_FIELDS = {
     "action_tail": lambda text: ({"tail": text}, {"tail": "plain"}),
     "action_whole": lambda text: ({"whole": text}, {"whole": "plain"}),
     "param": lambda text: ({"param": text}, {"param": "plain"}),
-    "schedule": lambda text: (
-        {"schedule": f"* * * * * {text}"},
-        {"schedule": "* * * * * plain"},
-    ),
-    "timezone": lambda text: ({"timezone": text}, {"timezone": "UTC"}),
 }
 
 
@@ -316,18 +312,29 @@ def test_provider_settings_stay_data(scheduler_cls, provider, key, text):
     assert_payload_is_inert_data(code, text)
 
 
-@ENGINE_CLOUDS
+@pytest.mark.parametrize("scheduler_cls", SCHEDULERS)
 @TEXTS
-def test_schedule_intent_text_stays_data(scheduler_cls, provider, text):
-    # An intent replaces the schedule, the timezone and the tasks; it is contract text too.
+def test_schedule_intent_text_stays_data(scheduler_cls, text):
+    # An intent replaces the schedule, the timezone and the tasks; those are contract text too.
     def intent(value):
         dataset = task("one", "gcp.bigquery.create_dataset", {"dataset_id": value})
-        return ScheduleIntent(schedule=f"* * * * * {value}", timezone=value, tasks=[dataset])
+        return ScheduleIntent(schedule="0 4 * * 1", timezone="Europe/Zurich", tasks=[dataset])
 
-    code = generate(scheduler_cls, make_contract(), provider, schedule_intent=intent(text))
-    plain = generate(scheduler_cls, make_contract(), provider, schedule_intent=intent("plain"))
+    code = generate(scheduler_cls, make_contract(), "gcp", schedule_intent=intent(text))
+    plain = generate(scheduler_cls, make_contract(), "gcp", schedule_intent=intent("plain"))
     assert_same_code(code, plain)
     assert_payload_is_inert_data(code, text)
+
+
+@pytest.mark.parametrize(
+    "scheduler_cls", [*SCHEDULERS, pytest.param(AirflowScheduler, id="airflow")]
+)
+@pytest.mark.parametrize("field", ["schedule", "timezone"])
+@TEXTS
+def test_a_schedule_or_a_timezone_that_is_none_is_in_no_file(scheduler_cls, field, text):
+    given = f"* * * * * {text}" if field == "schedule" else text
+    with pytest.raises(ValueError, match=f"^orchestration.{field}"):
+        generate(scheduler_cls, make_contract(**{field: given}), "aws")
 
 
 # ---------------------------------------------------------------------------

@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from fluid_build.providers.common.codegen_utils import (
     BUILTINS_READ,
-    convert_schedule_to_cron,
+    dagster_schedule,
     escape_for_docstring,
     py_str_literal,
     task_identifier,
@@ -25,15 +25,6 @@ from fluid_build.providers.common.codegen_utils import (
 from fluid_build.providers.common.operation_code import Names, snowflake_query
 
 logger = logging.getLogger(__name__)
-
-_DEFAULT_CRON = "0 2 * * *"
-
-# The keywords ``convert_schedule_to_cron`` recognises. Kept only to decide
-# whether a *warning* is owed — the conversion itself is never re-implemented
-# here (the module-local ``_convert_schedule`` that used to do it silently
-# turned ``@yearly`` / ``@annually`` / a padded ``" @daily "`` into the 2am
-# default, rewriting user input with no trace).
-_SCHEDULE_KEYWORDS = frozenset({"@hourly", "@daily", "@weekly", "@monthly", "@yearly", "@annually"})
 
 # Action operations this generator knows how to execute against Snowflake.
 # Dispatch is on the *trailing* segment of the action, because the segment
@@ -167,46 +158,6 @@ def _ordered_tasks(tasks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [tasks[i] for i in order]
 
 
-def _resolve_schedule(orchestration: Dict[str, Any]) -> str:
-    """Read the schedule from either place a contract may carry it.
-
-    ``orchestration.schedule`` was the only key read, so a contract setting
-    ``dagConfig.schedule`` — the spelling the DAG-config block uses — was
-    silently ignored and every pipeline got the 2am default.
-    """
-    raw = orchestration.get("schedule")
-    if not raw:
-        dag_config = orchestration.get("dagConfig")
-        if isinstance(dag_config, dict):
-            raw = dag_config.get("schedule")
-    # A null YAML scalar reaches here as None; coerce at the boundary so the
-    # failure downstream is a named contract problem, not a bare AttributeError.
-    # NOT ``raw or ""``: a schedule of ``0``, ``False`` (or the YAML 1.1
-    # spellings ``off``/``no``, which PyYAML parses to False) is falsy but
-    # present, and collapsing it to "" skips the unrecognised-value warning
-    # and silently applies the default.
-    return ("" if raw is None else str(raw)).strip()
-
-
-def _schedule_to_cron(schedule: str) -> str:
-    """Convert to cron via the shared helper, warning before any rewrite."""
-    text = str(schedule or "").strip()
-    if not text:
-        return _DEFAULT_CRON
-    if text.lower() not in _SCHEDULE_KEYWORDS and text.count(" ") < 4:
-        # convert_schedule_to_cron falls back to the 2am default here. Silently
-        # replacing what the user wrote is how a contract asking for hourly ran
-        # once a day; say so.
-        logger.warning(
-            "snowflake dagster: unrecognised schedule %r — falling back to %r; "
-            "use a 5-field cron expression or one of %s",
-            text,
-            _DEFAULT_CRON,
-            ", ".join(sorted(_SCHEDULE_KEYWORDS)),
-        )
-    return convert_schedule_to_cron(text)
-
-
 def generate_dagster_pipeline(
     contract: Dict[str, Any], account: str, database: str, warehouse: str = "COMPUTE_WH"
 ) -> str:
@@ -220,8 +171,6 @@ def generate_dagster_pipeline(
 
     contract_id = str(contract.get("id") or "unknown")
     contract_name = str(contract.get("name") or contract_id)
-    schedule = _resolve_schedule(orchestration)
-    timezone = str(orchestration.get("timezone") or "UTC")
 
     # One collision map for the whole file: the ``def`` names, the ``ins`` keys
     # and the job body's call sites all resolve through it, so the defining and
@@ -237,7 +186,7 @@ def generate_dagster_pipeline(
     code += "\n\n"
     code += _generate_ops(provider_tasks, database, warehouse, op_names)
     code += "\n\n"
-    code += _generate_job(contract_id, provider_tasks, schedule, timezone, op_names)
+    code += _generate_job(contract_id, provider_tasks, orchestration, op_names)
 
     return code
 
@@ -452,8 +401,7 @@ def {op_name}(context):
 def _generate_job(
     contract_id: str,
     tasks: Sequence[Dict[str, Any]],
-    schedule: str,
-    timezone: str,
+    orchestration: Dict[str, Any],
     op_names: Optional[Dict[str, str]] = None,
 ) -> str:
     if op_names is None:
@@ -487,10 +435,9 @@ def _generate_job(
     # It feeds three module-scope emissions below (the def, the schedule
     # variable, and the ``job=`` reference), which must all agree.
     job_name = unique_job_name(contract_id, _EMITTED_MODULE_NAMES)
-    cron_schedule = _schedule_to_cron(schedule)
+    schedule = dagster_schedule(job_name, f"{job_name}_schedule", orchestration)
 
-    # The tags value, the cron and the timezone are all data: py_str_literal
-    # supplies their quotes, so none are hand-written.
+    # The tags value is data: py_str_literal supplies its quotes.
     return f'''# Job definition
 @job(
     resource_defs={{"snowflake_conn": snowflake_conn}},
@@ -504,19 +451,4 @@ def {job_name}():
     """{escape_for_docstring(contract_id)} pipeline on Snowflake."""
 {op_calls_str}
 
-# Schedule
-{job_name}_schedule = ScheduleDefinition(
-    job={job_name},
-    cron_schedule={py_str_literal(cron_schedule)},
-    execution_timezone={py_str_literal(timezone)},
-)'''
-
-
-# ``_sanitize_name`` (a local re.sub that handled neither leading digits, nor
-# Python keywords, nor the empty string) is gone: every identifier this module
-# emits now goes through codegen_utils.task_identifier, which does.
-#
-# ``_convert_schedule`` (a local near-copy of convert_schedule_to_cron that
-# knew neither ``@yearly``/``@annually`` nor a padded keyword, and rewrote
-# anything it did not recognise into the 2am default without a word) is gone
-# too: see _schedule_to_cron.
+{schedule}'''
