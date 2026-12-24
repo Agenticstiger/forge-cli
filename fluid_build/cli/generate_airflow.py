@@ -167,7 +167,18 @@ def _forward(args, logger: logging.Logger, output) -> int:
                     )
                 if output:
                     if not force:
-                        generate_schedule.refuse_files_of_others([Path(output)])
+                        from fluid_build.schedulers._whose_file import refuse_the_place_of_another
+
+                        target = Path(output)
+                        generate_schedule.refuse_files_of_others([target])
+                        source = dags[0].read_text(encoding="utf-8")
+                        refuse_the_place_of_another(
+                            target.parent,
+                            {target.name: source},
+                            place="another file with -o",
+                            named_by_hand=True,
+                            can_force=True,
+                        )
                     Path(output).parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(dags[0]), output)
                     info(logger, f"DAG written to: {output}")
@@ -180,6 +191,6 @@ def _forward(args, logger: logging.Logger, output) -> int:
     except CLIError as e:
         error(logger, f"❌ {e.event}: {e.context}")
         return e.exit_code
-    except OSError as e:
+    except (OSError, ValueError) as e:  # a ValueError: the file is another contract's
         error(logger, f"❌ Could not write the DAG: {e}")
         return 1

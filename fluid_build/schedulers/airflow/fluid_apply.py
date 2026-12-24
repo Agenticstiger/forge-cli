@@ -1578,9 +1578,13 @@ def rendered_dag_of(path: Path) -> Optional[Tuple[str, str]]:
     try:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 1_000_000:
             return None
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        return rendered_dag_in(ast.parse(path.read_text(encoding="utf-8")))
     except (OSError, SyntaxError, ValueError):
         return None
+
+
+def rendered_dag_in(tree: ast.Module) -> Optional[Tuple[str, str]]:
+    """:func:`rendered_dag_of` for the syntax tree of a file."""
     doc = ast.get_docstring(tree, clean=False) or ""
     if not doc.startswith(_DAG_DOC_OPENINGS):
         return None

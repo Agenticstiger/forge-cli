@@ -399,6 +399,8 @@ class SnowflakeProviderEnhanced(BaseProvider):
         # Sanitize contract_id for safe use in filenames (prevent path traversal)
         import re
 
+        from fluid_build.schedulers._whose_file import refuse_the_place_of_another
+
         safe_id = re.sub(r"[^a-zA-Z0-9_\-.]", "_", contract_id)
 
         try:
@@ -446,6 +448,7 @@ class SnowflakeProviderEnhanced(BaseProvider):
                         "account": self.account,
                         "database": self.database,
                         "warehouse": self.warehouse,
+                        "env": kwargs.get("env"),
                     },
                 )
                 filename = f"{safe_id}_flow.py"
@@ -460,6 +463,7 @@ class SnowflakeProviderEnhanced(BaseProvider):
             os.makedirs(output_dir, exist_ok=True)
 
             # Write generated code to file
+            refuse_the_place_of_another(output_dir, {filename: code}, unknown_too=True)
             output_path = os.path.join(output_dir, filename)
             with open(output_path, "w", encoding="utf-8") as f:
                 f.write(code)

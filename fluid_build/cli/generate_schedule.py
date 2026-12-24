@@ -352,6 +352,8 @@ def run(args: Any, logger: logging.Logger) -> int:
             provider_config["dag_id"] = args.dag_id
         if getattr(args, "dag_schedule", None):
             provider_config["schedule"] = args.dag_schedule
+        if scheduler_name == "prefect" and dag_env:
+            provider_config["env"] = dag_env
 
         # --- Generate ---
         files = scheduler.generate(
@@ -569,11 +571,15 @@ def _write_files(
     removed: the directory then holds the DAGs the contract makes, as ``schedule-sync``
     mirrors a product's directory.
     """
+    from fluid_build.schedulers._whose_file import refuse_the_place_of_another
     from fluid_build.util.own_files import make_folder, write_text
 
     output_dir = _resolve_output_dir(args, scheduler_name)
     if getattr(args, "keep_others", False):
         refuse_files_of_others([output_dir / name for name in sorted(files)])
+    if getattr(args, "overwrite", False) and getattr(args, "keep_others", True):
+        # Only generate-airflow, which has a --force, sets keep_others.
+        refuse_the_place_of_another(output_dir, files, can_force=hasattr(args, "keep_others"))
     if owner is not None and getattr(args, "overwrite", False) and output_dir.is_dir():
         # Reached as the writes below reach it before anything in it is removed: a folder
         # link on the way that leads outside the working folder is refused here. (make_folder

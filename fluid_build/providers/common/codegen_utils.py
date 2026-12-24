@@ -65,6 +65,18 @@ def sanitize_identifier(name: str) -> str:
     return sanitized
 
 
+def contract_identifier(contract_id: Any) -> str:
+    """The identifier a contract is known by: its Airflow DAG id, and the name of its file.
+
+    :func:`sanitize_identifier` drops a leading digit, so ``1orders`` took the name of
+    ``orders``. It gets the prefix that :func:`task_identifier` gives the Dagster job and the
+    Prefect flow of such a contract. Every other id keeps the name it has: a DAG under a new
+    name starts without its history, and runs beside the file it was in.
+    """
+    raw = str(contract_id)
+    return sanitize_identifier(f"task_{raw}" if re.match("[0-9]", raw) else raw)
+
+
 def task_identifier(name: Any) -> str:
     """Python identifier for a *contract-supplied* task / flow / op id.
 
