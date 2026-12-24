@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Iterable, List, Mapping
 
 from fluid_build.cli.console import cprint_literal
-from fluid_build.iac import runner
+from fluid_build.iac import data_dir, runner
 
 #: How many column names one line shows.
 _NAMES = 10
@@ -102,7 +102,9 @@ def sync(eng: Any, logger: logging.Logger) -> None:
 def _write(eng: Any, logger: logging.Logger, module: Any, found: List[Any]) -> None:
     from fluid_build.iac.providers import snowflake_column_comments as comments
 
-    folder = Path(tempfile.mkdtemp(prefix=".column-comments-", dir=eng.workdir))  # 0700
+    # Outside the project, private (0700), and removed whole: its OpenTofu data is inside it.
+    folder = Path(tempfile.mkdtemp(prefix="fluid-comments-"))
+    env = data_dir.scratch_env(eng.env, folder)
     try:
         (folder / "main.tf.json").write_text(
             json.dumps(comments.document(module, found)), encoding="utf-8"
@@ -111,10 +113,10 @@ def _write(eng: Any, logger: logging.Logger, module: Any, found: List[Any]) -> N
         if lock.is_file():
             shutil.copyfile(lock, folder / lock.name)
         done: List[str] = []
-        if runner.tofu_init(str(folder), env=eng.env).ok:
-            if runner.tofu_plan(str(folder), env=eng.env).ok:
-                runner.tofu_apply(str(folder), env=eng.env)
-                done = runner.tofu_state_list(str(folder), env=eng.env)
+        if runner.tofu_init(str(folder), env=env).ok:
+            if runner.tofu_plan(str(folder), env=env).ok:
+                runner.tofu_apply(str(folder), env=env)
+                done = runner.tofu_state_list(str(folder), env=env)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -145,8 +147,8 @@ def _warn_not_written(logger: logging.Logger, statement: str, update: Any) -> No
         len(update.columns),
     )
     cprint_literal(
-        f"  ⚠️  column descriptions NOT updated, {_said(update)}. The apply's role needs "
-        "OWNERSHIP of the table to change a column comment."
+        f"  ⚠️  column descriptions NOT updated, {_said(update)}. Changing a column comment "
+        "takes OWNERSHIP of the table, which the apply's role may not have."
     )
     if len(statement) <= _SHOWN_STATEMENT:
         cprint_literal(f"      A role that owns the table can run: {statement};")

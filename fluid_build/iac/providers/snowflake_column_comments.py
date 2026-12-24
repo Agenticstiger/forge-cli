@@ -117,7 +117,9 @@ def document(module: Mapping[str, Any], found: Sequence[TableUpdate]) -> Dict[st
     out: Dict[str, Any] = {
         key: module[key] for key in ("terraform", "provider", "variable") if key in module
     }
-    if "terraform" in out:  # no backend: the state of these statements is thrown away
+    # No backend and no state encryption: the state holds the new texts only, and is removed
+    # with the folder.
+    if "terraform" in out:
         out["terraform"] = {
             key: value
             for key, value in out["terraform"].items()

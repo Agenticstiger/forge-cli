@@ -47,6 +47,7 @@ def tofu(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
     def ran(name: str):
         def command(folder: str, **kwargs: Any) -> Any:
             seen["ran"].append((name, kwargs.get("targets")))
+            seen.setdefault("data", {})[name] = kwargs["env"].get("TF_DATA_DIR")
             if name == "init":
                 seen["folders"].append(Path(folder))
                 seen["document"] = (Path(folder) / "main.tf.json").read_text(encoding="utf-8")
@@ -59,11 +60,12 @@ def tofu(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
         monkeypatch.setattr(runner, f"tofu_{name}", ran(name))
     monkeypatch.setattr(runner, "tofu_state_resources", lambda *a, **k: _state(seen["live"]))
     monkeypatch.setattr(runner, "tofu_prior_state_resources", lambda *a, **k: _state(seen["live"]))
-    monkeypatch.setattr(
-        runner,
-        "tofu_state_list",
-        lambda *a, **k: ["snowflake_execute.comments_0"] if seen["writes"] else [],
-    )
+
+    def state_list(folder: str, **kwargs: Any) -> List[str]:
+        seen.setdefault("data", {})["state list"] = kwargs["env"].get("TF_DATA_DIR")
+        return ["snowflake_execute.comments_0"] if seen["writes"] else []
+
+    monkeypatch.setattr(runner, "tofu_state_list", state_list)
     return seen
 
 
@@ -85,6 +87,12 @@ def test_a_difference_is_written_then_read_again(tofu, tmp_path, capsys):
     out = " ".join(capsys.readouterr().out.split())
     assert "column descriptions updated, 1 column of SHELF.CORE.BOOKS: TITLE" in out
     assert _OLD not in out and _OLD not in tofu["document"]
+    # The throwaway folder keeps its OpenTofu data inside itself, whatever the run has set;
+    # the refresh runs where the apply's own data is.
+    inside = str(tofu["folders"][0] / ".terraform")
+    assert [tofu["data"][n] for n in ("init", "plan", "apply", "state list")] == [inside] * 4
+    assert tofu["data"]["refresh"] != inside
+    assert not tofu["folders"][0].is_relative_to(tmp_path)
 
 
 def test_a_refused_statement_warns_and_the_run_goes_on(tofu, tmp_path, capsys, caplog):
@@ -109,7 +117,7 @@ def test_the_folder_is_removed_when_a_command_breaks(error, tofu, tmp_path, monk
             step.sync(_eng(tmp_path), _LOG)
     else:
         step.sync(_eng(tmp_path), _LOG)
-    assert list(tmp_path.iterdir()) == []
+    assert tofu["folders"] and not tofu["folders"][0].exists()
     assert _OLD not in capsys.readouterr().out
 
 
