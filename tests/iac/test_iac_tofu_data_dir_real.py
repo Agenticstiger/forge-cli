@@ -64,6 +64,8 @@ def shared_cache(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("TF_PLUGIN_CACHE_DIR", str(cache))
     monkeypatch.setenv("TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE", "true")
     monkeypatch.delenv("TF_DATA_DIR", raising=False)
+    # Two tests list the folder of all data directories: other workers share the run's own.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "user-cache"))
     return cache
 
 
