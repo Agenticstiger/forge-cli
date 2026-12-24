@@ -71,13 +71,24 @@ def report(found_report: Any, module_text: str, shown: Mapping[str, Any]) -> Any
     state = (values.get("root_module") or {}).get("resources") or []
     _, found = _found(module_text, state)
     differ = {update.address: update for update in found}
+    live = {
+        f"{entry.get('type')}.{entry.get('name')}": (entry.get("values") or {}).get("column") or []
+        for entry in state
+    }
     for resource in found_report.resources:
         update = differ.get(resource.address)
         if update is None:
             continue
         names = [name for name, _ in update.columns]
         more = f" and {len(names) - _NAMES} more" if len(names) > _NAMES else ""
-        resource.planned.append(f"column comment of {', '.join(names[:_NAMES])}{more}")
+        resource.planned.append(f"{drift.COMMENTS}{', '.join(names[:_NAMES])}{more}")
+        # A comment the apply writes is not one it leaves as it is.
+        written = {
+            f"column[{index}].comment"
+            for index, column in enumerate(live.get(resource.address) or [])
+            if column.get("name") in names
+        }
+        resource.outside_contract = [p for p in resource.outside_contract if p not in written]
         if resource.status not in (drift.DRIFT, drift.PENDING):
             resource.status, resource.actions = drift.PENDING, ["update"]
     return found_report

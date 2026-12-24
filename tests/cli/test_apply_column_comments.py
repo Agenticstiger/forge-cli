@@ -144,3 +144,32 @@ def test_diff_shows_a_table_whose_comments_differ(live, pending, tmp_path):
     assert (resource.status == drift.PENDING) is pending
     assert ("column comment of TITLE" in resource.human()) is pending
     assert _OLD not in resource.human()
+
+
+def _shown_with(*columns: Dict[str, Any]) -> Dict[str, Any]:
+    state = _state("")
+    state[0]["values"]["column"] = list(columns)
+    return {"prior_state": {"values": {"root_module": {"resources": state}}}}
+
+
+@pytest.mark.parametrize("status", [drift.MATCH, drift.PENDING, drift.DRIFT])
+def test_diff_lists_a_comment_it_will_write_once(status, tmp_path):
+    """A hand edit on a described column is the apply's to write; one on a column with no
+    description stays among what the apply leaves."""
+    shown = _shown_with({"name": "MARK", "comment": "by hand"}, {"name": "TITLE", "comment": _OLD})
+    resource = drift.ResourceState(
+        address=_ADDRESS,
+        type="snowflake_table",
+        status=status,
+        actions=["update"] if status == drift.PENDING else [],
+        drifted=["comment"] if status == drift.DRIFT else [],
+        outside_contract=["column[0].comment", "column[1].comment", "change_tracking"],
+    )
+    step.report(
+        drift.StateDriftReport(status=drift.CHECKED, resources=[resource]),
+        _eng(tmp_path).module,
+        shown,
+    )
+    assert resource.outside_contract == ["column[0].comment", "change_tracking"]
+    assert "column comment of TITLE" in resource.human()
+    assert _OLD not in resource.human()
