@@ -48,7 +48,7 @@ def write(workspace: PathLike, path: PathLike, text: str) -> None:
     reader sees the old file or the new one. Missing folders are made."""
     project, full = _place(workspace, path)
     os.makedirs(project, exist_ok=True)  # own_files makes what is below it
-    own_files.write_text(full, text, root=project, atomic=True)
+    own_files.write_text(full, text, encoding="utf-8", root=project, atomic=True)
 
 
 def make_folder(workspace: PathLike, folder: PathLike) -> None:
