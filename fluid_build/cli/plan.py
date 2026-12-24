@@ -1279,6 +1279,9 @@ def _gate_contract_for_plan_or_apply(
     # one place a kind: data_profile expose is kept from them (``fluid_build.data_profile``).
     refuse_profile_bindings(contract)
 
+    # A bucket written as an address: every reader would put its own scheme in front of it.
+    refuse_bucket_addresses(contract)
+
     # Gate 5 - a change-data-capture sink whose sink.changes is missing where it must be
     # declared, or names an ``apply`` nothing would read (``build_runners/_sink_changes``,
     # which ``fluid validate`` reports too): such a sink would append changes silently.
@@ -1336,6 +1339,28 @@ def refuse_profile_bindings(contract: Any) -> None:
                 "hint": "bind each data_profile to "
                 + ", ".join(data_profile.PROFILE_PLATFORMS)
                 + " with format: json",
+            },
+        )
+
+
+def refuse_bucket_addresses(contract: Any) -> None:
+    """Exit 1 (``bucket_is_an_address``) when a ``binding.location.bucket`` of ``contract`` has
+    a scheme, a slash or outer spaces (``iac/bucket_names.py``). A message repeats what the
+    contract writes, never what a variable holds.
+
+    ``fluid plan``, ``fluid apply`` and ``fluid generate iac`` ask through
+    :func:`_gate_contract_for_plan_or_apply`.
+    """
+    from fluid_build.iac.bucket_names import bucket_addresses
+
+    found = bucket_addresses(contract)
+    if found:
+        raise CLIError(
+            1,
+            "bucket_is_an_address",
+            {
+                "error": "; ".join(address.problem for address in found),
+                "remediation": list(dict.fromkeys(f"{address.fix}." for address in found)),
             },
         )
 
