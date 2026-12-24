@@ -16,7 +16,7 @@ namespaces:
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
@@ -32,6 +32,7 @@ from fluid_build.util.contract import (
 )
 
 PASSTHROUGH_KEY = "odps_passthrough"
+API_V100 = "v1.0.0"
 
 (
     metadata_passthrough,
@@ -41,6 +42,21 @@ PASSTHROUGH_KEY = "odps_passthrough"
     expect_passthrough,
     get_expect_passthrough,
 ) = make_passthrough_helpers(PASSTHROUGH_KEY)
+
+
+#: The pass-through key that holds the fields v1.1.0 added and FLUID has no home for.
+V110_FIELDS_KEY = "v1_1_0"
+#: The option an export lists those fields in when it writes v1.0.0, which has no slot for them.
+LEFT_OUT_OPTION = "left_out"
+
+
+def keep_v110_fields(
+    bucket: MutableMapping[str, Any], source: Mapping[str, Any], fields: Sequence[str]
+) -> None:
+    """Park each of ``fields`` that ``source`` (an ODPS product or port) states."""
+    stated = {name: source[name] for name in fields if name in source}
+    if stated:
+        bucket[V110_FIELDS_KEY] = stated
 
 
 @dataclass
@@ -61,6 +77,23 @@ class ExportCtx:
     odps: MutableMapping[str, Any]
     logger: logging.Logger
     options: Dict[str, Any] = field(default_factory=dict)
+
+
+def replay_v110_fields(
+    ctx: ExportCtx, target: MutableMapping[str, Any], bucket: Mapping[str, Any], where: str
+) -> None:
+    """Write the fields :func:`keep_v110_fields` parked back on ``target``.
+
+    v1.0.0 closes its objects without them, so an export of that version lists them under
+    :data:`LEFT_OUT_OPTION` instead, for the provider to report.
+    """
+    stated = bucket.get(V110_FIELDS_KEY)
+    if not isinstance(stated, Mapping):
+        return
+    if str(ctx.options.get("api_version") or API_V100) == API_V100:
+        ctx.options.setdefault(LEFT_OUT_OPTION, []).extend(f"{where}{name}" for name in stated)
+    else:
+        target.update(stated)
 
 
 def contract_id_for_port(product_id: str, port_name: str) -> str:
@@ -105,7 +138,12 @@ def contract_id_for_expose(
 
 
 __all__ = [
+    "API_V100",
+    "LEFT_OUT_OPTION",
     "PASSTHROUGH_KEY",
+    "V110_FIELDS_KEY",
+    "keep_v110_fields",
+    "replay_v110_fields",
     "metadata_passthrough",
     "get_metadata_passthrough",
     "expose_passthrough",

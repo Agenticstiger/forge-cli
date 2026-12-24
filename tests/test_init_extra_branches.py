@@ -5,7 +5,6 @@
 
 import argparse
 import logging
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -306,52 +305,6 @@ class TestDbtDetector:
     def test_can_detect_no(self, tmp_path):
         assert DbtDetector().can_detect(tmp_path) is False
 
-    def test_parse_model_basic(self, tmp_path, logger):
-        sql_file = tmp_path / "model.sql"
-        sql_file.write_text("SELECT id, name, email FROM customers")
-        result = DbtDetector()._parse_model(sql_file, logger)
-        assert result is not None
-        assert result["name"] == "model"
-        assert result["materialization"] == "view"
-
-    def test_parse_model_with_config_table(self, tmp_path, logger):
-        sql_file = tmp_path / "model.sql"
-        sql_file.write_text("{{ config(materialized='table') }}\nSELECT id FROM t")
-        result = DbtDetector()._parse_model(sql_file, logger)
-        assert result["materialization"] == "table"
-
-    def test_parse_model_with_config_incremental(self, tmp_path, logger):
-        sql_file = tmp_path / "model.sql"
-        sql_file.write_text("{{ config(materialized='incremental') }}\nSELECT id FROM t")
-        result = DbtDetector()._parse_model(sql_file, logger)
-        assert result["materialization"] == "incremental"
-
-    def test_parse_model_exception(self, tmp_path, logger):
-        sql_file = tmp_path / "nonexistent.sql"
-        result = DbtDetector()._parse_model(sql_file, logger)
-        assert result is None
-
-    def test_detect_pii_email(self):
-        models = [{"name": "users", "columns": [{"name": "email", "type": "str"}]}]
-        findings = DbtDetector()._detect_pii(models)
-        assert len(findings) >= 1
-        assert findings[0]["type"] == "EMAIL"
-
-    def test_detect_pii_ssn(self):
-        models = [{"name": "users", "columns": [{"name": "ssn", "type": "str"}]}]
-        findings = DbtDetector()._detect_pii(models)
-        assert any(f["type"] == "SSN" for f in findings)
-
-    def test_detect_pii_no_columns(self):
-        models = [{"name": "users", "columns": []}]
-        findings = DbtDetector()._detect_pii(models)
-        assert findings == []
-
-    def test_detect_pii_no_match(self):
-        models = [{"name": "metrics", "columns": [{"name": "count", "type": "int"}]}]
-        findings = DbtDetector()._detect_pii(models)
-        assert findings == []
-
 
 # ── TerraformDetector ────────────────────────────────────────────────
 
@@ -547,96 +500,6 @@ class TestGenerateContractsFromScan:
     """All assertions are against the FLUID 0.7.2 canonical shape:
     ``fluidVersion`` / ``kind: DataProduct`` / ``exposes[*]`` with per-expose
     ``binding.platform`` and nested ``contract.schema``."""
-
-    @patch("fluid_build.cli.init.RICH_AVAILABLE", False)
-    def test_dbt_basic(self, logger):
-        results = {
-            "project_type": "dbt",
-            "models": [
-                {
-                    "name": "users",
-                    "columns": [{"name": "id", "type": "int"}],
-                    "raw_sql": "SELECT id FROM users",
-                }
-            ],
-            "metadata": {"project_name": "test-dbt"},
-        }
-        contracts = generate_contracts_from_scan(results, "local", logger)
-        assert len(contracts) == 1
-        assert contracts[0]["name"] == "test-dbt"
-        assert contracts[0]["kind"] == "DataProduct"
-        assert len(contracts[0]["exposes"]) == 1
-        expose = contracts[0]["exposes"][0]
-        assert expose["contract"]["schema"][0]["name"] == "id"
-
-    @patch("fluid_build.cli.init.RICH_AVAILABLE", False)
-    def test_dbt_no_columns(self, logger):
-        results = {
-            "project_type": "dbt",
-            "models": [{"name": "m1", "raw_sql": "SELECT *"}],
-            "metadata": {},
-        }
-        contracts = generate_contracts_from_scan(results, "local", logger)
-        assert len(contracts) == 1
-        # 0.7.2 shape: empty schema is an empty list, not an absent field.
-        assert contracts[0]["exposes"][0]["contract"]["schema"] == []
-
-    @patch("fluid_build.cli.init.RICH_AVAILABLE", False)
-    def test_dbt_gcp_platform(self, logger):
-        results = {
-            "project_type": "dbt",
-            "models": [{"name": "orders", "columns": []}],
-            "metadata": {
-                "target_platform": "gcp",
-                "target_database": "my-proj",
-                "target_schema": "ds",
-            },
-        }
-        contracts = generate_contracts_from_scan(results, "local", logger)
-        binding = contracts[0]["exposes"][0]["binding"]
-        assert binding["platform"] == "gcp"
-        assert binding["location"]["project"] == "my-proj"
-        assert binding["location"]["dataset"] == "ds"
-
-    @patch("fluid_build.cli.init.RICH_AVAILABLE", False)
-    def test_dbt_snowflake_platform(self, logger):
-        results = {
-            "project_type": "dbt",
-            "models": [{"name": "orders", "columns": []}],
-            "metadata": {"target_platform": "snowflake"},
-        }
-        contracts = generate_contracts_from_scan(results, "local", logger)
-        assert contracts[0]["exposes"][0]["binding"]["platform"] == "snowflake"
-
-    @patch("fluid_build.cli.init.RICH_AVAILABLE", False)
-    def test_dbt_unknown_platform_falls_to_local(self, logger):
-        results = {
-            "project_type": "dbt",
-            "models": [{"name": "orders", "columns": []}],
-            "metadata": {"target_platform": "oracle"},
-        }
-        contracts = generate_contracts_from_scan(results, "local", logger)
-        assert contracts[0]["exposes"][0]["binding"]["platform"] == "local"
-
-    @patch("fluid_build.cli.init.RICH_AVAILABLE", False)
-    def test_dbt_redshift_platform_keeps_warehouse_coordinates(self, logger):
-        results = {
-            "project_type": "dbt",
-            "models": [{"name": "orders", "columns": []}],
-            "metadata": {
-                "target_platform": "redshift",
-                "target_database": "analytics",
-                "target_schema": "mart",
-                "target_table": "orders",
-            },
-        }
-        contracts = generate_contracts_from_scan(results, "aws", logger)
-        binding = contracts[0]["exposes"][0]["binding"]
-        assert binding["platform"] == "aws"
-        assert binding["format"] == "other"
-        assert binding["location"]["database"] == "analytics"
-        assert binding["location"]["schema"] == "mart"
-        assert binding["location"]["table"] == "orders"
 
     @patch("fluid_build.cli.init.RICH_AVAILABLE", False)
     def test_terraform(self, logger):

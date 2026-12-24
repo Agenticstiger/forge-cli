@@ -354,6 +354,9 @@ def _render_odps_yaml(
         import yaml as _yaml
 
         from fluid_build.providers.odps_standard import OdpsStandardProvider
+        from fluid_build.providers.odps_standard.mappers.ports import (
+            with_expose_ids_as_port_names,
+        )
 
         provider = OdpsStandardProvider()
         if api_version and api_version != provider.api_version:
@@ -362,7 +365,7 @@ def _render_odps_yaml(
             # The provider's documented per-instance override of its version.
             provider.api_version = api_version
             provider.schema = load_schema(api_version)
-        odps_dict = provider.render(dict(contract))
+        odps_dict = provider.render(dict(with_expose_ids_as_port_names(contract)))
         return _yaml.safe_dump(odps_dict, sort_keys=False)
     except Exception as exc:  # noqa: BLE001
         LOG.warning(
