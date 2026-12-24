@@ -951,6 +951,80 @@ def _cron_of_trigger(trigger: Any) -> Optional[str]:
     return None
 
 
+#: What an ISO 8601 duration looks like (upper case): ``P`` and a number or ``T`` and a number.
+_ISO_DURATION_SHAPE = re.compile(r"P(?=\d|T\d)[0-9YMWDTHS.,]*")
+
+_NO_OUTPUT_NAMED = (
+    "It limits the time since the last write. The contract has several outputs, and "
+    "SLA.freshness names none; updateFrequency states a rhythm, which it does not."
+)
+
+
+def _declared_freshness(qos: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any]], Any]:
+    """The ``freshness`` block of the ``freshnessSLO`` a ``qos`` declares, as written, and the
+    duration it states (``None`` when it does not parse). ``(None, None)`` without one."""
+    if "freshnessSLO" not in qos:
+        return None, None
+    from fluid_build.build_runners._late_arrival import parse_iso_duration
+
+    slo = qos["freshnessSLO"]
+    freshness: Dict[str, Any] = {"slo": slo}
+    age = parse_iso_duration(slo) if isinstance(slo, str) else None
+    if isinstance(slo, str) and _ISO_DURATION_SHAPE.fullmatch(slo.upper()):
+        # Only what is written as an ISO 8601 duration is said to be one.
+        freshness["format"] = "ISO8601"
+    if age is not None and age.total_seconds() % 3600 == 0:
+        freshness["maxAgeHours"] = int(age.total_seconds() // 3600)
+    return freshness, age
+
+
+def _levels_of_the_only_output(
+    output: Output, declarative: Dict[str, Any], left_out: List[Dict[str, str]]
+) -> Dict[str, Any]:
+    """``SLA.availability`` and ``SLA.freshness`` name no output, so they are written only for
+    a contract with one: then they say what that output's ``qos`` says."""
+    qos = output.expose.get("qos")
+    qos = qos if isinstance(qos, Mapping) else {}
+    sla: Dict[str, Any] = {}
+    if "availability" in qos:
+        sla["availability"] = {"target": qos["availability"]}
+    freshness, age = _declared_freshness(qos)
+    if freshness:
+        sla["freshness"] = freshness
+    stated = _in_largest_whole_unit(age) if age is not None else None
+    if stated:
+        definition = declarative.setdefault(
+            output.key,
+            {
+                "description": {"en": f"Service levels of the output {output.name}."},
+                "dimensions": [],
+            },
+        )
+        definition["dimensions"].append(
+            {
+                "dimension": "updateFrequency",
+                "objective": stated[0],
+                "unit": stated[1],
+                "description": f"Output {output.name}. From qos.freshnessSLO.",
+            }
+        )
+    # What is written here is not left out.
+    source = f"/exposes/{output.index}/qos"
+    written = {f"{source}/availability", f"{source}/freshnessSLO"}
+    left_out[:] = [entry for entry in left_out if entry["from"] not in written]
+    return sla
+
+
+def _in_largest_whole_unit(age: Any) -> Optional[Tuple[int, str]]:
+    """``age`` (a ``timedelta``) as ``(amount, unit)`` in the largest ODPS unit that states it
+    exactly."""
+    seconds = age.total_seconds()
+    for unit, size in (("hours", 3600), ("minutes", 60), ("seconds", 1)):
+        if seconds > 0 and seconds % size == 0:
+            return int(seconds // size), unit
+    return None
+
+
 def _leave_out_builds(contract: Mapping[str, Any], left_out: List[Dict[str, str]]) -> None:
     """What a build says about its runs is no service level of the product."""
     builds = contract.get("builds")
@@ -1564,16 +1638,23 @@ class OdpsProvider(BaseProvider):
         self, contract: Mapping[str, Any], left_out: List[Dict[str, str]]
     ) -> Dict[str, Any]:
         """The service levels the contract declares, and nothing it does not: for each output
-        the ``uptime`` of its ``qos.availability`` (:func:`~.statements.service_levels`), and
-        what ``metadata.sla`` holds, as written.
+        the ``uptime`` of its ``qos.availability`` (:func:`~.statements.service_levels`); for a
+        contract with one output also ``availability`` and ``freshness``
+        (:func:`_levels_of_the_only_output`); and what ``metadata.sla`` holds, as written.
 
-        No ``updateFrequency``: neither a build schedule nor ``qos.freshnessSLO`` states how
-        often the data is updated. Both are reported in ``left_out``.
+        A build schedule is no service level: it is reported in ``left_out``.
         """
-        declarative: Dict[str, Any] = service_levels(self._outputs(contract), left_out, _is_written)
+        outputs = self._outputs(contract)
+        declarative: Dict[str, Any] = service_levels(outputs, left_out, _is_written)
         _leave_out_builds(contract, left_out)
 
         sla: Dict[str, Any] = {}
+        if len(outputs) == 1:
+            sla = _levels_of_the_only_output(outputs[0], declarative, left_out)
+        else:
+            for entry in left_out:
+                if entry["from"].endswith("/qos/freshnessSLO"):
+                    entry["why"] = _NO_OUTPUT_NAMED
         metadata = contract.get("metadata")
         declared = metadata.get("sla") if isinstance(metadata, Mapping) else None
         if declared is not None and not isinstance(declared, Mapping):

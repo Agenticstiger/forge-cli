@@ -110,17 +110,63 @@ def test_a_build_schedule_is_no_service_level() -> None:
     assert "/builds/0/execution/trigger" in _left_out(contract)
 
 
-def test_a_declared_freshness_objective_is_no_service_level() -> None:
-    contract = _contract(freshnessSLO="PT24H")
-    assert "SLA" not in _product(contract)
-    assert "/exposes/0/qos/freshnessSLO" in _left_out(contract)
+def _two_outputs(**qos: Any) -> Dict[str, Any]:
+    contract = _contract(**qos)
+    second = copy.deepcopy(contract["exposes"][0])
+    second["exposeId"] = "renewals"
+    contract["exposes"].append(second)
+    return contract
 
 
-def test_no_update_frequency_beside_an_availability() -> None:
-    sla = _product(_scheduled(_contract(availability="99.5%", freshnessSLO="PT24H")))["SLA"]
+@pytest.mark.parametrize("version", ["4.1", "4.2"])
+def test_one_output_keeps_the_declared_freshness_objective(version: str) -> None:
+    contract = _scheduled(_contract(availability="99.5%", freshnessSLO="PT26H"))
+    sla = _product(contract, version)["SLA"]
+    assert sla["availability"] == {"target": "99.5%"}
+    assert sla["freshness"] == {"slo": "PT26H", "format": "ISO8601", "maxAgeHours": 26}
+    left_out = _left_out(contract, version)
+    assert "/exposes/0/qos/freshnessSLO" not in left_out
+    assert "/builds/0/execution/trigger" in left_out
+
+
+@pytest.mark.parametrize(
+    ("slo", "freshness"),
+    [
+        ("P1D", {"slo": "P1D", "format": "ISO8601", "maxAgeHours": 24}),
+        ("PT90M", {"slo": "PT90M", "format": "ISO8601"}),
+        ("26 hours", {"slo": "26 hours"}),
+        (24, {"slo": 24}),
+    ],
+)
+def test_max_age_hours_is_written_only_for_whole_hours(slo: Any, freshness: Dict[str, Any]) -> None:
+    contract = _scheduled(_contract(freshnessSLO=slo))
+    assert _product(contract)["SLA"]["freshness"] == freshness
+
+
+def test_an_availability_that_is_no_percentage_is_still_the_target() -> None:
+    contract = _contract(availability="high")
+    assert _product(contract)["SLA"] == {"availability": {"target": "high"}}
+    assert "/exposes/0/qos/availability" not in _left_out(contract)
+
+
+@pytest.mark.parametrize("version", ["4.1", "4.2"])
+def test_several_outputs_state_no_service_level_for_the_product(version: str) -> None:
+    contract = _two_outputs(availability="99.5%", freshnessSLO="PT26H")
+    sla = _product(contract, version)["SLA"]
     assert set(sla) == {"declarative"}
-    assert [d["dimension"] for d in sla["declarative"]["default"]["dimensions"]] == ["uptime"]
-    assert "updateFrequency" not in json.dumps(sla)
+    left_out = _left_out(contract, version)
+    for index in (0, 1):
+        assert "several outputs" in left_out[f"/exposes/{index}/qos/freshnessSLO"]
+
+
+def test_an_update_frequency_states_the_declared_objective_of_one_output() -> None:
+    sla = _product(_scheduled(_contract(freshnessSLO="PT26H")))["SLA"]
+    (dimension,) = sla["declarative"]["default"]["dimensions"]
+    assert (dimension["dimension"], dimension["objective"], dimension["unit"]) == (
+        "updateFrequency",
+        26,
+        "hours",
+    )
 
 
 def test_a_max_age_of_metadata_sla_is_no_update_frequency() -> None:
@@ -268,7 +314,7 @@ def test_each_output_has_its_own_quality_targets() -> None:
 
 
 def _write_contract(tmp_path: Path) -> Path:
-    contract = _scheduled(_contract(freshnessSLO="PT24H"))
+    contract = _scheduled(_two_outputs(freshnessSLO="PT24H"))
     contract["exposes"][0]["contract"]["dq"] = {
         "rules": [
             {

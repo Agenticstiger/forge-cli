@@ -110,9 +110,13 @@ def _changed(**changes: Any) -> Dict[str, Any]:
 
 
 def test_no_availability_window_is_claimed() -> None:
+    assert _product()["SLA"]["availability"] == {"target": "99.5%"}
+
+
+def test_the_declared_freshness_objective_is_the_max_age() -> None:
     sla = _product()["SLA"]
-    assert set(sla) == {"declarative"}
-    assert sla["declarative"]["default"]["dimensions"] == [
+    assert sla["freshness"] == {"slo": "PT26H", "format": "ISO8601", "maxAgeHours": 26}
+    assert sla["declarative"]["default"]["dimensions"][:1] == [
         {
             "dimension": "uptime",
             "objective": "99.5",

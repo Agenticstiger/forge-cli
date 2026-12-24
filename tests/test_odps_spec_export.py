@@ -548,6 +548,7 @@ def test_a_declared_availability_still_maps() -> None:
     contract = _fixture_contract()
     contract["exposes"][0]["qos"] = {"availability": "99.5%"}
     sla = _export(contract)["artifacts"]["product"]["SLA"]
+    assert "availability" not in sla  # the contract has several outputs
     assert sla["declarative"]["default"]["dimensions"] == [
         {
             "dimension": "uptime",

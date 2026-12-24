@@ -10,14 +10,14 @@
 
   Values that are no longer written:
 
-  - `SLA` dimension `updateFrequency`, from a build schedule, from `qos.freshnessSLO` or from
-    `metadata.sla.freshness.maxAgeHours`. A schedule says when a build is planned, and a
-    freshness objective limits the time since the last write. Neither says how often the data
-    is updated.
-  - `SLA.freshness` (`slo`, `format`, `schedule`, `maxAgeHours`), for the same reason. A
-    `freshness` block of `metadata.sla` is still written as it stands.
-  - `SLA.availability.target`, which stated the first output's availability for the whole
-    product. The `uptime` dimension of each output states it now.
+  - `SLA` dimension `updateFrequency` from a build schedule or from
+    `metadata.sla.freshness.maxAgeHours`. A schedule says when a build is planned, not how often
+    the data is updated.
+  - `SLA.freshness.schedule`, and a `maxAgeHours` worked out from a build schedule.
+  - `SLA.freshness` and `SLA.availability.target` for a contract with several outputs. They name
+    no output, and they stated the first one's values for the whole product. For a contract with
+    one output they stay, and `maxAgeHours` is its `qos.freshnessSLO`, as
+    [issue 1382](https://github.com/Agenticstiger/forge-cli/issues/1382) asked.
   - A quality objective that was rounded. A target of 99.5 percent was written as 100; it is
     now left out, because an objective is a whole number.
   - The objective 100 of a rule without a `threshold`, for every type but `completeness` and
@@ -61,8 +61,9 @@
 
 - A definition of `metadata.sla.declarative` named like an output's (`default`) is written
   beside it as `default-2`, not in place of it.
-- A consumer that reads `SLA.availability` or `SLA.freshness` from an exported ODPS document
-  finds neither. Read the dimensions under `SLA.declarative`.
+- A consumer that reads `SLA.availability` or `SLA.freshness` from the ODPS document of a
+  contract with several outputs finds neither. Read the dimensions under `SLA.declarative`, and
+  `qos.freshnessSLO` in the FLUID contract.
 - A contract imported from ODCS before this release can hold a `qos.latencyP95` or
   `qos.freshnessSLO` that came from `latency` or `frequency`. Check those values, and keep
   them only where you mean them.
