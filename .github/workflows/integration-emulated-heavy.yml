@@ -12,7 +12,8 @@
 #     own job (`lakekeeper-integration`).
 #   • Confluent schema registry: `fluid generate iac --provider confluent`
 #     applied by OpenTofu to cp-schema-registry on a KRaft Kafka, and
-#     `fluid apply --provider kafka` creating topics on the same broker.
+#     `fluid apply --provider kafka` creating topics on the same broker,
+#     and `fluid profile` reading ranges of topics from it.
 #     Keyless, in its own job (`confluent-schema-registry`).
 #
 # WHY THIS LANE RUNS WEEKLY, NOT ON A LABEL AND NOT PER MERGE
@@ -740,14 +741,16 @@ jobs:
           }
 
       # The broker's own tools, run in its container, read what `fluid apply --provider kafka`
-      # created (tests/integration/test_kafka_topic_live.py): no Kafka client is installed.
+      # created (tests/integration/test_kafka_topic_live.py). `fluid profile` reads topics of the
+      # same broker with the client of the `kafka` extra, which `dev` installs
+      # (tests/integration/test_profile_kafka_live.py); its tests of an account over TLS skip here.
       - name: Run the Confluent schema registry and Kafka topic live tests
         timeout-minutes: 20
         env:
           FLUID_SR_LIVE_ENDPOINT: http://localhost:8081
           FLUID_KAFKA_LIVE_BOOTSTRAP: 127.0.0.1:29092
           FLUID_KAFKA_LIVE_CONTAINER: ${{ env.SR_KAFKA }}
-        run: python -m pytest -v -m emulated_heavy tests/integration/test_confluent_schema_registry_live.py tests/integration/test_kafka_topic_live.py --junitxml=confluent-sr.xml
+        run: python -m pytest -v -m emulated_heavy tests/integration/test_confluent_schema_registry_live.py tests/integration/test_kafka_topic_live.py tests/integration/test_profile_kafka_live.py --junitxml=confluent-sr.xml
 
       # pytest exits 0 on an all-skipped run. This does not.
       - name: Assert the lane actually exercised the registry
@@ -755,7 +758,8 @@ jobs:
         run: |
           python scripts/ci/assert_lane_coverage.py confluent-sr.xml \
             --require "Confluent schema registry=tests/integration/test_confluent_schema_registry_live.py" \
-            --require "Kafka topics=tests/integration/test_kafka_topic_live.py"
+            --require "Kafka topics=tests/integration/test_kafka_topic_live.py" \
+            --require "Kafka topic profiles=tests/integration/test_profile_kafka_live.py"
 
       - name: Collect container logs on failure
         if: failure()

@@ -47,6 +47,7 @@ parse error) is reported by its class alone.
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 import uuid
 import weakref
@@ -57,7 +58,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import unquote, urlparse
 
-from fluid_build.profiler import holding
+from fluid_build.profiler import _kafka_range, holding
+from fluid_build.profiler._kafka_range import is_topic_source, topic_of
 
 __all__ = [
     "DATABASE_SCHEMES",
@@ -71,6 +73,7 @@ __all__ = [
     "local_file",
     "midnight_utc",
     "read_columns",
+    "topic_of",
 ]
 
 #: The file suffixes ``--source`` reads, and the reader each one takes.
@@ -123,12 +126,16 @@ class SourceColumns:
     owners: Optional[holding.Owners] = field(default=None, repr=False, compare=False)
 
 
+_KAFKA_LOGIN = re.compile(r"kafka\s*:.*@.*", re.IGNORECASE | re.DOTALL)
+
+
 def _scheme(source: str) -> str:
     return source.split("://", 1)[0].lower() if "://" in source else ""
 
 
 def describe_source(source: str) -> str:
-    """*source* as it may be shown: a database URI with its password masked.
+    """*source* as it may be shown: a database URI with its password masked, and a Kafka
+    source only when it is a topic's name.
 
     A URI after a leading ``<name>=`` is masked too, so a ``--source`` paired with an
     exposeId, or with a mistyped one, never shows its password. A URI's own ``=`` (its
@@ -138,14 +145,22 @@ def describe_source(source: str) -> str:
         from fluid_build.cli.discover._jdbc_introspect import _masked_uri
 
         return _masked_uri(source)
+    topic = _kafka_range.masked(source)
+    if topic is not None:
+        return topic
     head, sep, rest = source.partition("=")
-    if sep and "://" not in head and "://" in rest:
+    if sep and "://" not in head and ("://" in rest or is_topic_source(rest)):
         return f"{head}={describe_source(rest)}"
+    if "@" in source:
+        # a misspelled topic source (a space, a second "=") may still hold a login
+        return _KAFKA_LOGIN.sub("kafka:<not a topic name>", source)
     return source
 
 
 def local_file(source: str, *, cwd: Optional[Path] = None) -> Optional[Path]:
     """The local file *source* reads (a file, or a sqlite database), or ``None``."""
+    if is_topic_source(source):
+        return None
     scheme = _scheme(source)
     here = cwd or Path.cwd()
     if scheme == "sqlite":
@@ -193,6 +208,7 @@ def read_columns(
     cwd: Optional[Path] = None,
     scales: Optional[Mapping[str, int]] = None,
     hold: bool = True,
+    offsets: Optional[str] = None,
 ) -> SourceColumns:
     """Read every record of the table *source* names, keeping *columns*.
 
@@ -204,12 +220,19 @@ def read_columns(
     against *cwd* (default: the process's working directory).
 
     *scales* gives the scale some columns' types state (``decimal(10,2)`` is 2, an
-    integer type 0). A JSON-lines file takes the numbers of such a column at that scale
-    and refuses one with a fraction digit past it; any other source holds its values
-    already typed and ignores it.
+    integer type 0). A JSON-lines file and a Kafka topic take the numbers of such a column
+    at that scale and refuse one with a fraction digit past it; any other source holds its
+    values already typed and ignores it.
+
+    *offsets* gives the range of each partition of a Kafka topic (:mod:`._kafka_range`), and
+    is refused for any other source. A caller that gives none reads no topic.
     """
     if not columns:
         raise SourceError("no column to read")
+    if is_topic_source(source):
+        return _read_topic(source, columns, offsets, scales or {})
+    if offsets is not None:
+        raise SourceError("--offsets names records of a kafka:<topic> --source")
     scheme = _scheme(source)
     if scheme in DATABASE_SCHEMES:
         if not table:
@@ -233,6 +256,19 @@ def read_columns(
     if kind == "ndjson":
         return _read_ndjson(path, columns, scales or {})
     return _read_file_with_duckdb(path, kind, columns, hold=hold)
+
+
+def _read_topic(
+    source: str, columns: Sequence[str], offsets: Optional[str], scales: Mapping[str, int]
+) -> SourceColumns:
+    if offsets is None:
+        raise SourceError(
+            f"--source {describe_source(source)} is a Kafka topic: only fluid profile reads "
+            "one, with --offsets; write its records to a Parquet file and give that"
+        )
+    from fluid_build.profiler import _kafka_source
+
+    return _kafka_source.read_topic(source, columns, offsets, scales)
 
 
 def _local_path(source: str, cwd: Path) -> Path:
@@ -383,19 +419,19 @@ def _is_too_long(value: Any) -> bool:
     return False
 
 
-def _held(item: Any, scale: Optional[int], path: Path, number: int, name: str) -> Any:
+def _held(item: Any, scale: Optional[int], where: str, name: str) -> Any:
     """The value of one cell, held at its column's *scale* when the type states one.
 
     Refuses a number too long to write out, and one with a fraction digit past the scale,
-    naming the column and the line and never the value.
+    naming the column and the record's place and never the value.
     """
-    where = f"{path} line {number}: column {name!r} holds a number"
     held = item if scale is None else _at_scale(item, scale)
     if _is_too_long(held):
-        raise SourceError(f"{where} too long to read")
+        raise SourceError(f"{where}: column {name!r} holds a number too long to read")
     if held is _PAST_SCALE:
         raise SourceError(
-            f"{where} with more fraction digits than the scale of {scale} its type states"
+            f"{where}: column {name!r} holds a number with more fraction digits than the scale of "
+            f"{scale} its type states"
         )
     return held
 
@@ -413,12 +449,8 @@ def _read_ndjson(path: Path, columns: Sequence[str], scales: Mapping[str, int]) 
             for number, line in enumerate(handle, start=1):
                 if not line.strip():
                     continue
-                record = _json_line(line, path, number)
-                row = {unicodedata.normalize("NFC", str(key)): item for key, item in record.items()}
-                for name in columns:
-                    if name not in row:
-                        raise SourceError(f"column {name!r} is absent from {path} line {number}")
-                    item = _held(_wire(row[name]), stated.get(name), path, number, name)
+                cells = _json_cells(line, columns, stated, f"{path} line {number}")
+                for name, item in zip(columns, cells, strict=True):
                     values[name].append(item)
                 rows += 1
     except UnicodeDecodeError:
@@ -428,25 +460,43 @@ def _read_ndjson(path: Path, columns: Sequence[str], scales: Mapping[str, int]) 
     return SourceColumns(description=str(path), row_count=rows, values=values)
 
 
-def _json_line(line: str, path: Path, number: int) -> Mapping[str, Any]:
+def _json_cells(
+    text: str, columns: Sequence[str], scales: Mapping[str, int], where: str
+) -> List[Any]:
+    """The cells of *columns* in the JSON object *text* holds, each at its scale in *scales*.
+
+    One record of a JSON-lines file and of a Kafka topic are read here alike. *where* names the
+    record in a refusal (a file and a line, a topic and an offset); no value is ever repeated.
+    """
+    record = _json_object(text, where)
+    row = {unicodedata.normalize("NFC", str(key)): item for key, item in record.items()}
+    cells: List[Any] = []
+    for name in columns:
+        if name not in row:
+            raise SourceError(f"column {name!r} is absent from {where}")
+        cells.append(_held(_wire(row[name]), scales.get(name), where, name))
+    return cells
+
+
+def _json_object(line: str, where: str) -> Mapping[str, Any]:
     try:
         record = json.loads(line, parse_float=_exact_number, parse_constant=_refuse_constant)
     except _NotFinite:
         raise SourceError(
-            f"{path} line {number} carries a number that is not a finite number: "
+            f"{where} carries a number that is not a finite number: "
             "write a number as digits, with a decimal point or an exponent if it needs one"
         ) from None
     except _TooLong:
-        raise SourceError(f"{path} line {number} holds a number too long to read") from None
+        raise SourceError(f"{where} holds a number too long to read") from None
     except json.JSONDecodeError as exc:
-        raise SourceError(f"{path} line {number} is not JSON: {exc.msg}") from None
+        raise SourceError(f"{where} is not JSON: {exc.msg}") from None
     except RecursionError:
-        raise SourceError(f"{path} line {number} nests too deeply to read") from None
+        raise SourceError(f"{where} nests too deeply to read") from None
     except ValueError:
         # Python refuses an integer of more than 4300 digits (CVE-2020-10735).
-        raise SourceError(f"{path} line {number} holds an integer too long to read") from None
+        raise SourceError(f"{where} holds an integer too long to read") from None
     if not isinstance(record, dict):
-        raise SourceError(f"{path} line {number} is a JSON {type(record).__name__}, not an object")
+        raise SourceError(f"{where} is a JSON {type(record).__name__}, not an object")
     return record
 
 

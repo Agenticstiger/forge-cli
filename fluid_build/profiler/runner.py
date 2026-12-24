@@ -308,11 +308,13 @@ PartlyNamedStatistic = Tuple[str, str, Optional[str], Optional[str], int, int]
 
 @dataclass(frozen=True)
 class ExposeSource:
-    """One expose a profile reads, and where its records live (``--source``, ``--table``)."""
+    """One expose a profile reads, and where its records live (``--source``, ``--table``, and
+    the ``--offsets`` of a Kafka topic)."""
 
     expose_id: str
     source: str
     table: Optional[str] = None
+    offsets: Optional[str] = None
 
 
 _PendingPerturbation = perturbed.Pending
@@ -387,6 +389,8 @@ class TableResult:
     perturbed: Tuple[Tuple[str, Fraction], ...] = ()
     #: What the release of an expose that opts in keeps until its table is formed whole.
     pending: Optional[_PendingPerturbation] = field(default=None, repr=False, compare=False)
+    #: How many records were read. Never part of the document, and never shown.
+    records: int = field(default=0, repr=False, compare=False)
 
 
 #: The bins a parent's number of children is counted in: 0, 1, 2, 3 to 4, 5 to 9, 10 to 19,
@@ -1916,6 +1920,7 @@ def _profile_once(
                                 table=exposed.table,
                                 cwd=cwd,
                                 scales=column_scales(contract, exposed.expose_id),
+                                offsets=exposed.offsets,
                             ),
                             plan.expose_id,
                             extra,
@@ -2546,6 +2551,7 @@ class _RecordedReads(_ReadsFrom):
                     table=exposed.table,
                     cwd=cwd,
                     scales=column_scales(self.contract, exposed.expose_id),
+                    offsets=exposed.offsets,
                 )
                 self.records[exposed.expose_id] = have
             found.append(_only(have, asked))
@@ -2616,6 +2622,7 @@ class _ExactReads(_ReadsFrom):
                 table=exposed.table,
                 cwd=cwd,
                 scales=column_scales(self.contract, exposed.expose_id),
+                offsets=exposed.offsets,
             )
             self.names[exposed.expose_id] = list(asked)
             found.append(_only(self.records[exposed.expose_id], asked))
@@ -5173,6 +5180,7 @@ def _profile_table(
         left_out=tuple(left_out),
         rounded_extremes=tuple(rounded),
         pending=perturbed.pending(perturbation, plan.expose_id, read, means),
+        records=read.row_count,
     )
 
 

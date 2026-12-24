@@ -30,6 +30,7 @@ __all__ = [
     "DEFAULT_PORTS",
     "bucket_url",
     "database_identity",
+    "is_google",
     "location_parts",
     "object_identity",
     "split_identifier",
@@ -53,6 +54,11 @@ MAX_HOST = 253
 MAX_LABEL = 63
 _GCS_PATH_HOSTS = frozenset({"storage.googleapis.com", "storage.cloud.google.com"})
 _GCS_BUCKET_HOST = re.compile(r"(.+)\.storage\.googleapis\.com")
+
+
+def is_google(platform: Any) -> bool:
+    """Whether a binding's *platform* is Google Cloud, by any of its names."""
+    return str(platform or "").lower() in _GCS_PLATFORMS
 
 
 def _is_label(text: str) -> bool:
@@ -238,7 +244,7 @@ def bucket_url(location: Mapping[str, Any], platform: Any) -> Optional[str]:
     )
     if "://" in key:
         return None
-    scheme = "gs" if str(platform or "").lower() in _GCS_PLATFORMS else "s3"
+    scheme = "gs" if is_google(platform) else "s3"
     return f"{scheme}://{bucket}/{key}"
 
 

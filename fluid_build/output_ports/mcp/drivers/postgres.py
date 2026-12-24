@@ -12,7 +12,8 @@ Phase-1 identity model:
 
 * Connection params resolved from env vars
   (``POSTGRES_HOST``, ``POSTGRES_PORT``, ``POSTGRES_DATABASE``,
-  ``POSTGRES_USER``, ``POSTGRES_PASSWORD``, ``POSTGRES_SSLMODE``)
+  ``POSTGRES_USER``, ``POSTGRES_PASSWORD``, ``POSTGRES_SSLMODE``;
+  libpq's ``PGCONNECT_TIMEOUT`` for the connect timeout, 10 seconds without it)
   OR an explicit ``connection_options`` mapping for in-process tests.
 * Server-side row-level security policies (``CREATE POLICY``) remain
   the operator's responsibility — the gateway only enforces what the
@@ -39,12 +40,15 @@ import contextlib
 import logging
 import os
 import re
+import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.providers._sql_safety import validate_ident
+from fluid_build.util.network import DEFAULT_CONNECT_TIMEOUT
 
+from .._circuit import engine_work
 from ..query_compiler import declares_row_filters
 from .base import (
     DriverDescriptor,
@@ -135,6 +139,10 @@ class PostgresDriver(EngineDriver):
         self._table = validate_ident(str(table))
         self._fully_qualified = f'"{self._schema}"."{self._table}"'
         self._connection = None  # lazy
+        # One request at a time on the shared connection: psycopg nests a transaction begun
+        # inside another and fails both when they do not end in the reverse order. It also
+        # guards ``_connection``, so a closed one is replaced once.
+        self._request = threading.Lock()
 
     # ------------------------------------------------------------------
     # EngineDriver surface
@@ -163,7 +171,6 @@ class PostgresDriver(EngineDriver):
         params: Sequence[Any] = (),
         timeout_seconds: Optional[float] = None,
     ) -> QueryResult:
-        connection = self._get_connection()
         # The compiler uses fully-qualified table reference baked into
         # the SQL string; psycopg does the parameter-binding for the
         # caller's filter/limit values.
@@ -178,7 +185,7 @@ class PostgresDriver(EngineDriver):
         # read-only flag nor a SET LOCAL lasts past one statement. Inside the transaction
         # both hold, and a session setting the statement changes is undone with it, so no
         # caller's statement runs under state another caller left on the connection.
-        with connection.transaction(force_rollback=True), connection.cursor() as cursor:
+        with self._one_request() as cursor:
             cursor.execute("SET TRANSACTION READ ONLY")
             # The statement was checked as standard SQL, where a backslash in '...' is
             # text. A server or role may default standard_conforming_strings to off, and
@@ -203,8 +210,7 @@ class PostgresDriver(EngineDriver):
     def health_check(self) -> Dict[str, Any]:
         started = time.monotonic()
         try:
-            connection = self._get_connection()
-            with connection.cursor() as cursor:
+            with self._request, self._get_connection().cursor() as cursor:
                 cursor.execute("SELECT 1")
                 cursor.fetchall()
         except Exception as exc:  # noqa: BLE001
@@ -252,6 +258,10 @@ class PostgresDriver(EngineDriver):
         sslmode = os.environ.get("POSTGRES_SSLMODE")
         if sslmode and "sslmode" not in opts:
             opts["sslmode"] = sslmode
+        if "PGCONNECT_TIMEOUT" not in os.environ:
+            # Requests connect one after another. At psycopg's own 130 seconds a host that
+            # answers nothing would never fail often enough to open the breaker.
+            opts.setdefault("connect_timeout", DEFAULT_CONNECT_TIMEOUT)
         # Drop any None values — psycopg complains about them.
         return {k: v for k, v in opts.items() if v is not None}
 
@@ -270,9 +280,21 @@ class PostgresDriver(EngineDriver):
             tuple(sorted((str(k), repr(v)) for k, v in opts.items())),
         )
 
+    @contextlib.contextmanager
+    def _one_request(self) -> Iterator[Any]:
+        """A cursor in a transaction of its own, with the connection held for this request."""
+        with self._request:
+            with engine_work():
+                connection = self._get_connection()
+            with connection.transaction(force_rollback=True), connection.cursor() as cursor:
+                yield cursor
+
     def _get_connection(self):
-        if self._connection is not None:
+        """The open connection, made anew when the last one was lost: psycopg closes a
+        connection the server dropped, and never opens it again. Called under ``_request``."""
+        if self._connection is not None and not self._connection.closed:
             return self._connection
+        self._connection = None
         try:
             import psycopg  # type: ignore[import-not-found]
         except ImportError as exc:  # pragma: no cover - depends on optional dep

@@ -38,7 +38,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, List, Mapping, Optional
+from typing import Any, AsyncIterator, Callable, Dict, List, Mapping, Optional
 
 import yaml
 
@@ -158,6 +158,7 @@ from ._circuit import (  # noqa: E402,F401
     DEFAULT_CIRCUIT_THRESHOLD,
     DEFAULT_CIRCUIT_WINDOW_SECONDS,
     _CircuitBreaker,
+    is_engine_failure,
 )
 
 
@@ -741,16 +742,7 @@ class OutputPortMcpServer:
                                 ),
                             }
                         )
-                    self.state._circuit.record_success()
                     return response
-                except Exception:
-                    tripped = self.state._circuit.record_failure()
-                    if tripped:
-                        self.state.logger.warning(
-                            "output_port_circuit_tripped: cooling down for %.1fs",
-                            self.state._circuit.cooldown_seconds,
-                        )
-                    raise
                 finally:
                     self.state._in_flight = max(0, self.state._in_flight - 1)
 
@@ -1135,9 +1127,21 @@ class OutputPortMcpServer:
             )
 
         loop = asyncio.get_running_loop()
+        engine_failed = False
+
+        def judged(call: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
+            # In the worker thread: asyncio hands a TimeoutError on as a new object, which no
+            # longer carries the engine's mark.
+            nonlocal engine_failed
+            try:
+                return call()
+            except Exception as exc:
+                engine_failed = is_engine_failure(exc)
+                raise
+
         try:
             if name == "describe":
-                payload = await loop.run_in_executor(None, self._tool_describe)
+                payload = await loop.run_in_executor(None, judged, self._tool_describe)
             elif name == "sample":
                 # functools.partial threads the per-request
                 # caller_attributes kwarg through run_in_executor (which
@@ -1145,6 +1149,7 @@ class OutputPortMcpServer:
                 # resolves against THIS client's identity.
                 payload = await loop.run_in_executor(
                     None,
+                    judged,
                     functools.partial(
                         self._tool_sample, arguments, caller_attributes=caller_attributes
                     ),
@@ -1152,6 +1157,7 @@ class OutputPortMcpServer:
             elif name == "query":
                 payload = await loop.run_in_executor(
                     None,
+                    judged,
                     functools.partial(
                         self._tool_query, arguments, caller_attributes=caller_attributes
                     ),
@@ -1159,6 +1165,7 @@ class OutputPortMcpServer:
             elif name == "query_sql":
                 payload = await loop.run_in_executor(
                     None,
+                    judged,
                     functools.partial(
                         self._tool_query_sql, arguments, caller_attributes=caller_attributes
                     ),
@@ -1186,6 +1193,11 @@ class OutputPortMcpServer:
             # it leaks nothing — and surfacing it VERBATIM lets the agent
             # self-correct its next call instead of looping blindly
             # against an opaque "see audit trail".
+            if engine_failed and self.state._circuit.record_failure():
+                self.state.logger.warning(
+                    "output_port_circuit_tripped: cooling down for %.1fs",
+                    self.state._circuit.cooldown_seconds,
+                )
             is_validation_error = isinstance(exc, QueryValidationError)
             full_message = _annotate_engine_error(exc, expose=self.state.expose)
             self.state.logger.warning(
@@ -1234,6 +1246,8 @@ class OutputPortMcpServer:
                     ),
                 }
             )
+        if name != "describe":  # it reads the contract, so it says nothing about the engine
+            self.state._circuit.record_success()
         return [TextContent(type="text", text=json.dumps(payload, indent=2, default=str))]
 
     # ---- Per-tool implementations -----------------------------------

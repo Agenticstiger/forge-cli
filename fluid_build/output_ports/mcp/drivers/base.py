@@ -23,6 +23,7 @@ unknown combinations raise :class:`UnsupportedBindingError`.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import time
@@ -51,6 +52,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 # enforces ``policy.authz.rowFilters`` on EVERY read path: ``sample`` here, plus
 # ``query`` / ``query_sql`` at compile time. The refusals are re-exported from this
 # module so ``from ...drivers.base import RowFilterIdentityMissing`` keeps working.
+from .._circuit import engine_work
 from ..query_compiler import (
     ROW_FILTER_ALIAS,
     ColumnType,
@@ -467,7 +469,10 @@ class EngineDriver(ABC):
             # The predicate is the contract's own literal SQL, its columns qualified
             # with ROW_FILTER_ALIAS; it binds no parameter.
             source = f"{source} AS {ROW_FILTER_ALIAS} WHERE {predicate}"
-        result = self.execute(sql=f"SELECT * FROM {source} LIMIT {limit}", params=())
+        # Without a row filter nothing in the statement is the caller's but a checked limit. A
+        # filter is its principal's: one the engine refuses fails that caller's reads alone.
+        with engine_work() if predicate is None else contextlib.nullcontext():
+            result = self.execute(sql=f"SELECT * FROM {source} LIMIT {limit}", params=())
         kept = declared_result_columns(self.expose, result.columns, descriptor.dialect)
         declared_rows = [{column: row[column] for column in kept} for row in result.rows]
         visible_columns, rows = self.project(declared_rows, columns=kept)

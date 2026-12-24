@@ -411,6 +411,10 @@ _SIGN_IN_ONLY = (
     "read by the sign-in code of `fluid auth` and `fluid ship --sign`, which the apply path only "
     "imports (to check a release signature it never asks for a token); a scheduled run is not CI"
 )
+_PROFILES_A_TOPIC = (
+    "read by `fluid profile` of a Kafka topic, which the apply path only imports; a worker whose "
+    "apply signs in to a Kafka cluster names it in FLUID_DAG_ENV_PASSTHROUGH"
+)
 
 NOT_PASSED = {
     "_ARGCOMPLETE": "set by the shell's tab completion, which a scheduled DAG task never is",
@@ -436,6 +440,12 @@ NOT_PASSED = {
     "JENKINS_URL": (
         "only tags a Command Center run report as a Jenkins run; a scheduled run is not one"
     ),
+    "KAFKA_CLIENT_CERT": _PROFILES_A_TOPIC,
+    "KAFKA_CLIENT_KEY": _PROFILES_A_TOPIC,
+    "KAFKA_ENABLE_TLS": _PROFILES_A_TOPIC,
+    "KAFKA_SASL_MECHANISM": _PROFILES_A_TOPIC,
+    "KAFKA_SASL_PASSWORD": _PROFILES_A_TOPIC,
+    "KAFKA_SASL_USERNAME": _PROFILES_A_TOPIC,
     "ProgramData": "the Windows system config directory; the DAG task runs under bash",
     "PRODUCTION": "only chooses a --safe-mode tip in the CLI banner",
     "SOURCE_DATE_EPOCH": "tar mtimes for `fluid bundle`, which a scheduled apply never runs",
