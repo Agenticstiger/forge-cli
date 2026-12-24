@@ -1918,33 +1918,25 @@ class TestRunMarketDiscovery:
 
 
 class TestRun:
-    def test_run_no_event_loop(self):
+    def test_run_where_no_event_loop_was_set(self):
+        """``get_event_loop`` raises there: always on Python 3.14, and on the older ones once
+        ``set_event_loop(None)`` was called, as ``asyncio.run`` leaves a thread behind."""
+        asyncio.set_event_loop(None)
         args = _make_test_args(catalogs="google_cloud_data_catalog")
-        logger = logging.getLogger("test")
-        with _patch("fluid_build.cli.market.asyncio.get_event_loop") as mock_loop:
-            mock_loop.return_value.is_running.return_value = False
-            with _patch("fluid_build.cli.market.asyncio.run", return_value=0) as mock_run:
-                result = run(args, logger)
-        assert result == 0
-        mock_run.assert_called_once()
+        with _patch("fluid_build.cli.market.run_market_discovery", new=_AsyncMock(return_value=0)):
+            assert run(args, logging.getLogger("test")) == 0
 
     def test_run_keyboard_interrupt(self):
         args = _make_test_args()
-        logger = logging.getLogger("test")
-        with _patch("fluid_build.cli.market.asyncio.get_event_loop") as mock_loop:
-            mock_loop.return_value.is_running.return_value = False
-            with _patch("fluid_build.cli.market.asyncio.run", side_effect=KeyboardInterrupt):
-                result = run(args, logger)
-        assert result == 130
+        interrupted = _AsyncMock(side_effect=KeyboardInterrupt)
+        with _patch("fluid_build.cli.market.run_market_discovery", new=interrupted):
+            assert run(args, logging.getLogger("test")) == 130
 
     def test_run_with_running_event_loop(self):
         args = _make_test_args(catalogs="google_cloud_data_catalog")
-        logger = logging.getLogger("test")
-        with _patch("fluid_build.cli.market.asyncio.get_event_loop") as mock_loop:
-            mock_loop.return_value.is_running.return_value = True
-            with _patch(
-                "fluid_build.cli.market.run_market_discovery", new_callable=_AsyncMock
-            ) as mock_rmd:
-                mock_rmd.return_value = 0
-                result = run(args, logger)
-        assert result == 0
+
+        async def caller() -> int:
+            return run(args, logging.getLogger("test"))
+
+        with _patch("fluid_build.cli.market.run_market_discovery", new=_AsyncMock(return_value=7)):
+            assert asyncio.run(caller()) == 7
