@@ -43,9 +43,9 @@ the contract runs.
 
 ### Which modes are destructive
 
-`replace` and `replace-and-build`. Both require `--allow-data-loss` unless
-the environment is `dev` **and** the target is provably empty. An unknown
-row count is treated as populated (fail-safe).
+`replace` and `replace-and-build`. Both require `--allow-data-loss` in every
+environment. The gate would let an empty target in `dev` pass, but `fluid apply`
+does not count the target's rows, and an unknown count is treated as populated.
 
 ```
 $ fluid apply contract.fluid.yaml --mode replace --yes
@@ -67,12 +67,12 @@ The engine is resolved per provider — there is no user-facing switch.
 Three mode behaviours differ by engine. Know them before you plan a
 destructive change:
 
-**1. No pre-replace snapshot on the OpenTofu engine.** The native path
-plans a pre-flight zero-copy snapshot (`<target>__backup_<ts>`) and records
-it in `.fluid/rollback-state.json` so `fluid rollback` can restore it.
-`tofu` has no CTAS/CLONE step, so on every cloud provider **no backup table
-is created and `fluid rollback` has no restore point**. The data-loss gate
-says so explicitly, and so does the `--allow-data-loss` override warning.
+**1. No pre-replace snapshot.** `tofu` has no CTAS/CLONE step, so on every
+cloud provider **no backup table is created and `fluid rollback` has no
+restore point**. The data-loss gate says so explicitly, and so does the
+`--allow-data-loss` override warning. The local provider takes no snapshot
+either, although the gate's message for it still names one. `fluid rollback`
+restores only what an earlier release recorded in `.fluid/rollback-state.json`.
 Back the target up yourself first if you need one.
 
 **2. Column changes are not reconciled by `tofu`.** The Snowflake emitter
@@ -406,5 +406,5 @@ legacy three-parameter hooks are called unchanged. See
 
 * `fluid plan` — generates the reviewable, digest-bound `plan.json`.
 * `fluid verify --strict` — gates the live object against the contract.
-* `fluid rollback --list` — lists restore points (native engine only).
+* `fluid rollback --list` — lists the restore points that an earlier release recorded.
 * `docs/HOW_IT_WORKS.md` — the 11-stage pipeline this command is stage 7 of.

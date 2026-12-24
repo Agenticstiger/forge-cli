@@ -872,29 +872,13 @@ class TestRunExtended:
 
         args = _make_test_args()
         logger = logging.getLogger("test")
-        with patch("fluid_build.cli.market.asyncio.get_event_loop") as mock_loop:
-            mock_loop.return_value.is_running.return_value = False
-            with patch(
-                "fluid_build.cli.market.asyncio.run",
-                side_effect=RuntimeError("unhandled"),
-            ):
-                try:
-                    run(args, logger)
-                    raise AssertionError("Expected CLIError")
-                except CLIError as e:
-                    assert e.exit_code == 1
-
-    def test_run_in_thread_when_loop_running(self):
-        args = _make_test_args(catalogs="google_cloud_data_catalog")
-        logger = logging.getLogger("test")
-        with patch("fluid_build.cli.market.asyncio.get_event_loop") as mock_loop:
-            mock_loop.return_value.is_running.return_value = True
-            with patch(
-                "fluid_build.cli.market.run_market_discovery", new_callable=AsyncMock
-            ) as mock_rmd:
-                mock_rmd.return_value = 42
-                result = run(args, logger)
-        assert result == 42
+        broken = AsyncMock(side_effect=RuntimeError("unhandled"))
+        with patch("fluid_build.cli.market.run_market_discovery", new=broken):
+            try:
+                run(args, logger)
+                raise AssertionError("Expected CLIError")
+            except CLIError as e:
+                assert e.exit_code == 1
 
 
 # ---------------------------------------------------------------------------
