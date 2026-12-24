@@ -13,6 +13,7 @@ link on the way that leads outside the project is refused before anything is wri
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import logging
 import os
@@ -334,7 +335,41 @@ def test_diff_leaves_a_named_pipe_at_the_module_s_name_alone(
     report = _diff_state.check_state_drift(_contract(S3_ONLY), _diff_args(contract), LOG)
 
     assert report.status == "error" and "not a regular file" in report.detail
+    assert "the module was not written" in report.detail
     assert stat.S_ISFIFO(os.lstat(workdir / "main.tf.json").st_mode) and tofu.calls == []
+
+
+def test_diff_leaves_a_folder_at_the_module_s_name_alone(
+    garden, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _shed = garden
+    contract = _write(root, _contract(S3_ONLY))
+    module = _applied_workdir(root) / "main.tf.json"
+    module.mkdir()
+    (module / "notes.txt").write_text(_KEPT)
+    tofu = _Tofu(monkeypatch, doc=_plan_doc(tagged=False))
+
+    report = _diff_state.check_state_drift(_contract(S3_ONLY), _diff_args(contract), LOG)
+
+    assert report.status == "error" and tofu.calls == []
+    assert "the module was not written" in report.detail and "main.tf.json" in report.detail
+    assert os.strerror(errno.EISDIR) in report.detail
+    assert (module / "notes.txt").read_text() == _KEPT
+
+
+def test_a_folder_at_the_plan_s_name_does_not_hide_the_first_error(
+    garden, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _shed = garden
+    contract = _write(root, _contract(S3_ONLY))
+    workdir = _applied_workdir(root)
+    (workdir / "main.tf.json").mkdir()
+    (workdir / _diff_state.PLAN_FILE).mkdir()
+    _Tofu(monkeypatch, doc=_plan_doc(tagged=False))
+
+    report = _diff_state.check_state_drift(_contract(S3_ONLY), _diff_args(contract), LOG)
+
+    assert report.status == "error" and "the module was not written" in report.detail
 
 
 def test_diff_puts_back_the_module_it_found(garden, monkeypatch: pytest.MonkeyPatch) -> None:
