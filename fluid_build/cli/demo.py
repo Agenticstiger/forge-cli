@@ -262,7 +262,7 @@ def run(args: Any, logger: logging.Logger) -> int:
     """
     from fluid_build._errors import FluidUserError
     from fluid_build.cli._common import CLIError
-    from fluid_build.cli._init_modes import _cd_target, _product_dir, _shown
+    from fluid_build.cli._init_modes import _cd_target, _holds_files, _product_dir, _shown
     from fluid_build.util.contract import slugify_identifier
 
     # The folder demo_mode makes: "My Demo" is written to my-demo, and every message and
@@ -287,7 +287,7 @@ def run(args: Any, logger: logging.Logger) -> int:
         return 1
 
     # Refuse to clobber an existing non-empty directory — mirrors demo_mode.
-    if target.exists() and any(target.iterdir()):
+    if _holds_files(target):
         if RICH_AVAILABLE and _console is not None:
             _console.print(
                 f"\n[yellow]A directory called [bold]{shown}[/bold] already exists "

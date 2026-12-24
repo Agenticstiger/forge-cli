@@ -3229,7 +3229,7 @@ def test_i34_an_interrupt_halfway_takes_the_split_back_and_goes_on(
 
     assert digest(tmp_path) == before
     if interrupt is KeyboardInterrupt:
-        assert split(pair.split_contract) == 1  # 'Operation cancelled by user'
+        assert split(pair.split_contract) == 130  # 'Operation cancelled by user'
         assert digest(tmp_path) == before
 
 

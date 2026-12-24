@@ -25,6 +25,7 @@ from typing import Iterator
 
 import pytest
 
+from fluid_build import _schema_versions
 from fluid_build.schema_manager import FluidSchemaManager
 
 LOG = logging.getLogger("test.contract_builders_declare_stable_schema")
@@ -38,6 +39,7 @@ PINNED = "0.7.4"
 def pinned(monkeypatch: pytest.MonkeyPatch) -> str:
     assert PINNED in FluidSchemaManager.BUNDLED_VERSIONS
     monkeypatch.setattr(FluidSchemaManager, "latest_bundled_version", classmethod(lambda c: PINNED))
+    monkeypatch.setattr(_schema_versions, "latest_bundled_version", lambda: PINNED)
     return PINNED
 
 
@@ -69,6 +71,14 @@ def test_fluid_product_new(pinned: str, tmp_path: pathlib.Path) -> None:
     assert list(written)[:3] == ["fluidVersion", "kind", "id"]
     assert written["id"] == "gold.orders_v1"
     assert "fluidVersion" not in SAMPLE and SAMPLE["id"] == "gold.customer360_v1"  # untouched
+
+
+def test_fluid_product_new_writes_a_contract_that_validates(tmp_path: pathlib.Path) -> None:
+    from fluid_build.cli import main
+
+    assert main(["product-new", "--id", "gold.orders_v1", "--out-dir", str(tmp_path)]) == 0
+    written = tmp_path / "gold_orders_v1" / "contract.fluid.json"
+    assert main(["validate", str(written), "--offline"]) == 0
 
 
 def test_the_discover_emitter(pinned: str) -> None:

@@ -41,6 +41,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from fluid_build.util.source_names import holds_placeholder, usable_table, without_env_reference
+
 from .registry import Importer, ImportReport
 
 # Manifest schema v9 (dbt 1.5, May 2023) is where column constraints
@@ -162,6 +164,7 @@ class DbtManifestImporter(Importer):
             raise ValueError(f"unknown split-by mode {split_by!r} — use project, folder, or group")
 
         catalog = _load_catalog(manifest_path, options, report)
+        manifest = _with_usable_names(manifest, catalog, report)
         contracts = _build_contracts(manifest, manifest_path, version, catalog, report, split_by)
         return contracts, report
 
@@ -211,12 +214,54 @@ def _load_catalog(
         return {}
 
 
+def _with_usable_names(
+    manifest: Dict[str, Any], catalog: Dict[str, Any], report: ImportReport
+) -> Dict[str, Any]:
+    """``manifest`` less what has a name a contract cannot use (``util/source_names.py``).
+
+    ``catalog`` loses the same columns, in place: it names them a second time."""
+    say = report.unsupported.append
+
+    def usable(uid: str, node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        entry = (catalog.get("nodes") or {}).get(uid) or (catalog.get("sources") or {}).get(uid)
+        known = entry.get("columns") if isinstance(entry, dict) else None
+        known = known if isinstance(known, dict) else {}
+        documented = node.get("columns") or {}
+        columns = {**known, **documented}
+        names = [node.get(key) for key in ("name", "alias", "identifier", "schema", "database")]
+        types = [
+            (name, f"{(known.get(name) or {}).get('type')} {(col or {}).get('data_type')}")
+            for name, col in columns.items()
+        ]
+        kept = usable_table([*names, _catalog_identifier(catalog, uid)], types, say)
+        if kept is None:
+            return None
+        for name in set(known) - set(kept):
+            del known[name]
+        own = {name: col for name, col in documented.items() if name in kept}
+        return {**node, "columns": own}
+
+    out = dict(manifest)
+    for section in ("nodes", "sources"):
+        out[section] = {}
+        for uid, node in (manifest.get(section) or {}).items():
+            if isinstance(node, dict):
+                if section == "sources" or node.get("resource_type") in _TABLE_NODES:
+                    node = usable(uid, node)
+                elif holds_placeholder(node.get("column_name")):  # a test of a column left out
+                    node = None
+            if node is not None:
+                out[section][uid] = node
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Contract assembly
 # ---------------------------------------------------------------------------
 
 
 _ROOT_BUCKET = "root"
+_TABLE_NODES = ("model", "seed", "snapshot")
 
 
 def _build_contracts(
@@ -445,12 +490,11 @@ def _assemble_bucket_contract(
         if split_by == "folder" and bucket_key != _ROOT_BUCKET
         else "models/"
     )
-    # The newest stable bundled schema, never a literal (one goes stale every release);
-    # imported here so jsonschema stays off the --help path.
-    from fluid_build.schema_manager import FluidSchemaManager
+    # The newest stable bundled schema, never a literal: one goes stale every release.
+    from fluid_build._schema_versions import latest_bundled_version
 
     contract: Dict[str, Any] = {
-        "fluidVersion": FluidSchemaManager.latest_bundled_version(),
+        "fluidVersion": latest_bundled_version(),
         "kind": "DataProduct",
         "id": product_id,
         "name": f"Imported from dbt: {display}",
@@ -540,7 +584,7 @@ def _select_project_nodes(
     for uid, node in nodes.items():
         if not isinstance(node, dict):
             continue
-        if node.get("resource_type") not in ("model", "seed", "snapshot"):
+        if node.get("resource_type") not in _TABLE_NODES:
             continue
         package = str(node.get("package_name") or "")
         if package and package != project_name:
@@ -1381,7 +1425,9 @@ def _scrub_display_text(value: Any, *, field_desc: str, report: ImportReport) ->
     # this keeps the invariant "no Jinja delimiter survives" literally true.
     # Only the two-char delimiters are removed — single ``{`` / ``}`` are
     # legitimate display text (e.g. ``{value}``) and left intact.
-    cleaned = _JINJA_DELIMITER_RE.sub("", cleaned)
+    # Removing one can join its neighbours into another, so this loops as well.
+    while _JINJA_DELIMITER_RE.search(cleaned):
+        cleaned = _JINJA_DELIMITER_RE.sub("", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     report.unsupported.append(
         f"{field_desc}: Jinja template markup stripped from imported text — "
@@ -1396,12 +1442,13 @@ def _flag_sql_jinja(value: Any, *, field_desc: str, report: ImportReport) -> str
 
     expr/filter are deliberately SQL-bearing and MetricFlow filters
     legitimately template object references (``{{ Dimension('...') }}``), so
-    the value is kept verbatim. MetricFlow-shaped templating is noted as
+    the value is kept, but for forge's own ``{{ env.NAME }}``, which is no dbt
+    and is written apart (``util/source_names.py``). MetricFlow-shaped templating is noted as
     expected; any OTHER Jinja (``env_var``, arbitrary calls) is surfaced as a
     review-before-generate risk so the operator scrutinises the regenerated
-    project before running dbt. Returns the value unchanged.
+    project before running dbt.
     """
-    text = str(value)
+    text = without_env_reference(str(value))
     spans = _JINJA_RE.findall(text)
     if not spans:
         return text

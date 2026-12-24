@@ -46,6 +46,7 @@ class TestDetectMode:
             blueprint=None,
             name=None,
             yes=False,
+            dry_run_in=None,
         )
         defaults.update(kwargs)
         a = MagicMock()

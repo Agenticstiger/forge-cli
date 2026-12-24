@@ -27,6 +27,10 @@ boundary) and ``conventions`` and ``dags`` when the user gave them: strings, nev
 plugin. A plugin whose output a person is meant to complete sets ``guards_overwrite = True``: the
 command then refuses to replace a file that differs from what the plugin writes, unless ``--force``.
 
+What an importer returns is text of the source: a placeholder (``{{ ... }}``) in it is written
+apart, ``{ { ... }}``, and filled in by nothing. The places where one is meant keep it, among them
+SQL, a connection and a task's arguments (the list is in :mod:`fluid_build.util.source_names`).
+
 Policy, the operator's (the unified plugin manager's, see :mod:`fluid_build.plugin_manager`):
 
 * an entry point is read by NAME only, and loaded only when its tool is asked for by name

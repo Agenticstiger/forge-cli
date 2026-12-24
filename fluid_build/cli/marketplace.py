@@ -395,7 +395,7 @@ def run(args, logger: logging.Logger) -> int:
 
     except KeyboardInterrupt:
         console.print("\n[yellow]Operation cancelled by user[/yellow]")
-        return 1
+        return 130
     except Exception as e:
         logger.error(f"Marketplace command failed: {e}", exc_info=True)
         _say(f"❌ Error: {e}", "red")

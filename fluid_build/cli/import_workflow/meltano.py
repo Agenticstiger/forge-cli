@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional
 
 import yaml
 
+from fluid_build.util.source_names import usable_names
+
 from .registry import Importer, ImportReport
 
 
@@ -50,12 +52,11 @@ class MeltanoImporter(Importer):
             report.mapped_one_to_one.append(f"loader.{loaders[0].get('name', 'unknown')}")
 
         product_id = f"bronze.{(meltano.get('default_environment') or 'imported')}_{tap_kind}"
-        # The newest stable bundled schema, never a literal (one goes stale every release);
-        # imported here so jsonschema stays off the --help path.
-        from fluid_build.schema_manager import FluidSchemaManager
+        # The newest stable bundled schema, never a literal: one goes stale every release.
+        from fluid_build._schema_versions import latest_bundled_version
 
         contract = {
-            "fluidVersion": FluidSchemaManager.latest_bundled_version(),
+            "fluidVersion": latest_bundled_version(),
             "kind": "DataProduct",
             "id": product_id,
             "name": f"Imported from Meltano: {tap_name}",
@@ -77,7 +78,9 @@ class MeltanoImporter(Importer):
                             "kind": tap_kind,
                             "connection": _redact_secrets(config),
                             "mode": "full_refresh",
-                            "streams": _streams_from_select(extractor),
+                            "streams": usable_names(
+                                "stream", _streams_from_select(extractor), report.unsupported.append
+                            ),
                         },
                         "sink": {"format": "parquet"},
                         "meltano": {"tap": tap_name, "project_dir": str(project_dir)},

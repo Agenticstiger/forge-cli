@@ -67,6 +67,24 @@ class TestChoicesComeFromTheRegistry:
         _validate_global_args(args, log, known_providers=["aws", "gcp", "local", "snowflake"])
         assert any("Unknown provider 'azure'" in e for e in log.errors)
 
+    @pytest.mark.parametrize("verb", ["login", "status", "logout"])
+    @pytest.mark.parametrize("name", ["azure", "gcp", "databricks"])
+    def test_auth_has_a_provider_list_of_its_own(self, monkeypatch, capfd, verb, name):
+        """``azure`` has a sign-in and no provider, and ``gcp`` signs in without a project."""
+        from fluid_build.cli import auth, main
+
+        asked = []
+
+        async def handled(provider, *_args, **_kwargs):
+            asked.append(provider)
+            return 0
+
+        monkeypatch.setattr(auth, f"handle_{verb}", handled)
+        assert main(["auth", verb, name]) == 0
+        said = "".join(capfd.readouterr())
+        assert asked == [name]
+        assert "Unknown provider" not in said and "requires --project" not in said
+
     def test_validation_fails_open_when_the_registry_is_unavailable(self):
         from fluid_build.cli import _validate_global_args
 

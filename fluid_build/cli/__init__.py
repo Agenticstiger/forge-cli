@@ -416,7 +416,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         # provider was actually requested — `fluid <anything>` without
         # `--provider` / `FLUID_PROVIDER` keeps its current startup cost
         # (tests/perf/test_startup_budget.py).
-        requested_provider = getattr(args, "provider", None)
+        requested_provider = _infrastructure_provider(args)
         # A retired name needs no discovery: the answer is the same whatever the
         # registry holds, and a registry that failed to load must not hide it.
         from fluid_build.providers import retired_provider_hint
@@ -607,7 +607,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             cli.logger.log_safe(
                 "info", "CLI interrupted by user", extra={"cmd": getattr(args, "cmd", None)}
             )
-            return 1
+            # 128 + SIGINT: `fluid ship`, CI and schedulers tell a cancelled command, which
+            # may have changed its target, from one that failed.
+            return 130
 
         except SystemExit as e:
             # Handle explicit sys.exit() calls
@@ -831,6 +833,17 @@ _PROVIDER_AUTO = "auto"
 #: (``kafka``, ``confluent``): they resolve it through ``generate_iac._resolve_provider``.
 _IAC_PROVIDER_COMMANDS = frozenset({"apply", "plan", "diff", "verify"})
 
+#: Commands whose ``provider`` is a list of their own and no infrastructure provider:
+#: ``fluid auth login azure`` signs in to a cloud forge has no provider for.
+_OWN_PROVIDER_COMMANDS = frozenset({"auth"})
+
+
+def _infrastructure_provider(args: argparse.Namespace) -> Optional[str]:
+    """The infrastructure provider the command line or ``FLUID_PROVIDER`` names."""
+    if getattr(args, "cmd", None) in _OWN_PROVIDER_COMMANDS:
+        return None
+    return getattr(args, "provider", None)
+
 
 def _known_provider_names() -> List[str]:
     """Sorted names from the live provider registry, or ``[]`` if unavailable.
@@ -858,7 +871,7 @@ def _validate_global_args(
     warnings = []
 
     # Provider validation
-    if hasattr(args, "provider") and args.provider:
+    if _infrastructure_provider(args):
         # Registry-driven, post-parse: `--provider` carries no argparse
         # `choices` because the provider set is pluggable and enumerating it
         # would drag provider discovery onto the `--help` path. Checking it

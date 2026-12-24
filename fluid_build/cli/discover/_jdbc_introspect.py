@@ -491,6 +491,21 @@ def _pg_mysql_connection(args: Dict[str, str]) -> Dict[str, Any]:
     }
 
 
+def empty_attach_secret(con: Any, name: str, kind: str) -> Optional[str]:
+    """Make the secret an ``ATTACH`` of a *kind* source has to name; its name, or ``None``.
+
+    Without a secret named in the ATTACH, the scanner looks for a default one in every secret
+    storage, and the persistent storage the sandbox turned off answers "Unknown secret storage
+    found: 'local_file'": no postgres or mysql source attached at all. An empty temporary secret
+    lives on this connection only; the DSN carries the credentials. The build runner does the
+    same (build_runners/duckdb/runner.py::_empty_secret_sql).
+    """
+    if kind not in ("postgres", "mysql"):
+        return None
+    con.execute(f"CREATE TEMPORARY SECRET {_validate_alias(name)} (TYPE {kind})")
+    return name
+
+
 def _attach_options(kind: str, read_only: bool, secret: Optional[str] = None) -> str:
     """The ATTACH option list: the scanner's TYPE, the secret it reads, READ_ONLY if asked."""
     options = [f"TYPE {kind}"]
@@ -1045,16 +1060,7 @@ def attach_jdbc_source(
     )
 
     def _before_lock(c: Any) -> None:
-        secret: Optional[str] = None
-        if kind in ("postgres", "mysql"):
-            # Without a secret named in the ATTACH, the scanner looks for a default one
-            # in every secret storage, and the persistent storage the sandbox turned
-            # off answers "Unknown secret storage found: 'local_file'": no postgres or
-            # mysql source attached at all. An empty temporary secret lives on this
-            # connection only; the DSN carries the credentials. The build runner does
-            # the same (build_runners/duckdb/runner.py::_empty_secret_sql).
-            secret = alias
-            c.execute(f"CREATE TEMPORARY SECRET {secret} (TYPE {kind})")
+        secret = empty_attach_secret(c, alias, kind)
         if kind == "postgres":
             attach_sql = _attach_string_postgres(
                 args,

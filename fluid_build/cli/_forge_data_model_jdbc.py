@@ -20,12 +20,44 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fluid_build.cli.console import cprint, literal_error_text, literal_text
+from fluid_build.cli.console import cprint, cprint_literal, literal_error_text, literal_text
 from fluid_build.util.contract import slugify_identifier
+from fluid_build.util.source_names import as_plain_text, holds_placeholder, usable_table
 
 # Canonical FLUID contract-id pattern (lowercased form — ``product_id`` is
 # lowercased before the check). Mirrors the JSON-schema id constraint.
 _FLUID_ID_RE = re.compile(r"^[a-z0-9_][a-z0-9_.-]*[a-z0-9_]\Z|^[a-z0-9_]\Z")
+
+
+def _keep_usable_names(db: Any) -> None:
+    """Take out of ``db`` the tables and columns whose name a contract cannot use, and the keys
+    that name one; each table and column is named (``util/source_names.py``)."""
+
+    def say(text: str) -> None:
+        cprint_literal(f"  - {text}")
+
+    tables = []
+    for table in db.tables:
+        types = [(column.name, column.type_name) for column in table.columns]
+        kept = usable_table([table.name, table.schema, db.database], types, say)
+        if kept is None:
+            continue
+        table.columns = [column for column in table.columns if column.name in kept]
+        table.primary_key_columns = [name for name in table.primary_key_columns if name in kept]
+        table.foreign_keys = [
+            key
+            for key in table.foreign_keys
+            if not holds_placeholder(
+                *key.from_columns, *key.to_columns, key.to_schema, key.to_table, key.constraint_name
+            )
+        ]
+        table.checks = [
+            check
+            for check in table.checks
+            if not holds_placeholder(check.constraint_name, *(check.columns or []))
+        ]
+        tables.append(table)
+    db.tables = tables
 
 
 def _run_from_jdbc_source(
@@ -92,6 +124,7 @@ def _run_from_jdbc_source(
         logger.debug("jdbc_introspect_failed: %s", type(exc).__name__)
         return 1
 
+    _keep_usable_names(db)
     if not db.tables:
         cprint(
             f"[yellow]No tables found in {args.source} database "
@@ -300,7 +333,10 @@ def _run_from_jdbc_source(
 
     import yaml as _yaml
 
-    output_path.write_text(_yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+    output_path.write_text(
+        _yaml.safe_dump(as_plain_text(contract, meant=frozenset()), sort_keys=False),
+        encoding="utf-8",
+    )
 
     # Validate the emitted contract in-process before reporting success.
     # A contract that fails schema validation must never exit 0 — the

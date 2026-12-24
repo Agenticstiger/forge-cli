@@ -428,7 +428,7 @@ def test_k03_the_name_matches_no_glob_or_pattern_version_discovery_uses() -> Non
     assert fnmatch.fnmatch("fluid-schema-0.7.6.authoring.json", "fluid-schema-*.json")
     assert not fnmatch.fnmatch(name, "fluid-schema-*.json")
     assert not SCHEMA_FILE_PATTERN.match(name)
-    assert version_cmd._bundled_schema_versions() == _known_versions()
+    assert version_cmd.BUNDLED_VERSIONS == _known_versions()
     assert list(_SCHEMAS.glob("fluid-schema-*authoring*")) == []
 
 

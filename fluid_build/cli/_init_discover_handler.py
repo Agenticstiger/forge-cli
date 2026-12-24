@@ -35,13 +35,16 @@ from fluid_build.cli._errors import (
     FluidUserError,
     SchemaValidationError,
 )
-from fluid_build.cli.console import cprint
+from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.cli.discover import DISCOVERERS, get_discoverer
 from fluid_build.cli.discover._jdbc_base import JdbcDiscoverer
 from fluid_build.cli.discover.emitter import emit_contract
 from fluid_build.cli.discover.registry import DiscoveredStream
+from fluid_build.cli.discover.sqlite import sqlite_path
 from fluid_build.observability import secret_redactor
 from fluid_build.observability.secret_redactor import redact_secret_text, register_secret
+from fluid_build.util.project_location import project_directory
+from fluid_build.util.source_names import usable_table
 
 # URI scheme → (engine, source.kind) tuple. The runner contract requires
 # ``engine`` (which runner module to dispatch to) plus ``source.kind``
@@ -174,6 +177,7 @@ def run_discover(args, logger: logging.Logger, *, uri: str) -> int:
         # URI and all, on __context__, which a formatted traceback still prints.
         raise failure
 
+    streams = _without_placeholders(streams)
     if not streams:
         cprint("(no streams found at the URI)")
         return 0
@@ -191,15 +195,24 @@ def run_discover(args, logger: logging.Logger, *, uri: str) -> int:
     connection, dropped_params, dropped_fragment = _connection_from_uri(located)
 
     target_dir = Path(getattr(args, "target_dir", None) or ".").resolve()
-    target_dir.mkdir(parents=True, exist_ok=True)
+    dry_run = bool(getattr(args, "dry_run", False))
+    if dry_run:
+        from fluid_build.cli.init import require_place_for
 
-    project = getattr(args, "name", None) or _slug(located.path.strip("/")) or scheme_base
-    written: List[Path] = []
+        require_place_for(target_dir)
+    else:
+        target_dir.mkdir(parents=True, exist_ok=True)
 
-    for stream in streams:
-        contract_id = f"bronze.{project}.{_slug(stream.name)}"
-        contract = emit_contract(
-            product_id=contract_id,
+    named_after = located.path.strip("/")
+    outside = False
+    if scheme_base == "sqlite":
+        connection, outside = _sqlite_connection(uri, target_dir)
+        named_after = Path(connection["path"]).stem
+    project = getattr(args, "name", None) or _slug(named_after) or scheme_base
+
+    def contract_of(stream: DiscoveredStream, slug: str) -> Dict[str, Any]:
+        return emit_contract(
+            product_id=f"bronze.{project}.{slug}",
             name=f"{project} / {stream.name}",
             domain=getattr(args, "domain", None) or "data",
             owner_team=getattr(args, "owner_team", None) or "data-platform",
@@ -209,17 +222,49 @@ def run_discover(args, logger: logging.Logger, *, uri: str) -> int:
             connection=connection,
             streams=[stream],
         )
-        out_path = target_dir / f"contract.{_slug(stream.name)}.fluid.yaml"
-        out_path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
-        written.append(out_path)
-        cprint(f"  ✓ {out_path.relative_to(target_dir)}  ({len(stream.columns)} cols)")
 
-    logger.info("discover.emitted count=%d uri=%s", len(written), safe_uri)
-    cprint(f"\n✓ Emitted {len(written)} contract(s). Next: `fluid validate <file>`.")
+    written = _write_contracts(streams, contract_of, target_dir, dry_run=dry_run)
+    if dry_run:
+        cprint(f"\nDry run - would write {len(written)} contract(s) to {target_dir}.")
+    else:
+        logger.info("discover.emitted count=%d uri=%s", len(written), safe_uri)
+        cprint(f"\n✓ Emitted {len(written)} contract(s). Next: `fluid validate <file>`.")
     hint = _credential_hint(located, written_as, dropped_params, dropped_fragment, view.rendered)
     if hint:
         cprint(hint)
+    if outside:
+        cprint(
+            f"The database is not under {target_dir}. `fluid apply` reads a SQLite file only in "
+            "the contract's own folders: name the file's folder in FLUID_DUCKDB_ALLOWED_DIRS, or "
+            "keep the contract beside the file."
+        )
     return 0
+
+
+def _write_contracts(
+    streams: Sequence[DiscoveredStream],
+    contract_of: Callable[[DiscoveredStream, str], Dict[str, Any]],
+    folder: Path,
+    *,
+    dry_run: bool,
+) -> List[Path]:
+    """One contract per stream in ``folder``, each under a file name of its own; the files. A dry
+    run names them and writes none."""
+    written: List[Path] = []
+    for stream in streams:
+        slug = base = _slug(stream.name)
+        # Two names can read the same once they are a file name: ``orders`` and ``orders_``.
+        for number in range(2, len(streams) + 2):
+            if folder / f"contract.{slug}.fluid.yaml" not in written:
+                break
+            slug = f"{base}_{number}"
+        out_path = folder / f"contract.{slug}.fluid.yaml"
+        contract = contract_of(stream, slug)
+        if not dry_run:
+            out_path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+        written.append(out_path)
+        cprint(f"  ✓ {out_path.name}  ({len(stream.columns)} cols)")
+    return written
 
 
 def _probe_error(exc: Exception, uri: str, safe_uri: str, view: _UriView) -> FluidUserError:
@@ -964,6 +1009,23 @@ def _value_spans(text: str, lo: int, hi: int) -> List[Tuple[int, int]]:
     return spans
 
 
+def _without_placeholders(streams: Sequence[DiscoveredStream]) -> List[DiscoveredStream]:
+    """``streams`` less each table and column whose name a contract cannot use, naming them.
+
+    The one place where the names of a source come in, whatever discoverer read them."""
+
+    def say(text: str) -> None:
+        cprint_literal(f"  - {text}")
+
+    kept = []
+    for stream in streams:
+        usable = usable_table([stream.name], [(c.name, c.type) for c in stream.columns], say)
+        if usable is not None:
+            columns = [column for column in stream.columns if column.name in usable]
+            kept.append(replace(stream, columns=columns))
+    return kept
+
+
 def _safe_stream(
     stream: DiscoveredStream, uri: str, parsed: ParseResult, scheme_base: str, view: _UriView
 ) -> DiscoveredStream:
@@ -1078,6 +1140,19 @@ def _located(uri: str, parsed: ParseResult) -> ParseResult:
     return located._replace(scheme=uri.partition("://")[0])
 
 
+def _sqlite_connection(uri: str, folder: Path) -> Tuple[Dict[str, Any], bool]:
+    """The connection block for the file ``uri`` names, and whether it is outside ``folder``.
+
+    A file under the contracts' ``folder`` is named so that the contracts can be committed:
+    from where ``fluid apply`` runs for a contract there. Any other is named by its whole path.
+    """
+    file = Path(sqlite_path(uri)).resolve()
+    if file.is_relative_to(folder):
+        root = project_directory(str(folder / "contract.fluid.yaml"))
+        return {"path": file.relative_to(root).as_posix()}, False
+    return {"path": str(file)}, True
+
+
 def _connection_from_uri(
     parsed: ParseResult,
 ) -> Tuple[Dict[str, Any], Tuple[str, ...], bool]:
@@ -1104,8 +1179,6 @@ def _connection_from_uri(
         if parsed.password:
             connection["secretRef"] = f"env://{_PASSWORD_ENV[scheme_base]}"
         return connection, (), False
-    if parsed.scheme == "sqlite":
-        return {"path": parsed.path}, (), False
     # Drop the userinfo the way pip's ``remove_auth_from_url`` does: keep only
     # what follows the last "@" of the authority.
     netloc = parsed.netloc.rpartition("@")[2]

@@ -23,9 +23,7 @@ def register(subparsers: argparse._SubParsersAction):
 
 
 #: The skeleton ``run`` writes. Its ``fluidVersion`` is stamped there, from the
-#: newest stable bundled schema: a literal goes stale every release, and this
-#: module-level dict cannot read the schema at import time without dragging
-#: jsonschema onto the --help path.
+#: newest stable bundled schema: a literal goes stale every release.
 SAMPLE = {
     "kind": "DataProduct",
     "id": "gold.customer360_v1",
@@ -47,7 +45,20 @@ SAMPLE = {
             "execution": {"trigger": {"type": "schedule", "cron": "15 2 * * *"}},
         }
     ],
-    "exposes": [],
+    # A schema refuses a product without an expose: one to replace, which validates.
+    "exposes": [
+        {
+            "exposeId": "customer360",
+            "kind": "table",
+            "version": "1.0.0",
+            "binding": {
+                "platform": "local",
+                "format": "csv",
+                "location": {"path": "runtime/customer360.csv"},
+            },
+            "contract": {"schema": [{"name": "customer_id", "type": "string", "required": True}]},
+        }
+    ],
 }
 
 
@@ -56,10 +67,10 @@ def run(args, logger: logging.Logger) -> int:
         pid = args.id
         base = os.path.join(args.out_dir, pid.replace(".", "_"))
         os.makedirs(base, exist_ok=True)
-        from fluid_build.schema_manager import FluidSchemaManager
+        from fluid_build._schema_versions import latest_bundled_version
 
         contract = {
-            "fluidVersion": FluidSchemaManager.latest_bundled_version(),
+            "fluidVersion": latest_bundled_version(),
             **SAMPLE,
             "id": pid,
             "name": pid.split(".")[-1],
