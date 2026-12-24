@@ -395,55 +395,38 @@ def run(args, logger: logging.Logger) -> int:
         if getattr(args, "format", None) == "sarif":
             return _sarif_failure(e, args)
 
-        # Handle specific CLI errors with user-friendly messages. ``console_error``
-        # prints its text literally, so no value needs escaping first. ``--quiet`` is
-        # "errors only": the error itself always prints, the guidance below does not.
-        if e.event == "version_below_minimum":
-            console_error(
-                f"Contract version {e.context.get('version')} does not meet minimum requirement {e.context.get('constraint')}"
-            )
-        elif e.event == "version_above_maximum":
-            console_error(
-                f"Contract version {e.context.get('version')} exceeds maximum allowed {e.context.get('constraint')}"
-            )
-        elif e.event == "contract_file_not_found":
-            console_error(f"Contract file not found: {e.context.get('path')}")
-        elif e.event == "contract_version_unsupported":
-            console_error(
-                e.context.get(
-                    "message",
-                    f"Unsupported contract version: {e.context.get('version')}",
-                )
-            )
-        elif e.event == "contract_required":
-            console_error(f"{e.context.get('message', 'Contract file is required')}")
-        else:
-            console_error(f"Validation error: {e.event}")
-            if e.context:
-                for key, value in e.context.items():
-                    _cprint_literal(f"   {key}: {value}")
+        # Specific CLI errors have a sentence of their own. ``console_error`` prints its
+        # text literally, so no value needs escaping first. ``--quiet`` is "errors only":
+        # the error prints, on one line, and the guidance below does not.
+        said = _stopped_sentence(e)
+        if args.quiet:
+            console_error(" ".join((said or _stopped_details(e)).split()), soft_wrap=True)
+            return e.exit_code
+        console_error(said or f"Validation error: {e.event}")
+        if said is None:
+            for key, value in (e.context or {}).items():
+                _cprint_literal(f"   {key}: {value}")
 
         # Stable slug + catalog-driven guidance (Error-UX card). ``e`` is
         # auto-enriched at construction, so catalogued events (contract_*,
         # provider_*, …) surface actionable hints + a docs link on this
         # bespoke local render path too, not only when an error reaches main().
-        if not args.quiet:
-            slug = getattr(e, "error_slug", None)
-            if slug:
-                _cprint_literal(f"   [{slug}]")
-            for suggestion in getattr(e, "suggestions", None) or []:
-                _cprint_literal(f"   💡 {suggestion}")
-            docs_url = getattr(e, "docs_url", None)
-            if docs_url:
-                # soft_wrap: a docs link is a URL, and Rich word-wraps at the terminal
-                # width, which puts a real newline INSIDE it. `_console.cprint_json`
-                # already exists for exactly this reason ("for prose that is what you
-                # want; for a serialized document it is a correctness bug"), and a URL
-                # is the same category. The dead `forge.fluid.dev/ref/...` links this
-                # replaced were short enough to fit in 80 columns; the real ones are
-                # not, so fixing the destination without this would trade a link that
-                # went nowhere for a link you cannot click.
-                cprint(f"   📖 {docs_url}", soft_wrap=True)
+        slug = getattr(e, "error_slug", None)
+        if slug:
+            _cprint_literal(f"   [{slug}]")
+        for suggestion in getattr(e, "suggestions", None) or []:
+            _cprint_literal(f"   💡 {suggestion}")
+        docs_url = getattr(e, "docs_url", None)
+        if docs_url:
+            # soft_wrap: a docs link is a URL, and Rich word-wraps at the terminal
+            # width, which puts a real newline INSIDE it. `_console.cprint_json`
+            # already exists for exactly this reason ("for prose that is what you
+            # want; for a serialized document it is a correctness bug"), and a URL
+            # is the same category. The dead `forge.fluid.dev/ref/...` links this
+            # replaced were short enough to fit in 80 columns; the real ones are
+            # not, so fixing the destination without this would trade a link that
+            # went nowhere for a link you cannot click.
+            cprint(f"   📖 {docs_url}", soft_wrap=True)
 
         return e.exit_code
     except Exception as e:
@@ -452,6 +435,43 @@ def run(args, logger: logging.Logger) -> int:
         if getattr(args, "format", None) == "sarif":
             return _sarif_failure(error, args)
         raise error
+
+
+def _stopped_sentence(error: CLIError) -> Optional[str]:
+    """What the error of a run that stopped says, for the errors with a sentence of their own."""
+    context = error.context or {}
+    if error.event == "version_below_minimum":
+        return (
+            f"Contract version {context.get('version')} does not meet minimum requirement "
+            f"{context.get('constraint')}"
+        )
+    if error.event == "version_above_maximum":
+        return (
+            f"Contract version {context.get('version')} exceeds maximum allowed "
+            f"{context.get('constraint')}"
+        )
+    if error.event == "contract_file_not_found":
+        return f"Contract file not found: {context.get('path')}"
+    if error.event == "contract_version_unsupported":
+        return str(
+            context.get("message", f"Unsupported contract version: {context.get('version')}")
+        )
+    if error.event == "contract_required":
+        return str(context.get("message", "Contract file is required"))
+    return None
+
+
+def _stopped_details(error: CLIError) -> str:
+    """The event of any other error, and its details: its own words when it has some, with the
+    file when they do not name it."""
+    context = error.context or {}
+    own = error.message if error.message != error.event else ""
+    said = context.get("error") or context.get("message") or own
+    details = str(said) if said else ", ".join(f"{k}: {v}" for k, v in context.items())
+    path = str(context.get("path") or "")
+    if path and path not in details:
+        details = f"{details} ({path})"
+    return f"Validation error: {error.event}" + (f": {details}" if details else "")
 
 
 def _check_contract(

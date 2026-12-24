@@ -2208,7 +2208,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         report = mask_printed(validator.validate())
     except Exception as e:
         console_error(f"Validation failed: {e}")
-        LOG.exception("Validation error")
+        # ``_errors.py``: no raw stack trace in what a user sees unless --debug is set.
+        LOG.debug("contract_validation_error", exc_info=True)
         return 1
 
     # Output report
