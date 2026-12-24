@@ -24,6 +24,8 @@ on:
       - benchmarks/profiler/**
       - tests/perf/test_startup_budget.py
       - .github/workflows/cli-timing.yml
+      - requirements/ci-constraints.txt
+      - .github/actions/ci-constraints/**
   workflow_dispatch:
     inputs:
       base_rev:
@@ -77,6 +79,8 @@ jobs:
           git rev-parse --verify --quiet "$BASE_REV^{commit}" > /dev/null
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE_REV"
           echo "BASE_REV=$BASE_REV" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install both trees and pyperf, each in its own environment
         env:
           PIP_TIMEOUT: "30"
@@ -87,6 +91,12 @@ jobs:
           python -m venv "$RUNNER_TEMP/v-pyperf"
           "$RUNNER_TEMP/v-pyperf/bin/pip" install -q "pyperf==$PYPERF_VERSION"
           "$RUNNER_TEMP/v-head/bin/pip" install -q -e ".[dev,local,profile]"
+          # The base revision is held to the versions it records itself: a pull request that
+          # moves an exact pin would otherwise ask the base tree for two versions of it.
+          own="$RUNNER_TEMP/base/requirements/ci-constraints.txt"
+          if [ -f "$own" ] && [ -n "${PIP_CONSTRAINT:-}" ]; then
+            export PIP_CONSTRAINT="$own" PIP_BUILD_CONSTRAINT="$own"
+          fi
           (cd "$RUNNER_TEMP/base" && "$RUNNER_TEMP/v-base/bin/pip" install -q -e ".[dev,local,profile]")
       - name: A table of 200 DATE columns and 20,000 rows
         run: |

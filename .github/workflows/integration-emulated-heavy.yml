@@ -113,6 +113,8 @@ jobs:
           tofu_version: 1.12.13
           checksums: 4414965d848085690a5fde0a22a5d5d66eb02023054ac70f8d4bbf4c65f1ef69  # 1.12.13 linux_amd64 zip  # pragma: allowlist secret
 
+      - uses: ./.github/actions/ci-constraints
+
       # ``local`` brings DuckDB: the embedded-SQL chain on the bigquery-emulator
       # runs its SQL there. Without it that test skips, and the lane-coverage
       # assert below fails the job.
@@ -300,6 +302,8 @@ jobs:
           python-version: "3.12"
           cache: pip
 
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install fluid-build + acryl-datahub CLI
         run: |
           python -m pip install --upgrade pip
@@ -308,7 +312,7 @@ jobs:
           # which stands up the GMS + frontend + storage + Kafka stack.
           # Pin to a specific minor — the docker-compose shape evolves
           # version to version and we want repeatable boots.
-          python -m pip install "acryl-datahub==1.5.0.6"
+          PIP_CONSTRAINT='' python -m pip install "acryl-datahub==1.5.0.6"
 
       - name: Start DataHub Quickstart
         id: quickstart
@@ -564,6 +568,8 @@ jobs:
           python-version: "3.12"
           cache: pip
 
+      - uses: ./.github/actions/ci-constraints
+
       # The test generates the Jenkinsfiles in process and drives Jenkins
       # through urllib: the base install plus the pytest plugin pyproject.toml
       # configures is all it needs.
@@ -672,6 +678,8 @@ jobs:
         with:
           tofu_version: 1.12.13
           checksums: 4414965d848085690a5fde0a22a5d5d66eb02023054ac70f8d4bbf4c65f1ef69  # 1.12.13 linux_amd64 zip  # pragma: allowlist secret
+
+      - uses: ./.github/actions/ci-constraints
 
       - name: Install fluid-build
         run: |
@@ -834,6 +842,8 @@ jobs:
           echo "$RUNNER_TEMP/tofu-bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/tofu-bin/tofu" version
 
+      - uses: ./.github/actions/ci-constraints
+
       # `databricks` and `local` are what the stand-in apply needs, `test-emulators`
       # brings moto's server and `test-emulators-heavy` boto3 for the assertions.
       - name: Install fluid-build
@@ -964,6 +974,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+
+      - uses: ./.github/actions/ci-constraints
 
       # The test imports forge's runner and drives Postgres through `docker`;
       # the base install plus the pytest plugin pyproject.toml configures is

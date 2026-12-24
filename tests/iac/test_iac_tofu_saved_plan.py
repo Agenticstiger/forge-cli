@@ -290,7 +290,7 @@ def offline_tofu(monkeypatch, tmp_path):
     monkeypatch.setattr(
         engine,
         "emit_module",
-        lambda plugin, contract, target, logger: (_module(contract, target), []),
+        lambda plugin, contract, target, logger, **_how: (_module(contract, target), []),
     )
     monkeypatch.setattr(engine, "write_dependency_lock", lambda plugin, workdir: None)
     monkeypatch.setattr(engine, "credential_overlay", lambda plugin, env: {})
@@ -524,8 +524,8 @@ class TestNoUnreviewedPlan:
         emitted: List[Any] = []
         real_emit = engine.emit_module
 
-        def _emit(plugin, contract, target, logger):
-            module = real_emit(plugin, contract, target, logger)
+        def _emit(plugin, contract, target, logger, **how):
+            module = real_emit(plugin, contract, target, logger, **how)
             emitted.append((target, module[0]))
             return module
 

@@ -201,7 +201,7 @@ class TestReplaceModeSqlBuild:
         """The destination is validated like every FQN the planner builds."""
         contract = _governed_contract()
         contract["exposes"][0]["binding"]["location"]["dataset"] = "silver`; DROP TABLE x; --"
-        with pytest.raises(ValueError, match="Invalid SQL identifier"):
+        with pytest.raises(ValueError, match="Invalid BigQuery dataset name"):
             _actions("replace", contract)
 
     def test_the_backup_is_a_zero_copy_snapshot_not_an_ungoverned_copy(self):

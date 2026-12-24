@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - ".github/workflows/flink-iceberg.yml"
+      - "requirements/ci-constraints.txt"
+      - ".github/actions/ci-constraints/**"
       - "fluid_build/streaming/**"
       - "fluid_build/cli/*flink*"
       - "fluid_build/cli/generate.py"
@@ -50,6 +52,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - run: pip install -e ".[dev]"
       - name: Lint, format and type checks
         run: |
@@ -72,6 +76,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - run: pip install -e ".[dev]"
       - name: Build matching Flink and Iceberg runtime
         run: docker build -t forge-flink:test examples/flink-iceberg/runtime

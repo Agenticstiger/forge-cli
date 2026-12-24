@@ -385,6 +385,12 @@ def _run(args, logger: logging.Logger, managed_half: Dict[str, Any]) -> int:
         )
 
         info(logger, "diff_planning", contract_kind=contract.get("kind", "unknown"))
+        # Before anything is compared, as the GCP planner's own check does.
+        from fluid_build.iac.placement import refuse_blocked_placements
+        from fluid_build.iac.provider_match import canonical_cloud
+
+        for finding in refuse_blocked_placements(contract, canonical_cloud(provider_arg)):
+            logger.warning(finding)
         from fluid_build.iac.source import contract_source, source_contract_file
 
         # A planner that lists a build's local files reads them from the contract's

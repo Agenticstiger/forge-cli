@@ -267,13 +267,20 @@ jobs:
               repo: context.repo.repo,
               workflow_id: "ci.yml",
               head_sha: sha,
-              per_page: 1,
+              per_page: 100,
             });
-            const latest = runs.workflow_runs[0];
+            // A release rests on a run on the recorded versions: the push run; the merge
+            // queue's where the commit merged inside a group and got no push run; a manual
+            // run where there is neither (one may have asked for `newest`: the API does not
+            // say). Never the daily run on the newest releases, which must neither block a
+            // tag nor hide a red push.
+            const latest = ["push", "merge_group", "workflow_dispatch"]
+              .map((event) => runs.workflow_runs.find((run) => run.event === event))
+              .find(Boolean);
             if (!latest) {
               core.setFailed(
-                `No ci.yml run found for commit ${sha}. ` +
-                `Did you tag a commit before its PR CI finished?`,
+                `No ci.yml run of a push, the merge queue or a manual start for commit ${sha}. ` +
+                `Start one: gh workflow run ci.yml --ref ${tag}`,
               );
               return;
             }

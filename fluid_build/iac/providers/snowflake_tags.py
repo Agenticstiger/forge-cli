@@ -41,6 +41,14 @@ type and the tag force a new resource). The cost-attribution keys keep the group
 associations they have always had, one per tag and object type, so a product that already
 applied them sees no change. Every other tag has one association per object, so a new value
 is one in-place change and no object moves between groups.
+
+A contract's certification is the user-defined tag ``FLUID_CERTIFICATION`` on an expose's table
+or view, as Databricks sets Unity Catalog's certification tag: ``certified`` for the label
+``certification: certified`` (the expose's, else the product's), ``deprecated`` for
+``lifecycle.state: deprecated`` (the expose's, else the product's), which wins. Any other label
+value is refused. The label does not also become a tag named ``CERTIFICATION``. Snowflake's own
+tag ``SNOWFLAKE.TAGS.CERTIFICATION_STATUS`` is not used: setting it needs the application role
+``SNOWFLAKE.OOB_TAG_APPLY`` (without it the error is 42501), and that grant is not made for now.
 """
 
 from __future__ import annotations
@@ -83,6 +91,12 @@ _VALUE_MANAGED_BY = "forge"
 _KEY_EXPOSE_VERSION = "fluid_product_version"
 _KEY_TAGS = "fluid_tags"
 _KEY_SENSITIVITY = "fluid_sensitivity"
+_KEY_CERTIFICATION = "fluid_certification"
+#: The label that certifies a product; its one accepted value. ``lifecycle.state: deprecated``
+#: gives the other (the same two the Databricks emitter reads).
+CERTIFICATION_LABEL = "certification"
+_CERTIFIED = "certified"
+_DEPRECATED = "deprecated"
 #: A column name is at most this long, and may hold no double quote or control character.
 MAX_COLUMN_NAME = 255
 #: The relations whose columns the module writes (and so tags).
@@ -133,6 +147,7 @@ def _module_tag_names() -> frozenset[str]:
         _KEY_EXPOSE_VERSION,
         _KEY_TAGS,
         _KEY_SENSITIVITY,
+        _KEY_CERTIFICATION,
         *_GOVERNANCE_KEYS,
     ]
     return frozenset(_name(key) for key in keys)
@@ -205,6 +220,17 @@ def _label(raw_key: Any, raw_value: Any) -> Optional[Tuple[str, str]]:
     return None
 
 
+def _label_key(raw_key: Any) -> str:
+    """The key ``governance_labels`` reads a label key as (lower case, coerced); ``""`` for a key
+    it cannot read, which is then no certification label."""
+    try:
+        for key in governance_labels({"labels": {raw_key: "x"}}, {}, limit=None):
+            return key
+    except (TypeError, ValueError, RecursionError):  # an integer too long to print
+        return ""
+    return ""
+
+
 def _key_fits(raw_key: Any) -> bool:
     """Whether a label key becomes a tag name without losing characters: at most 63 characters
     (the length the shared label rules keep) and ASCII only."""
@@ -246,12 +272,86 @@ def _label_tags(
     contract: Mapping[str, Any], expose: Mapping[str, Any], where: str, found: List[_Finding]
 ) -> Dict[str, str]:
     """The user's own labels as tags: the contract's, then the expose's."""
-    return _labels_as_tags((contract.get("labels"), expose.get("labels")), where, found)
+    return _labels_as_tags(
+        (contract.get("labels"), expose.get("labels")), where, found, (CERTIFICATION_LABEL,)
+    )
 
 
-def _labels_as_tags(levels: Sequence[Any], where: str, found: List[_Finding]) -> Dict[str, str]:
+def _certification(
+    contract: Mapping[str, Any], expose: Mapping[str, Any], where: str, found: List[_Finding]
+) -> Optional[str]:
+    """The certification of an expose's table or view: ``deprecated`` when the expose's
+    ``lifecycle.state`` (else the product's) says so, else ``certified`` when the label
+    ``certification`` (the expose's, else the product's) says so, else ``None``.
+
+    A deprecated product is never shown as certified, whatever its label says: the state
+    decides, and the label is not read (as the Databricks emitter reads it). Otherwise any label
+    value other than ``certified`` is a finding: the tag takes only those two values. Two
+    spellings of the label (``Certification`` and ``certification``), in the product or the
+    expose, are a collision as any two labels that make one tag name are.
+    """
+    state = _text(_lookup(expose, ("lifecycle", "state"))) or _text(
+        _lookup(contract, ("lifecycle", "state"))
+    )
+    if state.lower() == _DEPRECATED:
+        return _DEPRECATED
+    raw: Any = None
+    earlier: Any = None
+    for source in (contract.get("labels"), expose.get("labels")):  # the expose's replaces
+        if isinstance(source, Mapping):
+            for raw_key, raw_value in source.items():
+                blank = raw_value is None or (isinstance(raw_value, str) and not raw_value.strip())
+                if blank or _label_key(raw_key) != CERTIFICATION_LABEL:
+                    continue
+                if earlier is not None and earlier != raw_key:
+                    found.append(
+                        _Finding(
+                            "snowflake-tag-collision",
+                            (_name(_KEY_CERTIFICATION), "labels", "spellings"),
+                            f"{where}: the labels {str(earlier)!r} and {str(raw_key)!r} both "
+                            f"name the certification, and one would silently replace the other.",
+                            "Keep one spelling of the label certification.",
+                        )
+                    )
+                earlier, raw = raw_key, raw_value
+    if raw is None:
+        return None
+    text = _text(raw)
+    if text.lower() != _CERTIFIED:
+        # A value that is not text (a list, a mapping, an integer too long to print) is no
+        # label to read, but it is refused as the label path refused it before. The value is
+        # cut where a message shows it.
+        said = repr(text if len(text) <= 60 else text[:60] + "...") if text else "not text"
+        found.append(
+            _Finding(
+                "snowflake-certification-invalid",
+                (where, said),
+                f"{where}: the label {CERTIFICATION_LABEL} is {said}, and the tag "
+                f"{_name(_KEY_CERTIFICATION)} takes '{_CERTIFIED}' or '{_DEPRECATED}'.",
+                f"Set labels.{CERTIFICATION_LABEL}: {_CERTIFIED}, or remove it; a deprecated "
+                "product is declared with lifecycle.state: deprecated.",
+            )
+        )
+        return None
+    return _CERTIFIED
+
+
+def certification_findings(contract: Mapping[str, Any]) -> List[_Finding]:
+    """What is wrong with the certification each Snowflake expose declares, whether or not the
+    product has a schema of its own to hold the tag: a contract that declares a certification the
+    tag cannot take is refused in both cases."""
+    found: List[_Finding] = []
+    for exposure in _snowflake_exposes(contract):
+        _certification(contract, exposure, _expose_label(exposure), found)
+    return _once(found)
+
+
+def _labels_as_tags(
+    levels: Sequence[Any], where: str, found: List[_Finding], skip: Sequence[str] = ()
+) -> Dict[str, str]:
     """``levels`` of labels (a later one replaces an earlier one's value) as tags. A label that
-    cannot become a tag, or meets another label or a tag the module writes, is a finding."""
+    cannot become a tag, or meets another label or a tag the module writes, is a finding. A
+    label named in ``skip`` is no tag of its own (the certification label)."""
     reserved = _module_tag_names()
     labels: Dict[str, str] = {}
     source: Dict[str, Any] = {}
@@ -259,6 +359,8 @@ def _labels_as_tags(levels: Sequence[Any], where: str, found: List[_Finding]) ->
         if not isinstance(level, Mapping):
             continue
         for raw_key, raw_value in level.items():
+            if _label_key(raw_key) in skip:
+                continue
             problem = _label_problem(raw_key, raw_value, where)
             if problem is None:
                 try:
@@ -374,6 +476,11 @@ def _scope(
     if joined:
         tags[_name(_KEY_TAGS)] = joined
 
+    if exposure is not None:
+        certification = _certification(contract, expose, where, found)
+        if certification is not None:
+            tags[_name(_KEY_CERTIFICATION)] = certification
+
     # Last, so nothing the contract writes replaces a cost-attribution key.
     tags.update(tags_for("snowflake", contract))
     found.extend(_limit_findings(tags, where))
@@ -480,7 +587,10 @@ def declares_tags(contract: Mapping[str, Any], exposure: Mapping[str, Any]) -> b
         columns = expose_column_tags(contract, exposure)
     except (AttributeError, TypeError, ValueError, RecursionError):
         return False
-    stated = {_name(key) for key in _GOVERNANCE_KEYS} | {_name(_KEY_TAGS)}
+    stated = {_name(key) for key in _GOVERNANCE_KEYS} | {
+        _name(_KEY_TAGS),
+        _name(_KEY_CERTIFICATION),
+    }
     own = _module_tag_names()
     return bool(columns) or any(name in stated or name not in own for name in planned)
 
@@ -549,11 +659,15 @@ def plan(contract: Mapping[str, Any]) -> TagPlan:
 def validate_snowflake_tags(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
     """``(errors, warnings)`` for the tags of the contract's Snowflake objects: the refusals
     :func:`plan` raises. ``fluid validate`` runs this, so ``generate iac`` finds nothing new. A
-    product with no schema of its own gets no tag, so nothing to refuse.
+    product with no schema of its own gets no tag, so only a certification the tag cannot take is
+    refused.
     """
     try:
         if not has_tag_home(contract):
-            return [], []
+            # Nothing is tagged, but a certification the tag cannot take is refused all the same.
+            return [
+                f"{f.message} {f.remediation}".strip() for f in certification_findings(contract)
+            ], []
         planned = plan_all(contract)
         errors = [f"{f.message} {f.remediation}".strip() for f in planned.findings]
     except (AttributeError, TypeError, ValueError, RecursionError):
@@ -638,7 +752,11 @@ def notices(contract: Mapping[str, Any]) -> List[str]:
     declared.discard(_name(_KEY_MANAGED_BY))
     if not declared:
         return []
-    names = sorted(declared)
+    # The certification is named whatever else is declared: it sorts among many labels' names.
+    certification = _name(_KEY_CERTIFICATION)
+    names = sorted(declared - {certification})
+    if certification in declared:
+        names.insert(0, certification)
     shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
     product = contract.get("id") or contract.get("name") or "the product"
     return [
@@ -682,12 +800,16 @@ def emit_tags(
     """The tags and their associations, for every taggable object in ``resources``.
 
     ``home`` is ``(database, schema, depends_on, schema key)`` of the schema the tags are
-    created in; ``None`` when the module owns no schema, and then nothing is tagged.
+    created in; ``None`` when the module owns no schema, and then nothing is tagged (a
+    certification the tag cannot take is refused all the same).
     ``object_types`` is ``(resource type, Snowflake object type)`` of each kind of object
     that takes a tag: a database or schema is shared between products, so a tag on it would
     name whichever applied last.
     """
     if home is None:
+        refusal = _refusal_of(certification_findings(contract))
+        if refusal is not None:
+            raise refusal
         return
     database, schema, deps, _schema_key = home
     objects = [

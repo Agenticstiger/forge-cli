@@ -22,11 +22,12 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Mapping
-from typing import Any, Dict, List, Optional
+from collections.abc import Iterable, Mapping
+from typing import Any, Dict, List, Optional, Tuple
 
 from fluid_build.providers._planner_base import BasePlanner
 from fluid_build.providers._sql_safety import (
+    quote_identifier_for,
     quote_string_literal,
     validate_ident,
     validate_sql_expression_allowlist,
@@ -35,7 +36,7 @@ from fluid_build.util.contract import is_externally_run_build
 
 from ..util.config import resolve_env_templates as _resolve_env_templates
 from ..util.metadata import extract_snowflake_tags
-from ..util.types import map_fluid_type_to_snowflake
+from ..util.types import has_an_open_length, map_fluid_type_to_snowflake
 
 _SAFE_POLICY_SIGNATURE = re.compile(
     r"^\(\s*[A-Za-z_][A-Za-z0-9_]*\s+[A-Za-z_][A-Za-z0-9_(),\s]*\)"
@@ -830,6 +831,7 @@ def _plan_build(
             action_id = build_id if len(outputs) == 1 else f"{build_id}__{output_id}"
             actions.append(
                 {
+                    **_quoted_names(build_entry, contract, build_database, build_schema, output_id),
                     "id": action_id,
                     "op": "sf.sql.execute",
                     "phase": "build",
@@ -842,6 +844,86 @@ def _plan_build(
             )
 
     return actions
+
+
+def _is_plain_name(name: str) -> bool:
+    try:
+        validate_ident(name)
+    except ValueError:
+        return False
+    return True
+
+
+def _table_name_sql(name: str) -> str:
+    """A database's, schema's or table's name as SQL text: a plain identifier as it is, any other
+    name in double quotes, which is how the OpenTofu module creates it (``LOAN-EVENTS``)."""
+    return name if _is_plain_name(name) else quote_identifier_for("snowflake", name)
+
+
+def _sql_build_target(
+    build_entry: Mapping[str, Any],
+    contract: Mapping[str, Any],
+    default_database: Optional[str],
+    default_schema: Optional[str],
+    target_output_id: Optional[str],
+) -> Optional[Tuple[str, str, str]]:
+    """``(database, schema, table)`` of the ``snowflake_table`` expose a SQL build writes for
+    ``target_output_id`` (or its first output), ``None`` when it writes none."""
+    if target_output_id is None:
+        outputs = build_entry.get("outputs") or []
+        if not outputs:
+            return None
+        target_output_id = outputs[0]
+
+    target_expose = next(
+        (
+            ex
+            for ex in (contract.get("exposes") or [])
+            if isinstance(ex, Mapping)
+            and (ex.get("exposeId") == target_output_id or ex.get("id") == target_output_id)
+        ),
+        None,
+    )
+    if target_expose is None:
+        return None
+
+    binding = target_expose.get("binding") or {}
+    if (binding.get("format") or "").lower() not in ("snowflake_table", "snowflake-table"):
+        return None
+
+    location = binding.get("location") or {}
+    db = _resolve_env_templates(location.get("database")) or default_database
+    sch = _resolve_env_templates(location.get("schema")) or default_schema
+    tbl = _resolve_env_templates(location.get("table")) or target_output_id
+    return (str(db), str(sch), str(tbl)) if db and sch and tbl else None
+
+
+def _quoted_names(*build_target: Any) -> Dict[str, List[str]]:
+    """``{"quoted_names": [...]}`` for a SQL build's action: the names of the table it writes
+    (:func:`_sql_build_target`'s arguments) that are no plain identifier; ``{}`` without one."""
+    names = [name for name in _sql_build_target(*build_target) or () if not _is_plain_name(name)]
+    return {"quoted_names": names} if names else {}
+
+
+def tasks_left_out_before(actions: Iterable[Mapping[str, Any]]) -> List[Tuple[str, str, bool]]:
+    """``(task, why, starts by itself)`` for each task that an earlier release left out.
+
+    A table's name that is no plain identifier (``LOAN-EVENTS``), or a column's type with ``max``
+    or nothing in its brackets (``varchar(max)``), used to end the whole plan, and the module was
+    built without the tasks of ``orchestration.tasks``. An apply creates them now, so ``fluid
+    plan`` names them. A name whose placeholder is not filled in here says nothing."""
+    ops = [action for action in actions if isinstance(action, Mapping)]
+    whys = [
+        f"of the name {name}"
+        for op in ops
+        for name in op.get("quoted_names") or []
+        if "{{" not in name
+    ] + [f"of the column type {t}" for op in ops for t in op.get("open_length_types") or []]
+    if not whys:
+        return []
+    started = {op.get("name") for op in ops if op.get("op") == "sf.task.resume"}
+    tasks = [str(op.get("name")) for op in ops if op.get("op") == "sf.task.ensure"]
+    return [(task, whys[0], task in started) for task in tasks]
 
 
 def _wrap_sql_for_target(
@@ -883,39 +965,12 @@ def _wrap_sql_for_target(
       ``UPDATE``, ``DELETE``, ``COPY``, or ``TRUNCATE`` keyword at the
       top level — the author already declared a sink, don't double-wrap.
     """
-    if target_output_id is None:
-        outputs = build_entry.get("outputs") or []
-        if not outputs:
-            return sql_text
-        target_output_id = outputs[0]
-
-    target_expose_id = target_output_id
-    target_expose = next(
-        (
-            ex
-            for ex in (contract.get("exposes") or [])
-            if isinstance(ex, Mapping)
-            and (ex.get("exposeId") == target_expose_id or ex.get("id") == target_expose_id)
-        ),
-        None,
+    target = _sql_build_target(
+        build_entry, contract, default_database, default_schema, target_output_id
     )
-    if target_expose is None:
+    if target is None:
         return sql_text
-
-    binding = target_expose.get("binding") or {}
-    if (binding.get("format") or "").lower() not in ("snowflake_table", "snowflake-table"):
-        return sql_text
-
-    location = binding.get("location") or {}
-    db = _resolve_env_templates(location.get("database")) or default_database
-    sch = _resolve_env_templates(location.get("schema")) or default_schema
-    tbl = _resolve_env_templates(location.get("table")) or target_expose_id
-    if not (db and sch and tbl):
-        return sql_text
-
-    db_safe = validate_ident(str(db))
-    sch_safe = validate_ident(str(sch))
-    tbl_safe = validate_ident(str(tbl))
+    db_safe, sch_safe, tbl_safe = (_table_name_sql(name) for name in target)
 
     upper_head = sql_text.lstrip().upper()[:32]
     for kw in ("INSERT", "CREATE", "MERGE", "UPDATE", "DELETE", "COPY", "TRUNCATE"):
@@ -1016,9 +1071,11 @@ def _plan_expose(
 
                 columns.append(col_def)
 
+            open_types = [f.get("type") for f in fields if has_an_open_length(f.get("type"))]
             # Create table action with tags
             actions.append(
                 {
+                    **({"open_length_types": open_types} if open_types else {}),
                     "id": f"table_{db_name}_{schema_name}_{table_name}",
                     "op": "sf.table.ensure",
                     "phase": "expose",

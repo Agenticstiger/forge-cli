@@ -394,6 +394,8 @@ class SovereigntyValidator:
         region_placed: AbstractSet[str] = frozenset(),
         snowflake_placed: AbstractSet[str] = frozenset(),
         written: Optional[Mapping[str, str]] = None,
+        filled: bool = False,
+        unshown: AbstractSet[str] = frozenset(),
     ) -> Tuple[bool, List[SovereigntyViolation]]:
         """Evaluate ``sovereignty`` against each ``(where, region)`` placement.
 
@@ -416,9 +418,18 @@ class SovereigntyValidator:
         ``written`` maps a placement to its region as the contract writes it, where that
         differs from the region it is checked as (:func:`regions_as_written`): a finding
         names both, ``'AWS_EU_CENTRAL_1' (eu-central-1)``, so it names text the contract has.
+
+        ``filled`` says the contract's ``{{ env.* }}`` placeholders were filled in. A finding
+        then shows a region only when the region tables know it (:func:`may_show_region`):
+        anything else could be whatever the variable holds. ``unshown`` names the placements
+        whose region no finding shows: it is a variable's value, and the finding names that.
         """
         violations = []
-        shown = functools.partial(_shown_region, written)
+
+        def shown(where: str, region: str, *more: str) -> str:
+            if where in unshown:
+                return f"({', '.join(('its value is not shown', *more))})"
+            return _shown_region(written, where, region, *more, filled=filled)
 
         # Defaults MUST mirror the JSON schema's declared ``default`` keys
         # (``$defs.sovereignty`` in fluid-schema-0.7.x.json). They previously
@@ -429,16 +440,23 @@ class SovereigntyValidator:
         # ``PASS`` because ``dataResidency`` silently became False and Check 4
         # was never entered. Same fail-open class as the empty-hook bug: the
         # control is present, and quietly does nothing.
+        if filled:
+            _refuse_unreadable(sovereignty)
         enforcement_mode = EnforcementMode(
             sovereignty.get("enforcementMode", DEFAULT_ENFORCEMENT_MODE)
         )
-        listed = (sovereignty.get("allowedRegions", []), sovereignty.get("deniedRegions", []))
+        listed = tuple(sovereignty.get(key) or [] for key in ("allowedRegions", "deniedRegions"))
         lists = {False: listed, True: tuple(_region_entries(entries) for entries in listed)}
         jurisdiction = sovereignty.get("jurisdiction")
+        asked = shown_jurisdiction(jurisdiction) if filled else jurisdiction
         data_residency = sovereignty.get("dataResidency", DEFAULT_DATA_RESIDENCY)
         cross_border_transfer = sovereignty.get(
             "crossBorderTransfer", DEFAULT_CROSS_BORDER_TRANSFER
         )
+
+        def listed_as(entries: Any) -> List[str]:
+            shown_entries = [str(e) for e in entries if not filled or may_show_region(e)]
+            return shown_entries or ["(regions the region tables do not know)"]
 
         # Validate each place the contract puts data
         for expose_id, region in placements:
@@ -463,7 +481,7 @@ class SovereigntyValidator:
                         suggestion=(
                             "Set binding.location.region"
                             + (
-                                f" to one of: {', '.join(allowed_regions)}"
+                                f" to one of: {', '.join(listed_as(allowed_regions))}"
                                 if allowed_regions
                                 else ""
                             )
@@ -494,7 +512,7 @@ class SovereigntyValidator:
                         region_found=region,
                         region_expected=allowed_regions,
                         suggestion=(
-                            f"Use one of the allowed regions: {', '.join(allowed_regions)}"
+                            f"Use one of the allowed regions: {', '.join(listed_as(allowed_regions))}"
                             if allowed_regions
                             else "Use a region the policy does not deny"
                         ),
@@ -511,7 +529,7 @@ class SovereigntyValidator:
                         expose_id=expose_id,
                         region_found=region,
                         region_expected=allowed_regions,
-                        suggestion=f"Allowed regions: {', '.join(allowed_regions)}",
+                        suggestion=f"Allowed regions: {', '.join(listed_as(allowed_regions))}",
                     )
                 )
 
@@ -539,6 +557,7 @@ class SovereigntyValidator:
                         and expose_id in region_placed
                         and region not in allowed_regions
                     )
+                    named = shown(expose_id, region) if filled else f"'{region}'"
                     violations.append(
                         SovereigntyViolation(
                             severity=(
@@ -548,13 +567,14 @@ class SovereigntyValidator:
                             ),
                             message=f"Region "
                             f"{shown(expose_id, region, f'jurisdiction: {region_jurisdiction}')} "
-                            f"does not match required jurisdiction: {jurisdiction}",
+                            f"does not match required jurisdiction: {asked}",
                             expose_id=expose_id,
                             suggestion=(
-                                f"Use a region in the {jurisdiction} jurisdiction; if "
-                                f"'{region}' is one, name it in sovereignty.allowedRegions"
+                                f"Use a region in the {asked} jurisdiction; if "
+                                f"{named} is one, name it in "
+                                "sovereignty.allowedRegions"
                                 if fail_closed
-                                else f"Consider using regions in {jurisdiction} jurisdiction"
+                                else f"Consider using regions in {asked} jurisdiction"
                             ),
                         )
                     )
@@ -789,6 +809,43 @@ def is_cloud_region(code: Any) -> bool:
     return isinstance(code, str) and code in region_jurisdiction_map() and not is_multi_region(code)
 
 
+def may_show_region(region: Any) -> bool:
+    """Whether a message may show ``region`` when it may come from the environment: a region
+    or a multi-region the tables know. Any other text could be a value of another kind."""
+    return is_cloud_region(region) or is_multi_region(region)
+
+
+def _refuse_unreadable(sovereignty: Mapping[str, Any]) -> None:
+    """Refuse a policy whose fields, once filled in from the environment, are not of the kind
+    the schema asks for (nothing checks them against it again), without showing a value."""
+    modes = [mode.value for mode in EnforcementMode]
+    wrong = []
+    if sovereignty.get("enforcementMode", DEFAULT_ENFORCEMENT_MODE) not in modes:
+        wrong.append(f"enforcementMode is not one of {', '.join(modes)}")
+    if not isinstance(sovereignty.get("jurisdiction") or "", str):
+        wrong.append("jurisdiction is not a text")
+    for key in ("allowedRegions", "deniedRegions"):
+        entries = sovereignty.get(key) or []
+        if not isinstance(entries, list) or not all(isinstance(e, str) for e in entries):
+            wrong.append(f"{key} is not a list of regions")
+    if wrong:
+        from .._errors import SovereigntyViolationError, doc_url
+
+        raise SovereigntyViolationError(
+            what=f"The contract's sovereignty policy cannot be read: {'; '.join(wrong)}",
+            why="A policy that cannot be read cannot say where the data may be.",
+            fix="Correct the field, or the variable it is filled in from, and run fluid validate.",
+            doc=doc_url("sovereignty"),
+        )
+
+
+def shown_jurisdiction(jurisdiction: Any) -> str:
+    """The policy's jurisdiction as a message may show it when the contract was filled in from
+    the environment: one the tables know, else a description."""
+    known = set(region_jurisdiction_map().values()) | UNCONSTRAINED_JURISDICTIONS
+    return jurisdiction if jurisdiction in known else "the one sovereignty.jurisdiction names"
+
+
 def _region_entries(raw: Any) -> Any:
     """``allowedRegions`` / ``deniedRegions`` for a Snowflake placement: each entry as
     written and, for a Snowflake region id, the cloud code it names, so an entry in either
@@ -870,25 +927,86 @@ def regions_as_written(contract: Mapping[str, Any]) -> Dict[str, str]:
     return out
 
 
-def _shown_region(written: Optional[Mapping[str, str]], where: str, region: str, *more: str) -> str:
+def _shown_region(
+    written: Optional[Mapping[str, str]],
+    where: str,
+    region: str,
+    *more: str,
+    filled: bool = False,
+) -> str:
     """The region of the placement ``where`` as a finding names it:
     ``'<as written>' (<region>, <more>)`` when ``written`` (:func:`regions_as_written`)
-    holds another spelling of it, else ``'<region>' (<more>)``."""
+    holds another spelling of it, else ``'<region>' (<more>)``. With ``filled``, a value the
+    region tables do not know is described, never shown."""
     text = written.get(where) if written else None
+    if filled and not may_show_region(region):
+        unset = isinstance(region, str) and "{{" in region
+        why = (
+            "a variable it names was not read" if unset else "a value the region tables do not know"
+        )
+        what = ", ".join((why, *more))
+        return f"'{text}' ({what})" if text else f"({what})"
     if text and text != region:
         return f"'{text}' ({', '.join((region, *more))})"
     return f"'{region}'" + (f" ({', '.join(more)})" if more else "")
 
 
-def validate_sovereignty(contract: Dict[str, Any]) -> Tuple[bool, List[str]]:
+def placement_view(contract: Mapping[str, Any]) -> Dict[str, Any]:
+    """The part of ``contract`` a sovereignty check reads: the policy, and where each expose is
+    placed. What a caller fills in from the environment, and nothing beside it."""
+    exposes = []
+    for expose in iter_exposes(dict(contract)):
+        binding = expose.get("binding")
+        location = binding.get("location") if isinstance(binding, Mapping) else None
+        placed = location if isinstance(location, Mapping) else {}
+        kept = {key: placed[key] for key in ("region", "location") if key in placed}
+        platform = binding.get("platform") if isinstance(binding, Mapping) else None
+        exposes.append(
+            {
+                "exposeId": expose.get("exposeId", "unknown"),
+                "binding": {"platform": platform, "location": kept},
+            }
+        )
+    return {"sovereignty": contract.get("sovereignty"), "exposes": exposes}
+
+
+def _regions_in_the_contract(contract: Mapping[str, Any]) -> Dict[str, str]:
+    """``exposeId -> region`` as the contract writes it, for each expose that names one."""
+    out: Dict[str, str] = {}
+    for expose in iter_exposes(dict(contract)):
+        location = (expose.get("binding") or {}).get("location") or {}
+        region = location.get("region") or location.get("location")
+        if isinstance(region, str) and region.strip():
+            out[str(expose.get("exposeId", "unknown"))] = region.strip()
+    return out
+
+
+def validate_sovereignty(
+    contract: Dict[str, Any], *, as_written: Optional[Mapping[str, Any]] = None
+) -> Tuple[bool, List[str]]:
     """
     Convenience function for CLI integration.
+
+    ``as_written`` is the contract before its ``{{ env.* }}`` placeholders were filled in, when
+    ``contract`` is the filled one. A finding then names a region as the contract writes it,
+    with the filled value beside it only when the region tables know that.
 
     Returns:
         (is_valid, error_messages)
     """
     validator = SovereigntyValidator()
-    is_valid, violations = validator.validate(contract)
+    sovereignty = contract.get("sovereignty")
+    if as_written is None or not sovereignty:
+        is_valid, violations = validator.validate(contract)
+    else:
+        is_valid, violations = validator.check_placements(
+            sovereignty,
+            contract_placements(contract),
+            region_placed=region_placed_exposes(contract),
+            snowflake_placed=region_placed_exposes(contract, frozenset({"snowflake"})),
+            written=_regions_in_the_contract(as_written),
+            filled=True,
+        )
 
     messages = []
     for v in violations:

@@ -99,3 +99,47 @@ def test_a_product_that_declares_no_tag_gets_no_row_and_keeps_its_exit_code(tmp_
     contract.pop("labels")
     assert _dims(FakeSnowflake(tags=[]), contract) == {}
     assert _verify_exit(tmp_path, contract, FakeSnowflake(tags=[]), strict=True) == 0
+
+
+def _certified() -> Dict[str, Any]:
+    """A contract whose only declaration is the label ``certification: certified``."""
+    contract = _only_labels()
+    contract["labels"] = {"certification": "certified"}
+    return contract
+
+
+def test_a_table_missing_the_certification_tag_is_reported_with_the_fix() -> None:
+    contract = _certified()
+    dims = _dims(FakeSnowflake(tags=_live(contract, FLUID_CERTIFICATION=None)), contract)
+    assert set(dims) == {"tags"}
+    assert dims["tags"]["status"] == "fail"
+    messages = [finding["message"] for finding in dims["tags"]["findings"]]
+    assert any(
+        "FLUID_CERTIFICATION is not on the table" in m and "'certified'" in m for m in messages
+    )
+    assert "fluid apply" in dims["tags"]["fix"]
+
+
+def test_a_certification_tag_with_another_value_fails_and_names_both() -> None:
+    contract = _certified()
+    contract["exposes"][0]["lifecycle"] = {"state": "deprecated"}
+    dims = _dims(FakeSnowflake(tags=_live(contract, FLUID_CERTIFICATION="certified")), contract)
+    assert dims["tags"]["status"] == "fail"
+    text = " ".join(finding["message"] for finding in dims["tags"]["findings"])
+    assert "FLUID_CERTIFICATION" in text and "'certified'" in text and "'deprecated'" in text
+
+
+def test_a_table_that_carries_the_certification_tag_passes() -> None:
+    contract = _certified()
+    assert _dims(FakeSnowflake(tags=_live(contract)), contract)["tags"]["status"] == "pass"
+
+
+def test_a_deprecated_state_alone_is_read_back_too() -> None:
+    contract = _only_labels()
+    contract.pop("labels")
+    contract["exposes"][0]["lifecycle"] = {"state": "deprecated"}
+    dims = _dims(FakeSnowflake(tags=_live(contract, FLUID_CERTIFICATION=None)), contract)
+    assert dims["tags"]["status"] == "fail"
+    text = " ".join(finding["message"] for finding in dims["tags"]["findings"])
+    assert "FLUID_CERTIFICATION is not on the table" in text and "'deprecated'" in text
+    assert _dims(FakeSnowflake(tags=_live(contract)), contract)["tags"]["status"] == "pass"
