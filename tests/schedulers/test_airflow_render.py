@@ -76,7 +76,8 @@ def test_aws_operators_are_imported_only_when_used(task, operator):
 
 
 def test_glue_helpers_are_defined_exactly_when_a_glue_task_calls_them():
-    glue = _dag("aws", {"taskId": "t", "action": "aws.glue.ensure_table", "params": {"table": "x"}})
+    table = {"table": "x", "s3_location": "s3://b/x/", "columns": [{"name": "a", "type": "int"}]}
+    glue = _dag("aws", {"taskId": "t", "action": "aws.glue.ensure_table", "params": table})
     assert "def _ensure_glue_table(" in glue and "def _ensure_glue_database(" not in glue
     assert "def _ensure_glue" not in _dag(
         "aws", {"taskId": "t", "action": "aws.s3.ensure_bucket", "params": {"bucket": "b"}}
