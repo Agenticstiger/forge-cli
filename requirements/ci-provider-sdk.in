@@ -1,0 +1,4 @@
+# Source for requirements/ci-provider-sdk.txt: the package the "Provider SDK tests" job adds to the project.
+# fluid-provider-sdk holds the module fluid_provider_sdk, which forge uses when it is installed. It has no
+# dependencies and one release. Regenerate with scripts/ci/compile_requirements.sh.
+fluid-provider-sdk==0.1.0

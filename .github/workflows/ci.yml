@@ -446,7 +446,9 @@ jobs:
   # for each of those cases.
   test-result:
     name: Test (Python ${{ matrix.python-version }})
-    needs: test
+    # `test` holds the shards. Every other job here is no required check of its own: the 3.12
+    # result carries it (JOBS in the last step names it too).
+    needs: [test, provider-sdk, credential-pairing]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -525,6 +527,24 @@ jobs:
               print(f"::error::{line}")
           sys.exit(1 if bad else 0)
           PYTHON
+
+      - name: The jobs that count for Python 3.12 besides the shards succeeded
+        if: always() && matrix.python-version == '3.12'
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          # Each name is also in `needs` above. Skipped or cancelled is not a pass.
+          JOBS: provider-sdk credential-pairing
+        run: |
+          red=0
+          for job in $JOBS; do
+            result=$(jq -r --arg job "$job" '.[$job].result // "not needed by this job"' <<< "$NEEDS")
+            echo "${job}: ${result}"
+            if [ "$result" != "success" ]; then
+              echo "::error::${job}: ${result}"
+              red=1
+            fi
+          done
+          exit "$red"
 
   # ── Coverage & audit — the heavy leg, run once in parallel ──────────
   # Lift-and-shift of everything that used to be gated on
@@ -973,6 +993,44 @@ jobs:
           FLUID_PROFILE_AUDITS: "1"
         # One worker per core, test by test, so no module chains its slow tests onto one worker.
         run: python -m pytest tests/profiler -q -p no:randomly -n auto --dist load
+
+  # ──────────────────────────────────────────────────────────────
+  # Provider SDK tests. forge takes its provider classes from the package
+  # fluid-provider-sdk when that is installed, and uses its own copies when it
+  # is not. No extra installs it ([sdk] brings data-product-forge-sdk, another
+  # module), so the tests of the first case skip in the matrix above. Here
+  # FLUID_REQUIRE_PROVIDER_SDK=1 turns a missing package into a failure, so
+  # this lane cannot pass by skipping them. tests/test_ci_provider_sdk.py
+  # checks that it names every file with such a test.
+  # ──────────────────────────────────────────────────────────────
+  provider-sdk:
+    name: Provider SDK tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: ./.github/actions/ci-constraints
+
+      - name: Install with the local extra and the provider SDK (hash-locked)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,local]"
+          # A lock of its own: pip takes no constraints without hashes beside it.
+          PIP_CONSTRAINT='' python -m pip install --require-hashes -r requirements/ci-provider-sdk.txt
+      - name: Run the provider tests with the SDK
+        env:
+          FLUID_REQUIRE_PROVIDER_SDK: "1"
+        run: |
+          python -m pytest -q -p no:randomly \
+            tests/providers/test_registry.py \
+            tests/providers/test_phase2_contract_actions.py \
+            tests/providers/test_phase3_harness_scaffold.py \
+            tests/providers/test_phase4_hooks_and_fixes.py \
+            tests/providers/test_phase5_tightening.py
 
   # ──────────────────────────────────────────────────────────────
   # fluid privacy-audit's membership inference check, with the [audit] extra
@@ -1444,11 +1502,13 @@ jobs:
   # Credential-pairing guards. These suites protect the rules that tie a
   # credential to the host it may be sent to (the dlt destination pin, the
   # Postgres host and service-file handling, the bridge undo, the Snowflake
-  # and Unity logins of the inline MCP host config). They import dlt,
-  # psycopg2, the Snowflake connector, boto3 and the Databricks SDK, and
-  # skip when one is missing. No other job installs dlt or psycopg2, so
+  # and Unity logins of the inline MCP host config, the URL a dlt source is
+  # handed, the spans a trace gets). They import dlt, psycopg2, the Snowflake
+  # connector, boto3, the Databricks SDK and opentelemetry-sdk, and skip when
+  # one is missing. No other job installs dlt, psycopg2 or the last one, so
   # without this job they skipped on every run and guarded nothing in CI.
-  # The coverage step fails the job if any file goes back to skipping.
+  # The coverage step fails the job if any file goes back to skipping, and
+  # `Test (Python 3.12)`, a required check, fails unless this job succeeded.
   #
   # IMPORTANT: like emulated-integration, this job MUST NOT reference any
   # secrets, because fork PRs run ci.yml.
@@ -1492,7 +1552,9 @@ jobs:
             tests/build_runners/test_dlt_full_matrix.py \
             tests/build_runners/test_credentials_drift.py \
             tests/build_runners/test_runner_outputs_exposes.py \
-            tests/build_runners/test_acquisition_common.py
+            tests/build_runners/test_acquisition_common.py \
+            tests/build_runners/test_url_bound_connection_fields.py \
+            tests/observability/test_tracing.py
       - name: Assert every guard file ran
         run: |
           python scripts/ci/assert_lane_coverage.py credential-pairing.xml \
@@ -1506,7 +1568,9 @@ jobs:
             --require "dlt full matrix=tests/build_runners/test_dlt_full_matrix.py" \
             --require "credentials drift=tests/build_runners/test_credentials_drift.py" \
             --require "runner outputs exposes=tests/build_runners/test_runner_outputs_exposes.py" \
-            --require "acquisition common=tests/build_runners/test_acquisition_common.py"
+            --require "acquisition common=tests/build_runners/test_acquisition_common.py" \
+            --require "URL syntax in a dlt connection=tests.build_runners.test_url_bound_connection_fields.TestDltSqlDatabase" \
+            --require "spans=tests.observability.test_tracing.TestSpanEmission"
 
   security:
     name: Security Scan

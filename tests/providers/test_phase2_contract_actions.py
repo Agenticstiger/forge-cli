@@ -8,14 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-try:
-    import fluid_provider_sdk  # noqa: F401
-
-    HAS_SDK = True
-except ImportError:
-    HAS_SDK = False
-
-pytestmark = pytest.mark.skipif(not HAS_SDK, reason="fluid-provider-sdk not installed")
+from tests.providers._provider_sdk import needs_provider_sdk
 
 # ── Sample contracts ──────────────────────────────────────────────────
 
@@ -149,6 +142,7 @@ SAMPLE_SNOWFLAKE = {
 # ═══════════════════════════════════════════════════════════════════
 
 
+@needs_provider_sdk
 class TestContractHelperIdentity:
     def test_basic_properties(self):
         from fluid_provider_sdk import ContractHelper
@@ -184,6 +178,7 @@ class TestContractHelperIdentity:
         assert "0.7.1" in r
 
 
+@needs_provider_sdk
 class TestContractHelperExposes:
     def test_exposes_071(self):
         from fluid_provider_sdk import ContractHelper
@@ -268,6 +263,7 @@ class TestContractHelperExposes:
         assert cols[1].labels.get("pii") == "true"
 
 
+@needs_provider_sdk
 class TestContractHelperConsumes:
     def test_consumes_071(self):
         from fluid_provider_sdk import ContractHelper
@@ -291,6 +287,7 @@ class TestContractHelperConsumes:
         assert c.path == "/data/input.parquet"
 
 
+@needs_provider_sdk
 class TestContractHelperBuilds:
     def test_builds_array(self):
         from fluid_provider_sdk import ContractHelper
@@ -341,6 +338,7 @@ class TestContractHelperBuilds:
         assert b.raw.get("procedures") is not None
 
 
+@needs_provider_sdk
 class TestContractHelperSecurity:
     def test_access_policy(self):
         from fluid_provider_sdk import ContractHelper
@@ -385,6 +383,7 @@ class TestContractHelperSecurity:
         assert ch.streams[0]["source_table"] == "orders"
 
 
+@needs_provider_sdk
 class TestContractHelperDictCompat:
     def test_get(self):
         from fluid_provider_sdk import ContractHelper
@@ -412,6 +411,7 @@ class TestContractHelperDictCompat:
 # ═══════════════════════════════════════════════════════════════════
 
 
+@needs_provider_sdk
 class TestProviderAction:
     def test_creation(self):
         from fluid_provider_sdk import ProviderAction
@@ -493,6 +493,7 @@ class TestProviderAction:
         assert a.get("missing", 99) == 99
 
 
+@needs_provider_sdk
 class TestValidateActions:
     def test_valid(self):
         from fluid_provider_sdk import ProviderAction, validate_actions
@@ -542,6 +543,7 @@ class TestValidateActions:
 # ═══════════════════════════════════════════════════════════════════
 
 
+@needs_provider_sdk
 class TestColumnSpec:
     def test_from_dict(self):
         from fluid_provider_sdk.contract import ColumnSpec
@@ -580,6 +582,7 @@ class TestColumnSpec:
 
 
 class TestLocalPlannerWithContractHelper:
+    @needs_provider_sdk
     def test_plan_uses_contract_helper(self):
         from fluid_build.providers.local.planner import _HAS_SDK_CONTRACT
 

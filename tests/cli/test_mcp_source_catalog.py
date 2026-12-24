@@ -571,7 +571,7 @@ def test_over_stdio_an_offloaded_result_also_names_a_file(tmp_path):
     )
 
     async def scenario():
-        async with stdio_client(params) as streams:
+        async with stdio_client(params, errlog=sys.__stderr__) as streams:
             async with ClientSession(streams[0], streams[1]) as session:
                 await session.initialize()
                 result = await session.call_tool("source_catalog", {"kind": "adapters"})

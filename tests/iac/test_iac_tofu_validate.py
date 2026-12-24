@@ -18,32 +18,11 @@ import pytest
 
 from fluid_build.iac import IAC_PLUGINS, build_module
 from fluid_build.iac.module import write_dependency_lock
+from tests._infrastructure.tofu_report import skip_on_registry_outage
 
 pytestmark = [pytest.mark.integration, pytest.mark.provider]
 
 _TOFU = shutil.which("tofu")
-
-
-# Registry/network failure signatures during ``tofu init`` — these mean a
-# transient infra outage (e.g. registry.opentofu.org 504s while fetching
-# providers), NOT a contract/tfjson error. These tests exist to validate the
-# EMITTED tfjson against the real ``tofu`` schema (only ``tofu validate``
-# exercises that); a provider *download* failure during init is orthogonal, so
-# skip rather than red the build on an upstream registry outage.
-_REGISTRY_FAILURE_MARKERS = (
-    "could not query provider",
-    "failed to retrieve",
-    "failed to query available provider",
-    "authentication checksums for provider",
-    "cryptographic signature for provider",
-    "request failed after",
-    "504",
-    "context deadline exceeded",
-    "no such host",
-    "connection reset",
-    "i/o timeout",
-    "tls handshake timeout",
-)
 
 
 def _tofu_init_or_skip(cwd) -> None:
@@ -67,12 +46,7 @@ def _tofu_init_or_skip(cwd) -> None:
             return
         if attempt == 0:
             time.sleep(2)
-    output = ((last.stderr or "") + (last.stdout or "")).lower()
-    if any(marker in output for marker in _REGISTRY_FAILURE_MARKERS):
-        pytest.skip(
-            "tofu init could not reach the provider registry (transient "
-            f"network/504, not a tfjson error): {(last.stderr or last.stdout)[:200]}"
-        )
+    skip_on_registry_outage((last.stderr or "") + (last.stdout or ""))
     assert last.returncode == 0, last.stderr or last.stdout
 
 
