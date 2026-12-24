@@ -100,7 +100,16 @@ EXPOSE_FIELDS: Mapping[str, Union[Compared, NotCompared, EachKey]] = {
     "qos.errorBudget": Compared(("changelog_expose_rules.diff_qos",)),
     "qos.tags": NotCompared(_ANNOTATION),
     "qos.labels": NotCompared(_ANNOTATION),
-    "policy": NotCompared("expose-level policy is not graded; access grants are, with --impact"),
+    "policy": EachKey(),
+    "policy.agentPolicy": Compared(("changelog_policy_rules.diff_agent_policy",)),
+    "policy.authn": NotCompared("how callers sign in is not graded"),
+    "policy.authz": NotCompared(
+        "who may read is not graded here; access grants are, with --impact"
+    ),
+    "policy.privacy": NotCompared("masking and row filters are not graded yet"),
+    "policy.classification": NotCompared("a label; the columns it covers are compared"),
+    "policy.tags": NotCompared(_ANNOTATION),
+    "policy.labels": NotCompared(_ANNOTATION),
     "binding": NotCompared(
         "where the expose lands; --impact lists its platform, format, location and partitioning"
     ),
@@ -125,8 +134,11 @@ SEMVER_PATTERN = (
 _SEMVER = re.compile(SEMVER_PATTERN, re.ASCII)  # the schema's ECMA ``\d`` is ASCII only
 
 
-def _first_group(pattern: "re.Pattern[str]", convert: Callable[[str], Any]) -> Callable[[Any], Any]:
-    """A reader: ``convert`` of the pattern's first group, or None for text it does not match.
+def _first_group(
+    pattern: "re.Pattern[str]", convert: Callable[[str], Any], group: int = 1
+) -> Callable[[Any], Any]:
+    """A reader: ``convert`` of the pattern's first group, or of the ``group`` named, or None for
+    text it does not match.
 
     The whole text must match: the schema's pattern ends in ``$``, which also matches before a
     final newline, and a block scalar in YAML ends in one.
@@ -134,7 +146,7 @@ def _first_group(pattern: "re.Pattern[str]", convert: Callable[[str], Any]) -> C
 
     def read(value: Any) -> Any:
         match = pattern.fullmatch(value) if isinstance(value, str) else None
-        return convert(match.group(1)) if match else None
+        return convert(match.group(group)) if match else None
 
     return read
 
@@ -142,6 +154,59 @@ def _first_group(pattern: "re.Pattern[str]", convert: Callable[[str], Any]) -> C
 # A major version is compared as digits (no leading zero, by the pattern): the schema caps
 # neither its length nor its value, and ``int`` refuses a string of over 4,300 digits.
 _major = _first_group(_SEMVER, lambda digits: (len(digits), digits))
+_minor = _first_group(_SEMVER, lambda digits: (len(digits), digits), group=2)
+
+KIND_VERSION_NOT_BUMPED = "version_not_bumped"
+
+
+def _announces_a_break(before: Any, after: Any) -> bool:
+    """Whether ``after`` is the version a breaking change of ``before`` takes: a higher major
+    one, or below 1.0.0, where SemVer promises nothing yet, a higher minor one."""
+    old, new = _major(before), _major(after)
+    if old == new == (1, "0"):
+        return bool(_minor(after) > _minor(before))
+    return bool(new > old)
+
+
+def version_beside_a_break(path: str, what: str, before: Any, after: Any) -> List[Change]:
+    """What to say of a version whose contract, or expose, broke: it did not move as far.
+
+    Only for a report that holds a breaking change of ``what`` already, so this fails no gate
+    that would have passed. Nothing to say of a version stated only now, or of one that is not
+    semantic, which :func:`diff_expose_version` says already.
+    """
+    if before is None and after is None:
+        return [
+            Change(
+                path=path,
+                kind="version_not_stated",
+                severity=SEV_INFO,
+                description=(
+                    f"{what} has a breaking change and no version in either contract, so no "
+                    "version tells its consumers"
+                ),
+            )
+        ]
+    if before is None or _major(before) is None:
+        return []
+    if after is not None and (_major(after) is None or _announces_a_break(before, after)):
+        return []
+    needed = "minor" if _major(before) == (1, "0") else "major"
+    moved = f"went from {before} to {after}" if after != before else f"stayed at {before}"
+    return [
+        Change(
+            path=path,
+            kind=KIND_VERSION_NOT_BUMPED,
+            severity=SEV_BREAKING,
+            description=(
+                f"{what} has a breaking change, and its version "
+                f"{moved if after is not None else f'{before} was taken out'}: "
+                f"raise the {needed} version"
+            ),
+            before=before,
+            after=after,
+        )
+    ]
 
 
 def diff_expose_version(

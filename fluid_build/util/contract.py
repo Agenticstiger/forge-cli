@@ -306,6 +306,48 @@ def is_externally_run_build(build: Mapping[str, Any]) -> bool:
     return isinstance(language, str) and language.strip().lower() in EXTERNALLY_RUN_LANGUAGES
 
 
+#: ``properties.language`` values whose text is code, not SQL. forge-cli runs the text of
+#: ``properties.sql`` as SQL, whatever this says.
+CODE_LANGUAGES = {"python": "Python", "pyspark": "PySpark", "scala": "Scala", "r": "R"}
+
+
+def code_language_refusal(build: Mapping[str, Any]) -> Optional[Tuple[str, str, str]]:
+    """``(what, why, fix)`` when ``properties.sql`` of a build forge-cli would run as SQL says it
+    is code in another language, else None.
+
+    None too for a build another platform or forge's Spark runner runs. The schema gives an
+    embedded-logic build no ``properties.model``, so there is no script to run instead.
+    """
+    if is_externally_run_build(build) or is_spark_job_build(build):
+        return None
+    props = build.get("properties")
+    if not isinstance(props, Mapping) or not props.get("sql"):
+        return None
+    language = props.get("language")
+    name = CODE_LANGUAGES.get(language.strip().lower()) if isinstance(language, str) else None
+    if name is None:
+        return None
+    if name == "Python":
+        way = (
+            "Put the code in a script and name it: pattern: hybrid-reference, engine: python, "
+            "repository: ./src and properties.model: main run src/main.py with "
+            "--mode amend-and-build."
+        )
+    elif name == "PySpark":
+        way = (
+            "Declare a Spark build: engine: spark with properties.parameters.spark, which "
+            "names its runtime."
+        )
+    else:
+        way = f"forge-cli has no runner for {name}: run the job on the platform that has one."
+    return (
+        f"build {str(build.get('id', 'unknown'))!r} declares properties.language {language!r} "
+        "beside properties.sql",
+        f"The text of properties.sql runs as SQL, so the {name} code would not run.",
+        f"{way} If the text is SQL, remove properties.language.",
+    )
+
+
 def builds_writing_expose(expose_id: Any, builds: Any) -> List[Mapping[str, Any]]:
     """The builds that write the expose ``expose_id``: those whose ``outputs``
     name it or, when none does, those that declare no ``outputs`` (a build that

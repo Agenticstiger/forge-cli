@@ -189,9 +189,12 @@ def test_acquisition_cannot_declare_a_home_file_through_a_workspace_at_home(home
     contract = _acquisition_contract(str(home_tree["home"] / ".aws" / "credentials.csv"), out)
 
     with caplog.at_level(logging.DEBUG):
-        with pytest.raises(DuckDBSandboxError, match=sandbox.OPERATOR_DIRS_ENV):
-            execute_duckdb_build(contract["builds"][0], contract, home_tree["contract_dir"])
+        code = execute_duckdb_build(contract["builds"][0], contract, home_tree["contract_dir"])
 
+    assert code == 1
+    (refused,) = [r.getMessage() for r in caplog.records if "duckdb.refused" in r.getMessage()]
+    assert "resolves outside the directories" in refused
+    assert sandbox.OPERATOR_DIRS_ENV in refused
     assert not out.exists()
     assert _events(caplog, "local_workspace_not_granted")
 
@@ -356,15 +359,16 @@ def test_a_working_directory_at_home_is_not_a_confinement_root(home_tree, monkey
     assert str(home_tree["home"].resolve()) not in provider._allowlist([]).dirs
 
 
-def test_acquisition_from_a_contract_directory_at_home_is_refused(home_tree):
+def test_acquisition_from_a_contract_directory_at_home_is_refused(home_tree, caplog):
     from fluid_build.build_runners.duckdb.runner import execute_duckdb_build
 
     contract_dir = _home_contract(home_tree)
     out = contract_dir / "out" / "raw.parquet"
     contract = _acquisition_contract(str(contract_dir / "data" / "orders.csv"), out)
 
-    with pytest.raises(DuckDBSandboxError, match="home directory"):
-        execute_duckdb_build(contract["builds"][0], contract, contract_dir)
+    assert execute_duckdb_build(contract["builds"][0], contract, contract_dir) == 1
+    (refused,) = [r.getMessage() for r in caplog.records if "duckdb.refused" in r.getMessage()]
+    assert "is your home directory" in refused
     assert not out.exists()
 
 

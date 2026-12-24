@@ -638,6 +638,9 @@ dev = [
   # (tests/profiler/test_flux_stats_backend.py), not only its stand-in, and ``kafka`` the
   # client whose in-process mock cluster tests/profiler/test_kafka_source.py reads from.
   "data-product-forge[litellm,mcp,lineage,profile,kafka]",
+  # Test-only: tests/profiler/test_avro_reader.py compares the profiler's Avro reader with it;
+  # without it those tests would skip in CI. The floor is the ``copilot`` extra's.
+  "fastavro>=1.9",
   # Test-only: tests/profiler/test_history_cell_suppression.py checks the audit against integer
   # programs solved apart from it, through scipy.optimize.milp; never imported by fluid_build.
   "scipy>=1.10",

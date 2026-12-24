@@ -713,10 +713,20 @@ def enforce_schema_policy_or_raise(ctx: Any, runner: Any) -> None:
     try:
         current_fp = runner.fingerprint(ctx)
         current = list(current_fp.columns or [])
-    except Exception:
+    except (AttributeError, NotImplementedError):
         # Runner doesn't support fingerprinting yet (e.g. some engines
         # only know the upstream schema after the connector is created).
         # Skip the check rather than blocking the run.
+        return
+    except Exception as exc:  # noqa: BLE001 - the run itself reports a source it cannot read
+        # The type alone: the message can quote a connection string.
+        LOG.warning(
+            "schema_gate_skipped build=%s streams=%s err=%s: the source's columns could not be "
+            "read, so this run is not compared with the declared schema",
+            getattr(ctx, "build_id", None),
+            ",".join(str(s) for s in getattr(ctx.source, "streams", None) or []) or "-",
+            type(exc).__name__,
+        )
         return
     if not current:
         return

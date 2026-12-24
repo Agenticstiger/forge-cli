@@ -29,7 +29,7 @@ from fluid_build.api.changelog import (
 from fluid_build.api.changelog_rules import diff_columns, diff_quality_severity
 from fluid_build.api.changelog_types import Change, ChangelogReport
 from tests.test_diff_changelog import _ID_COLUMN as _ID
-from tests.test_diff_changelog import _contract_076
+from tests.test_diff_changelog import _contract_076, _graded
 
 
 def _contract(columns, **section):
@@ -645,7 +645,7 @@ def test_a_sensitivity_change_is_an_info_signal(old, new, kind, before, after):
     report = compare_contracts(_contract([email(old)]), _contract([email(new)]))
 
     (change,) = report.info
-    assert report.total == 1
+    assert _graded(report) == 1
     assert (change.kind, change.path) == (kind, "exposes[0].contract.schema.email.sensitivity")
     assert (change.before, change.after) == (before, after)
 
@@ -683,7 +683,7 @@ def test_a_tagged_primary_key_column_made_nullable_is_breaking(tag, validate):
     report = compare_contracts(_contract([key(True)]), _contract([key(False)]), validate=validate)
 
     (change,) = report.breaking
-    assert report.total == 1
+    assert _graded(report) == 1
     assert change.kind == "primary_key_nullable"
     assert change.path == "exposes[0].contract.schema.id.required"
 

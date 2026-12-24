@@ -56,14 +56,15 @@ exposes:
           type: range
           min: 0
           severity: warn
-agentPolicy:
-  allowedModels:
-    - gpt-4
-    - claude-3-opus
-    - gemini-1.5-pro
-  allowedUseCases:
-    - inference
-    - summarization
+    policy:
+      agentPolicy:
+        allowedModels:
+          - gpt-4
+          - claude-3-opus
+          - gemini-1.5-pro
+        allowedUseCases:
+          - inference
+          - summarization
 sovereignty:
   allowedRegions:
     - us-east-1

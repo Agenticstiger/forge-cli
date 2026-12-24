@@ -340,6 +340,7 @@ def _state_inputs(tmp: Path) -> List[Any]:
     return [
         inst["attributes"]["input"]["value"]
         for res in doc.get("resources", [])
+        if res["mode"] == "managed"
         for inst in res.get("instances", [])
     ]
 
@@ -370,9 +371,69 @@ class TestEndToEnd:
         monkeypatch.setattr(
             runner, "tofu_plan", lambda *a, **k: planned.append("plan") or real_plan(*a, **k)
         )
+        # A plugin with no check of the session runs no targeted plan either.
+        monkeypatch.setattr(runner, "tofu_plan_check", lambda *a, **k: planned.append("check"))
         # The contract in the plan says v1; apply must not re-plan from anything else.
         assert engine.apply_via_opentofu(_args(str(out)), _LOG) == 0
         assert planned == []
+        assert _state_inputs(offline_tofu) == ["v1"]
+
+    def test_a_saved_plan_plans_the_session_checks_again(self, offline_tofu, monkeypatch):
+        """An apply of a saved plan plans the plugin's checks of the session first: one that
+        fails stops the apply, and the saved plan is left as it was."""
+        session = offline_tofu / "session.tfstate"
+
+        def signed_in_to(account: str) -> None:
+            outputs = {"account": {"value": account, "type": "string"}}
+            state = {"version": 4, "serial": 1, "lineage": "x", "outputs": outputs}
+            session.write_text(json.dumps({**state, "resources": []}), encoding="utf-8")
+
+        def emitted(
+            plugin: Any, contract: Dict[str, Any], target: Any, logger: Any, **_how: Any
+        ) -> Any:
+            check = {
+                "condition": '${self.outputs.account == "first"}',
+                "error_message": "connected to a different account",
+            }
+            source = {
+                "backend": "local",
+                "config": {"path": str(session)},
+                "lifecycle": {"postcondition": [check]},
+            }
+            document = json.loads(_module(contract, target))
+            document["data"] = {"terraform_remote_state": {"session": source}}
+            return json.dumps(document), []
+
+        monkeypatch.setattr(engine, "emit_module", emitted)
+        monkeypatch.setattr(
+            _StubPlugin,
+            "session_check_targets",
+            lambda self, contract: ["data.terraform_remote_state.session"],
+            raising=False,
+        )
+        signed_in_to("first")
+        out = _plan(offline_tofu, {"id": "p1", "description": "v1"})
+        record = json.loads(out.read_text())[TOFU_PLAN_FIELD]
+        saved = (offline_tofu / record["planFile"]).read_bytes()
+
+        checked: List[Any] = []
+        real_check = runner.tofu_plan_check
+
+        def recorded(*args: Any, **kwargs: Any) -> Any:
+            checked.append(real_check(*args, **kwargs))
+            return checked[-1]
+
+        monkeypatch.setattr(runner, "tofu_plan_check", recorded)
+        signed_in_to("second")
+        with pytest.raises(CLIError) as refused:
+            engine.apply_via_opentofu(_args(str(out)), _LOG)
+        assert refused.value.event == "opentofu_plan_failed"
+        assert "connected to a different account" in checked[-1].stdout
+        assert _state_inputs(offline_tofu) == []
+        assert (offline_tofu / record["planFile"]).read_bytes() == saved
+
+        signed_in_to("first")
+        assert engine.apply_via_opentofu(_args(str(out)), _LOG) == 0
         assert _state_inputs(offline_tofu) == ["v1"]
 
     def test_a_tampered_saved_plan_is_refused(self, offline_tofu):

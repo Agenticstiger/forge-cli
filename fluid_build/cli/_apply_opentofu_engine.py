@@ -16,8 +16,8 @@ The proof gate splits that in two. ``fluid plan --tofu`` runs everything up
 to ``tofu plan -out`` and keeps the saved plan next to ``plan.json``, whose
 ``planDigest`` covers its sha256 (:func:`plan_with_opentofu`). ``fluid apply``
 of that ``plan.json`` checks the digest and runs ``tofu apply`` of exactly that
-file, with no plan of its own (:func:`_apply_bound_plan`); OpenTofu refuses it
-if the state changed since.
+file, with no plan of its own but the plugin's checks of the session
+(:func:`_apply_bound_plan`); OpenTofu refuses it if the state changed since.
 """
 
 from __future__ import annotations
@@ -566,6 +566,7 @@ def _open_engine(
     if target.encryption is not None:
         cprint(f"  encryption:  {target.encryption.describe()}")
     cprint(_credentials_line(present))
+    _refuse_other_account(eng, logger, say=with_report)
 
     # The Command Center hears about the run now that the product, the
     # provider and the environment are known (best effort; see
@@ -608,6 +609,42 @@ def _refuse_unsupported_host(eng: _Engine) -> None:
         check(eng.module, runner.tofu_platform)
     except UnsupportedBindingError as exc:
         raise _binding_error(exc)
+
+
+def _refuse_other_account(eng: _Engine, logger: logging.Logger, *, say: bool) -> None:
+    """Refuse a contract that names an account other than the one ``tofu`` is given, before
+    ``tofu init``.
+
+    Optional plugin capability ``check_session(contract, env)``: it raises
+    :class:`UnsupportedBindingError` when a declared account cannot be the one the provider
+    connects to, and returns the declared accounts it could not compare (each has a ``label``
+    and a ``reason``). The plan's own check covers what ``tofu`` can read; this covers what only
+    the provider's settings hold (Snowflake: an organization-account name). A plan, an apply, its
+    dry run, an apply of a saved plan and the apply after a build all open the engine here.
+
+    What could not be compared is said in one plain line (``say`` is false for the apply after a
+    build, which said it already) and in the ``opentofu_account_not_compared`` event. Both name
+    the fields and the reason, never an account.
+    """
+    check = getattr(eng.plugin, "check_session", None)
+    if not callable(check):
+        return
+    try:
+        skipped = list(check(eng.contract, eng.env) or [])
+    except UnsupportedBindingError as exc:
+        raise _binding_error(exc)
+    if not skipped:
+        return
+    labels = [str(item.label) for item in skipped]
+    info(logger, "opentofu_account_not_compared", fields=labels, reason=str(skipped[0].reason))
+    if say:
+        from fluid_build._errors import spell
+
+        fields = ", ".join(spell(label, "  ") for label in labels)
+        cprint_literal(
+            f"\n  Note: {fields} names an account that was not checked "
+            f"against the account the provider is given: {spell(skipped[0].reason)}."
+        )
 
 
 def _guard_before_plan(eng: _Engine, args, logger: logging.Logger) -> None:
@@ -1498,8 +1535,9 @@ def _apply_bound_plan(
     """``fluid apply plan.json`` for a plan from ``fluid plan --tofu``: ``tofu apply`` of
     the saved plan it binds, with no plan of its own.
 
-    The checks before a plan ran when it was made, and its imports are in it. What
-    runs here reads the saved plan: the data-loss gate (the apply's
+    The checks before a plan ran when it was made, and its imports are in it; only
+    the plugin's checks of the session are planned again (:func:`_check_session`).
+    What runs here otherwise reads the saved plan: the data-loss gate (the apply's
     ``--allow-data-loss`` decides), the plugin's notices, and what the cloud keeps
     outside OpenTofu. OpenTofu itself refuses a plan whose state has changed since.
     """
@@ -1509,6 +1547,9 @@ def _apply_bound_plan(
     # Before the plan is written beside a state that is not this contract's. A state that moves
     # below is asked about by the move itself.
     _state_owner.check_state(eng.target, eng.env)
+    # An apply of a saved plan checks the declared account and region against this run's
+    # settings, which may not be the plan's.
+    _check_session(eng.plugin, eng.contract, eng.workdir, eng.env)
     plan_path = Path(eng.workdir) / _WORKDIR_PLAN
     _write_private(plan_path, saved)
     shown = runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
@@ -3582,6 +3623,9 @@ def _adopt_existing(
     for any reason but "no such object" stops the apply, since the object may
     exist and the plan would then show its replacement as a plain create.
 
+    Before the first import, the plugin's checks of the session run
+    (:func:`_check_session`).
+
     Each import is appended to ``held``, which the caller hands back when the run
     does not apply (:func:`_imports_kept_only_by_an_apply`). Returns what it imported,
     each an ``ImportBlock`` with its id resolved, for ``fluid plan --tofu`` to render as
@@ -3592,10 +3636,11 @@ def _adopt_existing(
         return []
     strict = bool(getattr(plugin, "strict_adoption", False))
     in_state = set(runner.tofu_state_list(workdir, env=env))
+    pending = [block for block in candidates if block.to not in in_state]
+    if pending:
+        _check_session(plugin, contract, workdir, env)
     adopted: List[Any] = []
-    for block in candidates:
-        if block.to in in_state:
-            continue
+    for block in pending:
         import_id = _import_id(block, workdir, env)
         if import_id is None:
             continue
@@ -3618,6 +3663,30 @@ def _adopt_existing(
     if adopted:
         cprint(f"  brownfield:  adopted {len(adopted)} pre-existing resource(s) into state")
     return adopted
+
+
+def _check_session(
+    plugin: Any, contract: Mapping[str, Any], workdir: str, env: Mapping[str, str]
+) -> None:
+    """Fail on the module's checks of the session before anything is imported, or before a
+    saved plan is applied.
+
+    ``tofu import`` reports a data source's failed postcondition as a warning and goes on, so a
+    session on another account would take over an object that is not the contract's, or have
+    the run say the object needs a flag or a comment. An apply of a saved plan checks the
+    session against this run's settings, which may not be the plan's. ``tofu plan`` fails on
+    the check. Optional plugin capability ``session_check_targets(contract)``: the data sources
+    that hold those checks. The failure is reported as the plan's (:func:`_plan_failure`).
+    """
+    targets_of = getattr(plugin, "session_check_targets", None)
+    if not callable(targets_of):
+        return
+    targets = list(targets_of(contract))
+    if not targets:
+        return
+    checked = runner.tofu_plan_check(workdir, env=env, targets=targets)
+    if not checked.ok:
+        raise _plan_failure(plugin, contract, checked, workdir, env)
 
 
 def _import_id(block: Any, workdir: str, env: Mapping[str, str]) -> Optional[str]:
