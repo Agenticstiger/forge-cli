@@ -26,12 +26,12 @@ naming the table, not a lookup of `.<dataset>.<table>`.
 
 | Check | How | Result when it fails |
 |---|---|---|
-| The table exists | `tables.get` | error (always exit 1); in a reference-only contract, INFO |
+| The table exists | `tables.get` | error (always exit 1); for a reference-only expose, INFO |
 | Columns match the contract | the table's schema against `contract.schema`, types folded through the type map `fluid apply` declares them with | missing column / changed type: CRITICAL; extra column: INFO |
 | Required / nullable | the table's field modes | WARNING |
 | Location | the dataset's location against the binding's region | CRITICAL |
 | It serves what the build loaded | `SELECT COUNT(*)` of the table, against the run records of the build that writes the expose, acquisition or embedded SQL (below) | CRITICAL |
-| It is not empty | a count of 0 | CRITICAL; in a reference-only contract with no run of its own, INFO |
+| It is not empty | a count of 0 | CRITICAL; for a reference-only expose with no run of its own, INFO |
 | Masked columns landed treated | for an expose with `policy.privacy.masking`, the same query counts each masked column's non-null values that lack their strategy's shape: `COUNTIF(col IS NOT NULL AND NOT REGEXP_CONTAINS(CAST(col AS STRING), @shape))`, the shape anchored `\A(?:...)\z` and bound as a query parameter | one such value: CRITICAL. Only counts leave the query, never a value |
 
 The count query needs `bigquery.jobs.create` on the project

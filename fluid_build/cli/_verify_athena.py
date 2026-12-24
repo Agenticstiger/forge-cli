@@ -1173,7 +1173,7 @@ def _row_count_dimension(
         # Bug 6's case with the table present: apply creates the Glue table,
         # and the pipeline that owns the rows may not have run yet.
         message = (
-            f"{engine} counted 0 rows in {table_id}; not gated, because the contract is "
+            f"{engine} counted 0 rows in {table_id}; not gated, because the expose is "
             "reference-only and the pipeline that owns the table may not have written it yet"
         )
         status = "info"
