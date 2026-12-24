@@ -164,6 +164,8 @@ def test_a_workspace_reads_each_products_own_file_for_its_checks(
 
 def _with_class(root: Path) -> Dict[str, Any]:
     """A contract whose build names a compute class that its own workspace defines."""
+    # A workspace's policy is read only inside the repository the contract is in.
+    (root / ".git").mkdir(exist_ok=True)
     (root / "fluid.workspace.yaml").write_text("name: library\n", encoding="utf-8")
     (root / "fluid.compute.yaml").write_text(
         yaml.safe_dump(
