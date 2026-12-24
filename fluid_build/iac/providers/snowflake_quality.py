@@ -114,6 +114,8 @@ class Expectation:
 
     name: str
     condition: str
+    #: The rule that asks for it, its id as shown; for messages alone.
+    rule: str = field(default="", compare=False)
 
 
 @dataclass
@@ -209,6 +211,7 @@ class TableQuality:
     ) -> Optional[str]:
         """Add the expectation, to the association on those columns if there is one. ``None``,
         or why it cannot be attached: Snowflake holds one association of a DMF on a column."""
+        asked_by = _shown(rule.get("id") or self._rule_name)
         for association in self.associations:
             if association.function == function and association.columns == columns:
                 if association.values != values:
@@ -216,14 +219,16 @@ class TableQuality:
                         "another valid_values rule on this column lists other values, and "
                         "Snowflake holds one ACCEPTED_VALUES per column"
                     )
-                association.expectations.append(Expectation(self.expectation_name(), condition))
+                association.expectations.append(
+                    Expectation(self.expectation_name(), condition, asked_by)
+                )
                 return None
         self.associations.append(
             Association(
                 function,
                 columns,
                 values,
-                [Expectation(self.expectation_name(), condition)],
+                [Expectation(self.expectation_name(), condition, asked_by)],
             )
         )
         return None
@@ -716,6 +721,21 @@ def _writes_relation(resources: Dict[str, Any], body: Any, table: TableQuality) 
     )
 
 
+def table_key(cid: str, table: TableQuality) -> str:
+    """The name of the ``snowflake_table`` the module writes for the table."""
+    return safe_ident(f"{cid}_{table.database}_{table.schema}_{table.table}")
+
+
+def association_key(key: str, association: Association) -> str:
+    """The name of the step that attaches ``association`` to the table ``key``. Keyed by the DMF
+    and its columns, never its values: a changed list replaces the one resource (drop, then add),
+    where two would race on the same columns."""
+    name = hashlib.sha256(
+        "\x1f".join((association.function, *association.columns)).encode()
+    ).hexdigest()[:12]
+    return f"{key}{ADDRESS_MARK}{association.function.lower()}_{name}"
+
+
 def emit_quality(resources: Dict[str, Any], contract: Mapping[str, Any], cid: str) -> None:
     """Write each table's trigger, schedule and associations, beside the table the module
     writes for it (``snowflake_table.<cid>_<database>_<schema>_<table>``)."""
@@ -724,7 +744,7 @@ def emit_quality(resources: Dict[str, Any], contract: Mapping[str, Any], cid: st
     for table in plan.tables:
         if not table.associations:
             continue
-        key = safe_ident(f"{cid}_{table.database}_{table.schema}_{table.table}")
+        key = table_key(cid, table)
         if not _writes_relation(resources, tables.get(key), table):
             continue
         trigger = f"{key}{ADDRESS_MARK}table"
@@ -743,12 +763,7 @@ def emit_quality(resources: Dict[str, Any], contract: Mapping[str, Any], cid: st
             "lifecycle": dict(replaced_with),
         }
         for association in table.associations:
-            # Keyed by the DMF and its columns, never its values: a changed list replaces the
-            # one resource (drop, then add), where two would race on the same columns.
-            name = hashlib.sha256(
-                "\x1f".join((association.function, *association.columns)).encode()
-            ).hexdigest()[:12]
-            executes[f"{key}{ADDRESS_MARK}{association.function.lower()}_{name}"] = {
+            executes[association_key(key, association)] = {
                 "execute": _add_statement(table, association),
                 "revert": _drop_statement(table, association),
                 "depends_on": [f"{_EXECUTE}.{schedule}"],
