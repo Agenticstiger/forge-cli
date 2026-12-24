@@ -26,8 +26,8 @@ class PlanValidationError(ProviderError):
 class PlannerUnavailableError(ProviderError):
     """A planner that could not start, for a reason outside the contract (no AWS account).
 
-    The one planner error ``generate iac`` and ``apply`` go on without for an AWS
-    contract: its resources come from its exposes, which the emitter reads itself.
+    The one planner error ``generate iac`` and ``apply`` go on without: the contract's resources
+    come from its exposes, which the emitter reads itself.
     """
 
 

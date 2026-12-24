@@ -198,6 +198,23 @@ def query_relation(con: Any, sql: str) -> Any:
     return None if shape in _NO_RESULT_SHAPES else rel
 
 
+def is_one_statement(con: Any, sql: str) -> bool:
+    """Whether *sql* is exactly one statement, so that a failed run left nothing behind.
+
+    DuckDB runs one statement in full or not at all, so it can run again after a
+    transient error. In SQL of several statements the ones before the error are
+    committed, and a second run would repeat them. SQL that does not parse is
+    ``False``: no other run of it succeeds. DuckDB 1.5 splits a ``PIVOT`` into
+    several statements, so one reads as ``False`` there.
+    """
+    import duckdb
+
+    try:
+        return len(con.extract_statements(sql)) == 1
+    except duckdb.Error:
+        return False
+
+
 def _without_trailing_comments(statement: str) -> str:
     """``statement`` without the comments that end it.
 

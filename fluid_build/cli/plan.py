@@ -437,6 +437,7 @@ def run(args, logger: logging.Logger) -> int:
         _note_local_masking(contract)
         _warn_unapplied_masking(contract)
         print_governance_notes(contract)
+        _warn_local_urls(contract, args)
         from fluid_build.cli._snowflake_build_role import build_role_notes
 
         _print_notes(build_role_notes(contract))
@@ -465,7 +466,7 @@ def run(args, logger: logging.Logger) -> int:
         # ``fluid apply --no-verify-plan-binding`` is.
         check_sovereignty = getattr(args, "check_sovereignty", None)
         if check_sovereignty is not False:
-            _gate_sovereignty(contract, args.contract, logger)
+            _gate_sovereignty(contract, args.contract, logger, say=not check_sovereignty)
         else:
             warning(
                 "Sovereignty check skipped (--no-check-sovereignty): the plan is written "
@@ -974,16 +975,37 @@ def _policy_engine_verdict(contract: Dict[str, Any]) -> Tuple[bool, str, List[st
     and fail the next. enforcementMode still does real work: under advisory it
     downgrades an allowedRegions mismatch to a warning, and warnings do not block.
     """
-    from ..policy.sovereignty import DEFAULT_ENFORCEMENT_MODE
+    from ..policy.sovereignty import DEFAULT_ENFORCEMENT_MODE, placement_view
     from ..policy.sovereignty import validate_sovereignty as _policy_check
 
     sovereignty = contract.get("sovereignty") or {}
     # Read the default from the engine, never re-hardcode it — the mode shown
     # to the operator must be the mode the verdict was computed under.
     mode = sovereignty.get("enforcementMode", DEFAULT_ENFORCEMENT_MODE)
-    is_valid, messages = _policy_check(contract)
+    view = placement_view(contract)
+    if "{{" in json.dumps(view, default=str):
+        # The region an apply would use, not the placeholder: a variable set here is filled in,
+        # one that is not stays as written, and the finding says so.
+        from ._common import resolve_env_templates_in_contract
+
+        filled = resolve_env_templates_in_contract(view, purpose=_PLAN_EMIT_PURPOSE, unset="defer")
+        is_valid, messages = _policy_check(filled, as_written=view)
+    else:
+        is_valid, messages = _policy_check(contract)
     has_error_finding = any("❌" in m for m in messages)
     return (not is_valid or has_error_finding), mode, messages
+
+
+def _env_region_findings(contract: Dict[str, Any], messages: List[str]) -> List[str]:
+    """The first line of each finding about an expose whose region is a placeholder."""
+    from ..policy.sovereignty import placement_view
+
+    templated = [
+        f"[{expose['exposeId']}] "
+        for expose in placement_view(contract)["exposes"]
+        if "{{" in json.dumps(expose["binding"]["location"], default=str)
+    ]
+    return [m.split("\n", 1)[0] for m in messages if any(name in m for name in templated)]
 
 
 def _report_blocked(mode: str, count: int, logger: logging.Logger) -> None:
@@ -998,13 +1020,20 @@ def _report_blocked(mode: str, count: int, logger: logging.Logger) -> None:
     )
 
 
-def _gate_sovereignty(contract: Dict[str, Any], where: str, logger: logging.Logger) -> None:
-    """``fluid plan``'s default sovereignty check: refuse what ``fluid validate`` refuses.
+def _gate_sovereignty(
+    contract: Dict[str, Any], where: str, logger: logging.Logger, *, say: bool = True
+) -> None:
+    """``fluid plan``'s default sovereignty check: refuse what ``fluid validate`` refuses, a
+    region from the environment by its value.
 
     The built-in policy engine decides (:func:`_policy_engine_verdict`); no provider
     is built. Silent when nothing blocks, and when the contract declares no policy,
     so a plan prints what it always printed. On a blocking verdict it prints the
     findings and raises, before any plan is generated or written.
+
+    One finding that does not block is said (unless ``say`` is off, for a run that prints the
+    whole verdict later): one about a region written as ``{{ env.* }}``. ``fluid validate``
+    cannot know its value, so nothing else tells the operator.
 
     Raises:
         CLIError: ``sovereignty_violation`` (exit 1).
@@ -1014,6 +1043,8 @@ def _gate_sovereignty(contract: Dict[str, Any], where: str, logger: logging.Logg
         return
     blocked, mode, messages = _policy_engine_verdict(contract)
     if not blocked:
+        for message in _env_region_findings(contract, messages) if say else ():
+            cprint_literal(f"Sovereignty (enforcementMode={mode}): {message}")
         return
     cprint(
         f"\nSovereignty check: {len(messages)} finding(s)  — source: built-in policy "
@@ -1438,6 +1469,48 @@ def print_governance_notes(contract: Dict[str, Any]) -> None:
         cprint_literal(f"\nWarning: {message}", highlight=False, soft_wrap=True)
 
 
+def warn_local_url_writes(actions: List[Any]) -> None:
+    """Print a warning for each file the local provider's ``actions`` would write at a URL, which
+    ``fluid apply`` refuses. Printed by ``fluid plan`` and by a dry run of the apply, which both
+    go on; never recorded in ``plan.json``."""
+    from fluid_build.providers.local.planner import url_file_write_warning, url_file_writes
+
+    found = url_file_writes(actions)
+    if found:
+        message = url_file_write_warning(found)
+        cprint_literal(f"\nWarning: {message}", highlight=False, soft_wrap=True)
+
+
+def _warn_local_urls(contract: Dict[str, Any], args: argparse.Namespace) -> None:
+    """:func:`warn_local_url_writes` for the steps the apply would run. The local planner runs
+    only for a contract the local provider applies with a URL in an expose. A mode that runs the
+    builds writes through them, not through it. A contract it cannot plan costs the warning,
+    never the plan: the apply names what is wrong with it."""
+    from fluid_build.forge.core.apply_modes import needs_build, parse_mode
+    from fluid_build.util.location_scheme import url_scheme
+
+    try:
+        if needs_build(parse_mode(getattr(args, "mode", None))):
+            return
+        paths = [
+            ((expose.get("binding") or {}).get("location") or {}).get("path")
+            for expose in contract.get("exposes") or []
+        ]
+        if not any(isinstance(p, str) and url_scheme(p.strip()) is not None for p in paths):
+            return
+        provider = getattr(args, "provider", None) or resolve_provider_from_contract(contract)[0]
+        if str(provider).lower() != "local":
+            return
+        from fluid_build.providers.local.planner import plan_actions
+
+        quiet = logging.getLogger(f"{__name__}.local_urls")
+        quiet.disabled = True  # the plan has its own log lines
+        actions = plan_actions(contract, logger=quiet, mode=getattr(args, "mode", None))
+    except Exception:  # noqa: BLE001 - see the docstring
+        return
+    warn_local_url_writes(actions)
+
+
 def _validate_plan_actions(plan: Dict[str, Any], logger: logging.Logger) -> None:
     """Run SDK ``validate_actions()`` over the plan's action list.
 
@@ -1658,7 +1731,12 @@ def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger)
             # Building a native provider (Snowflake) runs the credential chain: the check
             # reads the environment only, never the keyring or the operator's secret store.
             with no_adc_lookup(), env_only_credentials():
-                emit_module(plugin, resolved, None, _quiet_logger(), offline=True)
+                # Not the sovereignty policy: plan asks it itself, or was told not to.
+                quiet = _quiet_logger()
+                _module, actions = emit_module(
+                    plugin, resolved, None, quiet, offline=True, check_placement=False
+                )
+        note_tasks_left_out_before(plugin, actions)
     except SparkPolicyError as exc:
         if exc.listable:
             # An operator allowlist the contract names something outside of: set where
@@ -1693,6 +1771,34 @@ def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger)
         if not unset or not _refused_whatever_the_environment(exc):
             raise
         skipped(unset, f"{type(exc).__name__}: {exc}")
+
+
+def note_tasks_left_out_before(plugin: Any, actions: List[Any]) -> None:
+    """Name each Snowflake task that an earlier release left out of the module and an apply now
+    creates: it starts by itself, and each run costs compute. Only for the Snowflake module: the
+    first expose's cloud plans, whatever cloud ``plugin`` builds for."""
+    if getattr(plugin, "name", None) != "snowflake" or not any(
+        isinstance(action, dict) and (action.get("quoted_names") or action.get("open_length_types"))
+        for action in actions
+    ):
+        return
+    from fluid_build._console import one_line
+    from fluid_build.providers.snowflake.plan.planner import tasks_left_out_before
+
+    _print_notes(
+        [
+            f"the Snowflake task {one_line(task)} is part of this plan. Earlier releases left it "
+            f"out without a word, because {one_line(why)}. fluid apply creates "
+            "it if it does not exist yet, "
+            + (
+                "and it starts by itself: each run costs compute. Set enabled: false on the task "
+                "to create it suspended."
+                if starts
+                else "suspended, as enabled: false asks."
+            )
+            for task, why, starts in tasks_left_out_before(actions)
+        ]
+    )
 
 
 def _schedule_refused_as_written(exc: BaseException, contract: Dict[str, Any]) -> bool:

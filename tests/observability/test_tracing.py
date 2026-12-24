@@ -218,6 +218,9 @@ def in_memory_exporter(monkeypatch):
 class TestSpanEmission:
     """End-to-end: decorator + real SDK + in-memory exporter."""
 
+    # A span carries the run id, which is kept below the working directory.
+    pytestmark = pytest.mark.usefixtures("in_a_scratch_directory")
+
     def test_span_has_canonical_name_and_stage_attr(self, in_memory_exporter):
         @tracing.traced_stage("bundle")
         def fn(args):

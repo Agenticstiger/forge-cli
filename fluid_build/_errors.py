@@ -584,8 +584,8 @@ class AwsScheduleRunsNoBuildError(FluidUserError):
         if any(not finding.startswith("orchestration.triggers") for finding in findings):
             fixes.append(
                 "Run the product from a scheduler that runs it: set orchestration.engine to "
-                "dagster or prefect and use `fluid generate schedule`, or run "
-                "`fluid apply --mode amend-and-build` on that cadence from CI. For Airflow, "
+                "dagster or prefect and have it run `fluid apply --mode amend-and-build` on that "
+                "cadence, or run the same command from CI. For Airflow, "
                 "`fluid generate schedule --scheduler airflow` writes a DAG for an Airflow you "
                 "run; on AWS, apply the contract without orchestration.schedule (see "
                 "mwaa-environment-not-emitted)."

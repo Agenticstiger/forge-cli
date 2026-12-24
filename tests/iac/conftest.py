@@ -78,6 +78,7 @@ from fluid_build.iac import (
     runner,
 )
 from fluid_build.iac.credentials import build_tofu_env
+from tests._infrastructure.tofu_report import failed_for_an_outage, tofu_output
 
 from ._live_names import LiveNames, sweep_after
 from ._live_snowflake import connect_kwargs, missing_settings
@@ -91,54 +92,32 @@ keep_create_bucket_tags()
 
 
 # ---------------------------------------------------------------------------
-# tofu init resilience — tolerate transient provider-registry outages
+# A failed tofu test: what tofu printed, and an outage of the provider registry
 # ---------------------------------------------------------------------------
-
-# Markers in tofu output that mean a transient infra/registry outage (e.g.
-# registry.opentofu.org 504s while fetching providers), NOT a contract/tfjson
-# error. The IaC tests validate emitted tfjson against the real ``tofu``
-# schema (``tofu plan``/``validate``); a provider *download* failure during
-# ``tofu init`` is orthogonal, so a failure caused purely by it is converted
-# to a skip rather than redding the build on an upstream outage. Real
-# tfjson/schema drift fails at plan/validate with output that looks nothing
-# like these markers, so it is unaffected.
-_REGISTRY_FAILURE_MARKERS = (
-    "could not query provider",
-    "failed to retrieve",
-    "failed to query available provider",
-    "authentication checksums for provider",
-    "cryptographic signature for provider",
-    "request failed after",
-    "504",
-    "context deadline exceeded",
-    "no such host",
-    "connection reset",
-    "i/o timeout",
-    "tls handshake timeout",
-)
 
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
-    """Convert an IaC test that failed purely because ``tofu init`` could not
-    reach the provider registry (transient 504/network) into a SKIP.
+    """A test that failed because forge's own ``tofu init`` could not reach the provider
+    registry is a skip: the tests check the module forge writes, not the registry.
 
-    Mirrors how ``_pytest.skipping`` rewrites ``rep.outcome``/``rep.longrepr``.
-    Only the unambiguous registry-failure markers trigger it, so a real
-    ``tofu validate``/``plan`` schema error (very different output) still fails.
+    Decided by the error itself (``tests/_infrastructure/tofu_report.py``), never by words in
+    the text of a failure. Rewrites the report as ``_pytest.skipping`` does.
     """
     outcome = yield
     report = outcome.get_result()
-    if report.when != "call" or not report.failed:
+    if report.failed and call.excinfo is not None:
+        printed = tofu_output(call.excinfo.value)
+        if printed:
+            report.sections.append(("what tofu printed", printed))
+    if report.when != "call" or not report.failed or call.excinfo is None:
         return
-    text = str(report.longrepr).lower()
-    if any(marker in text for marker in _REGISTRY_FAILURE_MARKERS):
+    if failed_for_an_outage(call.excinfo.value):
         report.outcome = "skipped"
         report.longrepr = (
             str(item.fspath),
             (item.location[1] or 0) + 1,
-            "Skipped: transient OpenTofu provider-registry outage (504/network) "
-            "during `tofu init` — not a tfjson error",
+            f"Skipped: tofu init could not reach the provider registry: {printed.strip()[:300]}",
         )
 
 

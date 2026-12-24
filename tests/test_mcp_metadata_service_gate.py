@@ -650,7 +650,7 @@ def _stdio_list_tables(server_flags: List[str], inline: Dict[str, Any], cwd: Any
     )
 
     async def _run() -> Any:
-        async with stdio_client(params) as (read, write):
+        async with stdio_client(params, errlog=sys.__stderr__) as (read, write):
             async with ClientSession(read, write) as client:
                 await client.initialize()
                 return await client.call_tool(
@@ -960,7 +960,7 @@ def _stdio_session(server_flags: List[str], home: Any) -> Dict[str, _Seen]:
 
             async def _run() -> Dict[str, _Seen]:
                 seen: Dict[str, _Seen] = {}
-                async with stdio_client(params) as (read, write):
+                async with stdio_client(params, errlog=sys.__stderr__) as (read, write):
                     async with ClientSession(read, write) as client:
                         await client.initialize()
                         for case, (tool, arguments) in _STDIO_CASES.items():

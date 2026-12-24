@@ -288,7 +288,9 @@ def _plan_and_classify(
     location = target.location
     module_path = workdir / MODULE_FILE_NAME
     try:
-        module, _actions = emit_module(plugin, contract, target, logger)
+        # ``fluid diff`` has asked the sovereignty policy itself, and ``fluid verify`` reads
+        # what is deployed, wherever that is.
+        module, _actions = emit_module(plugin, contract, target, logger, check_placement=False)
     except CLIError as exc:
         return _error(f"the module could not be emitted: {_cli_error_text(exc)}", location)
     try:
@@ -339,7 +341,7 @@ def _plan_and_classify(
             return _not_checked(_no_state_detail(target), state=location)
         if read is not target:
             target, location = read, read.location
-            module, _actions = emit_module(plugin, contract, target, logger)
+            module, _actions = emit_module(plugin, contract, target, logger, check_placement=False)
             write_module(module_path, module)
             init = runner.tofu_init(str(workdir), backend=True, env=env, reconfigure=True)
             if not init.ok:
@@ -368,15 +370,20 @@ def _plan_and_classify(
 
 def _plan_as_the_apply(plugin: Any, module_path: Path, env: Any) -> Tuple[Any, Mapping[str, Any]]:
     """``(plan, shown)`` of the module at ``module_path``, made again when the first plan
-    would remove live table parameters the apply keeps (``_apply_kept_parameters``), so it
-    shows what the apply will do. A plan that cannot be made or read is a ``CLIError``."""
+    would remove live table parameters the apply keeps (``_apply_kept_parameters``), or
+    destroy a live object another address declares (``_apply_same_objects``), so it shows
+    what the apply will do. A plan that cannot be made or read is a ``CLIError``."""
     from . import _apply_kept_parameters as _kept_parameters
+    from . import _apply_same_objects as _same_objects
     from . import _apply_table_hold as _table_hold
 
     plan, shown = _saved_plan(module_path.parent, env)
-    if _table_hold.hold_still(module_path, _kept_parameters.kept(plugin, shown)):
+    pairs = _same_objects.found(plugin, shown)
+    ignores = _table_hold.hold_still(module_path, _kept_parameters.kept(plugin, shown))
+    if _same_objects.follow(module_path, pairs) or ignores:
         plan, shown = _saved_plan(module_path.parent, env)
         _kept_parameters.check_kept(plugin, shown)
+        _same_objects.check(plugin, shown)
     return plan, shown
 
 

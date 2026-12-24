@@ -27,7 +27,7 @@ When dbt-snowflake's defaults change in a future release, update
 
 from __future__ import annotations
 
-from typing import Dict, FrozenSet
+from typing import Any, Dict, FrozenSet
 
 from ..._sql_safety import SqlTypeError, validate_sql_type_param_payload
 
@@ -46,6 +46,9 @@ _PARAMETERIZED_PREFIXES: FrozenSet[str] = frozenset(
         "varbinary",
     }
 )
+
+#: Those whose one parameter is a length, which may be written ``max``.
+_LENGTH_TYPES = frozenset({"varchar", "char", "character", "binary", "varbinary"})
 
 # Lowercased FLUID-canonical type → Snowflake DDL type. Mirrors
 # dbt-snowflake's adapter defaults for cross-tooling consistency.
@@ -82,6 +85,18 @@ _TYPE_MAP: Dict[str, str] = {
 }
 
 
+def has_an_open_length(fluid_type: Any) -> bool:
+    """Whether ``fluid_type`` has ``max`` or nothing in its brackets (``varchar(max)``,
+    ``decimal()``), which :func:`map_fluid_type_to_snowflake` refused up to 0.54."""
+    if not isinstance(fluid_type, str) or not fluid_type.strip().endswith(")"):
+        return False
+    base, _bracket, rest = fluid_type.strip().lower().partition("(")
+    inner = rest[:-1].strip()
+    return base.strip() in _PARAMETERIZED_PREFIXES and (
+        not inner or (inner == "max" and base.strip() in _LENGTH_TYPES)
+    )
+
+
 def map_fluid_type_to_snowflake(fluid_type: str) -> str:
     """Translate a FLUID-canonical type string into a Snowflake DDL type.
 
@@ -91,6 +106,7 @@ def map_fluid_type_to_snowflake(fluid_type: str) -> str:
     - ``"integer"`` → ``"NUMBER(38,0)"``
     - ``"number"`` → ``"NUMBER(38,0)"`` (bare numeric default)
     - ``"decimal(18,4)"`` → ``"DECIMAL(18,4)"`` (parameter passthrough)
+    - ``"varchar(max)"`` → ``"VARCHAR"``
     - ``"timestamp_tz"`` → ``"TIMESTAMP_TZ"``
     - unknown type → ``"VARCHAR"`` (safe fallback)
 
@@ -118,6 +134,11 @@ def map_fluid_type_to_snowflake(fluid_type: str) -> str:
             # Anything after the closing paren (e.g. ``decimal(18) ; DROP …``)
             # is not part of a type and must not survive.
             raise SqlTypeError(f"Invalid parameterised SQL type: {fluid_type!r}")
+        if not payload.strip():
+            return map_fluid_type_to_snowflake(base_type)  # ``varchar()`` declares no parameter
+        if payload.strip().lower() == "max" and base_type in _LENGTH_TYPES:
+            # The longest there is, which Snowflake writes as the type without a length.
+            return "BINARY" if base_type in ("binary", "varbinary") else "VARCHAR"
         validate_sql_type_param_payload(payload)
         return raw_type.upper()
     return _TYPE_MAP.get(lower_type, "VARCHAR")

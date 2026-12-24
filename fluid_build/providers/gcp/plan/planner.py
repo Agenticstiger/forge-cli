@@ -10,50 +10,26 @@ Converts FLUID contract specifications into concrete GCP resource operations.
 """
 
 import logging
-import re
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
 from fluid_build.providers._planner_base import BasePlanner
-from fluid_build.providers._sql_safety import validate_ident
+from fluid_build.providers._sql_safety import quote_identifier_for
 from fluid_build.util.contract import is_externally_run_build
 
 from ..util.logging import format_event
-from ..util.names import normalize_bucket_name, normalize_dataset_name
-
-# GCP project IDs are 6-30 chars of lowercase letters, digits and hyphens,
-# starting with a letter and not ending with a hyphen. They legitimately
-# contain hyphens, so ``_sql_safety.validate_ident`` (which rejects ``-``)
-# cannot vet them — this dedicated check guards the project component of a
-# BigQuery fully-qualified name before it is interpolated into DDL/DML.
-_GCP_PROJECT_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]\Z")
+from ..util.names import normalize_bucket_name, normalize_dataset_name, validated_bq_fqn
 
 
-def _validate_bq_project(project: str) -> str:
-    """Validate a GCP project ID before interpolating it into a BQ FQN.
-
-    Returns the project ID unchanged when valid; raises ``ValueError``
-    otherwise. ``project`` flows into a backtick-quoted BigQuery FQN in
-    snapshot / INSERT / SELECT statements — backticked or not, an unvetted
-    value is an injection vector, so the project component is allowlisted
-    by shape.
-    """
-    if not isinstance(project, str) or not _GCP_PROJECT_RE.match(project):
-        raise ValueError(f"Invalid GCP project ID: {project!r}")
-    return project
-
-
-def _validated_bq_fqn(project: str, dataset: str, table: str) -> str:
-    """Build a validated backtick-quoted ``project.dataset.table`` FQN.
-
-    The project component is checked via :func:`_validate_bq_project`
-    (hyphens allowed); ``dataset`` and ``table`` are checked via
-    :func:`fluid_build.providers._sql_safety.validate_ident` because
-    BigQuery normalizes both to ``[A-Za-z0-9_]``.
-    """
-    return (
-        f"`{_validate_bq_project(project)}." f"{validate_ident(dataset)}.{validate_ident(table)}`"
-    )
+def _bq_fqn_sql(project: str, dataset: str, table: str) -> str:
+    """``project.dataset.table`` as SQL text: :func:`validated_bq_fqn`'s form for the names that
+    BigQuery documents, and for any other (``YOUR_PROJECT``, a dataset with a hyphen) each part
+    quoted, since the module is built with it as it is written."""
+    try:
+        return validated_bq_fqn(project, dataset, table)
+    except ValueError:
+        parts = (project, dataset, table)
+        return ".".join(quote_identifier_for("bigquery", str(part)) for part in parts)
 
 
 class GcpPlanner(BasePlanner):
@@ -539,16 +515,15 @@ def _bq_build_for_target(
         if upper_head.startswith(kw):
             return {"sql": sql_text}
     body = sql_text.rstrip().rstrip(";")
-    # Validate every component of the FQN before it lands in DML or in the
-    # destination a query job is given.
-    fqn = _validated_bq_fqn(proj, dataset, table)
     if is_destructive:
+        # Every component is validated before a query job is given it as its destination.
+        validated_bq_fqn(proj, dataset, table)
         return {
             "sql": body,
             "destination": {"project": proj, "dataset": dataset, "table": table},
             **_REPLACE_ROWS_DISPOSITIONS,
         }
-    return {"sql": f"INSERT INTO {fqn}\n{body}"}
+    return {"sql": f"INSERT INTO {_bq_fqn_sql(proj, dataset, table)}\n{body}"}
 
 
 #: How long a pre-replace table snapshot is kept. The copy it replaces had no
@@ -609,8 +584,8 @@ def _plan_replace_snapshots(
         backup = f"BACKUP_{table}_{backup_ts}"
         # Validate every FQN component (project shape + dataset/table
         # identifiers) before the snapshot statement is emitted.
-        backup_fqn = _validated_bq_fqn(proj, dataset, backup)
-        source_fqn = _validated_bq_fqn(proj, dataset, table)
+        backup_fqn = validated_bq_fqn(proj, dataset, backup)
+        source_fqn = validated_bq_fqn(proj, dataset, table)
         sql = (
             f"CREATE SNAPSHOT TABLE IF NOT EXISTS {backup_fqn} CLONE {source_fqn} "
             "OPTIONS(expiration_timestamp = TIMESTAMP_ADD(CURRENT_TIMESTAMP(), "

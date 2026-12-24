@@ -89,23 +89,12 @@ def test_jdbc_schema_filter_refuses_a_trailing_newline(monkeypatch, tmp_path):
         )
 
 
-def test_bigquery_project_quoting_refuses_a_trailing_newline():
-    # bigquery_validation imports google.cloud.bigquery at module load, and the
-    # GCP SDK is a provider extra the minimal unit lanes do not install.
-    pytest.importorskip("google.cloud.bigquery")
-    from fluid_build.providers.bigquery_validation import _quote_bq_project
+def test_bigquery_project_refuses_a_trailing_newline():
+    from fluid_build.providers.gcp.util.names import validate_bq_project
 
-    assert _quote_bq_project("acme-analytics") == "`acme-analytics`"
+    assert validate_bq_project("acme-analytics") == "acme-analytics"
     with pytest.raises(ValueError, match="Invalid BigQuery project id"):
-        _quote_bq_project("acme-analytics\n")
-
-
-def test_gcp_planner_project_refuses_a_trailing_newline():
-    from fluid_build.providers.gcp.plan.planner import _validate_bq_project
-
-    assert _validate_bq_project("acme-analytics") == "acme-analytics"
-    with pytest.raises(ValueError, match="Invalid GCP project ID"):
-        _validate_bq_project("acme-analytics\n")
+        validate_bq_project("acme-analytics\n")
 
 
 def test_snowflake_account_segment_refuses_a_trailing_newline():

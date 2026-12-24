@@ -9,7 +9,17 @@ on:
   # queue would wait for checks that never start. The queue itself is a repository setting.
   merge_group:
     types: [checks_requested]
+  # Once a day the jobs run again, and those without a hash-locked file take the newest releases
+  # the ranges in pyproject.toml allow, which is what a person's `pip install` gets. A pull request, a push and a merge group hold
+  # their installs to requirements/ci-constraints.txt (.github/actions/ci-constraints).
+  schedule:
+    - cron: "17 4 * * *"
   workflow_dispatch:
+    inputs:
+      newest:
+        description: "Install the newest releases instead of requirements/ci-constraints.txt."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,6 +28,35 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  # ── Age of the files no bot refreshes ────────────────────────
+  # Dependabot cannot rebuild these: they are compiled with overrides or from the
+  # project's extras. So the daily run fails once one is more than 45 days old, counted from
+  # the file's last change (moving one package resets it), and whoever
+  # picks that up runs scripts/ci/compile_requirements.sh (CONTRIBUTING.md).
+  lock-age:
+    name: Age of the compiled dependency files
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Each file changed within the last 45 days
+        run: |
+          old=0
+          for name in ci-constraints ci-security ci-credential-pairing; do
+            file="requirements/${name}.txt"
+            days=$(( ($(date +%s) - $(git log -1 --format=%ct -- "${file}")) / 86400 ))
+            echo "${file}: changed ${days} days ago"
+            if [ "${days}" -gt 45 ]; then
+              echo "::error file=${file}::${file} is ${days} days old. Run scripts/ci/compile_requirements.sh ${name} --upgrade"
+              old=1
+            fi
+          done
+          exit "${old}"
+
   lint:
     name: Lint & Format
     runs-on: ubuntu-latest
@@ -44,6 +83,11 @@ jobs:
             --line-length 100
       - name: Black check
         run: black --check fluid_build/ tests/
+      # A pull request that moves a requirement, Dependabot's exact pins among them, has to
+      # move the recorded versions too. This names the command; the installs would only say
+      # "resolution impossible".
+      - name: Recorded versions meet pyproject.toml
+        run: python scripts/ci/check_constraints.py
 
       # Product Guardrail: the names of the commercial offering, held in the
       # prose a reader of this public repo actually sees — including the two
@@ -125,6 +169,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install project (dev extras pull import-linter)
         run: |
           pip install --upgrade pip
@@ -234,6 +280,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install dependencies
         env:
           # `--timeout` for every pip call in this step (pip's documented
@@ -334,6 +382,12 @@ jobs:
             --junitxml=junit.xml \
             -q
 
+      # tests/test_litellm_endpoint_names.py skips where litellm is not installed. It has to
+      # run: it is what catches a new endpoint name, in the daily run and in a pull request
+      # that moves the recorded litellm.
+      - name: litellm is installed
+        run: python -c "import litellm"
+
       # ── Perf budgets (serial — must NOT run under xdist) ────────
       # Wall-clock budgets (e.g. `fluid --help` < 2s) are meaningless
       # under `-n auto`: N workers contend for CPU and inflate subprocess
@@ -392,7 +446,9 @@ jobs:
   # for each of those cases.
   test-result:
     name: Test (Python ${{ matrix.python-version }})
-    needs: test
+    # `test` holds the shards. Every other job here is no required check of its own: the 3.12
+    # result carries it (JOBS in the last step names it too).
+    needs: [test, provider-sdk, credential-pairing]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -472,6 +528,24 @@ jobs:
           sys.exit(1 if bad else 0)
           PYTHON
 
+      - name: The jobs that count for Python 3.12 besides the shards succeeded
+        if: always() && matrix.python-version == '3.12'
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          # Each name is also in `needs` above. Skipped or cancelled is not a pass.
+          JOBS: provider-sdk credential-pairing
+        run: |
+          red=0
+          for job in $JOBS; do
+            result=$(jq -r --arg job "$job" '.[$job].result // "not needed by this job"' <<< "$NEEDS")
+            echo "${job}: ${result}"
+            if [ "$result" != "success" ]; then
+              echo "::error::${job}: ${result}"
+              red=1
+            fi
+          done
+          exit "$red"
+
   # ── Coverage & audit — the heavy leg, run once in parallel ──────────
   # Lift-and-shift of everything that used to be gated on
   # `matrix.python-version == '3.12'` inside the test matrix: the
@@ -505,6 +579,8 @@ jobs:
         with:
           python-version: "3.14"
           cache: pip
+
+      - uses: ./.github/actions/ci-constraints
 
       - name: Install dependencies
         env:
@@ -658,6 +734,8 @@ jobs:
         #               now hard-blocking. That is what "make the 2.x leg
         #               blocking" meant; it needed no change here, only
         #               the ceiling move in pyproject.toml.
+        # A pull request holds "range-max" and "latest" to the recorded mcp; the
+        # daily run is where they take the newest.
         # "latest"    = newest release on PyPI, ignoring our ceiling —
         #               early warning for the NEXT next-major (3.x). Stays
         #               warn-only, for the same reason it was warn-only
@@ -670,6 +748,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install fluid-build + pinned MCP SDK
         env:
           MCP_LEG: ${{ matrix.mcp-version }}
@@ -689,9 +769,18 @@ jobs:
           done
           case "${{ matrix.mcp-version }}" in
             # Keep the range-max constraint in sync with pyproject.toml.
+            # A pull request holds these two to the recorded mcp. The daily run takes the newest.
             range-max) pip install --upgrade "mcp>=1.30,!=2.0.*,!=2.1.*,<3.0" ;;
             latest)    pip install --upgrade mcp ;;
-            *)         pip install --force-reinstall "mcp==${{ matrix.mcp-version }}" ;;
+            *)
+              # Another mcp than the recorded one, on purpose. Every other package keeps
+              # its recorded version: the constraints without their mcp line.
+              held="${PIP_CONSTRAINT:-}"
+              if [ -n "$held" ]; then
+                grep -v '^mcp==' "$held" > "$RUNNER_TEMP/held-but-mcp.txt"
+                held="$RUNNER_TEMP/held-but-mcp.txt"
+              fi
+              PIP_CONSTRAINT="$held" pip install "mcp==${{ matrix.mcp-version }}" ;;
           esac
           pip show mcp | head -3
           # Assert the leg installed the generation it claims. Nothing did
@@ -734,18 +823,18 @@ jobs:
             {
               echo "## ✅ MCP SDK drift canary"
               echo ""
-              echo "The MCP-touching tests pass against the newest mcp release on PyPI."
+              echo "The MCP-touching tests pass against mcp $(pip show mcp | sed -n 's/^Version: //p')."
             } >> "$GITHUB_STEP_SUMMARY"
           else
-            # Canary tripped: newest mcp on PyPI breaks the MCP surfaces.
-            # Users are shielded by the pyproject ceiling; the port is
-            # tracked work. Warn loudly, exit green — never a red row.
-            echo "::warning title=MCP SDK drift (latest)::MCP-touching tests FAIL against the newest mcp release on PyPI. User installs are shielded by the pyproject.toml ceiling; the next-major port is due. See the step summary and log."
+            # Canary tripped: the mcp this run installed breaks the MCP surfaces. In the
+            # daily run that is the newest on PyPI: users are shielded by the pyproject
+            # ceiling and the port is tracked work. Warn loudly, exit green — never a red row.
+            echo "::warning title=MCP SDK drift (latest)::MCP-touching tests FAIL against the mcp this run installed. In the daily run that is the newest on PyPI, which user installs are shielded from by the pyproject.toml ceiling; the next-major port is due. See the step summary and log."
             {
               echo "## ⚠️ MCP SDK drift canary TRIPPED"
               echo ""
-              echo "The newest \`mcp\` release on PyPI breaks the MCP-touching test files."
-              echo "User installs are shielded by the \`pyproject.toml\` version ceiling."
+              echo "The \`mcp\` release this run installed breaks the MCP-touching test files."
+              echo "In the daily run that is the newest on PyPI, above the \`pyproject.toml\` version ceiling."
               echo ""
               echo "Last 40 log lines:"
               echo '```'
@@ -764,9 +853,12 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements/ci-tools.txt
+      - uses: ./.github/actions/ci-constraints
+
       - name: Build wheel and sdist
         run: |
-          python -m pip install --require-hashes -r requirements/ci-tools.txt
+          # Hash-locked, and not the versions the project's own installs are held to.
+          PIP_CONSTRAINT='' python -m pip install --require-hashes -r requirements/ci-tools.txt
           python -m build
       - name: Strict metadata check
         run: twine check --strict dist/*
@@ -839,6 +931,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install with local extras
         # `python -m pip` is more reliable on Windows than bare `pip`
         # (the bare command's PATH resolution differs between shells).
@@ -885,6 +979,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install with the privacy extra
         run: |
           python -m pip install --upgrade pip
@@ -897,6 +993,44 @@ jobs:
           FLUID_PROFILE_AUDITS: "1"
         # One worker per core, test by test, so no module chains its slow tests onto one worker.
         run: python -m pytest tests/profiler -q -p no:randomly -n auto --dist load
+
+  # ──────────────────────────────────────────────────────────────
+  # Provider SDK tests. forge takes its provider classes from the package
+  # fluid-provider-sdk when that is installed, and uses its own copies when it
+  # is not. No extra installs it ([sdk] brings data-product-forge-sdk, another
+  # module), so the tests of the first case skip in the matrix above. Here
+  # FLUID_REQUIRE_PROVIDER_SDK=1 turns a missing package into a failure, so
+  # this lane cannot pass by skipping them. tests/test_ci_provider_sdk.py
+  # checks that it names every file with such a test.
+  # ──────────────────────────────────────────────────────────────
+  provider-sdk:
+    name: Provider SDK tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: ./.github/actions/ci-constraints
+
+      - name: Install with the local extra and the provider SDK (hash-locked)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,local]"
+          # A lock of its own: pip takes no constraints without hashes beside it.
+          PIP_CONSTRAINT='' python -m pip install --require-hashes -r requirements/ci-provider-sdk.txt
+      - name: Run the provider tests with the SDK
+        env:
+          FLUID_REQUIRE_PROVIDER_SDK: "1"
+        run: |
+          python -m pytest -q -p no:randomly \
+            tests/providers/test_registry.py \
+            tests/providers/test_phase2_contract_actions.py \
+            tests/providers/test_phase3_harness_scaffold.py \
+            tests/providers/test_phase4_hooks_and_fixes.py \
+            tests/providers/test_phase5_tightening.py
 
   # ──────────────────────────────────────────────────────────────
   # fluid privacy-audit's membership inference check, with the [audit] extra
@@ -915,6 +1049,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install with the audit extra
         run: |
           python -m pip install --upgrade pip
@@ -941,6 +1077,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install with the profile extra
         run: |
           python -m pip install --upgrade pip
@@ -969,6 +1107,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install
         run: |
           python -m pip install --upgrade pip
@@ -1030,6 +1170,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install
         run: |
           python -m pip install --upgrade pip
@@ -1047,11 +1189,11 @@ jobs:
 
   # ──────────────────────────────────────────────────────────────
   # DuckDB versions. pyproject.toml takes duckdb>=1.5.0,<3, so every other job
-  # gets the newest 2.x, never the floor and never 1.5 (DuckDB 2 needs Python 3.11
-  # or newer: the Python 3.10 jobs get 1.5.x).
+  # gets a 2.x (the recorded one; the newest in the daily run), never the floor and never
+  # 1.5 (DuckDB 2 needs Python 3.11 or newer: the Python 3.10 jobs get 1.5.x).
   # Three legs, each on a supported Python: the floor the sandbox enforces
-  # (MIN_DUCKDB_VERSION, read from the code, so the two cannot drift), the
-  # newest 1.5.x, and the newest 2.x. Each runs what differs between DuckDB
+  # (MIN_DUCKDB_VERSION, read from the code, so the two cannot drift), a 1.5.x
+  # and a 2.x, each the newest in the daily run. Each runs what differs between DuckDB
   # versions: the compat seam (providers/_duckdb_compat.py), the sandbox and
   # its link check, the MCP DuckDB driver, the DuckDB acquisition runner (its
   # database-source attaches), the S3 listings forge makes itself (moto, which
@@ -1076,6 +1218,8 @@ jobs:
             want: ""
           - label: 1.5.x
             spec: "duckdb>=1.5,<1.6"
+            # What a pull request installs. The daily run takes the newest 1.5.x.
+            held: "duckdb==1.5.6"
             want: "1.5."
           - label: 2.x
             spec: "duckdb>=2,<3"
@@ -1086,12 +1230,15 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install with local and emulator extras, then the DuckDB version of this leg
         env:
           # Same pip timeout and retried install as the test matrix (see the
           # comments there).
           PIP_TIMEOUT: "30"
           SPEC: ${{ matrix.spec }}
+          HELD: ${{ matrix.held }}
           WANT: ${{ matrix.want }}
         run: |
           python -m pip install --upgrade pip
@@ -1105,12 +1252,19 @@ jobs:
             sleep 30
           done
           floor=$(python -c "from fluid_build.providers._duckdb_sandbox import MIN_DUCKDB_VERSION as v; print('.'.join(map(str, v)))")
+          # The 2.x leg installs under the constraints as they are. The floor and the 1.5.x
+          # leg ask for another DuckDB than the recorded one, so their install drops them.
+          keep="${PIP_CONSTRAINT:-}"
           if [ -z "$SPEC" ]; then
             SPEC="duckdb==${floor}"
             WANT="${floor}"
+            keep=""
+          elif [ -n "$keep" ] && [ -n "$HELD" ]; then
+            SPEC="$HELD"
+            keep=""
           fi
           for attempt in 1 2 3; do
-            python -m pip install "${SPEC}" && break
+            PIP_CONSTRAINT="$keep" python -m pip install "${SPEC}" && break
             if [ "$attempt" -eq 3 ]; then
               echo "::error::pip install ${SPEC} failed 3 times; this is an install failure, not a test failure."
               exit 1
@@ -1146,6 +1300,7 @@ jobs:
             tests/output_ports/test_drivers_duckdb.py \
             tests/output_ports/test_duckdb_logging_gate.py \
             tests/profiler/consumer_queries/test_child.py \
+            tests/profiler/test_batches.py \
             tests/profiler/test_duck_fidelity.py \
             tests/profiler/test_held_reads.py \
             tests/profiler/test_held_measure_equivalence.py \
@@ -1168,7 +1323,7 @@ jobs:
 
   # ──────────────────────────────────────────────────────────────
   # sqlglot floor. pyproject.toml takes sqlglot>=<floor> with no ceiling, and
-  # every other job installs the newest release. This installs exactly the
+  # every other job installs the recorded release (the newest in the daily run). This installs exactly the
   # floor (read from pyproject.toml, so the two cannot drift) and runs the
   # suites whose result depends on how sqlglot reads SQL: the shared
   # row-filter parser, the MCP gateway's row filters and its column
@@ -1188,6 +1343,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install with local extras, then the sqlglot floor
         env:
           # Same pip timeout and retried install as the test matrix.
@@ -1205,7 +1362,7 @@ jobs:
           done
           floor=$(python -c "import re, tomllib; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; v = next(m.group(1) for d in deps if (m := re.fullmatch(r'sqlglot>=([0-9.]+)', d))); print(v + '.0' * (2 - v.count('.')))")
           for attempt in 1 2 3; do
-            python -m pip install "sqlglot==${floor}" && break
+            PIP_CONSTRAINT='' python -m pip install "sqlglot==${floor}" && break
             if [ "$attempt" -eq 3 ]; then
               echo "::error::pip install sqlglot==${floor} failed 3 times; this is an install failure, not a test failure."
               exit 1
@@ -1266,6 +1423,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install forge-cli and the dbt v2 engine
         run: |
           set -euo pipefail
@@ -1322,6 +1481,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install with emulator extras
         run: |
           python -m pip install --upgrade pip
@@ -1341,11 +1502,13 @@ jobs:
   # Credential-pairing guards. These suites protect the rules that tie a
   # credential to the host it may be sent to (the dlt destination pin, the
   # Postgres host and service-file handling, the bridge undo, the Snowflake
-  # and Unity logins of the inline MCP host config). They import dlt,
-  # psycopg2, the Snowflake connector, boto3 and the Databricks SDK, and
-  # skip when one is missing. No other job installs dlt or psycopg2, so
+  # and Unity logins of the inline MCP host config, the URL a dlt source is
+  # handed, the spans a trace gets). They import dlt, psycopg2, the Snowflake
+  # connector, boto3, the Databricks SDK and opentelemetry-sdk, and skip when
+  # one is missing. No other job installs dlt, psycopg2 or the last one, so
   # without this job they skipped on every run and guarded nothing in CI.
-  # The coverage step fails the job if any file goes back to skipping.
+  # The coverage step fails the job if any file goes back to skipping, and
+  # `Test (Python 3.12)`, a required check, fails unless this job succeeded.
   #
   # IMPORTANT: like emulated-integration, this job MUST NOT reference any
   # secrets, because fork PRs run ci.yml.
@@ -1389,7 +1552,9 @@ jobs:
             tests/build_runners/test_dlt_full_matrix.py \
             tests/build_runners/test_credentials_drift.py \
             tests/build_runners/test_runner_outputs_exposes.py \
-            tests/build_runners/test_acquisition_common.py
+            tests/build_runners/test_acquisition_common.py \
+            tests/build_runners/test_url_bound_connection_fields.py \
+            tests/observability/test_tracing.py
       - name: Assert every guard file ran
         run: |
           python scripts/ci/assert_lane_coverage.py credential-pairing.xml \
@@ -1403,7 +1568,9 @@ jobs:
             --require "dlt full matrix=tests/build_runners/test_dlt_full_matrix.py" \
             --require "credentials drift=tests/build_runners/test_credentials_drift.py" \
             --require "runner outputs exposes=tests/build_runners/test_runner_outputs_exposes.py" \
-            --require "acquisition common=tests/build_runners/test_acquisition_common.py"
+            --require "acquisition common=tests/build_runners/test_acquisition_common.py" \
+            --require "URL syntax in a dlt connection=tests.build_runners.test_url_bound_connection_fields.TestDltSqlDatabase" \
+            --require "spans=tests.observability.test_tracing.TestSpanEmission"
 
   security:
     name: Security Scan
@@ -1422,6 +1589,9 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements/ci-security.txt
+      # No constraints in this job: pip-audit below reads what a person installing forge
+      # gets. Held to recorded versions, an advisory on one of them would fail every pull
+      # request until the file moved, though the fixed release was already out.
       - name: Install project
         run: |
           pip install --upgrade pip

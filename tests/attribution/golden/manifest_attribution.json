@@ -86,13 +86,13 @@
       "type": "aws_glue_catalog_database"
     },
     {
-      "address": "aws_lakeformation_permissions.analytics_web_pageviews_lf_grant_pageviews_0",
+      "address": "aws_lakeformation_permissions.analytics_web_pageviews_lf_table_grant_web_analytics_pageviews_0916cc12ddf2",
       "provider": "aws",
       "reason": "the service has no tagging API for it",
       "type": "aws_lakeformation_permissions"
     },
     {
-      "address": "aws_lakeformation_permissions.analytics_web_pageviews_lf_grant_pageviews_1",
+      "address": "aws_lakeformation_permissions.analytics_web_pageviews_lf_table_grant_web_analytics_pageviews_20e3c98a12e0",
       "provider": "aws",
       "reason": "the service has no tagging API for it",
       "type": "aws_lakeformation_permissions"

@@ -477,6 +477,15 @@ profile = [
   "pytz>=2020.1",
 ]
 
+# ``fluid profile --source kafka:<topic>``: the records of a range of offsets, read with
+# confluent-kafka (Apache-2.0, over librdkafka, BSD-2-Clause), the client flux-engine also uses
+# and in the same range. fluid_build/profiler/_kafka_source.py imports it only when a topic is
+# read, so it stays off the CLI's cold path. DuckDB and the statistics come from ``[profile]``.
+kafka = [
+  "data-product-forge[profile]",
+  "confluent-kafka>=2.16.2,<3",
+]
+
 # ``fluid profile`` releasing a table under differential privacy: the choice of
 # which clique marginals the release measures. OpenDP (MIT) runs AIM, the
 # adaptive and iterative mechanism, and mbi (Apache-2.0, Private-PGM) builds the
@@ -626,8 +635,9 @@ dev = [
   # litellm, mcp and openlineage left the base install in 0.28.0; the tests
   # import all three at module level, so dev names them explicitly. ``profile``
   # brings flux-stats, so the profiler's tests also run against the real registry
-  # (tests/profiler/test_flux_stats_backend.py), not only its stand-in.
-  "data-product-forge[litellm,mcp,lineage,profile]",
+  # (tests/profiler/test_flux_stats_backend.py), not only its stand-in, and ``kafka`` the
+  # client whose in-process mock cluster tests/profiler/test_kafka_source.py reads from.
+  "data-product-forge[litellm,mcp,lineage,profile,kafka]",
   # Test-only: tests/profiler/test_history_cell_suppression.py checks the audit against integer
   # programs solved apart from it, through scipy.optimize.milp; never imported by fluid_build.
   "scipy>=1.10",
@@ -676,7 +686,7 @@ test-emulators-heavy = [
 
 # One-shot install for contributors
 all = [
-  "data-product-forge[local,aws,gcp,snowflake,viz,odps,tui,copilot,postgres,docs,litellm,mcp,lineage,profile,iceberg,custom-scaffold,dev]"
+  "data-product-forge[local,aws,gcp,snowflake,viz,odps,tui,copilot,postgres,docs,litellm,mcp,lineage,profile,kafka,iceberg,custom-scaffold,dev]"
 ]
 
 [project.scripts]
@@ -943,7 +953,7 @@ google-cloud-dataplex = "google"
 snowflake-connector-python = "snowflake"
 databricks-sdk = "databricks"
 acryl-datahub = "datahub"
-data-product-forge-sdk = ["fluid_sdk", "fluid_provider_sdk"]
+data-product-forge-sdk = "fluid_sdk"
 data-product-forge-custom-scaffold = "data_product_forge_custom_scaffold"
 
 [tool.deptry.per_rule_ignores]
@@ -951,8 +961,15 @@ data-product-forge-custom-scaffold = "data_product_forge_custom_scaffold"
 # dbt-bigquery / dbt-snowflake are dbt adapters: fluid runs dbt as a subprocess
 # and dbt-core loads the adapter by name, so no forge module imports them.
 # data-product-forge-custom-scaffold is imported by name through
-# ``fluid_build._optional`` (probed before it is imported), which deptry cannot see.
-DEP002 = ["h11", "dbt-bigquery", "dbt-snowflake", "data-product-forge-custom-scaffold"]
+# ``fluid_build._optional`` (probed before it is imported), which deptry cannot see; so is
+# confluent-kafka.
+DEP002 = [
+  "h11",
+  "dbt-bigquery",
+  "dbt-snowflake",
+  "data-product-forge-custom-scaffold",
+  "confluent-kafka",
+]
 # Optional integrations the user installs themselves. Each import is guarded
 # (try/except ImportError, MissingExtraError, or a feature probe) and no extra
 # owns the package, so declaring them would put them on every install:
@@ -961,8 +978,11 @@ DEP002 = ["h11", "dbt-bigquery", "dbt-snowflake", "data-product-forge-custom-sca
 #   (the airbyte and dlt runners), avro (fallback after fastavro), sklearn (an
 #   environment probe), openapi_spec_validator (bundle validation, off by default),
 #   googleapiclient (the GCP project-access probe reports "not checked" without it;
-#   kept out of [gcp] on purpose: it is large and only this probe uses it).
+#   kept out of [gcp] on purpose: it is large and only this probe uses it),
+#   fluid_provider_sdk (the package fluid-provider-sdk: its classes are used when it is
+#   installed, and forge's own copies otherwise).
 DEP001 = [
+  "fluid_provider_sdk",
   "googleapiclient",
   "git",
   "psutil",
@@ -1144,6 +1164,9 @@ module = [
     # wait for --allow-data-loss: a silent Any is a parameter removed or rows not read.
     "fluid_build.iac.providers.aws_table_parameters",
     "fluid_build.cli._apply_kept_parameters",
+    "fluid_build.iac.same_objects",
+    "fluid_build.iac.providers.aws_lf_addresses",
+    "fluid_build.cli._apply_same_objects",
     # Alerts in the generated DAGs: which plugin kind may load, what a route may carry into a
     # DAG (no secret, no template syntax) and what code the DAG imports and calls, so a silent
     # Any is a silent leak or a silent missing alert.

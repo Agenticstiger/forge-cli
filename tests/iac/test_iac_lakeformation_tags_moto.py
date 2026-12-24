@@ -45,16 +45,19 @@ import pytest
 
 from fluid_build.iac import build_module, get_iac_plugin, runner
 from fluid_build.iac.credentials import build_tofu_env
+from fluid_build.iac.providers.aws_lf_addresses import LakeFormationNames
 
 pytestmark = [pytest.mark.integration, pytest.mark.aws, pytest.mark.provider]
 
 REGION = "us-east-1"
 CID = "gold_sales_orders"
-ASSOC = f"aws_lakeformation_resource_lf_tags.{CID}_lf_tags_orders"
+ASSOC = "aws_lakeformation_resource_lf_tags." + LakeFormationNames(CID).name(
+    "tags", "sales", "orders"
+)
 TAG_REF = re.compile(r"^\$\{(aws_lakeformation_lf_tag\.[A-Za-z0-9_]+)\.key\}$")
 
 # The association ``main`` (63f3b40) emitted for the contract that defines both of
-# its tags: literal keys, ordered by ``depends_on``.
+# its tags, at today's address: literal keys, ordered by ``depends_on``.
 MAIN_ASSOCIATION = {
     "depends_on": [
         f"aws_lakeformation_lf_tag.{CID}_lf_tag_classification",

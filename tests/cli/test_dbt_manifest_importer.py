@@ -529,12 +529,13 @@ class TestSemanticLayerImport:
             "name": "most_recent_order_at",
             "windowChoice": "max",
         }
-        # INTENTIONAL pin update: a percentile measure whose agg_params cannot
-        # be carried is DROPPED, not kept parameterless. Keeping it re-defaulted
-        # it to percentile=0.5, so `p95_order_value` kept its name and started
-        # answering the median — the round trip changed the number while the
-        # report claimed the loss was only "agg_params".
-        assert "p95_order_value" not in measures
+        # dbt's agg_params map to the contract's aggParams (schema 0.7.6), so the p95 stays a p95.
+        assert measures["p95_order_value"] == {
+            "name": "p95_order_value",
+            "agg": "percentile",
+            "expr": "order_total",
+            "aggParams": {"percentile": 0.95},
+        }
         assert "weird" not in measures  # agg: hyperloglog — dropped
 
     def test_metrics_map_simple_ratio_derived_and_skip_cumulative(self) -> None:
@@ -556,7 +557,7 @@ class TestSemanticLayerImport:
         _, report = DbtManifestImporter().import_to_contract(str(FIXTURES / "manifest_v12.json"))
         text = "\n".join(report.unsupported)
         assert "ghost" in text  # semantic model on an ephemeral model
-        assert "agg_params" in text
+        assert "p95_order_value" not in text  # its agg_params are carried, not lost
         assert "window_groupings" in text
         assert "cumulative" in text
         assert "hyperscale" in text or "shard" in text
@@ -971,7 +972,7 @@ class TestBindingIdentifierFromCatalog:
 #     "ValueError: Invalid enum value: `avg` in enum AggregationType". On the
 #     way back, the importer rejected dbt's own `average` and dropped the
 #     measure, taking every metric built on it with it.
-#   * A percentile measure's `agg_params` were reported as dropped while the
+#   * A percentile measure's `agg_params` were once reported as dropped while the
 #     measure itself was kept, so it silently re-defaulted to percentile=0.5.
 #     Live on Snowflake, a round-tripped `p90_value` metric compiled to
 #     PERCENTILE_CONT(0.5) and returned 144038.895 (the median) where the
@@ -1018,60 +1019,114 @@ class TestSemanticAggRoundTrip:
         assert any("sum_boolean" in u for u in report.unsupported)
 
 
+def _percentile_measure(tmp_path: Path, agg_params: Any, agg: str = "percentile") -> tuple:
+    """``(the imported measure or None, what the report says of it)``."""
+    measure = {"name": "wait_days", "agg": agg, "expr": "order_total", "agg_params": agg_params}
+    path = _manifest_with_measures(tmp_path, [measure])
+    contract, report = DbtManifestImporter().import_to_contract(str(path))
+    measures = _expose(contract, "orders")["semantics"].get("measures") or [None]
+    return measures[0], [line for line in report.unsupported if "wait_days" in line]
+
+
+class TestPercentileParameters:
+    @pytest.mark.parametrize(
+        "agg_params, expected",
+        [
+            ({"percentile": 0.9}, {"percentile": 0.9}),
+            ({"percentile": 0.5}, {"percentile": 0.5}),
+            ({"percentile": 0}, {"percentile": 0}),
+            ({"percentile": 1}, {"percentile": 1}),
+            (
+                {"percentile": 0.5, "use_discrete_percentile": True},
+                {"percentile": 0.5, "useDiscretePercentile": True},
+            ),
+            # As a real manifest writes them: every parameter, the unset ones too.
+            (
+                {
+                    "percentile": 0.95,
+                    "use_discrete_percentile": False,
+                    "use_approximate_percentile": False,
+                },
+                {"percentile": 0.95},
+            ),
+        ],
+    )
+    def test_the_parameters_are_carried(self, tmp_path: Path, agg_params: dict, expected: dict):
+        measure, said = _percentile_measure(tmp_path, agg_params)
+        assert measure["aggParams"] == expected
+        assert said == []
+
+    @pytest.mark.parametrize("agg_params", [None, {}, {"percentile": None}])
+    def test_no_parameters_stay_no_parameters(self, tmp_path: Path, agg_params: Any):
+        measure, said = _percentile_measure(tmp_path, agg_params)
+        assert measure["agg"] == "percentile"
+        assert "aggParams" not in measure
+        assert said == []
+
+    @pytest.mark.parametrize(
+        "agg_params, why",
+        [
+            ({"percentile": 95}, "not a number from 0 to 1"),
+            ({"percentile": -0.1}, "not a number from 0 to 1"),
+            ({"percentile": "0.95"}, "not a number from 0 to 1"),
+            ({"percentile": True}, "not a number from 0 to 1"),
+            ({"percentile": float("nan")}, "not a number from 0 to 1"),
+            ({"percentile": 0.9, "interpolation": "lower"}, "set interpolation"),
+            ([0.9], "not a mapping"),
+        ],
+    )
+    def test_parameters_the_contract_cannot_hold_drop_the_measure_by_name(
+        self, tmp_path: Path, agg_params: Any, why: str
+    ):
+        measure, (line,) = _percentile_measure(tmp_path, agg_params)
+        assert measure is None
+        assert "dropped" in line
+        assert why in line
+
+    def test_an_approximate_percentile_is_kept_as_an_exact_one_and_said(self, tmp_path: Path):
+        measure, (line,) = _percentile_measure(
+            tmp_path, {"percentile": 0.9, "use_approximate_percentile": True}
+        )
+        assert measure["aggParams"] == {"percentile": 0.9}
+        assert "use_approximate_percentile" in line
+
+    def test_another_aggregation_keeps_its_measure_and_says_what_it_lost(self, tmp_path: Path):
+        measure, (line,) = _percentile_measure(tmp_path, {"percentile": 0.9}, agg="sum")
+        assert measure == {"name": "wait_days", "agg": "sum", "expr": "order_total"}
+        assert "percentile measure only" in line
+
+
 class TestPercentileRoundTrip:
-    def test_non_default_percentile_measure_is_dropped_not_redefaulted(self, tmp_path: Path):
+    @pytest.mark.parametrize(
+        "agg_params",
+        [{"percentile": 0.95}, {"percentile": 0.25, "useDiscretePercentile": True}],
+    )
+    def test_an_export_and_a_reimport_change_nothing(self, tmp_path: Path, agg_params: dict):
+        from fluid_build.engines.dbt.semantic_models import _percentile_agg_params
+
+        measure, _ = _percentile_measure(tmp_path, _percentile_agg_params(agg_params))
+        assert measure["aggParams"] == agg_params
+        again, _ = _percentile_measure(tmp_path, _percentile_agg_params(measure["aggParams"]))
+        assert again == measure
+
+    def test_the_imported_measure_is_valid_in_the_contract(self, tmp_path: Path, schema_manager):
         path = _manifest_with_measures(
             tmp_path,
             [
-                {"name": "revenue", "agg": "sum", "expr": "order_total"},
                 {
                     "name": "p90_order_value",
                     "agg": "percentile",
                     "expr": "order_total",
-                    "agg_params": {"percentile": 0.9},
-                },
-            ],
-        )
-        contract, report = DbtManifestImporter().import_to_contract(str(path))
-        names = {m["name"] for m in _expose(contract, "orders")["semantics"]["measures"]}
-        assert names == {"revenue"}
-        note = next(u for u in report.unsupported if "p90_order_value" in u)
-        assert "dropped rather than re-defaulted" in note
-        assert "0.5" in note
-
-    def test_default_percentile_measure_survives_losslessly(self, tmp_path: Path):
-        """percentile == the importer's own default → dropping the params
-        changes nothing, so the measure is kept."""
-        path = _manifest_with_measures(
-            tmp_path,
-            [
-                {
-                    "name": "median_order_value",
-                    "agg": "percentile",
-                    "expr": "order_total",
-                    "agg_params": {"percentile": 0.5},
+                    "agg_params": {"percentile": 0.9, "use_discrete_percentile": True},
                 }
             ],
         )
         contract, _ = DbtManifestImporter().import_to_contract(str(path))
-        measures = _expose(contract, "orders")["semantics"]["measures"]
-        assert [m["name"] for m in measures] == ["median_order_value"]
-        assert "aggParams" not in measures[0]
-
-    def test_discrete_percentile_is_dropped(self, tmp_path: Path):
-        path = _manifest_with_measures(
-            tmp_path,
-            [
-                {
-                    "name": "median_discrete",
-                    "agg": "percentile",
-                    "expr": "order_total",
-                    "agg_params": {"percentile": 0.5, "use_discrete_percentile": True},
-                }
-            ],
+        assert "aggParams" in json.dumps(contract)
+        result = schema_manager.validate_contract(
+            contract, contract["fluidVersion"], offline_only=True
         )
-        contract, _ = DbtManifestImporter().import_to_contract(str(path))
-        assert "measures" not in _expose(contract, "orders")["semantics"]
+        assert result.is_valid, result.errors
 
 
 # ── Schema 0.7.7: relationships and SCD validity windows ────────────────
@@ -1380,3 +1435,336 @@ def test_the_import_report_prints_bracketed_paths_literally(capsys):
     assert "exposes[orders].semantics" in out
     assert "[bold]2[/bold]" in out
     assert "[x]: fluidVersion 0.7.7" in out
+
+
+# ── Rule ids: one per imported test ─────────────────────────────────────
+
+
+def _manifest_with_tests(tmp_path: Path, column: str, tests: list) -> Path:
+    """The v12 fixture with ``tests`` as the only tests of ``stg_orders.<column>``, each a
+    ``(test name, namespace, kwargs, severity)``."""
+    manifest = json.loads((FIXTURES / "manifest_v12.json").read_text())
+    model = "model.jaffle_shop.stg_orders"
+    nodes = {k: v for k, v in manifest["nodes"].items() if v.get("resource_type") != "test"}
+    for number, (name, namespace, kwargs, severity) in enumerate(tests):
+        nodes[f"test.jaffle_shop.t{number}"] = {
+            "resource_type": "test",
+            "package_name": "jaffle_shop",
+            "name": f"t{number}",
+            "attached_node": model,
+            "column_name": column,
+            "config": {"enabled": True, "severity": severity},
+            "depends_on": {"macros": [], "nodes": [model]},
+            "test_metadata": {
+                "name": name,
+                "namespace": namespace,
+                "kwargs": {"column_name": column, **kwargs},
+            },
+        }
+    manifest["nodes"] = nodes
+    out = tmp_path / "manifest.json"
+    out.write_text(json.dumps(manifest))
+    return out
+
+
+def _imported_rules(path: Path) -> tuple:
+    contract, report = DbtManifestImporter().import_to_contract(str(path))
+    return _expose(contract, "stg_orders")["contract"].get("dq", {}).get("rules", []), report
+
+
+class TestImportedRuleIds:
+    def test_two_tests_of_one_type_on_one_column_get_two_ids(self, tmp_path: Path):
+        path = _manifest_with_tests(
+            tmp_path,
+            "status",
+            [
+                ("accepted_values", None, {"values": ["placed", "shipped"]}, "WARN"),
+                ("accepted_values", None, {"values": ["placed"]}, "ERROR"),
+                ("accepted_values", None, {"values": ["shipped"]}, "ERROR"),
+            ],
+        )
+
+        rules, _ = _imported_rules(path)
+
+        assert [r["id"] for r in rules] == [
+            "stg_orders_valid_values_status",
+            "stg_orders_valid_values_status_2",
+            "stg_orders_valid_values_status_3",
+        ]
+        assert [r["severity"] for r in rules] == ["warn", "error", "error"]
+
+    def test_a_number_never_meets_the_id_another_column_has(self):
+        from fluid_build.cli.import_workflow.dbt import ImportReport, _build_dq_rules
+
+        tests = [
+            {"name": "not_null", "column": column, "severity": "error"}
+            for column in ("code", "code_2", "code", "CODE")
+        ]
+
+        rules = _build_dq_rules("books", tests, ImportReport())
+
+        ids = [r["id"] for r in rules]
+        assert ids[:2] == ["books_completeness_code", "books_completeness_code_2"]
+        assert len({i.lower() for i in ids}) == 4
+
+
+# ── A share of rows with a value ────────────────────────────────────────
+
+SHARE = "not_null_proportion"
+
+
+class TestCompletenessShareImport:
+    @pytest.mark.parametrize(
+        "bounds, expected",
+        [
+            ({"at_least": 0.95}, [(">=", 0.95)]),
+            ({"at_least": 0.95, "at_most": 1}, [(">=", 0.95)]),
+            ({"at_least": 0, "at_most": 0.5}, [("<=", 0.5)]),
+            ({"at_least": 0.5, "at_most": 0.5}, [("==", 0.5)]),
+            ({"at_least": 0.2, "at_most": 0.8}, [(">=", 0.2), ("<=", 0.8)]),
+            ({"arguments": {"at_least": 0.95}}, [(">=", 0.95)]),
+        ],
+    )
+    def test_the_bounds_become_thresholds(self, tmp_path: Path, bounds: dict, expected: list):
+        path = _manifest_with_tests(tmp_path, "status", [(SHARE, "dbt_utils", bounds, "WARN")])
+
+        rules, report = _imported_rules(path)
+
+        assert [(r["operator"], r["threshold"]) for r in rules] == expected
+        assert {(r["type"], r["selector"], r["severity"]) for r in rules} == {
+            ("completeness", "status", "warn")
+        }
+        assert len({r["id"] for r in rules}) == len(rules)
+        assert not any(SHARE in line for line in report.unsupported)
+
+    @pytest.mark.parametrize(
+        "bounds, why",
+        [
+            ({"at_least": "{{ var('share') }}"}, "not a number from 0 to 1"),
+            ({"at_most": 0.5}, "not a number from 0 to 1"),
+            ({"at_least": 95}, "not a number from 0 to 1"),
+            ({"at_least": 0.95, "group_by_columns": ["branch"]}, "per group"),
+        ],
+    )
+    def test_a_test_no_rule_can_say_is_reported(self, tmp_path: Path, bounds: dict, why: str):
+        path = _manifest_with_tests(tmp_path, "status", [(SHARE, "dbt_utils", bounds, "ERROR")])
+
+        rules, report = _imported_rules(path)
+
+        assert rules == []
+        (line,) = [line for line in report.unsupported if SHARE in line]
+        assert "stg_orders.status" in line
+        assert why in line
+
+    def test_a_filtered_share_is_reported_and_never_read_as_every_row(self, tmp_path: Path):
+        path = _manifest_with_tests(
+            tmp_path, "status", [(SHARE, "dbt_utils", {"at_least": 0.9}, "ERROR")]
+        )
+        manifest = json.loads(path.read_text())
+        manifest["nodes"]["test.jaffle_shop.t0"]["config"]["where"] = "order_id > 10"
+        path.write_text(json.dumps(manifest))
+
+        rules, report = _imported_rules(path)
+
+        assert rules == []
+        assert any(SHARE in line and "its where" in line for line in report.unsupported)
+
+    def test_an_exported_share_comes_back_as_the_rule_it_was(self, tmp_path: Path):
+        import fluid_build.engines.dbt._test_mapping as _tm
+
+        rule = {"type": "completeness", "threshold": 0.95, "operator": ">="}
+        ((name, arguments),) = _tm.forward_column_rule(rule, "status").items()
+        namespace, _, short = name.partition(".")
+        path = _manifest_with_tests(tmp_path, "status", [(short, namespace, arguments, "ERROR")])
+
+        (back,), _ = _imported_rules(path)
+
+        assert {key: back[key] for key in rule} == rule
+
+
+# ── A test that only warns, or judges only some rows ────────────────────
+
+BETWEEN = "expect_column_values_to_be_between"
+
+#: Every dbt test the importer reads: ``(name, namespace, kwargs)``.
+READ_TESTS = [
+    ("not_null", None, {}),
+    ("unique", None, {}),
+    ("accepted_values", None, {"values": ["placed"]}),
+    ("relationships", None, {"to": "ref('customers')", "field": "customer_id"}),
+    ("expression_is_true", "dbt_utils", {"expression": "> 0"}),
+    ("recency", "dbt_utils", {"field": "loaded_at", "datepart": "day", "interval": 1}),
+    (SHARE, "dbt_utils", {"at_least": 0.9}),
+    (BETWEEN, "dbt_expectations", {"min_value": 0}),
+]
+
+
+def _imported_status(tmp_path: Path, tests: list, **config: Any) -> tuple:
+    """``(the column, its rules, the report)`` with ``tests`` on ``stg_orders.status``."""
+    path = _manifest_with_tests(tmp_path, "status", tests)
+    manifest = json.loads(path.read_text())
+    for node in manifest["nodes"].values():
+        if node.get("resource_type") == "test":
+            node["config"].update(config)
+    path.write_text(json.dumps(manifest))
+    contract, report = DbtManifestImporter().import_to_contract(str(path))
+    expose = _expose(contract, "stg_orders")
+    return _column(expose, "status"), expose["contract"].get("dq", {}).get("rules", []), report
+
+
+class TestOnlyAnEnforcedTestShapesTheColumn:
+    def test_a_not_null_that_warns_requires_nothing(self, tmp_path: Path):
+        column, (rule,), _ = _imported_status(tmp_path, [("not_null", None, {}, "WARN")])
+
+        assert "required" not in column
+        assert (rule["type"], rule["severity"]) == ("completeness", "warn")
+
+    def test_a_unique_that_warns_makes_no_key(self, tmp_path: Path):
+        tests = [("unique", None, {}, "WARN"), ("not_null", None, {}, "ERROR")]
+
+        column, rules, _ = _imported_status(tmp_path, tests)
+
+        assert "semanticType" not in column
+        assert column["required"] is True
+        assert {r["type"]: r["severity"] for r in rules} == {
+            "uniqueness": "warn",
+            "completeness": "error",
+        }
+
+    def test_tests_that_fail_the_run_still_shape_the_column(self, tmp_path: Path):
+        tests = [("unique", None, {}, "ERROR"), ("not_null", None, {}, "ERROR")]
+
+        column, _, _ = _imported_status(tmp_path, tests)
+
+        assert column["required"] is True
+        assert column["semanticType"] == "identifier"
+
+    def test_a_warning_comes_back_out_as_a_warning(self, tmp_path: Path):
+        import fluid_build.engines.dbt._test_mapping as _tm
+
+        column, rules, _ = _imported_status(tmp_path, [("not_null", None, {}, "WARN")])
+        by_column, _ = _tm.partition_rules(rules, schema_cols=[column])
+
+        written = _tm.merge_tests(by_column["status"], _tm.constraint_tests(column))
+        assert written == [{"not_null": {"config": {"severity": "warn"}}}]
+
+    @pytest.mark.parametrize("test", [READ_TESTS[3], READ_TESTS[7]], ids=lambda t: t[0])
+    @pytest.mark.parametrize("severity, said", [("WARN", 1), ("ERROR", 0)])
+    def test_a_validation_rule_that_loses_its_warning_is_reported(
+        self, tmp_path: Path, test: tuple, severity: str, said: int
+    ):
+        column, _, report = _imported_status(tmp_path, [(*test, severity)])
+
+        assert len(column["validationRules"]) == 1
+        lost = [line for line in report.unsupported if "only warns" in line]
+        assert len(lost) == said
+        assert all(test[0] in line and "stg_orders.status" in line for line in lost)
+
+
+def _keys(tmp_path: Path, tests: list) -> set:
+    """The key columns of ``stg_orders`` with ``tests``, each ``(column, name, config)``."""
+    path = _manifest_with_tests(
+        tmp_path, "status", [(name, None, {}, "ERROR") for _, name, _ in tests]
+    )
+    manifest = json.loads(path.read_text())
+    for number, (column, _, config) in enumerate(tests):
+        node = manifest["nodes"][f"test.jaffle_shop.t{number}"]
+        node["column_name"] = node["test_metadata"]["kwargs"]["column_name"] = column
+        node["config"].update(config)
+    path.write_text(json.dumps(manifest))
+    contract, _ = DbtManifestImporter().import_to_contract(str(path))
+    schema = _expose(contract, "stg_orders")["contract"]["schema"]
+    return {c["name"] for c in schema if c.get("semanticType") == "identifier"}
+
+
+LOOSE = [{"severity": "WARN"}, {"where": "order_id > 10"}, {"error_if": ">100"}]
+
+
+class TestAKeyIsWhatTheProjectEnforces:
+    """``order_id`` has a unique and a not_null test, ``status`` a unique one: order_id is the key."""
+
+    TESTS = [("order_id", "unique", {}), ("order_id", "not_null", {}), ("status", "unique", {})]
+
+    def test_the_column_with_both_tests_is_the_key(self, tmp_path: Path):
+        assert _keys(tmp_path, self.TESTS) == {"order_id"}
+
+    @pytest.mark.parametrize("config", LOOSE, ids=lambda c: next(iter(c)))
+    @pytest.mark.parametrize("loose", [(0,), (1,), (0, 1)], ids=["unique", "not_null", "both"])
+    def test_a_loose_test_takes_the_key_away_and_gives_it_to_no_other(
+        self, tmp_path: Path, config: dict, loose: tuple
+    ):
+        tests = [(c, n, config if i in loose else {}) for i, (c, n, _) in enumerate(self.TESTS)]
+
+        assert _keys(tmp_path, tests) == set()
+
+    def test_a_not_null_that_warns_on_another_column_changes_nothing(self, tmp_path: Path):
+        tests = [("order_id", "unique", {}), ("status", "not_null", {"severity": "WARN"})]
+
+        assert _keys(tmp_path, tests) == {"order_id"}
+
+
+class TestATestThatAllowsFailingRows:
+    @pytest.mark.parametrize(
+        "config, said",
+        [
+            ({"error_if": ">100"}, "error_if: >100"),
+            ({"severity": "WARN", "warn_if": "> 5"}, "warn_if: > 5"),
+        ],
+    )
+    def test_it_is_reported_and_writes_nothing(self, tmp_path: Path, config: dict, said: str):
+        column, rules, report = _imported_status(
+            tmp_path, [("not_null", None, {}, "ERROR")], **config
+        )
+
+        assert rules == [] and "required" not in column
+        (line,) = [line for line in report.unsupported if "not_null" in line]
+        assert said in line and "stg_orders.status" in line
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            {"error_if": "!= 0", "warn_if": "!= 0"},  # as dbt writes the defaults
+            {"error_if": ">0"},
+            {"warn_if": ">10"},  # not read for a test that fails the run
+        ],
+        ids=["defaults", "same as default", "other level"],
+    )
+    def test_the_defaults_are_no_exception(self, tmp_path: Path, config: dict):
+        column, (rule,), _ = _imported_status(tmp_path, [("not_null", None, {}, "ERROR")], **config)
+
+        assert column["required"] is True
+        assert rule["type"] == "completeness"
+
+    def test_a_range_over_some_rows_is_no_range(self, tmp_path: Path):
+        kwargs = {"min_value": 0, "row_condition": "order_id > 10"}
+
+        column, _, report = _imported_status(
+            tmp_path, [(BETWEEN, "dbt_expectations", kwargs, "ERROR")]
+        )
+
+        assert "validationRules" not in column
+        assert any("its row_condition" in line for line in report.unsupported)
+
+
+class TestAFilteredTestIsNoRule:
+    @pytest.mark.parametrize("test", READ_TESTS, ids=lambda t: t[0])
+    def test_it_is_reported_once_and_writes_nothing(self, tmp_path: Path, test: tuple):
+        column, rules, report = _imported_status(
+            tmp_path, [(*test, "ERROR")], where="order_id > 10"
+        )
+
+        assert rules == []
+        assert not {"required", "semanticType", "validationRules"} & set(column)
+        (line,) = [line for line in report.unsupported if test[0] in line]
+        assert "stg_orders.status" in line
+        assert "its where" in line
+        assert not any(test[0] in line for line in report.mapped_one_to_one)
+
+    @pytest.mark.parametrize("where", [None, ""])
+    def test_an_unset_where_filters_nothing(self, tmp_path: Path, where: Any):
+        column, rules, _ = _imported_status(
+            tmp_path, [("not_null", None, {}, "ERROR")], where=where
+        )
+
+        assert column["required"] is True
+        assert [r["type"] for r in rules] == ["completeness"]

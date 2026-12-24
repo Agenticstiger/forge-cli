@@ -29,7 +29,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple, Union
 
-from fluid_build.util.location_scheme import lower_scheme
+from fluid_build.util.location_scheme import lower_scheme, url_scheme
 
 PathLike = Union[str, Path]
 
@@ -146,7 +146,9 @@ def local_provider_landing(path: str, declared_format: Any) -> Tuple[str, str]:
       as declared, whatever its suffix.
 
     ``path`` is already anchored (``resolve_binding_path``); this decides only
-    the file name and the format.
+    the file name and the format. A URL is returned as declared, the object a
+    reader looks for: ``Path`` folds ``s3://`` to ``s3:/``, which every check
+    after it took for a local folder.
     """
     fmt = str(declared_format or "").strip().lower()
     if fmt not in _PARQUET_ALIASES:
@@ -156,6 +158,8 @@ def local_provider_landing(path: str, declared_format: Any) -> Tuple[str, str]:
         if not is_iceberg_format(declared_format):
             return path, "csv"
     if Path(path).suffix.lower() in _PARQUET_SUFFIXES:
+        return path, "parquet"
+    if url_scheme(path.strip()) is not None:  # `` s3://`` too, so the writer can refuse it
         return path, "parquet"
     return str(Path(path).with_suffix(".parquet")), "parquet"
 

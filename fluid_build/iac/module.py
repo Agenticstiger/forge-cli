@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
 from .base import IacProviderPlugin
 from .importer import ImportBlock, import_section
@@ -44,6 +44,7 @@ def assemble_tofu_document(
     encryption: Optional[Dict[str, Any]] = None,
     variables: Optional[Dict[str, Any]] = None,
     removed: Optional[Iterable[str]] = None,
+    moved: Optional[Iterable[Tuple[str, str]]] = None,
 ) -> Dict[str, Any]:
     """Assemble a full ``.tf.json`` document from a plugin's sub-trees.
 
@@ -57,8 +58,9 @@ def assemble_tofu_document(
     ``terraform.encryption`` block and ``variables`` the ``variable`` blocks it
     reads (see ``iac.encryption``). ``removed`` are resource addresses the module forgets
     without destroying (``removed { from = <address> lifecycle { destroy = false } }``; see
-    ``IacProviderPlugin.emit_removed``): written sorted, and the key is left out when there
-    are none.
+    ``IacProviderPlugin.emit_removed``), and ``moved`` the ``(from, to)`` addresses of
+    resources that have a new name (``moved`` blocks; ``IacProviderPlugin.emit_moved``):
+    written sorted, and each key is left out when there are none.
     """
     terraform_block: Dict[str, Any] = {
         "required_version": REQUIRED_TOFU_VERSION,
@@ -86,6 +88,8 @@ def assemble_tofu_document(
         document["removed"] = [
             {"from": address, "lifecycle": {"destroy": False}} for address in sorted(set(removed))
         ]
+    if moved:
+        document["moved"] = [{"from": old, "to": new} for old, new in sorted(set(moved))]
     return document
 
 
@@ -164,6 +168,15 @@ def plugin_removed(
     return list(hook(contract, actions)) if callable(hook) else []
 
 
+def plugin_moved(
+    plugin: IacProviderPlugin, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]]
+) -> List[Tuple[str, str]]:
+    """The ``(from, to)`` addresses of the resources ``plugin`` renamed (its optional
+    ``emit_moved``), ``[]`` for a plugin without the hook."""
+    hook = getattr(plugin, "emit_moved", None)
+    return list(hook(contract, actions)) if callable(hook) else []
+
+
 def build_module(
     plugin: IacProviderPlugin,
     contract: Mapping[str, Any],
@@ -188,6 +201,7 @@ def build_module(
         resources=plugin.emit(contract, actions),
         data=plugin.emit_data(contract, actions),
         removed=plugin_removed(plugin, contract, actions),
+        moved=plugin_moved(plugin, contract, actions),
         backend=backend,
         imports=imports,
         # `.tf.json` keys the provider block by the provider's local name.

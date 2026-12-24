@@ -25,7 +25,7 @@ import pytest
 
 from fluid_build.iac import data_dir, runner
 from fluid_build.iac.credentials import build_tofu_env
-from tests.iac.test_iac_tofu_validate import _REGISTRY_FAILURE_MARKERS
+from tests._infrastructure.tofu_report import skip_on_registry_outage
 
 pytestmark = [
     pytest.mark.integration,
@@ -52,9 +52,8 @@ def _links_under(root: Path) -> List[str]:
 
 
 def _skip_on_registry_outage(result: runner.TofuResult) -> None:
-    text = ((result.stderr or "") + (result.stdout or "")).lower()
-    if not result.ok and any(marker in text for marker in _REGISTRY_FAILURE_MARKERS):
-        pytest.skip("the provider registry is not reachable: " + text[:200])
+    if not result.ok:
+        skip_on_registry_outage((result.stderr or "") + (result.stdout or ""))
 
 
 @pytest.fixture
@@ -65,6 +64,8 @@ def shared_cache(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("TF_PLUGIN_CACHE_DIR", str(cache))
     monkeypatch.setenv("TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE", "true")
     monkeypatch.delenv("TF_DATA_DIR", raising=False)
+    # Two tests list the folder of all data directories: other workers share the run's own.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "user-cache"))
     return cache
 
 

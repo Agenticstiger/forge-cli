@@ -577,9 +577,11 @@ const github = { rest: {
       return { data: { status: fx.compare[basehead] } };
     },
   },
-  actions: { listWorkflowRuns: async ({ head_sha }) => {
+  actions: { listWorkflowRuns: async ({ head_sha, event, per_page = 30 }) => {
     calls.push(["listWorkflowRuns", head_sha]);
-    return { data: { workflow_runs: [{ conclusion: "success", html_url: "https://ci/run" }] } };
+    // As GitHub answers: filtered by event when asked, newest first, one page.
+    const runs = fx.runs.filter((run) => !event || run.event === event).slice(0, per_page);
+    return { data: { workflow_runs: runs } };
   } },
 } };
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -661,6 +663,7 @@ def _run_gate(
     start: str,
     ref: str = "refs/heads/main",
     missing: tuple[int, str] = (404, "Not Found"),
+    runs: tuple[tuple[str, str | None], ...] = (("push", "success"),),
 ) -> dict:
     """Run the real quality-gate `commit` step. `start` is the commit the run
     starts from (context.sha): main's head for `--ref main`, the tag's own
@@ -681,6 +684,8 @@ def _run_gate(
         "refs": refs,
         "compare": compare,
         "missing": {"status": missing[0], "message": missing[1]},
+        # ci.yml's runs on the commit, newest first, as GitHub lists them.
+        "runs": [{"event": e, "conclusion": c, "html_url": f"https://ci/{e}"} for e, c in runs],
         "context": {
             "eventName": event,
             "sha": ctx_sha,
@@ -1498,3 +1503,44 @@ def test_every_moved_image_tag_must_name_the_pushed_digest(tmp_path, resolves_to
 def test_an_image_check_with_nothing_pushed_fails(tmp_path) -> None:
     proc, calls = _verify(tmp_path, "verify-image", DIGEST="", TAGS="", FAKE_DIGEST="x")
     assert proc.returncode != 0 and not calls, proc.stdout
+
+
+@pytest.mark.parametrize(
+    "runs, accepted",
+    [
+        ((("schedule", "failure"), ("push", "success")), True),
+        ((("schedule", "success"), ("push", "failure")), False),
+        ((("workflow_dispatch", "success"), ("push", "failure")), False),
+        ((("merge_group", "success"),), True),
+        ((("merge_group", "failure"),), False),
+        ((("push", "failure"), ("merge_group", "success")), False),
+        ((("workflow_dispatch", "success"),), True),
+        ((("schedule", "success"), ("pull_request", "success")), False),
+        ((("push", None), ("merge_group", "success")), False),
+    ],
+    ids=[
+        "a red daily run does not block",
+        "a green daily run does not hide a red push",
+        "nor does a green manual run",
+        "a commit merged inside a queue group has the queue's run alone",
+        "a red queue run",
+        "the push run wins over the queue's",
+        "a manual run where there is no other",
+        "a daily run and a pull request run are not enough",
+        "a push run still going",
+    ],
+)
+def test_the_gate_rests_on_a_run_on_the_recorded_versions(
+    history, tmp_path, runs: tuple[tuple[str, str | None], ...], accepted: bool
+) -> None:
+    got = _run_gate(
+        history,
+        tmp_path,
+        event="push",
+        tag="v1.0.0",
+        tag_commit="c2",
+        start="c2",
+        ref="refs/tags/v1.0.0",
+        runs=runs,
+    )
+    assert (got["failed"] is None) is accepted, got

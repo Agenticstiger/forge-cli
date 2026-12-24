@@ -28,7 +28,7 @@ from .access import grants_covering, normalize_access_grants
 from .base import UnsupportedBindingError
 from .governance_notes import row_level_policy_refusals
 from .principals import gcp_grants, principal_map
-from .provider_match import binds_cloud, is_cloud
+from .provider_match import binds_cloud, first_bound_cloud, is_cloud
 
 
 def _message(exc: UnsupportedBindingError) -> str:
@@ -58,6 +58,19 @@ def _lf_tag_definition_errors(contract: Mapping[str, Any]) -> List[str]:
             except UnsupportedBindingError as exc:
                 return [_message(exc)]
             break
+    return []
+
+
+def _lf_shared_place_errors(contract: Mapping[str, Any]) -> List[str]:
+    """The refusal of two exposes on one Glue table, and of two names that fold to one key,
+    where Lake Formation governance is involved, which the AWS emitter raises once for the
+    whole contract."""
+    from .providers.aws import refuse_shared_lake_formation_places
+
+    try:
+        refuse_shared_lake_formation_places(contract)
+    except UnsupportedBindingError as exc:
+        return [_message(exc)]
     return []
 
 
@@ -107,6 +120,47 @@ def aws_plan_errors(contract: Mapping[str, Any]) -> List[str]:
     except (ProviderError, AwsScheduleRunsNoBuildError):
         pass  # the provider's own refusals are fluid plan's to report
     return []
+
+
+def check_planner(contract: Mapping[str, Any], cloud: str) -> None:
+    """Run the planner of ``cloud`` (``gcp`` or ``snowflake``) on ``contract``, offline and with a
+    placeholder account, and let its error out: ``generate iac`` and ``apply`` stop on it, so
+    ``fluid validate`` says so before. AWS has :func:`aws_plan_errors`.
+
+    Planned as those commands plan it, with its placeholders filled in. A variable that is unset
+    here is ``fluid validate``'s own warning: the contract is planned with a word and with a
+    number in its place, and only an error that both give is one of the contract."""
+    import logging
+    import os
+
+    from ..util.env_templates import missing_fields, render_contract
+
+    if first_bound_cloud(contract) != cloud:
+        return  # the first expose's cloud plans (``generate_iac.native_actions``)
+    quiet = logging.Logger(f"{__name__}.offline_plan")
+    quiet.disabled = True
+    unset = missing_fields(contract)
+    for stand_in in ("placeholder", "1") if unset else ("",):
+        environ = {**os.environ, **dict.fromkeys(unset, stand_in)}
+        try:
+            filled = render_contract(contract, environ=environ, logger=quiet)
+            return _run_planner(filled, cloud, quiet)
+        except Exception as exc:  # noqa: BLE001 - raised below, unless the other one plans
+            error = exc
+    raise error
+
+
+def _run_planner(contract: Mapping[str, Any], cloud: str, quiet: Any) -> None:
+    if cloud == "gcp":
+        from ..providers.gcp.plan.planner import plan_actions as plan_gcp
+        from ..providers.gcp.util.config import no_adc_lookup
+
+        with no_adc_lookup():
+            plan_gcp(contract, "placeholder-project", "us-central1", quiet)
+    else:
+        from ..providers.snowflake.plan.planner import plan_actions as plan_snowflake
+
+        plan_snowflake(contract, "placeholder", None, "PLACEHOLDER", "PLACEHOLDER", quiet)
 
 
 def _aws_refusal(
@@ -281,6 +335,7 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     errors.extend(_grant_placement_errors(contract))
     warnings.extend(_gcp.view_grant_warnings(contract))
     errors.extend(_lf_tag_definition_errors(contract))
+    errors.extend(_lf_shared_place_errors(contract))
     for index, exposure in enumerate(contract.get("exposes") or []):
         if not isinstance(exposure, Mapping):
             continue
@@ -317,4 +372,4 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     return errors, warnings
 
 
-__all__ = ["aws_access_warnings", "aws_plan_errors", "validate_governance"]
+__all__ = ["aws_access_warnings", "aws_plan_errors", "check_planner", "validate_governance"]

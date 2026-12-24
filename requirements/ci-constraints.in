@@ -1,0 +1,18 @@
+# Source for requirements/ci-constraints.txt: the versions the pull-request jobs hold
+# their installs of the project to. A constraint installs nothing by itself. The
+# project's own dependencies come from pyproject.toml (the extras are named in
+# scripts/ci/compile_requirements.sh); listed here is what a job installs beside
+# them. A job installs a hash-locked tool file beside this one with PIP_CONSTRAINT='', or
+# into an environment of its own: the two do not agree on every shared package.
+pip
+# The MCP SDK floor leg installs mcp 1.30, which needs it; the recorded mcp does not.
+httpx-sse
+dbt-core<2
+dbt-duckdb
+dbt-athena-community
+dbt-redshift
+# What builds the editable install and any source distribution ([build-system] in
+# pyproject.toml), so a build is held too.
+setuptools>=68
+setuptools-scm>=8
+wheel

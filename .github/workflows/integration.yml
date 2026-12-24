@@ -121,6 +121,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install with gcp extras
         run: |
           pip install --upgrade pip
@@ -200,6 +202,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install with aws extras
         run: |
           pip install --upgrade pip
@@ -321,6 +325,8 @@ jobs:
             echo "::notice::No LLM API key in env (set ANTHROPIC_API_KEY or OPENAI_API_KEY) - skipping MCP output-port Postgres e2e."
           fi
 
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install with local + postgres + dev extras
         if: steps.gate.outputs.enabled == 'true'
         run: |
@@ -397,6 +403,8 @@ jobs:
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "::notice::No LLM API key in env (set ANTHROPIC_API_KEY or OPENAI_API_KEY) - skipping MCP output-port live LLM."
           fi
+
+      - uses: ./.github/actions/ci-constraints
 
       - name: Install with local + test extras
         if: steps.gate.outputs.enabled == 'true'
@@ -486,6 +494,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install forge-cli
         if: steps.gate.outputs.enabled == 'true'
         env:

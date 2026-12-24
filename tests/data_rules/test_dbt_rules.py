@@ -39,9 +39,15 @@ sys.path.insert(0, str(Path(__file__).parent))
 duckdb = pytest.importorskip("duckdb")
 
 
+def _inputs(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """A ``fluid_rule`` test's inputs: under ``arguments:`` where the dbt found reads that."""
+    body = entry["fluid_rule"]
+    return body.get("arguments", body)
+
+
 def _rule(entry: Dict[str, Any]) -> str:
     """A generated test's rule id, read back from its Jinja literal."""
-    return jinja2.Environment().from_string(entry["fluid_rule"]["rule"]).render()
+    return jinja2.Environment().from_string(_inputs(entry)["rule"]).render()
 
 
 def _billing() -> Dict[str, Any]:
@@ -344,8 +350,9 @@ def dbt_results(tmp_path_factory: pytest.TempPathFactory) -> Dict[str, Any]:
     schema = yaml.safe_load((root / "models" / "schema.yml").read_text())
     tests = schema["models"][0]["data_tests"]
     orphan = copy.deepcopy(next(t for t in tests if _rule(t) == "dep"))
-    orphan["fluid_rule"].update(name="fluid_no_duckdb", rule=_dbt.jinja_text("no_duckdb"))
-    orphan["fluid_rule"]["sql"].pop("duckdb")
+    orphan["fluid_rule"]["name"] = "fluid_no_duckdb"
+    _inputs(orphan)["rule"] = _dbt.jinja_text("no_duckdb")
+    _inputs(orphan)["sql"].pop("duckdb")
     tests.append(orphan)
     (root / "models" / "schema.yml").write_text(yaml.safe_dump(schema, sort_keys=False))
     env = {

@@ -3,7 +3,7 @@
 
 """``fluid validate`` warns about an orchestration task the scheduler will refuse to render.
 
-The Airflow renderer makes operators of ``provider_action`` tasks only. The schema lists 19 task
+The Airflow, Dagster and Prefect engines render ``provider_action`` tasks only. The schema lists 19 task
 types (``bash``, ``python``, ``sensor``, ``fluid_apply``, ``http``, ...), and ``fluid generate
 schedule`` refuses a contract that names one of the others, naming the task. ``fluid validate``
 used to pass such a contract (exit 0), so the author learned it only when the DAG was generated.
@@ -101,9 +101,14 @@ def test_a_task_with_no_type_is_named_as_having_none() -> None:
     assert "mystery" in warning and "no type" in warning
 
 
-@pytest.mark.parametrize("engine", ["dagster", "prefect", "none"])
-def test_an_engine_that_refuses_nothing_has_no_warning(engine: str) -> None:
-    assert _warnings(_check(_contract([BASH_TASK], engine=engine))) == []
+@pytest.mark.parametrize("engine", ["dagster", "prefect"])
+def test_every_engine_that_refuses_the_task_has_the_warning(engine: str) -> None:
+    (warning,) = _warnings(_check(_contract([BASH_TASK], engine=engine)))
+    assert "say_hello" in warning and engine.capitalize() in warning
+
+
+def test_the_engine_none_renders_nothing_and_has_no_warning() -> None:
+    assert _warnings(_check(_contract([BASH_TASK], engine="none"))) == []
 
 
 def test_a_contract_that_names_no_engine_and_schedules_no_build_has_no_scheduler_to_ask() -> None:

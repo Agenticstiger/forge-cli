@@ -59,6 +59,8 @@ on:
       # A Databricks example runs through its README's commands in the stand-in lane.
       - "examples/databricks-*/**"
       - ".github/workflows/iac-tests.yml"
+      - "requirements/ci-constraints.txt"
+      - ".github/actions/ci-constraints/**"
   push:
     branches: [main]
   schedule:
@@ -134,6 +136,8 @@ jobs:
         with:
           tofu_version: ${{ matrix.tofu.version }}
           checksums: ${{ matrix.tofu.sha256 }}
+
+      - uses: ./.github/actions/ci-constraints
 
       # The emulator extra is never installed in this job, so it cannot change
       # what the unit step runs; the tofu lanes below install it in their own.
@@ -270,6 +274,17 @@ jobs:
             junit: lf-tags-moto.xml
             require: |
               LF tags moto=tests/iac/test_iac_lakeformation_tags_moto.py
+          # Lake Formation addresses that name their database: whether a state of an
+          # earlier release keeps each live grant, when the old address stood for one
+          # table, for two, or is in the state beside the new one, depends on how
+          # `moved` and `removed` blocks meet the state, so only a real plan and apply
+          # prove that nothing is destroyed and that the next plan is empty.
+          - name: "Lake Formation addresses moved (tofu vs moto, creds-free)"
+            tests: tests/iac/test_iac_lakeformation_keys_moto.py
+            pytest-args: "-p no:randomly"
+            junit: lf-keys-moto.xml
+            require: |
+              LF keys moto=tests/iac/test_iac_lakeformation_keys_moto.py
           # The default state key names the provider, and the first apply
           # after the upgrade moves the old key's state with `tofu init
           # -migrate-state`. Only a real apply, move and plan prove the plan
@@ -431,6 +446,8 @@ jobs:
           tofu_version: ${{ matrix.tofu.version }}
           checksums: ${{ matrix.tofu.sha256 }}
 
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install Python deps
         env:
           LANE_EXTRAS: ${{ matrix.lane.extras || 'dev,test-emulators' }}
@@ -510,6 +527,8 @@ jobs:
         with:
           tofu_version: ${{ matrix.tofu.version }}
           checksums: ${{ matrix.tofu.sha256 }}
+
+      - uses: ./.github/actions/ci-constraints
 
       - name: Install Python deps
         # The ``test-emulators-heavy`` extra ships the GCP + AWS SDK
@@ -627,6 +646,8 @@ jobs:
           tofu_version: 1.12.12
           checksums: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip, as stage1-unit  # pragma: allowlist secret
 
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install Python deps
         run: |
           python -m venv .venv
@@ -693,6 +714,8 @@ jobs:
           tofu_version: 1.12.12
           checksums: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip, as stage1-unit  # pragma: allowlist secret
 
+      - uses: ./.github/actions/ci-constraints
+
       - name: Install Python deps
         run: |
           python -m venv .venv
@@ -753,6 +776,8 @@ jobs:
         with:
           tofu_version: 1.12.12
           checksums: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip, as stage1-unit  # pragma: allowlist secret
+
+      - uses: ./.github/actions/ci-constraints
 
       - name: Install Python deps
         run: |

@@ -2676,6 +2676,10 @@ def _run_simple_apply(
             logger.info(f"Would execute {len(actions)} actions:")
             for action in actions:
                 logger.info(f"  - {action.get('op')}: {action.get('metadata', {})}")
+        if provider_name == "local":
+            from fluid_build.cli.plan import warn_local_url_writes
+
+            warn_local_url_writes(actions)
         return 0
 
     # Execute with provider

@@ -57,7 +57,8 @@ The one range/between dialect is **dbt_expectations**
    ``inclusive: true`` on ``accepted_range``.
 
 Test names emitted here are ``tests:`` entries (dbt convention): bare strings
-for ``not_null`` / ``unique`` and single-key dicts for everything else.
+for ``not_null`` / ``unique`` and single-key dicts for everything else, and for
+those two when a rule only warns (:func:`with_severity`).
 """
 
 from __future__ import annotations
@@ -77,6 +78,7 @@ from ...util.dq_rule_kind import is_condition
 RANGE_TEST_NAME = "dbt_expectations.expect_column_values_to_be_between"
 EXPRESSION_TEST_NAME = "dbt_utils.expression_is_true"
 RECENCY_TEST_NAME = "dbt_utils.recency"
+NOT_NULL_SHARE_TEST_NAME = "dbt_utils.not_null_proportion"
 ROW_COUNT_TEST_NAME = "dbt_expectations.expect_table_row_count_to_be_between"
 
 # Prefix for fail-loud sentinel test names — an unmapped rule surfaces as a
@@ -118,6 +120,19 @@ _SQL_OPERATORS: dict[str, str] = {
 def not_null_test() -> str:
     """dbt built-in ``not_null`` generic test."""
     return "not_null"
+
+
+def not_null_share_test(*, at_least: Any, at_most: Any = None) -> dict[str, Any]:
+    """``dbt_utils.not_null_proportion``: the share of rows with a value, both bounds
+    inclusive. ``at_most`` is written only when given (the macro's default is 1).
+
+    Not ``expression_is_true``: that one judges each row in a ``WHERE``, where a warehouse
+    refuses the aggregate a share is.
+    """
+    body = {"at_least": at_least}
+    if at_most is not None:
+        body["at_most"] = at_most
+    return {NOT_NULL_SHARE_TEST_NAME: body}
 
 
 def unique_test() -> str:
@@ -348,9 +363,69 @@ def sentinel_test(kind: str, column: str | None = None) -> str:
 
     dbt surfaces a clean "test not found" error pointing at the gap instead of
     dropping a declared check. This is the deliberate divergence retained from
-    the exporter (pinned in ``tests/test_dbt_tests_exporter.py``).
+    the exporter (pinned in ``tests/test_dbt_tests_exporter.py``). A nested column's dots become
+    ``_``: dbt reads what stands before a dot in a test's name as the package that holds it.
     """
-    return f"{SENTINEL_PREFIX}{kind}_{column}" if column else f"{SENTINEL_PREFIX}{kind}"
+    if not column:
+        return f"{SENTINEL_PREFIX}{kind}"
+    return f"{SENTINEL_PREFIX}{kind}_{column.replace('.', '_')}"
+
+
+def with_severity(test: Any, rule: Mapping[str, Any]) -> Any:
+    """``test`` at the level ``rule`` asks for: a ``warn`` or ``info`` rule reports and does not
+    fail the run (``util.dq_checks.SEVERITIES``, the levels every engine runs a rule at).
+
+    ``error`` and ``critical`` add no key, because ``error`` is the level a dbt test has
+    without one. A sentinel is never softened: it stands for a rule nothing checks.
+    """
+    from ...util.dq_checks import SEVERITIES
+
+    severity = str(rule.get("severity") or "").strip().lower()
+    name = test_name(test)
+    if SEVERITIES.get(severity) != "warn" or name is None:
+        return test
+    if isinstance(test, str):
+        if name.startswith(SENTINEL_PREFIX):
+            return test
+        body: dict[str, Any] = {}
+    else:
+        body = dict(test[name] or {})
+    body["config"] = {**(body.get("config") or {}), "severity": "warn"}
+    return {name: body}
+
+
+def _only_warns(test: Any) -> bool:
+    """Whether ``test`` reports a violation without failing the run."""
+    return _config_of(test).get("severity") == "warn"
+
+
+def _config_of(test: Any) -> Mapping[str, Any]:
+    body = next(iter(test.values())) if isinstance(test, Mapping) and len(test) == 1 else None
+    config = body.get("config") if isinstance(body, Mapping) else None
+    return config if isinstance(config, Mapping) else {}
+
+
+def _whatever_severity(test: Any) -> str:
+    """``test`` as text without its severity: two tests with one such text check the same."""
+    config = _config_of(test)
+    if "severity" not in config:
+        return repr(test)
+    ((name, body),) = test.items()
+    left = {key: value for key, value in config.items() if key != "severity"}
+    bare = {key: value for key, value in body.items() if key != "config"}
+    if left:
+        bare["config"] = left
+    return repr({name: bare} if bare else name)
+
+
+#: A column name as SQL reads it without quotes: letters, digits, ``_`` and ``$``, with a dot
+#: between the parts of a nested field. dbt writes a test's column into its SQL as it stands.
+_PLAIN_COLUMN_RE = re.compile(r"[^\W\d][\w$]*(?:\.[^\W\d][\w$]*)*")
+
+
+def is_plain_column(name: str) -> bool:
+    """Whether ``name`` is one column to a test's SQL, whatever the adapter."""
+    return _PLAIN_COLUMN_RE.fullmatch(name) is not None
 
 
 def _named_after(rule: Mapping[str, Any], sentinel: str, taken: set[str]) -> str:
@@ -616,12 +691,55 @@ def valid_values(rule: Mapping[str, Any]) -> list[Any]:
     return []
 
 
+def _completeness_test(rule: Mapping[str, Any], column: str) -> Any:
+    """The test of a completeness rule: ``threshold`` is the share of rows with a value, from 0
+    to 1, held to ``operator`` (``>=`` when the rule names none), as ``fluid test`` reads it.
+
+    No threshold, or every row (``>=`` or ``==`` 1), is dbt's own ``not_null``. A share no row
+    can have, and a comparison ``not_null_proportion`` has no bound for (``>``, ``<``, ``!=``),
+    give a fail-loud sentinel rather than a test of something close.
+    """
+    threshold = rule.get("threshold")
+    if threshold is None:
+        return not_null_test()
+    if (
+        isinstance(threshold, bool)
+        or not isinstance(threshold, (int, float))
+        or not 0 <= threshold <= 1
+    ):
+        return sentinel_test("completeness_threshold", column)
+    operator = str(rule.get("operator") or ">=").strip()
+    if operator in (">=", "==") and threshold == 1:
+        return not_null_test()
+    if operator == ">=":
+        return not_null_share_test(at_least=threshold)
+    if operator == "<=":
+        return not_null_share_test(at_least=0, at_most=threshold)
+    if operator == "==":
+        return not_null_share_test(at_least=threshold, at_most=threshold)
+    return sentinel_test("completeness_operator", column)
+
+
+def completeness_bounds(at_least: Any, at_most: Any) -> list[tuple[str, Any]] | None:
+    """Reverse of :func:`_completeness_test`: the ``(operator, threshold)`` of each completeness
+    rule a ``not_null_proportion`` test stands for, two when it has two bounds; ``None`` for a
+    bound that is no number from 0 to 1 (a Jinja expression, say)."""
+    high = 1 if at_most is None else at_most
+    for bound in (at_least, high):
+        if isinstance(bound, bool) or not isinstance(bound, (int, float)) or not 0 <= bound <= 1:
+            return None
+    if at_least == high:
+        return [("==", at_least)]
+    bounds = [(">=", at_least)] if at_least > 0 or high == 1 else []
+    return bounds + ([("<=", high)] if high < 1 else [])
+
+
 def forward_column_rule(rule: Mapping[str, Any], column: str) -> Any | None:
     """Map one column-scoped ``dqRule`` to a dbt test entry (string or dict)."""
     kind = rule_type(rule)
 
     if kind == "completeness":
-        return not_null_test()
+        return _completeness_test(rule, column)
 
     if kind == "uniqueness":
         return unique_test()
@@ -684,6 +802,8 @@ def forward_model_rule(rule: Mapping[str, Any], *, field: str | None = None) -> 
             # One clock per rule: the quality engine runs no check for a list ("write one rule per
             # column"), so the dbt test is a named failure too, never a ``field: a,b``.
             return sentinel_test("freshness_columns")
+        if field and not is_plain_column(field):
+            return sentinel_test("freshness_column_name")
         if field:
             # A missing window keeps ``recency_test``'s documented day/1
             # default; only the *column* is non-negotiable.
@@ -732,7 +852,7 @@ def bound_columns(
     non-numeric type: ``quality_engine.bound_rule_columns``), which gets a fail-loud sentinel;
     ``None`` for any other rule and for a table-wide selector (:func:`is_model_scoped` routes
     those). Every part of a list passed the engine's identifier rule before it reached a
-    ``column_name``; the one column of a single-column rule is passed on as written, as before."""
+    ``column_name``; :func:`partition_rules` checks the one column of a single-column rule."""
     kind = rule_type(rule)
     if kind not in ("accuracy", "anomaly_detection"):
         return None
@@ -747,6 +867,25 @@ def bound_columns(
         )
     except BoundRuleError:
         return ()
+
+
+#: The rule types that hold for each column of a list on its own, as ``fluid test`` runs them.
+_PER_COLUMN_RULE_TYPES = frozenset({"completeness", "valid_values"})
+
+
+def _each_listed_column(rule: Mapping[str, Any], column: str) -> tuple[str, ...]:
+    """The column names ``rule`` puts into its tests: the one it selects, or each of a
+    completeness or valid_values list. ``()`` for a table-wide rule and for a list any other
+    type reads its own way (:func:`composite_key`, :func:`bound_columns`)."""
+    from ...providers.quality_engine import is_column_list, rule_columns
+
+    if not column:
+        return ()
+    if not is_column_list(column):
+        return (column,)
+    if rule_type(rule) not in _PER_COLUMN_RULE_TYPES:
+        return ()
+    return tuple(rule_columns(column)) or (column,)
 
 
 def is_model_scoped(rule: Mapping[str, Any]) -> bool:
@@ -806,7 +945,14 @@ def partition_rules(
 
     def on_model(rule: Mapping[str, Any], test: Any) -> None:
         # A bare name at this level is a sentinel: every real model-level test is a mapping.
-        model_tests.append(_named_after(rule, test, taken) if isinstance(test, str) else test)
+        model_tests.append(
+            _named_after(rule, test, taken) if isinstance(test, str) else with_severity(test, rule)
+        )
+
+    def on_column(rule: Mapping[str, Any], name: str) -> None:
+        dbt_test = forward_column_rule(rule, name)
+        if dbt_test is not None:
+            by_column.setdefault(name, []).append(with_severity(dbt_test, rule))
 
     for rule in rules:
         if not isinstance(rule, Mapping):
@@ -825,6 +971,11 @@ def partition_rules(
             on_model(rule, sentinel_test("anomaly_detection_window"))
             continue
         column = "" if selector == TABLE_SELECTOR else selector
+        listed = _each_listed_column(rule, column)
+        if not all(is_plain_column(name) for name in listed):
+            # The name would be read as SQL, or as several columns: a model-level sentinel.
+            on_model(rule, sentinel_test(f"{rule_type(rule)}_column_name"))
+            continue
 
         key = composite_key(rule, schema_cols)
         if key is not None:
@@ -838,9 +989,7 @@ def partition_rules(
                 # A rule dbt cannot test as written: a model-level sentinel, never a column "a,b".
                 on_model(rule, sentinel_test(f"{rule_type(rule)}_columns"))
             for name in bound:
-                dbt_test = forward_column_rule(rule, name)
-                if dbt_test is not None:
-                    by_column.setdefault(name, []).append(dbt_test)
+                on_column(rule, name)
             continue
 
         if is_model_scoped(rule):
@@ -849,9 +998,8 @@ def partition_rules(
                 on_model(rule, dbt_test)
             continue
 
-        dbt_test = forward_column_rule(rule, selector)
-        if dbt_test is not None:
-            by_column.setdefault(selector, []).append(dbt_test)
+        for name in listed or (selector,):
+            on_column(rule, name)
 
     return _each_once(by_column, model_tests)
 
@@ -878,8 +1026,14 @@ def without_repeats(tests: list[Any]) -> list[Any]:
 
     Two rules that ask for the same test give dbt the same test twice, and dbt then refuses the
     whole project. Entries that differ in any argument (a second bound, another window) stay.
+    Of two entries that differ in their severity alone, the one that fails the run stays.
     """
-    return list({repr(test): test for test in tests}.values())
+    kept: dict[str, Any] = {}
+    for test in tests:
+        key = _whatever_severity(test)
+        if key not in kept or (_only_warns(kept[key]) and not _only_warns(test)):
+            kept[key] = test
+    return list(kept.values())
 
 
 def _each_once(
@@ -899,16 +1053,17 @@ def merge_tests(primary: list[Any], extra: list[Any]) -> list[Any]:
     Within ``primary`` an entry is identified by the whole entry: a second bound on one column
     stays, and two equal entries become one. A test of ``extra`` is dropped when ``primary``
     holds a test of the same name (:func:`test_identity`), so an explicitly tuned dq rule is not
-    clobbered by the generic constraint-derived form.
+    clobbered by the generic constraint-derived form. A rule that only warns replaces no
+    constraint: the constraint still fails the run.
     """
     merged = without_repeats(primary)
-    taken = {test_identity(test) for test in merged}
+    taken = {test_identity(test) for test in merged if not _only_warns(test)}
     for test in without_repeats(extra):
         identity = test_identity(test)
         if identity not in taken:
             taken.add(identity)
             merged.append(test)
-    return merged
+    return without_repeats(merged)
 
 
 # ── Forward / reverse tables (bijective mappable subset) ──────────────────
@@ -938,6 +1093,9 @@ REVERSE_TEST_TO_RULE: dict[str, str] = {
     RECENCY_TEST_NAME: "freshness",
 }
 
+#: A second dbt test of a rule type the table above already pairs: only the way back needs it.
+_ALSO_REVERSES_TO: dict[str, str] = {NOT_NULL_SHARE_TEST_NAME: "completeness"}
+
 
 def test_name(test: Any) -> str | None:
     """Return the dbt generic-test name for a test entry (string or 1-key dict)."""
@@ -962,4 +1120,4 @@ def test_to_rule_type(test: Any) -> str | None:
     name = test_name(test)
     if name is None:
         return None
-    return REVERSE_TEST_TO_RULE.get(name)
+    return REVERSE_TEST_TO_RULE.get(name) or _ALSO_REVERSES_TO.get(name)

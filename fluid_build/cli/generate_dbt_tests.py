@@ -81,6 +81,7 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
             "value in CI generators that have no local dbt binary."
         ),
     )
+    _add_test_arguments_argument(p)
     p.add_argument(
         "--macros-dir",
         default=None,
@@ -93,6 +94,22 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     )
     _add_coverage_arguments(p)
     p.set_defaults(generate_sub=SUBCOMMAND, func=run)
+
+
+def _add_test_arguments_argument(p: argparse.ArgumentParser) -> None:
+    """The form of a test's inputs, for a machine with no dbt to ask."""
+    p.add_argument(
+        "--dbt-test-arguments",
+        choices=["auto", "nested", "flat"],
+        default="auto",
+        help=(
+            "How a generated test carries its inputs: nested under ``arguments:``, "
+            "which Fusion requires and dbt-core reads from 1.10.8, or flat, the one form "
+            "an older dbt-core reads. auto (the default) asks the dbt binary you would "
+            "run, and writes flat when it finds none. Pass nested or flat where dbt is "
+            "not installed."
+        ),
+    )
 
 
 def _add_coverage_arguments(p: argparse.ArgumentParser) -> None:
@@ -163,7 +180,11 @@ def run(args, logger: logging.Logger) -> int:
     check_output_folders(args.out, getattr(args, "coverage_out", None))
     _check_coverage(contract, args, logger)
     try:
-        rendered = render_project_tests(contract, tests_key=_resolve_dbt_tests_key(args, logger))
+        rendered = render_project_tests(
+            contract,
+            tests_key=_resolve_dbt_tests_key(args, logger),
+            capabilities=_test_argument_capabilities(args, logger),
+        )
     except UnsafeDbtName as unsafe:
         raise CLIError(1, "dbt_tests_unsafe_name", {"detail": str(unsafe)}) from None
     yaml_text = rendered.yaml
@@ -237,6 +258,19 @@ def run(args, logger: logging.Logger) -> int:
         )
     _emit_packages_yml(out_path, yaml_text, logger)
     return 0
+
+
+def _test_argument_capabilities(args: Any, logger: logging.Logger) -> Any:
+    """What the dbt engine reads, as ``generate transformation`` resolves it, unless
+    ``--dbt-test-arguments`` names the form itself (then no dbt binary is asked)."""
+    form = getattr(args, "dbt_test_arguments", None) or "auto"
+    if form == "auto":
+        from .generate_speed_transformation import _resolve_dbt_capabilities
+
+        return _resolve_dbt_capabilities(logger)
+    from ..engines.dbt._capabilities import DbtCapabilities
+
+    return DbtCapabilities(nest_test_arguments=form == "nested")
 
 
 def _check_coverage(contract: Any, args: Any, logger: logging.Logger) -> None:

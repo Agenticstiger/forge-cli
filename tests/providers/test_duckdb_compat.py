@@ -698,3 +698,182 @@ def test_every_other_client_module_still_needs_its_exemption():
         assert not re.search(
             r"import duckdb|from duckdb|secure_duckdb_connect", path.read_text(encoding="utf-8")
         ), f"{module} now uses DuckDB; it cannot stay exempt"
+
+
+class TestLocalOutputTable:
+    """``output_table`` is built from the relation of the SQL, not from its text.
+
+    The text used to be run a second time inside ``CREATE TABLE ... AS SELECT *
+    FROM (<sql>)``. SQL of several statements, or with a comment after its last
+    ``;``, does not parse there, and a retry ran every statement again.
+    """
+
+    COUNTED_INSERT = (
+        "CREATE TABLE IF NOT EXISTS log(x INTEGER); INSERT INTO log VALUES (1); "
+        "SELECT count(*)::INTEGER AS n FROM log"
+    )
+
+    @staticmethod
+    def _run(product: Path, sql: str) -> Dict[str, Any]:
+        out = product / "out" / "t1.csv"
+        action = {"op": "sql", "sql": sql, "output_table": "t1", "outputs": [str(out)]}
+        copy = {"op": "materialize", "source_table": "t1", "dst": str(product / "out" / "c.csv")}
+        _, ran, copied = _local_apply(product, action, copy)
+        ran["copied"] = copied["status"]
+        for name in ("t1", "c"):
+            path = product / "out" / f"{name}.csv"
+            ran[name] = path.read_text(encoding="utf-8").split() if path.exists() else None
+        return ran
+
+    @staticmethod
+    def _flaky_reads(monkeypatch, failures: int) -> List[int]:
+        """``flaky(x)`` is ``x``, after *failures* transient errors while rows are read."""
+        from fluid_build.providers.local.local import LocalProvider
+
+        calls: List[int] = []
+
+        def flaky(x: int) -> int:
+            calls.append(x)
+            if len(calls) <= failures:
+                raise OSError("connection reset by peer")
+            return x
+
+        real = LocalProvider._connect
+
+        def connect(self, *args, **kwargs):
+            con = real(self, *args, **kwargs)
+            con.create_function("flaky", flaky, ["INTEGER"], "INTEGER", side_effects=True)
+            return con
+
+        monkeypatch.setattr(LocalProvider, "_connect", connect)
+        monkeypatch.setattr("time.sleep", lambda _seconds: None)  # no wait between attempts
+        return calls
+
+    @staticmethod
+    def _fail_after(monkeypatch, name: str) -> List[int]:
+        """The first call of *name* in the provider does its work, then raises a transient error."""
+        import contextlib
+
+        from fluid_build.providers.local import local
+
+        real, calls = getattr(local, name), []
+
+        def once(done: Any = None) -> Any:
+            calls.append(1)
+            if len(calls) == 1:
+                raise duckdb.IOException("IO Error: connection reset")
+            return done
+
+        @contextlib.contextmanager
+        def view(*args):
+            with real(*args) as read:
+                yield read
+                once()
+
+        def query(*args):
+            return once(real(*args))
+
+        monkeypatch.setattr(local, name, view if name == "relation_view" else query)
+        monkeypatch.setattr("time.sleep", lambda _seconds: None)  # no wait between attempts
+        return calls
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT 1 AS n; -- done",
+            "SELECT 1 AS n; /* done */",
+            "SELECT 1 AS n;;",
+            "SELECT 1 AS n -- done",
+            "CREATE TEMP TABLE s AS SELECT 1 AS n; SELECT * FROM s",
+            COUNTED_INSERT,
+        ],
+    )
+    def test_sql_lands_its_rows_whatever_its_shape(self, product, sql):
+        ran = self._run(product, sql)
+        assert (ran["status"], ran["copied"]) == ("ok", "ok"), ran
+        assert ran["t1"] == ran["c"] == ["n", "1"]
+        assert ran["rows"] == 1
+
+    def test_the_sql_runs_once_for_the_table_the_file_and_the_count(self, product):
+        ran = self._run(product, "SELECT i AS n FROM range(1000) r(i) WHERE random() < 0.5")
+        assert ran["status"] == "ok", ran
+        assert ran["t1"] == ran["c"]
+        assert ran["rows"] == len(ran["t1"]) - 1  # without the header
+
+    @pytest.mark.parametrize("kind", ["TABLE", "VIEW"])
+    def test_a_temp_object_of_the_same_name_is_not_read_instead(self, product, kind):
+        rows = "SELECT id AS n, amount FROM orders"
+        ran = self._run(product, f"CREATE TEMP {kind} T1 AS {rows}; SELECT n FROM t1 WHERE n = 1")
+        assert ran["t1"] == ran["c"] == ["n", "1"], ran
+        assert ran["rows"] == 1
+
+    @pytest.mark.parametrize("kind", ["TABLE", "VIEW"])
+    def test_nor_by_the_copy_to_an_object_store(self, product, monkeypatch, kind):
+        """That copy reads through a view, where DuckDB 2.x drops the database from a name."""
+        from fluid_build.providers.local import local
+
+        copied = product / "object.csv"
+        real = local.LocalProvider._copy_relation_to_uri
+        monkeypatch.setattr(local.LocalProvider, "_attach_object_stores", lambda *_args: None)
+        monkeypatch.setattr(
+            local.LocalProvider,
+            "_copy_relation_to_uri",
+            lambda self, con, rel, _uri, fmt: real(self, con, rel, str(copied), fmt),
+        )
+        rows = "SELECT id AS n FROM orders"
+        action = {
+            "op": "sql",
+            "sql": f"CREATE TEMP {kind} t1 AS {rows}; SELECT 100 AS n",
+            "output_table": "t1",
+            "outputs": [{"path": "s3://shelf/t1.csv", "format": "csv"}],
+        }
+        result = _local_apply(product, action)[1]
+        assert result["status"] == "ok", result
+        assert copied.read_text(encoding="utf-8").split() == ["n", "100"]
+
+    def test_sql_may_read_the_table_it_replaces(self, product):
+        out = str(product / "out" / "t1.csv")
+        first = {"op": "sql", "sql": "SELECT id FROM orders", "output_table": "t1"}
+        again = {**first, "sql": "SELECT id + 10 AS id FROM t1 ORDER BY id", "outputs": [out]}
+        results = _local_apply(product, first, again)
+        assert results[2]["status"] == "ok", results
+        assert Path(out).read_text(encoding="utf-8").split() == ["id", "11", "12"]
+
+    def test_an_error_while_the_rows_are_read_is_retried(self, product, monkeypatch):
+        calls = self._flaky_reads(monkeypatch, failures=1)
+        ran = self._run(product, "SELECT flaky(1) AS n")
+        assert (ran["status"], ran["c"]) == ("ok", ["n", "1"]), ran
+        assert calls == [1, 1]  # the failed read and the retried one, no third for the file
+
+    def test_a_retried_read_does_not_repeat_the_statements_before_it(self, product, monkeypatch):
+        self._flaky_reads(monkeypatch, failures=1)
+        ran = self._run(product, self.COUNTED_INSERT.replace("count(*)::INTEGER", "flaky(x)"))
+        assert ran["status"] == "ok", ran
+        assert ran["c"] == ["n", "1"]  # one row: the INSERT ran once
+
+    def test_a_retried_table_build_does_not_insert_again(self, product, monkeypatch):
+        calls = self._fail_after(monkeypatch, "relation_view")
+        _, _, ran, after = _local_apply(
+            product,
+            {"op": "sql", "sql": "CREATE TABLE log(x INTEGER); SELECT 1 AS made"},
+            {
+                "op": "sql",
+                "sql": "INSERT INTO log VALUES (3) RETURNING x AS n",
+                "output_table": "t1",
+            },
+            {"op": "sql", "sql": "SELECT * FROM log"},
+        )
+        assert (ran["status"], ran["rows"], len(calls)) == ("ok", 1, 2), ran
+        assert after["rows"] == 1, after  # inserted once
+
+    def test_several_statements_get_one_attempt(self, product, monkeypatch):
+        calls = self._fail_after(monkeypatch, "query_relation")
+        ran = self._run(product, self.COUNTED_INSERT)
+        assert ran["status"] == "error", ran
+        assert "connection reset" in ran["error"]
+        assert (len(calls), ran["t1"], ran["c"]) == (1, None, None)
+
+    def test_one_statement_is_still_retried(self, product, monkeypatch):
+        calls = self._fail_after(monkeypatch, "query_relation")
+        ran = self._run(product, "SELECT 1 AS n; -- done")
+        assert (ran["status"], ran["c"], len(calls)) == ("ok", ["n", "1"], 2), ran

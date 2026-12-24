@@ -1033,6 +1033,32 @@ def _check_aws_plan(validation_result: ValidationResult, contract: Mapping[str, 
     _add_findings(validation_result, contract, "contract_governance", errors, anchor="exposes")
 
 
+def _check_other_planners(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
+    """Whether the GCP or the Snowflake planner can plan the contract, offline: ``fluid generate
+    iac`` and ``fluid apply`` stop where it cannot (``generate_iac.native_actions``). Asked only of
+    a contract without an error so far: such an error names its field, and may be the cause."""
+    if validation_result.errors:
+        return
+    from fluid_build.iac.governance_validation import check_planner
+
+    for cloud, name in (("gcp", "GCP"), ("snowflake", "Snowflake")):
+        try:
+            check_planner(contract, cloud)
+        except Exception as exc:  # noqa: BLE001 - reported, never skipped
+            _add_findings(
+                validation_result,
+                contract,
+                "contract_check_failed",
+                [
+                    f"The {name} planner stopped with {type(exc).__name__}, so `fluid generate iac` "
+                    f"and `fluid apply` would stop for {name}, and the contract is not reported "
+                    "valid."
+                ],
+                anchor="exposes",
+                fix="Report it as a forge-cli bug, with the contract if you can share it.",
+            )
+
+
 def _run_contract_rules(
     contract: dict,
     target_version: Optional[SchemaVersion],
@@ -1384,6 +1410,7 @@ def _run_contract_rules(
                 )
 
         _check_aws_plan(validation_result, contract)
+        _check_other_planners(validation_result, contract)
 
         # --- Compute classes: the policy file a computeClass names -----------
         # A contract that names no class reads no file. A class needs fluid.compute.yaml at
@@ -2860,20 +2887,24 @@ def _check_table_pools(validation_result: ValidationResult, contract: Mapping[st
 def _check_orchestration_tasks(
     validation_result: ValidationResult, contract: Mapping[str, Any]
 ) -> None:
-    """The ``orchestration.tasks`` the named scheduler refuses to render, as a warning each.
+    """The work ``fluid generate schedule`` refuses to schedule, as a warning each: an
+    ``orchestration.tasks`` entry the named scheduler cannot render, and each ``providerActions``
+    entry of a contract whose ``orchestration`` section schedules nothing else. A contract with no
+    section asks for no schedule, and ``fluid plan`` reads its ``providerActions``: no warning.
 
-    The Airflow renderer makes operators of ``provider_action`` tasks only and ``fluid generate
-    schedule`` refuses a contract that declares another type, so the contract is valid and the
-    refusal is the author's to settle: remove the task or run it outside the DAG. The scheduler
+    The contract is valid and the refusal is the author's to settle. The scheduler
     is the contract's ``orchestration.engine``, or Airflow when none is named and a build is
     scheduled, as ``fluid generate schedule`` picks it; with neither there is no scheduler to
     ask, and an engine that is none is ``generate schedule``'s to report. Off when the contract
-    declares no tasks, and nothing is imported then. Fails closed."""
+    declares neither, and nothing is imported then. Fails closed."""
     orchestration = contract.get("orchestration")
     tasks = orchestration.get("tasks") if isinstance(orchestration, Mapping) else None
-    if not tasks:
-        return
+    unscheduled = bool(orchestration) and bool(contract.get("providerActions"))
     engine = orchestration.get("engine") if isinstance(orchestration, Mapping) else None
+    # Dagster and Prefect make nothing of a build, so a section with no tasks leaves it out.
+    leaves_out = engine in ("dagster", "prefect") and bool(contract.get("builds"))
+    if not tasks and not unscheduled and not leaves_out:
+        return
     if engine is not None and not isinstance(engine, str):
         return  # the schema's finding; there is no scheduler to ask
     try:
@@ -2885,6 +2916,10 @@ def _check_orchestration_tasks(
             name = DEFAULT_ENGINE
         scheduler = get_scheduler(name) if name else None
         messages = scheduler.render_refusals(dict(contract)) if scheduler is not None else []
+        if unscheduled and name != "none":  # ``engine: none`` asks for no schedule
+            from fluid_build.schedulers.synthesis import unscheduled_provider_actions
+
+            messages = [*messages, *unscheduled_provider_actions(dict(contract), name)]
     except Exception as exc:  # noqa: BLE001 - reported, never swallowed
         validation_result.add_error(
             f"Orchestration task check could not run ({type(exc).__name__}); "

@@ -274,7 +274,9 @@ def test_the_typed_rules_beside_a_condition_are_still_mapped() -> None:
     doc = yaml.safe_load(render_project_tests(contract).yaml)
     model = next(m for m in doc["models"] if m["name"] == BOOKINGS)
     column = next(c for c in model["columns"] if c["name"] == "booking_id")
-    assert "not_null" in (column.get("tests") or column.get("data_tests"))
+    assert {"not_null": {"config": {"severity": "warn"}}} in (
+        column.get("tests") or column.get("data_tests")
+    )
 
 
 # -- SodaCL -------------------------------------------------------------------------------------

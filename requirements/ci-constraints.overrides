@@ -1,0 +1,2 @@
+# fakesnow needs Python 3.11, and the jobs that install the test-emulators extra run 3.12.
+fakesnow[server]>=0.13.0 ; python_version >= '3.11'

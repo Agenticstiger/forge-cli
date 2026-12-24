@@ -57,6 +57,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -520,14 +521,14 @@ def _restore_bigquery(snapshot: Dict[str, Any], *, dry_run: bool) -> Dict[str, A
     as an audit trail, so it is reviewed as a data blob, not byte-audited SQL.
     The baked ``snapshot["ddl"]`` is therefore NEVER executed: the query is
     REBUILT here from ``location`` components that each pass
-    ``_validated_bq_fqn``, so a tampered ddl[] (e.g. ``DROP TABLE prod``)
+    ``validated_bq_fqn``, so a tampered ddl[] (e.g. ``DROP TABLE prod``)
     cannot smuggle arbitrary SQL past a benign-looking location, and the
     destination is a ``TableReference`` of the same validated identifiers,
     never SQL. Returns the usual ``{status, provider, ddl, ...}`` contract,
     ``ddl`` being the query the restore runs.
     """
     from fluid_build.build_runners import _bigquery_load
-    from fluid_build.providers.gcp.plan.planner import _validated_bq_fqn
+    from fluid_build.providers.gcp.util.names import validated_bq_fqn
 
     location = snapshot.get("location") or {}
     raw_project = location.get("database") or snapshot.get("database")
@@ -565,11 +566,11 @@ def _restore_bigquery(snapshot: Dict[str, Any], *, dry_run: bool) -> Dict[str, A
     # authorable, so a tampered ddl[] with a benign location could otherwise
     # execute arbitrary SQL (DROP/DELETE/GRANT) under the operator's
     # credentials. We ONLY ever run ``SELECT * FROM <backup>`` built from an FQN
-    # that passed _validated_bq_fqn, into a destination built from identifiers
+    # that passed validated_bq_fqn, into a destination built from identifiers
     # that passed it too; the baked ddl[] is never executed.
     try:
-        orig_fqn = _validated_bq_fqn(raw_project, raw_dataset, raw_table)
-        backup_fqn = _validated_bq_fqn(raw_project, raw_dataset, raw_backup)
+        orig_fqn = validated_bq_fqn(raw_project, raw_dataset, raw_table)
+        backup_fqn = validated_bq_fqn(raw_project, raw_dataset, raw_backup)
     except ValueError as exc:
         raise CLIError(
             2,
@@ -578,8 +579,8 @@ def _restore_bigquery(snapshot: Dict[str, Any], *, dry_run: bool) -> Dict[str, A
                 "error": str(exc),
                 "hint": (
                     "state-file project/dataset/table values must be valid "
-                    "BigQuery identifiers. A value containing spaces, "
-                    "semicolons, quotes, or shell metacharacters indicates "
+                    "BigQuery names. A value containing semicolons, "
+                    "quotes, or shell metacharacters indicates "
                     "a corrupt or attacker-crafted state file."
                 ),
             },
@@ -603,6 +604,7 @@ def _restore_bigquery(snapshot: Dict[str, Any], *, dry_run: bool) -> Dict[str, A
         f"    {query};\n"
         f"    destination {orig_fqn}, {write_disposition}, {create_disposition}",
         markup=False,
+        soft_wrap=True,
     )
     if dry_run:
         return {"status": "dry_run", **plan}
@@ -759,6 +761,17 @@ _RESTORE_DISPATCH = {
 # ---------------------------------------------------------------------------
 
 
+def _shown(value: Any) -> str:
+    """A value of the state file for one line of output: what is not printable becomes ``?``.
+
+    As ``util.excerpt.printable``, but every space stays as it is written: BigQuery takes any
+    of them in a table name, and ``--snapshot`` needs the name as it is recorded."""
+    return "".join(
+        char if char.isprintable() or unicodedata.category(char) == "Zs" else "?"
+        for char in str(value)
+    )
+
+
 def _print_snapshot_list(
     snapshots: List[Dict[str, Any]],
     *,
@@ -820,12 +833,13 @@ def _print_snapshot_list(
         # shift as new snapshots are appended).
         cprint(
             f"{idx + 1:>3}  "
-            f"{snap.get('timestamp', '—'):<26}  "
-            f"{snap.get('env', '—'):<8}  "
-            f"{snap.get('mode', '—'):<20}  "
-            f"{snap.get('product_id', '—'):<42}  "
-            f"{snap.get('backup_name', '—')}",
+            f"{_shown(snap.get('timestamp', '—')):<26}  "
+            f"{_shown(snap.get('env', '—')):<8}  "
+            f"{_shown(snap.get('mode', '—')):<20}  "
+            f"{_shown(snap.get('product_id', '—')):<42}  "
+            f"{_shown(snap.get('backup_name', '—'))}",
             markup=False,
+            soft_wrap=True,
         )
     cprint(
         f"\n[rollback] {len(filtered)} snapshot(s). "
@@ -909,9 +923,10 @@ def run(args: argparse.Namespace, _logger: Optional[logging.Logger] = None) -> i
 
     cprint(
         f"[rollback] env={args.env} product={product} "
-        f"provider={provider} snapshot={snapshot.get('backup_name')} "
-        f"timestamp={snapshot.get('timestamp')} dry-run={args.dry_run}",
+        f"provider={provider} snapshot={_shown(snapshot.get('backup_name'))} "
+        f"timestamp={_shown(snapshot.get('timestamp'))} dry-run={args.dry_run}",
         markup=False,
+        soft_wrap=True,
     )
 
     if not args.dry_run and not args.yes:
@@ -936,8 +951,10 @@ def run(args: argparse.Namespace, _logger: Optional[logging.Logger] = None) -> i
     else:
         cprint(
             f"[rollback] \u2714 restore complete: "
-            f"{snapshot.get('product_id')} \u2190 {snapshot.get('backup_name')}",
+            f"{_shown(snapshot.get('product_id'))} \u2190 "
+            f"{_shown(snapshot.get('backup_name'))}",
             markup=False,
+            soft_wrap=True,
         )
     # Structured log for CI parsers.
     logger.info("rollback_complete", extra={"result": result})

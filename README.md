@@ -12,7 +12,7 @@ infrastructure, and refuses to deploy anything the contract forbids.**
 [![Downloads](https://img.shields.io/pypi/dm/data-product-forge.svg)](https://pypi.org/project/data-product-forge/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://github.com/Agenticstiger/forge-cli/blob/main/LICENSE)
-[![CI](https://github.com/Agenticstiger/forge-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/Agenticstiger/forge-cli/actions/workflows/ci.yml)
+[![CI](https://github.com/Agenticstiger/forge-cli/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/Agenticstiger/forge-cli/actions/workflows/ci.yml)
 [![GitHub stars](https://img.shields.io/github/stars/Agenticstiger/forge-cli?style=social)](https://github.com/Agenticstiger/forge-cli)
 
 [Documentation](https://agenticstiger.github.io/forge_docs/) ·

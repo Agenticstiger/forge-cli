@@ -340,6 +340,12 @@ def _environment_refusals(
     ]
 
 
+def connection_refusals(env: Mapping[str, str]) -> List[UnsupportedBindingError]:
+    """What is wrong with the operator's broker settings alone, whatever a contract holds: for a
+    client of forge's own, which reads the same variables as the provider."""
+    return _environment_refusals({}, (), env)
+
+
 #: The limits that delete records when they are lowered. For these two a negative value is no
 #: limit at all.
 _LIMIT_KEYS = ("retention.ms", "retention.bytes", "delete.retention.ms")

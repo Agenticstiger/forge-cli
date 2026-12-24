@@ -36,7 +36,13 @@ from fluid_build.schedulers._codegen import (
     task_id,
     task_names,
 )
-from fluid_build.schedulers.base import ScheduleEngine, ScheduleGenerationResult, ScheduleIntent
+from fluid_build.schedulers.base import (
+    BIGQUERY_OPERATIONS,
+    ProviderActionsOnly,
+    ScheduleEngine,
+    ScheduleGenerationResult,
+    ScheduleIntent,
+)
 from fluid_build.schedulers.registry import register_scheduler
 
 #: Names the generated file reads after its tasks are defined, or while they run: Prefect's
@@ -55,6 +61,11 @@ _MODULE_NAMES: Tuple[str, ...] = (
     "GCP_PROJECT",
     "deployment",
     "print",
+)
+
+#: This engine makes tasks of ``provider_action`` tasks only, and only of those it has code for.
+_TASK_RULE = ProviderActionsOnly(
+    engine="Prefect", units="tasks", artifact="flow", operations=BIGQUERY_OPERATIONS
 )
 
 
@@ -87,8 +98,14 @@ class PrefectScheduler(ScheduleEngine):
                 tasks = schedule_intent.tasks
 
         provider = str(provider or contract.get("provider") or "")
-        provider_config = provider_config or {}
-        provider_tasks = [t for t in tasks if t.get("type") == "provider_action"]
+        provider_config = dict(provider_config or {})
+        if not tasks and _TASK_RULE.builds_left_out(contract):
+            raise ValueError(_TASK_RULE.builds_left_out(contract))
+        _TASK_RULE.refuse(tasks)
+        _TASK_RULE.refuse_without_code(
+            tasks, provider, allow=bool(provider_config.pop("allow_unmapped", False))
+        )
+        provider_tasks = list(tasks)
 
         # Only ``<flow_name>_flow`` is bound as a name, so the flow's own name keeps its plain form.
         flow_name = own_name(contract_id, (), "_flow", "prefect")
@@ -131,8 +148,12 @@ class PrefectScheduler(ScheduleEngine):
                 )
             )
 
+        issues.extend(_TASK_RULE.section_issues(contract))
+        issues.extend(_TASK_RULE.issues(tasks or [], contract.get("provider")))
+        tasks = [t for t in (tasks or []) if isinstance(t, dict)]
+
         # Ids are compared as text: the generated names are made from the text.
-        task_ids = [task_id(t) for t in (tasks or [])]
+        task_ids = [task_id(t) for t in tasks]
         if len(task_ids) != len(set(task_ids)):
             issues.append(
                 ValidationIssue(
@@ -143,7 +164,7 @@ class PrefectScheduler(ScheduleEngine):
             )
 
         task_id_set = set(task_ids)
-        for task in tasks or []:
+        for task in tasks:
             for dep, key in task_edges(task):
                 if dep not in task_id_set:
                     issues.append(
@@ -155,6 +176,10 @@ class PrefectScheduler(ScheduleEngine):
                     )
 
         return issues
+
+    def render_refusals(self, contract: Dict[str, Any]) -> List[str]:
+        """A message for each ``orchestration.tasks`` entry this engine refuses to render."""
+        return _TASK_RULE.refusals(contract)
 
 
 # ---------------------------------------------------------------------------

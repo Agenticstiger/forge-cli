@@ -199,11 +199,11 @@ class TestNativeActions:
         assert generate_iac.native_actions(_contract(), LOG) == []
 
     @pytest.mark.parametrize("location", [{"project": "library"}, None], ids=["read", "unread"])
-    def test_another_clouds_planner_error_is_unchanged(self, monkeypatch, location):
-        """With another cloud first, AWS never plans, so nothing is reported as its failure."""
+    def test_another_clouds_planner_error_is_not_reported_as_aws_s(self, monkeypatch, location):
+        """With another cloud first, AWS never plans: an AWS module is made without its plan."""
         _planner_that_raises(monkeypatch, KeyError("path"))
         contract = _contract(_expose(platform="gcp", location=location), _expose("fines"))
-        assert generate_iac.native_actions(contract, LOG) == []
+        assert generate_iac.native_actions(contract, LOG, target="aws") == []
 
     @pytest.mark.parametrize("platform", ["glue", "athena", "s3", "Glue", "redshift"])
     def test_an_aws_service_as_the_platform_is_planned_as_aws(self, monkeypatch, platform):

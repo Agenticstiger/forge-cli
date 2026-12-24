@@ -1,0 +1,24 @@
+name: Hold installs to the recorded versions
+description: >-
+  Point pip and uv at requirements/ci-constraints.txt for the later steps of the job,
+  so a new release of a dependency changes nothing until a pull request moves that file.
+  A scheduled run, or a manual one that asks for the newest, sets nothing.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        NEWEST: ${{ github.event_name == 'schedule' || github.event.inputs.newest == 'true' }}
+      run: |
+        if [[ "${NEWEST}" == "true" ]]; then
+          echo "installing the newest releases the ranges allow"
+          exit 0
+        fi
+        held="${GITHUB_WORKSPACE}/requirements/ci-constraints.txt"
+        [[ -f "${held}" ]] || { echo "::error::${held} is missing"; exit 1; }
+        {
+          echo "PIP_CONSTRAINT=${held}"
+          echo "PIP_BUILD_CONSTRAINT=${held}"
+          echo "UV_CONSTRAINT=${held}"
+          echo "UV_BUILD_CONSTRAINT=${held}"
+        } >> "${GITHUB_ENV}"

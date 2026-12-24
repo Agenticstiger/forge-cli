@@ -407,3 +407,99 @@ class TestPlanChecksSovereigntyByDefault:
 
         args = build_parser().parse_args(["plan", "contract.fluid.yaml", *argv])
         assert args.check_sovereignty is expected
+
+
+class TestARegionFromTheEnvironment:
+    """``region: "{{ env.X }}"`` was checked as that text: refused as Unknown under strict,
+    whatever it held, and passed without a word under advisory."""
+
+    @staticmethod
+    def _plan(tmp_path, monkeypatch, value, *flags, platform="aws", **how):
+        import json
+
+        import yaml
+
+        from fluid_build.cli import main
+
+        monkeypatch.chdir(tmp_path)
+        for name in ("FLUID_PROVIDER", "SHELF_REGION"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("AWS_ACCOUNT_ID", "123456789012")
+        monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+        if value is not None:
+            monkeypatch.setenv("SHELF_REGION", value)
+        contract = _contract(region="{{ env.SHELF_REGION }}", denied=False, **how)
+        if platform == "snowflake":
+            location = {"account": "library", "database": "LIBRARY", "schema": "S", "table": "T"}
+            contract["exposes"][0]["binding"] = {
+                "platform": "snowflake",
+                "format": "snowflake_table",
+                "location": {**location, "region": "{{ env.SHELF_REGION }}"},
+            }
+        path = tmp_path / "contract.fluid.yaml"
+        path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+        out = tmp_path / "plan.json"
+        code = main(["plan", str(path), "--out", str(out), *flags])
+        return code, json.loads(out.read_text(encoding="utf-8")) if out.exists() else None
+
+    def test_an_allowed_region_passes_and_the_plan_keeps_the_placeholder(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        code, plan = self._plan(tmp_path, monkeypatch, "eu-west-1")
+        assert code == 0
+        location = plan["contract"]["exposes"][0]["binding"]["location"]
+        assert location["region"] == "{{ env.SHELF_REGION }}"
+        assert "Sovereignty" not in capsys.readouterr().out
+
+    @pytest.mark.parametrize("platform", ["aws", "snowflake"])
+    def test_a_blocked_region_is_refused_by_its_name(self, tmp_path, monkeypatch, capsys, platform):
+        value = "AWS_US_WEST_2" if platform == "snowflake" else "us-west-2"
+        code, plan = self._plan(tmp_path, monkeypatch, value, platform=platform)
+        assert (code, plan) == (1, None)
+        shown = " ".join(capsys.readouterr().out.split())
+        assert "'{{ env.SHELF_REGION }}' (us-west-2, jurisdiction: US)" in shown
+
+    def test_advisory_says_it_once(self, tmp_path, monkeypatch, capsys):
+        code, plan = self._plan(tmp_path, monkeypatch, "us-west-2", mode="advisory")
+        assert code == 0 and plan
+        shown = " ".join(capsys.readouterr().out.split())
+        assert shown.count("(us-west-2) not in allowed regions list") == 1
+
+    def test_the_whole_report_does_not_say_it_twice(self, tmp_path, monkeypatch, capsys):
+        flags = ("--check-sovereignty",)
+        code, _plan = self._plan(tmp_path, monkeypatch, "us-west-2", *flags, mode="advisory")
+        assert code == 0
+        shown = " ".join(capsys.readouterr().out.split())
+        assert shown.count("(us-west-2) not in allowed regions list") == 1
+
+    @pytest.mark.parametrize("mode", ["strict", "advisory"])
+    @pytest.mark.parametrize("value", ["shelf-seventeen", None], ids=["unknown", "unset"])
+    def test_a_value_the_tables_do_not_know_is_not_shown(
+        self, tmp_path, monkeypatch, capsys, caplog, mode, value
+    ):
+        with caplog.at_level("DEBUG"):
+            code, _plan = self._plan(tmp_path, monkeypatch, value, mode=mode)
+        assert code == (1 if mode == "strict" else 0)
+        printed = capsys.readouterr()
+        shown = " ".join((printed.out + printed.err).split())
+        assert "shelf-seventeen" not in shown + caplog.text
+        said = "a variable it names was not read" if value is None else "do not know"
+        assert "'{{ env.SHELF_REGION }}' (" in shown and said in shown
+
+    def test_the_allowed_regions_may_come_from_there_too(self, tmp_path, monkeypatch, capsys):
+        import yaml
+
+        from fluid_build.cli import main
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("AWS_ACCOUNT_ID", "123456789012")
+        monkeypatch.setenv("SHELF_ALLOWED", "shelf-seventeen")
+        contract = _contract(region="eu-west-1", denied=False)
+        contract["sovereignty"]["allowedRegions"] = ["{{ env.SHELF_ALLOWED }}"]
+        path = tmp_path / "contract.fluid.yaml"
+        path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+        argv = ["plan", str(path), "--out", str(tmp_path / "plan.json")]
+        assert main(argv) == 1
+        assert "shelf-seventeen" not in capsys.readouterr().out
+        monkeypatch.setenv("SHELF_ALLOWED", "eu-west-1")
+        assert main(argv) == 0

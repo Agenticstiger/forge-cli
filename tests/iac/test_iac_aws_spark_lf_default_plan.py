@@ -21,6 +21,7 @@ import copy
 import pytest
 
 from fluid_build.iac.naming import safe_ident
+from fluid_build.iac.providers.aws_lf_addresses import LakeFormationNames
 from fluid_build.streaming.policy import HOST_ALLOWLIST_ENV
 from tests.iac.test_iac_lakeformation_bucket_policy_plan import (  # noqa: F401 - fixtures
     _SKIP,
@@ -33,7 +34,9 @@ from tests.iac.test_iac_lakeformation_bucket_policy_plan import (  # noqa: F401 
 pytestmark = [pytest.mark.integration, pytest.mark.aws, pytest.mark.provider]
 
 CID = "shop.orders"
-GRANT = f"aws_lakeformation_permissions.{safe_ident(CID)}_lf_spark_writer_lines_0"
+GRANT = "aws_lakeformation_permissions." + LakeFormationNames(safe_ident(CID)).name(
+    "grant", "shop", "lines", f"${{aws_iam_role.{safe_ident(CID)}_ingest_spark.arn}}"
+)
 DEAD_LETTERS = f"aws_lakeformation_permissions.{safe_ident(CID)}_lf_spark_dead_letters_ingest"
 SCHEMA = [{"name": "order_id", "type": "string", "required": True}]
 CONTRACT = {

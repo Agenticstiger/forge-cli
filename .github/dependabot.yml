@@ -2,6 +2,25 @@ version: 2
 updates:
   - package-ecosystem: pip
     directory: /
+    # requirements/ is compiled with uv, and the entry below reads it.
+    exclude-paths:
+      - "requirements/**"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    labels:
+      - dependencies
+  - package-ecosystem: uv
+    directory: /requirements
+    # These three are compiled with overrides or from the project's extras, which
+    # Dependabot's recompile does not pass. CI's daily run fails when one gets old.
+    exclude-paths:
+      - "ci-constraints.*"
+      - "ci-security.*"
+      - "ci-credential-pairing.*"
     schedule:
       interval: weekly
       day: monday

@@ -10,11 +10,10 @@ against actual BigQuery resources.
 
 from __future__ import annotations
 
-import re
+import shlex
 import sys
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-from fluid_build.providers._sql_safety import validate_ident
 from fluid_build.providers.quality_engine import (
     QualityCheckResult,
     execute_quality_checks,
@@ -56,48 +55,53 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-# GCP project ids allow hyphens (which ``validate_ident`` rejects), so they
-# need a dedicated allowlist: 6–30 chars, lowercase-or-mixed letter start,
-# letters/digits/hyphens in the middle, and a letter/digit terminator.
-# See https://cloud.google.com/resource-manager/docs/creating-managing-projects.
-_BQ_PROJECT_ID = re.compile(r"^[A-Za-z][A-Za-z0-9-]{4,28}[A-Za-z0-9]\Z")
-
-
-def _quote_bq_project(project: str) -> str:
-    """Validate a BigQuery project id and return it backtick-quoted.
-
-    Raises ``ValueError`` (fail-closed) on anything outside the GCP
-    project-id allowlist so a malicious ``project`` can never reach SQL.
-    """
-    if not isinstance(project, str) or not _BQ_PROJECT_ID.match(project):
-        raise ValueError(f"Invalid BigQuery project id: {project!r}")
-    return f"`{project}`"
+def _split_table_id(table_id: str) -> List[str]:
+    """The parts of ``[project.]dataset.table``. The dots before the colon of a domain-scoped
+    project (``example.com:my-project``) belong to the project."""
+    domain, colon, rest = table_id.rpartition(":")
+    parts = rest.split(".")
+    return [domain + colon + parts[0], *parts[1:]]
 
 
 def _build_bq_table_ref(fqn: str, default_project: Optional[str]) -> str:
-    """Build a per-part backtick-quoted ``project.dataset.table`` reference.
+    """:func:`_quoted_table` of a ``[project.]dataset.table`` written as one string."""
+    return _quoted_table(_split_table_id(fqn), default_project)
 
-    The FQN is split on ``.`` and each component is validated independently
-    (project via :data:`_BQ_PROJECT_ID`, dataset/table via
-    :func:`validate_ident`) then quoted individually — ```project`.`dataset`.`table```
-    — so a backtick smuggled into any single part can never break out of its
-    own quote pair. Raises ``ValueError`` (fail-closed) on a malformed FQN.
+
+def _quoted_table(parts: List[str], default_project: Optional[str]) -> str:
+    """The ``project.dataset.table`` reference of ``parts``, each quoted on its own.
+
+    Each part is validated first (``gcp/util/names.py``, the rule the planner and ``fluid
+    rollback`` use), as the contract holds it: a colon or a dot in one field never moves the
+    border to the next. Raises ``ValueError`` (fail-closed) on anything else.
     """
-    parts = fqn.split(".")
+    from fluid_build.providers.gcp.util.names import (
+        validate_bq_dataset,
+        validate_bq_project,
+        validate_bq_table,
+    )
+
     if len(parts) == 2:
         if default_project is None:
-            raise ValueError(f"Cannot resolve project for BigQuery table reference: {fqn!r}")
-        project, dataset, table = default_project, parts[0], parts[1]
-    elif len(parts) == 3:
-        project, dataset, table = parts[0], parts[1], parts[2]
-    else:
-        raise ValueError(f"Invalid BigQuery table reference: {fqn!r}")
-
+            raise ValueError(f"Cannot resolve project for BigQuery table reference: {parts!r}")
+        parts = [default_project, *parts]
+    if len(parts) != 3:
+        raise ValueError(f"Invalid BigQuery table reference: {parts!r}")
+    project, dataset, table = parts
     return (
-        f"{_quote_bq_project(project)}."
-        f"`{validate_ident(dataset)}`."
-        f"`{validate_ident(table)}`"
+        f"`{validate_bq_project(project)}`."
+        f"`{validate_bq_dataset(dataset)}`."
+        f"`{validate_bq_table(table)}`"
     )
+
+
+def _create_command(table_id: Optional[str]) -> str:
+    """The ``bq`` command that creates the table. ``bq`` reads the project of an id up to its
+    last colon, so a domain-scoped one is written ``example.com:my-project:dataset.table``."""
+    written, parts = str(table_id), _split_table_id(str(table_id))
+    if len(parts) == 3 and ":" in parts[0]:
+        written = f"{parts[0]}:{parts[1]}.{parts[2]}"
+    return f"bq mk --table {shlex.quote(written)}"
 
 
 def _field_type_text(field: Any) -> str:
@@ -260,7 +264,7 @@ class BigQueryValidationProvider(ValidationProvider):
                     path="exposes[].binding.resource",
                     expected=table_fqn,
                     actual=None,
-                    suggestion=f"Create the table using: bq mk --table {table_fqn}",
+                    suggestion=f"Create the table using: {_create_command(table_fqn)}",
                     documentation_url="https://cloud.google.com/bigquery/docs/tables",
                 )
             )
@@ -336,6 +340,11 @@ class BigQueryValidationProvider(ValidationProvider):
 
     def _extract_table_fqn(self, resource_spec: Dict[str, Any]) -> Optional[str]:
         """Extract fully qualified table name from resource spec"""
+        parts = self._table_parts(resource_spec)
+        return ".".join(parts) if parts else None
+
+    def _table_parts(self, resource_spec: Dict[str, Any]) -> Optional[List[str]]:
+        """``[project, dataset, table]`` of a resource spec, or what its ``resource`` names."""
         binding = resource_spec.get("binding", {})
         location = binding.get("location", {})
 
@@ -344,7 +353,7 @@ class BigQueryValidationProvider(ValidationProvider):
             dataset = named.get("dataset")
             table = named.get("table")
             if dataset and table:
-                return f"{named.get('project') or self.project_id}.{dataset}.{table}"
+                return [str(named.get("project") or self.project_id), str(dataset), str(table)]
 
         # Fallback: Try binding.resource pattern
         resource = binding.get("resource", {})
@@ -352,15 +361,15 @@ class BigQueryValidationProvider(ValidationProvider):
         if isinstance(resource, str):
             # If resource is a string, assume it's already FQN or table name
             if "." in resource:
-                return resource
-            return f"{self.project_id}.{resource}"
+                return _split_table_id(resource)
+            return [str(self.project_id), resource]
 
         # Extract components from resource dict
         dataset = resource.get("dataset")
         table = resource.get("table")
 
         if dataset and table:
-            return f"{self.project_id}.{dataset}.{table}"
+            return [str(self.project_id), str(dataset), str(table)]
 
         return None
 
@@ -430,8 +439,8 @@ class BigQueryValidationProvider(ValidationProvider):
     ) -> List[Any]:
         """Execute DQ rules against BigQuery via SQL: every rule's ``QualityCheckResult``, or, when
         the table cannot be named, the generic ``ValidationIssue`` for it."""
-        fqn = self._extract_table_fqn(resource_spec)
-        if not fqn:
+        parts = self._table_parts(resource_spec)
+        if not parts:
             return [
                 ValidationIssue(
                     severity="warning",
@@ -441,10 +450,10 @@ class BigQueryValidationProvider(ValidationProvider):
                 )
             ]
         # Validate + per-part backtick-quote the FQN before it reaches SQL.
-        # ``_build_bq_table_ref`` fails closed on a malicious project/dataset/
+        # ``_quoted_table`` fails closed on a malicious project/dataset/
         # table so no query is ever issued against an unsafe reference.
         try:
-            table_ref = _build_bq_table_ref(fqn, self.project_id)
+            table_ref = _quoted_table(parts, self.project_id)
         except ValueError:
             return [
                 ValidationIssue(
@@ -504,10 +513,10 @@ class BigQueryValidationProvider(ValidationProvider):
             if not isinstance(binding, dict) or binding.get("platform") != "gcp":
                 continue
             try:
-                fqn = self._extract_table_fqn(expose)
-                if not fqn:
+                parts = self._table_parts(expose)
+                if not parts:
                     continue
-                table_of[expose["exposeId"]] = _build_bq_table_ref(fqn, self.project_id)
+                table_of[expose["exposeId"]] = _quoted_table(parts, self.project_id)
             except (AttributeError, TypeError, ValueError):
                 continue  # an unsafe reference gets no table, so no query is written for it
         return qi.judge(
