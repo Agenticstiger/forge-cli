@@ -31,6 +31,10 @@
   every command that reads a contract for an environment, with `contract_env_reserved`, and
   by `fluid generate ci --fluid-env-default`. Before, an `--env pr-7` with no overlay loaded
   the base contract and the databases it binds.
+- **Write a global option in full: `fluid --log-level DEBUG plan ...`, not `fluid --log-l DEBUG`.**
+  A shortened global option before the command is refused now. Python 3.10 and 3.11 compared a
+  command's own options with the global ones too, so `--pr 7` was refused as short for
+  `--provider`, `--project` or `--profile`.
 
 ### Known issues
 
