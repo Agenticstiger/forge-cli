@@ -905,6 +905,48 @@ def gcp_owned(binding: Mapping[str, Any]) -> bool:
     return cloud in ("", GCP)
 
 
+def refuse_shared_policy_tags(contract: Mapping[str, Any]) -> None:
+    """Refuse restricted columns of two tables whose names meet in one policy tag.
+
+    A tag's name holds the dataset, the table and the column with every other character as
+    ``_``, so ``late-loans`` and ``late_loans`` of one dataset, or ``loans`` of the dataset
+    ``a_b`` and ``b_loans`` of ``a``, would carry one tag. A tag has one list of readers.
+    """
+    from .gcp import BIGQUERY_TABLE, _bq_table_name, resolve_gcp_target
+
+    cid = safe_ident(contract.get("id") or contract.get("name") or "product")
+    seen: Dict[str, Tuple[Tuple[str, ...], str]] = {}
+    for index, exposure in enumerate(contract.get("exposes") or []):
+        if not isinstance(exposure, Mapping):
+            continue
+        binding = exposure.get("binding") or {}
+        if not gcp_owned(binding) or resolve_gcp_target(binding) != BIGQUERY_TABLE:
+            continue
+        loc = binding.get("location") or {}
+        dataset, table = str(loc.get("dataset") or "default"), str(_bq_table_name(exposure, loc))
+        try:
+            groups = tag_groups(contract, exposure, cid, dataset, table, index)
+        except UnsupportedBindingError:
+            continue  # refused for itself, with its own words
+        place = (str(loc.get("project") or ""), dataset, table)
+        for group in groups:
+            first = seen.setdefault(group.key, (place, _where(exposure, index)))
+            if first[0] != place:
+                raise UnsupportedBindingError(
+                    "column-restriction-names-meet",
+                    f"{_where(exposure, index)} and {first[1]} restrict the column "
+                    f"{group.columns[0]!r} of two tables, {'.'.join(filter(None, place))!r} and "
+                    f"{'.'.join(filter(None, first[0]))!r}, whose names give one BigQuery policy "
+                    "tag, and a tag has one list of readers.",
+                    (
+                        "Rename one of the tables or datasets, so that the names differ in more "
+                        "than '-', '.' and '_'.",
+                        "Or, for one table name in two projects, put them in datasets with "
+                        "different names.",
+                    ),
+                )
+
+
 def refuse_mixed_dataset_encryption(contract: Mapping[str, Any]) -> None:
     """Refuse BigQuery tables of one dataset that declare different keys.
 
@@ -1006,6 +1048,7 @@ __all__ = [
     "product_key_name",
     "product_key_ring",
     "refuse_mixed_dataset_encryption",
+    "refuse_shared_policy_tags",
     "refuse_unsupported_target",
     "retention_for",
     "row_policies",

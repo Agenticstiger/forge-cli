@@ -3613,7 +3613,8 @@ def _adopt_existing(
     turns into an ``import`` block (``cli/_apply_table_adoption.py``); ``strict_tables``
     (``--adopt-tables``) makes it strict, as ``strict_adoption`` makes every import.
 
-    Best-effort: a candidate already in state is skipped; one that does not
+    Best-effort: a candidate already in state is skipped, also at another address, which the
+    plan then moves (``held_elsewhere``, ``cli/_apply_same_objects.py``); one that does not
     exist in the cloud fails to import and is left for ``tofu apply`` to
     create. Genuine apply-time errors still surface from ``tofu apply``.
 
@@ -3636,7 +3637,13 @@ def _adopt_existing(
         return []
     strict = bool(getattr(plugin, "strict_adoption", False))
     in_state = set(runner.tofu_state_list(workdir, env=env))
-    pending = [block for block in candidates if block.to not in in_state]
+    held_elsewhere = getattr(plugin, "held_elsewhere", None)
+    state = runner.tofu_state_resources(workdir, env=env) if in_state and held_elsewhere else []
+    pending = [
+        block
+        for block in candidates
+        if block.to not in in_state and not (state and held_elsewhere(block, state))
+    ]
     if pending:
         _check_session(plugin, contract, workdir, env)
     adopted: List[Any] = []

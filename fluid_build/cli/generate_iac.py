@@ -165,6 +165,8 @@ def run(args, logger: logging.Logger) -> int:
             resources = plugin.emit(contract, actions)
             data = plugin.emit_data(contract, actions)
             removed = plugin_removed(plugin, contract, actions)
+            forgotten = getattr(plugin, "standalone_forgotten", None)
+            removed += forgotten(contract) if callable(forgotten) else []
             moved = plugin_moved(plugin, contract, actions)
             notices = _module_notices(plugin, contract)
             providers = dict(required_providers_for(plugin, contract))  # the plugin keeps its own

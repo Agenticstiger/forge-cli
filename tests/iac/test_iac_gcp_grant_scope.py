@@ -1079,7 +1079,7 @@ class TestScopeRefusals:
 
 
 def _folded_pair(dataset: str = "library_lib") -> List[Dict[str, Any]]:
-    """Two exposes whose table ids, ``loans-x`` and ``loans_x``, are one table resource."""
+    """Two exposes whose table ids, ``loans-x`` and ``loans_x``, fold to one name."""
     return [
         _table("public", dataset, table="loans-x"),
         _table("secret", dataset, table="loans_x"),
@@ -1087,9 +1087,8 @@ def _folded_pair(dataset: str = "library_lib") -> List[Dict[str, Any]]:
 
 
 class TestTableNamesThatFoldToOneResource:
-    """The emitter files a table under ``safe_ident`` of its id, so exposes whose table ids
-    fold alike are one ``google_bigquery_table``, and a table member addresses that one
-    table: a scoped grant written as a table member there is refused."""
+    """Table ids that fold alike have two addresses (``test_iac_gcp_table_keys.py``), and a
+    scoped grant written as a table member there is refused."""
 
     PUBLIC = "$.exposes[?(@.exposeId=='public')]"
     SECRET = "$.exposes[?(@.exposeId=='secret')]"
@@ -1105,7 +1104,7 @@ class TestTableNamesThatFoldToOneResource:
         contract = _contract(_folded_pair(), [_grant(AUDITORS, self.PUBLIC)])
         errors, _ = validate_governance(contract)
         assert len(errors) == 1
-        assert AUDITORS in errors[0] and "fold to one table resource" in errors[0]
+        assert AUDITORS in errors[0] and "fold to one name" in errors[0]
 
     def test_a_view_and_a_table_that_fold_alike_are_checked_too(self):
         exposes = [_table("public", "library_lib", view="loans-x"), *_folded_pair()[1:]]
@@ -1162,6 +1161,15 @@ class TestTableNamesThatFoldToOneResource:
             _folded_pair("library_pool"), [_grant(AUDITORS, self.PUBLIC)], packaging=pool
         )
         assert _refusal(contract).kind == "gcp-grant-scope-shared-table"
+
+    def test_there_a_grant_for_every_expose_is_refused_too(self):
+        """Its members on the two tables would have one key, and one table no member."""
+        pool = {"mode": "shared", "pool": "acme-pool"}
+        contract = _contract(_folded_pair("library_pool"), [_grant(AUDITORS)], packaging=pool)
+        assert _refusal(contract).kind == "gcp-grant-scope-shared-table"
+        apart = [_table("public", "library_pool"), _table("secret", "library_pool")]
+        res = _resources(_contract(apart, [_grant(AUDITORS)], packaging=pool))
+        assert len(res["google_bigquery_table_iam_member"]) == 2
 
     def test_a_grant_with_no_bigquery_role_is_not_refused(self):
         grant = {"principal": AUDITORS, "permissions": ["usage"], "resources": [self.PUBLIC]}

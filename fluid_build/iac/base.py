@@ -103,6 +103,13 @@ class IacProviderPlugin(Protocol):
       another address declares its live object. Every command that plans makes the plan again
       to follow it (``cli/_apply_same_objects.py``), and refuses one that does not, or where
       it cannot be decided.
+    * ``held_elsewhere(block, resources)``: does the state (``tofu show -json``'s
+      ``resources``) hold the object of the import ``block`` at another address? It is then
+      not imported a second time: the plan moves it, by ``same_objects``.
+    * ``standalone_forgotten(contract)``: addresses that an earlier module gave to one of
+      several objects, which one only the state knows. ``fluid generate iac`` writes a
+      ``removed`` block with ``destroy = false`` for each, since a plain ``tofu apply`` of the
+      module would destroy what the state holds there. ``fluid apply`` moves it instead.
     * ``emit_refusals(contract)``: the :class:`UnsupportedBindingError` s that ``emit``
       would raise for ``contract``, as a list (empty when none), without reaching any
       network or credential. ``fluid plan`` asks for it (through ``emit_module``'s
