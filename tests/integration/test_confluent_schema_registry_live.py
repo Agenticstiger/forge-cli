@@ -89,6 +89,7 @@ def _contract(run: str, *, extra_columns: bool = False) -> Dict[str, Any]:
         "kind": "DataProduct",
         "id": f"ci.sr.{run}",
         "name": "Schema registry live proof",
+        "metadata": {"layer": "Bronze", "owner": {"team": "ci", "email": "ci@library.example.org"}},
         "exposes": [
             {
                 "exposeId": "orders_avro",

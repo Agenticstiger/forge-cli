@@ -278,6 +278,10 @@ class TestTheCommandSurfacesTheRefusal:
             NON_GLUE_BINDINGS["redshift_serverless"],
             row_filters=[CONSENT],
         )
+        owner = {"team": "care", "email": "care@northwind.example"}
+        contract.update(kind="DataProduct", name="Profile")
+        contract["exposes"][0]["kind"] = "table"
+        contract["metadata"] = {"layer": "Silver", "owner": owner}
         path = tmp_path / "contract.fluid.yaml"
         path.write_text(yaml.safe_dump(contract), encoding="utf-8")
         out = tmp_path / "iac"

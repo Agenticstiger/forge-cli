@@ -23,6 +23,7 @@ import yaml
 from fluid_build._errors import AwsScheduleRunsNoBuildError, FluidUserError
 from fluid_build.cli import generate_iac
 from fluid_build.cli._apply_opentofu_engine import emit_module
+from fluid_build.cli._common import CLIError
 from fluid_build.iac import build_module, get_iac_plugin
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.providers.aws.plan.schedule import SchedulePlanner
@@ -173,21 +174,23 @@ class TestAnEngineValueIsShownAsText:
 
 
 class TestEveryEntryPointShowsTheSameRefusal:
-    CONTRACT = _contract(engine="step-functions", schedule=_SCHEDULE)
+    CONTRACT = _contract(engine="none", schedule=_SCHEDULE)
+    #: An engine that ``fluid plan``'s own schedule step looks at; the schema has it not.
+    STEP_FUNCTIONS = _contract(engine="step-functions", schedule=_SCHEDULE)
 
-    def _message_from_the_provider(self) -> AwsScheduleRunsNoBuildError:
+    def _message_from_the_provider(self, contract: Any = None) -> AwsScheduleRunsNoBuildError:
         provider = AwsProvider(account_id=ACCOUNT, region=REGION, logger=logging.getLogger("t"))
         with pytest.raises(AwsScheduleRunsNoBuildError) as excinfo:
-            provider.plan(self.CONTRACT)
+            provider.plan(contract or self.CONTRACT)
         return excinfo.value
 
     def test_fluid_plan(self):
         from fluid_build.cli.plan import _plan_schedule_actions
 
-        expected = self._message_from_the_provider()
+        expected = self._message_from_the_provider(self.STEP_FUNCTIONS)
         args = argparse.Namespace(project=ACCOUNT, region=REGION)
         with pytest.raises(AwsScheduleRunsNoBuildError) as excinfo:
-            _plan_schedule_actions(self.CONTRACT, args, logging.getLogger("t"))
+            _plan_schedule_actions(self.STEP_FUNCTIONS, args, logging.getLogger("t"))
         assert excinfo.value.as_json() == expected.as_json()
 
     def test_fluid_generate_iac(self, tmp_path):
@@ -228,9 +231,23 @@ class TestEveryEntryPointShowsTheSameRefusal:
     def test_generate_iac_and_the_apply_path_refuse_other_shapes(self, orchestration, tmp_path):
         contract = _contract(**orchestration)
         with pytest.raises(AwsScheduleRunsNoBuildError):
-            generate_iac.run(_args(contract, tmp_path), logging.getLogger("t"))
-        with pytest.raises(AwsScheduleRunsNoBuildError):
             emit_module(get_iac_plugin("aws"), contract, None, logging.getLogger("t"))
+        if "engine" in orchestration:
+            with pytest.raises(AwsScheduleRunsNoBuildError):
+                generate_iac.run(_args(contract, tmp_path), logging.getLogger("t"))
+            return
+        # The schema asks for an engine, and the command checks it first.
+        with pytest.raises(CLIError) as invalid:
+            generate_iac.run(_args(contract, tmp_path), logging.getLogger("t"))
+        assert "'engine' is a required property" in str(invalid.value.context["errors"])
+
+    @pytest.mark.parametrize("engine", ["step-functions", "stepfunctions"])
+    def test_an_engine_the_schema_has_not_is_refused_by_its_field(self, engine, tmp_path):
+        with pytest.raises(CLIError) as invalid:
+            contract = _contract(engine=engine, schedule=_SCHEDULE)
+            generate_iac.run(_args(contract, tmp_path), logging.getLogger("t"))
+        assert invalid.value.event == "generate_iac_contract_invalid"
+        assert "orchestration.engine" in str(invalid.value.context["errors"])
 
     def test_fluid_plan_does_not_warn_and_return_nothing(self):
         """The refusal was once caught in cli/plan.py as ``schedule_planner_failed``."""
@@ -238,7 +255,7 @@ class TestEveryEntryPointShowsTheSameRefusal:
 
         args = argparse.Namespace(project=ACCOUNT, region=REGION)
         with pytest.raises(FluidUserError):
-            _plan_schedule_actions(self.CONTRACT, args, logging.getLogger("t"))
+            _plan_schedule_actions(self.STEP_FUNCTIONS, args, logging.getLogger("t"))
 
 
 class TestAnEngineWithItsOwnSchedulerPlansNoAwsScheduleResources:
@@ -250,8 +267,6 @@ class TestAnEngineWithItsOwnSchedulerPlansNoAwsScheduleResources:
         assert not SCHEDULER_RESOURCES & set(module["resource"])
 
     def test_airflow_is_still_refused_by_the_emitter(self, tmp_path):
-        from fluid_build.cli._common import CLIError
-
         contract = _contract(engine="airflow", schedule="0 6 * * *")
         with pytest.raises(CLIError) as excinfo:
             generate_iac.run(_args(contract, tmp_path), logging.getLogger("t"))

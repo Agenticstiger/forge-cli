@@ -401,6 +401,7 @@ class TestEnvTemplateResolution:
             "exposes": [
                 {
                     "exposeId": "events",
+                    "kind": "table",
                     "binding": {
                         "platform": "gcp",
                         "format": "bigquery_table",
