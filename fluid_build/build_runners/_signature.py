@@ -55,7 +55,7 @@ class CosignCliVerifier(ImageSignatureVerifier):
                 capture_output=True,
                 text=True,
                 timeout=self.timeout_seconds,
-                env=cosign_env(),
+                env=cosign_env(public_key),
             )
         except subprocess.TimeoutExpired as exc:
             return SignatureResult(image_ref=image_ref, signed=False, error=f"timeout: {exc}")
@@ -93,7 +93,7 @@ class CosignCliVerifier(ImageSignatureVerifier):
                 capture_output=True,
                 text=True,
                 timeout=self.timeout_seconds,
-                env=cosign_env(),
+                env=cosign_env(public_key),
             )
         except subprocess.TimeoutExpired:
             return False

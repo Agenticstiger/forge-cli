@@ -114,9 +114,12 @@ def _model_keys() -> frozenset[str]:
     )
 
 
-def cosign_env() -> Dict[str, str]:
-    """This process's environment without :data:`NOT_FOR_COSIGN`."""
+def cosign_env(key_ref: str = "") -> Dict[str, str]:
+    """This process's environment without :data:`NOT_FOR_COSIGN`. ``key_ref`` is the key cosign
+    is started with: one it reads from a variable (``env://NAME``) keeps that variable."""
     names = _NAMES | _model_keys()
+    scheme, _, named = key_ref.partition("://")
+    key_name = named if scheme == "env" else None
 
     def stays(name: str) -> bool:
         name = name.upper()
@@ -124,7 +127,9 @@ def cosign_env() -> Dict[str, str]:
         of_dlt = "CREDENTIALS__" in name or name.endswith("__CREDENTIALS")
         return not (name.startswith(_PREFIXES) or name in names or of_dlt)
 
-    return {name: value for name, value in os.environ.items() if stays(name)}
+    return {
+        name: value for name, value in os.environ.items() if name == key_name or stays(name)
+    }
 
 
 __all__ = ["NOT_FOR_COSIGN", "cosign_env"]

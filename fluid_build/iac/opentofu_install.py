@@ -28,7 +28,8 @@ floor), it is returned untouched — so a pre-baked runner image wins.
 
 The verified archive is kept in the user's cache folder, so the next process needs no
 download when the install dir is not on its ``PATH``. It is hashed again before each use, and
-the installed binary is compared with the archive's own entry instead of unpacked again.
+the installed binary is compared byte for byte with the archive's own entry, so one that was
+changed in a restored cache folder does not stay.
 """
 
 from __future__ import annotations
@@ -44,7 +45,6 @@ import sysconfig
 import tempfile
 import urllib.request
 import zipfile
-import zlib
 from contextlib import suppress
 from typing import IO, Optional
 
@@ -170,19 +170,21 @@ def _verified_archive(url: str, name: str, expected: str) -> bytes:
     return data
 
 
-def _is_entry(path: str, entry: zipfile.ZipInfo) -> bool:
-    """Whether the file at ``path`` is what ``entry`` unpacks to, by its size and checksum.
-    Reading it costs less than unpacking the archive, some hundred megabytes."""
+def _is_entry(path: str, archive: zipfile.ZipFile, entry: zipfile.ZipInfo) -> bool:
+    """Whether the file at ``path`` holds, byte for byte, what ``entry`` unpacks to, up to the
+    first difference. The entry is unpacked for it, as it was for the write each run used to
+    make; a file that is right is left, so a run that uses it is not disturbed."""
+    size = 1024 * 1024
     try:
         if os.path.getsize(path) != entry.file_size or not os.access(path, os.X_OK):
             return False
-        checksum = 0
-        with open(path, "rb") as binary:
-            while chunk := binary.read(1024 * 1024):
-                checksum = zlib.crc32(chunk, checksum)
+        with archive.open(entry) as wanted, open(path, "rb") as binary:
+            while chunk := wanted.read(size):
+                if binary.read(len(chunk)) != chunk:
+                    return False
+            return not binary.read(1)
     except OSError:
         return False
-    return checksum == entry.CRC
 
 
 def ensure_opentofu(
@@ -226,7 +228,7 @@ def ensure_opentofu(
     dest = os.path.join(dest_dir, bin_name)
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         # Extract ONLY the tofu entry by name — never extractall (no zip-slip).
-        if not _is_entry(dest, zf.getinfo(bin_name)):
+        if not _is_entry(dest, zf, zf.getinfo(bin_name)):
             with zf.open(bin_name) as src:
                 _write_beside(dest, src, executable=True)
 

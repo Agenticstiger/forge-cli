@@ -22,6 +22,7 @@ import io
 import os
 import stat
 import zipfile
+import zlib
 
 import pytest
 
@@ -237,6 +238,18 @@ def test_a_binary_that_is_not_the_archive_s_is_replaced(monkeypatch, tmp_path, f
         release.dest.write_bytes(found)
         release.dest.chmod(0o755)
     assert release.ensure() == []
+
+
+def test_a_changed_binary_of_the_same_size_and_checksum_is_replaced(monkeypatch, tmp_path):
+    release = _Release(monkeypatch, tmp_path)
+    release.ensure()
+    was = release.dest.read_bytes()
+    # The polynomial of CRC-32 itself: laid over any bytes it leaves their checksum as it is.
+    mask = (1 | 0xEDB88320 << 1).to_bytes(5, "little")
+    changed = bytes(a ^ b for a, b in zip(was, mask)) + was[5:]
+    assert changed != was and zlib.crc32(changed) == zlib.crc32(was)
+    release.dest.write_bytes(changed)
+    assert release.ensure() == [] and release.dest.read_bytes() == was
 
 
 def test_a_cache_that_cannot_be_written_does_not_stop_the_install(monkeypatch, tmp_path):

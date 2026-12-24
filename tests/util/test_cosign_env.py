@@ -77,6 +77,24 @@ def test_a_credential_forge_learns_to_know_is_looked_at(monkeypatch) -> None:
     assert {n for n in kept if not n.startswith(_ITS_OWN)} <= _ITS_OWN_NAMES
 
 
+def test_the_variable_an_image_s_key_names_stays(monkeypatch) -> None:
+    """``env://NAME``: cosign reads the key from it. Only that one, and only for that scheme."""
+    for name in ("FLUID_IMAGE_KEY", "FLUID_API_KEY"):
+        monkeypatch.setenv(name, "x")
+    seen = []
+    monkeypatch.setattr(_signature.shutil, "which", lambda name: name)
+    monkeypatch.setattr(
+        _signature.subprocess,
+        "run",
+        lambda _argv, **how: seen.append({n for n in how["env"] if n.startswith("FLUID_")})
+        or SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    verifier = _signature.CosignCliVerifier()
+    verifier.verify("image", "env://FLUID_IMAGE_KEY", require_slsa_provenance=True)
+    verifier.verify("image", "awskms:///FLUID_IMAGE_KEY")
+    assert seen == [{"FLUID_IMAGE_KEY"}, {"FLUID_IMAGE_KEY"}, set()]
+
+
 def test_each_place_that_starts_cosign_uses_it(monkeypatch) -> None:
     monkeypatch.setenv("SNOWFLAKE_PASSWORD", "x")
     monkeypatch.setenv("AWS_PROFILE", "x")
