@@ -24,9 +24,9 @@ no session and changes no run: which warehouse a run uses is decided where the s
 resolved (``providers/snowflake/util/config.py``).
 
 The file is input from disk, so it is read as such: it is found only at the root of the
-workspace (the directory of ``fluid.workspace.yaml``, else the directory of the contract), a link
-that leads out of that root is refused, only a regular file of at most :data:`MAX_POLICY_BYTES` is
-read, it is parsed with the bounded loader (no aliases beyond a small budget, no key written
+workspace (:func:`policy_root`), a link that leads out of that root is refused, the file is
+opened once and only a regular file with one name of at most :data:`MAX_POLICY_BYTES` is read
+from that handle, it is parsed with the bounded loader (no aliases beyond a small budget, no key written
 twice) and validated against ``schemas/compute-policy-1.json`` before anything reads a value. The
 text of a refusal names the file and the field, and holds no more of the file than a name.
 
@@ -38,7 +38,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 from dataclasses import dataclass, field
 from functools import lru_cache
 from importlib import resources as importlib_resources
@@ -47,11 +49,7 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from fluid_build._errors import spell
 from fluid_build.util.ref_confinement import is_within
-from fluid_build.util.safe_yaml import (
-    DuplicateKeyError,
-    load_yaml_safe,
-    read_bounded_file,
-)
+from fluid_build.util.safe_yaml import DuplicateKeyError, load_yaml_safe
 from fluid_build.util.workspace_root import find_workspace_root
 
 __all__ = [
@@ -72,7 +70,9 @@ __all__ = [
     "parse_policy",
     "policy_root",
     "policy_schema",
+    "read_policy",
     "resolve",
+    "runs_on_snowflake",
 ]
 
 #: The policy file's name, at the workspace root.
@@ -156,21 +156,60 @@ def policy_schema() -> Dict[str, Any]:
     return json.loads(text)
 
 
-def policy_root(contract_path: Any) -> Path:
-    """The workspace root a contract's policy lives at: the directory of the nearest
-    ``fluid.workspace.yaml`` above the contract, else the contract's own directory."""
+def _workspace_of(contract_path: Any) -> Tuple[Path, Optional[Path]]:
+    """``(the contract's directory, the workspace directory above it that is not trusted)``.
+
+    The workspace is the nearest ``fluid.workspace.yaml`` above the contract. One above the
+    contract's own directory is trusted only inside the repository the contract is in: the
+    directory is at or below the one holding ``.git`` (a folder, or a file in a worktree or a
+    submodule), and neither is the filesystem root, a home or a temp root. A file planted
+    higher up, or above a contract that is in no repository, is not the workspace's."""
     start = Path(str(contract_path)).resolve()
     directory = start if start.is_dir() else start.parent
+    workspace = find_workspace_root(directory)
+    if workspace is None or workspace == directory:
+        return directory, None
+    # The vetting the workspace ``ref_root`` and the DuckDB sandbox use (loader.py).
+    from fluid_build.providers._duckdb_sandbox import _VCS_MARKERS, broad_root_reason
+
+    for candidate in [directory, *directory.parents]:
+        if any(os.path.lexists(candidate / marker) for marker in _VCS_MARKERS):
+            # The nearest checkout: the workspace must be at or below its root.
+            if (workspace == candidate or candidate in workspace.parents) and broad_root_reason(
+                workspace
+            ) is None:
+                return directory, None
+            break
+    return directory, workspace
+
+
+def policy_root(contract_path: Any) -> Path:
+    """The workspace root a contract's policy lives at: the directory of the nearest trusted
+    ``fluid.workspace.yaml`` above the contract (:func:`_workspace_of`), else the contract's
+    own directory."""
+    directory, untrusted = _workspace_of(contract_path)
+    if untrusted is not None:
+        return directory
     return find_workspace_root(directory) or directory
 
 
 def locate(contract_path: Any) -> Tuple[Path, Optional[Path]]:
     """``(root, policy file or None)`` for a contract. The file is the one at the root, and only
-    that one: a link that leads out of the root is refused (:class:`ComputePolicyError`)."""
+    that one: a link that leads out of the root is refused (:class:`ComputePolicyError`), and so
+    is a file at a workspace above the contract that is not trusted (:func:`_workspace_of`)."""
+    directory, untrusted = _workspace_of(contract_path)
     root = policy_root(contract_path)
     candidate = root / POLICY_FILENAME
     try:
         if not (candidate.exists() or candidate.is_symlink()):
+            if untrusted is not None and os.path.lexists(untrusted / POLICY_FILENAME):
+                raise ComputePolicyError(
+                    "compute-policy-outside-repository",
+                    f"{POLICY_FILENAME} in {untrusted} is not read: that folder is not inside "
+                    "the repository the contract is in.",
+                    "Keep the workspace in a git repository, or put the file beside the "
+                    f"contract in {directory}.",
+                )
             return root, None
         real = candidate.resolve()  # RuntimeError for a link that leads back to itself, before 3.13
         if real.is_symlink():  # from 3.13 on, such a link resolves to a link
@@ -321,16 +360,34 @@ def _policy_of(document: Mapping[str, Any], data: bytes, source: str) -> Compute
     )
 
 
-def load_policy(path: Path) -> ComputePolicy:
-    """The policy at ``path`` (as :func:`locate` found it): a regular file, read at most up to
-    the size cap."""
+def _read_once(path: Path) -> Optional[bytes]:
+    """The bytes of the regular file at ``path``, checked and read through one handle: no link
+    is followed, the handle is the file the name stands for, and it has no second name.
+    ``None`` over the size cap, :class:`OSError` for anything else."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        named = os.lstat(path)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+            raise OSError("not a regular file with one name")
+        if (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
+            raise OSError("the file changed while it was opened")
+        if opened.st_size > MAX_POLICY_BYTES:
+            return None
+        data = handle.read(MAX_POLICY_BYTES + 1)
+    return None if len(data) > MAX_POLICY_BYTES else data
+
+
+def read_policy(path: Path) -> Tuple[bytes, ComputePolicy]:
+    """``(bytes, policy)`` of the file at ``path`` (as :func:`locate` found it). The policy is
+    parsed from exactly the bytes returned, so what a bundle packs is what was checked."""
     try:
-        data = read_bounded_file(path, MAX_POLICY_BYTES)
+        data = _read_once(path)
     except OSError:
         raise ComputePolicyError(
             "compute-policy-unreadable",
-            f"{POLICY_FILENAME} is not a regular file that can be read.",
-            "Make it a plain file at the workspace root.",
+            f"{POLICY_FILENAME} is not a plain file that can be read.",
+            "Make it a plain file at the workspace root, not a link or a hard link.",
         ) from None
     if data is None:
         raise ComputePolicyError(
@@ -339,17 +396,23 @@ def load_policy(path: Path) -> ComputePolicy:
             "A compute policy maps classes to warehouses; split what else it holds out.",
         )
     policy = parse_policy(data, source=POLICY_FILENAME)
-    return ComputePolicy(**{**policy.__dict__, "path": path})
+    return data, ComputePolicy(**{**policy.__dict__, "path": path})
+
+
+def load_policy(path: Path) -> ComputePolicy:
+    """The policy at ``path`` (:func:`read_policy`)."""
+    return read_policy(path)[1]
 
 
 # ---------------------------------------------------------------------------- the contract
 
 
-def _snowflake_resources(
+def _build_resources(
     contract: Mapping[str, Any],
-) -> Iterator[Tuple[str, str, Any, Mapping[str, Any]]]:
-    """``(build id, field path, runtime platform, resources)`` of every build that has a
-    ``runtime.resources`` mapping."""
+) -> Iterator[Tuple[str, str, Any, Mapping[str, Any], bool]]:
+    """``(build id, field path, platform, resources, runs on Snowflake)`` of every build. The
+    platform is ``runtime.platform`` as declared, and ``resources`` is empty for a build that
+    has none."""
     builds = contract.get("builds")
     for index, build in enumerate(builds if isinstance(builds, list) else []):
         if not isinstance(build, Mapping):
@@ -357,22 +420,32 @@ def _snowflake_resources(
         execution = build.get("execution")
         runtime = execution.get("runtime") if isinstance(execution, Mapping) else None
         resources = runtime.get("resources") if isinstance(runtime, Mapping) else None
-        if not isinstance(resources, Mapping):
-            continue
         build_id = str(build.get("id") or index)
         yield (
             build_id,
             f"builds[{build_id}].execution.runtime.resources",
-            runtime.get("platform"),
-            resources,
+            runtime.get("platform") if isinstance(runtime, Mapping) else None,
+            resources if isinstance(resources, Mapping) else {},
+            runs_on_snowflake(build),
         )
+
+
+def runs_on_snowflake(build: Mapping[str, Any]) -> bool:
+    """Whether a build runs on Snowflake: its ``runtime.platform`` says so, or it declares none
+    and its engine is ``dbt-snowflake``."""
+    execution = build.get("execution")
+    runtime = execution.get("runtime") if isinstance(execution, Mapping) else None
+    platform = runtime.get("platform") if isinstance(runtime, Mapping) else None
+    if platform:
+        return str(platform).lower() == "snowflake"
+    return str(build.get("engine") or "").strip().lower() == "dbt-snowflake"
 
 
 def declared_classes(contract: Mapping[str, Any]) -> List[Tuple[str, str, Any]]:
     """``(build id, field path, value)`` of each build that sets ``computeClass``, as written."""
     return [
         (build_id, where, resources["computeClass"])
-        for build_id, where, _platform, resources in _snowflake_resources(contract)
+        for build_id, where, _platform, resources, _runs in _build_resources(contract)
         if "computeClass" in resources
     ]
 
@@ -385,7 +458,7 @@ def unapplied_class_notes(contract: Mapping[str, Any]) -> List[str]:
         f"Build {spell(build_id)}: compute class {spell(resources['computeClass'])} is checked "
         "by fluid validate but not applied yet. The build's warehouse still comes from the "
         "binding's warehouse, SNOWFLAKE_WAREHOUSE, your dbt profile or your saved sign-in."
-        for build_id, _where, platform, resources in _snowflake_resources(contract)
+        for build_id, _where, platform, resources, _runs in _build_resources(contract)
         if "computeClass" in resources and str(platform or "").lower() == "snowflake"
     ]
 
@@ -437,7 +510,7 @@ def contract_findings(
     class has none of these, and its policy is not read."""
     findings: List[str] = []
     named: List[Tuple[str, str]] = []
-    for build_id, field_path, platform, resources in _snowflake_resources(contract):
+    for _build_id, field_path, platform, resources, _runs in _build_resources(contract):
         if "computeClass" not in resources:
             continue
         label = f"{field_path}.computeClass"
@@ -548,8 +621,8 @@ def build_decisions(
     A build with no class and no default is listed with none. Raises
     :class:`ComputePolicyError` when a class or environment cannot be resolved."""
     decisions: List[Decision] = []
-    for build_id, where, platform, resources in _snowflake_resources(contract):
-        if str(platform or "").lower() != "snowflake":
+    for build_id, where, _platform, resources, on_snowflake in _build_resources(contract):
+        if not on_snowflake:
             continue
         named = resources.get("computeClass")
         if named is None and policy.snowflake_default_class is None:

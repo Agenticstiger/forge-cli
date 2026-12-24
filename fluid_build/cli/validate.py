@@ -1578,15 +1578,24 @@ def _run_contract_rules(
         try:
             from fluid_build.compute_policy import validation_findings
 
+            bundled = None
+            if getattr(args, "compute_bundle", None) is not None:
+                from fluid_build.compute_snapshot import bundle_findings
+
+                bundled = bundle_findings(contract, args.compute_bundle, getattr(args, "env", None))
             _add_findings(
                 validation_result,
                 contract,
                 "contract_compute_class",
                 (
-                    []
-                    if checked_alone()
-                    else validation_findings(
-                        contract, getattr(args, "contract", None), getattr(args, "env", None)
+                    bundled
+                    if bundled is not None
+                    else (
+                        []
+                        if checked_alone()
+                        else validation_findings(
+                            contract, getattr(args, "contract", None), getattr(args, "env", None)
+                        )
                     )
                 ),
                 [],
@@ -4980,6 +4989,7 @@ def _bundle_contract_rule_issues(
         source = {}
     rule_args.contract = str(source_contract) if source_contract is not None else None
     rule_args.env = source.get("env") if source_contract is not None else None
+    rule_args.compute_bundle = tgz_path  # the compute classes are judged by its own snapshot
 
     # What the contract path gets from ``validate_contract`` beyond the JSON Schema.
     schema_manager.check_whole_contract(contract, result, schema_valid=schema_valid)

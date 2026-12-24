@@ -19,9 +19,11 @@ import yaml
 import fluid_build.cli as cli_mod
 from fluid_build import compute_policy as cp
 from fluid_build.cli import _apply_release_archive as arc
+from fluid_build.cli._common import CLIError
 from fluid_build.cli.bundle import run as bundle_run
 from fluid_build.cli.plan import run as plan_run
 from fluid_build.cli.validate import run as validate_run
+from fluid_build.forge.core.bundle import COMPUTE_POLICY_MEMBER, build_bundle_tgz, write_tgz
 
 pytestmark = pytest.mark.unit
 
@@ -121,22 +123,28 @@ def test_the_bundle_holds_the_policy_bytes_under_the_manifest(tmp_path: Path) ->
     _write(tmp_path, _contract(computeClass="transform-small"))
     assert _bundle() == 0
     with tarfile.open("out.tgz") as tar:
-        packed = tar.extractfile(cp.BUNDLE_MEMBER).read()
+        packed = tar.extractfile(COMPUTE_POLICY_MEMBER).read()
         manifest = json.loads(tar.extractfile("MANIFEST.json").read())
     assert packed == _POLICY.encode()
-    assert cp.BUNDLE_MEMBER in manifest["files"]
+    assert COMPUTE_POLICY_MEMBER in manifest["files"]
 
 
 def test_a_default_class_is_snapshotted_for_a_contract_that_names_none(tmp_path: Path) -> None:
     _write(tmp_path, _contract())
     assert _bundle() == 0
-    assert cp.BUNDLE_MEMBER in _members()
+    assert COMPUTE_POLICY_MEMBER in _members()
 
 
 def test_no_policy_file_means_no_snapshot(tmp_path: Path) -> None:
     _write(tmp_path, _contract(), policy=None)
     assert _bundle() == 0
-    assert cp.BUNDLE_MEMBER not in _members()
+    assert COMPUTE_POLICY_MEMBER not in _members()
+
+
+def test_a_contract_naming_no_class_bundles_beside_a_broken_policy(tmp_path: Path) -> None:
+    _write(tmp_path, _contract(), policy="fluidComputePolicy: 9\n")
+    assert _bundle() == 0
+    assert COMPUTE_POLICY_MEMBER not in _members()
 
 
 @pytest.mark.parametrize(
@@ -197,6 +205,30 @@ def test_a_contract_warehouse_is_not_recorded_as_the_default_class(tmp_path: Pat
     assert "compute" not in _plan("contract.fluid.yaml")["attribution"]
 
 
+def test_plan_records_the_default_class_of_a_build_with_no_resources(tmp_path: Path) -> None:
+    contract = _contract()
+    del contract["builds"][0]["execution"]["runtime"]["resources"]
+    _write(tmp_path, contract)
+    rows = _plan("contract.fluid.yaml")["attribution"]["compute"]
+    assert [(r["warehouse"], r["source"]) for r in rows] == [("DEV_XS", "policy default")]
+
+
+@pytest.mark.parametrize(
+    "execution",
+    [None, {"trigger": {"type": "manual"}}],
+    ids=["no-execution", "no-runtime"],
+)
+def test_a_dbt_snowflake_build_with_no_platform_gets_the_default_class(
+    execution: Optional[Dict[str, Any]],
+) -> None:
+    build: Dict[str, Any] = {"id": "model", "engine": "dbt-snowflake"}
+    if execution is not None:
+        build["execution"] = execution
+    policy = cp.parse_policy(_POLICY.encode())
+    decisions = cp.build_decisions({"builds": [build]}, policy, "prod")
+    assert [(d.build, d.warehouse) for d in decisions] == [("model", "PRD_S")]
+
+
 # ------------------------------------------------------------------ fluid validate
 
 
@@ -205,6 +237,27 @@ def test_validate_of_a_bundle_checks_against_the_snapshot(tmp_path: Path) -> Non
     assert _bundle() == 0
     (tmp_path / cp.POLICY_FILENAME).unlink()
     assert _run(validate_run, "validate", "out.tgz", "--offline") == 0
+
+
+def test_a_snapshot_that_is_no_policy_is_refused(tmp_path: Path) -> None:
+    contract = _contract(computeClass="transform-small")
+    _write(tmp_path, contract)
+    build_bundle_tgz(contract, Path("out.tgz"), compute_policy=b"fluidComputePolicy: 9\n")
+    with pytest.raises(CLIError) as caught:
+        _plan("out.tgz")
+    assert caught.value.event == "plan_bundle_invalid"
+    assert _run(validate_run, "validate", "out.tgz", "--offline") != 0
+
+
+def test_a_snapshot_changed_after_the_bundle_was_written_is_refused(tmp_path: Path) -> None:
+    _write(tmp_path, _contract(computeClass="transform-small"))
+    assert _bundle() == 0
+    with tarfile.open("out.tgz") as tar:
+        files = {m.name: tar.extractfile(m).read() for m in tar.getmembers() if m.isfile()}
+    files[COMPUTE_POLICY_MEMBER] = files[COMPUTE_POLICY_MEMBER].replace(b"DEV_XS", b"BIG_XL")
+    write_tgz(Path("out.tgz"), files)
+    with pytest.raises(CLIError):
+        _plan("out.tgz")
 
 
 # ------------------------------------------------------------------ a release
@@ -219,4 +272,4 @@ def test_a_release_unpacks_the_snapshot(tmp_path: Path) -> None:
     dest.mkdir()
     arc.extract(data, scanned, dest)
     arc.check_manifest(dest, scanned.manifest["digest"])
-    assert (dest / cp.BUNDLE_MEMBER).read_text() == _POLICY
+    assert (dest / COMPUTE_POLICY_MEMBER).read_text() == _POLICY

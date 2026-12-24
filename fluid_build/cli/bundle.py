@@ -599,6 +599,19 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         if packed is None:
             return 1
         dbt_projects, dbt_report = packed
+        # The policy the release's compute classes are in, packed under the digest.
+        from fluid_build import compute_policy, compute_snapshot
+        from fluid_build._contract_loader import _normalize_singular_build_key
+
+        try:
+            policy_bytes, policy_warnings = compute_snapshot.take(
+                _normalize_singular_build_key(compiled), Path(contract_path), env
+            )
+        except compute_policy.ComputePolicyError as e:
+            sys.stderr.write(f"❌ Bundle tgz build failed: {_redact_error_str(e)}\n")
+            return 1
+        for policy_warning in policy_warnings:
+            logger.warning("%s", policy_warning)
         try:
             digest = build_bundle_tgz(
                 compiled,
@@ -606,6 +619,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 contract_id=str(contract_id_raw),
                 source=source,
                 dbt_projects=dbt_projects,
+                compute_policy=policy_bytes,
             )
         except Exception as e:
             sys.stderr.write(f"❌ Bundle tgz build failed: {shown_error(e)}\n")
@@ -618,6 +632,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         if provenance_path(Path(out)).is_file():
             sys.stderr.write(f"   provenance: {provenance_path(Path(out)).name}\n")
         sys.stderr.write(dbt_report)
+        if policy_bytes is not None:
+            sys.stderr.write("   compute policy: fluid.compute.yaml (all its environments)\n")
         if env:
             applied = source.get("overlay") or "none (base contract)"
             sys.stderr.write(f"   env: {env} (overlay: {applied})\n")
