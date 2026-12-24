@@ -40,6 +40,13 @@ from fluid_build.providers.common.codegen_utils import (
     task_upstream_ids,
     unique_job_name,
 )
+from fluid_build.providers.common.operation_code import (
+    Names,
+    bigquery_dataset,
+    bigquery_query,
+    gcs_bucket,
+    pubsub_topic,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -486,11 +493,13 @@ def _generate_single_op(
         return prefix + _generate_generic_op(op_name, action, params, ins_items)
 
 
-def _location(params: Dict[str, Any]) -> str:
-    """Where a dataset or a bucket is made: the task's own ``location``, else the job's region. It
-    was the ``US`` multi-region, wherever the contract keeps its data."""
-    location = params.get("location")
-    return py_str_literal(location) if location else "context.resources.gcp_region"
+def _names(client: str) -> Names:
+    return Names(
+        client=f"context.resources.{client}",
+        log="context.log",
+        project="context.resources.gcp_project",
+        region="context.resources.gcp_region",
+    )
 
 
 def _generate_bigquery_op(
@@ -508,58 +517,18 @@ def _generate_bigquery_op(
 
     if operation == "create_dataset":
         dataset_id = params["dataset_id"]
-        # The dataset reference is built by concatenation rather than a
-        # generated f-string: repr() escapes quotes but NOT braces, so a ``{``
-        # in dataset_id would survive into an f-string as a live expression
-        # evaluated at op run.
-        #
-        # The braces around the generator-written names below are doubled, not
-        # quadrupled: quadrupling emitted ``{{dataset.dataset_id}}``, which an
-        # f-string renders as the literal text ``{dataset.dataset_id}`` — the
-        # log line swallowed the value it exists to report. The failure paths
-        # log via ``context.log.exception``, which reports the real exception
-        # *and* its traceback; the ``f"...{{e}}"`` they used to carry rendered
-        # as the literal text ``{e}`` and reported neither.
         return f'''@op({ins_def}required_resource_keys={{"bigquery_client", "gcp_project", "gcp_region"}})
 def {op_name}(context):
     """Create BigQuery dataset: {escape_for_docstring(dataset_id)}"""
-    client = context.resources.bigquery_client
-    dataset = bigquery.Dataset(context.resources.gcp_project + "." + {py_str_literal(dataset_id)})
-    dataset.location = {_location(params)}
-
-    try:
-        dataset = client.create_dataset(dataset, exists_ok=True)
-        context.log.info(f"Created dataset {{dataset.dataset_id}}")
-        return dataset.dataset_id
-    except Exception:
-        context.log.exception("Failed to create dataset")
-        raise'''
+    {bigquery_dataset(params, _names("bigquery_client"))}'''
 
     elif (operation == "query" or operation == "run_query") and (
         params.get("query") or params.get("sql")
     ):
-        query_sql = params.get("query") or params.get("sql")
-        # The SQL is DATA. The hand-rolled double-.replace() this had escaped
-        # backslashes and double quotes but NOT newlines or triple quotes, so
-        # an ordinary multi-line SELECT emitted an unterminated string literal
-        # — and a ``"""`` in the query closed it and injected a statement.
-        # repr() (via py_str_literal) picks its own quote style and escapes all
-        # three, so the hand-written quotes around the splice are dropped.
         return f'''@op({ins_def}required_resource_keys={{"bigquery_client"}})
 def {op_name}(context):
     """Run BigQuery query"""
-    client = context.resources.bigquery_client
-    query = {py_str_literal(query_sql)}
-
-    try:
-        query_job = client.query(query)
-        results = query_job.result()
-        row_count = results.total_rows
-        context.log.info(f"Query completed: {{row_count}} rows")
-        return row_count
-    except Exception:
-        context.log.exception("Query failed")
-        raise'''
+    {bigquery_query(params, _names("bigquery_client"))}'''
 
     else:
         return _generate_generic_op(op_name, action, params, ins_items)
@@ -581,20 +550,7 @@ def _generate_gcs_op(
         return f'''@op({ins_def}required_resource_keys={{"gcs_client", "gcp_region"}})
 def {op_name}(context):
     """Create GCS bucket: {escape_for_docstring(bucket_name)}"""
-    client = context.resources.gcs_client
-    bucket = client.bucket({py_str_literal(bucket_name)})
-    bucket.location = {_location(params)}
-
-    try:
-        if not bucket.exists():
-            bucket.create()
-            context.log.info(f"Created bucket {{bucket.name}}")
-        else:
-            context.log.info(f"Bucket {{bucket.name}} already exists")
-        return bucket.name
-    except Exception:
-        context.log.exception("Failed to create bucket")
-        raise'''
+    {gcs_bucket(params, _names("gcs_client"))}'''
 
     else:
         return _generate_generic_op(op_name, action, params, ins_items)
@@ -607,13 +563,7 @@ def _generate_pubsub_op(
     params: Dict[str, Any],
     ins_items: List[str],
 ) -> str:
-    """Generate Pub/Sub op code.
-
-    The already-exists branch matches ``google.api_core.exceptions.AlreadyExists``
-    rather than substring-matching ``str(exc)``: the message is not an API
-    contract, and matching it swallowed unrelated failures whose text happened
-    to contain "already exists".
-    """
+    """Generate Pub/Sub op code."""
     ins_def = _ins_kwarg(ins_items, trailing=True)
 
     if operation == "create_topic":
@@ -621,19 +571,7 @@ def _generate_pubsub_op(
         return f'''@op({ins_def}required_resource_keys={{"pubsub_client", "gcp_project"}})
 def {op_name}(context):
     """Create Pub/Sub topic: {escape_for_docstring(topic_name)}"""
-    client = context.resources.pubsub_client
-    topic_path = client.topic_path(context.resources.gcp_project, {py_str_literal(topic_name)})
-
-    try:
-        topic = client.create_topic(request={{"name": topic_path}})
-        context.log.info(f"Created topic {{topic.name}}")
-        return topic.name
-    except gcp_exceptions.AlreadyExists:
-        context.log.info(f"Topic {{topic_path}} already exists")
-        return topic_path
-    except Exception:
-        context.log.exception("Failed to create topic")
-        raise'''
+    {pubsub_topic(params, _names("pubsub_client"))}'''
 
     else:
         return _generate_generic_op(op_name, action, params, ins_items)

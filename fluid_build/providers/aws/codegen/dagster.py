@@ -23,12 +23,12 @@ from fluid_build.providers.common.codegen_utils import (
     BUILTINS_READ,
     convert_schedule_to_cron,
     escape_for_docstring,
-    first_set,
     json_literal,
     py_str_literal,
     task_identifier,
     task_upstream_ids,
 )
+from fluid_build.providers.common.operation_code import Names, aws_body
 
 logger = logging.getLogger(__name__)
 
@@ -455,72 +455,6 @@ def {op_name}(context):
     return {{"status": "success", "task_id": {py_str_literal(task_id)}}}'''
 
 
-#: The code of each operation, by ``(service, operation)``. Plain text with no contract value in it:
-#: the values are read from ``params`` when the op runs. The one exception is ``RESULTS``, the place
-#: of a query's results, which is written into the file as a literal. Each one ends in a check of its result, so
-#: a call the service refused, or a run that failed after it was accepted, fails the op. The rows
-#: are the ``aws`` ones of ``providers/common/schedule_operations.DAGSTER_OPERATIONS``.
-_ENSURE_BUCKET = """client = context.resources.aws_s3_resource
-    bucket = params["bucket"]
-    region = client.meta.region_name
-    # us-east-1 is the one region that takes no location constraint.
-    where = (
-        {}
-        if region == "us-east-1"
-        else {"CreateBucketConfiguration": {"LocationConstraint": region}}
-    )
-    try:
-        client.create_bucket(Bucket=bucket, **where)
-    except client.exceptions.BucketAlreadyOwnedByYou:
-        logger.info("The bucket exists already")
-    client.head_bucket(Bucket=bucket)  # raises unless the bucket is there and is readable"""
-
-_ENSURE_DATABASE = """client = context.resources.aws_glue_resource
-    database = params["database"]
-    try:
-        client.create_database(DatabaseInput={"Name": database})
-    except client.exceptions.AlreadyExistsException:
-        logger.info("The database exists already")
-    client.get_database(Name=database)  # raises unless the database is there"""
-
-_RUN_QUERY = """client = context.resources.aws_athena_resource
-    query_id = client.start_query_execution(
-        QueryString=params["query"],
-        QueryExecutionContext={"Database": params.get("database") or "default"},
-        ResultConfiguration={"OutputLocation": RESULTS},
-    )["QueryExecutionId"]
-    while True:
-        status = client.get_query_execution(QueryExecutionId=query_id)["QueryExecution"]["Status"]
-        if status["State"] in ("SUCCEEDED", "FAILED", "CANCELLED"):
-            break
-        time.sleep(2)
-    if status["State"] != "SUCCEEDED":
-        raise RuntimeError(
-            "Athena query " + query_id + " ended as " + status["State"] + ": "
-            + str(status.get("StateChangeReason") or "no reason given")
-        )"""
-
-_INVOKE = """client = context.resources.aws_lambda_resource
-    response = client.invoke(
-        FunctionName=params.get("function") or params["functionName"],
-        InvocationType="RequestResponse",
-        Payload=json.dumps(params.get("payload", {})).encode("utf-8"),
-    )
-    if response.get("FunctionError"):  # the call succeeds when the function itself fails
-        raise RuntimeError("The Lambda function failed: " + str(response["FunctionError"]))"""
-
-_OPERATION_CODE: Dict[Tuple[str, str], str] = {
-    ("s3", "create_bucket"): _ENSURE_BUCKET,
-    ("s3", "ensure_bucket"): _ENSURE_BUCKET,
-    ("glue", "create_database"): _ENSURE_DATABASE,
-    ("glue", "ensure_database"): _ENSURE_DATABASE,
-    ("athena", "query"): _RUN_QUERY,
-    ("athena", "run_query"): _RUN_QUERY,
-    ("athena", "execute_query"): _RUN_QUERY,
-    ("lambda", "invoke"): _INVOKE,
-}
-
-
 def _generate_op_implementation(
     task_id: Any, action: str, params: Dict[str, Any], service: str, operation: str
 ) -> str:
@@ -528,17 +462,8 @@ def _generate_op_implementation(
 
     A task with no code is refused before it gets here, unless the caller asked for log-only tasks
     (``schedulers.dagster.render_job``, ``allow_unmapped``)."""
-    code = _OPERATION_CODE.get((service, operation))
-    if code is _RUN_QUERY:
-        location = first_set(
-            task_id,
-            action,
-            "params.output_location",
-            params.get("output_location"),
-            params.get("outputLocation"),
-            where="the task's params",
-        )
-        return code.replace("RESULTS", py_str_literal(location))
+    names = Names(client=f"context.resources.aws_{service}_resource")
+    code = aws_body(task_id, action, params, (service, operation), names)
     if code is not None:
         return code
     # ``action`` is untrusted text. The whole message is one plain literal: with an ``f`` prefix a
