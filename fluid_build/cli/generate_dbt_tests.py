@@ -88,7 +88,7 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
         help=(
             "Macro folder the test macros are written to: fluid/fluid_rule.sql when the "
             "contract declares invariants, fluid/fluid_unique_combination.sql for a uniqueness "
-            "rule over several columns. Default: the first macro-paths entry of the nearest "
+            "rule or a primary key over several columns. Default: the first macro-paths entry of the nearest "
             "dbt_project.yml above --out (macros/ when it names none)."
         ),
     )
@@ -179,17 +179,32 @@ def run(args, logger: logging.Logger) -> int:
     # behind without their macros.
     check_output_folders(args.out, getattr(args, "coverage_out", None))
     _check_coverage(contract, args, logger)
+    from ..engines.dbt._test_mapping import UNIQUE_COMBINATION_MACRO_FILE
+
+    out_path = Path(args.out)
+    combo_path = None
+    no_folder = ""
+    options = {
+        "tests_key": _resolve_dbt_tests_key(args, logger),
+        "capabilities": _test_argument_capabilities(args, logger),
+    }
     try:
-        rendered = render_project_tests(
-            contract,
-            tests_key=_resolve_dbt_tests_key(args, logger),
-            capabilities=_test_argument_capabilities(args, logger),
-        )
+        rendered = render_project_tests(contract, **options)
+        if rendered.uses_unique_combination:
+            find = (out_path, getattr(args, "macros_dir", None), UNIQUE_COMBINATION_MACRO_FILE)
+            try:
+                combo_path = _macro_path(*find)
+            except CLIError as refused:
+                # No folder for the macro. A rule needs it, and stops the command as before. A
+                # primary key alone does not: its test is left out, and that is said below.
+                no_folder = str(refused.context.get("detail") or refused)
+                rendered = render_project_tests(contract, key_combinations=False, **options)
+                if rendered.uses_unique_combination:
+                    raise
     except UnsafeDbtName as unsafe:
         raise CLIError(1, "dbt_tests_unsafe_name", {"detail": str(unsafe)}) from None
     yaml_text = rendered.yaml
 
-    out_path = Path(args.out)
     macro_path = (
         _macro_path(out_path, getattr(args, "macros_dir", None))
         if rendered.uses_fluid_rule
@@ -197,13 +212,6 @@ def run(args, logger: logging.Logger) -> int:
     )
     if macro_path is not None:
         _check_macro_target(macro_path)
-    from ..engines.dbt._test_mapping import UNIQUE_COMBINATION_MACRO_FILE
-
-    combo_path = (
-        _macro_path(out_path, getattr(args, "macros_dir", None), UNIQUE_COMBINATION_MACRO_FILE)
-        if rendered.uses_unique_combination
-        else None
-    )
     if combo_path is not None:
         _check_macro_target(combo_path)
     # Refuse to clobber a non-managed file — prevents accidental overwrite
@@ -238,6 +246,13 @@ def run(args, logger: logging.Logger) -> int:
 
         write_report(str(combo_path), UNIQUE_COMBINATION_MACRO)
         info(logger, "dbt_tests_macro_written", out=str(combo_path))
+    for key in rendered.untested_keys:
+        logger.warning(
+            "the primary key of several columns of %s is not tested: its test, that no combination "
+            "repeats, needs a macro in the dbt project, and it was not written: %s",
+            key,
+            no_folder,
+        )
     for skipped in rendered.skipped:
         if skipped.adapters:
             logger.warning(
@@ -404,8 +419,8 @@ def _macro_path(out_path: Path, macros_dir: str | None, file: str | None = None)
 
     target = file or MACRO_FILE
     why = (
-        "the contract declares a uniqueness rule over several columns, which runs as the "
-        "fluid_unique_combination dbt test"
+        "the contract declares a uniqueness rule or a primary key over several columns, which "
+        "runs as the fluid_unique_combination dbt test"
         if target != MACRO_FILE
         else "the contract declares invariants, which run as the fluid_rule dbt test"
     )
@@ -458,7 +473,7 @@ def _first_macro_path(project: Path) -> str:
                 "path": str(project),
                 "detail": (
                     f"{project}'s first macro-paths entry {first!r} is outside the project, "
-                    "so fluid does not write the fluid_rule macro there. Pass --macros-dir "
+                    "so fluid does not write the macro there. Pass --macros-dir "
                     "<a folder dbt loads macros from>."
                 ),
             },
@@ -483,7 +498,7 @@ def _require_a_macro_inside(project: Path, macro: Path) -> None:
             "path": str(project),
             "detail": (
                 f"the macro folder {macro.parent} in {project} leads out of the project, "
-                "so fluid does not write the fluid_rule macro there. Pass --macros-dir "
+                "so fluid does not write the macro there. Pass --macros-dir "
                 "<a folder dbt loads macros from>."
             ),
         },
