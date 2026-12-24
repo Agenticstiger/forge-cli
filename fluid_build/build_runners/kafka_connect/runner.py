@@ -342,7 +342,7 @@ def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
         "connector.class": connector_class,
         "tasks.max": str(kc_props.get("tasks_max", 1)),
     }
-    from .._connector_names import kafka_connect_names
+    from fluid_build.util.connector_names import kafka_connect_names
 
     connector_name = kafka_connect_names(kc_props, ctx.product_id, has_sink=False).source
     try:

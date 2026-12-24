@@ -13,12 +13,13 @@ from typing import Any, Dict, List
 
 import pytest
 
-from fluid_build.build_runners._connector_names import (
+from fluid_build.schema_manager import FluidSchemaManager
+from fluid_build.util.connector_names import (
+    _has_sink,
     debezium_names,
     kafka_connect_names,
     name_clashes,
 )
-from fluid_build.schema_manager import FluidSchemaManager
 
 pytestmark = pytest.mark.unit
 
@@ -203,6 +204,23 @@ def test_a_sink_of_another_shape_is_left_to_the_schema(sink):
     assert _messages(_build("loans"), fines) == []
 
 
+@pytest.mark.parametrize("written", [None, {}, SINK], ids=["absent", "empty", "written"])
+@pytest.mark.parametrize("enabled", [None, True, False])
+@pytest.mark.parametrize("sink", [None, {}, {"format": "parquet"}, {"format": "Iceberg"}])
+def test_the_sink_it_counts_is_the_one_the_runner_deploys(sink, enabled, written):
+    from fluid_build.build_runners.kafka_connect.iceberg_sink_validation import iceberg_sink_plan
+
+    build = _build("loans")
+    props = build["properties"]["kafka-connect"]
+    build["properties"]["sink"] = sink
+    if enabled is not None:
+        props["iceberg_sink_enabled"] = enabled
+    if written is not None:
+        props["sink_connector_config"] = written
+    plan = iceberg_sink_plan(build)
+    assert _has_sink(build, props) is (bool(written) or bool(plan and plan.derives))
+
+
 def test_the_change_that_parts_them_can_be_diffed_against_the_contract_with_the_clash():
     from fluid_build.api.changelog import _BASELINE_MAY_REPEAT, _schema_errors
 
@@ -289,9 +307,9 @@ class _Connect:
 @pytest.mark.parametrize("engine", ["kafka-connect", "debezium"])
 def test_the_runner_and_the_check_use_one_name(engine, monkeypatch, tmp_path):
     from fluid_build.build_runners._acquisition_common import build_acquisition_run_context
-    from fluid_build.build_runners._connector_names import _deployed
     from fluid_build.build_runners.debezium import runner as debezium
     from fluid_build.build_runners.kafka_connect import runner as kafka_connect
+    from fluid_build.util.connector_names import _deployed
 
     module, runner = {
         "kafka-connect": (kafka_connect, kafka_connect.KafkaConnectRunner),

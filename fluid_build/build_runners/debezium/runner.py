@@ -391,7 +391,7 @@ def _execute_kafka_connect(
     except ValueError as exc:
         return _failed(ctx, started_at, t_start, str(exc))
 
-    from .._connector_names import debezium_names
+    from fluid_build.util.connector_names import debezium_names
 
     names = debezium_names(dbz_props, ctx.product_id)
     connector_name, server_name = names.source, str(names.server)

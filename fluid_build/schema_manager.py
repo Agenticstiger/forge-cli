@@ -1495,11 +1495,11 @@ class FluidSchemaManager:
 
     def _validate_connector_names(self, contract: Dict[str, Any], result: ValidationResult) -> bool:
         """Two builds that lead to one Kafka Connect connector, or to one Debezium server name:
-        an error at the later one (``build_runners/_connector_names.py``)."""
+        an error at the later one (``util/connector_names.py``)."""
         builds = contract.get("builds")
         if not isinstance(builds, list) or len(builds) < 2:
             return True
-        from fluid_build.build_runners._connector_names import name_clashes
+        from fluid_build.util.connector_names import name_clashes
 
         clashes = name_clashes(contract)
         for position, message in clashes:

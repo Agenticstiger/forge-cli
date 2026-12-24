@@ -130,12 +130,14 @@ def _names(
 
 
 def _has_sink(build: Mapping[str, Any], props: Mapping[str, Any]) -> bool:
-    from .kafka_connect.iceberg_sink_validation import iceberg_sink_plan
-
-    sink = _mapping(build.get("properties")).get("sink")
+    """Whether a ``kafka-connect`` build deploys a sink connector: one it writes out, or an Iceberg
+    sink the runner derives. The second is ``iceberg_sink_plan(build).derives``, asked here without
+    the runners' package, which this module may not import; a test holds the two together."""
+    written = props.get("sink_connector_config")
     # A sink of another shape is the schema's to refuse.
-    plan = iceberg_sink_plan(build) if isinstance(sink, (Mapping, type(None))) else None
-    return bool(props.get("sink_connector_config")) or (plan is not None and plan.derives)
+    sink = _mapping(_mapping(build.get("properties")).get("sink"))
+    iceberg = str(sink.get("format") or "").lower() == "iceberg"
+    return bool(written) or (iceberg and bool(props.get("iceberg_sink_enabled", written is None)))
 
 
 def name_clashes(contract: Mapping[str, Any]) -> List[Tuple[int, str]]:
