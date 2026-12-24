@@ -451,6 +451,7 @@ def test_a_pyairbyte_load_into_snowflake_runs_with_the_switch(
 
     fake_airbyte = ModuleType("airbyte")
     fake_airbyte.get_source = lambda *args, **kwargs: _Source()  # type: ignore[attr-defined]
+    fake_airbyte.caches = SimpleNamespace(SnowflakeCache=object)  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "airbyte", fake_airbyte)
 
     def make_destination(*args: Any, **kwargs: Any) -> object:

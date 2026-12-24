@@ -649,12 +649,19 @@ def _contract_exposes(ctx: Any) -> List[Dict[str, Any]]:
 
 
 def landed_expose(ctx: Any, engine: Optional[str] = None) -> Dict[str, Any]:
-    """The expose this build lands: the first one its ``outputs`` resolves to.
+    """The expose this build lands: the first of :func:`landed_exposes`, ``{}`` when there is
+    none."""
+    exposes = landed_exposes(ctx, engine)
+    return exposes[0] if exposes else {}
+
+
+def landed_exposes(ctx: Any, engine: Optional[str] = None) -> List[Dict[str, Any]]:
+    """The exposes this build lands: the ones its ``outputs`` resolve to.
 
     ``build_output_exposes`` is the one place that maps a build to its exposes; its typed
     ``BuildOutputsError`` (``build_output_unknown_expose``, ``build_outputs_undeclared``)
     propagates. A build the contract does not list, or a contract with no exposes, keeps
-    ``exposes[0]`` (``{}`` when there is none).
+    ``exposes[0]`` (nothing when there is none).
 
     Builds of two engines may run under one id, or without one: ``engine`` tells them apart, so
     that a build never lands in the other's expose. One without an id and without ``outputs``
@@ -674,10 +681,9 @@ def landed_expose(ctx: Any, engine: Optional[str] = None) -> Dict[str, Any]:
     if build is not None:
         resolved = build_output_exposes(ctx.contract, build)
         if resolved:
-            return resolved[0]
+            return resolved
     # A data profile holds statistics, never a build's rows, so it is never the fallback.
-    landable = [e for e in exposes if e.get("kind") != "data_profile"]
-    return landable[0] if landable else {}
+    return [e for e in exposes if e.get("kind") != "data_profile"][:1]
 
 
 def enforce_schema_policy_or_raise(ctx: Any, runner: Any) -> None:
