@@ -379,7 +379,7 @@ def refuse_the_projects_account(account: Any) -> None:
         if theirs and theirs.lower() == in_use:
             raise ValueError(
                 f"The Snowflake account comes from {name} in the project's .env file. The "
-                "exported job signs in with the user and the password of the place it runs in, "
+                "generated job signs in with the user and the password of the place it runs in, "
                 "so the account has to be yours: set SNOWFLAKE_ACCOUNT in your own environment, "
                 f"or take {name} out of the .env file."
             )

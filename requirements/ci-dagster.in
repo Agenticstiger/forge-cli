@@ -1,0 +1,4 @@
+# Source for requirements/ci-dagster.txt: the Dagster that dagster-job-load.yml loads the generated
+# jobs with, in a virtual environment of its own. forge does not depend on it.
+# Regenerate with scripts/ci/compile_requirements.sh.
+dagster>=1.13

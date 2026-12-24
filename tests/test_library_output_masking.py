@@ -11,6 +11,7 @@ are; only the text that is raised, written or sent is masked.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import stat
@@ -199,25 +200,38 @@ def test_prefect_generic_task_log_line_names_parameters_only():
     assert "Hunter2value9" not in line and HELD not in line and "full" not in line
 
 
-def test_dagster_generic_op_log_line_names_parameters_only():
-    from fluid_build.schedulers.dagster import _generate_single_op
+@pytest.mark.parametrize("params", [_task()["params"], {"dataset_id": "beds", "token": HELD}])
+@pytest.mark.parametrize(
+    ("provider", "config"),
+    [
+        ("aws", {"region": "eu-west-1"}),
+        ("gcp", {"project": "garden-dev", "region": "europe-west1"}),
+        ("snowflake", {"account": "garden", "database": "BEDS", "warehouse": "WH"}),
+    ],
+)
+def test_no_log_call_of_a_dagster_job_holds_a_parameter_value(provider, config, params):
+    """An op that runs reads its values from the file; the run log never gets one."""
+    from fluid_build.schedulers import get_scheduler
 
-    code = _generate_single_op(_task(), "custom", {})
+    tasks = [{**_task(), "params": params}]
+    if provider == "gcp" and "dataset_id" in params:
+        tasks[0]["action"] = "gcp.bigquery.create_dataset"
+    contract = {"id": "garden.beds", "name": "Beds", "orchestration": {"tasks": tasks}}
+    [code] = (
+        get_scheduler("dagster")
+        .generate(contract, provider=provider, provider_config={**config, "allow_unmapped": True})
+        .values()
+    )
 
-    line = _log_text(code)
-    assert "Params" in line
-    assert "api_key" in line and "mode" in line
-    assert "Hunter2value9" not in line and HELD not in line and "full" not in line
-
-
-def test_dagster_bigquery_op_log_line_names_parameters_only():
-    from fluid_build.schedulers.dagster import _generate_bq_op
-
-    code = _generate_bq_op("op_a", "other", {"token": HELD, "dsn": URLED}, "")
-
-    line = _log_text(code)
-    assert "token" in line and "dsn" in line
-    assert HELD not in line and "Hunter2value9" not in line
+    logged = [
+        ast.unparse(node)
+        for node in ast.walk(ast.parse(code))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in ("debug", "info", "warning", "error", "exception")
+    ]
+    assert logged
+    assert not [call for call in logged if HELD in call or "Hunter2value9" in call]
 
 
 # -- audit trail -------------------------------------------------------------------------

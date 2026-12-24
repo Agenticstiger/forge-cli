@@ -78,7 +78,7 @@ def test_a_generated_schedule_needs_its_names(name: str) -> None:
     scheduler = get_scheduler(name)
     project = {"project": "garden-dev", "region": "europe-west1"}
     unnamed = _pipeline("gcp.bigquery.create_dataset", {})
-    with pytest.raises(ValueError, match=r"make-beds .*params\.dataset_id"):
+    with pytest.raises(ValueError, match=r"'make-beds' .*params\.dataset_id"):
         scheduler.generate(unnamed, provider="gcp", provider_config=project)
     complete = _pipeline("gcp.bigquery.create_dataset", {"dataset_id": "garden_beds"})
     with pytest.raises(ValueError, match="GOOGLE_CLOUD_PROJECT"):

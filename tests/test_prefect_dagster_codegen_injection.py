@@ -224,7 +224,8 @@ def test_benign_apostrophe_does_not_break_output(emitter):
         {
             "taskId": "q1",
             "type": "provider_action",
-            "action": "x.athena.execute_query",
+            # The Snowflake job names the parameters of an action it cannot run, never their values.
+            "action": "x.sql.run_query" if emitter == "sf/dagster" else "x.athena.execute_query",
             "params": {
                 "query": BENIGN_APOSTROPHE,
                 "sql": BENIGN_APOSTROPHE,

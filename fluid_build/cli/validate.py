@@ -3127,18 +3127,7 @@ def _check_orchestration_tasks(
     if engine is not None and not isinstance(engine, str):
         return  # the schema's finding; there is no scheduler to ask
     try:
-        from fluid_build.schedulers import get_scheduler
-        from fluid_build.schedulers.airflow.fluid_apply import DEFAULT_ENGINE, has_scheduled_builds
-
-        name = (engine or "").strip()
-        if not name and has_scheduled_builds(dict(contract), maintenance=True):
-            name = DEFAULT_ENGINE
-        scheduler = get_scheduler(name) if name else None
-        messages = scheduler.render_refusals(dict(contract)) if scheduler is not None else []
-        if unscheduled and name != "none":  # ``engine: none`` asks for no schedule
-            from fluid_build.schedulers.synthesis import unscheduled_provider_actions
-
-            messages = [*messages, *unscheduled_provider_actions(dict(contract), name)]
+        messages, actions = _schedule_refusals(dict(contract), engine, bool(tasks), unscheduled)
     except Exception as exc:  # noqa: BLE001 - reported, never swallowed
         validation_result.add_error(
             f"Orchestration task check could not run ({type(exc).__name__}); "
@@ -3154,6 +3143,40 @@ def _check_orchestration_tasks(
         warnings=messages,
         anchor="orchestration",
     )
+    _add_findings(
+        validation_result,
+        contract,
+        "contract_unscheduled_provider_action",
+        warnings=actions,
+        anchor="orchestration",
+    )
+
+
+def _schedule_refusals(
+    contract: Dict[str, Any], engine: Optional[str], has_tasks: bool, unscheduled: bool
+) -> Tuple[List[str], List[str]]:
+    """What the scheduler ``generate schedule`` would pick refuses of ``contract``: its tasks and
+    builds, and, with ``unscheduled``, the ``providerActions`` no schedule holds."""
+    from fluid_build.cli._schedule_target import with_schedule_provider
+    from fluid_build.schedulers import get_scheduler
+    from fluid_build.schedulers.airflow.fluid_apply import DEFAULT_ENGINE, has_scheduled_builds
+    from fluid_build.schedulers.synthesis import unscheduled_provider_actions
+
+    name = (engine or "").strip()
+    if not name and has_scheduled_builds(contract, maintenance=True):
+        name = DEFAULT_ENGINE
+    scheduler = get_scheduler(name) if name else None
+    refused: List[str] = []
+    if scheduler is not None:
+        try:  # only tasks run on a cloud: without them there is none to read
+            refused = scheduler.render_refusals(
+                with_schedule_provider(contract, strict=False) if has_tasks else contract
+            )
+        except ValueError as exc:  # bound to two clouds: refused by name
+            refused = [f"orchestration.tasks: {exc}"]
+    # ``engine: none`` asks for no schedule.
+    asks = unscheduled and name != "none"
+    return refused, unscheduled_provider_actions(contract, name) if asks else []
 
 
 def _check_maintenance_plugins(

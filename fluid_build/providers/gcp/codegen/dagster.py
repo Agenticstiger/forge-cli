@@ -29,6 +29,7 @@ from graphlib import CycleError, TopologicalSorter
 from typing import Any, Dict, List, Optional, Tuple
 
 from fluid_build.providers.common.codegen_utils import (
+    BUILTINS_READ,
     TASK_EDGE_KEYS,
     convert_schedule_to_cron,
     escape_for_docstring,
@@ -37,6 +38,7 @@ from fluid_build.providers.common.codegen_utils import (
     require_gcp_name,
     task_identifier,
     task_upstream_ids,
+    unique_job_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -44,27 +46,30 @@ logger = logging.getLogger(__name__)
 # Module-level names the generated pipeline binds itself. An op name must not
 # collide with any of them: a taskId of ``bigquery_client`` would rebind the
 # resource the ops resolve, and the failure would only surface at run time.
-_EMITTED_MODULE_NAMES = frozenset(
-    {
-        "op",
-        "job",
-        "resource",
-        "In",
-        "Nothing",
-        "ScheduleDefinition",
-        "bigquery",
-        "storage",
-        "pubsub_v1",
-        "gcp_exceptions",
-        "json",
-        "logging",
-        "logger",
-        "gcp_project",
-        "gcp_region",
-        "bigquery_client",
-        "gcs_client",
-        "pubsub_client",
-    }
+_EMITTED_MODULE_NAMES = (
+    frozenset(
+        {
+            "op",
+            "job",
+            "resource",
+            "In",
+            "Nothing",
+            "ScheduleDefinition",
+            "bigquery",
+            "storage",
+            "pubsub_v1",
+            "gcp_exceptions",
+            "json",
+            "logging",
+            "logger",
+            "gcp_project",
+            "gcp_region",
+            "bigquery_client",
+            "gcs_client",
+            "pubsub_client",
+        }
+    )
+    | BUILTINS_READ
 )
 
 # Fallback when a schedule is neither a cron expression nor a known keyword.
@@ -138,7 +143,7 @@ def generate_dagster_pipeline(contract: Dict[str, Any], project: str, region: st
 
 def _reserved_names(contract_id: str) -> Tuple[str, ...]:
     """Module-level names derived from the contract id that ops must not take."""
-    job_name = task_identifier(contract_id)
+    job_name = unique_job_name(contract_id, _EMITTED_MODULE_NAMES)
     return (job_name, f"{job_name}_schedule")
 
 
@@ -481,6 +486,13 @@ def _generate_single_op(
         return prefix + _generate_generic_op(op_name, action, params, ins_items)
 
 
+def _location(params: Dict[str, Any]) -> str:
+    """Where a dataset or a bucket is made: the task's own ``location``, else the job's region. It
+    was the ``US`` multi-region, wherever the contract keeps its data."""
+    location = params.get("location")
+    return py_str_literal(location) if location else "context.resources.gcp_region"
+
+
 def _generate_bigquery_op(
     op_name: str,
     operation: str,
@@ -496,7 +508,6 @@ def _generate_bigquery_op(
 
     if operation == "create_dataset":
         dataset_id = params["dataset_id"]
-        location = params.get("location", "US")
         # The dataset reference is built by concatenation rather than a
         # generated f-string: repr() escapes quotes but NOT braces, so a ``{``
         # in dataset_id would survive into an f-string as a live expression
@@ -509,12 +520,12 @@ def _generate_bigquery_op(
         # log via ``context.log.exception``, which reports the real exception
         # *and* its traceback; the ``f"...{{e}}"`` they used to carry rendered
         # as the literal text ``{e}`` and reported neither.
-        return f'''@op({ins_def}required_resource_keys={{"bigquery_client", "gcp_project"}})
+        return f'''@op({ins_def}required_resource_keys={{"bigquery_client", "gcp_project", "gcp_region"}})
 def {op_name}(context):
     """Create BigQuery dataset: {escape_for_docstring(dataset_id)}"""
     client = context.resources.bigquery_client
     dataset = bigquery.Dataset(context.resources.gcp_project + "." + {py_str_literal(dataset_id)})
-    dataset.location = {py_str_literal(location)}
+    dataset.location = {_location(params)}
 
     try:
         dataset = client.create_dataset(dataset, exists_ok=True)
@@ -566,14 +577,13 @@ def _generate_gcs_op(
 
     if operation == "create_bucket" or operation == "ensure_bucket":
         bucket_name = params["bucket"]
-        location = params.get("location", "US")
 
-        return f'''@op({ins_def}required_resource_keys={{"gcs_client"}})
+        return f'''@op({ins_def}required_resource_keys={{"gcs_client", "gcp_region"}})
 def {op_name}(context):
     """Create GCS bucket: {escape_for_docstring(bucket_name)}"""
     client = context.resources.gcs_client
     bucket = client.bucket({py_str_literal(bucket_name)})
-    bucket.location = {py_str_literal(location)}
+    bucket.location = {_location(params)}
 
     try:
         if not bucket.exists():
@@ -651,7 +661,8 @@ def {op_name}(context):
     """Generic op: {escape_for_docstring(action)}"""
     context.log.info({action_log})
     params = json.loads({json_literal(params)})
-    context.log.info("Params: " + repr(params))
+    # The run log names the parameters and never prints their values.
+    context.log.info("Params: " + ", ".join(sorted(map(str, params))))
     return True'''
 
 
@@ -700,10 +711,10 @@ def _generate_job(
     # Convert cron to Dagster schedule
     cron_schedule = _cron_for_schedule(schedule)
 
-    # task_identifier, not the local _sanitize_name below: the latter is a
-    # weaker fork with no keyword guard and no empty-string guard, so a
-    # contract id of ``class`` or ``""`` emitted ``def class():`` / ``def ():``.
-    job_name = task_identifier(contract_id)
+    # Not the local _sanitize_name below, a weaker fork with no keyword guard and no
+    # empty-string guard: a contract id of ``class`` or ``""`` emitted ``def class():`` /
+    # ``def ():``. The same call names the job in _reserved_names, so no op can take it.
+    job_name = unique_job_name(contract_id, _EMITTED_MODULE_NAMES)
 
     # The tag value, the cron string and the timezone are all spliced into
     # calls at MODULE scope, which Dagster evaluates on plain import — a quote
