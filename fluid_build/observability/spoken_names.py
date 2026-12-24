@@ -18,6 +18,7 @@ stands for one (``<your-key>``, ``${API_KEY}``), an algorithm, a date and a key'
 
 from __future__ import annotations
 
+import functools
 import re
 from typing import Dict, Tuple
 
@@ -87,9 +88,15 @@ def _value(least: int) -> str:
     )
 
 
+@functools.lru_cache(maxsize=None)
+def compiled(pattern: str) -> "re.Pattern[str]":
+    """``pattern`` at its first use. Every command loads this module, and most need none of them."""
+    return re.compile(pattern)
+
+
 #: What a layer has masked already. The rule for ``Bearer <value>`` would take the name before it.
 _MASKED = r"[\"'`]?(?:\*{3}REDACTED|\[REDACTED|<redacted>)"
-_NAMED = re.compile(
+_NAMED = (
     _START
     + r"(?:(?P<scheme>"
     + _WORDS_BEFORE
@@ -109,7 +116,7 @@ _NAMED = re.compile(
     + r"))"
 )
 #: A list of them, which the redactor reads up to its first comma: masked as one.
-_LISTED = re.compile(
+_LISTED = (
     _START
     + r"(?P<name>"
     + _WORDS_BEFORE
@@ -122,7 +129,7 @@ _LISTED = re.compile(
     + r")\[(?=[^\[\]]{0,1024}\d)(?=[^\[\]]{0,1024}?[^\s,\[\]]{8})[^\[\]]{8,1024}\]"
 )
 #: A run longer than the 256 characters that the redactor reads of a value with no quotes.
-_LONG = re.compile(
+_LONG = (
     _START
     + r"(?P<name>"
     + _SCHEME_NAME
@@ -133,7 +140,7 @@ _LONG = re.compile(
     + r")(?=[^\s\"'`]{0,256}\d)[^\s\"'`]{200,}"
 )
 #: ``Invalid bearer token 7f3a...``: with no sign, only what is long and holds letters and digits.
-_UNSIGNED = re.compile(
+_UNSIGNED = (
     _START
     + r"(?P<name>(?i:bearer)\s{1,8}"
     + KIND
@@ -166,11 +173,13 @@ def join_spoken_names(text: str, mark: str) -> Tuple[str, Dict[int, str]]:
         quote = match["sign"][0] if match["sign"][0] in "\"'" else ""
         return f"{joined(match['name'])}{match['sign']}{quote}{mark}{quote}"
 
-    text = _LISTED.sub(listed, text)
-    text = _LONG.sub(listed, text)
-    text = _NAMED.sub(lambda match: joined(match["scheme"] or match["key"]), text)
+    text = compiled(_LISTED).sub(listed, text)
+    text = compiled(_LONG).sub(listed, text)
+    text = compiled(_NAMED).sub(lambda match: joined(match["scheme"] or match["key"]), text)
     if schemes:
-        text = _UNSIGNED.sub(lambda match: joined(match["name"]) + match["gap"] + mark, text)
+        text = compiled(_UNSIGNED).sub(
+            lambda match: joined(match["name"]) + match["gap"] + mark, text
+        )
     return text, names
 
 
@@ -182,14 +191,17 @@ def give_spoken_names_back(text: str, names: Dict[int, str]) -> str:
     return _JOINED_RE.sub(lambda match: names.get(int(match[1]), match[0]), text)
 
 
-_BEFORE_AN_ARGUMENT = re.compile(
+_BEFORE_AN_ARGUMENT = (
     r"(?:" + _SCHEME_NAME + r"|" + _KEY_NAME + r")(?:" + _SIGN + r"|\s{1,8})[^%\r\n]{0,64}%"
 )
 
 
 def names_an_argument(template: str) -> bool:
     """Whether a log template holds such a name before a placeholder (``API key: %s``)."""
-    return _BEFORE_AN_ARGUMENT.search(template) is not None
+    lowered = template.lower()
+    if not any(word in lowered for word in ("key", "token", "bearer", "basic")):
+        return False
+    return compiled(_BEFORE_AN_ARGUMENT).search(template) is not None
 
 
 __all__ = [
@@ -199,6 +211,7 @@ __all__ = [
     "NO_VALUE",
     "STANDS_FOR_ONE",
     "WORD_THAT_GOES_ON",
+    "compiled",
     "give_spoken_names_back",
     "join_spoken_names",
     "names_an_argument",
