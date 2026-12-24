@@ -1178,7 +1178,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev,postgres]"
-      - name: Run the role check, the catalog read and the literal read-back against Postgres 17
+      - name: Run the live tests of the output port and the literal read-back against Postgres 17
         env:
           FLUID_TEST_POSTGRES_DSN: postgresql://postgres:fluid-ci-only@127.0.0.1:55433/postgres  # pragma: allowlist secret
           # A live module fails instead of skipping here (tests/output_ports/_live_postgres.py).
@@ -1187,6 +1187,7 @@ jobs:
           python -m pytest -v -p no:randomly -m integration
           tests/output_ports/test_postgres_role_check_live.py
           tests/output_ports/test_postgres_catalog_types_live.py
+          tests/output_ports/test_postgres_side_by_side_live.py
           tests/providers/test_sql_literal_postgres_live.py
 
   # ──────────────────────────────────────────────────────────────
@@ -1483,6 +1484,7 @@ jobs:
             tests/output_ports/test_query_compiler.py \
             tests/output_ports/test_query_rls.py \
             tests/output_ports/test_quickstart_golden_path.py \
+            tests/output_ports/test_reserved_column_names.py \
             tests/output_ports/test_restricted_columns_projection.py \
             tests/output_ports/test_restrictions_of_every_access.py \
             tests/output_ports/test_rls_real_engine_duckdb.py \

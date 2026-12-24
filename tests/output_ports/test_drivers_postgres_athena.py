@@ -132,7 +132,7 @@ def test_postgres_execute_rewrites_named_placeholders_to_psycopg_form():
     fake_cursor.fetchall.return_value = [("C1",)]
     fake_conn.cursor.return_value = fake_cursor
     fake_conn.closed = False
-    driver._connection = fake_conn
+    driver._get_connection = lambda: fake_conn
 
     sql_in = 'SELECT customer_id FROM "public"."users" WHERE segment = :p_0'
     result = driver.execute(sql=sql_in, params=("smb",))
@@ -157,7 +157,7 @@ def test_postgres_a_literal_percent_survives_pyformat_binding():
     fake_cursor.fetchall.return_value = []
     fake_conn.cursor.return_value = fake_cursor
     fake_conn.closed = False
-    driver._connection = fake_conn
+    driver._get_connection = lambda: fake_conn
 
     sql = "SELECT count(*) FROM t WHERE (region LIKE 'EU%') AND (segment = :p_0)"
     driver.execute(sql=sql, params=("smb",))
@@ -174,7 +174,8 @@ def test_postgres_close_is_idempotent():
     driver = PostgresDriver(expose=_pg_expose(), contract={})
     fake_conn = MagicMock()
     fake_conn.closed = False
-    driver._connection = fake_conn
+    driver._get_connection = lambda: fake_conn
+    driver.execute(sql="SELECT 1")
     driver.close()
     driver.close()  # second call must not raise
     fake_conn.close.assert_called_once()
@@ -284,7 +285,7 @@ def test_postgres_runs_each_request_in_a_read_only_transaction_it_rolls_back():
     fake_conn.transaction.return_value = transaction
     fake_conn.cursor.return_value = fake_cursor
     fake_conn.closed = False
-    driver._connection = fake_conn
+    driver._get_connection = lambda: fake_conn
 
     driver.execute(sql="SELECT id FROM t", params=(), timeout_seconds=2)
 
@@ -338,9 +339,9 @@ def test_postgres_refuses_to_serve_row_filters_as_a_privileged_role(monkeypatch,
 
     driver, connection = _connecting(monkeypatch, role_row, filtered=True)
     with pytest.raises(RowFilterUnavailable, match=named):
-        driver._get_connection()
+        driver.execute(sql="SELECT 1")
     connection.close.assert_called_once()
-    assert driver._connection is None
+    assert driver._connections.open == 0
 
 
 def test_postgres_refuses_a_privileged_role_when_an_as_of_target_has_row_filters(monkeypatch):
@@ -358,8 +359,8 @@ def test_postgres_refuses_a_privileged_role_when_an_as_of_target_has_row_filters
     }
     driver.contract = {"exposes": [driver.expose, target]}
     with pytest.raises(RowFilterUnavailable, match="pg_read_all_data"):
-        driver._get_connection()
-    assert driver._connection is None
+        driver.execute(sql="SELECT 1")
+    assert driver._connections.open == 0
 
 
 @pytest.mark.parametrize(
@@ -463,9 +464,9 @@ def test_postgres_checks_the_role_again_after_a_check_that_failed(monkeypatch):
     }
     driver = PostgresDriver(expose=expose, contract={})
     with pytest.raises(RuntimeError, match="statement timeout"):
-        driver._get_connection()
-    assert driver._connection is None
+        driver.execute(sql="SELECT 1")
+    assert driver._connections.open == 0
     with pytest.raises(RowFilterUnavailable, match="superuser"):
-        driver._get_connection()
-    assert driver._connection is None
+        driver.execute(sql="SELECT 1")
+    assert driver._connections.open == 0
     assert len(connections) == 2 and all(c.close.called for c in connections)

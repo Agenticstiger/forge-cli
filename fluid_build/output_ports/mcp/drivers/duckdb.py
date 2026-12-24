@@ -217,8 +217,14 @@ class DuckDBDriver(EngineDriver):
     # ------------------------------------------------------------------
 
     def _get_connection(self) -> Any:
-        if self._connection is not None:
+        """The one connection, opened and configured by the first call: DuckDB refuses a file
+        that is open in this process with another configuration."""
+        with self._opening:
+            if self._connection is None:
+                self._connection = self._connect()
             return self._connection
+
+    def _connect(self) -> Any:
         try:
             import duckdb  # type: ignore[import-not-found]  # noqa: F401
         except ImportError as exc:  # pragma: no cover - depends on optional dep
@@ -247,7 +253,6 @@ class DuckDBDriver(EngineDriver):
             if driver._path is None or target_id in self._related_refused:
                 continue
             self._view_related(connection, target_id, driver)
-        self._connection = connection
         return connection
 
     def _view_related(self, connection: Any, target_id: str, driver: "DuckDBDriver") -> None:
@@ -266,8 +271,12 @@ class DuckDBDriver(EngineDriver):
         contract). Building one validates its binding and ``--readable-paths``; one that
         fails, lives in another database, or names a table another file already holds is
         left out and refused with a reason by :meth:`related_table_reference`."""
-        if self._related is not None:
+        with self._opening:
+            if self._related is None:
+                self._related = self._find_related_drivers()
             return self._related
+
+    def _find_related_drivers(self) -> Dict[str, "DuckDBDriver"]:
         found: Dict[str, "DuckDBDriver"] = {}
         own_id = self.expose.get("exposeId")
         semantics = self.expose.get("semantics")
@@ -313,7 +322,6 @@ class DuckDBDriver(EngineDriver):
                 )
             if target_id in self._related_refused:
                 del found[target_id]
-        self._related = found
         return found
 
     def related_table_reference(self, target: Mapping[str, Any]) -> str:
@@ -339,10 +347,11 @@ class DuckDBDriver(EngineDriver):
         refused = self._related_refused.get(target_id)
         if refused:
             raise UnsupportedBindingError(refused)
-        if driver is not self and target_id in self._related_unviewed:
-            self._view_related(connection, target_id, driver)
-            if target_id in self._related_unviewed:
-                raise UnsupportedBindingError(self._related_unviewed[target_id])
+        with self._opening:
+            if driver is not self and target_id in self._related_unviewed:
+                self._view_related(connection, target_id, driver)
+                if target_id in self._related_unviewed:
+                    raise UnsupportedBindingError(self._related_unviewed[target_id])
         return driver._table
 
     def _configure_connection(self, connection: Any) -> None:

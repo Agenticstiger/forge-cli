@@ -196,8 +196,12 @@ class SnowflakeDriver(EngineDriver):
     # ------------------------------------------------------------------
 
     def _get_connection(self):
-        if self._connection is not None:
+        with self._opening:
+            if self._connection is None:
+                self._connection = self._connect()
             return self._connection
+
+    def _connect(self):
         try:
             import snowflake.connector  # type: ignore[import-not-found]
         except ImportError as exc:  # pragma: no cover
@@ -234,12 +238,10 @@ class SnowflakeDriver(EngineDriver):
         kwargs.update(connector_arguments())
         # Drop None-valued kwargs so the connector applies its own defaults.
         kwargs = {k: v for k, v in kwargs.items() if v is not None}
-        connection = snowflake.connector.connect(**kwargs)
-        self._connection = connection
-        return connection
+        return snowflake.connector.connect(**kwargs)
 
     def _connection_identity(self) -> Optional[Tuple[Any, ...]]:
-        # Exactly what _get_connection connects with: the account, user, warehouse and role
+        # Exactly what _connect connects with: the account, user, warehouse and role
         # of the environment, the database and schema of the binding, and how it signs in.
         # A table of another database or schema is not read as the same session reads its own.
         return (

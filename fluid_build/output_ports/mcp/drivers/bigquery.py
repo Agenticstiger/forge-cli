@@ -178,11 +178,10 @@ class BigQueryDriver(EngineDriver):
         return ("bigquery", self._project)
 
     def _get_client(self, bigquery_module):
-        if self._client is not None:
+        with self._opening:
+            if self._client is None:
+                self._client = bigquery_module.Client(project=self._project)
             return self._client
-        client = bigquery_module.Client(project=self._project)
-        self._client = client
-        return client
 
 
 def _bq_param_type(value: Any) -> str:
