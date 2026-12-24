@@ -31,7 +31,9 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
+
+from fluid_build._gcp_project import TOFU_PROJECT_ENV
 
 from .._credentials import register_engine_introspector
 
@@ -68,10 +70,59 @@ def undo_bridge_writes() -> None:
 
 
 def set_until_the_next_build(name: str, value: str) -> None:
-    """Set ``name`` for this build, unless the operator did."""
-    if name not in os.environ:
-        _BRIDGE_WRITES[name] = (None, value)
+    """Set ``name`` for this build, unless the operator did. A blank value is none."""
+    before = os.environ.get(name)
+    if not (before or "").strip():
+        _BRIDGE_WRITES[name] = (before, value)
         os.environ[name] = value
+
+
+def operator_set(section: str, pipeline_name: str, *fields: str) -> bool:
+    """Whether dlt already finds one of ``fields`` of the destination ``section``, in a variable of
+    its own or in its TOML files. Asked before the bridge writes any. A bare ``PROJECT_ID`` is no
+    name of dlt's alone, so it does not count."""
+    for field in fields:
+        path = field.upper().replace(".", "__")
+        for head in (f"DESTINATION__{section.upper()}__", "DESTINATION__"):
+            for prefix in (f"{pipeline_name.upper()}__", ""):
+                if os.environ.get(f"{prefix}{head}{path}", "").strip():
+                    return True
+    try:
+        import dlt
+
+        return any(
+            source.get(f"{prefix}destination.{section}.{field}")
+            for field in fields
+            for prefix in (f"{pipeline_name}.", "")
+            for source in (dlt.config, dlt.secrets)
+        )
+    except Exception as exc:  # noqa: BLE001 - no such lookup in this dlt: its variables counted
+        LOG.debug("dlt settings not read for %r: %s", section, type(exc).__name__)
+        return False
+
+
+#: Read after OpenTofu's variables, as before for a ``bigquery`` platform.
+_OLDER_PROJECT_ENV = ("GCP_PROJECT", "BIGQUERY_PROJECT", "PROJECT_ID")
+
+
+def bigquery_project(binding: Mapping[str, Any]) -> Optional[str]:
+    """The project dlt writes to for ``binding``: its own when it is on Google Cloud, else the
+    environment's. Never the one the credentials belong to."""
+    from fluid_build.iac.provider_match import is_cloud
+
+    location = binding.get("location") if is_cloud(binding, "gcp") else None
+    named = location.get("project") if isinstance(location, Mapping) else None
+    names = (*TOFU_PROJECT_ENV, *_OLDER_PROJECT_ENV)
+    return str(named or next((os.environ[n] for n in names if os.environ.get(n)), "")) or None
+
+
+def no_bigquery_project(name: str) -> str:
+    """Why a build into the BigQuery destination ``name`` stops when nothing names the project."""
+    return (
+        f"nothing names the project for dlt's destination {name!r}. Set binding.location.project "
+        f"or one of {', '.join((*TOFU_PROJECT_ENV, *_OLDER_PROJECT_ENV))}. The project of your "
+        "credentials is not used"
+    )
 
 
 # FLUID-canonical → dlt-SDK-canonical field-name aliases. Only listed when
