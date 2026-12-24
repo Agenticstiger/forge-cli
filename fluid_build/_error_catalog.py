@@ -1238,6 +1238,13 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "bucket_is_an_address": (
+        [
+            "Write the name of the bucket alone in binding.location.bucket (lake, not s3://lake "
+            + "and not lake/), and a folder in binding.location.path",
+        ],
+        "validate",
+    ),
     "data_profile_binding_refused": (
         [
             "A kind data_profile expose stores JSON profile states, never rows: bind it to "
@@ -2091,6 +2098,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_bucket_is_an_address": (
+        [
+            "Write the name of the bucket alone in binding.location.bucket (lake, not s3://lake "
+            + "and not lake/), and a folder in binding.location.path",
+        ],
+        "validate",
+    ),
     "contract_iceberg_binding": (
         [
             "Fix the Iceberg binding field the message names: a catalog kind FLUID knows, "
@@ -2483,6 +2497,10 @@ _EXAMPLES: Dict[str, str] = {
     "contract_dbt_runtime_platform": (
         "# builds[]\n- id: orders_model\n  pattern: hybrid-reference\n  engine: dbt\n"
         "  outputs: [orders]\n  execution:\n    runtime:\n      platform: databricks\n"
+    ),
+    "contract_bucket_is_an_address": (
+        "# exposes[].binding\nplatform: aws\nformat: parquet\nlocation:\n"
+        "  bucket: lake  # not s3://lake/orders\n  path: orders/\n"
     ),
     "contract_iceberg_binding": _VERBOSE,
     "contract_gcp_binding": (
