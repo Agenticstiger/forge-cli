@@ -342,15 +342,15 @@ def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
         "connector.class": connector_class,
         "tasks.max": str(kc_props.get("tasks_max", 1)),
     }
-    connector_name_for_topic = (
-        kc_props.get("connector_name") or f"forge-{ctx.product_id.replace('.', '-')}"
-    )
+    from fluid_build.util.connector_names import kafka_connect_names
+
+    connector_name = kafka_connect_names(kc_props, ctx.product_id, has_sink=False).source
     try:
         if is_debezium:
             source_config = _debezium_config(
                 ctx.source.connection.raw,
                 ctx.source.kind,
-                topic_prefix=kc_props.get("topic_prefix") or connector_name_for_topic,
+                topic_prefix=kc_props.get("topic_prefix") or connector_name,
                 streams=list(ctx.source.streams or []),
             )
         else:
@@ -364,7 +364,7 @@ def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
         # is a valid Kafka name.
         base_config.setdefault(
             "topic.prefix",
-            (kc_props.get("topic_prefix") or connector_name_for_topic).replace("-", "_") + "_",
+            (kc_props.get("topic_prefix") or connector_name).replace("-", "_") + "_",
         )
         if ctx.source.streams:
             base_config["table.whitelist"] = ",".join(ctx.source.streams)
@@ -396,7 +396,7 @@ def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
     # target — GATED to the Iceberg path so non-Iceberg runners keep their
     # connector-named side table (back-compat). v1 emits these keys as advisory
     # only; nothing provisions the side table yet (RFC §6.7 / spike §14).
-    late_arrival_target = connector_name_for_topic
+    late_arrival_target = connector_name
     if str(ctx.sink.format or "").lower() == "iceberg":
         _ib = _find_iceberg_expose_binding(ctx.contract, build) or {}
         from ...providers._iceberg_catalog import iceberg_namespace
@@ -487,7 +487,7 @@ def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
     except ValueError as exc:
         return _failed(ctx, started_at, t_start, str(exc))
 
-    connector_name = kc_props.get("connector_name") or f"forge-{ctx.product_id.replace('.', '-')}"
+    names = kafka_connect_names(kc_props, ctx.product_id, has_sink=bool(sink_config))
     client = KafkaConnectRestClient(server_url)
     try:
         existing = client.get_connector(connector_name)
@@ -498,7 +498,7 @@ def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
 
         sink_name = None
         if sink_config:
-            sink_name = kc_props.get("sink_connector_name") or f"{connector_name}-sink"
+            sink_name = str(names.sink)
             existing_sink = client.get_connector(sink_name)
             if existing_sink is None:
                 client.create_connector(sink_name, sink_config)

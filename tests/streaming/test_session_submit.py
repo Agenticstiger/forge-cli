@@ -1142,15 +1142,121 @@ def test_a_first_apply_that_finds_an_ended_job_of_the_build_warns_and_goes_on(
     assert "savepoint directory" in out and "machine that took it" in out
 
 
-def test_no_warning_without_an_ended_job_or_when_this_machine_has_a_record(
-    session, gateway, tmp_path, capsys
-):
+def _said(capsys):
+    captured = capsys.readouterr()
+    return " ".join((captured.out + captured.err).split())
+
+
+def test_a_first_apply_says_nothing(session, gateway, tmp_path, capsys):
     _apply(session, tmp_path)
-    assert "WITHOUT" not in capsys.readouterr().out
+    assert "WITHOUT" not in _said(capsys)
+
+
+@pytest.mark.parametrize("status", ["FAILED", "CANCELED"])
+def test_a_job_that_failed_is_named_with_what_is_lost(session, gateway, tmp_path, capsys, status):
+    """This machine has an ordinary record of it, and that used to silence the warning."""
+    (first,) = _apply(session, tmp_path)
+    capsys.readouterr()
     for job in gateway.jobs:
-        job["status"] = "CANCELED"
-    _apply(session, tmp_path)  # an ended job, but this machine's own record is there
-    assert "WITHOUT" not in (lambda c: c.out + c.err)(capsys.readouterr())
+        job["status"] = status
+    (second,) = _apply(session, tmp_path)
+    assert second["status"] == "running" and _restored(gateway) == {}
+    said = _said(capsys)
+    assert f"job {first['jobId']} ended ({status}), and a new job starts WITHOUT its state" in said
+    assert "joins, aggregates and windows start empty" in said
+    # Only what Flink can still have, and only if the cluster was told to keep it.
+    assert "If the cluster keeps checkpoints" in said and "default keeps none" in said
+    assert "session/ingest-orders/submit.sql" in said
+    assert "execution.state-recovery.path on Flink 1.20" in said
+
+
+def test_a_job_that_finished_is_promised_no_checkpoint(session, gateway, tmp_path, capsys):
+    _apply(session, tmp_path)
+    capsys.readouterr()
+    for job in gateway.jobs:
+        job["status"] = "FINISHED"
+    _apply(session, tmp_path)
+    said = _said(capsys)
+    assert "ended (FINISHED)" in said and "keeps no checkpoint of a job that finished" in said
+    assert "a savepoint taken when it was stopped by hand" in said
+    assert "externalized-checkpoint-retention" not in said
+
+
+def test_a_job_that_vanished_is_said_too(session, gateway, tmp_path, capsys):
+    """A cluster that was restarted lists no job at all."""
+    (first,) = _apply(session, tmp_path)
+    capsys.readouterr()
+    gateway.jobs.clear()
+    _apply(session, tmp_path)
+    said = _said(capsys)
+    assert f"job {first['jobId']} is not on the cluster any more" in said
+    assert "WITHOUT its state" in said
+
+
+@pytest.mark.parametrize(
+    "mode, where",
+    [
+        (None, "reads on from the offsets the consumer group 'nested-orders' last committed"),
+        ("group-offsets", "reads on from the offsets the consumer group"),
+        ("earliest-offset", "are written a second time"),
+    ],
+)
+def test_the_warning_names_where_the_source_starts(session, gateway, tmp_path, capsys, mode, where):
+    source = session["builds"][0]["properties"]["parameters"]["flink"]["source"]
+    source.pop("startupMode", None)
+    source["groupId"] = "nested-orders"
+    if mode:
+        source["startupMode"] = mode
+    _apply(session, tmp_path)
+    capsys.readouterr()
+    gateway.jobs.clear()
+    _apply(session, tmp_path)
+    assert where in _said(capsys)
+
+
+def test_offsets_that_are_gone_are_said_to_start_over(session, gateway, tmp_path, capsys):
+    """The job reads such a partition from the beginning (properties.auto.offset.reset)."""
+    source = session["builds"][0]["properties"]["parameters"]["flink"]["source"]
+    source.pop("startupMode", None)
+    _apply(session, tmp_path)
+    gateway.jobs.clear()
+    capsys.readouterr()
+    _apply(session, tmp_path)
+    assert "with none, or none any more, it reads from the beginning" in _said(capsys)
+
+
+def test_the_job_named_is_the_last_one_that_ran(session, gateway, tmp_path, capsys):
+    """Not the recorded one, when a later job of the build ran without a record here."""
+    (first,) = _apply(session, tmp_path)
+    for job in gateway.jobs:
+        job["status"] = "FINISHED"
+    _ended_job(session, gateway, "FAILED")["start"] = "2026-12-10"
+    capsys.readouterr()
+    _apply(session, tmp_path)
+    said = _said(capsys)
+    assert f"job {'e' * 32} ended (FAILED)" in said and f"under {'e' * 32}" in said
+    assert first["jobId"] not in said
+
+
+@pytest.mark.parametrize("group", ["orders[/x]", "team[blue]"])
+def test_a_group_id_is_shown_as_it_is_written(session, gateway, tmp_path, capsys, group):
+    source = session["builds"][0]["properties"]["parameters"]["flink"]["source"]
+    source["groupId"] = group
+    source.pop("startupMode", None)
+    _apply(session, tmp_path)
+    gateway.jobs.clear()
+    capsys.readouterr()
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running" and f"'{group}'" in _said(capsys)
+
+
+def test_an_upgrade_that_restores_says_nothing(session, gateway, tmp_path, capsys):
+    _apply(session, tmp_path)
+    flink = session["builds"][0]["properties"]["parameters"]["flink"]
+    flink["session"]["parallelism"] = 3
+    capsys.readouterr()
+    _apply(session, tmp_path)
+    assert _restored(gateway) != {} and "WITHOUT" not in _said(capsys)
 
 
 def test_the_apply_lock_outlasts_a_stop_and_the_wait_for_its_result(

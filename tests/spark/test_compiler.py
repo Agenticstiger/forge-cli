@@ -3,6 +3,7 @@
 
 """The job config a Spark build compiles to: deterministic, checked, credential-free."""
 
+import copy
 import json
 
 import pytest
@@ -10,6 +11,7 @@ import sqlglot
 from sqlglot.errors import ErrorLevel
 
 from fluid_build._errors import FluidUserError
+from fluid_build.iac.column_types import KEPT_AS_TEXT
 from fluid_build.providers.aws.util.warehouse import get_iceberg_warehouse
 from fluid_build.secrets.policy import ALLOWLIST_ENV as SECRET_REF_ALLOWLIST_ENV
 from fluid_build.spark.compiler import (
@@ -19,13 +21,14 @@ from fluid_build.spark.compiler import (
     TARGET_ALLOWLIST_ENV,
     compile_job_config,
     spark_builds,
+    text_column_warnings,
     validation_errors,
     validation_warnings,
 )
 from fluid_build.spark.policy import SparkPolicyError
 from fluid_build.streaming.policy import HOST_ALLOWLIST_ENV
 
-from .conftest import BROKERS, MASK_KEY_ARN
+from .conftest import BROKERS, CONTRACT, MASK_KEY_ARN
 
 
 def job(contract, build=None, **kw):
@@ -584,3 +587,96 @@ def test_an_msk_cluster_the_operator_has_not_listed_is_refused(contract, monkeyp
     monkeypatch.delenv(TARGET_ALLOWLIST_ENV, raising=False)
     with pytest.raises(SparkPolicyError, match="MSK cluster"):
         job(contract)
+
+
+# --------------------------------------------------------------------------- columns kept as text
+
+
+def _with_payload(contract, type_, *, stream="json", **column):
+    """The example with one more column, in the records and in the table."""
+    payload = {"name": "payload", "type": type_, **column}
+    records = contract["builds"][0]["properties"]["stream"]
+    records["schema"] = [*records["schema"], {**payload, "type": stream}]
+    exposed = contract["exposes"][0]["contract"]
+    exposed["schema"] = [*exposed["schema"], payload]
+    return contract
+
+
+def test_a_json_column_is_a_string(contract):
+    config = job(_with_payload(contract, "json")).config
+    assert config["source"]["value"]["schema"].endswith("`payload` STRING")
+    assert "`src`.`payload` AS `payload`" in config["sql"]["select"]
+    as_string = copy.deepcopy(CONTRACT)
+    assert job(_with_payload(as_string, "string", stream="string")).config == config
+
+
+@pytest.mark.parametrize("type_", [*sorted(KEPT_AS_TEXT), "time(6)", "JSON"])
+def test_every_kind_glue_stores_as_text_compiles(contract, type_):
+    from fluid_build.iac.providers.aws import _hive_type
+
+    assert _hive_type(type_) == "string"
+    schema = [*contract["exposes"][0]["contract"]["schema"], {"name": "payload", "type": type_}]
+    contract["exposes"][0]["contract"]["schema"] = schema
+    build = contract["builds"][0]
+    build["properties"] = {
+        "sql": "SELECT 1",
+        "parameters": {"spark": {"runtime": "emr-serverless", "mode": "batch"}},
+    }
+    select = job(contract, contract_sql_gate=False).config["sql"]["select"]
+    assert "`payload`" in select
+
+
+def test_a_json_field_inside_a_struct_is_refused_as_glue_refuses_it(contract):
+    fields = [{"name": "raw", "type": "json"}]
+    with pytest.raises(ValueError, match="unsupported streaming type 'json'"):
+        job(_with_payload(contract, "struct", stream="struct", fields=fields))
+
+
+def test_a_json_field_of_an_avro_record_is_refused(contract):
+    _with_payload(contract, "json")
+    contract["builds"][0]["properties"]["stream"].update(
+        format="avro-confluent",
+        registry={"kind": "confluent", "url": "https://registry.example.internal"},
+    )
+    with pytest.raises(ValueError, match="unsupported streaming type 'json'"):
+        job(contract)
+
+
+def test_a_bignumeric_field_of_the_records_is_refused(contract):
+    """Read as text, Spark rounds a number with a fraction to a double first."""
+    with pytest.raises(ValueError, match="unsupported streaming type 'bignumeric'"):
+        job(_with_payload(contract, "bignumeric", stream="bignumeric"))
+
+
+def test_a_bignumeric_column_takes_a_string_field(contract):
+    config = job(_with_payload(contract, "bignumeric", stream="string")).config
+    assert "`src`.`payload` AS `payload`" in config["sql"]["select"]
+
+
+def test_the_finding_is_said_once(contract, tmp_path, caplog):
+    """In the words ``fluid validate`` has for the same column on the Glue table."""
+    import logging
+
+    import yaml
+
+    from fluid_build.forge.core.artifact_fanout import _emit_spark
+    from fluid_build.iac.providers.aws import _glue_column_type_findings
+
+    _with_payload(contract, "json")
+    path = tmp_path / "contract.fluid.yaml"
+    path.write_text(yaml.safe_dump(contract), encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="test.spark"):
+        (written,) = _emit_spark(path, tmp_path / "out", logging.getLogger("test.spark"))
+    assert "`payload` STRING" in written.read_text(encoding="utf-8")
+    said = [r.getMessage() for r in caplog.records if "payload" in r.getMessage()]
+    assert (
+        said
+        == _glue_column_type_findings("order_lines", contract["exposes"][0]["contract"]["schema"])[
+            1
+        ]
+    )
+    assert len(said) == 1
+
+
+def test_a_contract_without_such_a_column_has_no_finding(contract):
+    assert text_column_warnings(contract, contract["builds"][0]) == []

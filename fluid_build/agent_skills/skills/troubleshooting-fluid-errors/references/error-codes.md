@@ -236,6 +236,7 @@ Docs pages are relative to https://agenticstiger.github.io/forge_docs/
 | `ERR_CONTRACT_PRODUCT_TYPE_INCONSISTENT` | Make metadata.productType and metadata.layer agree: SDP with Bronze, ADP with Silver, CDP with Gold (or set only one of them). | cli/validate.html |
 | `ERR_CONTRACT_DUPLICATE_ID` | Give each output port its own contract id: change or delete the exposes[].contract.id the message names. | cli/validate.html |
 | `ERR_CONTRACT_DUPLICATE_BUILD_ID` | Give each build its own id: rename the later build the message names (the id names the build's run state, its result table and its schedule task). | cli/validate.html |
+| `ERR_CONTRACT_CONNECTOR_NAME_CLASH` | Leave the build whose connector runs as it is (the one that ran last), and set connector_name, and for Debezium server_name too, on the other build. | cli/validate.html |
 | `ERR_CONTRACT_DUPLICATE_EXPOSE_ID` | Give each expose its own exposeId: rename the later expose the message names (the id names the expose's plan action and its output). | cli/validate.html |
 | `ERR_CONTRACT_PRODUCER_INVALID` | Keep producer: {kind: external} only on an expose of kind topic or stream that no build names in outputs: remove the marker, change the expose's kind, or remove the expose from the build's outputs, as the message says. | cli/validate.html |
 | `ERR_CONTRACT_PRODUCER_UNCLEAR_WRITER` | Declare outputs on the build the message names, listing the exposes it writes: it then no longer counts as a possible writer of the marked expose. | cli/validate.html |

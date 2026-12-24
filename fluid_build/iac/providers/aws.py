@@ -335,15 +335,7 @@ _HIVE_TYPES = column_types.expand(
 
 #: Types Hive has no form for but that keep their value as text. Written as
 #: ``string``, and ``fluid validate`` warns.
-_HIVE_AS_STRING = {
-    "json": "which Hive has no json type for",
-    "jsonb": "which Hive has no jsonb type for",
-    "variant": "which Hive has no variant type for",
-    "super": "which Hive has no super type for",
-    "time": "which Hive has no time-of-day type for",
-    "interval": "which Hive has no interval column type for",
-    "bignumeric": "whose digits beyond 38 no Hive decimal holds",
-}
+_HIVE_AS_STRING = column_types.KEPT_AS_TEXT
 
 #: Types with no Hive form and no fallback worth writing: which encoding a spatial
 #: value or a sketch takes is the writer's, and a guess would be wrong half the time.
@@ -414,7 +406,7 @@ def _hive_outcome(raw: Any) -> column_types.TypeOutcome:
         return column_types.lossy(
             "string",
             _HIVE_AS_STRING[base],
-            "Declare string to store the text on purpose; this warning then goes away.",
+            column_types.KEPT_AS_TEXT_FIX,
         )
     hit = _HIVE_TYPES.get(base)
     if hit is None:

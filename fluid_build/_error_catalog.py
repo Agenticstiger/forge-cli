@@ -1856,6 +1856,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_connector_name_clash": (
+        [
+            "Leave the build whose connector runs as it is (the one that ran last), and set "
+            + "connector_name, and for Debezium server_name too, on the other build",
+        ],
+        "validate",
+    ),
     "contract_duplicate_expose_id": (
         [
             "Give each expose its own exposeId: rename the later expose the message names "
@@ -2380,6 +2387,7 @@ _EXAMPLES: Dict[str, str] = {
         "exposes:\n- exposeId: orders_raw\n  contract:\n    id: sales.orders_raw.orders_raw\n"
     ),
     "contract_duplicate_build_id": _BUILD,
+    "contract_connector_name_clash": _BUILD,
     "contract_duplicate_expose_id": _EXPOSE,
     "contract_producer_invalid": _VERBOSE,
     "contract_producer_unclear_writer": _BUILD,

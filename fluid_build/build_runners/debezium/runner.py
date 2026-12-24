@@ -391,7 +391,10 @@ def _execute_kafka_connect(
     except ValueError as exc:
         return _failed(ctx, started_at, t_start, str(exc))
 
-    server_name = dbz_props.get("server_name") or ctx.product_id.replace(".", "_")
+    from fluid_build.util.connector_names import debezium_names
+
+    names = debezium_names(dbz_props, ctx.product_id)
+    connector_name, server_name = names.source, str(names.server)
     try:
         config = build_connector_config(
             ctx.source.kind,
@@ -404,10 +407,6 @@ def _execute_kafka_connect(
     except ValueError as exc:  # reject_url_syntax: a field that would not stay in its part
         return _failed(ctx, started_at, t_start, str(exc))
     config["connector.class"] = connector_class
-
-    connector_name = (
-        dbz_props.get("connector_name") or f"forge-debezium-{ctx.product_id.replace('.', '-')}"
-    )
 
     # Late-arrival policy (Phase-3 #15). Same pattern as the kafka-
     # connect runner — surface ``allowed_lateness`` as connector
