@@ -64,15 +64,16 @@ import logging
 import os
 from typing import Any, Dict, Mapping, Optional
 
+from fluid_build._gcp_project import TOFU_PROJECT_ENV
+
 # Write disposition per source mode. The other modes (merge, dedup, CDC) need a
 # MERGE this path does not do, and are refused rather than approximated. A full
 # refresh keeps the table's row access policies (see "Row access policies").
 _WRITE_DISPOSITION = {"full_refresh": "WRITE_TRUNCATE_DATA", "incremental_append": "WRITE_APPEND"}
 _SOURCE_FORMAT = {"parquet": "PARQUET"}
 
-# The project order ``terraform-provider-google`` reads, so the load goes to the
-# project ``tofu apply`` created the table in when the binding names none.
-_PROJECT_ENV = ("GOOGLE_PROJECT", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT")
+# The load goes to the project ``tofu apply`` created the table in when the binding names none.
+_PROJECT_ENV = TOFU_PROJECT_ENV
 
 
 _MISSING_EXTRA = "loading into BigQuery needs the gcp extra: pip install 'data-product-forge[gcp]'"
@@ -212,28 +213,37 @@ def utc_adjusted_copy(path: str, schema: Any) -> Optional[str]:
     the table declares no ``TIMESTAMP`` column, or the file already holds each
     one as ``TIMESTAMPTZ``. The copy sits beside ``path`` and the caller
     removes it after the load; ``path`` itself (the build's landed file, which
-    the run record names) is left as it is.
+    the run record names) is left as it is. A copy that an earlier load left there,
+    because it was stopped, is replaced.
     """
     wanted = {name.lower(): name for name in _timestamp_columns(schema)}
     if not wanted:
         return None
     from fluid_build.providers._duckdb_compat import pin_session_zone_to_utc
-    from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+    from fluid_build.providers._duckdb_sandbox import (
+        DuckDBAllowlist,
+        copy_tmp_paths,
+        secure_duckdb_connect,
+    )
 
     def pin_zone(con: Any) -> None:
         pin_session_zone_to_utc(con)
 
     base, _ext = os.path.splitext(str(path))
     out = f"{base}.bq-load.parquet"
-    # The landed file and its UTC-adjusted copy beside it, nothing else. Read
-    # as UTC: pinned once connected and before the sandbox locks the
-    # configuration, as every connection that lands rows does it (a start-up
-    # option would make a DuckDB with ICU as an extension load it while it
-    # connects, which the sandbox does not allow). The cast below turns the
+    try:
+        os.remove(out)
+    except OSError:  # none is there, or the COPY below tries to replace it and says why not
+        pass
+    # The landed file, its UTC-adjusted copy beside it and what DuckDB writes first
+    # when that copy is still there, nothing else. Read as UTC: pinned once connected
+    # and before the sandbox locks the configuration, as every connection that lands
+    # rows does it (a start-up option would make a DuckDB with ICU as an extension load
+    # it while it connects, which the sandbox does not allow). The cast below turns the
     # naive wall clock into an instant.
     con = secure_duckdb_connect(
         ":memory:",
-        allow=DuckDBAllowlist.none().with_paths(path, out),
+        allow=DuckDBAllowlist.none().with_paths(path, out, *copy_tmp_paths(out)),
         before_lock=pin_zone,
     )
     try:

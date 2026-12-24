@@ -167,14 +167,13 @@ class TestAPlannerThatFails:
         assert generate_iac.native_actions(_contract(), LOG, offline=True, target="gcp") == []
 
     def test_a_project_that_nobody_named_is_still_best_effort(self, monkeypatch):
-        from fluid_build.providers.gcp.util.config import no_adc_lookup
+        from fluid_build._gcp_project import PROJECT_ENV
 
-        for name in ("GOOGLE_CLOUD_PROJECT", "FLUID_PROJECT", "GCLOUD_PROJECT"):
+        for name in PROJECT_ENV:
             monkeypatch.delenv(name, raising=False)
         contract = _contract("gcp")
         del contract["exposes"][0]["binding"]["location"]["project"]
-        with no_adc_lookup():
-            assert generate_iac.native_actions(contract, LOG, offline=True, target="gcp") == []
+        assert generate_iac.native_actions(contract, LOG, offline=True, target="gcp") == []
 
     @pytest.mark.parametrize("cloud,name", [("snowflake", "Snowflake"), ("gcp", "GCP")])
     def test_validate_says_it_before(self, tmp_path, monkeypatch, capsys, cloud, name):

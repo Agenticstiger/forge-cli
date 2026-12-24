@@ -317,13 +317,9 @@ class TestBigQueryRollbackRestore:
         from fluid_build.cli import _rollback_writer, rollback
 
         snap_action = _snapshot_action(_replace_actions())
-        with patch(
-            "fluid_build.providers.gcp.util.config.resolve_project_and_region",
-            return_value=(PROJECT, "europe-west1"),
-        ):
-            (record,) = _rollback_writer.collect_snapshots_from_actions(
-                [snap_action], product_id="silver.customer_profile", env="dev", provider="gcp"
-            )
+        (record,) = _rollback_writer.collect_snapshots_from_actions(
+            [snap_action], product_id="silver.customer_profile", env="dev", provider="gcp"
+        )
         assert record["ddl"] == [], "no restore DDL is recorded for BigQuery"
         result = rollback._restore_bigquery(copy.deepcopy(record), dry_run=True)
         backup = snap_action["rollback_snapshot"]["backup_name"]
@@ -336,11 +332,7 @@ class TestBigQueryRollbackRestore:
         restore recipe in ``.fluid/rollback-state.json``."""
         from fluid_build.providers.gcp.provider import GcpProvider
 
-        with patch(
-            "fluid_build.providers.gcp.util.config.resolve_project_and_region",
-            return_value=(PROJECT, "europe-west1"),
-        ):
-            provider = GcpProvider(project=PROJECT, region="europe-west1")
+        provider = GcpProvider(project=PROJECT, region="europe-west1")
         ddl = provider.restore_ddl(self._snapshot())
         assert not any("CREATE OR REPLACE TABLE" in s.upper() for s in ddl), ddl
         assert ddl == [], "the restore is a query job, not SQL to record (as AWS)"

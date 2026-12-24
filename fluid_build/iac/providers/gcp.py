@@ -43,6 +43,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
+from ..._gcp_project import TOFU_PROJECT_ENV
 from ...attribution.keys import tags_for
 from ...util.column_type import param_number
 from .. import column_types
@@ -1697,9 +1698,9 @@ class GcpIacPlugin:
           * ``google_storage_bucket``   — ``{bucket}`` (provider defaults project)
           * ``google_pubsub_topic``     — ``projects/{project}/topics/{topic}``
 
-        The project segment is read from ``GOOGLE_PROJECT`` /
-        ``GOOGLE_CLOUD_PROJECT`` at import time; when not set, the
-        provider falls back to ADC, so the import id still resolves.
+        The project segment is read from what the provider itself reads
+        (``TOFU_PROJECT_ENV``) at import time; when none is set, the id
+        names no project.
         Returned blocks always use the ``{project}`` literal so a
         future caller-side project resolver can substitute the real
         project id; until then the placeholder is interpolated
@@ -1715,12 +1716,7 @@ class GcpIacPlugin:
 
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
         packaging = resolve_packaging(contract)
-        project = (
-            os.environ.get("GOOGLE_PROJECT")
-            or os.environ.get("GOOGLE_CLOUD_PROJECT")
-            or os.environ.get("CLOUDSDK_CORE_PROJECT")
-            or ""
-        )
+        project = next((os.environ[k] for k in TOFU_PROJECT_ENV if os.environ.get(k)), "")
         names = _bigquery_names(contract, cid)
         blocks: List[ImportBlock] = []
         seen: set[str] = set()

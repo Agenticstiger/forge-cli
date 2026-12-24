@@ -13,6 +13,8 @@ import json
 import os
 from typing import Any, Dict, Optional
 
+from fluid_build._gcp_project import PROJECT_ENV
+
 
 def get_auth_report(project: Optional[str] = None, region: Optional[str] = None) -> Dict[str, Any]:
     """
@@ -90,10 +92,8 @@ def get_auth_report(project: Optional[str] = None, region: Optional[str] = None)
         # Environment variables
         report["environment"] = {
             "GOOGLE_APPLICATION_CREDENTIALS": os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"),
-            "GOOGLE_CLOUD_PROJECT": os.environ.get("GOOGLE_CLOUD_PROJECT"),
-            "FLUID_PROJECT": os.environ.get("FLUID_PROJECT"),
+            **{name: os.environ.get(name) for name in PROJECT_ENV},
             "FLUID_REGION": os.environ.get("FLUID_REGION"),
-            "GCLOUD_PROJECT": os.environ.get("GCLOUD_PROJECT"),
         }
 
         # Resolved configuration

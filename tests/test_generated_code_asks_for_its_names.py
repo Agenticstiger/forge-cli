@@ -21,11 +21,11 @@ from unittest.mock import MagicMock
 import pytest
 
 from fluid_build._contract_loader import resolve_contract_env_templates
+from fluid_build._gcp_project import PROJECT_ENV
 from fluid_build.cli.init_scan import generate_contracts_from_scan
 from fluid_build.engines import get_engine
 from fluid_build.providers.base import ProviderError
 from fluid_build.providers.gcp.provider import GcpProvider
-from fluid_build.providers.gcp.util import config as gcp_config
 from fluid_build.schedulers import get_scheduler
 from fluid_build.schedulers.airflow._config import resolve_provider_config
 
@@ -113,9 +113,8 @@ _ELSEWHERE = {"binding": {"platform": "aws", "location": {"project": "1234567890
 def test_the_project_of_a_schedule_comes_from_the_contract_when_no_setting_names_one(
     contract: Dict[str, Any], project: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for name in ("GOOGLE_CLOUD_PROJECT", "FLUID_PROJECT", "GCLOUD_PROJECT"):
+    for name in PROJECT_ENV:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(gcp_config, "_get_adc_project", lambda: None)
     assert resolve_provider_config("gcp", contract).get("project") == project
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "garden-ops")
     assert resolve_provider_config("gcp", contract)["project"] == "garden-ops"

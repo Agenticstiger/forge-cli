@@ -5,6 +5,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Optional
 
+from fluid_build._gcp_project import project_from_env
+
 try:
     import google.auth
     from google.auth.exceptions import DefaultCredentialsError
@@ -91,7 +93,7 @@ def authenticate(mode: Optional[str], credentials_path: Optional[str]) -> GcpAut
 def doctor(provider: str, project: Optional[str]) -> dict:
     info = {
         "provider": provider,
-        "project": project or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT"),
+        "project": project or project_from_env(),
         "adc_env": os.getenv("GOOGLE_APPLICATION_CREDENTIALS"),
         "quota_project": os.getenv("GOOGLE_CLOUD_QUOTA_PROJECT"),
     }

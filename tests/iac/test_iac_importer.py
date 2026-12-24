@@ -316,11 +316,11 @@ class TestGcpDiscoverImports:
 
     def test_no_project_env_var_falls_back_to_bare_id(self, monkeypatch):
         """Without ``GOOGLE_PROJECT`` set, the import id omits the
-        ``projects/{p}/`` prefix — the provider's ADC-resolved project
-        kicks in at import time."""
+        ``projects/{p}/`` prefix."""
         monkeypatch.delenv("GOOGLE_PROJECT", raising=False)
         monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
         monkeypatch.delenv("CLOUDSDK_CORE_PROJECT", raising=False)
+        monkeypatch.delenv("GCLOUD_PROJECT", raising=False)
         contract = {
             "id": "p",
             "exposes": [

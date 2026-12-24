@@ -1790,15 +1790,12 @@ def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger)
     if source is None and contract_arg and is_bundle_path(contract_arg):
         unset.append("it runs in the checkout this bundle was made in")
     try:
-        # A GCP project nothing names would be read from Application Default Credentials,
-        # which may ask the metadata server: the check stays offline.
         from fluid_build.credentials.resolver import env_only_credentials
-        from fluid_build.providers.gcp.util.config import no_adc_lookup
 
         with contract_source(source):
             # Building a native provider (Snowflake) runs the credential chain: the check
             # reads the environment only, never the keyring or the operator's secret store.
-            with no_adc_lookup(), env_only_credentials():
+            with env_only_credentials():
                 # Not the sovereignty policy: plan asks it itself, or was told not to.
                 quiet = _quiet_logger()
                 _module, actions = emit_module(

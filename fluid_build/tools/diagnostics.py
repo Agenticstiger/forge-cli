@@ -5,6 +5,7 @@ import datetime
 import os
 import platform
 
+from .._gcp_project import PROJECT_ENV
 from ..auth import doctor as auth_doctor
 
 
@@ -17,8 +18,7 @@ def doctor(provider: str, project: str = None) -> dict:
             k: os.getenv(k)
             for k in [
                 "GOOGLE_APPLICATION_CREDENTIALS",
-                "GOOGLE_CLOUD_PROJECT",
-                "GCLOUD_PROJECT",
+                *PROJECT_ENV,
                 "FLUID_LOG_LEVEL",
             ]
         },
