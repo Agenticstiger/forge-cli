@@ -307,3 +307,22 @@ class TestSdkApiSurface:
         assert terms[0].definition == "A grouping of customers."
         # get_aspect was called for the glossary term URN.
         graph_instance.get_aspect.assert_called_once()
+
+
+class TestTableNames:
+    def test_two_datasets_have_the_names_the_list_gives(self, datahub_stub):
+        """The last field of a dataset URN is the environment, not the table."""
+        urns = [
+            f"urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sales.{table},PROD)"
+            for table in ("orders", "customers")
+        ]
+        graph = MagicMock()
+        graph.get_urns_by_filter.return_value = urns
+        graph.get_aspect.return_value = None
+        adapter = _make_adapter()
+        adapter._emitter = lambda: graph
+
+        listed = [table.name for table in adapter.list_tables(CatalogScope())]
+
+        assert [adapter.get_table(urn).name for urn in urns] == ["orders", "customers"]
+        assert listed == ["orders", "customers"]
