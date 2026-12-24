@@ -91,6 +91,11 @@ Examples:
         help="Render a task whose action the provider cannot map as a log-only task "
         "(with a WARNING) instead of refusing",
     )
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="Replace a file at a DAG's name that forge did not write",
+    )
     p.add_argument("--verbose", "-v", action="store_true", help="Verbose output")
 
     p.set_defaults(cmd=COMMAND, func=run)
@@ -119,6 +124,7 @@ def _forward(args, logger: logging.Logger, output) -> int:
     try:
         from . import generate_schedule
 
+        force = getattr(args, "force", False)
         # A file, or no -o at all (the DAG goes to stdout): render into a
         # scratch directory, then move or print the one DAG.
         to_file = not output or Path(output).suffix == ".py"
@@ -130,8 +136,10 @@ def _forward(args, logger: logging.Logger, output) -> int:
                         contract=args.contract,
                         output=str(scratch) if scratch else output,
                         scheduler="airflow",
-                        # Re-running into a populated dags/ folder is the normal use.
+                        # Re-running into a populated dags/ folder is the normal use, and a
+                        # file there that forge did not write is someone's own.
                         overwrite=True,
+                        keep_others=not force,
                         env=getattr(args, "env", None),
                         dag_env=None,
                         dag_contract_path=getattr(args, "contract_path", None),
@@ -158,6 +166,8 @@ def _forward(args, logger: logging.Logger, output) -> int:
                         },
                     )
                 if output:
+                    if not force:
+                        generate_schedule.refuse_files_of_others([Path(output)])
                     Path(output).parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(dags[0]), output)
                     info(logger, f"DAG written to: {output}")

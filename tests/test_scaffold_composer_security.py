@@ -250,6 +250,8 @@ class TestContractPathInjection:
         src = DAG_TMPL.format(
             dag_id=py_str_literal("d"),
             cron=py_str_literal("0 2 * * *"),
+            zone_import="",
+            tzinfo="",
             validate_cmd=validate_cmd,
             plan_cmd=plan_cmd,
             apply_cmd=apply_cmd,

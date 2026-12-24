@@ -32,7 +32,7 @@ from __future__ import annotations
 import argparse
 import logging
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from fluid_build.cli.console import cprint, cprint_literal
 
@@ -476,6 +476,8 @@ def _write_files(
     from fluid_build.util.own_files import make_folder, write_text
 
     output_dir = _resolve_output_dir(args, scheduler_name)
+    if getattr(args, "keep_others", False):
+        refuse_files_of_others([output_dir / name for name in sorted(files)])
     if owner is not None and getattr(args, "overwrite", False) and output_dir.is_dir():
         # Reached as the writes below reach it before anything in it is removed: a folder
         # link on the way that leads outside the working folder is refused here. (make_folder
@@ -503,6 +505,23 @@ def _write_files(
 
     _print_summary(output_dir, files, scheduler_name)
     return 0
+
+
+def refuse_files_of_others(paths: List[Path]) -> None:
+    """Raise when a file at one of ``paths`` is no DAG forge rendered; nothing is changed."""
+    from fluid_build.schedulers.airflow import fluid_apply
+
+    others = [str(p) for p in paths if p.exists() and not fluid_apply.forge_wrote_dag(p)]
+    if others:
+        raise CLIError(
+            1,
+            "generate_airflow_file_not_forges",
+            {
+                "files": others,
+                "hint": "forge did not write this, so nothing was changed. Move it, choose "
+                "another -o, or pass --force to replace it",
+            },
+        )
 
 
 def _retire_stale_dags(output_dir: Path, files: Dict[str, str], owner: Tuple[str, str]) -> None:

@@ -8,16 +8,17 @@ import logging
 import os
 import re
 import shlex
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .._console import cprint
 from ..providers.common.codegen_utils import (
     airflow_dag_import,
     airflow_standard_import,
+    convert_schedule_to_airflow,
     py_str_literal,
     sanitize_identifier,
 )
-from ..util.contract import is_unscheduled_build, unscheduled_trigger_type
+from ..util.contract import unscheduled_trigger_type
 from ._acquisition_stage_ext import _validate_cron as _validate_cron_grammar
 from ._common import CLIError, load_contract_with_overlay
 from ._logging import info
@@ -30,6 +31,11 @@ def register(subparsers: argparse._SubParsersAction):
     p.add_argument("contract", help="contract.fluid.yaml")
     p.add_argument("--env", help="overlay env")
     p.add_argument("--out-dir", default="runtime/composer/dags", help="DAGs directory")
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="Replace a file at the DAG's name that this command did not write",
+    )
     p.set_defaults(cmd=COMMAND, func=run)
 
 
@@ -40,9 +46,9 @@ DAG_TMPL = (
     + airflow_dag_import()
     + airflow_standard_import("BashOperator")
     + """from datetime import datetime
-with DAG(
+{zone_import}with DAG(
     dag_id={dag_id},
-    start_date=datetime(2024,1,1),
+    start_date=datetime(2024,1,1{tzinfo}),
     schedule={cron},
     catchup=False,
     default_args={{"retries": 1}},
@@ -66,27 +72,12 @@ with DAG(
 
 
 def _validate_cron(raw: object) -> str:
-    """Validate an untrusted ``cron`` contract value against the cron grammar.
+    """``raw`` checked by the cron allowlist it shares with the schedule-sync stage
+    (:func:`fluid_build.cli._acquisition_stage_ext._validate_cron`), which holds no quote, no
+    newline and no shell character; nightly (``0 2 * * *``) without one.
 
-    Delegates the grammar check to the canonical
-    :func:`fluid_build.cli._acquisition_stage_ext._validate_cron` so the
-    scaffold and the schedule-sync stage share ONE cron allowlist. That
-    shared allowlist correctly accepts the Quartz tokens ``? L W #`` (the
-    old scaffold-local ``[0-9*/,-]`` regex wrongly rejected them) while
-    still rejecting shell metacharacters, newlines and quotes. The value
-    also passes through :func:`py_str_literal` before it reaches the
-    generated source, so even a future grammar gap can't break out of the
-    string literal and inject a top-level statement Airflow would execute.
-
-    Two thin adaptations preserve this caller's historical contract:
-
-    * a ``None``/missing value defaults to the daily ``0 2 * * *`` cron
-      (the shared validator requires a ``str``), and a non-string value is
-      coerced with ``str()`` before validation;
-    * the shared validator raises :class:`IdentifierViolation`, a
-      ``ValueError`` subclass, so existing ``except Exception`` handling in
-      :func:`run` and ``pytest.raises(ValueError)`` callers both still fire.
-    """
+    A contract's own schedule goes through the stricter :func:`_airflow_schedule`. Either value
+    also passes through :func:`py_str_literal` before it reaches the generated source."""
     cron = str(raw if raw is not None else "0 2 * * *")
     return _validate_cron_grammar(cron)
 
@@ -170,27 +161,104 @@ def _builds(c: Dict[str, Any]) -> List[Dict[str, Any]]:
     return found
 
 
-def _extract_cron(c: dict) -> object:
-    """Pull the trigger cron of the first build a scheduler starts, from the
-    normalized ``builds: [...]`` list or the legacy singular ``build: {...}``
-    mapping. A build no scheduler starts (a Flink job, or a continuous trigger:
-    :func:`~fluid_build.util.contract.is_unscheduled_build`), or one that
-    declares a manual, event or timetable trigger, is skipped, so a cron it
-    carries for its own platform or for a run by hand does not schedule this DAG.
-    Returns the default daily cron when absent."""
-    for b in _builds(c):
-        if is_unscheduled_build(b) or unscheduled_trigger_type(b):
+def _schedule_of(c: Dict[str, Any]) -> Tuple[str, str]:
+    """The cron (or Airflow preset) and the timezone of the DAG.
+
+    They come from the trigger of the builds (``schedule`` before ``cron``), or from the
+    ``orchestration`` section when it declares the tasks or no build names a schedule. Nightly
+    when nothing does. This command writes one DAG, so builds that run on different schedules,
+    or when a dataset updates, are refused."""
+    from fluid_build.schedulers.airflow import fluid_apply
+
+    section = c.get("orchestration")
+    section = section if isinstance(section, dict) else {}
+    own = section.get("schedule")
+    if not (own and fluid_apply.has_explicit_tasks(c)):
+        found = _schedule_of_builds(c)
+        if found:
+            return found
+    timezone = fluid_apply._validate_timezone(section.get("timezone"), "orchestration")
+    if not own:
+        return _validate_cron(None), timezone
+    return _airflow_schedule(convert_schedule_to_airflow(str(own)), "orchestration"), timezone
+
+
+def _timed_builds(
+    c: Dict[str, Any],
+) -> Tuple[List[Tuple[str, Dict[str, Any]]], List[Tuple[str, Dict[str, Any]]]]:
+    """The name and the trigger of each build that names a cron: first those Airflow starts on
+    it, then those that wait for another build or that another engine runs."""
+    from fluid_build.schedulers.airflow import fluid_apply
+
+    scheduled: List[Tuple[str, Dict[str, Any]]] = []
+    others: List[Tuple[str, Dict[str, Any]]] = []
+    managed = fluid_apply._managed_lane(c)
+    for build in _builds(c):
+        kind, _ = fluid_apply._classify(build, managed)
+        # Started by its platform, or by a person or an event: its cron is no DAG's.
+        if kind == fluid_apply._OUTSIDE or unscheduled_trigger_type(build):
             continue
-        cron = ((b.get("execution") or {}).get("trigger") or {}).get("cron")
-        if cron is not None:
-            return cron
-    return "0 2 * * *"
+        name = str(build.get("id") or "build")
+        if kind in (fluid_apply._DATASET, fluid_apply._CRON_OR_DATASET):
+            raise ValueError(
+                f"build {name!r} runs when a dataset updates, and this command writes a DAG "
+                "that runs on a cron only. Use fluid generate schedule"
+            )
+        execution = build.get("execution")
+        trigger = execution.get("trigger") if isinstance(execution, dict) else None
+        if isinstance(trigger, dict) and (trigger.get("schedule") or trigger.get("cron")):
+            (scheduled if kind == fluid_apply._CRON else others).append((name, trigger))
+    return scheduled, others
+
+
+def _schedule_of_builds(c: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """The one schedule the builds name, ``None`` without one. A build that Airflow does not
+    start itself sets the time only when no other does."""
+    from fluid_build.schedulers.airflow import fluid_apply
+
+    scheduled, others = _timed_builds(c)
+    found: Dict[Tuple[str, str], str] = {}
+    for name, trigger in scheduled or others:
+        cron = _airflow_schedule(trigger.get("schedule") or trigger.get("cron"), name)
+        timezone = fluid_apply._validate_timezone(trigger.get("timezone"), name)
+        found.setdefault((cron, timezone), name)
+    if len(found) > 1:
+        listed = ", ".join(f"{name!r} on {cron} ({tz})" for (cron, tz), name in found.items())
+        way_out = (
+            "Use fluid generate schedule, which writes a DAG for each"
+            if scheduled
+            else "Give them one schedule, or set orchestration.schedule and remove theirs"
+        )
+        raise ValueError(
+            f"builds run on different schedules ({listed}), and this command writes one DAG. "
+            + way_out
+        )
+    return next(iter(found), None)
+
+
+#: The last Friday of the month (``L5``), one or several: a day of week that Airflow loads and
+#: the rule of ``fluid generate schedule`` does not know. Beside a day of month it never comes.
+_LAST_WEEKDAYS = re.compile(r"L[0-7](,L[0-7])*")
+
+
+def _airflow_schedule(value: object, name: str) -> str:
+    """``value`` checked by the rule of ``fluid generate schedule``: a preset (``@daily``), or a
+    five-field cron that Airflow loads."""
+    from fluid_build.schedulers.airflow import fluid_apply
+
+    fields = value.split() if isinstance(value, str) else []
+    any_day = len(fields) == 5 and fields[fluid_apply._DAY_OF_MONTH] == "*"
+    if any_day and _LAST_WEEKDAYS.fullmatch(fields[-1]):
+        fluid_apply._validate_schedule(" ".join([*fields[:-1], "*"]), name)
+        return " ".join(fields)
+    return fluid_apply._validate_schedule(value, name)
 
 
 def _wrote_dag(dag_path: str, dag_id: str) -> bool:
     """True when ``dag_path`` is a DAG this command wrote for ``dag_id``: it
-    carries the template's ``tags=["FLUID"]`` and its ``dag_id``, quoted as
-    ``py_str_literal`` writes it or as the template did before it."""
+    carries the template's ``tags=["FLUID"]``, the command of its first task and
+    its ``dag_id``, quoted as ``py_str_literal`` writes it or as the template
+    did before it. Every release's template has all three."""
     if not os.path.isfile(dag_path):
         return False
     try:
@@ -198,9 +266,8 @@ def _wrote_dag(dag_path: str, dag_id: str) -> bool:
             head = f.read(65536)
     except OSError:
         return False
-    return 'tags=["FLUID"]' in head and (
-        f"dag_id={py_str_literal(dag_id)}," in head or f'dag_id="{dag_id}",' in head
-    )
+    ours = 'tags=["FLUID"]' in head and "python -m fluid_build.cli validate " in head
+    return ours and (f"dag_id={py_str_literal(dag_id)}," in head or f'dag_id="{dag_id}",' in head)
 
 
 def _report_nothing_to_schedule(
@@ -277,7 +344,7 @@ def run(args, logger: logging.Logger) -> int:
             dag_path = os.path.join(os.path.abspath(args.out_dir), f"{dag_id}.py")
             _report_nothing_to_schedule(dag_path, dag_id, reasons=held)
             return 0
-        cron = _validate_cron(_extract_cron(c))
+        cron, timezone = _schedule_of(c)
         # SECURITY (shell + Python-literal injection): the contract path is
         # interpolated into a generated ``bash_command`` that a shell runs at
         # task time AND into Python source Airflow imports at DAG-parse time.
@@ -296,6 +363,14 @@ def run(args, logger: logging.Logger) -> int:
         target = os.path.realpath(path)
         if os.path.commonpath([os.path.realpath(out_dir), target]) != os.path.realpath(out_dir):
             raise ValueError(f"refusing to write DAG outside out_dir: {path!r}")
+        # A link that leads nowhere yet holds no one's work.
+        if os.path.exists(path) and not getattr(args, "force", False):
+            if not _wrote_dag(path, dag_id):
+                raise ValueError(
+                    f"{path} is there, and this command did not write it for {dag_id!r}. "
+                    "Nothing was changed. Move the file, choose another --out-dir, or pass "
+                    "--force to replace it"
+                )
         from fluid_build.util.own_files import write_text
 
         # Written at its name in out_dir, never through a link (util/own_files).
@@ -304,6 +379,10 @@ def run(args, logger: logging.Logger) -> int:
             DAG_TMPL.format(
                 dag_id=py_str_literal(dag_id),
                 cron=py_str_literal(cron),
+                zone_import="" if timezone == "UTC" else "from zoneinfo import ZoneInfo\n",
+                tzinfo=(
+                    "" if timezone == "UTC" else f", tzinfo=ZoneInfo({py_str_literal(timezone)})"
+                ),
                 validate_cmd=validate_cmd,
                 plan_cmd=plan_cmd,
                 apply_cmd=apply_cmd,

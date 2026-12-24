@@ -398,17 +398,14 @@ def test_scaffold_composer_follows_the_same_rule(
 
     assert "No build needs a DAG" in _words(capsys)
     assert not (tmp_path / "composer").exists()
-    assert (
-        scaffold_composer._extract_cron(
-            _contract(
-                [
-                    _build("a", {"type": "manual", "cron": "0 5 * * 1"}),
-                    _build("b", {"type": "schedule", "cron": "0 3 * * *"}),
-                ]
-            )
+    assert scaffold_composer._schedule_of(
+        _contract(
+            [
+                _build("a", {"type": "manual", "cron": "0 5 * * 1"}),
+                _build("b", {"type": "schedule", "cron": "0 3 * * *"}),
+            ]
         )
-        == "0 3 * * *"
-    )
+    ) == ("0 3 * * *", "UTC")
 
 
 def test_a_build_id_that_looks_like_markup_is_printed_as_it_is(

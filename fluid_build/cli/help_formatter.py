@@ -658,7 +658,8 @@ _COMMAND_ENRICHMENT: dict[str, tuple[str, str]] = {
         (
             "  fluid scaffold-composer contract.fluid.yaml\n"
             "  fluid scaffold-composer contract.fluid.yaml --out-dir dags/\n"
-            "  fluid scaffold-composer contract.fluid.yaml --env prod --out-dir dags/"
+            "  fluid scaffold-composer contract.fluid.yaml --env prod --out-dir dags/\n"
+            "  fluid scaffold-composer contract.fluid.yaml --out-dir dags/ --force  # replace a file there"
         ),
     ),
     "product-new": (

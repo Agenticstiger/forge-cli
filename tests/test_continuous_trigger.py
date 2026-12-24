@@ -682,6 +682,9 @@ class TestRunnerRefusal:
 # ── scaffold-composer: a DAG only for builds a scheduler starts ──────────────
 
 
+FIRST_TASK = '        bash_command="python -m fluid_build.cli validate contract.yaml"\n'
+
+
 class TestScaffoldComposer:
     @staticmethod
     def _run(
@@ -729,9 +732,10 @@ class TestScaffoldComposer:
         "content, named",
         [
             # The template before #215 quoted the dag_id with double quotes.
-            ('    dag_id="net_instances",\n    tags=["FLUID"]\n', True),
+            ('    dag_id="net_instances",\n    tags=["FLUID"]\n' + FIRST_TASK, True),
+            ('    dag_id="net_instances",\n    tags=["FLUID"]\n', False),
             ("# hand-written by another team\n", False),
-            ('    dag_id="other_product",\n    tags=["FLUID"]\n', False),
+            ('    dag_id="other_product",\n    tags=["FLUID"]\n' + FIRST_TASK, False),
         ],
     )
     def test_only_a_file_it_wrote_is_named(
