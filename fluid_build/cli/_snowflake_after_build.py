@@ -24,7 +24,7 @@ changes (``iac/providers/snowflake_quality.py``).
 from __future__ import annotations
 
 import logging
-from typing import Any, Mapping
+from typing import Any, List, Mapping
 
 
 def _runs_on_snowflake_here(build: Mapping[str, Any]) -> bool:
@@ -107,20 +107,31 @@ def snowflake_governance_after_build(
     # The runner reads a contract's builds as written and a plan's resolved: either may run.
     if not any(selected_builds(c, build_id, _runs_on_snowflake_here) for c in (contract, resolved)):
         return 0
+    from fluid_build.iac.providers.snowflake_lifecycle import declares_expiry
     from fluid_build.iac.providers.snowflake_retention import declares_retention
 
-    # A recreated table also gets the schema's Time Travel retention, which the module sets back.
-    retention = any(declares_retention(c) for c in (contract, resolved) if isinstance(c, Mapping))
+    # A recreated table also gets the schema's Time Travel retention, which the module sets back,
+    # and has no storage lifecycle policy, which the module attaches again.
+    declared = [c for c in (contract, resolved) if isinstance(c, Mapping)]
+    retention = any(declares_retention(c) for c in declared)
+    expiry = any(declares_expiry(c) for c in declared)
     resets = " and resets its Time Travel retention" if retention else ""
-    lost = (
-        "tags, data metric functions and Time Travel retention"
-        if retention
-        else "tags and data metric functions"
+    dropped = _listed(["tags", "data metric functions"] + ["storage lifecycle policy"] * expiry)
+    lost = _listed(
+        ["tags", "data metric functions"]
+        + ["Time Travel retention"] * retention
+        + ["storage lifecycle policy"] * expiry
+    )
+    # The gate refuses an attachment the plan cannot show the build took off.
+    attach_again = (
+        ". If it is the storage lifecycle policy, which the plan cannot show the build took "
+        "off, run fluid apply --allow-data-loss to attach it again"
+        if expiry
+        else ""
     )
     engine.cprint_literal(
         "\n  A build on Snowflake can recreate a table with CREATE OR REPLACE, which drops its "
-        "grants, masking policies, row access policy, tags and data metric functions"
-        f"{resets}: applying them again."
+        f"grants, masking policies, row access policy, {dropped}{resets}: applying them again."
     )
     return engine.apply_again_after_build(
         args,
@@ -130,5 +141,10 @@ def snowflake_governance_after_build(
         f"masking policies, row access policy, {lost} a recreated Snowflake table loses, was "
         f"refused ({losses}), so a table the build recreated stays without them. "
         "--allow-data-loss does not apply to this step. Make the build create the table the "
-        "contract declares (the same columns and types), then run fluid apply again",
+        f"contract declares (the same columns and types), then run fluid apply again{attach_again}",
     )
+
+
+def _listed(parts: List[str]) -> str:
+    """``a, b and c``."""
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]

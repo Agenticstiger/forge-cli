@@ -224,7 +224,7 @@ def test_a_new_column_and_its_reader_in_one_change_stop_before_tofu_apply(
     assert apply.calls["apply"] == 0
     assert stopped.value.event == new_columns.EVENT
     error = stopped.value.context["error"]
-    assert "every table, view, grant and quality rule stays as it is" in error
+    assert "every table, view, grant, quality rule and expiry stays as it is" in error
     assert f"table GARDEN_DB.GROUNDS.SITES has no column NOTE yet, read by {place}." in error
     first, second = stopped.value.suggestions
     assert "keep the column" in first and "--mode amend-and-build" in first
@@ -474,7 +474,7 @@ def test_a_table_whose_policies_went_with_it_is_protected_again(apply, capsys, l
     assert apply(after, plan) == 1
     out = _said(capsys.readouterr().out)
     assert "row filter back on GARDEN_DB.GROUNDS.SITES." in out
-    assert "what it replaces is gone, with its grants, until that is mended" in out
+    assert "what it replaces is gone (a view with its grants, or the expiry a table had)" in out
     del plan["resource_drift"]
     for entry in plan["resource_changes"]:
         if entry["type"] == "snowflake_table_column_masking_policy_application":

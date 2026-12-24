@@ -708,10 +708,11 @@ def _container_name(resources: Dict[str, Any], kind: str, ref: Any) -> Optional[
     return str(body.get("name")) if isinstance(body, Mapping) else None
 
 
-def _writes_relation(resources: Dict[str, Any], body: Any, table: TableQuality) -> bool:
+def _writes_relation(resources: Dict[str, Any], body: Any, table: Any) -> bool:
     """Whether ``body``, the ``snowflake_table`` under the table's key, is this table: two
     names that fold to one key (``LO-ANS``, ``LO_ANS``) leave one resource, and the module
-    attaches nothing to a table it does not write."""
+    attaches nothing to a table it does not write. ``table`` names its ``database``, ``schema``
+    and ``table``: a :class:`TableQuality`, or an expiry (``snowflake_lifecycle``)."""
     # The body keeps a YAML number as written; the plan reads it as its text.
     if not isinstance(body, Mapping) or str(body.get("name")) != table.table:
         return False

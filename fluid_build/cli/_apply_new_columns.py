@@ -28,13 +28,13 @@ EVENT = "opentofu_new_column_gate"
 
 _WAY_ROUND = (
     (
-        "Take out what reads the column, keep the column in contract.schema, and run fluid apply "
-        "--mode amend-and-build, whose build adds it. Then put back what you took out and run "
-        "fluid apply again."
+        "Take out what reads the column, or write it as it was before, keep the column in "
+        "contract.schema, and run fluid apply --mode amend-and-build, whose build makes it. Then "
+        "make the rest of the change and run fluid apply again."
     ),
     (
         "If the build can run without fluid apply, run it first instead, and then fluid apply on "
-        "the contract. A plan saved before the build still shows the table without the column."
+        "the contract. A plan saved before the build still shows the table as it was."
     ),
 )
 
@@ -49,30 +49,33 @@ def review(lines: List[str], protected: List[str], *, enforce: bool, after_build
     ways = "".join(f"\n    {way}" for way in _WAY_ROUND)
     if after_build:
         return (
-            f"\n  the build did not add a column the contract declares:{listed}\n  The apply goes "
+            "\n  the build did not add a column the contract declares, or not with its type:"
+            f"{listed}\n  The apply goes "
             "on, to put back what the build took off its tables. What reads the column fails."
         )
     if protected:
-        goes_on = "goes on" if enforce else "will go on"
+        goes_on = "goes on" if enforce else "will go on where the other checks let it"
         return (
-            f"\n  something this plan creates reads a column its table does not have:{listed}\n  "
+            "\n  something this plan creates reads a column its table does not have, or has with "
+            f"another type:{listed}\n  "
             f"The apply {goes_on}, as it also puts a mask or a row filter back on "
             f"{', '.join(protected)}. What reads the column fails, and so does the run; what it "
-            "replaces is gone, with its grants, until that is mended. To mend "
-            f"that:{ways}"
+            "replaces is gone (a view with its grants, or the expiry a table had) until that is "
+            f"mended. To mend that:{ways}"
         )
     if not enforce:
         return (
-            "  this plan creates something that reads a column its table does not have: `fluid "
-            f"apply` will stop{listed}{ways}"
+            "  this plan creates something that reads a column its table does not have, or has "
+            f"with another type: `fluid apply` will stop{listed}{ways}"
         )
     stop = CLIError(
         1,
         EVENT,
         {
-            "error": "the apply stops before tofu apply, so every table, view, grant and quality "
-            "rule stays as it is: " + "; ".join(lines) + ". The build adds a column, and it runs "
-            "after this apply"
+            "error": "the apply stops before tofu apply, so every table, view, grant, quality "
+            "rule and expiry stays as it is: "
+            + "; ".join(lines)
+            + ". Only the build adds a column or changes its type, and it runs after this apply"
         },
     )
     stop.suggestions = list(_WAY_ROUND)

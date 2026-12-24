@@ -6,21 +6,28 @@
 The module leaves a table's columns to the build that writes them (``column`` is in the table's
 ``ignore_changes``) and is applied before that build. So when one change adds a column to a table
 that exists and something that reads it, Snowflake refuses the reader: a semantic view, after the
-old one and its grants are dropped, or a data metric function. :func:`plan_unbuilt_columns` finds
-that in the saved plan, for the plan review's stop (``cli/_apply_new_columns.py``), and with it
-the tables the same plan puts a mask or a row filter back on, for which the review does not stop.
+old one and its grants are dropped, a data metric function, or a storage lifecycle policy, after
+the one the table had is taken off. :func:`plan_unbuilt_columns` finds that in the saved plan,
+for the plan review's stop (``cli/_apply_new_columns.py``), and with it the tables the same plan
+puts a mask or a row filter back on, for which the review does not stop.
 
 A column counts when all of this holds:
 
 * the plan creates the reader, alone or as the second half of a replacement (a view whose comment
-  alone changes is altered in place, and reads nothing again);
+  alone changes is altered in place, and reads nothing again), or updates the attachment of a
+  storage lifecycle policy, which takes the old policy off the table and puts the new one on;
 * the reader is one the module writes: the compiled semantic views
-  (:func:`~.snowflake_semantics.plan_semantic_views`) and quality rules
-  (:func:`~.snowflake_quality.plan_quality`), so an expose that gets no view reads nothing here;
+  (:func:`~.snowflake_semantics.plan_semantic_views`), quality rules
+  (:func:`~.snowflake_quality.plan_quality`) and expiries
+  (:func:`~.snowflake_lifecycle.age_columns`), so an expose that gets no view reads nothing here;
 * the table's planned ``column`` is known and holds no such name in any case. On a table that
   stays, that is what the table has, not what the contract declares; on one the plan creates or
   replaces, it is every declared column. A name that is there in another case is a different
   fault, which a build of the declared columns does not mend.
+
+The age column of an expiry counts as well when the table has it with another type than the
+contract declares: Snowflake refuses the policy (003554), after the old one is taken off, and only
+the build changes the type.
 """
 
 from __future__ import annotations
@@ -31,7 +38,7 @@ from fluid_build._errors import spell
 from fluid_build.observability.secret_redactor import collect_secret_values
 
 from ..naming import safe_ident
-from . import snowflake_quality, snowflake_semantics
+from . import snowflake_lifecycle, snowflake_quality, snowflake_semantics
 from .snowflake_policy_removal import name_parts
 from .snowflake_semantics import LogicalTable, SemanticView
 
@@ -79,6 +86,22 @@ def _lacks(change: Any, column: Any) -> bool:
     """Whether the table is known not to have ``column``, in any case."""
     there = _columns_after(change)
     return bool(there) and str(column).casefold() not in there
+
+
+def _other_type(change: Any, column: str, declared: str) -> str:
+    """The type the table has ``column`` with, without a precision, when that is known not to be
+    ``declared``; else ``""``. ``TIMESTAMP`` and ``DATETIME`` stand for one of the three timestamp
+    types, so they only say that it is no ``DATE``."""
+    after = change.get("after") if isinstance(change, Mapping) else None
+    columns = after.get("column") if isinstance(after, Mapping) else None
+    for held in columns if isinstance(columns, list) else []:
+        if not isinstance(held, Mapping) or held.get("name") != column:
+            continue
+        kind = held.get("type")
+        base = kind.split("(", 1)[0].strip().upper() if isinstance(kind, str) else ""
+        alike = ("", declared) if declared == "DATE" else ("", declared, "TIMESTAMP", "DATETIME")
+        return "" if base in alike else base
+    return ""
 
 
 def _names(declared: Any, column: str) -> bool:
@@ -187,6 +210,46 @@ def _view_reads(
                 yield address, relation, column, place
 
 
+def _expiry_reads(
+    contract: Mapping[str, Any], cid: str, created: Set[str], missing: _Missing
+) -> Iterator[_Read]:
+    """The missing age columns the plan attaches a storage lifecycle policy on."""
+    for attachment, address, expiry, places in snowflake_lifecycle.age_columns(contract, cid):
+        if attachment in created and missing(address, expiry.column):
+            for place in places:
+                relation = (expiry.database, expiry.schema, expiry.table)
+                yield address, relation, expiry.column, place
+
+
+def _mistyped_ages(
+    contract: Mapping[str, Any], created: Set[str], changes: Mapping[str, Mapping[str, Any]]
+) -> Iterator[str]:
+    """One line for each age column the plan attaches a policy on that its table has with another
+    type than the contract declares."""
+    cid = safe_ident(contract.get("id") or contract.get("name") or "product")
+    for attachment, address, expiry, places in snowflake_lifecycle.age_columns(contract, cid):
+        if attachment not in created:
+            continue
+        held = _other_type(changes.get(address), expiry.column, expiry.column_type)
+        if held:
+            relation = ".".join((expiry.database, expiry.schema, expiry.table))
+            yield (
+                f"table {_shown(relation)} has column {_shown(expiry.column)} as {_shown(held)} "
+                f"and not yet as the {expiry.column_type} the contract declares, read by "
+                + ", ".join(_shown(place) for place in places)
+                + f" (if the build keeps making it a {_shown(held)}, declare that type; an "
+                "incremental dbt model is made again in full with --mode replace-and-build)"
+            )
+
+
+def _new_reader(address: str, change: Mapping[str, Any]) -> bool:
+    """Whether the plan makes what is at ``address`` read its columns: it creates it, or moves
+    the attachment of a storage lifecycle policy."""
+    actions = change.get("actions") or []
+    moved = address.startswith(f"{snowflake_lifecycle.ATTACHMENT_TYPE}.") and "update" in actions
+    return moved or "create" in actions
+
+
 def _reads(contract: Mapping[str, Any], created: Set[str], missing: _Missing) -> Iterator[_Read]:
     """The missing columns the readers the plan creates (``created``, their addresses) read."""
     for view in snowflake_semantics.plan_semantic_views(contract).views:
@@ -206,6 +269,7 @@ def _reads(contract: Mapping[str, Any], created: Set[str], missing: _Missing) ->
                     continue
                 for expectation in association.expectations:
                     yield address, relation, column, f"quality rule {expectation.rule}"
+    yield from _expiry_reads(contract, cid, created, missing)
 
 
 def _known(policy: Any) -> bool:
@@ -306,14 +370,12 @@ def _protected(plan: Mapping[str, Any]) -> List[str]:
 def plan_unbuilt_columns(
     plan: Mapping[str, Any], contract: Mapping[str, Any]
 ) -> Tuple[List[str], List[str]]:
-    """One line for each declared column a table does not have and something the plan creates
-    reads: the table, the column, and every place in the contract that reads it, once. With
-    them, when there are any, the tables the plan puts a mask or a row filter back on
-    (:func:`_protected`)."""
+    """One line for each declared column a table does not have, or has with another type when an
+    expiry reads it, and something the plan creates reads: the table, the column, and every place
+    in the contract that reads it, once. With them, when there are any, the tables the plan puts a
+    mask or a row filter back on (:func:`_protected`)."""
     changes = _changes(plan)
-    created = {
-        address for address, change in changes.items() if "create" in (change.get("actions") or [])
-    }
+    created = {address for address, change in changes.items() if _new_reader(address, change)}
     found: Dict[Tuple[Tuple[str, str, str], str], Dict[str, None]] = {}
 
     def missing(address: str, column: str) -> bool:
@@ -321,7 +383,8 @@ def plan_unbuilt_columns(
 
     for _address, relation, column, place in _reads(contract, created, missing):
         found.setdefault((relation, column), {})[_shown(place)] = None
-    if not found:
+    mistyped = list(_mistyped_ages(contract, created, changes))
+    if not found and not mistyped:
         return [], []
     secrets = collect_secret_values(contract)
 
@@ -332,7 +395,7 @@ def plan_unbuilt_columns(
         f"table {_shown('.'.join(relation))} has no column {_shown(column)} yet, read by "
         + ", ".join(places)
         for (relation, column), places in found.items()
-    ]
+    ] + mistyped
     return [masked(line) for line in lines], [masked(name) for name in _protected(plan)]
 
 
