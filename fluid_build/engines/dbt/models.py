@@ -30,7 +30,12 @@ _HEADER = (
 from fluid_build.iac.providers.snowflake_platform import build_writes
 
 try:
-    from fluid_build.util.contract import get_expose_contract, get_expose_id, get_exposes
+    from fluid_build.util.contract import (
+        build_pattern,
+        get_expose_contract,
+        get_expose_id,
+        get_exposes,
+    )
 except ImportError:  # pragma: no cover
 
     def get_exposes(contract):
@@ -66,7 +71,7 @@ def generate_models(
     ``None`` keeps the platform-agnostic table for callers that have no
     build context.
     """
-    pattern = build.get("pattern", "hybrid-reference")
+    pattern = build_pattern(build)
 
     if pattern == "multi-stage":
         return _generate_multi_stage(contract, build, transformation_intent=transformation_intent)

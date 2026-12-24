@@ -20,7 +20,7 @@ from ..registry import register_engine
 from ._sqlx_text import js_key, js_string, sql_identifier, sqlx_name
 
 try:
-    from fluid_build.util.contract import get_expose_id, get_exposes
+    from fluid_build.util.contract import build_pattern, get_expose_id, get_exposes
 except ImportError:  # pragma: no cover
 
     def get_exposes(contract):
@@ -245,7 +245,7 @@ class DataformEngine(TransformationEngine):
         workspace_root: Optional[Path] = None,
     ) -> GenerationResult:
         files: GenerationResult = {}
-        pattern = build.get("pattern", "hybrid-reference")
+        pattern = build_pattern(build)
 
         # dataform.json project configuration
         files["dataform.json"] = _generate_project_config(contract, build)
@@ -297,7 +297,7 @@ class DataformEngine(TransformationEngine):
                 )
             )
 
-        pattern = build.get("pattern", "hybrid-reference")
+        pattern = build_pattern(build)
         if pattern not in self.supported_patterns:
             issues.append(
                 ValidationIssue(

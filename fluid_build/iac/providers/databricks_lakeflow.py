@@ -66,7 +66,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, 
 from ...attribution.keys import tags_for
 from ...providers._sql_safety import validate_ident
 from ...util.column_reference import ReferenceScope, reference_refusal
-from ...util.contract import builds_writing_expose, is_lakeflow_build
+from ...util.contract import build_pattern, builds_writing_expose, is_lakeflow_build
 from ...util.dq_checks import DqCheck, read_rules
 from ..base import UnsupportedBindingError
 from ..naming import TofuExpr, safe_ident, tofu_ref, unique_ident
@@ -306,7 +306,7 @@ def _left_open(sql: str) -> Optional[str]:
 
 def _query(build: Mapping[str, Any], where: str, refusals: List[UnsupportedBindingError]) -> str:
     """``properties.sql``: one query, without its trailing ``;``; ``""`` and a refusal if not."""
-    pattern = str(build.get("pattern") or "hybrid-reference").strip().lower()
+    pattern = build_pattern(build).strip().lower()
     properties = build.get("properties")
     properties = properties if isinstance(properties, Mapping) else {}
     language = str(properties.get("language") or "sql").strip().lower()

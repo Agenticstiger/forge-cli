@@ -78,12 +78,13 @@ import tarfile
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import yaml
 
 from fluid_build.forge.core.bundle import _slug, build_manifest, validate_manifest
 from fluid_build.forge.core.standards_versions import StandardsVersions
+from fluid_build.util.contract import REFERENCE_PATTERNS, build_pattern
 from fluid_build.util.own_files import write_bytes, write_text
 from fluid_build.util.safe_yaml import UnsafeYamlError, load_yaml_safe
 
@@ -275,14 +276,9 @@ def _extract_bundle(tgz_path: Path, dest: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
-_REFERENCE_PATTERNS: Set[str] = {"hybrid-reference", "reference", "external-reference"}
-
-
 def _contract_is_reference_only(contract_path: Path) -> bool:
-    """Parse the contract; True if any ``builds[].pattern`` is a reference
-    variant. Matches the detection in ``cli/generate_ci.py`` so stage 3 and
-    the CI generator agree on which products skip schedule/policy emission.
-    """
+    """Parse the contract; True if any build is a reference build
+    (``util.contract.build_pattern``)."""
     try:
         # Composed, so a build that lives in a fragment counts too.
         contract = _load_contract(contract_path)
@@ -292,7 +288,7 @@ def _contract_is_reference_only(contract_path: Path) -> bool:
     if not isinstance(builds, list):
         return False
     for build in builds:
-        if isinstance(build, dict) and build.get("pattern") in _REFERENCE_PATTERNS:
+        if isinstance(build, dict) and build_pattern(build) in REFERENCE_PATTERNS:
             return True
     return False
 
