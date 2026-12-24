@@ -4,6 +4,8 @@
   `fluid apply` exited 1, so `fluid ship` recorded an interrupted stage as failed. It records it as
   unknown now.
 - **`fluid product-new` writes a contract that `fluid validate` accepts.** It had no expose.
+- `fluid auth login azure` is no longer refused as an unknown infrastructure provider, and
+  `fluid auth login gcp` no longer says that it needs `--project`.
 
 ### Upgrade notes
 
