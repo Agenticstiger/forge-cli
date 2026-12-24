@@ -141,11 +141,12 @@ class TestTofuTimeout:
     class _Child:
         """A ``Popen`` stand-in: times out once, then answers SIGINT (or not)."""
 
+        pid = 4_000_000
+
         def __init__(self, answers_interrupt):
             self.args = ["tofu", "apply"]
             self.returncode = None
             self.signals = []
-            self.killed = False
             self._answers = answers_interrupt
             self._calls = 0
 
@@ -156,13 +157,14 @@ class TestTofuTimeout:
             self.returncode = 130 if self._answers else -9
             return ("released lock\n" if self._answers else "", "")
 
-        def send_signal(self, sig):
-            self.signals.append(sig)
-
-        def kill(self):
-            self.killed = True
-
     def _run_with(self, monkeypatch, child):
+        def killpg(pid, sig):
+            assert pid == child.pid
+            if sig == 0:
+                raise ProcessLookupError
+            child.signals.append(sig)
+
+        monkeypatch.setattr(runner.os, "killpg", killpg, raising=False)
         monkeypatch.setattr(runner, "_require_tofu", lambda: "tofu")
         monkeypatch.setattr(runner.subprocess, "Popen", lambda *a, **k: child)
         return runner._run(["apply"], workdir=".", env={}, command="apply")
@@ -172,8 +174,8 @@ class TestTofuTimeout:
         keeps the 124 shape, keeps tofu's output and never re-raises."""
         child = self._Child(answers_interrupt=True)
         result = self._run_with(monkeypatch, child)
-        assert child.signals == [signal.SIGINT]
-        assert child.killed is False
+        # The last one is for a provider that tofu left behind.
+        assert child.signals == [signal.SIGINT, signal.SIGKILL] and child._calls == 2
         assert result.ok is False
         assert result.returncode == 124
         assert "released lock" in result.stdout
@@ -183,8 +185,7 @@ class TestTofuTimeout:
     def test_run_kills_only_after_the_interrupt_is_ignored(self, monkeypatch):
         child = self._Child(answers_interrupt=False)
         result = self._run_with(monkeypatch, child)
-        assert child.signals == [signal.SIGINT]
-        assert child.killed is True
+        assert child.signals == [signal.SIGINT, signal.SIGKILL] and child._calls == 3
         assert result.returncode == 124
 
     def test_run_kills_a_tofu_that_ignores_the_interrupt(self, monkeypatch, tmp_path):
