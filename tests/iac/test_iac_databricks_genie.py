@@ -42,7 +42,7 @@ ANALYSTS = "group:analysts@towers.example"
 NOC = "group:noc@towers.example"
 STEWARD_SP = "8d5f1c3e-2b6a-4f0e-9c1d-7a3b5e9f0c21"
 QUESTIONS = (
-    "Give me everything about site TASC-JO-00042. | Which on-air sites are colocation-ready? "
+    "Give me everything about site TWR-IE-00042. | Which on-air sites are colocation-ready? "
     "| Which sites are at risk?"
 )
 
@@ -92,7 +92,7 @@ def site_contract(**block: Any) -> Dict[str, Any]:
                             "description": "Tower site the row consolidates",
                             "sensitivity": "internal",
                             "businessName": "Site ID",
-                            "labels": {"example": "TASC-JO-00042", "synonyms": "site code"},
+                            "labels": {"example": "TWR-IE-00042", "synonyms": "site code"},
                         },
                         {
                             "name": "site_status",
@@ -233,7 +233,7 @@ def test_the_space_holds_the_products_questions_table_and_instructions():
 
     questions = serialized["config"]["sample_questions"]
     assert [q["question"] for q in sorted(questions, key=lambda q: q["question"][0])] == [
-        ["Give me everything about site TASC-JO-00042."],
+        ["Give me everything about site TWR-IE-00042."],
         ["Which on-air sites are colocation-ready?"],
         ["Which sites are at risk?"],
     ]
@@ -246,7 +246,7 @@ def test_the_space_holds_the_products_questions_table_and_instructions():
     columns = {c["column_name"]: c for c in table["column_configs"]}
     assert list(columns) == sorted(columns)
     assert columns["site_id"]["description"] == [
-        "Tower site the row consolidates. Example: TASC-JO-00042."
+        "Tower site the row consolidates. Example: TWR-IE-00042."
     ]
     assert columns["site_id"]["synonyms"] == ["site code"]  # "Site ID" is the name itself
     assert columns["site_status"]["description"] == [
