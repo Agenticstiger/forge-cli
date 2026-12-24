@@ -35,7 +35,7 @@ from fluid_build.cli._errors import (
     FluidUserError,
     SchemaValidationError,
 )
-from fluid_build.cli.console import cprint
+from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.cli.discover import DISCOVERERS, get_discoverer
 from fluid_build.cli.discover._jdbc_base import JdbcDiscoverer
 from fluid_build.cli.discover.emitter import emit_contract
@@ -175,6 +175,7 @@ def run_discover(args, logger: logging.Logger, *, uri: str) -> int:
         # URI and all, on __context__, which a formatted traceback still prints.
         raise failure
 
+    streams = _without_placeholders(streams)
     if not streams:
         cprint("(no streams found at the URI)")
         return 0
@@ -990,6 +991,32 @@ def _value_spans(text: str, lo: int, hi: int) -> List[Tuple[int, int]]:
             spans.append((value_lo, end))
         lo = end + 1
     return spans
+
+
+def _without_placeholders(streams: Sequence[DiscoveredStream]) -> List[DiscoveredStream]:
+    """``streams`` less each table and column whose name, or type, holds ``{{``, naming them.
+
+    The one place where the names of a source come in, whatever discoverer read them. A
+    contract's text is read for placeholders, and a name from a source has to stay a name. A
+    type counts too: that of a struct spells out its fields' names.
+    """
+    why = "holds a placeholder ({{ ... }}), which a contract cannot use as a name"
+    kept = []
+    for stream in streams:
+        if "{{" in stream.name:
+            cprint_literal(f"  - left out the table {stream.name!a}: its name {why}")
+            continue
+        columns = [c for c in stream.columns if "{{" not in c.name and "{{" not in c.type]
+        for column in stream.columns:
+            if column not in columns:
+                told = f"the column {column.name!a} of {stream.name!a}"
+                part = "its name" if "{{" in column.name else "its type"
+                cprint_literal(f"  - left out {told}: {part} {why}")
+        if columns or not stream.columns:
+            kept.append(replace(stream, columns=columns))
+        else:
+            cprint_literal(f"  - left out the table {stream.name!a}: it has no other column")
+    return kept
 
 
 def _safe_stream(

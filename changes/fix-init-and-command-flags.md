@@ -11,6 +11,8 @@
 - **`fluid init --discover sqlite:///library.db` works.** The error listed sqlite as supported and
   refused it. The file is opened read-only and never created. A table whose name is no plain
   identifier is left out and named, since `fluid apply` cannot read it.
+- `fluid init --discover` leaves out a table or column whose name holds a placeholder
+  (`{{ ... }}`), and names it.
 - `fluid init --discover` no longer writes one contract over another when two table names give the
   same file name: the second gets a number.
 - **`fluid init --dry-run` writes nothing, whatever the mode.** `--quickstart`, `--template`,
