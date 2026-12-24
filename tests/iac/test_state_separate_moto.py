@@ -19,7 +19,9 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -142,11 +144,10 @@ def cloud(moto_endpoint, tmp_path, monkeypatch, request):  # noqa: F811
     monkeypatch.setenv("AWS_DEFAULT_REGION", _REGION)
     monkeypatch.setenv("AWS_REGION", _REGION)
     monkeypatch.setenv("AWS_ACCOUNT_ID", "123456789012")
-    # The two calls the printed command makes of the AWS CLI.
-    aws = tmp_path / "bin" / "aws"
-    aws.parent.mkdir()
-    aws.write_text(
-        "#!/usr/bin/env python\n"
+    # The two calls the printed command makes of the AWS CLI. They run under the interpreter of
+    # this test: another ``python`` on PATH need not have boto3.
+    calls = tmp_path / "aws_calls.py"
+    calls.write_text(
         "import os, sys, boto3\n"
         "s3 = boto3.client('s3', endpoint_url=os.environ['AWS_ENDPOINT_URL'])\n"
         "if sys.argv[1:3] == ['s3', 'cp']:\n"
@@ -158,6 +159,10 @@ def cloud(moto_endpoint, tmp_path, monkeypatch, request):  # noqa: F811
         "                  Body=open(given['--body'], 'rb'), IfNoneMatch=given['--if-none-match'])\n",
         encoding="utf-8",
     )
+    aws = tmp_path / "bin" / "aws"
+    aws.parent.mkdir()
+    run = f"exec {shlex.quote(sys.executable)} {shlex.quote(str(calls))}"
+    aws.write_text(f'#!/bin/sh\n{run} "$@"\n', encoding="utf-8")
     aws.chmod(0o755)
     monkeypatch.setenv("PATH", f"{aws.parent}{os.pathsep}{os.environ['PATH']}")
     return _Cloud(tmp_path, moto_endpoint, request.param)
