@@ -132,6 +132,8 @@ FORBIDDEN_ON_HELP = (
     # flux-stats and writes RFC 8785 JSON; all three load only when it runs
     # (``fluid_build/profiler``).
     "duckdb",
+    # Read only by ``fluid profile --source kafka:<topic>``.
+    "confluent_kafka",
     "rfc8785",
     "flux_stats",
     # The profile and privacy extras' numerical stack: the audit's solver (highspy, and the
