@@ -116,7 +116,7 @@ def _registration(record: Dict[str, Any]) -> Dict[str, Any]:
 
 @pytest.fixture
 def aws(monkeypatch):
-    import boto3
+    boto3 = pytest.importorskip("boto3")
 
     for endpoint, s3 in _duckdb_moto.moto_s3(monkeypatch, BUCKET):
         monkeypatch.setenv("AWS_ENDPOINT_URL", f"http://{endpoint}")
