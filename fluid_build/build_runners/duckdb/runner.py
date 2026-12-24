@@ -2173,6 +2173,9 @@ def _enforce_late_arrival_split(
                 con.execute(
                     f"CREATE OR REPLACE TABLE __la_main AS SELECT * FROM {reader_func}({quoted_main})"
                 )
+                # The splitter appends to a side table that exists. The stream before this one
+                # left its late rows there, and maybe other columns.
+                con.execute("DROP TABLE IF EXISTS __la_side")
 
                 try:
                     counts = split_late_events_in_duckdb(
