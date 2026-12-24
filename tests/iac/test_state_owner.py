@@ -1191,8 +1191,8 @@ def _gcp(kind: str, cid: str) -> Dict[str, Any]:
 
 
 _NAMING = {
-    "aws-tags": lambda cid: _state_machine(cid),
-    "aws-glue-parameters": lambda cid: _glue_table(cid),
+    "aws-tags": _state_machine,
+    "aws-glue-parameters": _glue_table,
     "gcp-labels": lambda cid: _gcp("google_bigquery_table", cid),
     "snowflake-tag": _association,
     "snowflake-comment": lambda cid: _resource(
