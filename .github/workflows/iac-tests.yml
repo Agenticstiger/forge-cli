@@ -465,6 +465,15 @@ jobs:
             require: |
               AWS module moto=tests/iac/test_iac_moto_e2e.py
               AWS apply engine moto=tests/iac/test_iac_aws_apply_engine_moto.py
+          # What a planner action declares on AWS: a Lambda function, a Step Functions state
+          # machine, an EventBridge schedule and a Glue job. Only an apply and a second plan
+          # show what a service gives back beside what forge wrote.
+          - name: "AWS planned actions (tofu vs moto, creds-free)"
+            tests: tests/iac/test_iac_aws_planned_actions_moto.py
+            pytest-args: "-p no:randomly"
+            junit: aws-planned-actions-moto.xml
+            require: |
+              AWS planned actions moto=tests/iac/test_iac_aws_planned_actions_moto.py
           # dbt-athena over a Glue table that tofu made: the real adapter reads the profile
           # forge writes, compiles a model to the table and lists it. No query runs. The
           # requirement names the class over the applied table: the file's other tests pass
