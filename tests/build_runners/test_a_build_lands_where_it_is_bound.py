@@ -297,7 +297,8 @@ class TestDltWithADestination:
         said = capsys.readouterr().out + caplog.text
         assert opened == [] and "a folder on this machine instead" in said
 
-    def test_any_other_runs(self, tmp_path, opened):
+    def test_any_other_runs(self, tmp_path, monkeypatch, opened):
+        monkeypatch.setenv("GOOGLE_PROJECT", "library-prod")
         _run("dlt", _binding("gcp", "bigquery_table"), tmp_path, destination="bigquery")
         assert len(opened) == 1
 

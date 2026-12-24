@@ -62,7 +62,14 @@ from .._acquisition_common import (
     utc_now_iso,
     write_run_record_and_finalize,
 )
-from .._landing_place import first_elsewhere, landing_note, lands_elsewhere, local_path
+from .._landing_place import (
+    first_elsewhere,
+    google_region,
+    in_two_google_places,
+    landing_note,
+    lands_elsewhere,
+    local_path,
+)
 from .._path_safety import confine_to_workspace
 
 LOG = logging.getLogger("fluid.acquire.dlt")
@@ -331,11 +338,16 @@ class DltRunner:
         return RunPlan(streams_planned=streams)
 
     def run(self, ctx: RunContext) -> RunResult:
-        return _execute(ctx, self)
+        from .destinations import undo_bridge_writes
+
+        try:
+            return _execute(ctx, self)
+        finally:
+            undo_bridge_writes()  # a script of a later build can use dlt too
 
     def replay(self, ctx: RunContext, run_id: str) -> RunResult:
         ctx.run_id = run_id
-        return _execute(ctx, self)
+        return self.run(ctx)
 
     def fingerprint(self, ctx: RunContext) -> SchemaFingerprint:
         # dlt resolves the actual source schema inside ``pipeline.run`` —
@@ -367,6 +379,7 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
         bigquery_project,
         no_bigquery_project,
         operator_set,
+        place_folder,
         set_until_the_next_build,
         undo_bridge_writes,
     )
@@ -440,15 +453,23 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     undo_bridge_writes()
     environ_before_bridge = dict(os.environ)
     section, kind = _dlt_destination(str(dest_name))
-    if kind == "bigquery" and not operator_set(
-        section, pipeline_name, "project_id", "credentials.project_id"
-    ):
-        # dlt's project of the destination wins over the one of the credentials, so the sign-in
-        # stays as it is.
-        project = bigquery_project(binding)
-        if project is None:
-            return _failed_result(ctx, started_at, no_bigquery_project(str(dest_name)), t_start)
-        set_until_the_next_build(f"DESTINATION__{section.upper()}__PROJECT_ID", project)
+    if kind == "bigquery":
+        # What the operator gave dlt itself stays. dlt's project of the destination wins over the
+        # one of the credentials, which only says who signs in.
+        name_project = not operator_set(section, pipeline_name, "project_id")
+        name_region = not operator_set(section, pipeline_name, "location")
+        project, region = bigquery_project(binding), google_region(binding)
+        refused = in_two_google_places(
+            exposes, engine="dlt", project=name_project, region=name_region
+        )
+        if name_project and project is None:
+            refused = no_bigquery_project(str(dest_name))
+        if refused:
+            return _failed_result(ctx, started_at, refused, t_start)
+        if name_project and project:
+            set_until_the_next_build(f"DESTINATION__{section.upper()}__PROJECT_ID", project)
+        if name_region and region:
+            set_until_the_next_build(f"DESTINATION__{section.upper()}__LOCATION", region)
     if dest_platform:
         make_destination(
             "dlt",
@@ -496,7 +517,9 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     dlt_root.mkdir(parents=True, exist_ok=True)
     # Its own, put back before the next build: dlt loads what a failed run left in the folder
     # into the destination of the run after it, and leaves that run's own data out.
-    set_until_the_next_build("DLT_DATA_DIR", str(dlt_root))
+    data_dir = dlt_root / place_folder(section, dataset_name) if kind == "bigquery" else dlt_root
+    data_dir.mkdir(exist_ok=True)
+    set_until_the_next_build("DLT_DATA_DIR", str(data_dir))
 
     # Defensive env-namespace cleanup: dlt's Snowflake destination has a
     # ``stage_name`` config field which dlt's configspec resolves from

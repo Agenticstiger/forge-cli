@@ -28,6 +28,8 @@ Forge-cli-owned surface: the per-platform field-name aliases below
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -77,27 +79,28 @@ def set_until_the_next_build(name: str, value: str) -> None:
         os.environ[name] = value
 
 
-def operator_set(section: str, pipeline_name: str, *fields: str) -> bool:
-    """Whether dlt already finds one of ``fields`` of the destination ``section``, in a variable of
-    its own or in its TOML files. Asked before the bridge writes any. A bare ``PROJECT_ID`` is no
-    name of dlt's alone, so it does not count."""
-    for field in fields:
-        path = field.upper().replace(".", "__")
-        for head in (f"DESTINATION__{section.upper()}__", "DESTINATION__"):
-            for prefix in (f"{pipeline_name.upper()}__", ""):
-                if os.environ.get(f"{prefix}{head}{path}", "").strip():
-                    return True
+def operator_set(section: str, pipeline_name: str, field: str) -> bool:
+    """Whether dlt already finds ``field`` of the destination ``section``, in a variable of its own
+    or in its files. Asked before forge writes any. dlt reads it under the destination, under
+    ``destination`` and by itself, each behind the pipeline's name first. The bare variable
+    (``PROJECT_ID``, ``LOCATION``) does not count: other programs set it too."""
+    pipe = f"{pipeline_name.upper()}__"
+    heads = (f"DESTINATION__{section.upper()}__", "DESTINATION__")
+    names = [f"{prefix}{head}{field.upper()}" for prefix in (pipe, "") for head in heads]
+    if any(os.environ.get(name, "").strip() for name in (*names, f"{pipe}{field.upper()}")):
+        return True
     try:
         import dlt
 
+        files = [p for p in dlt.config.config_providers if p.name != "Environment Variables"]
         return any(
-            source.get(f"{prefix}destination.{section}.{field}")
-            for field in fields
-            for prefix in (f"{pipeline_name}.", "")
-            for source in (dlt.config, dlt.secrets)
+            provider.get_value(field, str, prefix, *sections)[0]
+            for provider in files
+            for prefix in (pipeline_name, None)
+            for sections in (("destination", section), ("destination",), ())
         )
-    except Exception as exc:  # noqa: BLE001 - no such lookup in this dlt: its variables counted
-        LOG.debug("dlt settings not read for %r: %s", section, type(exc).__name__)
+    except Exception as exc:  # noqa: BLE001 - dlt reports its own files when it reads them
+        LOG.debug("dlt files not read for %r: %s", section, type(exc).__name__)
         return False
 
 
@@ -113,7 +116,18 @@ def bigquery_project(binding: Mapping[str, Any]) -> Optional[str]:
     location = binding.get("location") if is_cloud(binding, "gcp") else None
     named = location.get("project") if isinstance(location, Mapping) else None
     names = (*TOFU_PROJECT_ENV, *_OLDER_PROJECT_ENV)
-    return str(named or next((os.environ[n] for n in names if os.environ.get(n)), "")) or None
+    values = (str(named or ""), *(os.environ.get(name, "") for name in names))
+    return next((value.strip() for value in values if value.strip()), None)
+
+
+def place_folder(section: str, dataset: str) -> str:
+    """The name of the working folder for the BigQuery place this build writes to. dlt keeps the
+    position of an incremental load there, and rows a failed run did not load. Another project,
+    region or dataset gets another folder, where dlt begins with what the destination knows."""
+    head = f"DESTINATION__{section.upper()}__"
+    place = [os.environ.get(f"{head}{field}", "") for field in ("PROJECT_ID", "LOCATION")]
+    digest = hashlib.sha256(json.dumps([*place, dataset]).encode("utf-8")).hexdigest()
+    return f"bigquery-{digest[:10]}"
 
 
 def no_bigquery_project(name: str) -> str:

@@ -9,10 +9,12 @@ expose on another platform such a build ended with success and nothing in the bo
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, Optional
 from urllib.parse import unquote, urlsplit
 
+from fluid_build._gcp_project import TOFU_PROJECT_ENV
 from fluid_build.util.binding_paths import is_remote_uri
 
 
@@ -28,6 +30,47 @@ def is_on_this_machine(binding: Any) -> bool:
     path = location.get("path") if isinstance(location, Mapping) else None
     here = not str(platform or "").strip() or canonical_cloud(platform) == "local"
     return here and not _is_an_address(path)
+
+
+def google_region(binding: Any) -> Optional[str]:
+    """The region that a binding on Google Cloud names. An engine that makes a BigQuery dataset
+    itself has to be told: the default of dlt and of the Singer target is ``US``."""
+    from fluid_build.iac.provider_match import is_cloud
+
+    location = binding.get("location") if is_cloud(binding, "gcp") else None
+    if not isinstance(location, Mapping):
+        return None
+    return str(location.get("region") or location.get("location") or "") or None
+
+
+def in_two_google_places(
+    exposes: Sequence[Mapping[str, Any]], *, engine: str, project: bool = True, region: bool = True
+) -> str:
+    """Why a build into BigQuery is refused whose outputs name different projects or regions, or
+    ``""``: ``engine`` writes all rows where the first is. A project or region that is chosen
+    elsewhere is not compared."""
+    from fluid_build.iac.provider_match import is_cloud
+
+    from_env = next((os.environ[name] for name in TOFU_PROJECT_ENV if os.environ.get(name)), None)
+
+    def place(expose: Mapping[str, Any]) -> tuple[str, str]:
+        binding = expose.get("binding") or {}
+        location = binding.get("location")
+        named = location.get("project") if isinstance(location, Mapping) else None
+        return (
+            str(named or from_env or "") if project else "",
+            (google_region(binding) or "US").lower() if region else "",
+        )
+
+    ours = [e for e in exposes if is_cloud(e.get("binding"), "gcp")]
+    other = next((e for e in ours[1:] if place(e) != place(ours[0])), None)
+    if other is None:
+        return ""
+    return (
+        f"the exposes {ours[0].get('exposeId')!r} and {other.get('exposeId')!r} are in different "
+        f"projects or regions of Google Cloud, and one {engine} build writes all its rows to one. "
+        "Give each a build of its own"
+    )
 
 
 def _is_an_address(path: Any) -> bool:

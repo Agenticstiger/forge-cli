@@ -1644,6 +1644,8 @@ jobs:
             tests/test_dotenv_pgpass_and_services.py \
             tests/test_mcp_inline_sdk_host_config.py \
             tests/build_runners/test_dlt_full_matrix.py \
+            tests/build_runners/test_dlt_bigquery_project.py \
+            tests/build_runners/test_a_build_lands_where_it_is_bound.py \
             tests/build_runners/test_credentials_drift.py \
             tests/build_runners/test_runner_outputs_exposes.py \
             tests/build_runners/test_acquisition_common.py \
@@ -1660,6 +1662,8 @@ jobs:
             --require "pgpass and services=tests/test_dotenv_pgpass_and_services.py" \
             --require "MCP Snowflake login=tests.test_mcp_inline_sdk_host_config.TestSnowflakeLogin" \
             --require "dlt full matrix=tests/build_runners/test_dlt_full_matrix.py" \
+            --require "dlt BigQuery project=tests.build_runners.test_dlt_bigquery_project.TestWithTheRealDlt" \
+            --require "dlt working folder=tests/build_runners/test_a_build_lands_where_it_is_bound.py" \
             --require "credentials drift=tests/build_runners/test_credentials_drift.py" \
             --require "runner outputs exposes=tests/build_runners/test_runner_outputs_exposes.py" \
             --require "acquisition common=tests/build_runners/test_acquisition_common.py" \

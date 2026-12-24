@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """dlt writes into the BigQuery project that the contract or the environment names, never into
-the one its credentials belong to. Nothing here makes a client."""
+the one its credentials belong to, and makes its dataset in the binding's region. Nothing here
+makes a client."""
 
 from __future__ import annotations
 
@@ -14,13 +15,14 @@ from types import ModuleType
 from typing import Any, Dict, List, Optional
 
 import pytest
-from fluid_build._gcp_project import TOFU_PROJECT_ENV
 
+from fluid_build._gcp_project import TOFU_PROJECT_ENV
 from fluid_build.build_runners.dlt import runner
 
 pytestmark = [pytest.mark.unit]
 
 NAME = "DESTINATION__BIGQUERY__PROJECT_ID"
+REGIONS = ("BIGQUERY_LOCATION", "GCP_LOCATION")
 OLDER = ("GCP_PROJECT", "BIGQUERY_PROJECT", "PROJECT_ID")
 
 
@@ -30,7 +32,7 @@ def _nothing_is_set(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in list(os.environ):
         if name.startswith(("DESTINATION__", "DLT_")):
             monkeypatch.delenv(name)
-    for name in (*TOFU_PROJECT_ENV, *OLDER, *others):
+    for name in (*TOFU_PROJECT_ENV, *OLDER, *others, *REGIONS):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -125,20 +127,57 @@ class TestTheProject:
         assert "of-the-key" not in said
 
 
+class TestTheRegion:
+    WHERE = "DESTINATION__BIGQUERY__LOCATION"
+
+    def _ran(self, folder: Path, monkeypatch: Any, **location: Any) -> Optional[str]:
+        found: List[Optional[str]] = []
+
+        def source(*_args: Any) -> Any:
+            found.append(os.environ.get(self.WHERE))
+            raise RuntimeError("the source is open")
+
+        monkeypatch.setitem(sys.modules, "dlt", ModuleType("dlt"))
+        monkeypatch.setattr(runner, "_make_custom_source", source)
+        _run(folder, _contract(_build(), project="library-prod", **location))
+        (region,) = found
+        return region
+
+    @pytest.mark.parametrize("key", ["region", "location"])
+    def test_is_the_binding_s(self, tmp_path, monkeypatch, key):
+        monkeypatch.setenv("GCP_LOCATION", "US")
+        assert self._ran(tmp_path, monkeypatch, **{key: "europe-west1"}) == "europe-west1"
+
+    def test_is_dlt_s_default_without_one(self, tmp_path, monkeypatch):
+        """``US``, where OpenTofu creates the datasets of such a contract too."""
+        monkeypatch.setenv("GCP_LOCATION", "EU")
+        assert self._ran(tmp_path, monkeypatch) is None
+
+    def test_that_the_operator_gave_dlt_stays(self, tmp_path, monkeypatch):
+        monkeypatch.setenv(self.WHERE, "EU")
+        assert self._ran(tmp_path, monkeypatch, region="europe-west1") == "EU"
+
+
 class TestWhatTheOperatorGaveDlt:
     @pytest.mark.parametrize(
         "name",
         [
             NAME,
             "DESTINATION__PROJECT_ID",
-            "DESTINATION__BIGQUERY__CREDENTIALS__PROJECT_ID",
             "FLUID_LIBRARY_LOANS__DESTINATION__BIGQUERY__PROJECT_ID",
+            "FLUID_LIBRARY_LOANS__PROJECT_ID",
         ],
     )
     def test_stays(self, tmp_path, monkeypatch, seen, name):
         monkeypatch.setenv(name, "library-own")
         _run(tmp_path, _contract(_build(), project="library-prod"))
         assert seen == ["library-own" if name == NAME else None]
+
+    def test_does_not_mean_the_project_of_its_credentials(self, tmp_path, monkeypatch, seen):
+        """That one says who signs in."""
+        monkeypatch.setenv("DESTINATION__BIGQUERY__CREDENTIALS__PROJECT_ID", "of-the-key")
+        _run(tmp_path, _contract(_build(), project="library-prod"))
+        assert seen == ["library-prod"]
 
     def test_does_not_count_when_blank(self, tmp_path, monkeypatch, seen):
         monkeypatch.setenv(NAME, " ")
@@ -157,6 +196,59 @@ def test_a_later_build_does_not_take_it_over(tmp_path, monkeypatch, seen):
     assert seen == ["library-prod", "library-test"]
 
 
+def test_nothing_is_left_for_a_build_of_another_engine(tmp_path, seen):
+    before = dict(os.environ)
+    _run(tmp_path, _contract(_build(), project="library-prod", region="europe-west1"))
+    assert dict(os.environ) == before
+
+
+@pytest.mark.parametrize(
+    ("other", "runs"),
+    [
+        ({"project": "library-prod", "region": "EU"}, True),
+        ({"region": "eu"}, True),
+        ({"project": "library-test", "region": "EU"}, False),
+        ({"project": "library-prod"}, False),
+    ],
+)
+def test_one_build_writes_to_one_project_and_region(tmp_path, monkeypatch, seen, other, runs):
+    monkeypatch.setenv("GOOGLE_PROJECT", "library-prod")
+    build = {**_build(), "outputs": ["loans", "fines"]}
+    contract = _contract(build, project="library-prod", region="EU")
+    (loans,) = contract["exposes"]
+    fines = {**loans, "exposeId": "fines", "binding": {**loans["binding"], "location": other}}
+    contract["exposes"].append(fines)
+    _run(tmp_path, contract)
+    assert seen == (["library-prod"] if runs else [])
+
+
+def test_another_place_has_another_working_folder(tmp_path, monkeypatch):
+    """dlt keeps the position of an incremental load there: with the old one, only newer rows
+    would reach the new place."""
+    folders: List[str] = []
+
+    def stop(*_args: Any, **_kwargs: Any) -> Any:
+        folders.append(os.environ["DLT_DATA_DIR"])
+        raise RuntimeError("stopped")
+
+    monkeypatch.setitem(sys.modules, "dlt", ModuleType("dlt"))
+    monkeypatch.setattr(runner, "_make_custom_source", lambda *_args: object())
+    monkeypatch.setattr(runner, "_project_endpoints_for_destination", stop)
+    places = [
+        ({"project": "library-prod", "region": "EU"}, {}),
+        ({"project": "library-prod", "region": "EU"}, {}),
+        ({"project": "library-test", "region": "EU"}, {}),
+        ({"project": "library-prod", "region": "US"}, {}),
+        ({"project": "library-prod", "region": "EU"}, {"dataset_name": "loans"}),
+    ]
+    for location, settings in places:
+        contract = _contract(_build(**settings), **location)
+        with pytest.raises(RuntimeError, match="stopped"):
+            runner.execute_dlt_build(contract["builds"][0], contract, tmp_path, dry_run=False)
+    assert folders[0] == folders[1] and len(set(folders)) == 4
+    assert all(Path(folder).is_dir() for folder in folders)
+
+
 def test_another_destination_needs_no_project(tmp_path, seen):
     _run(tmp_path, _contract(_build(destination="snowflake"), platform="snowflake"))
     assert seen == [None]
@@ -167,13 +259,16 @@ class TestWithTheRealDlt:
     def asked(self, monkeypatch: pytest.MonkeyPatch) -> List[Any]:
         """What dlt resolves for its destination when the load begins. No client is made."""
         dlt = pytest.importorskip("dlt")
+        from dlt.common.configuration import inject_section
+        from dlt.common.configuration.specs.config_section_context import ConfigSectionContext
         from dlt.destinations.impl.bigquery.configuration import BigQueryClientConfiguration
 
         found: List[Any] = []
 
         def load(*_args: Any, **_kwargs: Any) -> Any:
             blank = BigQueryClientConfiguration()._bind_dataset_name("library")
-            found.append(dlt.destinations.bigquery().configuration(blank))
+            with inject_section(ConfigSectionContext(pipeline_name="fluid_library_loans")):
+                found.append(dlt.destinations.bigquery().configuration(blank))
             raise RuntimeError("stopped before the load")
 
         monkeypatch.setattr(runner, "_make_custom_source", lambda *_args: object())
@@ -182,19 +277,46 @@ class TestWithTheRealDlt:
         monkeypatch.setenv("DESTINATION__BIGQUERY__CREDENTIALS", json.dumps(key))
         return found
 
+    def _files(self, folder: Path, monkeypatch: Any, **files: str) -> None:
+        """dlt reads its files once in a process."""
+        from dlt.common.configuration.container import Container
+        from dlt.common.configuration.specs.pluggable_run_context import PluggableRunContext
+
+        (folder / ".dlt").mkdir()
+        for name, text in files.items():
+            (folder / ".dlt" / f"{name}.toml").write_text(text, encoding="utf-8")
+        monkeypatch.setenv("DLT_PROJECT_DIR", str(folder))
+        monkeypatch.chdir(folder)
+        Container()[PluggableRunContext].reload_providers()
+
     def test_its_destination_has_the_binding_s(self, tmp_path, monkeypatch, asked):
-        monkeypatch.chdir(tmp_path)
+        self._files(tmp_path, monkeypatch)
+        _run(tmp_path, _contract(_build(), project="library-prod", region="europe-west1"))
+        (configuration,) = asked
+        assert configuration.project_id == "library-prod"
+        assert configuration.location == "europe-west1"
+        assert configuration.credentials.project_id == "of-the-key"
+
+    def test_the_project_in_its_credentials_does_not_choose_the_place(
+        self, tmp_path, monkeypatch, asked
+    ):
+        """The usual form of its secrets.toml."""
+        monkeypatch.delenv("DESTINATION__BIGQUERY__CREDENTIALS")
+        block = 'project_id = "of-the-key"\nprivate_key = "none"\nclient_email = "a@b.example"\n'
+        block = "[destination.bigquery.credentials]\n" + block
+        self._files(tmp_path, monkeypatch, secrets=block)
         _run(tmp_path, _contract(_build(), project="library-prod"))
         (configuration,) = asked
         assert configuration.project_id == "library-prod"
         assert configuration.credentials.project_id == "of-the-key"
 
-    def test_its_toml_files_win(self, tmp_path, monkeypatch, asked):
-        (tmp_path / ".dlt").mkdir()
-        (tmp_path / ".dlt" / "config.toml").write_text(
-            '[destination.bigquery]\nproject_id = "library-own"\n', encoding="utf-8"
-        )
-        monkeypatch.chdir(tmp_path)
-        _run(tmp_path, _contract(_build(), project="library-prod"))
+    @pytest.mark.parametrize(
+        "section",
+        ["destination.bigquery", "destination", "fluid_library_loans.destination.bigquery"],
+    )
+    def test_its_own_files_win(self, tmp_path, monkeypatch, asked, section):
+        text = f'[{section}]\nproject_id = "library-own"\nlocation = "EU"\n'
+        self._files(tmp_path, monkeypatch, config=text)
+        _run(tmp_path, _contract(_build(), project="library-prod", region="europe-west1"))
         (configuration,) = asked
-        assert configuration.project_id == "library-own"
+        assert (configuration.project_id, configuration.location) == ("library-own", "EU")
