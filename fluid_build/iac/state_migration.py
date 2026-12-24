@@ -124,6 +124,7 @@ from typing import (
 
 from . import data_dir, runner
 from .backend import backend_location, is_shared_default
+from .workdir_names import clear_lock_link
 
 #: The new key already holds state: it is used and nothing moves.
 CURRENT = "current"
@@ -482,6 +483,9 @@ def _move_state(
     pins = plugin_pins(provider, state_sources(old.resources))
     _write_backend(move_dir, legacy, pins, encryption)
     move_env = data_dir.scratch_env(env, move_dir)
+    for backend in (legacy, current):
+        if "local" in backend:  # OpenTofu locks both, the old one in a folder of its own
+            clear_lock_link(backend["local"]["path"])
     first = runner.tofu_init(str(move_dir), env=move_env)
     if not first.ok:
         raise StateMigrationError(

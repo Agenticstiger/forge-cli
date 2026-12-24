@@ -383,7 +383,7 @@ def _plan_and_classify(
             report = _column_comments.report(report, module_text, doc)
         return report
     finally:
-        with contextlib.suppress(OSError):  # a folder there: the error above is the one to show
+        if not (workdir / PLAN_FILE).is_dir():  # tofu's own error about a folder there is shown
             (workdir / PLAN_FILE).unlink(missing_ok=True)
         if written:
             _put_back(module_path, found)
