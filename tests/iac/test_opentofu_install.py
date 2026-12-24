@@ -252,6 +252,20 @@ def test_a_changed_binary_of_the_same_size_and_checksum_is_replaced(monkeypatch,
     assert release.ensure() == [] and release.dest.read_bytes() == was
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Windows has no umask for these rights")
+@pytest.mark.parametrize("umask, rights", [(0o022, 0o755), (0o077, 0o711)])
+def test_everybody_may_run_it_and_the_umask_says_who_may_read_it(
+    monkeypatch, tmp_path, umask, rights
+):
+    release = _Release(monkeypatch, tmp_path)
+    before = os.umask(umask)
+    try:
+        release.ensure()
+    finally:
+        os.umask(before)
+    assert stat.S_IMODE(release.dest.stat().st_mode) == rights
+
+
 def test_a_cache_that_cannot_be_written_does_not_stop_the_install(monkeypatch, tmp_path):
     release = _Release(monkeypatch, tmp_path)
     (tmp_path / "cache").write_text("a file where the folder would go")

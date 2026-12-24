@@ -39,10 +39,11 @@ import io
 import logging
 import os
 import platform
+import secrets
 import shutil
+import stat
 import sys
 import sysconfig
-import tempfile
 import urllib.request
 import zipfile
 from contextlib import suppress
@@ -128,13 +129,15 @@ def _expected_sha(sums_text: str, filename: str) -> str:
 def _write_beside(path: str, source: IO[bytes], *, executable: bool = False) -> None:
     """Write ``source`` to a new file beside ``path`` and rename it over the name, so a run that
     uses the old file is not disturbed and no reader sees half of the new one."""
-    fd, temp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=f".{os.path.basename(path)}.")
+    temp = f"{os.path.dirname(path)}/.{os.path.basename(path)}.{secrets.token_hex(8)}"
+    out = open(temp, "xb")  # a new file, with the rights the account's umask leaves
     try:
-        with os.fdopen(fd, "wb") as out:
+        with out:
             shutil.copyfileobj(source, out, 1024 * 1024)
         if executable:
-            # A program every account may run and only its owner may change, as pip installs one.
-            os.chmod(temp, 0o755)  # nosec B103
+            # Every account may run it, beside what the umask leaves: an image often installs it as
+            # root and runs forge as another account.
+            os.chmod(temp, os.stat(temp).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         os.replace(temp, path)
     except BaseException:
         with suppress(OSError):
