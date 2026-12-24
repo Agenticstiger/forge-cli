@@ -84,8 +84,8 @@ def test_the_official_bitol_example_is_actually_present_and_third_party() -> Non
 # ---------------------------------------------------------------------------
 
 
-def _qos_for(sla_properties: List[Dict[str, Any]]) -> Dict[str, Any]:
-    odcs = {
+def _odcs_with_sla(sla_properties: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return {
         "apiVersion": "v3.1.0",
         "kind": "DataContract",
         "id": "sla.probe",
@@ -101,7 +101,10 @@ def _qos_for(sla_properties: List[Dict[str, Any]]) -> Dict[str, Any]:
         ],
         "slaProperties": sla_properties,
     }
-    imported = OdcsProvider().import_contract(odcs)
+
+
+def _qos_for(sla_properties: List[Dict[str, Any]]) -> Dict[str, Any]:
+    imported = OdcsProvider().import_contract(_odcs_with_sla(sla_properties))
     assert not _violations(imported), _violations(imported)
     return imported["exposes"][0].get("qos", {})
 
@@ -120,11 +123,11 @@ def _qos_for(sla_properties: List[Dict[str, Any]]) -> Dict[str, Any]:
     ],
 )
 def test_sla_unit_reaches_the_duration(value: Any, unit: str, expected: str) -> None:
-    """``{property: frequency, value: 4, unit: h}`` used to become
+    """``{property: interval, value: 4, unit: h}`` used to become
     ``freshnessSLO: '4'`` — unit dropped, value stringified, and the result did
     not match ``$defs/isoDuration``."""
     assert (
-        _qos_for([{"property": "frequency", "value": value, "unit": unit}])["freshnessSLO"]
+        _qos_for([{"property": "interval", "value": value, "unit": unit}])["freshnessSLO"]
         == expected
     )
 
@@ -145,7 +148,7 @@ def test_unconvertible_sla_becomes_a_label_not_an_invalid_duration(value: Any, u
     """The rule is "only write a constrained field when the value satisfies the
     constraint". Anything else lands in ``labels`` — legal, visible, and still
     lossless via the verbatim ``slaProperties`` pass-through."""
-    prop: Dict[str, Any] = {"property": "frequency", "value": value}
+    prop: Dict[str, Any] = {"property": "interval", "value": value}
     if unit is not None:
         prop["unit"] = unit
     qos = _qos_for([prop])
@@ -169,10 +172,10 @@ def test_an_already_formed_duration_survives_verbatim() -> None:
     assert _qos_for([{"property": "interval", "value": "PT15M"}])["freshnessSLO"] == "PT15M"
 
 
-def test_latency_and_frequency_no_longer_collide() -> None:
-    """Both used to map onto ``freshnessSLO`` via ``setdefault``, so whichever
-    came second was silently discarded. The official Bitol example carries both
-    plus ``retention``."""
+def test_latency_and_frequency_stay_as_they_came() -> None:
+    """ODCS ``latency`` is the delay until data is available, not a response time, and
+    ``frequency`` is how often it is updated, not the time since the last write. Neither is
+    read as a FLUID promise; both stay visible as labels, as does ``retention``."""
     qos = _qos_for(
         [
             {"property": "latency", "value": 4, "unit": "d"},
@@ -180,11 +183,30 @@ def test_latency_and_frequency_no_longer_collide() -> None:
             {"property": "retention", "value": 3, "unit": "y"},
         ]
     )
-    assert qos["latencyP95"] == "P4D"
-    assert qos["freshnessSLO"] == "P1D"
-    # retention is not a freshness concept and FLUID qos has no field for it,
-    # so it must still be visible somewhere rather than dropped.
-    assert qos["labels"]["retention:y"] == "3"
+    assert "latencyP95" not in qos
+    assert "freshnessSLO" not in qos
+    assert qos["labels"] == {"latency:d": "4", "frequency:d": "1", "retention:y": "3"}
+
+
+def test_latency_and_frequency_are_written_back_as_they_came() -> None:
+    came = [
+        {"property": "latency", "value": 4, "unit": "d"},
+        {"property": "frequency", "value": 1, "unit": "d"},
+    ]
+    provider = OdcsProvider()
+    imported = provider.import_contract(_odcs_with_sla(came))
+    assert provider.render(imported)["slaProperties"] == came
+
+
+def test_a_response_time_is_not_written_as_latency() -> None:
+    """``qos.latencyP95`` is the time in which 95 of 100 requests are answered. It goes out
+    under its own name and comes back to the same field."""
+    provider = OdcsProvider()
+    contract = provider.import_contract(_odcs_with_sla([]))
+    contract["exposes"][0]["qos"] = {"latencyP95": "PT2S"}
+    exported = provider.render(contract)
+    assert exported["slaProperties"] == [{"property": "latencyP95", "value": "PT2S"}]
+    assert provider.import_contract(exported)["exposes"][0]["qos"]["latencyP95"] == "PT2S"
 
 
 def test_a_repeated_property_lands_in_a_label_rather_than_disappearing() -> None:
