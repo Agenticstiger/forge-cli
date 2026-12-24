@@ -23,7 +23,6 @@ from fluid_build.engines.base import Severity, ValidationIssue
 from fluid_build.providers.common.codegen_utils import (
     airflow_dag_import,
     airflow_standard_import,
-    convert_schedule_to_airflow,
     detect_circular_dependencies,
     generate_file_header,
     py_str_literal,
@@ -31,6 +30,13 @@ from fluid_build.providers.common.codegen_utils import (
     task_edges,
     task_upstream_ids,
     unique_task_identifiers,
+)
+from fluid_build.schedulers._schedule_rule import (
+    DEFAULT_CRON,
+    When,
+    read_schedule,
+    say_when_nobody_wrote_it,
+    schedule_refusals,
 )
 from fluid_build.schedulers.airflow._alerts import (
     RenderedAlerts,
@@ -94,13 +100,10 @@ class AirflowScheduler(ScheduleEngine):
         tasks = orchestration.get("tasks", [])
         contract_id = contract.get("id", "unknown")
         contract_name = contract.get("name", contract_id)
-        # `or`: a null or empty value in the YAML is "not set", not a schedule.
-        schedule = orchestration.get("schedule") or "0 2 * * *"
-        timezone = orchestration.get("timezone") or "UTC"
-
+        section = dict(orchestration)
         if schedule_intent:
-            schedule = schedule_intent.schedule or schedule
-            timezone = schedule_intent.timezone or timezone
+            section["schedule"] = schedule_intent.schedule or section.get("schedule")
+            section["timezone"] = schedule_intent.timezone or section.get("timezone")
             if schedule_intent.tasks:
                 tasks = schedule_intent.tasks
 
@@ -109,16 +112,16 @@ class AirflowScheduler(ScheduleEngine):
         # Per-run overrides ride in provider_config (the base signature is fixed):
         # the DAG id and the schedule a caller asked for on the command line.
         dag_id = provider_config.pop("dag_id", None)
-        schedule = provider_config.pop("schedule", None) or schedule
+        typed = provider_config.pop("schedule", None)
         allow_unmapped = bool(provider_config.pop("allow_unmapped", False)) or allows_unmapped()
         _TASK_RULE.refuse(tasks)
         provider_tasks = list(tasks)
+        when = read_schedule(section, _TASK_RULE.engine, typed)
 
         dag_code = _render(
             contract_id,
             contract_name,
-            schedule,
-            timezone,
+            when,
             provider,
             provider_config,
             provider_tasks,
@@ -126,6 +129,7 @@ class AirflowScheduler(ScheduleEngine):
             dag_id=dag_id,
             alerts=alert_plan_or_none(contract),
         )
+        say_when_nobody_wrote_it(when, _TASK_RULE.artifact)
         dag_filename = f"{sanitize_identifier(dag_id or contract_id)}_dag.py"
         return {dag_filename: dag_code}
 
@@ -186,8 +190,8 @@ class AirflowScheduler(ScheduleEngine):
     def render_refusals(self, contract: Dict[str, Any]) -> List[str]:
         """A message for each ``orchestration.tasks`` entry that is not a ``provider_action``:
         the only kind this renderer makes an operator of, and ``fluid generate schedule`` refuses
-        a contract that names another."""
-        return _TASK_RULE.refusals(contract)
+        a contract that names another, or a schedule that cannot be read."""
+        return [*_TASK_RULE.refusals(contract), *schedule_refusals(contract, _TASK_RULE.engine)]
 
 
 def render_dag(
@@ -240,8 +244,7 @@ def _dbt_next_step(unmapped: List[str]) -> str:
 def _render(
     contract_id: str,
     contract_name: str,
-    schedule: str,
-    timezone: str,
+    when: When,
     provider: Optional[str],
     provider_config: Dict[str, Any],
     tasks: List[Dict[str, Any]],
@@ -308,8 +311,8 @@ def _render(
         contract_id=contract_id,
         contract_name=contract_name,
         provider=provider or "generic",
-        schedule=schedule,
-        timezone=timezone,
+        schedule=when.said or DEFAULT_CRON,
+        timezone=when.timezone,
         **header_kwargs,
     )
     rendered = RenderedAlerts()
@@ -326,7 +329,7 @@ def _render(
         )
         dag_code += "\n\n" + notes + "\n\n" + rendered.definitions.rstrip("\n")
     dag_code += "\n\n" + _generate_dag_definition(
-        contract_id, contract_name, schedule, timezone, provider, dag_id, alerts=rendered.active
+        contract_id, contract_name, when, provider, dag_id, alerts=rendered.active
     )
     helpers = [HELPERS[name] for name in HELPER_NAMES if name in uses]
     if helpers:
@@ -408,8 +411,7 @@ def _comment_lines(text: str, width: int = 76) -> List[str]:
 def _generate_dag_definition(
     contract_id: str,
     contract_name: str,
-    schedule: str,
-    timezone: str,
+    when: When,
     provider: Optional[str],
     dag_id: Optional[str] = None,
     *,
@@ -421,7 +423,6 @@ def _generate_dag_definition(
     ``alerts``: the file defines ``ALERT_TASK_ARGS`` and ``ALERT_DAG_ARGS``, which this merges
     into ``default_args`` and passes to ``DAG``.
     """
-    airflow_schedule = convert_schedule_to_airflow(schedule)
     tags = ["fluid", "auto-generated"]
     if provider:
         tags.append(provider.lower())
@@ -448,8 +449,8 @@ dag = DAG(
     dag_id={py_str_literal(sanitize_identifier(dag_id or contract_id))},
     default_args=default_args,
     description={py_str_literal(contract_name)},
-    schedule={py_str_literal(airflow_schedule)},
-    start_date=datetime(2026, 1, 1, tzinfo=ZoneInfo({py_str_literal(timezone)})),
+    schedule={when.cron and py_str_literal(when.cron)},
+    start_date=datetime(2026, 1, 1, tzinfo=ZoneInfo({py_str_literal(when.timezone)})),
     catchup=False,
     max_active_runs=1,
     tags={tags!r},

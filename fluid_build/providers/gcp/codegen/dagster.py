@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fluid_build.providers.common.codegen_utils import (
     BUILTINS_READ,
     TASK_EDGE_KEYS,
-    convert_schedule_to_cron,
+    dagster_schedule,
     escape_for_docstring,
     json_literal,
     py_str_literal,
@@ -79,11 +79,6 @@ _EMITTED_MODULE_NAMES = (
     | BUILTINS_READ
 )
 
-# Fallback when a schedule is neither a cron expression nor a known keyword.
-# Mirrors ``convert_schedule_to_cron``; see :func:`_cron_for_schedule`.
-_DEFAULT_CRON = "0 2 * * *"
-_SCHEDULE_KEYWORDS = frozenset({"@hourly", "@daily", "@weekly", "@monthly", "@yearly", "@annually"})
-
 
 def generate_dagster_pipeline(contract: Dict[str, Any], project: str, region: str) -> str:
     """
@@ -111,10 +106,9 @@ def generate_dagster_pipeline(contract: Dict[str, Any], project: str, region: st
     # ``AttributeError`` from inside the generator instead of a named failure.
     contract_id = str(contract.get("id") or "unknown")
     contract_name = str(contract.get("name") or contract_id)
-    # Absent means "use the default"; explicitly null means the contract said
-    # something this generator does not understand, which _cron_for_schedule warns about.
-    schedule = str(orchestration.get("schedule", _DEFAULT_CRON) or "")
-    timezone = str(orchestration.get("timezone") or "UTC")
+    from fluid_build.schedulers._schedule_rule import DEFAULT_CRON, read_schedule
+
+    when = read_schedule(orchestration, "Dagster")
 
     # Filter provider action tasks
     provider_tasks = [t for t in tasks if t.get("type") == "provider_action"]
@@ -126,7 +120,9 @@ def generate_dagster_pipeline(contract: Dict[str, Any], project: str, region: st
     ordered_tasks = _ordered_tasks(provider_tasks)
 
     # Generate pipeline code
-    code = _generate_header(contract_id, contract_name, schedule, timezone, project, region)
+    code = _generate_header(
+        contract_id, contract_name, when.said or DEFAULT_CRON, when.timezone, project, region
+    )
     code += "\n\n"
     code += _generate_imports(
         include_gcp_exceptions=any(
@@ -138,7 +134,7 @@ def generate_dagster_pipeline(contract: Dict[str, Any], project: str, region: st
     code += "\n\n"
     code += _generate_ops(ordered_tasks, project, region, task_vars)
     code += "\n\n"
-    code += _generate_job(contract_id, ordered_tasks, schedule, timezone, task_vars)
+    code += _generate_job(contract_id, ordered_tasks, orchestration, task_vars)
 
     return code
 
@@ -607,8 +603,7 @@ def {op_name}(context):
 def _generate_job(
     contract_id: str,
     tasks: List[Dict[str, Any]],
-    schedule: str,
-    timezone: str,
+    orchestration: Dict[str, Any],
     task_vars: Optional[Dict[str, str]] = None,
 ) -> str:
     """Generate job and schedule definitions.
@@ -646,19 +641,14 @@ def _generate_job(
 
     op_calls_str = "\n".join(op_calls) if op_calls else "    pass"
 
-    # Convert cron to Dagster schedule
-    cron_schedule = _cron_for_schedule(schedule)
-
     # Not the local _sanitize_name below, a weaker fork with no keyword guard and no
     # empty-string guard: a contract id of ``class`` or ``""`` emitted ``def class():`` /
     # ``def ():``. The same call names the job in _reserved_names, so no op can take it.
     job_name = unique_job_name(contract_id, _EMITTED_MODULE_NAMES)
 
-    # The tag value, the cron string and the timezone are all spliced into
-    # calls at MODULE scope, which Dagster evaluates on plain import — a quote
-    # break-out in any of them runs before a single op does. convert_schedule_to_cron
-    # passes any string with >= 4 spaces through verbatim, so the cron field is
-    # no safer than the other two.
+    # The tag value is spliced into a call at MODULE scope, which Dagster evaluates on plain
+    # import: a quote break-out in it runs before a single op does.
+    schedule = dagster_schedule(job_name, f"{job_name}_schedule", orchestration)
     return f'''# Job definition
 @job(
     resource_defs={{
@@ -678,47 +668,7 @@ def {job_name}():
     """{escape_for_docstring(contract_id)} pipeline on GCP."""
 {op_calls_str}
 
-# Schedule
-{job_name}_schedule = ScheduleDefinition(
-    job={job_name},
-    cron_schedule={py_str_literal(cron_schedule)},
-    execution_timezone={py_str_literal(timezone)},
-)'''
-
-
-def _cron_for_schedule(schedule: Any) -> str:
-    """Cron expression for ``schedule``, warning when it is not understood.
-
-    ``convert_schedule_to_cron`` falls back to daily-at-02:00 for anything it
-    does not recognise. Falling back is fine; doing it *silently* is not — a
-    contract asking for ``@every_5_minutes`` used to run once a day with nothing
-    in the log to say so.
-    """
-    raw = str(schedule or "")
-    cron = _convert_schedule(raw)
-    # Mirrors convert_schedule_to_cron's own two accepting branches.
-    recognised = raw.strip().lower() in _SCHEDULE_KEYWORDS or raw.count(" ") >= 4
-    if not recognised:
-        logger.warning(
-            "gcp dagster: schedule %r is neither a cron expression nor a supported "
-            "keyword (%s) — falling back to %r",
-            schedule,
-            ", ".join(sorted(_SCHEDULE_KEYWORDS)),
-            cron,
-        )
-    return cron
-
-
-def _convert_schedule(schedule: Any) -> str:
-    """Convert FLUID schedule to Dagster cron schedule.
-
-    A thin alias for :func:`codegen_utils.convert_schedule_to_cron`, kept for its
-    existing importers (``tests/test_gcp_codegen.py``). The local fork this
-    replaces missed ``@yearly``/``@annually`` and did not strip whitespace, so a
-    padded ``" @daily "`` silently became daily-at-02:00 instead. Emitters should
-    call :func:`_cron_for_schedule`, which also warns on an unrecognised value.
-    """
-    return convert_schedule_to_cron(str(schedule or ""))
+{schedule}'''
 
 
 def _sanitize_name(name: str) -> str:

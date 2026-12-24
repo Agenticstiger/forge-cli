@@ -297,28 +297,6 @@ def test_generated_output_is_reproducible(emitter):
 
 
 @pytest.mark.unit
-def test_bare_schedule_presets_alias_the_at_prefixed_forms():
-    """`weekly` must not silently become the daily-at-02:00 default.
-
-    Note this DOES change AWS's bare `daily` from 02:00 to 00:00, because the
-    bare words now alias the `@`-prefixed cron nicknames. That is deliberate —
-    it is what makes `weekly` mean weekly — but it is a behaviour change, and
-    the AWS *Airflow* emitter still maps bare `daily` to 02:00, so the two
-    disagree until that one is aligned too.
-
-    Several emitters carried local converters that knew the bare words while
-    the shared helper knew only the `@`-prefixed nicknames, so consolidating
-    onto the shared one quietly changed every bare-preset schedule.
-    """
-    from fluid_build.providers.common.codegen_utils import convert_schedule_to_cron as c
-
-    assert c("hourly") == c("@hourly") == "0 * * * *"
-    assert c("weekly") == c("@weekly") == "0 0 * * 0"
-    assert c("monthly") == c("@monthly") == "0 0 1 * *"
-    assert c("annually") == c("@annually") == "0 0 1 1 *"
-    assert c("daily") == "0 0 * * *"
-
-
 @pytest.mark.unit
 def test_snowflake_non_sql_action_does_not_run_bogus_sql():
     """A Snowflake TASK is not a SQL statement.
@@ -351,18 +329,15 @@ def test_snowflake_non_sql_action_does_not_run_bogus_sql():
 
 
 @pytest.mark.unit
-def test_falsy_but_present_schedule_is_not_silently_defaulted(caplog):
+def test_falsy_but_present_schedule_is_not_silently_defaulted():
     """`0`, `False`, and YAML 1.1's `off`/`no` are falsy but present.
 
     `str(raw or "")` collapsed them to the empty string, which took the
-    "absent, use the default" path and skipped the warning.
+    "absent, use the default" path.
     """
-    import logging
-
     from fluid_build.providers.snowflake.codegen.dagster import generate_dagster_pipeline
 
     for bad in (False, 0):
-        caplog.clear()
         c = {
             "id": "p",
             "name": "N",
@@ -378,11 +353,8 @@ def test_falsy_but_present_schedule_is_not_silently_defaulted(caplog):
                 ],
             },
         }
-        with caplog.at_level(logging.WARNING):
+        with pytest.raises(ValueError, match="orchestration.schedule must be a string"):
             generate_dagster_pipeline(c, "acct", "DB", "WH")
-        assert any(
-            "unrecognised schedule" in r.getMessage() for r in caplog.records
-        ), f"a schedule of {bad!r} was silently defaulted with no warning"
 
 
 @pytest.mark.unit

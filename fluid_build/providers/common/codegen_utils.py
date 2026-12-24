@@ -280,75 +280,20 @@ def unique_identifiers(names: Iterable[Any]) -> List[str]:
     return identifiers
 
 
-def convert_schedule_to_cron(schedule: str) -> str:
-    """
-    Convert FLUID schedule notation to cron expression.
+def dagster_schedule(job: str, name: str, orchestration: Dict[str, Any]) -> str:
+    """The ``ScheduleDefinition`` called ``name`` for ``job``, or ``""`` when the contract asks
+    for no schedule. ``ValueError`` for one that cannot be read."""
+    from fluid_build.schedulers._schedule_rule import read_schedule
 
-    Handles special keywords and passes through valid cron expressions.
-
-    Args:
-        schedule: FLUID schedule string (@hourly, @daily, cron expression)
-
-    Returns:
-        Cron expression (5 fields: minute hour day month weekday)
-    """
-    schedule_lower = schedule.lower().strip()
-
-    # Handle special keywords. Both spellings are accepted: the ``@``-prefixed
-    # cron nickname, and the bare word. Several provider emitters carried local
-    # forks that only knew the bare form, so dropping it when they were
-    # consolidated onto this helper would silently turn ``weekly`` into the
-    # daily-at-02:00 default -- the exact failure the consolidation was meant
-    # to remove.
-    keyword_map = {
-        "@hourly": "0 * * * *",
-        "@daily": "0 0 * * *",
-        "@weekly": "0 0 * * 0",
-        "@monthly": "0 0 1 * *",
-        "@yearly": "0 0 1 1 *",
-        "@annually": "0 0 1 1 *",
-    }
-    keyword_map.update({k.lstrip("@"): v for k, v in list(keyword_map.items())})
-
-    if schedule_lower in keyword_map:
-        return keyword_map[schedule_lower]
-
-    # Pass through cron expressions (5+ fields)
-    if schedule.count(" ") >= 4:
-        return schedule
-
-    # Default to daily at 2 AM
-    return "0 2 * * *"
-
-
-def convert_schedule_to_airflow(schedule: str) -> str:
-    """
-    Convert FLUID schedule to an Airflow ``schedule`` value.
-
-    Airflow accepts both cron and special keywords like @daily.
-
-    Args:
-        schedule: FLUID schedule string
-
-    Returns:
-        Airflow ``schedule`` value (``DAG(schedule=...)``)
-    """
-    schedule_lower = schedule.lower().strip()
-
-    # Airflow native keywords, with or without the ``@`` (the AWS generator
-    # accepted the bare words; they must not fall through to the daily default).
-    bare = schedule_lower.lstrip("@")
-    if bare == "annually":
-        bare = "yearly"
-    if bare in ("hourly", "daily", "weekly", "monthly", "yearly", "once"):
-        return f"@{bare}"
-
-    # Pass through cron expressions
-    if schedule.count(" ") >= 4:
-        return schedule
-
-    # Default to daily
-    return "@daily"
+    when = read_schedule(orchestration, "Dagster")
+    if when.cron is None:
+        return ""
+    return f"""# Schedule
+{name} = ScheduleDefinition(
+    job={job},
+    cron_schedule={py_str_literal(when.cron)},
+    execution_timezone={py_str_literal(when.timezone)},
+)"""
 
 
 # ── Generated DAGs run on Airflow 2.7+ and 3.x ─────────────────────────────

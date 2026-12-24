@@ -445,6 +445,18 @@ def test_the_real_prefect_runs_the_flow(tmp_path: Path, cloud: str) -> None:
 
 
 @REAL
+def test_the_real_prefect_serves_a_flow_that_nothing_starts(tmp_path: Path) -> None:
+    given = contract("aws", [one("aws", "dig")])
+    given["orchestration"]["schedule"] = "manual"
+
+    ran = in_real_prefect(
+        tmp_path, render_flow(given, provider="aws", provider_config=CONFIG["aws"])
+    )
+
+    assert ran["schedule"] is None and ran["ran"] == ["dig"]
+
+
+@REAL
 def test_the_real_prefect_fails_the_flow_and_loses_no_other_task(tmp_path: Path) -> None:
     """``fail`` fails at once. What waits for it never starts, also when it waits for another task
     first; the slow task and the one after it, which have nothing to do with it, run to their
