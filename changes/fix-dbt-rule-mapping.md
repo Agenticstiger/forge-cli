@@ -33,6 +33,18 @@
   now the measure's `aggParams`, and an approximate percentile is imported as an exact one, which
   the report says. A percentile outside 0 to 1, or a parameter the importer does not know, still
   drops the measure, and the report says why.
+- **`fluid import dbt` makes a column required, or a key, only for a test that fails the run.** A
+  `not_null` or `unique` test with `severity: warn` wrote `required: true` or an identifier, so a
+  test generated from the contract failed where the project only warned. The rule itself keeps
+  `severity: warn`. A `relationships` or range test that only warns is still imported as a
+  validation rule, which has no severity, and the report says that the warning is lost.
+- **`fluid import dbt` no longer reads a partial dbt test as a rule on every row.** A test with a
+  `where` or a `row_condition`, or one whose `error_if` or `warn_if` allows failing rows, was
+  imported as if it held for every row. No rule is written for it now, and the report names the
+  test and the reason.
+- **`fluid generate transformation` writes no `not_null` test beside a model contract's
+  `not_null` constraint** when the column's completeness rule only warns. The constraint already
+  holds the column.
 
 ### Upgrade notes
 
@@ -48,3 +60,5 @@
 - A completeness rule that compares with `>`, `<` or `!=`, or whose threshold is not between 0
   and 1, now gives a test that always fails. Write `threshold: 0.95`, not 95, with `>=`, `<=` or
   `==`.
+- A contract imported again can hold fewer required columns, keys and rules than before. The
+  import report lists each partial test; write the check it makes as a rule of your own.

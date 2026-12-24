@@ -735,9 +735,13 @@ def _build_columns(
         if cat_name.lower() not in {c.lower() for c in ordered}:
             ordered.append(cat_name)
 
-    not_null_cols = {t["column"] for t in tests if t["name"] == "not_null" and t.get("column")}
-    unique_cols = {t["column"] for t in tests if t["name"] == "unique" and t.get("column")}
-    pk_columns = _infer_primary_key(node, manifest_cols, not_null_cols, unique_cols)
+    # A test that does not fail the run on every row that breaks it lets the source hold such
+    # rows, so its column is not required, and not a key.
+    not_null_any, not_null_cols = _tested_columns(tests, "not_null")
+    unique_any, unique_cols = _tested_columns(tests, "unique")
+    loose = (not_null_any - not_null_cols) | (unique_any - unique_cols)
+    pk_columns = _infer_primary_key(node, manifest_cols, not_null_any, unique_any, loose)
+    tests = [t for t in tests if not t.get("partial")]
 
     columns: List[Dict[str, Any]] = []
     for col_name in ordered:
@@ -823,11 +827,19 @@ def _column_has_not_null_constraint(manifest_col: Dict[str, Any]) -> bool:
     )
 
 
+def _tested_columns(tests: List[Dict[str, Any]], name: str) -> Tuple[Set[str], Set[str]]:
+    """``(columns with a test called name, those where one fails the run on any row)``."""
+    found = [t for t in tests if t["name"] == name and t.get("column")]
+    enforced = [t for t in found if not t.get("partial") and t["severity"] == "error"]
+    return {t["column"] for t in found}, {t["column"] for t in enforced}
+
+
 def _infer_primary_key(
     node: Dict[str, Any],
     manifest_cols: Dict[str, Any],
     not_null_cols: set,
     unique_cols: set,
+    loose: set,
 ) -> set:
     """PK inference precedence (reimplements dbt's ModelNode.infer_primary_key,
     per the datacontract-cli borrow):
@@ -836,6 +848,10 @@ def _infer_primary_key(
     2. column-level ``constraints`` with type primary_key
     3. columns with both ``unique`` AND ``not_null`` tests
     4. columns with ``unique`` tests
+
+    ``loose`` holds the columns with a ``unique`` or ``not_null`` test that does not fail the
+    run. The tests choose the key with them, and then leave them out: the contract would
+    enforce what the project does not, and no other column takes the place of the key it means.
     """
     model_pk = {
         str(col)
@@ -855,10 +871,7 @@ def _infer_primary_key(
     }
     if column_pk:
         return column_pk
-    both = unique_cols & not_null_cols
-    if both:
-        return both
-    return set(unique_cols)
+    return ((unique_cols & not_null_cols) or unique_cols) - loose
 
 
 def _column_validation_rules(
@@ -871,6 +884,7 @@ def _column_validation_rules(
     for test in tests:
         if test.get("column") != col_name:
             continue
+        before = len(rules)
         if test["name"] == "relationships":
             to_model, field = test.get("to") or "?", test.get("field") or "?"
             rules.append(
@@ -892,6 +906,11 @@ def _column_validation_rules(
                 bounds.append(f"<= {test['max_value']}")
             if bounds:
                 rules.append({"type": "range", "constraint": " and ".join(bounds)})
+        if len(rules) > before and test["severity"] == "warn":
+            report.unsupported.append(
+                f"dbt test {test['name']} on {model_name}.{col_name} only warns, and the "
+                "validation rule written for it has no severity, so the warning is lost"
+            )
     return rules
 
 
@@ -926,9 +945,26 @@ def _collect_generic_tests(
         kwargs = _test_kwargs(test_meta)
         namespace = test_meta.get("namespace")
         short_name = str(test_meta.get("name") or "")
+        full_name = f"{namespace}.{short_name}" if namespace else short_name
+        column = node.get("column_name") or kwargs.get("column_name")
+        partial = _judges_only_part(node, kwargs)
+        if partial:
+            # No statement about every row, so not a rule, a required column or a validation
+            # rule. Its name and column stay, for the key inference alone.
+            model_name = str((nodes.get(model_uid) or {}).get("name"))
+            report.unsupported.append(
+                f"dbt test {full_name} on {model_name}"
+                + (f".{column}" if column else "")
+                + f" {partial}, and a rule holds for every row: nothing is written for it, "
+                "re-author it as a dq rule"
+            )
+            by_model.setdefault(model_uid, []).append(
+                {"name": full_name, "column": column, "partial": True}
+            )
+            continue
         descriptor: Dict[str, Any] = {
-            "name": f"{namespace}.{short_name}" if namespace else short_name,
-            "column": node.get("column_name") or kwargs.get("column_name"),
+            "name": full_name,
+            "column": column,
             "severity": _test_severity(node),
             "values": kwargs.get("values"),
             "expression": kwargs.get("expression"),
@@ -941,7 +977,6 @@ def _collect_generic_tests(
             "at_least": kwargs.get("at_least"),
             "at_most": kwargs.get("at_most"),
             "group_by_columns": kwargs.get("group_by_columns"),
-            "where": (node.get("config") or {}).get("where"),
             "to": _parse_ref(kwargs.get("to")),
         }
         by_model.setdefault(model_uid, []).append(descriptor)
@@ -979,6 +1014,25 @@ def _test_target_model(node: Dict[str, Any], model_uids: set) -> Optional[str]:
     return None
 
 
+#: The ``error_if`` and ``warn_if`` that let no failing row through (``!= 0`` is dbt's default).
+_NO_ROW_ALLOWED = frozenset({"!=0", "<>0", ">0", ">=1"})
+
+
+def _judges_only_part(node: Dict[str, Any], kwargs: Dict[str, Any]) -> str:
+    """How a dbt test passes although a row of the model breaks its check, or ``""``: it reads
+    some rows only, or it allows a number of failing ones."""
+    config = node.get("config") or {}
+    if config.get("where"):
+        return "judges only the rows of its where"
+    if kwargs.get("row_condition"):
+        return "judges only the rows of its row_condition"
+    key = "warn_if" if _test_severity(node) == "warn" else "error_if"
+    allowed = config.get(key)
+    if allowed and re.sub(r"\s+", "", str(allowed)) not in _NO_ROW_ALLOWED:
+        return f"allows failing rows ({key}: {allowed})"
+    return ""
+
+
 def _test_severity(node: Dict[str, Any]) -> str:
     severity = str((node.get("config") or {}).get("severity") or "error").lower()
     return "warn" if severity == "warn" else "error"
@@ -1002,6 +1056,8 @@ def _build_dq_rules(
     rules: List[Dict[str, Any]] = []
     taken: Set[str] = set()
     for test in tests:
+        if test.get("partial"):
+            continue
         rule_type = _tm.test_to_rule_type(test["name"])
         if rule_type is None:
             # relationships / range are recovered as column validationRules;
@@ -1071,8 +1127,6 @@ def _completeness_share_rules(
         why = "names no column"
     elif test.get("group_by_columns"):
         why = "is judged per group"
-    elif test.get("where"):
-        why = "judges only the rows of its where"
     elif not bounds:
         why = "has a bound that is not a number from 0 to 1"
     if why:

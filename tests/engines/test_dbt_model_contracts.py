@@ -277,6 +277,20 @@ class TestContractEmission:
         assert col_on["constraints"] == [{"type": "not_null"}]
         assert "not_null" not in col_on.get("tests", [])
 
+    def test_a_not_null_test_that_only_warns_is_superseded_too(self):
+        warn = {"id": "id_set", "type": "completeness", "selector": "id", "severity": "warn"}
+        columns = [{"name": "id", "type": "integer", "unique": True}]
+
+        model = _parsed_model(
+            generate_schema_yml(
+                _contract(schema=columns, dq_rules=[warn]), model_contracts=True, adapter="duckdb"
+            )
+        )
+
+        column = _column(model, "id")
+        assert {"type": "not_null"} in column["constraints"]
+        assert column["tests"] == ["unique"]
+
     def test_non_not_null_tests_survive(self):
         contract = _contract(
             dq_rules=[
