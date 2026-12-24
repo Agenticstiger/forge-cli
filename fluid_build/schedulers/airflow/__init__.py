@@ -70,6 +70,11 @@ _HEADER_FIELDS: Dict[str, Dict[str, str]] = {
 }
 
 
+def allows_unmapped() -> bool:
+    """Whether the environment asks for log-only tasks (:data:`ALLOW_UNMAPPED_ENV`)."""
+    return os.environ.get(ALLOW_UNMAPPED_ENV, "").strip().lower() in ("1", "true", "yes")
+
+
 @register_scheduler
 class AirflowScheduler(ScheduleEngine):
     """Airflow DAG generator — works with any cloud provider."""
@@ -105,9 +110,7 @@ class AirflowScheduler(ScheduleEngine):
         # the DAG id and the schedule a caller asked for on the command line.
         dag_id = provider_config.pop("dag_id", None)
         schedule = provider_config.pop("schedule", None) or schedule
-        allow_unmapped = bool(provider_config.pop("allow_unmapped", False)) or (
-            os.environ.get(ALLOW_UNMAPPED_ENV, "").strip().lower() in ("1", "true", "yes")
-        )
+        allow_unmapped = bool(provider_config.pop("allow_unmapped", False)) or allows_unmapped()
         _TASK_RULE.refuse(tasks)
         provider_tasks = list(tasks)
 

@@ -195,6 +195,13 @@ _REGISTRY: List[_SettingSpec] = [
         category="runtime",
     ),
     _SettingSpec(
+        key="FLUID_DBT_PROBE_SECONDS",
+        description="How long a dbt build waits for `dbt --version` before it stops.",
+        default=60.0,
+        cast=lambda v: _to_float(v, default=60.0),
+        category="runtime",
+    ),
+    _SettingSpec(
         key="FLUID_PROVIDER",
         description="Default provider when the contract doesn't specify one.",
         default=None,

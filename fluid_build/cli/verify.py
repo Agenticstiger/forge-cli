@@ -35,7 +35,7 @@ from fluid_build.providers.snowflake.util.typefamily import (
     normalize_snowflake_field_name,
     normalize_snowflake_type,
 )
-from fluid_build.util.contract import builds_writing_expose
+from fluid_build.util.contract import REFERENCE_PATTERNS, build_pattern, builds_writing_expose
 from fluid_build.util.masked_values import mask_emitted
 
 from ._common import CLIError, load_contract_with_overlay, write_report
@@ -79,21 +79,6 @@ def _hydrate_dotenv_into_environ(project_root: Path, environment: Optional[str])
     hydrate_dotenv(project_root, environment=environment)
 
 
-# Bug 6: reference-only contracts (builds[].pattern in
-# {hybrid-reference, reference, external-reference}) declare a
-# schema but delegate materialization to an externally-owned dbt /
-# Airflow project. On the first pipeline run the external DAG has
-# not yet materialized the table, so Snowflake ``INFORMATION_SCHEMA``
-# returns zero columns and ``verify_snowflake_table`` hard-fails
-# with "Table not found". Under ``--strict`` that propagates as
-# exit 1 at stage 9 — which is wrong: we can't verify a shape that
-# the external pipeline owns the creation of. The set below is the
-# same marker ``forge/core/artifact_fanout._REFERENCE_PATTERNS``
-# uses so the three detection sites (generate_ci, artifact_fanout,
-# verify) stay in sync. Mirror any extension in all three.
-_REFERENCE_PATTERNS: set = {"hybrid-reference", "reference", "external-reference"}
-
-
 def _is_reference_only(contract: Mapping[str, Any], expose_id: Any, expose: Any) -> bool:
     """Whether a pipeline outside forge-cli writes the expose, so that a missing or an empty
     table is not a failure: no build of the contract writes it, or reference builds alone do
@@ -103,12 +88,13 @@ def _is_reference_only(contract: Mapping[str, Any], expose_id: Any, expose: Any)
     writes. A topic no build writes is not one: ``fluid apply`` creates the topic itself. Nor is
     an expose no build names beside a forge-cli build that does not say what it writes
     (:func:`_misplaced`), nor any expose of a contract whose ``builds`` cannot be read.
+    A build without a ``pattern`` has the default one (``util.contract.build_pattern``).
     """
     builds = contract.get("builds") or []
     if not isinstance(builds, list) or not all(isinstance(build, Mapping) for build in builds):
         return False
     writers = builds_writing_expose(expose_id, builds)
-    if any(build.get("pattern") not in _REFERENCE_PATTERNS for build in writers):
+    if any(build_pattern(build) not in REFERENCE_PATTERNS for build in writers):
         return False
     if any(isinstance(build.get("outputs"), list) for build in writers):
         return True  # a reference build names the expose
@@ -120,7 +106,7 @@ def _is_reference_only(contract: Mapping[str, Any], expose_id: Any, expose: Any)
 def _misplaced(contract: Mapping[str, Any], build: Mapping[str, Any]) -> bool:
     """Whether a forge-cli build's ``outputs`` leave open which expose it writes: the list is
     empty, or names something the contract does not expose (a misspelled id)."""
-    if build.get("pattern") in _REFERENCE_PATTERNS:
+    if build_pattern(build) in REFERENCE_PATTERNS:
         return False
     outputs = build.get("outputs")
     exposed = [

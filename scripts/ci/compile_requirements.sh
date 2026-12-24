@@ -66,13 +66,13 @@ compile_one() {
 }
 
 if [ "${#targets[@]}" -eq 0 ]; then
-  targets=(ci-tools ci-security ci-typecheck ci-credential-pairing ci-provider-sdk ci-constraints verify-image singer-tap release-tools release-image)
+  targets=(ci-tools ci-security ci-typecheck ci-credential-pairing ci-dagster ci-prefect ci-provider-sdk ci-constraints verify-image singer-tap release-tools release-image)
 fi
 
 for target in "${targets[@]}"; do
   case "${target}" in
     ci-tools | ci-typecheck | ci-provider-sdk) compile_one "${target}" 3.10 ;;
-    ci-security | verify-image | singer-tap | release-tools) compile_one "${target}" 3.12 ;;
+    ci-security | ci-dagster | ci-prefect | verify-image | singer-tap | release-tools) compile_one "${target}" 3.12 ;;
     release-image) compile_one "${target}" 3.14 ;;
     ci-credential-pairing)
       compile_one "${target}" 3.12 pyproject.toml \

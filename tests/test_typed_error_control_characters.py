@@ -229,7 +229,7 @@ def test_as_json_keeps_every_value_and_escapes_it():
     assert all(data[field] == HOSTILE for field in _FIELDS)
 
 
-# ── the command that quotes contract text without a schema check ───────────
+# ── a refusal that quotes contract text, behind the schema's own ───────────
 
 
 def test_generate_iac_prints_a_sovereignty_refusal_with_its_controls_spelled(
@@ -241,6 +241,9 @@ def test_generate_iac_prints_a_sovereignty_refusal_with_its_controls_spelled(
 
     monkeypatch.setenv("DATABRICKS_HOST", "https://dbc-1.cloud.databricks.com")
     monkeypatch.setenv("DATABRICKS_WAREHOUSE_ID", "wh1")
+    monkeypatch.setattr(
+        "fluid_build.cli.plan._gate_contract_for_plan_or_apply", lambda *_a, **_k: None
+    )
     contract = {
         "fluidVersion": "0.7.7",
         "kind": "DataProduct",

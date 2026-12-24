@@ -291,6 +291,7 @@ def test_an_apply_of_a_saved_plan_stops(monkeypatch: pytest.MonkeyPatch, tmp_pat
     eng = argparse.Namespace(
         plugin=get_iac_plugin("snowflake"),
         contract=contract,
+        actions=[],
         workdir=str(tmp_path),
         env={},
         module="{}",

@@ -388,7 +388,10 @@ def test_a_profile_binding_is_a_file_location_and_nothing_else(tmp_path, capsys,
     path = _write(tmp_path, doc)
     rc = main(["generate", "iac", str(path), "--out", str(tmp_path / "iac")])
     assert rc == 1
-    assert "ERR_DATA_PROFILE_BINDING_REFUSED" in " ".join(capsys.readouterr().out.split())
+    # What the schema refuses comes first: here a location in one string.
+    schema = isinstance(binding["location"], str)
+    code = "GENERATE_IAC_CONTRACT_INVALID" if schema else "DATA_PROFILE_BINDING_REFUSED"
+    assert f"ERR_{code}" in " ".join(capsys.readouterr().out.split())
     assert not (tmp_path / "iac" / "main.tf.json").exists()
 
 

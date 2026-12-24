@@ -58,10 +58,11 @@ from fluid_build.api.runner import (
 from fluid_build.api.schema import SchemaFingerprint
 
 from .._acquisition_common import (
-    landed_expose,
+    landed_exposes,
     utc_now_iso,
     write_run_record_and_finalize,
 )
+from .._landing_place import first_elsewhere, landing_note, lands_elsewhere, local_path
 from .._path_safety import confine_to_workspace
 
 LOG = logging.getLogger("fluid.acquire.dlt")
@@ -356,11 +357,20 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     import dlt
 
     from ...secrets.errors import SecretPolicyError, SecretRefError
-    from .._acquisition_common import begin_acquisition_run, resolve_connection_secrets
+    from .._acquisition_common import (
+        begin_acquisition_run,
+        own_build_properties,
+        resolve_connection_secrets,
+    )
     from .._credentials import make_destination
-    from .destinations import undo_bridge_writes
+    from .destinations import set_until_the_next_build, undo_bridge_writes
 
     started_at, t_start = begin_acquisition_run(ctx, runner)
+
+    try:
+        dlt_props = own_build_properties(ctx, "dlt").get("dlt") or {}
+    except ValueError as exc:
+        return _failed_result(ctx, started_at, str(exc), t_start)
 
     # Bridge FLUID's canonical destination env vars (SNOWFLAKE_*, BIGQUERY_*,
     # …) to dlt's DESTINATION__<NAME>__CREDENTIALS__* convention via the
@@ -368,9 +378,16 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     # discover the field names rather than hardcoding per-destination
     # factories. binding.platform is the canonical signal of where data
     # is being written.
-    expose = landed_expose(ctx)
+    exposes = landed_exposes(ctx, "dlt")
+    expose = exposes[0] if exposes else {}
     binding = expose.get("binding") or {}
     dest_platform = binding.get("platform")
+
+    # Before anything is copied, resolved or opened.
+    refused = _refuse_landing_elsewhere(exposes, dlt_props.get("destination"))
+    if refused:
+        return _failed_result(ctx, started_at, refused, t_start)
+
     # The environment before the bridge copies anything into dlt's names: a
     # dlt variable set there is the operator's or the project's, never the
     # bridge's copy of a FLUID one (_project_endpoints_for_destination). An
@@ -388,9 +405,6 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
             contract=ctx.contract,
             product_id=ctx.product_id,
         )
-
-    props = ctx.contract.get("builds", [{}])[0].get("properties", {})
-    dlt_props = props.get("dlt", {}) or {}
 
     # Source resolution: custom > kind-based.
     custom_module = dlt_props.get("source_module")
@@ -464,7 +478,9 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     # Pipeline working dir under .fluid/dlt/<product>/<build>/.
     dlt_root = contract_dir / ".fluid" / "dlt" / ctx.product_id / ctx.build_id
     dlt_root.mkdir(parents=True, exist_ok=True)
-    os.environ.setdefault("DLT_DATA_DIR", str(dlt_root))
+    # Its own, put back before the next build: dlt loads what a failed run left in the folder
+    # into the destination of the run after it, and leaves that run's own data out.
+    set_until_the_next_build("DLT_DATA_DIR", str(dlt_root))
 
     # Defensive env-namespace cleanup: dlt's Snowflake destination has a
     # ``stage_name`` config field which dlt's configspec resolves from
@@ -489,8 +505,7 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     # path is set, fall back to the per-build ``.fluid/dlt/...``
     # workdir so contracts without an explicit binding still produce
     # an inspectable output.
-    expose = landed_expose(ctx)
-    binding_loc = (expose.get("binding") or {}).get("location") or {}
+    binding_loc = binding.get("location") or {}
     binding_path = binding_loc.get("path")
 
     # Default-deny for the project's other dlt settings: _refuse_project_dlt_settings.
@@ -507,9 +522,10 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     if failed is not None:
         return failed
 
+    file_path = local_path(binding_path)
     if dest_name == "duckdb":
-        if binding_path:
-            dest_path = Path(binding_path)
+        if file_path:
+            dest_path = Path(file_path)
             if not dest_path.is_absolute():
                 dest_path = contract_dir / dest_path
             dest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -524,13 +540,13 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     elif dest_name == "filesystem":
         from dlt.destinations import filesystem as fs_dest
 
-        if binding_path:
+        if file_path:
             # Filesystem destinations route the output under the binding
             # location's parent dir. dlt creates per-table sub-dirs
             # underneath. When the path is a file (e.g. ``./out/c.parquet``)
             # we use the parent so dlt's table-name convention takes
             # over: ``./out/<dataset>/<table>/*.parquet``.
-            out_dir = Path(binding_path)
+            out_dir = Path(file_path)
             if not out_dir.is_absolute():
                 out_dir = contract_dir / out_dir
             if out_dir.suffix:  # path looks like a file, use the parent
@@ -1594,6 +1610,35 @@ def _check_project_snowflake_credentials(destination: str, credentials: Any) -> 
             "host that is not Snowflake's. Name the account instead of the host, or export both "
             "in your shell or CI environment."
         )
+
+
+def _refuse_landing_elsewhere(exposes: List[Dict[str, Any]], destination: Any) -> str:
+    """Why the rows would not go where one of the build's ``exposes`` is bound, or ``""``.
+
+    ``duckdb`` is the destination when the build names none, and both it and ``filesystem``
+    write on this machine. One who names ``duckdb`` for another binding means it, and is told.
+    """
+    expose = first_elsewhere(exposes)
+    if expose is None:
+        return ""
+    if not destination:
+        return lands_elsewhere(
+            expose,
+            engine="dlt",
+            place="a DuckDB file on this machine",
+            fix="Set properties.dlt.destination to where they belong, such as bigquery or "
+            "snowflake, or to duckdb if they are meant to stay here.",
+        )
+    if destination == "filesystem":
+        return lands_elsewhere(
+            expose,
+            engine="the filesystem destination",
+            place="a folder on this machine",
+            fix="Bind the expose as local, or use an engine or a destination that writes there.",
+        )
+    if _dlt_destination(str(destination))[1] == "duckdb":
+        LOG.warning("dlt: %s", landing_note(expose, "a DuckDB file on this machine"))
+    return ""
 
 
 def _failed_result(ctx: RunContext, started_at: str, err: str, t_start: float) -> RunResult:

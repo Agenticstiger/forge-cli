@@ -56,6 +56,11 @@ _FLUID_TO_PYAIRBYTE_FIELD: Dict[str, Dict[str, str]] = {
 }
 
 
+def cache_class_name(platform: Any) -> str:
+    """The name PyAirbyte's cache for ``platform`` is looked up by."""
+    return f"{str(platform).title()}Cache"
+
+
 def _kwargs_for_cache_param(
     platform: str,
     param_name: str,
@@ -105,7 +110,8 @@ def _airbyte_introspect(
     - The cache's ``__init__`` raised (bad / missing args)
 
     Returning ``None`` lets the runner fall back to a local DuckDB cache
-    with a clear warning rather than crashing.
+    with a clear warning for an expose on this machine. For any other the
+    runner refuses.
     """
     try:
         import airbyte as ab  # type: ignore[import-untyped]
@@ -113,7 +119,7 @@ def _airbyte_introspect(
         LOG.warning("PyAirbyte not installed; cannot construct destination cache")
         return None
 
-    cache_cls_name = f"{platform.title()}Cache"
+    cache_cls_name = cache_class_name(platform)
     cache_cls = getattr(ab.caches, cache_cls_name, None)
     if cache_cls is None:
         LOG.warning(
@@ -148,7 +154,7 @@ def _airbyte_introspect(
                 )
             ]
         except (TypeError, ValueError) as exc:
-            LOG.debug("Could not introspect %s: %s", cache_cls_name, exc)
+            LOG.warning("Could not introspect %s: %s", cache_cls_name, exc)
             return None
 
     kwargs: Dict[str, Any] = {}

@@ -155,6 +155,10 @@ def unscheduled_provider_actions(contract: Dict[str, Any], scheduler_name: str) 
         or (
             not contract.get("orchestration")
             and synthesize_orchestration_from_builds(contract, scheduler_name)
+            # A stream fluid apply keeps running gets no DAG but a keepalive, which is Airflow's.
+            and not fluid_apply.runs_only_outside_schedulers(
+                contract, keepalive=(scheduler_name or "airflow") == "airflow"
+            )
         )
     ):
         return []

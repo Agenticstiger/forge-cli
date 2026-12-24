@@ -121,6 +121,15 @@ def mask_stored(value: _T) -> _T:
     return _walk(value, redact_secret_text)  # type: ignore[no-any-return]
 
 
+def mask_stored_names(text: str) -> str:
+    """``text``, names with ``:``, ``#``, ``,`` or a space between them, masked as
+    :func:`mask_stored` does unless each of them is a plain name: a table that is called what
+    a token looks like (``BSA_suspicious_activity``) stays apart from the next one."""
+    if all(_is_plain_name(name) for name in re.split(r"[:#,\s]+", text) if name):
+        return text
+    return mask_stored(text)
+
+
 def mask_emitted(value: _T) -> _T:
     """``value`` masked as :func:`mask_stored` does, but a registered credential value shorter than 6
     characters is left: for the output a command emits (stdout, the ``--out`` or ``--report`` file).

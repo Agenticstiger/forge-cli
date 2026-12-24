@@ -440,15 +440,23 @@ class GcpProvider(BaseProvider):
                 filename = f"{safe_id}_dag.py"
 
             elif engine == "dagster":
-                from .codegen import generate_dagster_pipeline
+                from fluid_build.schedulers.dagster import render_job
 
-                code = generate_dagster_pipeline(contract, project, self.region)
+                code = render_job(
+                    contract,
+                    provider="gcp",
+                    provider_config={"project": project, "region": self.region},
+                )
                 filename = f"{safe_id}_pipeline.py"
 
             elif engine == "prefect":
-                from .codegen import generate_prefect_flow
+                from fluid_build.schedulers.prefect import render_flow
 
-                code = generate_prefect_flow(contract, project, self.region)
+                code = render_flow(
+                    contract,
+                    provider="gcp",
+                    provider_config={"project": project, "region": self.region},
+                )
                 filename = f"{safe_id}_flow.py"
 
             else:

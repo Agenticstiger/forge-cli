@@ -206,12 +206,12 @@ class TestTheOtherClouds:
 
     def test_gcp_asks_about_each_expose_of_a_shared_dataset(self, tmp_path):
         """The dataset is one resource, in the first expose's location."""
-        view = _expose("fines", "us-central1", "gcp")
-        view["binding"]["format"] = "bigquery_view"
+        fines = _expose("fines", "us-central1", "gcp")
         policy = {"allowedRegions": ["europe-west1"]}
-        contract = _contract(_expose("loans", "europe-west1", "gcp"), view, **policy)
+        contract = _contract(_expose("loans", "europe-west1", "gcp"), fines, **policy)
         with pytest.raises(SovereigntyViolationError, match="GCP placement refused .* fines: "):
             _generate(contract, tmp_path, "gcp")
+        fines["binding"]["format"] = "bigquery_view"  # not in the schema: behind the command
         with pytest.raises(SovereigntyViolationError, match="GCP placement refused .* fines: "):
             _apply_module(contract, "gcp")
 

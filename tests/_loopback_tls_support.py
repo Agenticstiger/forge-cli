@@ -15,8 +15,8 @@ import ipaddress
 from pathlib import Path
 
 
-def self_signed(tmp_path: Path) -> tuple[Path, Path]:
-    """A loopback certificate valid for ``localhost`` and ``127.0.0.1``."""
+def self_signed(tmp_path: Path, *names: str) -> tuple[Path, Path]:
+    """A certificate valid for *names*, or for ``localhost`` and ``127.0.0.1`` without any."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -35,7 +35,8 @@ def self_signed(tmp_path: Path) -> tuple[Path, Path]:
         .not_valid_after(now + datetime.timedelta(hours=1))
         .add_extension(
             x509.SubjectAlternativeName(
-                [
+                [x509.DNSName(one) for one in names]
+                or [
                     x509.DNSName("localhost"),
                     x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
                 ]
@@ -45,7 +46,10 @@ def self_signed(tmp_path: Path) -> tuple[Path, Path]:
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
         .sign(key, hashes.SHA256())
     )
-    cert_path, key_path = tmp_path / "loopback.pem", tmp_path / "loopback.key"
+    cert_path, key_path = (
+        tmp_path / f"{(*names, 'loopback')[0]}.pem",
+        tmp_path / f"{(*names, 'loopback')[0]}.key",
+    )
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     key_path.write_bytes(
         key.private_bytes(

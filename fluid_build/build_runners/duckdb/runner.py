@@ -3853,7 +3853,7 @@ def _build_expose(ctx: RunContext) -> Optional[Dict[str, Any]]:
     """
     from .._acquisition_common import landed_expose
 
-    return landed_expose(ctx) or None
+    return landed_expose(ctx, "duckdb") or None
 
 
 # ── Top-level entry point used by build_runners.base ────────────────────

@@ -42,11 +42,12 @@ from .._acquisition_common import (
     adapt_source_config,
     apply_loopback_host_override,
     extract_source_schemas,
-    landed_expose,
+    landed_exposes,
     resolve_connection_secrets,
     utc_now_iso,
     write_run_record_and_finalize,
 )
+from .._landing_place import first_elsewhere, in_two_places, is_on_this_machine, lands_elsewhere
 
 LOG = logging.getLogger("fluid.acquire.airbyte")
 
@@ -255,11 +256,14 @@ class AirbyteRunner:
 
 
 def _execute(ctx: RunContext, runner: AirbyteRunner) -> RunResult:
-    from .._acquisition_common import begin_acquisition_run
+    from .._acquisition_common import begin_acquisition_run, own_build_properties
 
     started_at, t_start = begin_acquisition_run(ctx, runner)
 
-    props = ctx.contract.get("builds", [{}])[0].get("properties", {})
+    try:
+        props = own_build_properties(ctx, "airbyte")
+    except ValueError as exc:
+        return _failed(ctx, started_at, t_start, str(exc))
     airbyte_props = props.get("airbyte", {}) or {}
     deployment = airbyte_props.get("deployment", {}) or {}
     mode = deployment.get("mode", "bring-your-own")
@@ -322,6 +326,32 @@ def _execute_rest_mode(
     # password from Vault/KMS -- audit entries, API calls, plaintext in memory.
     # The constructor keeps its own check as the backstop for any other caller.
     refuse_unless_host_allowed(server_url, engine="airbyte")
+    exposes = landed_exposes(ctx, "airbyte")
+    binding = (exposes[0] if exposes else {}).get("binding", {}) or {}
+    elsewhere = first_elsewhere(exposes)
+    destination_definition_id = airbyte_props.get("destination_definition_id")
+    apart = (
+        ""
+        if destination_definition_id
+        else in_two_places(
+            exposes, engine="Airbyte", place=lambda b: _destination_image_for_binding(b or {})
+        )
+    )
+    if apart:
+        return _failed(ctx, started_at, t_start, apart)
+    if (
+        not destination_definition_id
+        and _destination_image_for_binding(binding) == _FILE_DESTINATION
+        and elsewhere is not None
+    ):
+        reason = lands_elsewhere(
+            elsewhere,
+            engine="Airbyte",
+            place="a JSON file on its server",
+            fix="Set properties.airbyte.destination_definition_id to the destination they belong "
+            "in, and its settings in properties.airbyte.destination_config.",
+        )
+        return _failed(ctx, started_at, t_start, reason)
     auth = deployment.get("auth", {}) or {}
     # auth.token wins; if absent, resolve auth.secretRef via the central
     # secret backends (env://, vault://, aws://, gcp://, azure://, file://).
@@ -347,8 +377,6 @@ def _execute_rest_mode(
             )
 
     workspace_id = airbyte_props.get("workspace_id", "default-workspace")
-    expose = landed_expose(ctx)
-    binding = expose.get("binding", {}) or {}
 
     client = AirbyteRestClient(server_url, api_token=api_token)
     try:
@@ -381,9 +409,9 @@ def _execute_rest_mode(
 
         # 2. Create destination. Same UUID-vs-image issue applies; the
         # contract may pin ``destination_definition_id`` explicitly.
-        destination_definition_id = airbyte_props.get(
-            "destination_definition_id"
-        ) or _destination_image_for_binding(binding)
+        destination_definition_id = destination_definition_id or _destination_image_for_binding(
+            binding
+        )
         # Each Airbyte destination connector has its own JSON-schema
         # spec — Local JSON wants ``destination_path``, S3 wants
         # ``s3_bucket_*``, Postgres wants host/port/etc. The contract's
@@ -597,6 +625,32 @@ def _execute_embedded_mode(
             "or use deployment.mode=bring-your-own with a server URL.",
         )
 
+    from .destinations import cache_class_name
+
+    exposes = landed_exposes(ctx, "airbyte")
+    binding = (exposes[0] if exposes else {}).get("binding") or {}
+    platform = binding.get("platform", "local")
+    apart = in_two_places(
+        exposes,
+        engine="PyAirbyte",
+        place=lambda b: (
+            "" if is_on_this_machine(b) else cache_class_name((b or {}).get("platform"))
+        ),
+    )
+    if apart:
+        return _failed(ctx, started_at, t_start, apart)
+    elsewhere = first_elsewhere(exposes)
+    if elsewhere and getattr(ab.caches, cache_class_name(platform), None) is None:
+        # Before the connection is resolved and the connector starts.
+        reason = lands_elsewhere(
+            elsewhere,
+            engine="PyAirbyte, in which forge finds no cache for this platform,",
+            place="a DuckDB file on this machine",
+            fix="Run the build on an Airbyte server (deployment.mode: bring-your-own, with a "
+            "destination_definition_id), use another engine, or bind the expose as local.",
+        )
+        return _failed(ctx, started_at, t_start, reason)
+
     try:
         # Resolve secretRef → password before passing to PyAirbyte.
         embedded_config = resolve_connection_secrets(dict(ctx.source.connection.raw))
@@ -632,8 +686,6 @@ def _execute_embedded_mode(
         # DuckDB cache + warning when no cache class matches the platform.
         from .._credentials import make_destination
 
-        binding = landed_expose(ctx).get("binding") or {}
-        platform = binding.get("platform", "local")
         # Honour the contract's acquisition mode (per FLUID 0.7.3
         # ``properties.source.mode``). PyAirbyte defaults to incremental
         # which trips on relational sources that don't have a cursor field
@@ -660,6 +712,14 @@ def _execute_embedded_mode(
                 contract=ctx.contract,
                 product_id=ctx.product_id,
             )
+            if cache is None and elsewhere:
+                reason = lands_elsewhere(
+                    elsewhere,
+                    engine="PyAirbyte, whose cache for it cannot be made with these settings,",
+                    place="a DuckDB file on this machine",
+                    fix="The log says why.",
+                )
+                return _failed(ctx, started_at, t_start, reason)
             if cache is None:
                 LOG.warning(
                     "airbyte: no destination factory registered for platform=%r; "
@@ -710,17 +770,20 @@ def _execute_embedded_mode(
         return _failed(ctx, started_at, t_start, f"PyAirbyte run failed: {exc}")
 
 
+_FILE_DESTINATION = "airbyte/destination-jsonl"
+
+
 def _destination_image_for_binding(binding: Dict[str, Any]) -> str:
     """Map binding.platform/format → Airbyte destination image."""
-    fmt = binding.get("format", "")
-    platform = binding.get("platform", "")
+    fmt = binding.get("format") or ""
+    platform = binding.get("platform") or ""
     if "snowflake" in fmt or platform == "snowflake":
         return "airbyte/destination-snowflake"
     if "bigquery" in fmt or platform == "gcp":
         return "airbyte/destination-bigquery"
     if "postgres" in fmt:
         return "airbyte/destination-postgres"
-    return "airbyte/destination-jsonl"
+    return _FILE_DESTINATION
 
 
 def _build_destination_config(binding: Dict[str, Any]) -> Dict[str, Any]:

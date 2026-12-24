@@ -19,7 +19,7 @@ from ..registry import register_engine
 from .scripts import generate_scripts
 
 try:
-    from fluid_build.util.contract import get_build_engine
+    from fluid_build.util.contract import build_pattern, get_build_engine
 except ImportError:  # pragma: no cover
 
     def get_build_engine(build):
@@ -66,7 +66,7 @@ class SqlEngine(TransformationEngine):
                 )
             )
 
-        pattern = build.get("pattern", "embedded-logic")
+        pattern = build_pattern(build)
         if pattern not in self.supported_patterns:
             issues.append(
                 ValidationIssue(

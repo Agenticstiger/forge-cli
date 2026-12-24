@@ -1234,7 +1234,7 @@ def _check_fluid_features() -> Tuple[bool, List[Dict[str, any]]]:
     # dbt engine detection — Python dbt-core v1 vs Fusion (dbt Core v2,
     # Rust). Non-critical (ok=True either way): a missing dbt only matters
     # for workspaces with dbt builds. The probe is bounded (the runner's
-    # default 10s — Fusion answers in milliseconds; Python dbt-core takes
+    # FLUID_DBT_PROBE_SECONDS — Fusion answers in milliseconds; Python dbt-core takes
     # ~5-6s cold because its --version phones home for a latest check) and
     # shares the runner's lru cache key, so a later `fluid apply` in the
     # same process reuses this probe for free.

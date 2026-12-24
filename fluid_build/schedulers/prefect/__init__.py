@@ -1,45 +1,58 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""Prefect schedule engine.
+"""Prefect schedule engine, for Prefect 3.
 
-Generates Prefect flow definitions from FLUID contracts.  Provider-aware:
-generates GCP, AWS, or Snowflake task implementations based on the
-``provider`` parameter.
+``fluid generate schedule --scheduler prefect`` and ``fluid export --engine prefect`` both come
+through :func:`render_flow`. Which actions have code is one table, ``PREFECT_OPERATIONS``, and the
+code itself is in ``fluid_build/providers/common/operation_code.py``; a task outside the table is
+refused by name.
 
-Every value that comes from the contract is written into the file as data:
-text through :func:`py_str_literal` (string literals) or
-:func:`escape_for_docstring` (docstrings), ids through :func:`task_identifier`
-and :func:`unique_task_identifiers` (names).  The provider emitters under
-``fluid_build/providers/*/codegen`` use the same helpers.
+Every contract value is written as data: text through :func:`py_str_literal` or
+:func:`escape_for_docstring`, params through :func:`json_literal`, ids through
+:func:`task_names`.
 """
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from datetime import timezone as dt_timezone
+from graphlib import TopologicalSorter
 from typing import Any, Dict, List, Optional, Tuple
 
 from fluid_build.engines.base import Severity, ValidationIssue
 from fluid_build.providers.common.codegen_utils import (
+    BUILTINS_READ,
     convert_schedule_to_cron,
     escape_for_docstring,
+    json_literal,
     py_str_literal,
-    require_gcp_name,
     sanitize_identifier,
     task_edges,
 )
+from fluid_build.providers.common.operation_code import (
+    Names,
+    aws_body,
+    bigquery_dataset,
+    bigquery_query,
+    gcs_bucket,
+    pubsub_topic,
+    redshift_sql,
+    snowflake_query,
+)
+from fluid_build.providers.common.schedule_operations import PREFECT_OPERATIONS
 from fluid_build.schedulers._codegen import (
-    gcp_project,
-    name_of,
+    checked_contract,
+    dependencies,
+    intended_section,
+    need,
     own_name,
     params_of,
-    setting,
     task_id,
     task_names,
 )
 from fluid_build.schedulers.base import (
-    BIGQUERY_OPERATIONS,
     ProviderActionsOnly,
     ScheduleEngine,
     ScheduleGenerationResult,
@@ -47,33 +60,93 @@ from fluid_build.schedulers.base import (
 )
 from fluid_build.schedulers.registry import register_scheduler
 
-#: Names the generated file reads after its tasks are defined, or while they run: Prefect's
-#: decorators and classes, the logger, the BigQuery setting, the deployment and ``print``. A task
-#: id must not take one of them, or a later line of the file would call the task instead. A name
-#: the file only imports or sets and never reads (``storage``, ``timedelta``, ``GCP_REGION``)
-#: is not listed, so a task of that name keeps it.
+logger = logging.getLogger(__name__)
+
+#: Names the generated file binds or reads besides its tasks. A task id must not take one of them,
+#: or a later line of the file would call the task instead.
 _MODULE_NAMES: Tuple[str, ...] = (
     "flow",
     "task",
-    "Deployment",
-    "CronSchedule",
-    "logging",
-    "logger",
+    "get_run_logger",
+    "Cron",
+    "Secret",
+    "Config",
+    "boto3",
+    "json",
+    "time",
     "bigquery",
+    "storage",
+    "pubsub_v1",
+    "gcp_exceptions",
+    "connect",
+    "snowflake_connection",
+    "future",
+    "futures",
+    "wait",
+    "AWS_REGION",
     "GCP_PROJECT",
-    "deployment",
-    "print",
+    "GCP_REGION",
+    *sorted(BUILTINS_READ),
 )
 
 #: This engine makes tasks of ``provider_action`` tasks only, and only of those it has code for.
 _TASK_RULE = ProviderActionsOnly(
-    engine="Prefect", units="tasks", artifact="flow", operations=BIGQUERY_OPERATIONS
+    engine="Prefect", units="tasks", artifact="flow", operations=PREFECT_OPERATIONS
 )
+
+#: Operations that may run again after a failure: what they make is there or it is not. A query, a
+#: statement or a function may have done its work before it failed, so it runs once.
+_REPEATABLE = frozenset(
+    {"create_bucket", "ensure_bucket", "create_database", "ensure_database", "create_dataset"}
+    | {"create_topic"}
+)
+
+
+def render_flow(
+    contract: Dict[str, Any],
+    *,
+    provider: Optional[str] = None,
+    provider_config: Optional[Dict[str, Any]] = None,
+) -> str:
+    """The Prefect source for ``contract``'s ``orchestration`` section.
+
+    Takes and refuses what :func:`fluid_build.schedulers.dagster.render_job` does."""
+    config = dict(provider_config or {})
+    allow = bool(config.pop("allow_unmapped", False))
+    cloud, contract = checked_contract(_TASK_RULE, contract, provider, allow=allow)
+    if cloud not in _SETUP:
+        raise ValueError(
+            f"The Prefect scheduler has no code for {cloud or 'a contract with no provider'}. It "
+            f"renders tasks on {', '.join(sorted(_SETUP))}."
+        )
+    section = contract["orchestration"]
+    edges = _edges(section["tasks"])
+    by_id = {task_id(task): task for task in section["tasks"]}
+    # Each task after those it waits for, whatever order the contract has.
+    tasks = [by_id[name] for name in TopologicalSorter(edges).static_order()]
+    contract_id = str(contract.get("id") or "unknown")
+    title = str(contract.get("name") or contract_id)
+    cron = convert_schedule_to_cron(str(section.get("schedule") or "0 2 * * *"))
+    timezone = str(section.get("timezone") or "UTC")
+
+    # Only ``<flow_name>_flow`` is bound as a name, so the flow's own name keeps its plain form.
+    flow_name = own_name(contract_id, (), "_flow", "prefect")
+    names = task_names(tasks, (*_MODULE_NAMES, f"{flow_name}_flow"), "prefect")
+    imports, setup = _SETUP[cloud](config, {_operation(task)[0] for task in tasks})
+    parts = [
+        _header(contract_id, title, cloud, cron, timezone),
+        f"{_IMPORTS}\n{imports}",
+        setup,
+        *(_task(task, cloud, names[task_id(task)]) for task in tasks),
+        _flow(flow_name, title, edges, names),
+        _serve(flow_name, contract_id, cloud, cron, timezone),
+    ]
+    return "\n\n\n".join(parts) + "\n"
 
 
 @register_scheduler
 class PrefectScheduler(ScheduleEngine):
-    """Prefect flow generator — works with any cloud provider."""
+    """Prefect flow generator for AWS, GCP and Snowflake."""
 
     name = "prefect"
     supported_platforms = None
@@ -86,43 +159,12 @@ class PrefectScheduler(ScheduleEngine):
         provider_config: Optional[Dict[str, Any]] = None,
         schedule_intent: Optional[ScheduleIntent] = None,
     ) -> ScheduleGenerationResult:
-        orchestration = contract.get("orchestration") or {}
-        tasks = orchestration.get("tasks") or []
-        contract_id = str(contract.get("id") or "unknown")
-        contract_name = str(contract.get("name") or contract_id)
-        schedule = str(orchestration.get("schedule") or "0 2 * * *")
-        timezone = str(orchestration.get("timezone") or "UTC")
-
-        if schedule_intent:
-            schedule = str(schedule_intent.schedule or schedule)
-            timezone = str(schedule_intent.timezone or timezone)
-            if schedule_intent.tasks:
-                tasks = schedule_intent.tasks
-
-        provider = str(provider or contract.get("provider") or "")
-        provider_config = dict(provider_config or {})
-        if not tasks and _TASK_RULE.builds_left_out(contract):
-            raise ValueError(_TASK_RULE.builds_left_out(contract))
-        _TASK_RULE.refuse(tasks)
-        _TASK_RULE.refuse_without_code(
-            tasks, provider, allow=bool(provider_config.pop("allow_unmapped", False))
+        code = render_flow(
+            {**contract, "orchestration": intended_section(contract, schedule_intent)},
+            provider=provider,
+            provider_config=provider_config,
         )
-        provider_tasks = list(tasks)
-
-        # Only ``<flow_name>_flow`` is bound as a name, so the flow's own name keeps its plain form.
-        flow_name = own_name(contract_id, (), "_flow", "prefect")
-        names = task_names(provider_tasks, (*_MODULE_NAMES, f"{flow_name}_flow"), "prefect")
-
-        parts = [
-            _generate_header(contract_id, contract_name, schedule, timezone, provider),
-            _generate_imports(provider),
-            _generate_config(provider, provider_config),
-            _generate_tasks(provider_tasks, provider, provider_config, names),
-            _generate_flow(flow_name, contract_name, provider_tasks, names),
-            _generate_deployment(flow_name, contract_id, schedule, timezone),
-        ]
-        filename = f"{sanitize_identifier(contract_id)}_flow.py"
-        return {filename: "\n\n".join(parts)}
+        return {f"{sanitize_identifier(str(contract.get('id') or 'unknown'))}_flow.py": code}
 
     def validate(
         self,
@@ -185,193 +227,189 @@ class PrefectScheduler(ScheduleEngine):
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers
+# The parts of the file
 # ---------------------------------------------------------------------------
 
+_IMPORTS = """from prefect import flow, get_run_logger, task
+from prefect.futures import wait
+from prefect.schedules import Cron  # Prefect 3.2 or later"""
 
-def _generate_header(
-    contract_id: str,
-    contract_name: str,
-    schedule: str,
-    timezone: str,
-    provider: Optional[str],
-) -> str:
+
+def _operation(task: Dict[str, Any]) -> Tuple[str, str]:
+    parts = str(task.get("action") or "").split(".")
+    return (parts[1], parts[2]) if len(parts) == 3 else ("", "")
+
+
+def _edges(tasks: List[Dict[str, Any]]) -> Dict[str, List[str]]:
+    """The ids each task waits for. One that names no task here is left out, with a warning."""
+    known = {task_id(task) for task in tasks}
+    edges: Dict[str, List[str]] = {}
+    for task in tasks:
+        waits = dependencies(task)
+        edges[task_id(task)] = [name for name in waits if name in known]
+        for name in waits:
+            if name not in known:
+                logger.warning(
+                    "prefect: task %r waits for %r, which is no task of this contract: left out",
+                    task_id(task),
+                    name,
+                )
+    return edges
+
+
+def _header(contract_id: str, title: str, cloud: str, cron: str, timezone: str) -> str:
     return f'''"""
-FLUID Generated Prefect Flow: {escape_for_docstring(contract_name)}
+FLUID Generated Prefect Flow: {escape_for_docstring(title)}
 
 Contract ID: {escape_for_docstring(contract_id)}
-Schedule: {escape_for_docstring(schedule)}
+Schedule: {escape_for_docstring(cron)}
 Timezone: {escape_for_docstring(timezone)}
-Provider: {escape_for_docstring((provider or "generic").upper())}
+Provider: {cloud.upper()}
 
 Auto-generated by FLUID Forge - DO NOT EDIT MANUALLY
 Generated: {datetime.now(dt_timezone.utc).replace(tzinfo=None).isoformat()}Z
 """'''
 
 
-def _generate_imports(provider: Optional[str]) -> str:
-    base = """from prefect import flow, task
-from prefect.deployments import Deployment
-from prefect.server.schemas.schedules import CronSchedule
-import logging
-from datetime import timedelta
-
-logger = logging.getLogger(__name__)"""
-
-    provider_lower = (provider or "").lower()
-    if provider_lower == "gcp":
-        base += "\nfrom google.cloud import bigquery, storage"
-    elif provider_lower == "aws":
-        base += "\nimport boto3"
-    elif provider_lower == "snowflake":
-        base += "\nimport snowflake.connector"
-
-    return base
+def _aws(config: Dict[str, Any], services: set[str]) -> Tuple[str, str]:
+    region = need(_TASK_RULE, config, "region", "location.region of the bindings, or AWS_REGION")
+    imports = "from botocore.config import Config\nimport boto3\nimport json\nimport time"
+    return imports, f"AWS_REGION = {py_str_literal(region)}"
 
 
-def _generate_config(provider: Optional[str], config: Dict[str, Any]) -> str:
-    provider_lower = (provider or "").lower()
-
-    if provider_lower == "gcp":
-        project = py_str_literal(gcp_project(config))
-        region = py_str_literal(setting(config, "region", "us-central1"))
-        return f"""# GCP Configuration
-GCP_PROJECT = {project}
-GCP_REGION = {region}"""
-
-    elif provider_lower == "aws":
-        region = py_str_literal(setting(config, "region", "us-east-1"))
-        return f"""# AWS Configuration
-AWS_REGION = {region}"""
-
-    elif provider_lower == "snowflake":
-        return """# Snowflake Configuration
-# Set via environment variables or Prefect blocks"""
-
-    return "# Configuration\n# Set provider-specific config via environment variables"
-
-
-def _generate_tasks(
-    tasks: List[Dict[str, Any]],
-    provider: Optional[str],
-    config: Dict[str, Any],
-    names: Optional[Dict[str, str]] = None,
-) -> str:
-    tasks_code = "# Prefect Tasks\n"
-    for task_spec in tasks:
-        tasks_code += _generate_single_task(task_spec, provider, config, names)
-        tasks_code += "\n\n"
-    return tasks_code.rstrip()
-
-
-def _generate_single_task(
-    task_spec: Dict[str, Any],
-    provider: Optional[str],
-    config: Dict[str, Any],
-    names: Optional[Dict[str, str]] = None,
-) -> str:
-    name = name_of(task_id(task_spec), names)
-    action = str(task_spec.get("action") or "")
-    params = params_of(task_spec, "prefect")
-    if (provider or "").lower() == "gcp":
-        require_gcp_name(task_id(task_spec), action, params)
-    provider_lower = (provider or "").lower()
-    doc_action = escape_for_docstring(action)
-
-    action_parts = action.split(".")
-    if len(action_parts) >= 3:
-        service = action_parts[1]
-        operation = action_parts[2]
-
-        if provider_lower == "gcp" and service == "bigquery":
-            if operation == "create_dataset":
-                dataset_id = str(params["dataset_id"])
-                dataset_literal = py_str_literal(dataset_id)
-                return f'''@task(retries=3, retry_delay_seconds=30, timeout_seconds=600)
-def {name}():
-    """Create BigQuery dataset: {escape_for_docstring(dataset_id)}"""
-    client = bigquery.Client(project=GCP_PROJECT)
-    dataset = bigquery.Dataset(GCP_PROJECT + "." + {dataset_literal})
-    dataset = client.create_dataset(dataset, exists_ok=True)
-    logger.info(f"Created dataset {{dataset.dataset_id}}")
-    return dataset.dataset_id'''
-
-            elif operation in ("query", "run_query"):
-                query_literal = py_str_literal(str(params.get("query", "SELECT 1")))
-                return f'''@task(retries=3, retry_delay_seconds=30, timeout_seconds=1800)
-def {name}():
-    """Run BigQuery query"""
-    client = bigquery.Client(project=GCP_PROJECT)
-    results = client.query({query_literal}).result()
-    logger.info(f"Query completed: {{results.total_rows}} rows")
-    return results.total_rows'''
-
-        if provider_lower == "snowflake":
-            sql = str(params.get("sql", params.get("query", f"-- TODO: {action}")))
-            sql_line = py_str_literal("SQL: " + sql)
-            return f'''@task(retries=3, retry_delay_seconds=30, timeout_seconds=600)
-def {name}():
-    """Execute Snowflake: {doc_action}"""
-    # TODO: connect via snowflake.connector
-    logger.info({sql_line})
-    return True'''
-
-    action_line = py_str_literal("Action: " + action)
-    # The run log names the parameters and never prints their values.
-    params_line = py_str_literal("Params: " + ", ".join(sorted(map(str, params))))
-    params_value = py_str_literal(repr(params))
-    return f'''@task(retries=2, retry_delay_seconds=30)
-def {name}():
-    """Generic task: {doc_action}"""
-    declared_params = {params_value}
-    logger.info({action_line})
-    logger.info({params_line})
-    return True'''
-
-
-def _generate_flow(
-    flow_name: str,
-    contract_name: str,
-    tasks: List[Dict[str, Any]],
-    names: Optional[Dict[str, str]] = None,
-) -> str:
-    task_executions = []
-    for task_spec in tasks:
-        name = name_of(task_id(task_spec), names)
-        task_executions.append(f"    {name}_result = {name}()")
-
-    task_exec_str = "\n".join(task_executions)
-
-    return f'''# Flow definition
-@flow(
-    name={py_str_literal(flow_name)},
-    description={py_str_literal(contract_name)},
-    retries=1,
-    retry_delay_seconds=60,
-)
-def {flow_name}_flow():
-    """{escape_for_docstring(contract_name)} flow."""
-{task_exec_str}
-    logger.info("Flow completed successfully")
-    return True'''
-
-
-def _generate_deployment(flow_name: str, contract_id: str, schedule: str, timezone: str) -> str:
-    cron_schedule = py_str_literal(convert_schedule_to_cron(schedule))
-    deployment_name = py_str_literal(f"{flow_name}-deployment")
-
-    return f"""# Deployment configuration
-if __name__ == "__main__":
-    deployment = Deployment.build_from_flow(
-        flow={flow_name}_flow,
-        name={deployment_name},
-        version="1.0",
-        tags=["fluid", "auto-generated", {py_str_literal(contract_id)}],
-        schedule=CronSchedule(
-            cron={cron_schedule},
-            timezone={py_str_literal(timezone)},
-        ),
-        work_queue_name="default",
+def _gcp(config: Dict[str, Any], services: set[str]) -> Tuple[str, str]:
+    project = need(
+        _TASK_RULE, config, "project", "GOOGLE_CLOUD_PROJECT, or location.project of the bindings"
     )
-    deployment.apply()
-    print(f"Deployment created: {{deployment.name}}")"""
+    region = str(config.get("region") or "us-central1")
+    imports = []  # each library is a package of its own: only those the flow uses
+    if "bigquery" in services:
+        imports.append("from google.cloud import bigquery")
+    if services & {"gcs", "storage"}:
+        imports.append("from google.cloud import storage")
+    if "pubsub" in services:
+        imports.append("from google.api_core import exceptions as gcp_exceptions")
+        imports.append("from google.cloud import pubsub_v1")
+    return (
+        "\n".join(imports),
+        f"GCP_PROJECT = {py_str_literal(project)}\nGCP_REGION = {py_str_literal(region)}",
+    )
+
+
+def _snowflake(config: Dict[str, Any], services: set[str]) -> Tuple[str, str]:
+    account, database, warehouse = (
+        need(_TASK_RULE, config, key, f"SNOWFLAKE_{key.upper()}")
+        for key in ("account", "database", "warehouse")
+    )
+    imports = "from prefect.blocks.system import Secret\nfrom snowflake.connector import connect"
+    return (
+        imports,
+        f'''def snowflake_connection():
+    """The user and the password come from two Prefect ``Secret`` blocks. Make them once:
+
+        from prefect.blocks.system import Secret
+        Secret(value="...").save("snowflake-user")
+        Secret(value="...").save("snowflake-password")
+    """
+    return connect(
+        account={py_str_literal(account)},
+        user=Secret.load("snowflake-user").value.get_secret_value(),
+        password=Secret.load("snowflake-password").value.get_secret_value(),
+        database={py_str_literal(database)},
+        warehouse={py_str_literal(warehouse)},
+        schema="PUBLIC",
+    )''',
+    )
+
+
+#: What a file needs before its tasks, by cloud: its imports, and its settings.
+_SETUP = {"aws": _aws, "gcp": _gcp, "snowflake": _snowflake}
+
+#: A function may run for 15 minutes: the client waits that long, and never sends the call twice.
+_LAMBDA = "Config(read_timeout=905, retries={'total_max_attempts': 1})"
+
+
+def _body(task: Dict[str, Any], cloud: str) -> Optional[str]:
+    """The code of the task's operation, ``None`` for one with none (a log-only task)."""
+    if _TASK_RULE.without_code([task], cloud):
+        return None
+    params, (service, operation) = params_of(task, "prefect"), _operation(task)
+    if cloud == "snowflake":
+        close = "\n        conn.close()"
+        return snowflake_query(
+            str(params.get("sql") or params.get("query")),
+            Names(client="snowflake_connection()", after=close),
+        )
+    if cloud == "gcp":
+        return _gcp_body(params, service, operation)
+    api = "redshift-data" if service == "redshift" else service
+    extra = f", config={_LAMBDA}" if service == "lambda" else ""
+    names = Names(client=f'boto3.client("{api}", region_name=AWS_REGION{extra})')
+    code = (
+        redshift_sql(names)
+        if service == "redshift"
+        else aws_body(task_id(task), str(task["action"]), params, (service, operation), names)
+    )
+    return f"params = json.loads({json_literal(params)})\n    {code}"
+
+
+def _gcp_body(params: Dict[str, Any], service: str, operation: str) -> str:
+    project, region = "GCP_PROJECT", "GCP_REGION"
+    client = {
+        "bigquery": "bigquery.Client(project=GCP_PROJECT)",
+        "pubsub": "pubsub_v1.PublisherClient()",
+    }.get(service, "storage.Client(project=GCP_PROJECT)")
+    names = Names(client=client, project=project, region=region)
+    if service == "bigquery":
+        write = bigquery_dataset if operation == "create_dataset" else bigquery_query
+    else:
+        write = pubsub_topic if service == "pubsub" else gcs_bucket
+    return write(params, names)
+
+
+def _task(task: Dict[str, Any], cloud: str, name: str) -> str:
+    action = str(task.get("action") or "")
+    body = _body(task, cloud)
+    if body is None:
+        # One plain literal: with an ``f`` prefix a ``{`` in the action would be an expression.
+        body = f"logger.warning({py_str_literal(f'No code for this action, nothing is run: {action}')})"
+    again = ", retries=3, retry_delay_seconds=30" if _operation(task)[1] in _REPEATABLE else ""
+    return f'''@task(name={py_str_literal(task_id(task))}{again})
+def {name}():
+    """{escape_for_docstring(action)}"""
+    logger = get_run_logger()
+    {body}'''
+
+
+def _flow(flow_name: str, title: str, edges: Dict[str, List[str]], names: Dict[str, str]) -> str:
+    order = list(TopologicalSorter(edges).static_order())
+    lines = []
+    for raw in order:
+        waits = ", ".join(f"{names[before]}_result" for before in edges[raw])
+        lines.append(
+            f"    {names[raw]}_result = {names[raw]}.submit({f'wait_for=[{waits}]' if waits else ''})"
+        )
+    futures = ", ".join(f"{names[raw]}_result" for raw in order)
+    submitted = "\n".join(lines)
+    return f'''@flow(name={py_str_literal(flow_name)}, description={py_str_literal(title)})
+def {flow_name}_flow():
+    """{escape_for_docstring(title)}"""
+{submitted}
+    futures = [{futures}]
+    # A failed task stops those that wait for it, and no other: the rest run to their end. Then
+    # its failure is raised, so it fails the flow.
+    wait(futures)
+    for future in futures:
+        future.result()'''
+
+
+def _serve(flow_name: str, contract_id: str, cloud: str, cron: str, timezone: str) -> str:
+    tags = ["fluid", "auto-generated", cloud, contract_id]
+    return f"""if __name__ == "__main__":
+    # Keeps running, and starts the flow on its schedule. With a work pool, call .deploy() here
+    # instead: https://docs.prefect.io/v3/how-to-guides/deployments/create-deployments
+    {flow_name}_flow.serve(
+        name={py_str_literal(f"{flow_name}-deployment")},
+        schedule=Cron({py_str_literal(cron)}, timezone={py_str_literal(timezone)}),
+        tags={tags!r},
+    )"""

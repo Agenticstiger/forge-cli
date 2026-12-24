@@ -1423,6 +1423,8 @@ class TestEachScopeIsReadOnce:
 
 def _generate(tmp_path: Path, contract: Dict[str, Any]) -> Dict[str, Any]:
     source = tmp_path / "contract.fluid.yaml"
+    owner = {"team": "library", "email": "desk@library.example.org"}
+    contract = {"metadata": {"layer": "Silver", "owner": owner}, **contract}
     source.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
     out = tmp_path / "iac"
     args = argparse.Namespace(contract=str(source), provider="gcp", out=str(out), env=None)
@@ -1444,15 +1446,18 @@ class TestGenerateIac:
         self, tmp_path, raw, named
     ):
         """As written in a contract file (``resources: 5``, ``resources: true``): no module
-        is written, so no grant lands on any expose."""
+        is written, so no grant lands on any expose. The schema refuses it first, by its field;
+        behind it the emitter does."""
         grant = {"principal": AUDITORS, "permissions": ["read"], "resources": raw}
+        contract = _contract(_two_datasets(), [grant, _grant(EVERYONE)])
         with pytest.raises(CLIError) as raised:
-            _generate(tmp_path, _contract(_two_datasets(), [grant, _grant(EVERYONE)]))
-        assert raised.value.event == "unsupported_binding"
-        assert raised.value.context["kind"] == "gcp-grant-scope-unmapped"
-        assert AUDITORS in raised.value.context["error"]
-        assert repr(named) in raised.value.context["error"]
+            _generate(tmp_path, contract)
+        assert raised.value.event == "generate_iac_contract_invalid"
+        assert "accessPolicy.grants[0].resources" in str(raised.value.context["errors"])
         assert not (tmp_path / "iac" / "main.tf.json").exists()
+        refusal = _refusal(contract)
+        assert refusal.kind == "gcp-grant-scope-unmapped"
+        assert AUDITORS in str(refusal) and repr(named) in str(refusal)
 
     def test_a_scope_it_cannot_place_stops_the_command_before_any_module_is_written(self, tmp_path):
         contract = _contract(_two_datasets(), [_grant(AUDITORS, "$.exposes[0]")])

@@ -132,12 +132,21 @@ def run(args, logger: logging.Logger) -> int:
 
     try:
         contract = load_contract_with_overlay(contract_path, getattr(args, "env", None), logger)
+        # The contract as written, as plan and apply check it. A module made from one the
+        # schema refuses would drop a misspelled field without a word.
+        from fluid_build.cli.plan import (
+            _gate_contract_for_plan_or_apply,
+            refuse_profile_bindings,
+        )
+
+        judged = _without_a_google_trigger(contract, getattr(args, "provider", "auto"))
+        _gate_contract_for_plan_or_apply(judged, logger, command="generate iac")
+        if judged is not contract:
+            logger.warning(_GOOGLE_TRIGGER_IS_READ)
         contract = resolve_env_templates_in_contract(contract)
         contract = _without_managed_flink(contract)
         # A data profile bound where an emitter would make it a table is refused, as plan
-        # and apply refuse it (``cli/plan.py::_gate_contract_for_plan_or_apply``).
-        from fluid_build.cli.plan import refuse_profile_bindings
-
+        # and apply refuse it: by the gate above, and here as it reads once filled in.
         refuse_profile_bindings(contract)
         refuse_unfilled_names(contract)
         # Packaging-modes PR1 (RFC-packaging-modes.md): resolve the packaging
@@ -361,6 +370,27 @@ def _detect_clouds(contract) -> list[str]:
 def _candidate_regions(contract) -> list[str]:
     """Region strings declared on the top-level / expose bindings."""
     return provider_match.candidate_regions(contract)
+
+
+#: Said when the module is made from a top-level ``execution``.
+_GOOGLE_TRIGGER_IS_READ = (
+    "The contract has `execution` at its top level, which no version of the schema knows. "
+    "`fluid plan` and `fluid apply` refuse the contract; `fluid generate iac` is the only command "
+    "that reads it, for Google Cloud, and a later version may stop reading it."
+)
+
+
+def _without_a_google_trigger(contract, requested: str):
+    """What the schema is asked about: ``contract``, without a top-level ``execution`` when the
+    module is for Google Cloud. Nothing else makes a Cloud Run service and its schedule."""
+    if not isinstance(contract, dict) or "execution" not in contract:
+        return contract
+    rest = {key: value for key, value in contract.items() if key != "execution"}
+    try:
+        provider = _resolve_provider(rest, requested)
+    except CLIError:
+        return contract  # refused below in any case
+    return rest if canonical_cloud(provider) == "gcp" else contract
 
 
 def _resolve_provider(contract, requested: str) -> str:

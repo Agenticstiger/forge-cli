@@ -1028,6 +1028,7 @@ def test_a_saved_plan_that_destroys_a_live_grant_is_refused(
         workdir=str(tmp_path),
         env={},
         target=SimpleNamespace(place=None),
+        actions=(),
     )
     record = {"planFile": "plan.tfplan", "sha256": "sha256:0"}
     args = _args(tmp_path, contract=copy.deepcopy(TWO), dry_run=True)

@@ -1,0 +1,4 @@
+# Source for requirements/ci-prefect.txt: the Prefect that prefect-flow-load.yml runs the generated
+# flows with, in a virtual environment of its own. forge does not depend on it.
+# Regenerate with scripts/ci/compile_requirements.sh.
+prefect>=3.9

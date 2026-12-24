@@ -15,8 +15,10 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import shlex
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List
@@ -158,6 +160,70 @@ class TestAdapterName:
         cmd = build_dbt_command({"engine": "dbt-athena-community"}, project)
         assert cmd[:2] == ["/venv/bin/dbt", "build"]
         assert "docker" not in cmd
+
+
+class TestSlowLocalDbt:
+    """A local dbt that answers late is not a missing one: Docker would run another dbt."""
+
+    @staticmethod
+    def _slow(monkeypatch: pytest.MonkeyPatch, answers_after: float) -> List[float]:
+        waited: List[float] = []
+
+        def _run(cmd: List[str], **kwargs: Any) -> Any:
+            waited.append(kwargs["timeout"])
+            if kwargs["timeout"] < answers_after:
+                raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs["timeout"])
+            return SimpleNamespace(returncode=0, stdout=CORE_WITH_ATHENA, stderr="")
+
+        _local_dbt(monkeypatch, "")
+        monkeypatch.setattr(runner.subprocess, "run", _run)
+        return waited
+
+    def test_the_build_stops_and_names_both_ways_out(self, tmp_path, monkeypatch) -> None:
+        waited = self._slow(monkeypatch, answers_after=100)
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", FAKE_KEY_ID)
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "example")
+        project = _project(tmp_path, _athena_output())
+
+        for _ in range(2):
+            with pytest.raises(RuntimeError) as exc:
+                build_dbt_command({"engine": "dbt-athena-community"}, project)
+            text = str(exc.value)
+            assert "'/venv/bin/dbt --version' did not answer in 60 seconds" in text
+            assert "FLUID_DBT_PROBE_SECONDS" in text
+            assert "DBT_EXECUTABLE, on PATH and beside its own Python" in text
+        assert waited == [60.0]
+
+    def test_the_limit_can_be_raised(self, tmp_path, monkeypatch) -> None:
+        self._slow(monkeypatch, answers_after=100)
+        monkeypatch.setenv("FLUID_DBT_PROBE_SECONDS", "120")
+        project = _project(tmp_path, _athena_output())
+        cmd = build_dbt_command({"engine": "dbt-athena-community"}, project)
+        assert cmd[:2] == ["/venv/bin/dbt", "build"]
+
+    @pytest.mark.parametrize("value", ["soon", "0", "-5", "nan", "inf"])
+    def test_a_limit_that_is_no_number_of_seconds_is_named(
+        self, monkeypatch, caplog, value
+    ) -> None:
+        waited = self._slow(monkeypatch, answers_after=20)
+        monkeypatch.setenv("FLUID_DBT_PROBE_SECONDS", value)
+        with caplog.at_level(logging.WARNING):
+            assert _dbt_command_supports_adapter("/venv/bin/dbt", "athena") is True
+        assert waited == [60.0]
+        assert "FLUID_DBT_PROBE_SECONDS is not a number of seconds above 0" in caplog.text
+
+    @pytest.mark.parametrize("installed", [True, False])
+    def test_docker_is_used_with_a_warning(self, tmp_path, monkeypatch, caplog, installed) -> None:
+        runner._say_container.cache_clear()
+        _local_dbt(monkeypatch, CORE_WITH_ATHENA)
+        if not installed:
+            monkeypatch.setattr(runner, "_resolve_dbt_executable", lambda: None)
+        project = _project(tmp_path, {"type": "duckdb", "path": "marts.duckdb"})
+        with caplog.at_level(logging.WARNING):
+            cmd = build_dbt_command({"engine": "dbt-duckdb"}, project)
+        assert "docker" in cmd[0]
+        why = "/venv/bin/dbt has no duckdb plugin" if installed else "no dbt is installed"
+        assert f"{why}, so dbt runs in Docker" in caplog.text
 
 
 class TestPins:

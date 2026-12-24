@@ -17,7 +17,7 @@ from typing import Any, Dict
 import pytest
 import yaml
 
-from fluid_build.iac import get_iac_plugin
+from fluid_build.iac import build_module, get_iac_plugin
 from fluid_build.iac.providers.snowflake_view_reads import governed_views
 
 pytestmark = pytest.mark.unit
@@ -122,17 +122,11 @@ def test_a_view_whose_body_cannot_be_read_waits_for_every_governed_table() -> No
     assert _view_grant(module)["depends_on"] == [TABLE, MASK]
 
 
-def test_the_module_generate_iac_writes_carries_both_waits(tmp_path: Path) -> None:
-    """``fluid generate iac`` writes the module a person applies with their own ``tofu``: the
-    view waits for its table, and the view's grant for the table's mask and row filter."""
-    from fluid_build.cli import main
-
-    path = tmp_path / "contract.fluid.yaml"
-    path.write_text(yaml.safe_dump(_contract(_view(), _table()), sort_keys=False), encoding="utf-8")
-    assert main(["generate", "iac", str(path), "--out", str(tmp_path / "out")]) == 0
-
-    module = json.loads((tmp_path / "out" / "main.tf.json").read_text(encoding="utf-8"))
-    resources = module["resource"]
+def test_the_module_carries_both_waits() -> None:
+    """In the text a person applies with their own ``tofu`` the view waits for its table, and the
+    view's grant for the table's mask and row filter. Built behind the commands: the schema has
+    no ``query`` in a binding's location."""
+    resources = json.loads(build_module(PLUGIN, _contract(_view(), _table())))["resource"]
     (view,) = resources["snowflake_view"].values()
     assert TABLE in view["depends_on"]
     assert _view_grant(resources)["depends_on"] == [TABLE, MASK]

@@ -56,15 +56,14 @@ def main():
             print(f"    Lines: {line_count}, Size: {file_size} bytes\n")
 
         except Exception as e:
-            print(f"  ✗ Failed: {e}\n")
-            return 1
+            # An engine names what it has no code for (Dagster and Prefect have none for aws.glue.ensure_table).
+            print(f"  ✗ Not written: {e}\n")
 
     print("=== Generation Complete ===\n")
     print(f"Output directory: {output_dir}/")
     print("\nGenerated files:")
     print(f"  - {contract['id']}_dag.py       (Airflow/MWAA)")
-    print(f"  - {contract['id']}_pipeline.py  (Dagster)")
-    print(f"  - {contract['id']}_flow.py      (Prefect)\n")
+    print(f"  - {contract['id']}_pipeline.py  (Dagster)\n")
 
     return 0
 

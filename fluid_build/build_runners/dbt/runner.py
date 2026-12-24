@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 import yaml
 
@@ -405,8 +405,39 @@ _BARE_VERSION_RE = re.compile(
 )
 
 
+#: How long a build waits for ``dbt --version``. A loaded machine took 14 to 17 seconds.
+DBT_PROBE_SECONDS_ENV = "FLUID_DBT_PROBE_SECONDS"
+_DBT_PROBE_SECONDS = 60.0
+
+#: The ``(executable, timeout)`` pairs whose ``--version`` did not answer in time.
+_TIMED_OUT: Set[Tuple[str, float]] = set()
+
+
+class DbtProbeTimeout(RuntimeError):
+    """The local dbt did not say in time which adapters it has."""
+
+
+def _dbt_probe_seconds() -> float:
+    """The limit of :data:`DBT_PROBE_SECONDS_ENV`, or the default when it is no positive number."""
+    raw = (os.getenv(DBT_PROBE_SECONDS_ENV) or "").strip()
+    if not raw:
+        return _DBT_PROBE_SECONDS
+    try:
+        seconds = float(raw)
+    except ValueError:
+        seconds = 0.0
+    if 0 < seconds < float("inf"):
+        return seconds
+    LOG.warning(
+        "dbt.probe %s is not a number of seconds above 0; waiting %g seconds",
+        DBT_PROBE_SECONDS_ENV,
+        _DBT_PROBE_SECONDS,
+    )
+    return _DBT_PROBE_SECONDS
+
+
 @functools.lru_cache(maxsize=None)
-def _dbt_version_output(dbt_executable: str, timeout: float = 10.0) -> Optional[str]:
+def _dbt_version_output(dbt_executable: str, timeout: float) -> Optional[str]:
     """Run ``<dbt> --version`` once and cache the combined output.
 
     This is the ONLY subprocess seam for engine detection + the adapter
@@ -414,8 +445,10 @@ def _dbt_version_output(dbt_executable: str, timeout: float = 10.0) -> Optional[
     real dbt binary is ever needed. Returns ``None`` when the binary can't
     be executed (missing, non-executable, timeout); ``timeout`` is part of
     the cache key so a short-budget probe (welcome scan) can never poison
-    the runner's full-budget call.
+    the runner's full-budget call. :data:`_TIMED_OUT` tells a timeout from a
+    dbt that cannot run.
     """
+    _TIMED_OUT.discard((dbt_executable, timeout))
     try:
         result = subprocess.run(
             [dbt_executable, "--version"],
@@ -423,6 +456,9 @@ def _dbt_version_output(dbt_executable: str, timeout: float = 10.0) -> Optional[
             text=True,
             timeout=timeout,
         )
+    except subprocess.TimeoutExpired:
+        _TIMED_OUT.add((dbt_executable, timeout))
+        return None
     except (OSError, subprocess.SubprocessError):
         return None
     return f"{result.stdout}\n{result.stderr}"
@@ -464,7 +500,7 @@ def _parse_dbt_engine(output: str) -> Tuple[str, str]:
 
 
 @functools.lru_cache(maxsize=None)
-def _detect_dbt_engine(dbt_executable: str, timeout: float = 10.0) -> Tuple[str, str]:
+def _detect_dbt_engine(dbt_executable: str, timeout: Optional[float] = None) -> Tuple[str, str]:
     """Detect the engine flavor + version of a dbt executable.
 
     Returns ``("fusion"|"core"|"unknown", version)``. Cached per
@@ -472,7 +508,8 @@ def _detect_dbt_engine(dbt_executable: str, timeout: float = 10.0) -> Tuple[str,
     dbt-core takes seconds, so short-budget callers (welcome scan) pass a
     small ``timeout`` and simply get ``("unknown", "")`` on overrun.
     """
-    output = _dbt_version_output(dbt_executable, timeout)
+    # The limit a build uses, so that one process asks a dbt once.
+    output = _dbt_version_output(dbt_executable, timeout or _dbt_probe_seconds())
     if output is None:
         return ("unknown", "")
     return _parse_dbt_engine(output)
@@ -496,9 +533,23 @@ def _dbt_command_supports_adapter(dbt_executable: str, adapter: str) -> bool:
       plugin name (``athena`` for ``dbt-athena-community``), matched exactly;
       output without that section keeps the substring probe. An unrunnable
       executable still returns False (Docker fallback preserved).
+
+    One that does not answer in time raises :class:`DbtProbeTimeout`. It may
+    well have the adapter, and the Docker fallback would build the product
+    with another dbt than the one that is installed here.
     """
-    output = _dbt_version_output(dbt_executable)
+    timeout = _dbt_probe_seconds()
+    output = _dbt_version_output(dbt_executable, timeout)
     if output is None:
+        if (dbt_executable, timeout) in _TIMED_OUT:
+            raise DbtProbeTimeout(
+                f"'{dbt_executable} --version' did not answer in {timeout:g} seconds, so it is "
+                f"not known whether this dbt has the '{adapter}' plugin, and the build does not "
+                "start with another dbt in its place. Run it again when the machine is less "
+                f"busy, or allow more time with {DBT_PROBE_SECONDS_ENV}. Docker runs dbt only "
+                "where fluid finds none with the plugin: it looks at DBT_EXECUTABLE, on PATH "
+                "and beside its own Python."
+            )
         return False
 
     flavor, version = _parse_dbt_engine(output)
@@ -1100,6 +1151,7 @@ def build_dbt_command(
         # across runs) and avoids stale-cache surprises. Kept off the local path
         # where users may legitimately rely on partial-parse for fast iteration.
         container_args = [dbt_args[0], "--no-partial-parse", *dbt_args[1:]]
+        _say_container(dbt_executable, adapter)
         return _build_containerized_dbt_command(adapter, container_args, project_dir, profiles_dir)
 
     if dbt_executable:
@@ -1113,6 +1165,13 @@ def build_dbt_command(
     raise RuntimeError(
         "dbt executable not found. Install dbt, add it to PATH, set DBT_EXECUTABLE, or make Docker available for containerized execution."
     )
+
+
+@functools.lru_cache(maxsize=None)
+def _say_container(dbt_executable: Optional[str], adapter: str) -> None:
+    """Say once that Docker runs dbt, and why: it is another dbt than a local one."""
+    why = f"{dbt_executable} has no {adapter} plugin" if dbt_executable else "no dbt is installed"
+    LOG.warning("dbt.container %s, so dbt runs in Docker", why)
 
 
 def _render_command_for_log(command: List[str]) -> str:
@@ -1457,7 +1516,11 @@ def _refuse_unbuildable_iceberg(build: Dict[str, Any], contract_dir: Path) -> No
         if not catalog_names(contract, build):
             return
         launch = _dbt_launch(build)
-        output = _dbt_version_output(launch.executable) if launch.how == "host" else None
+        output = (
+            _dbt_version_output(launch.executable, _dbt_probe_seconds())
+            if launch.how == "host" and launch.executable
+            else None
+        )
         version = _plugin_versions(output).get("snowflake") if output else None
         refuse_unbuildable_iceberg(contract, build, version)
     except RuntimeError:

@@ -537,15 +537,21 @@ class AwsProvider(BaseProvider):
                 filename = f"{safe_id}_dag.py"
 
             elif engine == "dagster":
-                from .codegen import generate_dagster_pipeline
+                from fluid_build.schedulers.dagster import render_job
 
-                code = generate_dagster_pipeline(contract, self.account_id, self.region)
+                code = render_job(
+                    contract,
+                    provider="aws",
+                    provider_config={"account_id": self.account_id, "region": self.region},
+                )
                 filename = f"{safe_id}_pipeline.py"
 
             elif engine == "prefect":
-                from .codegen import generate_prefect_flow
+                from fluid_build.schedulers.prefect import render_flow
 
-                code = generate_prefect_flow(contract, self.account_id, self.region)
+                code = render_flow(
+                    contract, provider="aws", provider_config={"region": self.region}
+                )
                 filename = f"{safe_id}_flow.py"
 
             else:

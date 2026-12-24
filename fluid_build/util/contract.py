@@ -263,6 +263,32 @@ def get_build_engine(build: Mapping[str, Any]) -> Optional[str]:
     return build.get("engine")
 
 
+#: What the schema says of a build that names no ``pattern``.
+DEFAULT_BUILD_PATTERN = "hybrid-reference"
+
+#: The patterns that say the build's code lives outside the contract. The schema has the first;
+#: contracts it never checked have the others too.
+REFERENCE_PATTERNS = frozenset({"hybrid-reference", "reference", "external-reference"})
+
+
+def build_pattern(build: Mapping[str, Any]) -> str:
+    """The build's ``pattern`` as written, else the default.
+
+    ``engine: sql`` has a default of its own, ``embedded-logic``: that engine knows no reference
+    build, and forge-cli runs what it holds whatever the pattern
+    (``build_runners.base.is_embedded_sql_build``).
+
+    Not for a rule that a written ``hybrid-reference`` loosens
+    (``build_runners/_path_safety.py``)."""
+    pattern = build.get("pattern")
+    if pattern is not None and pattern != "":
+        return pattern if isinstance(pattern, str) else str(pattern)
+    engine = get_build_engine(build)
+    if isinstance(engine, str) and engine.strip().lower() == "sql":
+        return "embedded-logic"
+    return DEFAULT_BUILD_PATTERN
+
+
 #: Engines and code languages whose jobs run on a platform outside forge-cli,
 #: such as the Flink Kubernetes Operator or AWS Managed Service for Apache
 #: Flink. forge-cli validates and plans such a build but ships no runner for
@@ -356,6 +382,35 @@ def builds_writing_expose(expose_id: Any, builds: Any) -> List[Mapping[str, Any]
     return [
         b for b in dict_builds if isinstance(b.get("outputs"), list) and expose_id in b["outputs"]
     ] or [b for b in dict_builds if not isinstance(b.get("outputs"), list)]
+
+
+def build_models_expose(contract: Mapping[str, Any], build: Mapping[str, Any], expose: Any) -> bool:
+    """Whether a project generated for ``build`` alone has a model of the expose with id
+    ``expose``: its ``outputs`` name it, or no build's do and its own name no expose at all.
+
+    ``outputs`` that name no expose (``[]``, or a table name) say as little as none, so unlike
+    :func:`builds_writing_expose` this does not read them as "writes nothing". The build is found
+    by identity, by its id or by its content, as a caller may hold a copy of the contract's; one
+    the contract does not hold is judged beside its builds."""
+    builds = [b for b in contract.get("builds") or [] if isinstance(b, Mapping)]
+    build_id = build.get("id")
+    same = [
+        b
+        for b in builds
+        if b is build or (b.get("id") == build_id if build_id is not None else b == build)
+    ]
+    if not same:
+        same = [build]
+        builds += same
+    known = [get_expose_id(e) for e in contract.get("exposes") or [] if isinstance(e, Mapping)]
+
+    def named(b: Mapping[str, Any]) -> List[Any]:
+        outputs = b.get("outputs")
+        return [o for o in outputs if o in known] if isinstance(outputs, list) else []
+
+    if any(expose in named(b) for b in builds):
+        return any(expose in named(b) for b in same)
+    return any(not named(b) for b in same)
 
 
 #: The ``exposes[].kind`` values that may say their records come from outside forge-cli
@@ -1509,8 +1564,8 @@ def slugify_identifier(value: str, *, fallback: str = "project") -> str:
 
 # ── Column keys ────────────────────────────────────────────────────────────
 # Which columns are keys, read the same way wherever it matters: the dbt engine
-# gives these a ``primary_key`` constraint (``engines/dbt/schema_yml.py``), and
-# ``fluid diff`` reports one that becomes nullable as breaking.
+# makes a model's ``primary_key`` constraint of them (``engines/dbt/schema_yml.py``),
+# and ``fluid diff`` reports one that becomes nullable as breaking.
 
 _PK_KEYS = ("primary", "primaryKey", "primary_key", "pk", "isPrimary")
 
@@ -1524,18 +1579,33 @@ def is_truthy(value: Any) -> bool:
     return bool(value)
 
 
+def column_is_primary_key(col: Mapping[str, Any]) -> bool:
+    """True when the column is flagged as (a part of) the primary key, not only as unique."""
+    labels = col.get("labels")
+    constraint = labels.get("constraint") if isinstance(labels, Mapping) else None
+    return (
+        any(is_truthy(col.get(k)) for k in _PK_KEYS)
+        or str(col.get("semanticType") or "").strip().lower() == "primary_key"
+        or str(constraint or "").strip().lower() == "primary_key"
+    )
+
+
+def column_is_unique(col: Mapping[str, Any]) -> bool:
+    """True when the column is declared unique on its own. An ``identifier`` is not enough: a
+    part of a key of several columns is often called one."""
+    labels = col.get("labels")
+    labels = labels if isinstance(labels, Mapping) else {}
+    return (
+        is_truthy(col.get("unique"))
+        or is_truthy(labels.get("unique"))
+        or str(labels.get("constraint") or "").strip().lower() == "unique"
+    )
+
+
 def column_is_key(col: Mapping[str, Any]) -> bool:
     """True when the column is declared a uniqueness key / primary key."""
-    if is_truthy(col.get("unique")):
-        return True
-    if any(is_truthy(col.get(k)) for k in _PK_KEYS):
-        return True
-    if str(col.get("semanticType") or "").strip().lower() in ("identifier", "primary_key"):
-        return True
-    labels = col.get("labels")
-    if isinstance(labels, Mapping):
-        if is_truthy(labels.get("unique")):
-            return True
-        if str(labels.get("constraint") or "").strip().lower() in ("primary_key", "unique"):
-            return True
-    return False
+    return (
+        column_is_unique(col)
+        or column_is_primary_key(col)
+        or str(col.get("semanticType") or "").strip().lower() == "identifier"
+    )

@@ -134,6 +134,39 @@ def build_acquisition_run_context(
     )
 
 
+def own_build_properties(ctx: Any, engine: str, *, blocks: Tuple[str, ...] = ()) -> Dict[str, Any]:
+    """The ``properties`` of the build this run executes (``executing_build``).
+
+    Raises ``ValueError`` when ``ctx.build_id`` names no build of ``engine``, or several. The
+    runners that call this read ``builds[0]`` once, whichever build they ran, so a contract may
+    have a block of settings (``properties.<engine>``, or one of ``blocks``) in its first build
+    only: a warning names what this build does not take from there any more.
+    """
+    from .kafka_connect.iceberg_sink_validation import executing_build
+
+    build = executing_build(ctx.contract, ctx.build_id, engine)
+    if build is None:
+        raise ValueError(
+            f"{engine}: the run context's build {ctx.build_id!r} is not in the contract's "
+            f"builds, or more than one {engine} build runs as it, so its properties cannot be "
+            "read; give each build an id of its own"
+        )
+    props = build.get("properties") or {}
+    first = ctx.contract["builds"][0]
+    if first is not build and str(first.get("engine") or "").strip().lower() == engine:
+        theirs = first.get("properties") or {}
+        for block in (engine, *blocks):
+            if theirs.get(block) and not props.get(block):
+                LOG.warning(
+                    "acquisition.block_only_in_first_build build %r has no properties.%s and runs "
+                    "without it; the one of build %r is that build's own. Copy it if both need it.",
+                    ctx.build_id,
+                    block,
+                    first.get("id"),
+                )
+    return props
+
+
 def begin_acquisition_run(ctx: Any, runner: Any) -> Tuple[str, float]:
     """Open an acquisition run — timestamp, schema-policy gate, duration clock.
 
@@ -615,29 +648,42 @@ def _contract_exposes(ctx: Any) -> List[Dict[str, Any]]:
     return [e for e in ctx.contract.get("exposes") or [] if isinstance(e, dict)]
 
 
-def landed_expose(ctx: Any) -> Dict[str, Any]:
-    """The expose this build lands: the first one its ``outputs`` resolves to.
+def landed_expose(ctx: Any, engine: Optional[str] = None) -> Dict[str, Any]:
+    """The expose this build lands: the first of :func:`landed_exposes`, ``{}`` when there is
+    none."""
+    exposes = landed_exposes(ctx, engine)
+    return exposes[0] if exposes else {}
+
+
+def landed_exposes(ctx: Any, engine: Optional[str] = None) -> List[Dict[str, Any]]:
+    """The exposes this build lands: the ones its ``outputs`` resolve to.
 
     ``build_output_exposes`` is the one place that maps a build to its exposes; its typed
     ``BuildOutputsError`` (``build_output_unknown_expose``, ``build_outputs_undeclared``)
     propagates. A build the contract does not list, or a contract with no exposes, keeps
-    ``exposes[0]`` (``{}`` when there is none).
+    ``exposes[0]`` (nothing when there is none).
+
+    Builds of two engines may run under one id, or without one: ``engine`` tells them apart, so
+    that a build never lands in the other's expose. One without an id and without ``outputs``
+    keeps ``exposes[0]`` too.
     """
     from fluid_build.util.contract import build_output_exposes, get_builds
 
     exposes = _contract_exposes(ctx)
     build_id = getattr(ctx, "build_id", None)
-    build = next(
-        (b for b in get_builds(ctx.contract) if isinstance(b, dict) and b.get("id") == build_id),
-        None,
-    )
+    builds = [
+        b
+        for b in get_builds(ctx.contract)
+        if isinstance(b, dict) and b.get("id", "unknown" if b.get("outputs") else None) == build_id
+    ]
+    own = [b for b in builds if str(b.get("engine") or "").strip().lower() == engine]
+    build = next(iter(own or builds), None)
     if build is not None:
         resolved = build_output_exposes(ctx.contract, build)
         if resolved:
-            return resolved[0]
+            return resolved
     # A data profile holds statistics, never a build's rows, so it is never the fallback.
-    landable = [e for e in exposes if e.get("kind") != "data_profile"]
-    return landable[0] if landable else {}
+    return [e for e in exposes if e.get("kind") != "data_profile"][:1]
 
 
 def enforce_schema_policy_or_raise(ctx: Any, runner: Any) -> None:
@@ -678,7 +724,7 @@ def enforce_schema_policy_or_raise(ctx: Any, runner: Any) -> None:
     from fluid_build.util.contract import BuildOutputsError
 
     try:
-        expose = landed_expose(ctx)
+        expose = landed_expose(ctx, str(getattr(runner, "name", "")).replace("_", "-"))
     except BuildOutputsError as exc:
         if (
             exc.code != "build_outputs_undeclared"

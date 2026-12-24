@@ -112,10 +112,9 @@ def test_a_task_with_empty_params_is_refused_the_same_way(tmp_path: Path, engine
         provider.export(contract, engine=engine, output_dir=str(tmp_path))
 
 
-@pytest.mark.parametrize("name", ["pipeline", "flow"])
-def test_the_checked_in_example_uses_its_contracts_location(name: str) -> None:
+def test_the_checked_in_example_uses_its_contracts_location() -> None:
     examples = Path(__file__).parents[1] / "examples" / "generated_dags"
-    tree = ast.parse((examples / f"financial_analytics_{name}.py").read_text(encoding="utf-8"))
+    tree = ast.parse((examples / "financial_analytics_pipeline.py").read_text(encoding="utf-8"))
     [results] = _results(tree)
     assert results["OutputLocation"].endswith("/results/daily_summary/")
 

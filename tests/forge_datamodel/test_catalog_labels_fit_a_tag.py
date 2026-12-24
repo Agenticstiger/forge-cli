@@ -25,7 +25,7 @@ from fluid_build.copilot.catalog.models import (
     LineageRef,
 )
 from fluid_build.copilot.store.backends.null import NullBackend
-from fluid_build.forge_datamodel.emit.fluid_contract import _joined
+from fluid_build.forge_datamodel.emit.labels import joined
 from fluid_build.forge_datamodel.from_catalog.pipeline import run_from_catalog
 
 pytestmark = pytest.mark.unit
@@ -61,14 +61,16 @@ class _Catalog:
         )
 
 
-def _forged(source: str, folder: Path) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+def _forged(
+    source: str, folder: Path, technique: str = "flat"
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """The contract and the model ``from-source`` writes for a catalog of two tables."""
     result = run_from_catalog(
         StageSession(store=NullBackend(), workspace_root=folder),
         name="library",
         adapter=_Catalog(source),
         scope=CatalogScope(database="LIBRARY", schema="CIRC"),
-        technique="flat",
+        technique=technique,
     ).coordinator
     return result.contract, result.logical.model_dump(mode="json", by_alias=True)
 
@@ -105,6 +107,36 @@ def test_forty_upstream_tables_give_a_contract_that_validates(
     assert model["source_summary"]["classifications"] == _CLASSES
 
 
+@pytest.mark.parametrize("source", ["snowflake", "unity"])
+@pytest.mark.parametrize("technique", ["data_vault_2", "dimensional", "flat"])
+def test_no_label_is_too_long_for_a_tag(
+    technique: str,
+    source: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("FLUID_RUN_ID", raising=False)
+    contract, model = _forged(source, tmp_path, technique)
+    path = tmp_path / "contract.fluid.json"
+    path.write_text(json.dumps(contract), encoding="utf-8")
+
+    main(["validate", str(path)])
+
+    # Whatever else such a contract still needs, it is not a shorter label.
+    said = capfd.readouterr().out
+    assert "Validation completed" in said and "256" not in said
+    assert {k: v for k, v in contract["labels"].items() if len(str(v)) > 256} == {}
+    record = model["source_summary"]["forge_record"]
+    assert [stage["agent"] for stage in record["stages"]] == ["LogicalAgent", "ContractForgeAgent"]
+    assert contract["labels"]["agenticStageManifest"] == "logical,contract"
+    if technique == "flat":
+        assert "provenance" not in contract["labels"] or record["provenance"]
+    else:
+        assert contract["labels"]["provenance"].startswith(f"{len(record['provenance'])} claims, ")
+
+
 @pytest.mark.parametrize(
     ("names", "value"),
     [
@@ -115,5 +147,5 @@ def test_forty_upstream_tables_give_a_contract_that_validates(
     ],
 )
 def test_a_name_is_whole_or_counted(names: List[str], value: str) -> None:
-    assert _joined(names) == value
+    assert joined(names) == value
     assert len(value) <= 256

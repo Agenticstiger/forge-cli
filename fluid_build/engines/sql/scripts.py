@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from fluid_build.providers._duckdb_read import build_register_view_sql
 from fluid_build.providers._sql_safety import validate_ident
+from fluid_build.util.contract import build_pattern
 
 from .._stages import resolve_stage_outputs
 from ..base import GenerationResult, TransformationIntent
@@ -200,7 +201,7 @@ def generate_scripts(
     transformation_intent: Optional[TransformationIntent] = None,
 ) -> GenerationResult:
     """Generate SQL script files."""
-    pattern = build.get("pattern", "embedded-logic")
+    pattern = build_pattern(build)
 
     if transformation_intent and transformation_intent.stages:
         return _generate_from_intent(contract, transformation_intent)

@@ -25,7 +25,7 @@ from .schema_yml import generate_schema_yml
 from .sources import generate_sources, generate_sources_from_logical_model
 
 try:
-    from fluid_build.util.contract import get_build_engine, get_exposes
+    from fluid_build.util.contract import build_pattern, get_build_engine, get_exposes
 except ImportError:  # pragma: no cover
 
     def get_build_engine(build):
@@ -58,8 +58,12 @@ class DbtEngine(TransformationEngine):
         model_contracts: bool = False,
         tests_key: Optional[str] = None,
         capabilities: Optional[DbtCapabilities] = None,
+        own_folder: bool = False,
     ) -> GenerationResult:
         """Generate the dbt project files for one build.
+
+        ``own_folder`` says that ``output_dir`` takes the files of no other build
+        (``_exposes.models_beside``).
 
         ``tests_key`` selects the YAML key data tests attach under —
         ``"tests"`` (legacy, default; the only spelling dbt-core <1.8
@@ -117,12 +121,16 @@ class DbtEngine(TransformationEngine):
 
         adapter = _types.adapter_for_build(build, contract)
 
+        from ._exposes import models_beside, not_of
+
+        absent = not_of(contract, build)
         model_files = generate_models(
             contract,
             build,
             schema_context=schema_context,
             transformation_intent=transformation_intent,
             adapter=adapter,
+            elsewhere=absent,
         )
         files.update(model_files)
 
@@ -138,6 +146,14 @@ class DbtEngine(TransformationEngine):
             for path in files
             if path.startswith("models/") and path.endswith(".sql")
         }
+        # A stage may be named after an expose the build's outputs do not list.
+        absent -= _emitted_model_names
+        # The models another dbt build or the author put into the same folder keep their
+        # entries, which this run writes again. Refusing them is not this run's to do.
+        not_written = absent
+        beside = models_beside(contract, build, output_dir, own_folder=own_folder)
+        _emitted_model_names |= beside
+        absent -= beside
 
         # models/<layer>/schema.yml — per-model dbt tests. We skip this
         # when a modeling technique is set because the staged builder owns
@@ -157,6 +173,7 @@ class DbtEngine(TransformationEngine):
                 capabilities=caps,
                 emitted_models=_emitted_model_names,
                 build=build,
+                elsewhere=absent,
             )
             files.update(schema_files)
             # A uniqueness rule over several columns is a forge-owned generic test: the
@@ -182,7 +199,11 @@ class DbtEngine(TransformationEngine):
             )
 
             refuse_unaliased_governed(
-                contract, adapter=adapter, emitted_models=_emitted_model_names, build=build
+                contract,
+                adapter=adapter,
+                emitted_models=_emitted_model_names,
+                build=build,
+                elsewhere=not_written,
             )
             layout_pins = (
                 snowflake_layout_pins(contract, emitted_models=_emitted_model_names, build=build)
@@ -197,7 +218,11 @@ class DbtEngine(TransformationEngine):
                 }
                 files["dbt_project.yml"] = pin_models(
                     files["dbt_project.yml"],
-                    {paths[model]: config for model, config in layout_pins.items()},
+                    {
+                        paths[model]: config
+                        for model, config in layout_pins.items()
+                        if model in paths
+                    },
                 )
                 files.update(pinned_model_macros(sorted(layout_pins)))
             if mesh_hub:
@@ -220,7 +245,11 @@ class DbtEngine(TransformationEngine):
         # Reuses the set computed above, before schema.yml: a semantic model
         # refs ``ref('<exposeId>')`` and dbt rejects the project outright when
         # that node is missing.
-        files.update(generate_semantic_models(contract, emitted_models=_emitted_model_names))
+        files.update(
+            generate_semantic_models(
+                contract, emitted_models=_emitted_model_names, elsewhere=absent
+            )
+        )
 
         # packages.yml — pin the dbt packages any emitted test/model actually
         # references (dbt_utils / dbt_expectations), so the project passes
@@ -258,7 +287,7 @@ class DbtEngine(TransformationEngine):
             severity = Severity.ERROR if is_error else Severity.WARNING
             issues.append(ValidationIssue(message, severity, field="builds[].engine"))
 
-        pattern = build.get("pattern", "hybrid-reference")
+        pattern = build_pattern(build)
         if pattern not in self.supported_patterns:
             issues.append(
                 ValidationIssue(

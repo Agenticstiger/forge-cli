@@ -52,7 +52,8 @@ def test_coordinator_from_intent_produces_valid_contract():
     assert result.contract["labels"]["contractForgedBy"] == "ContractForgeAgent"
     assert result.contract["labels"]["agenticMode"] == "heuristic"
     assert result.contract["labels"]["agenticFallbackUsed"] == "false"
-    manifest = json.loads(result.contract["labels"]["agenticStageManifest"])
+    assert result.contract["labels"]["agenticStageManifest"] == "logical,contract"
+    manifest = result.logical.source_summary["forge_record"]["stages"]
     assert {
         "stage": "logical",
         "agent": "LogicalAgent",
@@ -361,6 +362,8 @@ def test_strict_llm_schema_repair_keeps_agentic_path(monkeypatch):
     assert session.repair_used is True
     assert session.fallback_used is False
     labels = ContractForgeAgent().forge_contract(session, logical=result)["labels"]
+    (repair,) = result.source_summary["forge_record"]["repairs"]
+    assert "join_keys" in repair["detail"] and len(labels["agenticRepairDetails"]) <= 256
     assert labels["agenticMode"] == "strict_llm"
     assert labels["agenticFallbackUsed"] == "false"
     assert labels["agenticRepairUsed"] == "true"

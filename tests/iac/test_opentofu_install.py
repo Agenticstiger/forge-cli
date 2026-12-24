@@ -22,12 +22,21 @@ import io
 import os
 import stat
 import zipfile
+import zlib
 
 import pytest
 
 from fluid_build.iac import opentofu_install as oti
 
 pytestmark = [pytest.mark.unit, pytest.mark.provider]
+
+_CACHE_ROOT = oti._cache_root
+
+
+@pytest.fixture(autouse=True)
+def _own_cache(monkeypatch, tmp_path):
+    """No test reads or fills the cache of the account that runs it."""
+    monkeypatch.setattr(oti, "_cache_root", lambda: str(tmp_path / "cache"))
 
 
 # --------------------------------------------------------------------------- #
@@ -91,6 +100,7 @@ def test_install_dir_falls_back_to_cache_when_scripts_unwritable(monkeypatch, tm
     scripts.mkdir()
     monkeypatch.setattr(oti.sysconfig, "get_path", lambda name: str(scripts))
     monkeypatch.setattr(oti.os, "access", lambda path, mode: False)
+    monkeypatch.setattr(oti, "_cache_root", _CACHE_ROOT)
     fake_home = tmp_path / "home"
     monkeypatch.setattr(oti.os.path, "expanduser", lambda p: p.replace("~", str(fake_home)))
     got = oti._install_dir()
@@ -161,6 +171,106 @@ def test_ensure_opentofu_happy_path_installs_and_updates_path(monkeypatch, tmp_p
     assert os.stat(dest).st_mode & stat.S_IXUSR
     # install dir prepended to PATH so the engine's `tofu` lookup resolves it
     assert oti.os.environ["PATH"].split(os.pathsep)[0] == str(tmp_path)
+
+
+class _Release:
+    """The pinned release on a server that counts what is asked of it."""
+
+    def __init__(self, monkeypatch, tmp_path, version=oti.PINNED_OPENTOFU_VERSION):
+        self.zip, self.asked, self.version = _make_release_zip(), [], version
+        self.dest = tmp_path / "bin" / "tofu"
+        self.dest.parent.mkdir()
+        self.name = f"tofu_{version}_linux_amd64.zip"
+        self.kept = tmp_path / "cache" / "archives" / self.name
+        sha = hashlib.sha256(self.zip).hexdigest()
+        if version == oti.PINNED_OPENTOFU_VERSION:
+            monkeypatch.setitem(oti._PINNED_SHA256, ("linux", "amd64"), sha)
+        monkeypatch.setattr(oti, "tofu_path", lambda: None)  # a new process: not on its PATH
+        monkeypatch.setattr(oti, "_platform_tags", lambda: ("linux", "amd64"))
+        monkeypatch.setattr(oti, "_install_dir", lambda: str(self.dest.parent))
+        monkeypatch.setenv("PATH", "/usr/bin")
+
+        def download(url):
+            self.asked.append(url.rsplit("/", 1)[1])
+            return self.zip if url.endswith(".zip") else f"{sha}  {self.name}\n".encode()
+
+        monkeypatch.setattr(oti, "_download", download)
+
+    def ensure(self):
+        """What this call asked the server for."""
+        before = len(self.asked)
+        assert oti.ensure_opentofu(version=self.version) == str(self.dest)
+        assert b"OpenTofu v1.2.3" in self.dest.read_bytes() and os.access(self.dest, os.X_OK)
+        return self.asked[before:]
+
+
+def test_a_second_process_downloads_nothing(monkeypatch, tmp_path):
+    release = _Release(monkeypatch, tmp_path)
+    assert release.ensure() == [release.name]
+    written = os.stat(release.dest)
+    assert release.ensure() == []
+    now = os.stat(release.dest)
+    assert (now.st_ino, now.st_mtime_ns) == (written.st_ino, written.st_mtime_ns)
+
+
+def test_another_version_asks_for_its_sums_only(monkeypatch, tmp_path):
+    release = _Release(monkeypatch, tmp_path, version="1.12.12")
+    assert sorted(release.ensure()) == ["tofu_1.12.12_SHA256SUMS", release.name]
+    assert release.ensure() == ["tofu_1.12.12_SHA256SUMS"]
+
+
+def test_a_changed_archive_in_the_cache_is_downloaded_again(monkeypatch, tmp_path):
+    release = _Release(monkeypatch, tmp_path)
+    release.ensure()
+    release.kept.write_bytes(b"something else")
+    assert release.ensure() == [release.name]
+    assert release.kept.read_bytes() == release.zip
+
+
+@pytest.mark.parametrize("found", [b"half of it", b"x" * 31, None])
+def test_a_binary_that_is_not_the_archive_s_is_replaced(monkeypatch, tmp_path, found):
+    """Cut short, changed at the same length, or gone: unpacked again, without a download."""
+    release = _Release(monkeypatch, tmp_path)
+    release.ensure()
+    assert found is None or len(found) != 31 or release.dest.stat().st_size == 31
+    release.dest.unlink()
+    if found is not None:
+        release.dest.write_bytes(found)
+        release.dest.chmod(0o755)
+    assert release.ensure() == []
+
+
+def test_a_changed_binary_of_the_same_size_and_checksum_is_replaced(monkeypatch, tmp_path):
+    release = _Release(monkeypatch, tmp_path)
+    release.ensure()
+    was = release.dest.read_bytes()
+    # The polynomial of CRC-32 itself: laid over any bytes it leaves their checksum as it is.
+    mask = (1 | 0xEDB88320 << 1).to_bytes(5, "little")
+    changed = bytes(a ^ b for a, b in zip(was, mask, strict=False)) + was[5:]
+    assert changed != was and zlib.crc32(changed) == zlib.crc32(was)
+    release.dest.write_bytes(changed)
+    assert release.ensure() == [] and release.dest.read_bytes() == was
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows has no umask for these rights")
+@pytest.mark.parametrize("umask, rights", [(0o022, 0o755), (0o077, 0o711)])
+def test_everybody_may_run_it_and_the_umask_says_who_may_read_it(
+    monkeypatch, tmp_path, umask, rights
+):
+    release = _Release(monkeypatch, tmp_path)
+    before = os.umask(umask)
+    try:
+        release.ensure()
+    finally:
+        os.umask(before)
+    assert stat.S_IMODE(release.dest.stat().st_mode) == rights
+
+
+def test_a_cache_that_cannot_be_written_does_not_stop_the_install(monkeypatch, tmp_path):
+    release = _Release(monkeypatch, tmp_path)
+    (tmp_path / "cache").write_text("a file where the folder would go")
+    assert release.ensure() == [release.name]
+    assert [p.name for p in release.dest.parent.iterdir()] == ["tofu"]
 
 
 def test_pinned_version_has_a_hash_for_every_platform():

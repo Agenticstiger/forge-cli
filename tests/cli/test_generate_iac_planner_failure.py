@@ -105,10 +105,16 @@ class TestGenerateIac:
         with pytest.raises(CLIError) as stopped:
             _generate(_with_a_list_for_a_bucket(), tmp_path)
         assert stopped.value.exit_code == 1
-        error = stopped.value.context["error"]
-        assert "silver.library.loans_v1 could not be planned for AWS (TypeError)" in error
-        assert "fluid validate" in error
+        # The schema names the field; the planner, which never runs, only its error's class.
+        assert stopped.value.event == "generate_iac_contract_invalid"
+        errors = stopped.value.context["errors"]
+        assert any(e.startswith("exposes[0].binding.location.bucket: ") for e in errors)
         assert not (tmp_path / "out" / "main.tf.json").exists()
+        with pytest.raises(PlannerFailedError) as failed:
+            generate_iac.native_actions(_with_a_list_for_a_bucket(), LOG, offline=True)
+        text = str(failed.value)
+        assert "silver.library.loans_v1 could not be planned for AWS (TypeError)" in text
+        assert "fluid validate" in text
 
     def test_a_contract_the_planner_reads_still_gets_its_module(self, tmp_path):
         assert _generate(_contract(), tmp_path) == 0
@@ -119,7 +125,9 @@ class TestGenerateIac:
         del contract["id"]
         with pytest.raises(CLIError) as stopped:
             _generate(contract, tmp_path)
-        assert "Add an `id` to the contract" in stopped.value.context["error"]
+        assert stopped.value.context["errors"] == ["root: 'id' is a required property"]
+        with pytest.raises(PlannerFailedError, match="Add an `id` to the contract"):
+            generate_iac.native_actions(contract, LOG, offline=True)
 
     def test_the_planners_text_is_not_repeated(self, monkeypatch, tmp_path, capsys):
         """A planner's exception can quote a contract value, a secret among them."""
@@ -330,6 +338,10 @@ class TestAnotherCloudAskedFor:
         expose names a cloud here: ``--provider`` picks the plugin, the environment the planner.
         """
         monkeypatch.setenv("FLUID_PROVIDER", "aws")
+        # The schema refuses such a contract first; this is what lies behind it.
+        monkeypatch.setattr(
+            "fluid_build.cli.plan._gate_contract_for_plan_or_apply", lambda *_a, **_k: None
+        )
         contract = TestAContractTheSchemaAccepts()._unplannable()
         contract["exposes"][0]["binding"] = {"location": {"path": "loans/"}}
         path = tmp_path / "contract.fluid.yaml"

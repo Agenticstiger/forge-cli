@@ -9,12 +9,14 @@ import re
 from collections import Counter
 from typing import Any, Dict, List, Optional
 
+from fluid_build.copilot.forge_record import claims_in_words
 from fluid_build.copilot.schemas.stage_outputs import LogicalDraft
 
 # Module-attribute access (not bare names) so test patches on the shared
 # modules flow through to this emitter — repo extraction convention.
 from fluid_build.forge_datamodel import semantics_builder as _semantics_builder
 from fluid_build.forge_datamodel import time_grains as _time_grains
+from fluid_build.forge_datamodel.emit.labels import joined
 
 # NOTE: ``schema_manager`` (pulls heavy ``jsonschema``) is imported lazily at
 # the two use sites below so it stays off the ``fluid mcp`` / ``fluid --help``
@@ -377,45 +379,6 @@ def _fluid_semantics(
     if metrics:
         semantics["metrics"] = metrics
     return semantics
-
-
-def _build_provenance_block(annotations: Any) -> Optional[str]:
-    """Item 7 — serialise an :class:`AnnotationLog` into a JSON
-    string suitable for ``metadata.labels.provenance``.
-
-    Fluid 0.7.x's ``metadata.labels`` is a flat ``map<str, str>``
-    so we JSON-encode the provenance list. Downstream consumers
-    parse with ``json.loads(contract['metadata']['labels']['provenance'])``.
-
-    Returns ``None`` when the annotation log is empty so the
-    label isn't emitted with a useless ``"[]"`` value.
-    """
-    import json as _json
-
-    by_path = getattr(annotations, "by_path", None) or {}
-    if not by_path:
-        return None
-    rows: List[Dict[str, Any]] = []
-    for path in sorted(by_path):
-        ann = by_path[path]
-        confidence = getattr(ann, "confidence", None)
-        provenance = getattr(ann, "provenance", None) or []
-        rows.append(
-            {
-                "path": path,
-                "confidence": (float(confidence.score) if confidence else None),
-                "rationale": (getattr(confidence, "rationale", "") if confidence else ""),
-                "sources": [
-                    {
-                        "kind": getattr(p, "kind", ""),
-                        "ref": getattr(p, "ref", ""),
-                        "snippet": getattr(p, "snippet", ""),
-                    }
-                    for p in provenance
-                ],
-            }
-        )
-    return _json.dumps(rows, separators=(",", ":"), sort_keys=False)
 
 
 # --------------------------------------------------------------------
@@ -872,23 +835,6 @@ def _assemble_extensions(logical: LogicalDraft) -> Dict[str, Any]:
     )
 
 
-#: The most characters a tag value holds on Snowflake and on Databricks, where a label becomes a
-#: tag and a longer one is refused.
-_MAX_LABEL_VALUE = 256
-
-
-def _joined(names: List[str]) -> str:
-    """``names`` as one label value: with commas between them, or as many whole names as a tag
-    value holds "and N more". The model file has them all, under ``source_summary``."""
-    value = ",".join(names)
-    kept = len(names)
-    while len(value) > _MAX_LABEL_VALUE:
-        kept -= 1
-        more = f"{len(names) - kept} more"
-        value = f"{','.join(names[:kept])} and {more}" if kept else more
-    return value
-
-
 def build_contract_from_logical(
     logical: LogicalDraft,
     *,
@@ -958,12 +904,12 @@ def build_contract_from_logical(
         # which a catalog's table names are not. A label holds the first of many: the
         # whole list is ``source_summary.lineage_upstream`` in the model file beside the
         # contract, the one ``labels.modelSidecar`` names.
-        labels["catalogLineageUpstream"] = _joined(lineage_upstream)
+        labels["catalogLineageUpstream"] = joined(lineage_upstream)
     classifications = summary.get("classifications") or []
     if classifications:
         # Labels are string-valued; comma-join to keep the value
         # stable for downstream string-matching consumers.
-        labels["catalogClassifications"] = _joined(classifications)
+        labels["catalogClassifications"] = joined(classifications)
     creating_roles = summary.get("creating_roles") or []
     if creating_roles:
         # Audit-only info — surfaces the system roles that created
@@ -971,7 +917,7 @@ def build_contract_from_logical(
         # a contract reviewer can tell "this owner was inferred
         # from a privilege artefact, not a real team tag." Pairs
         # with the ``catalogOwnerSource`` label below.
-        labels["catalogCreatingRoles"] = _joined(creating_roles)
+        labels["catalogCreatingRoles"] = joined(creating_roles)
     owner_source = summary.get("dominant_owner_source")
     if owner_source:
         # ``tag`` = catalog tag like ``team:analytics``; that's the
@@ -987,7 +933,7 @@ def build_contract_from_logical(
         # tag list as a comma-separated string. When the schema
         # adds a first-class ``agentPolicy.sensitiveData`` block,
         # we'll promote this to the typed shape.
-        labels["sensitivityTags"] = _joined(sensitivity_tags)
+        labels["sensitivityTags"] = joined(sensitivity_tags)
     if summary.get("source_catalog_name"):
         labels["sourceCatalog"] = summary["source_catalog_name"]
     quality_score = summary.get("data_quality_score_min")
@@ -999,20 +945,13 @@ def build_contract_from_logical(
         # Mixed SLAs get a label of their own for the operator to triage.
         labels["freshnessSla"] = freshness_set[0]
     elif len(freshness_set) > 1:
-        labels["freshnessSlaSet"] = _joined(freshness_set)
+        labels["freshnessSlaSet"] = joined(freshness_set)
 
-    # Item 7 — emit per-claim provenance into the contract so
-    # downstream tools (catalog publishers, governance dashboards,
-    # compliance auditors) can trace WHERE every claim came from
-    # and how strong the modeler's confidence was.
-    #
-    # Only emitted when the caller passed an
-    # :class:`AnnotationLog`; preserves the v1.5 contract shape
-    # for callers that don't have annotations yet.
-    if annotations is not None:
-        provenance_block = _build_provenance_block(annotations)
-        if provenance_block:
-            labels["provenance"] = provenance_block
+    # How many claims the model makes and how many of them are weak. Where each
+    # one comes from is in the model file (``copilot/forge_record.py``).
+    in_words = claims_in_words(annotations)
+    if in_words:
+        labels["provenance"] = in_words
 
     # H8 fix (Snowflake e2e finding 06-snowflake-e2e.md): for
     # DV2-shaped logical drafts, emit one expose per artifact

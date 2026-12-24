@@ -5,12 +5,32 @@
 
 from __future__ import annotations
 
-import json
-from typing import Any, Dict
+from typing import Any, Callable, Dict, Iterable, List, Mapping
 
 from fluid_build.copilot.agents.base import StageSession
+from fluid_build.copilot.forge_record import FORGE_RECORD, forge_record
 from fluid_build.copilot.schemas.stage_outputs import LogicalDraft
 from fluid_build.forge_datamodel.emit.fluid_contract import build_contract_from_logical
+from fluid_build.forge_datamodel.emit.labels import joined, shortened
+
+
+def _stage(event: Mapping[str, str]) -> str:
+    return event.get("stage", "")
+
+
+def _reason(event: Mapping[str, str]) -> str:
+    return ":".join(filter(None, (event.get("reason"), event.get("error_type"))))
+
+
+def _detail(event: Mapping[str, str]) -> str:
+    return " ".join(event.get("detail", "").split())
+
+
+def _each(
+    events: Iterable[Mapping[str, str]], read: Callable[[Mapping[str, str]], str]
+) -> List[str]:
+    """What ``read`` finds in ``events``, each once and in their order."""
+    return list(dict.fromkeys(filter(None, map(read, events))))
 
 
 class ContractForgeAgent:
@@ -30,11 +50,9 @@ class ContractForgeAgent:
         logical: LogicalDraft,
         engine: str = "dbt",
     ) -> Dict[str, Any]:
-        # Item 7 — pass scratchpad annotations through so the
-        # emitted contract carries per-claim provenance under
-        # ``metadata.labels.provenance``. Best-effort: missing
-        # scratchpad / annotations just produces a contract
-        # without the provenance block.
+        # The scratchpad's annotations: the contract counts its claims in
+        # ``labels.provenance`` and the model file has them all. Best-effort:
+        # without a scratchpad there is neither.
         annotations = None
         try:
             annotations = session.get_scratchpad().get_annotations()
@@ -51,59 +69,25 @@ class ContractForgeAgent:
             agent=type(self).__name__,
             mode="deterministic",
         )
+        # The labels say in a few words what the record holds in full, and take it from
+        # there, masked as it is.
+        record = forge_record(session, annotations)
+        logical.source_summary[FORGE_RECORD] = record
         labels["contractForgedBy"] = type(self).__name__
-        labels["agenticStageManifest"] = self._stage_manifest(session)
+        labels["agenticStageManifest"] = joined(_each(record["stages"], _stage))
         labels["agenticMode"] = self._agentic_mode(session)
         labels["agenticStrictLlmRequired"] = "true" if session.require_llm else "false"
         labels["agenticFallbackUsed"] = "true" if session.fallback_used else "false"
         labels["agenticRepairUsed"] = "true" if session.repair_used else "false"
-        if session.fallback_events:
-            labels["agenticFallbackStages"] = ",".join(
-                sorted(
-                    {
-                        event.get("stage", "")
-                        for event in session.fallback_events
-                        if event.get("stage")
-                    }
-                )
-            )
-            labels["agenticFallbackReasons"] = ",".join(
-                sorted(
-                    {
-                        self._fallback_reason(event)
-                        for event in session.fallback_events
-                        if event.get("reason") or event.get("error_type")
-                    }
-                )
-            )
-        if session.repair_events:
-            labels["agenticRepairStages"] = ",".join(
-                sorted(
-                    {
-                        event.get("stage", "")
-                        for event in session.repair_events
-                        if event.get("stage")
-                    }
-                )
-            )
-            labels["agenticRepairReasons"] = ",".join(
-                sorted(
-                    {
-                        self._fallback_reason(event)
-                        for event in session.repair_events
-                        if event.get("reason") or event.get("error_type")
-                    }
-                )
-            )
-            details = sorted(
-                {
-                    str(event.get("detail", "")).strip()
-                    for event in session.repair_events
-                    if event.get("detail")
-                }
-            )
+        if record["fallbacks"]:
+            labels["agenticFallbackStages"] = joined(sorted(_each(record["fallbacks"], _stage)))
+            labels["agenticFallbackReasons"] = joined(sorted(_each(record["fallbacks"], _reason)))
+        if record["repairs"]:
+            labels["agenticRepairStages"] = joined(sorted(_each(record["repairs"], _stage)))
+            labels["agenticRepairReasons"] = joined(sorted(_each(record["repairs"], _reason)))
+            details = sorted(_each(record["repairs"], _detail))
             if details:
-                labels["agenticRepairDetails"] = " | ".join(details)[:1000]
+                labels["agenticRepairDetails"] = shortened(" | ".join(details))
         self._annotate_llm(labels, session)
         return contract
 
@@ -127,24 +111,3 @@ class ContractForgeAgent:
             labels["llmModel"] = str(model)
         if model_source:
             labels["llmModelSource"] = str(model_source)
-
-    def _stage_manifest(self, session: StageSession) -> str:
-        """Return a compact JSON stage-owner manifest for auditability."""
-        events = list(session.agent_events)
-        if not events:
-            events = [
-                {
-                    "stage": "contract",
-                    "agent": type(self).__name__,
-                    "mode": "deterministic",
-                    "status": "completed",
-                }
-            ]
-        return json.dumps(events, sort_keys=True, separators=(",", ":"))[:2000]
-
-    def _fallback_reason(self, event: Dict[str, str]) -> str:
-        reason = event.get("reason", "")
-        error_type = event.get("error_type", "")
-        if reason and error_type:
-            return f"{reason}:{error_type}"
-        return reason or error_type

@@ -158,10 +158,14 @@ def add_module_check(
     table got one. A table in a default bucket that the module creates waits for that bucket, so
     there is no table when somebody else holds the name."""
     uses = {use.expose: use for use in default_bucket_uses(contract)}
+    # Not the bucket of a table forge only maintains: the module looks that one up.
+    buckets = resources.get("aws_s3_bucket") or {}
     created = {
         use.account: f"aws_s3_bucket.{safe_ident(f'{cid}_{use.account}-fluid-data')}"
         for use in uses.values()
-        if use.created_here and use.account
+        if use.created_here
+        and use.account
+        and safe_ident(f"{cid}_{use.account}-fluid-data") in buckets
     }
     tables = resources.get("aws_glue_catalog_table") or {}
     checked = False

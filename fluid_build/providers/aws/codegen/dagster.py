@@ -20,14 +20,15 @@ from graphlib import CycleError, TopologicalSorter
 from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
 from fluid_build.providers.common.codegen_utils import (
+    BUILTINS_READ,
     convert_schedule_to_cron,
     escape_for_docstring,
-    first_set,
     json_literal,
     py_str_literal,
     task_identifier,
     task_upstream_ids,
 )
+from fluid_build.providers.common.operation_code import Names, aws_body
 
 logger = logging.getLogger(__name__)
 
@@ -36,29 +37,34 @@ logger = logging.getLogger(__name__)
 # task called ``json`` or ``aws_s3_resource`` would emit a ``def`` that rebinds
 # a module-level name the rest of the file still depends on. Mirrors
 # ``schedulers/airflow/_operators.RESERVED_NAMES``.
-_EMITTED_MODULE_NAMES = frozenset(
-    {
-        "op",
-        "job",
-        "In",
-        "Out",
-        "Nothing",
-        "resource",
-        "ResourceDefinition",
-        "ScheduleDefinition",
-        "repository",
-        "DagsterType",
-        "Field",
-        "String",
-        "boto3",
-        "json",
-        "logging",
-        "logger",
-        "aws_s3_resource",
-        "aws_glue_resource",
-        "aws_athena_resource",
-        "aws_lambda_resource",
-    }
+_EMITTED_MODULE_NAMES = (
+    frozenset(
+        {
+            "op",
+            "job",
+            "In",
+            "Out",
+            "Nothing",
+            "resource",
+            "ResourceDefinition",
+            "ScheduleDefinition",
+            "repository",
+            "DagsterType",
+            "Field",
+            "String",
+            "boto3",
+            "Config",
+            "json",
+            "time",
+            "logging",
+            "logger",
+            "aws_s3_resource",
+            "aws_glue_resource",
+            "aws_athena_resource",
+            "aws_lambda_resource",
+        }
+    )
+    | BUILTINS_READ
 )
 
 # Services with a dedicated ``@resource`` in the generated file.
@@ -91,6 +97,7 @@ def generate_dagster_pipeline(contract: Dict[str, Any], account_id: str, region:
     contract_id = contract.get("id", "unknown")
     contract_name = contract.get("name", contract_id)
     schedule = orchestration.get("schedule", _DEFAULT_CRON)
+    timezone = str(orchestration.get("timezone") or "UTC")
 
     # Filter provider action tasks
     provider_tasks = [t for t in tasks if t.get("type") == "provider_action"]
@@ -120,7 +127,7 @@ def generate_dagster_pipeline(contract: Dict[str, Any], account_id: str, region:
     code += "\n\n"
     code += _generate_job(contract_id, contract_name, provider_tasks, op_names, wiring, order)
     code += "\n\n"
-    code += _generate_schedule(contract_id, schedule)
+    code += _generate_schedule(contract_id, schedule, timezone)
     code += "\n\n"
     code += _generate_repository(contract_id)
 
@@ -284,9 +291,11 @@ def _generate_imports() -> str:
     Field,
     String,
 )
+from botocore.config import Config
 import boto3
 import json
 import logging
+import time
 
 logger = logging.getLogger(__name__)"""
 
@@ -348,10 +357,12 @@ def aws_athena_resource(context):
     }}
 )
 def aws_lambda_resource(context):
-    """Lambda client resource."""
+    """Lambda client resource. A function may run for 15 minutes: the client waits that long, and
+    never sends the call twice."""
     return boto3.client(
         'lambda',
-        region_name=context.resource_config["region"]
+        region_name=context.resource_config["region"],
+        config=Config(read_timeout=905, retries={{"total_max_attempts": 1}}),
     )'''
 
 
@@ -397,6 +408,7 @@ def _generate_single_op(
     # Determine required resources based on action
     action_parts = action.split(".")
     service = action_parts[1] if len(action_parts) > 1 else "unknown"
+    operation = action_parts[2] if len(action_parts) > 2 else ""
 
     # Build ins from dependencies. ``dep_<op name>`` is an IDENTIFIER position,
     # not data: it is the op's input name here and the *keyword argument* name
@@ -438,74 +450,26 @@ def {op_name}(context):
     params = json.loads({json_literal(params)})
 
     # Execute provider action
-    {_generate_op_implementation(task_id, action, params, service)}
+    {_generate_op_implementation(task_id, action, params, service, operation)}
 
     return {{"status": "success", "task_id": {py_str_literal(task_id)}}}'''
 
 
 def _generate_op_implementation(
-    task_id: Any, action: str, params: Dict[str, Any], service: str
+    task_id: Any, action: str, params: Dict[str, Any], service: str, operation: str
 ) -> str:
-    """Generate op implementation code."""
-    if service == "s3":
-        return """s3_client = context.resources.aws_s3_resource
-    bucket = params.get("bucket")
-    if bucket:
-        s3_client.create_bucket(Bucket=bucket)
-        logger.info(f"Created S3 bucket: {bucket}")"""
+    """The body of an op: the code of its operation, or, for one with none, a log line.
 
-    elif service == "glue":
-        return """glue_client = context.resources.aws_glue_resource
-    database = params.get("database")
-    if database:
-        try:
-            glue_client.create_database(DatabaseInput={'Name': database})
-            logger.info(f"Created Glue database: {database}")
-        except glue_client.exceptions.AlreadyExistsException:
-            logger.info(f"Database already exists: {database}")"""
-
-    elif service == "athena":
-        location = first_set(
-            task_id,
-            action,
-            "params.output_location",
-            params.get("output_location"),
-            params.get("outputLocation"),
-            where="the task's params",
-        )
-        results = py_str_literal(location)
-        return f"""athena_client = context.resources.aws_athena_resource
-    query = params.get("query")
-    database = params.get("database", "default")
-    if query:
-        response = athena_client.start_query_execution(
-            QueryString=query,
-            QueryExecutionContext={{'Database': database}},
-            ResultConfiguration={{'OutputLocation': {results}}}
-        )
-        logger.info(f"Started Athena query: {{response['QueryExecutionId']}}")"""
-
-    elif service == "lambda":
-        return """lambda_client = context.resources.aws_lambda_resource
-    function_name = params.get("function")
-    payload = params.get("payload", {})
-    if function_name:
-        response = lambda_client.invoke(
-            FunctionName=function_name,
-            Payload=json.dumps(payload)
-        )
-        logger.info(f"Invoked Lambda: {function_name}")"""
-
-    else:
-        # Second splice of the same untrusted ``action``, reached for any service
-        # outside the four above. The ``f`` prefix is dropped for the same reason
-        # as in _generate_single_op; the ``Params`` line keeps its ``f`` because
-        # the doubled braces are generator-escaping — the emitted f-string
-        # interpolates the op's own local ``params``, never contract text.
-        action_log = py_str_literal(f"Action: {action}")
-        return f"""# Generic provider action execution
-    logger.info({action_log})
-    logger.info(f"Params: {{params}}")"""
+    A task with no code is refused before it gets here, unless the caller asked for log-only tasks
+    (``schedulers.dagster.render_job``, ``allow_unmapped``)."""
+    names = Names(client=f"context.resources.aws_{service}_resource")
+    code = aws_body(task_id, action, params, (service, operation), names)
+    if code is not None:
+        return code
+    # ``action`` is untrusted text. The whole message is one plain literal: with an ``f`` prefix a
+    # ``{`` in it would be a live expression when the op runs.
+    action_log = py_str_literal(f"No code for this action, nothing is run: {action}")
+    return f"logger.warning({action_log})"
 
 
 def _generate_job(
@@ -556,13 +520,18 @@ def _generate_job(
         "aws_lambda_resource": aws_lambda_resource,
     }},
     description={py_str_literal(contract_name)},
+    tags={{
+        "fluid": "auto-generated",
+        "contract_id": {py_str_literal(contract_id)},
+        "provider": "aws",
+    }},
 )
 def {_sanitize_job_name(contract_id)}_job():
     """{escape_for_docstring(contract_name)} workflow."""
 {graph_body}'''
 
 
-def _generate_schedule(contract_id: str, schedule: Any) -> str:
+def _generate_schedule(contract_id: str, schedule: Any, timezone: str = "UTC") -> str:
     """Generate schedule definition."""
     # _convert_to_cron is a *converter*, not a sanitizer — it returns any string
     # with >= 4 spaces verbatim — so the value still has to be emitted as a
@@ -573,6 +542,7 @@ def _generate_schedule(contract_id: str, schedule: Any) -> str:
 {_sanitize_job_name(contract_id)}_schedule = ScheduleDefinition(
     job={_sanitize_job_name(contract_id)}_job,
     cron_schedule={py_str_literal(cron_schedule)},
+    execution_timezone={py_str_literal(timezone)},
 )"""
 
 

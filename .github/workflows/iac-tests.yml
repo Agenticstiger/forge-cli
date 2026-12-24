@@ -322,6 +322,17 @@ jobs:
             junit: lf-keys-moto.xml
             require: |
               LF keys moto=tests/iac/test_iac_lakeformation_keys_moto.py
+          # A table forge only maintains, and a projection dropped with its keys: whether a
+          # state of an earlier release forgets the live bucket, database and table and
+          # destroys none, whether a lookup that finds nothing stops the plan, and what is
+          # left of a table's parameters after the apply, only a real plan and apply prove.
+          - name: "maintained tables + dropped projection (tofu vs moto, creds-free)"
+            tests: tests/iac/test_iac_aws_maintained_moto.py tests/iac/test_iac_aws_dropped_projection_moto.py
+            pytest-args: "-p no:randomly"
+            junit: maintained-tables-moto.xml
+            require: |
+              maintained tables moto=tests/iac/test_iac_aws_maintained_moto.py
+              dropped projection moto=tests/iac/test_iac_aws_dropped_projection_moto.py
           # The default state key names the provider, and the first apply
           # after the upgrade moves the old key's state with `tofu init
           # -migrate-state`. Only a real apply, move and plan prove the plan

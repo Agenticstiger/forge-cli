@@ -17,7 +17,9 @@ them flaky, and a formatter is no escaping layer.
 from __future__ import annotations
 
 import ast
+import builtins
 import functools
+import json
 import keyword
 import re
 import sys
@@ -29,6 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import pytest
 import yaml
 
+from fluid_build.providers.common.schedule_operations import DAGSTER_OPERATIONS, PREFECT_OPERATIONS
 from fluid_build.schedulers.base import ScheduleIntent
 from fluid_build.schedulers.dagster import DagsterScheduler
 from fluid_build.schedulers.prefect import PrefectScheduler
@@ -55,7 +58,22 @@ SCHEDULERS = [
 #: The two keys a task's upstream ids can be written under: the one every renderer read at
 #: first, and the one the schema declares.
 EDGE_KEYS = ["dependsOn", "dependencies"]
-PROVIDERS = ["gcp", "aws", "snowflake", ""]
+PROVIDERS = ["gcp", "aws", "snowflake"]
+#: Every engine on every cloud.
+ENGINE_CLOUDS = pytest.mark.parametrize(
+    "scheduler_cls, provider",
+    [
+        pytest.param(cls, cloud, id=f"{cloud}-{cls.name}")
+        for cls in (DagsterScheduler, PrefectScheduler)
+        for cloud in PROVIDERS
+    ],
+)
+#: The settings the engines ask for and never make up.
+CLOUD_CONFIG = {
+    "gcp": {"project": "garden-dev"},
+    "aws": {"region": "eu-central-1"},
+    "snowflake": {"account": "acct", "database": "GARDEN", "warehouse": "WH"},
+}
 TEXTS = pytest.mark.parametrize("text", list(AWKWARD_TEXT.values()), ids=list(AWKWARD_TEXT))
 
 
@@ -115,14 +133,16 @@ def generate(
     provider_config: Optional[Dict[str, Any]] = None,
     schedule_intent: Optional[ScheduleIntent] = None,
 ) -> str:
-    # Most of these tasks name actions no engine runs: the text must stay data in their
-    # log-only form too, which a caller has to ask for.
-    # A GCP file needs a project; a test that sets none gets this one.
-    project = {"project": "garden-dev"} if provider == "gcp" else {}
+    # Most of these tasks name actions no engine runs: the text must stay data in their log-only
+    # form too, which a caller has to ask for. A file needs the settings of its cloud; a test that
+    # sets none gets these.
+    config = {**(provider_config or {}), "allow_unmapped": True}
+    provider = provider or "aws"  # its plainest code stands for "whatever the cloud"
+    config = {**CLOUD_CONFIG.get(provider, {}), **config}
     files = scheduler_cls().generate(
         contract,
         provider=provider,
-        provider_config={**project, **(provider_config or {}), "allow_unmapped": True},
+        provider_config=config,
         schedule_intent=schedule_intent,
     )
     assert len(files) == 1
@@ -131,6 +151,17 @@ def generate(
     assert Path(filename).name == filename, f"generated file name leaves its folder: {filename!r}"
     assert filename[:-3].isidentifier(), f"generated file name is no module name: {filename!r}"
     return code
+
+
+def assert_text_is_in_a_json_literal(code: str, text: str) -> None:
+    """``text`` is a value of a mapping that one string literal of the file holds as JSON."""
+    literals = [n.value for n in ast.walk(ast.parse(code)) if isinstance(n, ast.Constant)]
+    mappings = [json.loads(v) for v in literals if isinstance(v, str) and v.startswith("{")]
+    assert any(text in mapping.values() for mapping in mappings), "the value was changed or lost"
+
+
+def one_task(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": "p", "orchestration": {"tasks": [task("one", action, params)]}}
 
 
 def without_timestamp(code: str) -> str:
@@ -194,9 +225,13 @@ def names_the_file_reads(scheduler_cls: Any, provider: str) -> frozenset:
     A task that is called ``json`` is called by the job, so the file under test would read
     ``json`` for that reason alone; only these names matter when a task takes one.
     """
-    actions = ["gcp.bigquery.create_dataset", "gcp.bigquery.run_query", "x.y.z"]
-    ids = [f"t{n}" for n in range(4)]
-    contract = {"id": "p", "orchestration": {"tasks": _chain(ids, lambda n: actions[n % 3])}}
+    table = DAGSTER_OPERATIONS if scheduler_cls is DagsterScheduler else PREFECT_OPERATIONS
+    rows = {k: needs for k, needs in table.items() if k[0] == (provider or "aws")}
+    actions = [".".join(row) for row in rows] + ["x.y.z"]
+    params = {names[0]: "p" for needs in rows.values() for names in needs}
+    ids = [f"t{n}" for n in range(len(actions) + 1)]
+    tasks = _chain(ids, lambda n: actions[n % len(actions)])
+    contract = {"id": "p", "orchestration": {"tasks": [{**t, "params": params} for t in tasks]}}
     tree = ast.parse(generate(scheduler_cls, contract, provider))
     return frozenset(
         n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
@@ -229,39 +264,47 @@ TEXT_FIELDS = {
 }
 
 
-@pytest.mark.parametrize("scheduler_cls", SCHEDULERS)
-@pytest.mark.parametrize("provider", PROVIDERS)
+@ENGINE_CLOUDS
 @pytest.mark.parametrize("field", list(TEXT_FIELDS))
 @TEXTS
 def test_text_in_a_field_stays_data(scheduler_cls, provider, field, text):
     awkward, plain = TEXT_FIELDS[field](text)
     code = generate(scheduler_cls, make_contract(**awkward), provider)
     assert_same_code(code, generate(scheduler_cls, make_contract(**plain), provider))
-    if field == "param" and provider in ("aws", ""):
-        # These providers only log the parameter mapping, so the text is in the file
-        # as the mapping prints it: quotes and line breaks written as escapes.
-        assert_payload_is_inert_data(code, repr(text)[1:-1])
+    if field == "param" and provider == "aws" and scheduler_cls is PrefectScheduler:
+        # No task of this contract is one for AWS, and Prefect writes only the action of such a one.
+        payload = {"function": "water", "payload": {"note": text}}
+        code = generate(scheduler_cls, one_task("aws.lambda.invoke", payload), "aws")
+        assert_payload_is_inert_data(code, json.dumps(text))
+    elif field == "param" and provider == "aws":
+        # The parameters are one JSON text in the file, which the op reads back.
+        assert_text_is_in_a_json_literal(code, text)
     else:
         assert_payload_is_inert_data(code, text)
 
 
 @pytest.mark.parametrize("scheduler_cls", SCHEDULERS)
 @TEXTS
-def test_provider_name_stays_data(scheduler_cls, text):
-    # The provider is also text: the file header and the job tags quote it.
-    code = generate(scheduler_cls, make_contract(), text)
-    assert_same_code(code, generate(scheduler_cls, make_contract(), "other"))
+def test_no_file_is_written_for_a_provider_the_engine_does_not_know(scheduler_cls, text):
+    with pytest.raises(ValueError, match="has no code for"):
+        generate(scheduler_cls, make_contract(), text)
 
 
-# The Dagster file writes all three provider settings; the Prefect file reads project and region.
+# Each file writes every setting it uses. Prefect uses no account id of AWS.
 PROVIDER_SETTINGS = [
     pytest.param(DagsterScheduler, "gcp", "project", id="dagster-gcp-project"),
     pytest.param(DagsterScheduler, "gcp", "region", id="dagster-gcp-region"),
     pytest.param(DagsterScheduler, "aws", "region", id="dagster-aws-region"),
-    pytest.param(DagsterScheduler, "snowflake", "connection_id", id="dagster-snowflake-connection"),
+    pytest.param(DagsterScheduler, "aws", "account_id", id="dagster-aws-account"),
+    pytest.param(DagsterScheduler, "snowflake", "account", id="dagster-snowflake-account"),
+    pytest.param(DagsterScheduler, "snowflake", "database", id="dagster-snowflake-database"),
+    pytest.param(DagsterScheduler, "snowflake", "warehouse", id="dagster-snowflake-warehouse"),
     pytest.param(PrefectScheduler, "gcp", "project", id="prefect-gcp-project"),
     pytest.param(PrefectScheduler, "gcp", "region", id="prefect-gcp-region"),
     pytest.param(PrefectScheduler, "aws", "region", id="prefect-aws-region"),
+    pytest.param(PrefectScheduler, "snowflake", "account", id="prefect-snowflake-account"),
+    pytest.param(PrefectScheduler, "snowflake", "database", id="prefect-snowflake-database"),
+    pytest.param(PrefectScheduler, "snowflake", "warehouse", id="prefect-snowflake-warehouse"),
 ]
 
 
@@ -273,8 +316,7 @@ def test_provider_settings_stay_data(scheduler_cls, provider, key, text):
     assert_payload_is_inert_data(code, text)
 
 
-@pytest.mark.parametrize("scheduler_cls", SCHEDULERS)
-@pytest.mark.parametrize("provider", PROVIDERS)
+@ENGINE_CLOUDS
 @TEXTS
 def test_schedule_intent_text_stays_data(scheduler_cls, provider, text):
     # An intent replaces the schedule, the timezone and the tasks; it is contract text too.
@@ -304,8 +346,7 @@ ID_FIELDS = {
 }
 
 
-@pytest.mark.parametrize("scheduler_cls", SCHEDULERS)
-@pytest.mark.parametrize("provider", PROVIDERS)
+@ENGINE_CLOUDS
 @pytest.mark.parametrize("field", list(ID_FIELDS))
 @TEXTS
 def test_an_id_becomes_a_valid_name(scheduler_cls, provider, field, text):
@@ -352,7 +393,7 @@ COLLIDING_IDS = [
         id="names-the-file-binds",
     ),
     pytest.param(
-        ["flow", "task", "Deployment", "CronSchedule", "GCP_PROJECT", "deployment"],
+        ["flow", "task", "Cron", "Secret", "GCP_PROJECT", "wait", "futures", "future"],
         id="names-the-prefect-file-binds",
     ),
 ]
@@ -375,13 +416,13 @@ def test_every_task_gets_its_own_name(scheduler_cls, decorator, provider, ids):
     assert_names_are_free(code, scheduler_cls, provider)
 
 
-@pytest.mark.parametrize("scheduler_cls", SCHEDULERS)
-@pytest.mark.parametrize("provider", PROVIDERS)
+@ENGINE_CLOUDS
 def test_no_task_takes_a_name_the_file_reads(scheduler_cls, provider):
     # One task per name the file binds before its tasks, in a chain so that the dependency
     # wiring (``In``, ``Nothing``) is read too. A name added to a template later and left
     # out of the reserved names makes this fail.
-    bare = generate(scheduler_cls, {"id": "x", "orchestration": {"tasks": []}}, provider)
+    one = {"id": "x", "orchestration": {"tasks": [task("one", "x.y.z")]}}
+    bare = generate(scheduler_cls, one, provider)
     ids = sorted(set(module_bindings(ast.parse(bare))))
     contract = {
         "id": "x",
@@ -390,24 +431,12 @@ def test_no_task_takes_a_name_the_file_reads(scheduler_cls, provider):
     assert_names_are_free(generate(scheduler_cls, contract, provider), scheduler_cls, provider)
 
 
-@pytest.mark.parametrize(
-    "scheduler_cls, decorator, ids",
-    [
-        (DagsterScheduler, "op", ["Out", "json", "logger", "snowflake", "storage"]),
-        (
-            PrefectScheduler,
-            "task",
-            ["AWS_REGION", "GCP_REGION", "boto3", "snowflake", "storage", "timedelta"],
-        ),
-    ],
-)
-def test_an_id_equal_to_a_name_the_file_never_reads_keeps_it(scheduler_cls, decorator, ids):
-    contract = {
-        "id": "x",
-        "orchestration": {"tasks": [task(i, "gcp.bigquery.cleanup") for i in ids]},
-    }
-    code = generate(scheduler_cls, contract, "gcp")
-    assert _decorated(ast.parse(code), decorator) == ids
+@pytest.mark.parametrize("name", ["snowflake", "serve", "timedelta", "deployment"])
+def test_an_id_equal_to_a_name_the_prefect_file_never_reads_keeps_it(name):
+    # The Dagster emitters hold back every name they bind, read or not, so there is no such id.
+    contract = {"id": "x", "orchestration": {"tasks": [task(name, "gcp.bigquery.cleanup")]}}
+    code = generate(PrefectScheduler, contract, "gcp")
+    assert _decorated(ast.parse(code), "task") == [name]
 
 
 @pytest.mark.parametrize("scheduler_cls", SCHEDULERS)
@@ -416,8 +445,11 @@ def test_an_id_equal_to_a_name_the_file_never_reads_keeps_it(scheduler_cls, deco
 )
 def test_the_contract_id_never_takes_a_name_the_file_binds(scheduler_cls, cid):
     # The id names the job or the flow function, so it must not meet an import or a setting.
-    code = generate(scheduler_cls, make_contract(cid=cid), "gcp")
-    assert_names_are_free(code, scheduler_cls, "gcp")
+    for cloud in ("gcp", "aws", "snowflake"):
+        code = generate(scheduler_cls, make_contract(cid=cid, first=cid or "load"), cloud)
+        assert_names_are_free(code, scheduler_cls, cloud)
+        functions = [n.name for n in ast.parse(code).body if isinstance(n, ast.FunctionDef)]
+        assert len(functions) == len(set(functions)), "the job and a task share a name"
 
 
 @pytest.mark.parametrize("cid", ["flow", "task", "storage", "logger", "deployment"])
@@ -428,11 +460,37 @@ def test_a_flow_keeps_its_own_name_when_no_import_has_it(cid):
     assert_names_are_free(code, PrefectScheduler, "gcp")
 
 
-def test_prefect_tasks_do_not_take_print():
-    # The file ends with a ``print`` call; a task of that name would take it over.
-    contract = {"id": "x", "orchestration": {"tasks": [task("print", "x.y.z")]}}
-    names = _decorated(ast.parse(generate(PrefectScheduler, contract, "")), "task")
-    assert names == ["print_2"]
+@ENGINE_CLOUDS
+def test_no_task_takes_a_builtin_the_file_reads(scheduler_cls, provider):
+    # A task called ``len`` would be called by the ``len(results)`` of another one.
+    read = sorted(n for n in names_the_file_reads(scheduler_cls, provider) if hasattr(builtins, n))
+    assert read, "the operations read no builtin any more: this test checks nothing"
+    contract = {"id": "x", "orchestration": {"tasks": [task(n, "x.y.z") for n in read]}}
+    decorator = "op" if scheduler_cls is DagsterScheduler else "task"
+    names = _decorated(ast.parse(generate(scheduler_cls, contract, provider)), decorator)
+    assert len(names) == len(read) and not set(names) & set(read)
+
+
+@pytest.mark.parametrize("scheduler_cls", SCHEDULERS)
+@pytest.mark.parametrize("cloud", ["gcp", "aws", "snowflake"])
+def test_a_run_log_never_prints_a_parameter_value(scheduler_cls, cloud):
+    # Each log call of a task with no code: it may name the parameters, never hold a value.
+    contract = {"id": "x", "orchestration": {"tasks": [task("t", "x.y.z", {"note": "SECRET"})]}}
+    tree = ast.parse(generate(scheduler_cls, contract, cloud))
+    logged = [
+        ast.unparse(n)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr in ("info", "warning", "error", "exception")
+    ]
+    assert logged
+    for call in logged:
+        assert (
+            "SECRET" not in call
+            and "repr(params)" not in call
+            and "params)" not in (call.replace("map(str, params)", ""))
+        ), call
 
 
 # ---------------------------------------------------------------------------
@@ -458,8 +516,7 @@ def test_a_dependency_written_as_one_id_or_twice_is_one_edge(scheduler_cls, edge
     assert written("a") == written(["a"])
 
 
-@pytest.mark.parametrize("scheduler_cls", SCHEDULERS)
-@pytest.mark.parametrize("provider", PROVIDERS)
+@ENGINE_CLOUDS
 def test_the_dependencies_key_writes_the_file_dependson_writes(scheduler_cls, provider):
     plain = without_timestamp(generate(scheduler_cls, make_contract(), provider))
     under_dependencies = make_contract(edge_key="dependencies")
@@ -494,10 +551,13 @@ def test_params_that_are_not_a_mapping_are_ignored(scheduler_cls, params):
     assert written(params) == written(None)
 
 
-@pytest.mark.parametrize("scheduler_cls", SCHEDULERS)
 @pytest.mark.parametrize(
-    "provider, config",
-    [("gcp", {"region": None}), ("gcp", {"region": ""}), ("aws", {"region": ""})],
+    "scheduler_cls, provider, config",
+    [
+        (PrefectScheduler, "gcp", {"region": None}),
+        (DagsterScheduler, "gcp", {"region": ""}),
+        (DagsterScheduler, "aws", {"account_id": None}),
+    ],
 )
 def test_a_null_or_empty_setting_takes_the_default(scheduler_cls, provider, config):
     code = generate(scheduler_cls, make_contract(), provider, config)
@@ -505,14 +565,17 @@ def test_a_null_or_empty_setting_takes_the_default(scheduler_cls, provider, conf
     assert without_timestamp(code) == without_timestamp(defaults)
 
 
-@pytest.mark.parametrize("scheduler_cls", SCHEDULERS)
-@pytest.mark.parametrize(
+NO_TASKS = pytest.mark.parametrize(
     "orchestration",
     [None, {}, {"tasks": None}, {"tasks": []}, {"schedule": 5, "timezone": None, "tasks": []}],
 )
-def test_a_contract_with_no_tasks_still_gives_a_file(scheduler_cls, orchestration):
-    contract = {"id": "p", "orchestration": orchestration}
-    assert not _decorated(ast.parse(generate(scheduler_cls, contract, "")), "task")
+
+
+@pytest.mark.parametrize("scheduler_cls", SCHEDULERS)
+@NO_TASKS
+def test_no_empty_file_is_written(scheduler_cls, orchestration):
+    with pytest.raises(ValueError, match="names no tasks"):
+        generate(scheduler_cls, {"id": "p", "orchestration": orchestration}, "")
 
 
 # ---------------------------------------------------------------------------
@@ -556,13 +619,19 @@ def _dagster_modules() -> Tuple[Dict[str, types.ModuleType], types.SimpleNamespa
 
     dagster = types.ModuleType("dagster")
     dagster.op, dagster.job = _decorator(define_op), _decorator(define_job)  # type: ignore[attr-defined]
-    dagster.resource = lambda fn: fn  # type: ignore[attr-defined]
+    dagster.resource = lambda *a, **k: a[0] if a else (lambda fn: fn)  # type: ignore[attr-defined]
+    dagster.repository = lambda fn: fn  # type: ignore[attr-defined]
+    dagster.__getattr__ = lambda name: lambda *a, **k: None  # type: ignore[attr-defined]
     dagster.In = dagster.Out = lambda *a, **k: object()  # type: ignore[attr-defined]
     dagster.Nothing = object()  # type: ignore[attr-defined]
     dagster.ScheduleDefinition = lambda **k: record.schedules.append(k)  # type: ignore[attr-defined]
     cloud = types.ModuleType("google.cloud")
-    cloud.bigquery = cloud.storage = types.SimpleNamespace()  # type: ignore[attr-defined]
-    return {"dagster": dagster, "google": types.ModuleType("google"), "google.cloud": cloud}, record
+    cloud.bigquery = cloud.storage = cloud.pubsub_v1 = types.SimpleNamespace()  # type: ignore[attr-defined]
+    modules = {"dagster": dagster, "google": types.ModuleType("google"), "google.cloud": cloud}
+    config = types.ModuleType("botocore.config")
+    config.Config = lambda **k: k  # type: ignore[attr-defined]
+    aws = {"boto3": types.ModuleType("boto3"), "botocore": types.ModuleType("botocore")}
+    return {**modules, **aws, "botocore.config": config}, record
 
 
 def _chain(
@@ -612,79 +681,10 @@ def test_dagster_file_builds_the_graph_the_contract_declares(monkeypatch, provid
     assert job_options["tags"] == {
         "fluid": "auto-generated",
         "contract_id": "2024.sales-orders",
-        "provider": provider or "generic",
+        "provider": provider or "aws",
     }
     assert record.schedules[0]["cron_schedule"] == "30 4 * * *"
     assert record.schedules[0]["execution_timezone"] == "Europe/Zurich"
-
-
-def _prefect_modules() -> Tuple[Dict[str, types.ModuleType], types.SimpleNamespace]:
-    record = types.SimpleNamespace(ran=[], flows=[], deployments=[])
-
-    def define_task(fn, options):
-        def run(*args, **kwargs):
-            record.ran.append(fn.__name__)
-            return fn(*args, **kwargs)
-
-        return run
-
-    def define_flow(fn, options):
-        record.flows.append((fn, options))
-        return fn
-
-    class Deployment:
-        name = "deployment"
-
-        @classmethod
-        def build_from_flow(cls, **options):
-            record.deployments.append(options)
-            return cls()
-
-        def apply(self):
-            record.ran.append("deployment.apply")
-
-    prefect = types.ModuleType("prefect")
-    prefect.flow, prefect.task = _decorator(define_flow), _decorator(define_task)  # type: ignore[attr-defined]
-    deployments = types.ModuleType("prefect.deployments")
-    deployments.Deployment = Deployment  # type: ignore[attr-defined]
-    schedules = types.ModuleType("prefect.server.schemas.schedules")
-    schedules.CronSchedule = lambda **k: k  # type: ignore[attr-defined]
-    modules = {
-        "prefect": prefect,
-        "prefect.deployments": deployments,
-        "prefect.server": types.ModuleType("prefect.server"),
-        "prefect.server.schemas": types.ModuleType("prefect.server.schemas"),
-        "prefect.server.schemas.schedules": schedules,
-    }
-    return modules, record
-
-
-@pytest.mark.parametrize("edge_key", EDGE_KEYS)
-def test_prefect_file_runs_every_task_once_and_deploys_the_flow(monkeypatch, edge_key):
-    contract = {
-        "id": "2024.sales-orders",
-        "name": "Orders",
-        "orchestration": {
-            "schedule": "30 4 * * *",
-            "timezone": "Europe/Zurich",
-            "tasks": _chain(HARD_IDS, lambda n: "x.y.z", edge_key),
-        },
-    }
-    modules, record = _prefect_modules()
-    # Run as a script, so the deployment block runs too.
-    _run(generate(PrefectScheduler, contract, ""), modules, monkeypatch, "__main__")
-
-    ((flow_fn, flow_options),) = record.flows
-    assert flow_options["name"].isidentifier()
-    flow_fn()
-    tasks_run = [name for name in record.ran if name != "deployment.apply"]
-    assert len(tasks_run) == len(HARD_IDS) and len(set(tasks_run)) == len(tasks_run)
-    (deployment,) = record.deployments
-    assert deployment["flow"] is flow_fn
-    assert deployment["name"] == f"{flow_options['name']}-deployment"
-    assert deployment["tags"] == ["fluid", "auto-generated", "2024.sales-orders"]
-    assert deployment["schedule"] == {"cron": "30 4 * * *", "timezone": "Europe/Zurich"}
-    assert "deployment.apply" in record.ran
 
 
 # ---------------------------------------------------------------------------
@@ -707,7 +707,12 @@ def test_generate_schedule_writes_a_file_that_keeps_the_name_as_text(
         "id": "sales.orders",
         "provider": "gcp",
         "name": name,
-        "metadata": {"layer": "Gold", "owner": {"team": "sales"}},
+        "metadata": {
+            "layer": "Gold",
+            "owner": {"team": "sales"},
+            "gcp_project": "garden-dev",
+            "gcp_region": "eu",
+        },
         "exposes": [],
         "orchestration": {
             "engine": engine,

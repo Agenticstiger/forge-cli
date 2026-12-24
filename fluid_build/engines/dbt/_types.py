@@ -22,6 +22,7 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from fluid_build.util import type_table
+from fluid_build.util.contract import build_pattern
 from fluid_build.util.dbt_engine import (
     PROFILE_TARGET_ADAPTERS,
     adapter_for_build,
@@ -218,7 +219,7 @@ def writes_column_types(build: Mapping[str, Any], *, model_contracts: bool = Fal
     multi-stage model is the build's own SQL (``models.generate_models``), except that a
     model building a governed BigQuery table gets a contract by default
     (:func:`_contracted_by_default`, judged per expose)."""
-    pattern = build.get("pattern", "hybrid-reference")
+    pattern = build_pattern(build)
     return model_contracts or pattern not in ("embedded-logic", "multi-stage")
 
 
@@ -246,21 +247,11 @@ def _binding_warehouse(expose: Mapping[str, Any]) -> Optional[str]:
 def _written_exposes(
     build: Mapping[str, Any], contract: Optional[Mapping[str, Any]]
 ) -> List[Mapping[str, Any]]:
-    """The exposes ``build`` writes: those its ``outputs`` name, or every expose when it
-    declares no ``outputs`` (``util.contract.builds_writing_expose``'s rule)."""
-    exposes = [e for e in (contract or {}).get("exposes", []) or [] if isinstance(e, Mapping)]
-    outputs = build.get("outputs")
-    if not isinstance(outputs, list):
-        return exposes
-    from fluid_build.util.contract import get_expose_id
+    """The exposes ``build`` writes (``util.contract.build_models_expose``)."""
+    from fluid_build.util.contract import build_models_expose, get_expose_id
 
-    named = {name for name in outputs if isinstance(name, str)}
-    written: List[Mapping[str, Any]] = []
-    for expose in exposes:
-        expose_id = get_expose_id(expose)
-        if isinstance(expose_id, str) and expose_id in named:
-            written.append(expose)
-    return written
+    exposes = [e for e in (contract or {}).get("exposes", []) or [] if isinstance(e, Mapping)]
+    return [e for e in exposes if build_models_expose(contract or {}, build, get_expose_id(e))]
 
 
 def unmapped_column_types(

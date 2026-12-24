@@ -108,6 +108,8 @@ def resolve_workspace_root(contract_path: Path, build: Mapping[str, Any]) -> Pat
 
 def workspace_root_of(contract_dir: Path, build: Mapping[str, Any]) -> Path:
     """:func:`resolve_workspace_root` for a caller that holds the contract's directory."""
+    # As written, never the schema's default (``util.contract.build_pattern``): a missing line
+    # must not widen what the build may read.
     pattern = (build or {}).get("pattern")
     if pattern not in _SHARED_ASSET_PATTERNS:
         return contract_dir

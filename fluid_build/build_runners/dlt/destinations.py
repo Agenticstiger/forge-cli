@@ -67,6 +67,13 @@ def undo_bridge_writes() -> None:
     _BRIDGE_WRITES.clear()
 
 
+def set_until_the_next_build(name: str, value: str) -> None:
+    """Set ``name`` for this build, unless the operator did."""
+    if name not in os.environ:
+        _BRIDGE_WRITES[name] = (None, value)
+        os.environ[name] = value
+
+
 # FLUID-canonical → dlt-SDK-canonical field-name aliases. Only listed when
 # the names differ; most fields are 1:1 (username, password, database,
 # warehouse, role, project_id, …). One entry per platform — small and

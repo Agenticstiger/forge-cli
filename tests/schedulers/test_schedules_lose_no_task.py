@@ -51,7 +51,7 @@ def _contract(**fields: Any) -> Dict[str, Any]:
         "id": "gold.loans",
         "name": "Loans",
         "provider": "gcp",
-        "metadata": {"gcp_project": "library-dev"},
+        "metadata": {"gcp_project": "library-dev", "gcp_region": "europe-west1"},
         **fields,
     }
 
@@ -169,11 +169,11 @@ NO_CODE = pytest.mark.parametrize(
     "provider, task",
     [
         pytest.param("aws", _action("aws.glue.run_job", {"job_name": "sort"}), id="aws"),
-        pytest.param("snowflake", _action("snowflake.sql.execute_sql", {"sql": "X"}), id="sf"),
+        pytest.param("snowflake", _action("snowflake.task.execute", {"name": "X"}), id="sf"),
         pytest.param("gcp", _action("gcp.dataflow.run_template", {"template": "t"}), id="gcp"),
         pytest.param("local", _action("local.duckdb.query", {"query": "X"}), id="local"),
         pytest.param(None, _action("gcp.bigquery.run_query", {"query": "X"}), id="no-provider"),
-        pytest.param("gcp", _action("gcp.bigquery.run_query", {"sql": "X"}), id="no-query"),
+        pytest.param("gcp", _action("gcp.bigquery.run_query", {"text": "X"}), id="no-query"),
         pytest.param("gcp", _action("gcp.bigquery.query", ["X"]), id="params-no-mapping"),
         pytest.param("gcp", _action("gcp.bigquery.create_dataset"), id="no-dataset"),
         pytest.param("gcp", _action("gcp.dbt.run", {"model": "loans"}), id="dbt"),
@@ -224,16 +224,17 @@ def test_a_caller_may_ask_for_the_log_only_tasks(
     caplog: pytest.LogCaptureFixture, engine: str
 ) -> None:
     contract = _with_tasks([_action("aws.glue.run_job")], engine)
+    config = {"region": "eu-central-1", "allow_unmapped": True}
 
     with caplog.at_level(logging.WARNING):
         (code,) = (
             get_scheduler(engine)
-            .generate(contract, provider="aws", provider_config={"allow_unmapped": True})
+            .generate(contract, provider="aws", provider_config=config)
             .values()
         )
 
     assert "sort_loans" in _functions(code)
-    assert "do not run their action: sort_loans" in caplog.text
+    assert "do not run their action: 'sort_loans'" in caplog.text
 
 
 @ENGINES
@@ -269,7 +270,7 @@ def test_a_dbt_build_is_a_dbt_action_and_never_an_sql_one(provider: str, dbt: st
 
 
 @ALL_ENGINES
-@PROVIDERS
+@pytest.mark.parametrize("provider", ["gcp", "aws", "snowflake", "local"])
 def test_every_engine_refuses_a_dbt_build_by_name(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -284,7 +285,7 @@ def test_every_engine_refuses_a_dbt_build_by_name(
         code = _generate(tmp_path, monkeypatch, _dbt_contract(provider), "--scheduler", engine)
 
     assert code == 1
-    assert "transform" in caplog.text and f"{provider or 'generic'}.dbt.run" in caplog.text
+    assert "transform" in caplog.text and f"{provider}.dbt.run" in caplog.text
     assert "fluid apply" in caplog.text
     assert ("cron trigger" in caplog.text) is (engine == "airflow")
     assert not (tmp_path / "out").exists()

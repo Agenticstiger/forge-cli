@@ -48,10 +48,17 @@ from fluid_build.providers._sql_safety import quote_ansi_string_literal, validat
 
 from .._acquisition_common import (
     extract_source_schemas,
-    landed_expose,
+    landed_exposes,
     resolve_connection_secrets,
     utc_now_iso,
     write_run_record_and_finalize,
+)
+from .._landing_place import (
+    first_elsewhere,
+    in_two_places,
+    is_on_this_machine,
+    lands_elsewhere,
+    local_path,
 )
 
 LOG = logging.getLogger("fluid.acquire.meltano")
@@ -619,12 +626,32 @@ class MeltanoRunner:
 
 
 def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
-    from .._acquisition_common import begin_acquisition_run
+    from .._acquisition_common import begin_acquisition_run, own_build_properties
 
     started_at, t_start = begin_acquisition_run(ctx, runner)
 
-    props = ctx.contract.get("builds", [{}])[0].get("properties", {})
+    try:
+        props = own_build_properties(ctx, "meltano", blocks=("delivery", "quality"))
+    except ValueError as exc:
+        return _failed(ctx, started_at, t_start, str(exc))
     meltano_props = props.get("meltano", {}) or {}
+
+    # Before the tap reads the source.
+    exposes = landed_exposes(ctx, "meltano")
+    expose = exposes[0] if exposes else {}
+    apart = in_two_places(exposes, engine="Meltano", place=_place_of)
+    if apart:
+        return _failed(ctx, started_at, t_start, apart)
+    elsewhere = first_elsewhere(exposes)
+    if elsewhere is not None and not _has_a_target(expose.get("binding") or {}):
+        reason = lands_elsewhere(
+            elsewhere,
+            engine="Meltano",
+            place="a DuckDB file on this machine",
+            fix=f"forge runs Meltano targets for {', '.join(_TARGET_PLATFORMS)}. Use another engine "
+            "for this binding, or bind the expose as local.",
+        )
+        return _failed(ctx, started_at, t_start, reason)
 
     tap = meltano_props.get("tap") or f"tap-{ctx.source.kind}"
     project_dir_str = meltano_props.get("project_dir")
@@ -721,9 +748,7 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
             process_batch_with_dlq,
         )
 
-        delivery_cfg = (
-            ctx.contract.get("builds", [{}])[0].get("properties", {}).get("delivery", {}) or {}
-        )
+        delivery_cfg = props.get("delivery") or {}
         dlq_cfg = DLQConfig.from_dict(delivery_cfg.get("dlq"))
         alert_obs = (ctx.contract.get("observability") or {}).get("alert") or {}
         alerter = Alerter(channels=channels_from_config(alert_obs)) if alert_obs else None
@@ -734,12 +759,7 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
             product_id=ctx.product_id,
             build_id=ctx.build_id,
         )
-        quality_gates = (
-            ctx.contract.get("builds", [{}])[0]
-            .get("properties", {})
-            .get("quality", {})
-            .get("gates", [])
-        )
+        quality_gates = (props.get("quality") or {}).get("gates") or []
         for stream, rows in result["records"].items():
             try:
                 cleaned = process_batch_with_dlq(
@@ -766,23 +786,14 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
     # Two paths based on the contract's binding:
     #  1. ``platform: snowflake`` (or any registered meltano destination
     #     introspector) → invoke target-<platform> via Singer stdin pipe.
-    #  2. anything else → fall back to the built-in DuckDB writer (matches
-    #     the historical default; useful for local dev / tests).
-    expose = landed_expose(ctx)
+    #  2. an expose on this machine → the built-in DuckDB writer. Any other
+    #     was refused before the tap ran.
     binding = expose.get("binding") or {}
     binding_loc = binding.get("location") or {}
     sink_platform = (binding.get("platform") or "").lower()
-    sink_format = (binding.get("format") or "").lower()
     dataset = meltano_props.get("dataset_name") or "bronze"
 
-    use_singer_target = sink_platform in (
-        "snowflake",
-        "bigquery",
-        "redshift",
-        "postgres",
-    ) or sink_format.startswith(tuple(["snowflake_", "bigquery_", "redshift_", "postgres_"]))
-
-    if use_singer_target:
+    if _has_a_target(binding):
         # Resolve target binary (operator may pin via properties.meltano.target,
         # otherwise default to ``target-<platform>``).
         target_name = meltano_props.get("target") or f"target-{sink_platform}"
@@ -841,7 +852,7 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
         destination_label = sink_platform
     else:
         # DuckDB fallback path (historical default).
-        duckdb_path_str = binding_loc.get("path") or str(workdir / "out.duckdb")
+        duckdb_path_str = local_path(binding_loc.get("path")) or str(workdir / "out.duckdb")
         duckdb_path = Path(duckdb_path_str)
         if not duckdb_path.is_absolute():
             duckdb_path = Path(ctx.workdir) / duckdb_path
@@ -901,6 +912,26 @@ def _stderr_excerpt(stderr: str, limit: int = 500) -> str:
     from fluid_build.observability.secret_redactor import redact_secret_text
 
     return redact_secret_text(stderr or "", short_values=False)[:limit]
+
+
+#: The platforms whose rows a Singer target writes; a format such as ``bigquery_table`` counts too.
+_TARGET_PLATFORMS = ("snowflake", "bigquery", "redshift", "postgres")
+
+
+def _has_a_target(binding: Dict[str, Any]) -> bool:
+    """Whether a Singer target writes this binding, not the built-in DuckDB writer."""
+    return _place_of(binding) in _TARGET_PLATFORMS
+
+
+def _place_of(binding: Any) -> str:
+    """Where Meltano's rows for ``binding`` belong: a target's platform, this machine (``""``), or
+    the platform nothing here writes."""
+    platform = str((binding or {}).get("platform") or "").lower()
+    fmt = str((binding or {}).get("format") or "").lower()
+    if platform in _TARGET_PLATFORMS:
+        return platform
+    target = next((name for name in _TARGET_PLATFORMS if fmt.startswith(f"{name}_")), None)
+    return target or ("" if is_on_this_machine(binding) else platform or "an address")
 
 
 def _failed(ctx: RunContext, started_at: str, t_start: float, err: str) -> RunResult:

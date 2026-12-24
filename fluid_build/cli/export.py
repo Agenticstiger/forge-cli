@@ -14,12 +14,22 @@ Usage:
 
 import argparse
 import logging
+import os
 from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
 
 from ._common import CLIError, build_provider, load_contract_with_overlay
 from ._logging import error, info
+from ._schedule_target import (
+    SETTINGS,
+    named_by_the_environment,
+    refuse_an_unnamed_region,
+    schedule_target,
+)
 
 COMMAND = "export"
+#: The engines whose file `generate schedule` writes with the same function.
+_ONE_RENDERER = ("dagster", "prefect")
 
 
 def register(subparsers: argparse._SubParsersAction):
@@ -125,17 +135,21 @@ def run(args, logger: logging.Logger) -> int:
         # Determine provider
         provider_name = args.provider
         if not provider_name:
-            # Auto-detect from contract
+            # Auto-detect from contract: the key first, then the cloud its bindings name
             from fluid_build.providers import resolve_retired_platform
 
-            provider_name = resolve_retired_platform(contract.get("provider", "aws"))
+            provider_name = resolve_retired_platform(
+                contract.get("provider") or schedule_target(contract, skip=SETTINGS)[0] or "aws"
+            )
             if args.verbose:
                 info(logger, f"Auto-detected provider: {provider_name}")
 
         # Get provider instance
-        provider = build_provider(
-            provider_name, getattr(args, "project", None), getattr(args, "region", None), logger
-        )
+        cloud = str(provider_name).lower()
+        project, region, settings = _places(args, contract, cloud)
+        provider = build_provider(provider_name, project, region, logger)
+        if cloud == "snowflake":
+            _set_snowflake_defaults(provider, settings, args.engine)
 
         if not hasattr(provider, "export"):
             raise CLIError(
@@ -193,6 +207,72 @@ def run(args, logger: logging.Logger) -> int:
         return 1
 
 
+def _places(
+    args: Any, contract: Dict[str, Any], cloud: str
+) -> Tuple[Optional[str], Optional[str], Dict[str, str]]:
+    """The project and the region the file is written for, and the settings of the bindings.
+
+    `generate schedule` writes the same file, so both read the same places: what was typed, then
+    the bindings, then the environment. For a contract that writes its provider, what the
+    environment names comes before the bindings. Raises ``ValueError`` for a Dagster or
+    Prefect file whose region nobody named."""
+    typed, from_environment = _global_places(args)
+    clouds_own = named_by_the_environment(cloud)
+    in_environment = clouds_own | set(from_environment)
+    skip = set(typed) | (in_environment if contract.get("provider") else set())
+    if cloud == "snowflake":  # `--project` names the database there
+        skip |= {"database"} if "project" in skip else set()
+        clouds_own |= {"project"} if "database" in clouds_own else set()
+    settings = schedule_target(contract, cloud, skip=skip)[1]
+    # The cloud's own variables come before these, in the order `generate schedule` reads them.
+    fallback = {k: v for k, v in from_environment.items() if k not in clouds_own}
+    bound = settings if cloud == "gcp" else {}  # on aws `project` is the account id
+    project = typed.get("project") or bound.get("project") or fallback.get("project")
+    region = typed.get("region") or settings.get("region") or fallback.get("region")
+    named = bool(region) or "region" in in_environment
+    if args.engine in _ONE_RENDERER:
+        refuse_an_unnamed_region(cloud, contract, named)
+    asked_for = cloud == "gcp" and args.engine in _ONE_RENDERER
+    own_defaults = cloud in ("aws", "snowflake") or asked_for
+    if not named and not own_defaults:
+        region = getattr(args, "region", None)  # the command's own default, a GCP region
+    return project, region, settings
+
+
+def _global_places(args: Any) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """The global ``--project`` and ``--region`` that were typed, and those of ``FLUID_PROJECT``
+    and ``FLUID_REGION``. The root command fills in a region nobody named: that one is in
+    neither. What the parser filled in is told from the same text typed by being the very object
+    the parser holds."""
+    from . import DEFAULT_REGION
+
+    typed: Dict[str, str] = {}
+    from_environment: Dict[str, str] = {}
+    region, project = getattr(args, "region", None), getattr(args, "project", None)
+    if region and region is not DEFAULT_REGION:
+        typed["region"] = region
+    elif region and os.environ.get("FLUID_REGION"):
+        from_environment["region"] = os.environ["FLUID_REGION"]
+    if project:
+        filled_in = project is getattr(args, "project_default", None)
+        (from_environment if filled_in else typed)["project"] = project
+    return typed, from_environment
+
+
+def _set_snowflake_defaults(provider: Any, settings: Dict[str, str], engine: str) -> None:
+    """The database and warehouse of the bindings, before those of the environment. A Dagster or
+    Prefect file is not written with the warehouse the provider fills in when nobody names one."""
+    provider.database = settings.get("database") or provider.database
+    sources = (getattr(provider, "_resolved_config", None) or {}).get("_sources") or {}
+    if settings.get("warehouse"):
+        provider.warehouse = settings["warehouse"]
+    elif engine in _ONE_RENDERER and sources.get("warehouse") == "default":
+        raise ValueError(
+            "No Snowflake warehouse is named, so the job would run in one nobody chose. Set "
+            "location.warehouse of the bindings, or SNOWFLAKE_WAREHOUSE."
+        )
+
+
 def _print_next_steps(engine: str, output_path: str, logger: logging.Logger):
     """Print next steps for deploying the generated code."""
     info(logger, "\n📝 Next steps:")
@@ -211,7 +291,6 @@ def _print_next_steps(engine: str, output_path: str, logger: logging.Logger):
 
     elif engine == "prefect":
         info(logger, "   1. Review the generated flow file")
-        info(logger, "   2. Install Prefect: pip install prefect prefect-aws")
-        info(logger, "   3. Start Prefect server: prefect server start")
-        info(logger, "   4. Deploy flow: python " + output_path)
-        info(logger, "   5. Start agent: prefect agent start -q default")
+        info(logger, "   2. Install Prefect 3.2 or later and the client library of your cloud")
+        info(logger, "   3. Start the Prefect server: prefect server start")
+        info(logger, "   4. Keep this running, it starts the flow: python " + output_path)

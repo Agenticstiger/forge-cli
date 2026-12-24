@@ -14,13 +14,15 @@ from graphlib import CycleError, TopologicalSorter
 from typing import Any, Dict, List, Optional, Sequence
 
 from fluid_build.providers.common.codegen_utils import (
+    BUILTINS_READ,
     convert_schedule_to_cron,
     escape_for_docstring,
-    json_literal,
     py_str_literal,
     task_identifier,
     task_upstream_ids,
+    unique_job_name,
 )
+from fluid_build.providers.common.operation_code import Names, snowflake_query
 
 logger = logging.getLogger(__name__)
 
@@ -53,22 +55,25 @@ _SQL_AMBIGUOUS_OPERATIONS = frozenset({"execute", "run"})
 # Names the emitted module binds itself. Seeding the collision map with them
 # stops a ``taskId`` of ``logger`` / ``snowflake_conn`` rebinding one, which
 # would break the pipeline only at run time.
-_EMITTED_MODULE_NAMES = frozenset(
-    {
-        "op",
-        "job",
-        "resource",
-        "In",
-        "Out",
-        "Nothing",
-        "EnvVar",
-        "ScheduleDefinition",
-        "connect",
-        "json",
-        "logging",
-        "logger",
-        "snowflake_conn",
-    }
+_EMITTED_MODULE_NAMES = (
+    frozenset(
+        {
+            "op",
+            "job",
+            "resource",
+            "In",
+            "Out",
+            "Nothing",
+            "EnvVar",
+            "ScheduleDefinition",
+            "connect",
+            "json",
+            "logging",
+            "logger",
+            "snowflake_conn",
+        }
+    )
+    | BUILTINS_READ
 )
 
 
@@ -85,7 +90,9 @@ def _dep_arg(op_name: str) -> str:
     return f"dep_{op_name}"
 
 
-def _unique_op_names(tasks: Sequence[Dict[str, Any]]) -> Dict[str, str]:
+def _unique_op_names(
+    tasks: Sequence[Dict[str, Any]], reserved: Sequence[str] = ()
+) -> Dict[str, str]:
     """Map each raw ``taskId`` to an op name unique within this pipeline.
 
     ``task_identifier`` is deliberately not injective — ``make-bucket`` and
@@ -97,10 +104,10 @@ def _unique_op_names(tasks: Sequence[Dict[str, Any]]) -> Dict[str, str]:
     Sanitize, then suffix on collision, exactly as
     ``providers/common/codegen_utils.unique_task_identifiers`` (#623/#630) does
     for the DAG path. ``<name>_result`` is reserved alongside ``<name>``
-    because the job body binds both.
+    because the job body binds both. ``reserved`` holds the job's own name and its schedule's.
     """
     names: Dict[str, str] = {}
-    used = set(_EMITTED_MODULE_NAMES)
+    used = set(_EMITTED_MODULE_NAMES) | set(reserved)
     for task in tasks:
         raw = str(task.get("taskId") or "")
         if raw in names:
@@ -219,7 +226,8 @@ def generate_dagster_pipeline(
     # One collision map for the whole file: the ``def`` names, the ``ins`` keys
     # and the job body's call sites all resolve through it, so the defining and
     # referencing sides of every name come from the same lookup.
-    op_names = _unique_op_names(provider_tasks)
+    job_name = unique_job_name(contract_id, _EMITTED_MODULE_NAMES)
+    op_names = _unique_op_names(provider_tasks, (job_name, f"{job_name}_schedule"))
 
     code = _generate_header(contract_id, contract_name, account, database, warehouse)
     code += "\n\n"
@@ -257,8 +265,6 @@ Generated: {datetime.now(dt_timezone.utc).replace(tzinfo=None).isoformat()}Z
 
 
 def _generate_imports() -> str:
-    # ``json`` is needed by the unsupported-action op, which rebuilds its params
-    # with json.loads rather than carrying a repr spliced into the source.
     # Credentials are read through Dagster's own ``EnvVar`` instead of ``os``:
     # keeping every ``os``/``subprocess`` import out of the emitted file is
     # what lets a reviewer (and the codegen-injection pin) treat the presence
@@ -270,7 +276,6 @@ def _generate_imports() -> str:
     # not even list the job — on any machine without the connector installed.
     # It is imported inside the resource instead (see _generate_resources).
     return """from dagster import op, job, resource, In, Out, Nothing, EnvVar, ScheduleDefinition
-import json
 import logging
 
 logger = logging.getLogger(__name__)"""
@@ -408,27 +413,11 @@ def _generate_single_op(
         )
 
     if is_sql_action and raw_sql:
-        sql = str(raw_sql)
-        # py_str_literal brings its own quotes, so none are written around
-        # the placeholder. It replaces a local backslash/double-quote
-        # replace pair that escaped neither newlines nor triple quotes,
-        # while the target was a single-line "..." literal: an ordinary
-        # multi-line SELECT emitted an unterminated string, and a crafted
-        # one closed it and ran. The log line below deliberately drops its
-        # ``f`` prefix — an f prefix survives into the generated file,
-        # where any brace that reaches it is evaluated at op run.
+        names = Names(client="context.resources.snowflake_conn", log="context.log")
         return f'''{skip_notes}@op({ins_def}required_resource_keys={{"snowflake_conn"}})
 def {op_name}(context):
     """Execute Snowflake query"""
-    conn = context.resources.snowflake_conn
-    cursor = conn.cursor()
-    try:
-        cursor.execute({py_str_literal(sql)})
-        results = cursor.fetchall()
-        context.log.info("Query executed: %s rows", len(results))
-        return len(results)
-    finally:
-        cursor.close()'''
+    {snowflake_query(str(raw_sql), names)}'''
 
     # No handler. The op this used to emit logged the action and returned
     # ``True``, so a pipeline of unmapped actions reported SUCCESS having done
@@ -446,15 +435,14 @@ def {op_name}(context):
     # ``action`` lands twice: escaped for a docstring it would otherwise close,
     # and as a plain literal argument to a %s-style log call. That call is not
     # an f-string (a ``{`` in the action would become a live expression), and
-    # ``params`` is rebuilt with json.loads instead of being repr'd into the
-    # source — see json_literal.
+    # the parameters are named and their values never printed.
     return f'''{skip_notes}@op({ins_def})
 def {op_name}(context):
     """Unsupported action: {escape_for_docstring(action)}"""
     context.log.error(
-        "No Snowflake handler for action: %s, Params: %s",
+        "No Snowflake handler for action: %s, parameters named: %s",
         {py_str_literal(action)},
-        json.loads({json_literal(params)}),
+        {py_str_literal(", ".join(sorted(map(str, params))))},
     )
     raise NotImplementedError(
         "FLUID: no Snowflake handler for action " + {py_str_literal(action)}
@@ -498,7 +486,7 @@ def _generate_job(
     # contract id of ``2026-etl`` or ``class`` emitted an un-importable def.
     # It feeds three module-scope emissions below (the def, the schedule
     # variable, and the ``job=`` reference), which must all agree.
-    job_name = task_identifier(contract_id)
+    job_name = unique_job_name(contract_id, _EMITTED_MODULE_NAMES)
     cron_schedule = _schedule_to_cron(schedule)
 
     # The tags value, the cron and the timezone are all data: py_str_literal
