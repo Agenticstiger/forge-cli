@@ -25,15 +25,12 @@ from __future__ import annotations
 
 import copy
 import json
-import logging
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from fluid_build._errors import spell
 from fluid_build.cli._verify_snowflake_platform import _error_number, _like_pattern
 from fluid_build.providers._sql_safety import quote_string_literal
 from fluid_build.util.excerpt import printable
-
-LOG = logging.getLogger("fluid.cli.verify.snowflake_semantics")
 
 Query = Callable[..., Any]
 
