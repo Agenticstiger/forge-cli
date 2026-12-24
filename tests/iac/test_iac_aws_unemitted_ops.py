@@ -185,7 +185,8 @@ class TestGenerateIac:
 
     def test_a_schedule_without_airflow_is_refused_and_writes_nothing(self, tmp_path):
         with pytest.raises(AwsScheduleRunsNoBuildError):
-            self._run(tmp_path, _contract(orchestration={"schedule": "rate(1 hour)"}))
+            schedule = {"engine": "none", "schedule": "rate(1 hour)"}
+            self._run(tmp_path, _contract(orchestration=schedule))
         assert not (tmp_path / "out").exists()
 
 
@@ -583,16 +584,19 @@ class TestRefusedBeforeApply:
     # Not platform s3: generate iac resolves no provider for it (an empty module).
     @pytest.mark.parametrize(("shape", "op"), [p for p in _PLANNED_BY if p[0] is not _s3_policies])
     def test_generate_iac_refuses_it(self, shape, op, tmp_path, no_aws):  # noqa: F811
-        out = tmp_path / "out"
+        from fluid_build.providers._plan_validation import PlanValidationError
+
+        out, log = tmp_path / "out", logging.getLogger("t")
+        # No 0.7 schema has these shapes, so the command stops at its schema check.
         with pytest.raises(CLIError) as excinfo:
-            generate_iac.run(
-                _args(_write(tmp_path, shape(_contract())), out), logging.getLogger("t")
-            )
-        # The planner refused it (PlanValidationError), so ``native_actions`` re-raises
-        # it rather than fall back to the data plane alone; nothing is written.
-        assert excinfo.value.event == "generate_iac_failed"
-        assert op in excinfo.value.context["error"]
+            generate_iac.run(_args(_write(tmp_path, shape(_contract())), out), log)
+        assert excinfo.value.event == "generate_iac_contract_invalid"
         assert not out.exists()
+        # Behind it the planner's refusal still ends the run: ``native_actions`` re-raises it
+        # rather than fall back to the data plane alone.
+        with pytest.raises(PlanValidationError) as behind:
+            generate_iac.native_actions(shape(_contract()), log, offline=True, target="aws")
+        assert op in str(behind.value)
 
     def test_the_schedule_remedy_is_a_valid_contract_that_plans_nothing_on_aws(self):
         """The refusal's way out for events.ensure_schedule: a schema-valid orchestration

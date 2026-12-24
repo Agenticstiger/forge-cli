@@ -321,6 +321,7 @@ def test_generate_iac_masks_the_value_under_every_reviewed_key_and_keeps_the_mod
 ) -> None:
     contract = yaml.safe_load((_SMOKE / "contract.fluid.yaml").read_text(encoding="utf-8"))
     contract["description"] = "Weekly customer revenue mart."
+    contract["fluidVersion"] = "0.7.7"  # has ``extensions``, as 0.7.3 and later do
     contract["extensions"] = {"partner": {key: TOKEN for key in REVIEWED_KEYS}}
     for expose in contract["exposes"]:
         expose.setdefault("policy", {})["authn"] = "custom"

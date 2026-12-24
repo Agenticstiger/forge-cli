@@ -1185,7 +1185,7 @@ def _gate_contract_for_plan_or_apply(
     local_iceberg: bool = True,
     local_masking: bool = True,
 ) -> None:
-    """Reject pre-0.7 + schema-invalid contracts before plan/apply.
+    """Reject pre-0.7 + schema-invalid contracts before plan, apply and generate iac.
 
     Two gates, run on the loaded contract dict BEFORE any plan generation
     or DDL (a third refuses a ``kind: data_profile`` expose bound where a provider would
@@ -1211,8 +1211,8 @@ def _gate_contract_for_plan_or_apply(
 
     Raises:
         CLIError: ``contract_version_unsupported`` for pre-0.7 contracts,
-            or ``local_plan_validation_failed`` / ``apply_contract_invalid``
-            for schema-invalid contracts.
+            or ``local_plan_validation_failed`` / ``apply_contract_invalid`` /
+            ``generate_iac_contract_invalid`` for schema-invalid contracts.
     """
     # Gate 1 — pre-0.7 rejection (shared with ``fluid validate``).
     from fluid_build.cli.validate import _reject_pre_07_contract
@@ -1246,7 +1246,7 @@ def _gate_contract_for_plan_or_apply(
     # written (``'ops:<secret>@mail.example.org' does not match``), so they are replaced
     # by messages that do not, before anything logs or prints them.
     alert_errors: List[str] = []
-    if command in ("plan", "apply"):
+    if command in ("plan", "apply", "generate iac"):
         alert_errors = _alert_route_errors(contract, result)
     schema_errors = _without_alert_values(result)
 
@@ -1255,7 +1255,9 @@ def _gate_contract_for_plan_or_apply(
         for err in errors:
             error(logger, "contract_schema_error", command=command, detail=err)
         event = (
-            "local_plan_validation_failed" if command == "plan" else f"{command}_contract_invalid"
+            "local_plan_validation_failed"
+            if command == "plan"
+            else f"{command.replace(' ', '_')}_contract_invalid"
         )
         raise CLIError(
             1,

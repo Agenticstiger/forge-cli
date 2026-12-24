@@ -125,7 +125,8 @@ def _contract(tmp_path: Path, platform: str = "kubernetes") -> Path:
         "exposes": [
             {
                 "exposeId": "events",
-                "binding": {"platform": platform, "format": "table", "location": {"name": "e"}},
+                "kind": "table",
+                "binding": {"platform": platform, "format": "other", "location": {"path": "e"}},
                 "contract": {"schema": [{"name": "id", "type": "string"}]},
             }
         ],

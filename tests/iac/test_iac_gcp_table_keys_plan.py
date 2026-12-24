@@ -240,6 +240,11 @@ def test_a_plain_apply_of_the_generated_module_destroys_nothing(
     rules = _policies(fake, "adults")
 
     contract = _filtered(_contract("adults", "children", governed=True), filters)
+    # what the schema, which the command asks first, needs beside it
+    owner = {"team": "library", "email": "desk@library.example"}
+    contract.update(kind="DataProduct", name="Loans", metadata={"layer": "Gold", "owner": owner})
+    for exposure in contract["exposes"]:
+        exposure["kind"] = "table"
     path = tmp_path / "contract.fluid.yaml"
     path.write_text(json.dumps(contract), encoding="utf-8")
     args = argparse.Namespace(
