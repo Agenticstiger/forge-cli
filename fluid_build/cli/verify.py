@@ -414,10 +414,11 @@ def _contract_bundle_digest(
     merkle root), into a scratch directory that is removed.
 
     With ``with_policy=False``, the digest of the bundle without its compute policy, as a release
-    sealed before bundles carried one has it; ``""`` when there is no policy to leave out.
+    sealed before bundles carried one has it: the policy file is not read.
 
     Raises:
         ValueError: the contract cannot be bundled.
+        ComputePolicyError: a ``ValueError``; with the policy only, when it cannot be packed.
     """
     import tempfile
 
@@ -445,13 +446,13 @@ def _contract_bundle_digest(
         packed = bundle._dbt_projects(compiled, path)
         if packed is None:
             raise ValueError("its dbt projects cannot be packed")
-        policy, _warnings = compute_snapshot.take(
-            _normalize_singular_build_key(compiled), path, env
-        )
-        if not with_policy:
-            if policy is None:
-                return ""
-            policy = None
+        policy = None
+        if with_policy:
+            policy, warnings = compute_snapshot.take(
+                _normalize_singular_build_key(compiled), path, env
+            )
+            for warning in warnings:
+                log.warning(warning)
         with tempfile.TemporaryDirectory(prefix="fluid-verify-") as scratch:
             return str(
                 build_bundle_tgz(
@@ -484,10 +485,16 @@ def _release_block(args: argparse.Namespace, contract_id: Any) -> Optional[Dict[
             {"message": "--release names the release in the --out report: add --out REPORT"},
         )
     from fluid_build.cli import _release_receipt
+    from fluid_build.compute_policy import ComputePolicyError
 
     env = getattr(args, "env", None)
+    unusable = None
     try:
         digest = _contract_bundle_digest(args.contract, env)
+    except ComputePolicyError as exc:
+        # Today's policy cannot be packed. A release sealed with none is still comparable.
+        digest = ""
+        unusable = f"the contract cannot be bundled to compare it with the release: {exc}"
     except ValueError as exc:
         raise CLIError(
             2,
@@ -501,6 +508,7 @@ def _release_block(args: argparse.Namespace, contract_id: Any) -> Optional[Dict[
             environment=env or None,
             contract_digest=digest,
             without_policy=lambda: _contract_bundle_digest(args.contract, env, with_policy=False),
+            mismatch=unusable,
         )
     except _release_receipt.ReceiptError as exc:
         raise CLIError(exc.exit_code, "verify_release_refused", {"message": str(exc)}) from None

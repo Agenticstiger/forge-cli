@@ -419,3 +419,46 @@ def test_verify_refuses_a_policy_edited_after_sealing(tmp_path: Path) -> None:
     message = str(caught.value.context["message"])
     assert cp.POLICY_FILENAME in message
     assert verify._contract_bundle_digest("contract.fluid.yaml", "dev") in message
+
+
+@pytest.mark.parametrize(
+    "resources, today",
+    [
+        ({"computeClass": "transform-small"}, _POLICY.replace("transform-small", "renamed")),
+        ({}, "fluidComputePolicy: 9\n"),
+    ],
+    ids=["class-renamed", "policy-invalid"],
+)
+def test_verify_passes_an_old_release_though_the_policy_cannot_be_used_today(
+    tmp_path: Path, resources: Dict[str, Any], today: str
+) -> None:
+    _write(tmp_path, {**_contract(**resources), "id": "acme.orders"}, policy=today)
+    sealed = _sealed_without_a_policy()
+    assert _verify_block(tmp_path, sealed)["contract_digest"] == sealed
+
+
+def test_verify_passes_an_old_release_where_the_policy_is_no_longer_trusted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CI image or an unpacked archive: no ``.git``, a workspace file that names no root."""
+    product = tmp_path / "product"
+    product.mkdir()
+    (tmp_path / "fluid.workspace.yaml").write_text("name: library\n")
+    (tmp_path / cp.POLICY_FILENAME).write_text(_POLICY)
+    _write(product, _released_contract(), policy=None)
+    monkeypatch.chdir(product)
+    sealed = _sealed_without_a_policy()
+    assert _verify_block(tmp_path, sealed)["contract_digest"] == sealed
+
+
+def test_verify_refuses_a_release_with_a_policy_when_the_policy_is_broken_today(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path, _released_contract())
+    assert _bundle("--env", "dev") == 0
+    sealed = read_bundle_digest(Path("out.tgz"))
+    (tmp_path / cp.POLICY_FILENAME).write_text("fluidComputePolicy: 9\n")
+    with pytest.raises(CLIError) as caught:
+        _verify_block(tmp_path, sealed)
+    message = str(caught.value.context["message"])
+    assert "cannot be bundled" in message and cp.POLICY_FILENAME in message

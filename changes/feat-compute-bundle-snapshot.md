@@ -4,7 +4,7 @@
   Snowflake, `fluid bundle --format tgz` packs `fluid.compute.yaml` as it is, under the bundle's
   digest. The file is packed as written, `description` and comments included, with the warehouse
   names of every environment in it. `fluid plan`, `fluid validate`
-  and `fluid doctor --contract` read a bundle's own copy, never the file on disk.
+  and `fluid doctor --contract` read the copy a bundle carries, never the file on disk in its place.
 - `fluid plan` records, under `planDigest`, the compute class, warehouse, statement timeout and
   source of each Snowflake build (`attribution.compute` in `plan.json`). A build with no class is
   left out when the contract names its own warehouse. The run does not choose its warehouse from the
@@ -27,7 +27,7 @@
   `ref_root: .`. It is never read at the filesystem root, a home or a temp folder.
 - `fluid verify --release` with a contract file compares its compute policy too, so a change to
   `fluid.compute.yaml` after sealing is a mismatch. A release whose bundle carries no policy is
-  compared without it, and verify says so.
+  compared without it, whatever the policy file says today, and verify says so.
 - With a policy file, build and apply a bundle with the same release: an older one refuses a bundle
   that holds the file.
 - A Snowflake contract beside a policy file that is invalid, too large, not a plain file or a link
