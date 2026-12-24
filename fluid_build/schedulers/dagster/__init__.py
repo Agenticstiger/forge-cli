@@ -27,6 +27,7 @@ from fluid_build.schedulers.base import (
     ScheduleEngine,
     ScheduleGenerationResult,
     ScheduleIntent,
+    missing_upstreams,
 )
 from fluid_build.schedulers.registry import register_scheduler
 
@@ -158,18 +159,7 @@ class DagsterScheduler(ScheduleEngine):
                 )
             )
 
-        task_id_set = set(task_ids)
-        for task in tasks:
-            for dep, key in task_edges(task):
-                if dep not in task_id_set:
-                    issues.append(
-                        ValidationIssue(
-                            message=f"Task '{task.get('taskId')}' depends on non-existent task '{dep}'",
-                            severity=Severity.ERROR,
-                            field=f"orchestration.tasks[{task.get('taskId')}].{key}",
-                        )
-                    )
-
+        issues.extend(missing_upstreams(tasks))
         return issues
 
     def render_refusals(self, contract: Dict[str, Any]) -> List[str]:

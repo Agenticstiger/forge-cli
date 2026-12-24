@@ -27,6 +27,7 @@ from fluid_build.providers.common.codegen_utils import (
     generate_file_header,
     py_str_literal,
     sanitize_identifier,
+    shown,
     task_edges,
     task_upstream_ids,
     unique_task_identifiers,
@@ -58,6 +59,7 @@ from fluid_build.schedulers.base import (
     ScheduleEngine,
     ScheduleGenerationResult,
     ScheduleIntent,
+    missing_upstreams,
 )
 from fluid_build.schedulers.registry import register_scheduler
 
@@ -172,19 +174,7 @@ class AirflowScheduler(ScheduleEngine):
                 )
             )
 
-        # Validate dependencies reference existing tasks
-        task_id_set = set(task_ids)
-        for task in tasks or []:
-            for dep, key in task_edges(task):
-                if dep not in task_id_set:
-                    issues.append(
-                        ValidationIssue(
-                            message=f"Task '{task.get('taskId')}' depends on non-existent task '{dep}'",
-                            severity=Severity.ERROR,
-                            field=f"orchestration.tasks[{task.get('taskId')}].{key}",
-                        )
-                    )
-
+        issues.extend(missing_upstreams(tasks or []))
         return issues
 
     def render_refusals(self, contract: Dict[str, Any]) -> List[str]:
@@ -284,7 +274,7 @@ def _render(
         task_blocks.append(code)
         uses |= used
         if UNMAPPED in used:
-            unmapped.append(f"{ctx.task_id} ({ctx.action or 'no action'})")
+            unmapped.append(f"{shown(ctx.task_id)} ({shown(ctx.action or 'no action')})")
     if unmapped:
         listing = ", ".join(unmapped)
         if not allow_unmapped:

@@ -16,6 +16,8 @@ from datetime import datetime
 from datetime import timezone as dt_timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Set, Tuple
 
+from fluid_build._errors import spell
+
 
 def sanitize_identifier(name: str) -> str:
     """
@@ -565,6 +567,11 @@ def generate_task_dependencies_code(tasks: List[Dict[str, Any]], syntax: str = "
     return dep_code.rstrip()
 
 
+def shown(name: Any) -> str:
+    """A task's id for a message: as written, on one line, what is not printable spelled out."""
+    return spell(str(name).replace("\r", "\\r").replace("\n", "\\n"))
+
+
 def validate_contract_for_export(contract: Dict[str, Any]) -> None:
     """
     Validate contract has required fields for code generation.
@@ -598,7 +605,8 @@ def validate_contract_for_export(contract: Dict[str, Any]) -> None:
         for dep in task_upstream_ids(task):
             if dep not in task_id_set:
                 raise ValueError(
-                    f"Task '{task.get('taskId')}' depends on non-existent task '{dep}'"
+                    f"Task '{shown(task.get('taskId'))}' depends on non-existent task "
+                    f"'{shown(dep)}'"
                 )
 
 

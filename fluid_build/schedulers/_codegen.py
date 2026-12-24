@@ -13,19 +13,17 @@ and ``escape_for_docstring`` from ``fluid_build.providers.common.codegen_utils``
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from fluid_build.providers.common.codegen_utils import (
     detect_circular_dependencies,
+    shown,
     task_identifier,
     task_upstream_ids,
     unique_task_identifiers,
 )
-
-if TYPE_CHECKING:
-    from fluid_build.schedulers.base import ProviderActionsOnly, ScheduleIntent
-
 from fluid_build.schedulers._schedule_rule import read_schedule, say_when_nobody_wrote_it
+from fluid_build.schedulers.base import ProviderActionsOnly, ScheduleIntent
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +72,7 @@ def checked_contract(
     twice = sorted({name for name in ids if ids.count(name) > 1})
     if twice:
         raise ValueError(
-            f"Two tasks share an id: {', '.join(twice)}. One would replace the other in the "
+            f"Two tasks share an id: {', '.join(map(shown, twice))}. One would replace the other in the "
             f"{rule.artifact}. Give each task its own."
         )
     rule.refuse_without_code(tasks, cloud, allow=allow)
@@ -82,7 +80,7 @@ def checked_contract(
     if cycle:
         raise ValueError(
             "These tasks wait for each other, so none of them could start: "
-            f"{', '.join(sorted({str(name) for name in cycle}))}."
+            f"{', '.join(sorted({shown(name) for name in cycle}))}."
         )
     say_when_nobody_wrote_it(read_schedule(section, rule.engine), rule.artifact)
     return cloud, contract

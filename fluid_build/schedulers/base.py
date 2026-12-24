@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from fluid_build.engines.base import Severity, ValidationIssue
+from fluid_build.providers.common.codegen_utils import shown, task_edges
 from fluid_build.providers.common.schedule_operations import Operations
 from fluid_build.util.contract import (
     get_builds,
@@ -81,6 +82,22 @@ def named_action(action: Any) -> str:
     if not action:
         return "no action"
     return f"action {action!r}" if isinstance(action, str) else "an action that is not text"
+
+
+def missing_upstreams(tasks: Sequence[Any]) -> List[ValidationIssue]:
+    """An error for each task that waits for one the contract does not have, for
+    :meth:`ScheduleEngine.validate`."""
+    known = {task.get("taskId") for task in tasks}
+    return [
+        ValidationIssue(
+            message=f"Task '{shown(task.get('taskId'))}' depends on non-existent task '{shown(dep)}'",
+            severity=Severity.ERROR,
+            field=f"orchestration.tasks[{shown(task.get('taskId'))}].{key}",
+        )
+        for task in tasks
+        for dep, key in task_edges(task)
+        if dep not in known
+    ]
 
 
 @dataclass(frozen=True)
@@ -218,14 +235,14 @@ class ProviderActionsOnly:
             ValidationIssue(
                 message=self.reason(task_id, kind),
                 severity=Severity.ERROR,
-                field=f"orchestration.tasks[{task_id}].type",
+                field=f"orchestration.tasks[{shown(task_id)}].type",
             )
             for _index, task_id, kind in self.unrendered(tasks)
         ] + [
             ValidationIssue(
                 message=self.no_code_reason(f"Task {task_id!r} has {action}", provider),
                 severity=Severity.ERROR,
-                field=f"orchestration.tasks[{task_id}].action",
+                field=f"orchestration.tasks[{shown(task_id)}].action",
             )
             for _index, task_id, action in self.without_code(tasks, provider)
         ]
@@ -253,7 +270,7 @@ class ProviderActionsOnly:
         unrendered = self.unrendered(tasks)
         if not unrendered:
             return
-        listing = ", ".join(f"{task_id} ({kind})" for _index, task_id, kind in unrendered)
+        listing = ", ".join(f"{shown(task_id)} ({kind})" for _index, task_id, kind in unrendered)
         if len(unrendered) == len(tasks):
             lead = (
                 "The orchestration section has no provider_action task to render, so the "

@@ -368,6 +368,7 @@ class SnowflakeProviderEnhanced(BaseProvider):
 
         from fluid_build.providers.common.codegen_utils import (
             detect_circular_dependencies,
+            shown,
             validate_contract_for_export,
         )
 
@@ -381,7 +382,9 @@ class SnowflakeProviderEnhanced(BaseProvider):
         tasks = contract["orchestration"]["tasks"]
         cycles = detect_circular_dependencies(tasks)
         if cycles:
-            raise ProviderError(f"Circular dependencies detected in tasks: {', '.join(cycles)}")
+            raise ProviderError(
+                f"Circular dependencies detected in tasks: {', '.join(map(shown, cycles))}"
+            )
 
         orchestration = contract.get("orchestration")
         if not orchestration:
