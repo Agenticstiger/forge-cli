@@ -277,10 +277,10 @@ _DIFF_OLD_DESCRIPTION = "Path to the older .model.json sidecar."
 _DIFF_NEW_DESCRIPTION = "Path to the newer .model.json sidecar."
 _ADAPTER_DISPATCH_DESCRIPTION = "The catalog to read. Not needed for kind=adapters."
 _ALLOW_METADATA_SERVICE_DESCRIPTION = (
-    "Request the credential resolver's fallback to "
-    "cloud-metadata-service auth (instance profile, workload identity, gcloud "
-    "ADC). Off by default. Refused with an error unless the server was started "
-    "with --allow-metadata-service (or FLUID_ALLOW_METADATA_SERVICE=1)."
+    "Leave this out. A source named by credential_id is read with the identity "
+    "the operator saved for it, whatever this says. Refused with an error unless "
+    "the server was started with --allow-metadata-service (or "
+    "FLUID_ALLOW_METADATA_SERVICE=1)."
 )
 
 

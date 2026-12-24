@@ -167,6 +167,9 @@ def build_connector_config(
     # from the host, port and database: refused before the secret is read when
     # one would not stay in its part.
     reject_url_syntax(connection, where="the Debezium connector")
+    if extra and not isinstance(extra, Mapping):
+        # The checks below read a map.
+        raise ValueError("properties.debezium.extra_config must be a map of settings")
     if extra and connection.get("secretRef"):
         # extra_config is merged last, so a host or credential key in it would
         # move the resolved secret past the destination policy, which only saw
@@ -310,20 +313,20 @@ def _execute(ctx: RunContext, runner: DebeziumRunner) -> RunResult:
 
     started_at, t_start = begin_acquisition_run(ctx, runner)
 
-    from ..kafka_connect.iceberg_sink_validation import executing_build
+    from ..kafka_connect.iceberg_sink_validation import executing_build, source_connector_errors
 
     # The build this run executes, the SAME one the Iceberg preflight checks.
     # Reading ``builds[0]`` here ran a later build with the first build's
     # Debezium settings while the preflight vetted the later build's.
-    build = executing_build(ctx.contract, ctx.build_id)
+    build = executing_build(ctx.contract, ctx.build_id, "debezium")
     if build is None:
         return _failed(
             ctx,
             started_at,
             t_start,
             f"debezium: the run context's build {ctx.build_id!r} is not in the "
-            "contract's builds, so its properties cannot be read; run a build the "
-            "contract declares",
+            "contract's builds, or more than one debezium build runs as it, so its "
+            "properties cannot be read; give each build an id of its own",
         )
     props = build.get("properties") or {}
     dbz_props = props.get("debezium", {}) or {}
@@ -338,6 +341,9 @@ def _execute(ctx: RunContext, runner: DebeziumRunner) -> RunResult:
         refuse_contract_expressions(ctx.source, dbz_props, engine="debezium")
     except ValueError as exc:
         return _failed(ctx, started_at, t_start, str(exc))
+    source_errors = source_connector_errors(build)
+    if source_errors:
+        return _failed(ctx, started_at, t_start, "; ".join(source_errors))
 
     try:
         snapshot_mode = resolve_snapshot_mode(dbz_props.get("snapshot_mode"))
@@ -725,7 +731,9 @@ def _execute_debezium_server(
         # Fail closed BEFORE application.properties is written, for a derived
         # AND a hand-written Iceberg sink: the same checks `fluid validate`
         # runs, so a sink it rejects never boots.
-        preflight_error = iceberg_sink_preflight(ctx.contract, ctx.build_id, log=LOG)
+        preflight_error = iceberg_sink_preflight(
+            ctx.contract, ctx.build_id, engine="debezium", log=LOG
+        )
         if preflight_error:
             return _failed(ctx, started_at, t_start, preflight_error)
     else:

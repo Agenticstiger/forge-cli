@@ -271,20 +271,25 @@ def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
 
     started_at, t_start = begin_acquisition_run(ctx, runner)
 
-    from .iceberg_sink_validation import executing_build, iceberg_sink_plan
+    from .iceberg_sink_validation import (
+        executing_build,
+        iceberg_sink_plan,
+        sink_map_errors,
+        source_connector_errors,
+    )
 
     # The build this run executes, the SAME one the Iceberg preflight checks.
     # Reading ``builds[0]`` here ran a later build with the first build's
     # connector settings while the preflight vetted the later build's.
-    build = executing_build(ctx.contract, ctx.build_id)
+    build = executing_build(ctx.contract, ctx.build_id, "kafka-connect")
     if build is None:
         return _failed(
             ctx,
             started_at,
             t_start,
             f"kafka-connect: the run context's build {ctx.build_id!r} is not in the "
-            "contract's builds, so its properties cannot be read; run a build the "
-            "contract declares",
+            "contract's builds, or more than one kafka-connect build runs as it, so its "
+            "properties cannot be read; give each build an id of its own",
         )
     props = build.get("properties") or {}
     kc_props = props.get("kafka-connect", {}) or {}
@@ -304,6 +309,12 @@ def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
         refuse_contract_expressions(ctx.source, kc_props, engine="kafka-connect")
     except ValueError as exc:
         return _failed(ctx, started_at, t_start, str(exc))
+    source_errors = [
+        *sink_map_errors(build),
+        *source_connector_errors(build, connection=ctx.source.connection.raw),
+    ]
+    if source_errors:
+        return _failed(ctx, started_at, t_start, "; ".join(source_errors))
     if not server_url:
         return _failed(ctx, started_at, t_start, "kafka-connect requires deployment.server_url")
 
@@ -668,7 +679,10 @@ def _iceberg_sink_preflight_error(
         # selectors set) never reaches the cluster.
         from .iceberg_sink_validation import iceberg_sink_preflight
 
-        return iceberg_sink_preflight(ctx.contract, ctx.build_id, log=LOG) or None
+        return (
+            iceberg_sink_preflight(ctx.contract, ctx.build_id, engine="kafka-connect", log=LOG)
+            or None
+        )
     # No Iceberg plan, yet a hand-written sink_connector_config is pushed as
     # written, and the Iceberg sink resolves an env: value in it from the
     # worker's environment: refused before any Connect REST call, as

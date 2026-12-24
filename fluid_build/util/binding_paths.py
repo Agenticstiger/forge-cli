@@ -49,7 +49,27 @@ def resolve_env_placeholders_in_path(path: str, *, unset: str = "error") -> str:
     agree and a path never loses its first half and names a different file.
     ``unset="defer"`` is the named escape (see
     :func:`fluid_build.util.env_templates.render_contract`).
+
+    A credential-shaped variable is an error too: a path is printed, logged and
+    becomes a file's name.
     """
+    from fluid_build._errors import doc_url
+    from fluid_build.observability.secret_redactor import is_credential_variable_name
+    from fluid_build.util.env_templates import EnvTemplateError, placeholder_names
+
+    named = [name for name in placeholder_names(path) if is_credential_variable_name(name)]
+    if named:
+        raise EnvTemplateError(
+            what=f"A location's path names {', '.join(named)}, which looks like a credential",
+            where="binding.location.path",
+            why="A path is printed, logged and becomes a file's name.",
+            fix=(
+                "If the value is not a secret, rename the variable outside the "
+                "password/secret/token/key family, or write the path in the contract."
+            ),
+            doc=doc_url(),
+            extras={"variables": named},
+        )
     return resolve_env_placeholders(path, unset=unset)
 
 

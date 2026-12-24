@@ -2792,17 +2792,25 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             # Mirrors what BigQuery/Snowflake branches do: report row count,
             # column presence, and basic readability without requiring cloud
             # credentials.
-            results[expose_name] = _unpublished_table(
-                expose_config,
-                anchor_dir,
-                needs_build=_landed_by_a_runner(contract, expose_config),
-            ) or _verify_local_file(
-                expose_name=expose_name,
-                expose_config=expose_config,
-                format_type=format_type,
-                anchor_dir=anchor_dir,
-                product_id=str(contract.get("id") or "") or None,
-            )
+            try:
+                results[expose_name] = _unpublished_table(
+                    expose_config,
+                    anchor_dir,
+                    needs_build=_landed_by_a_runner(contract, expose_config),
+                ) or _verify_local_file(
+                    expose_name=expose_name,
+                    expose_config=expose_config,
+                    format_type=format_type,
+                    anchor_dir=anchor_dir,
+                    product_id=str(contract.get("id") or "") or None,
+                )
+            except EnvTemplateError as exc:
+                # A path that names a credential-shaped variable: this expose's result too.
+                results[expose_name] = {
+                    "status": "error",
+                    "error": f"{spell(exc.what)}. {spell(exc.fix)}",
+                    "exists": None,
+                }
         else:
             # NOT an ``error``: nothing failed, forge simply ships no verifier
             # for this binding format. Conflating the two mattered once

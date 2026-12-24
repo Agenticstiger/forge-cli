@@ -73,7 +73,7 @@ from ...providers._iceberg_catalog import (
 )
 from ...providers._sql_safety import quote_string_literal, validate_ident
 from ...providers.aws.util import warehouse as _warehouse
-from .. import column_access, column_types
+from .. import column_access, column_types, default_bucket
 from ..base import UnsupportedBindingError
 from ..contract_record import contract_record_yaml
 from ..credentials import AWS_ENV_PREFIXES
@@ -96,6 +96,7 @@ from ..principals import (
     resolve_principal,
 )
 from ..provider_match import is_cloud
+from ..published_texts import published_texts, refuse_labels
 from ..row_access import RowFilter, row_filters_for
 from ..same_objects import SameObjects
 from ..table_hold import TableHold
@@ -118,7 +119,7 @@ LOG = logging.getLogger(__name__)
 # binding carries (a jurisdiction such as "EU", a Google region, an unresolved
 # "{{ env.AWS_REGION }}") must not become the provider's region; it used to be
 # ignored, and still is.
-_AWS_REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d+\Z")
+_AWS_REGION_RE = re.compile(r"^(?:[a-z]{2}|eusc)(-[a-z]+)+-\d+\Z")
 
 
 def named_region_codes(contract: Mapping[str, Any]) -> List[str]:
@@ -847,6 +848,8 @@ class AwsIacPlugin:
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]]
     ) -> Tuple[Dict[str, Any], LakeFormationNames]:
         """:meth:`emit`, and the names it gave the Lake Formation resources."""
+        refuse_labels(contract, "aws")
+        contract = published_texts(contract)
         resources: Dict[str, Dict[str, Any]] = {}
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
         lf_names = LakeFormationNames(cid)
@@ -1017,6 +1020,20 @@ class AwsIacPlugin:
         aws_ingest.merge(data, spark.data)
         spark.raise_deferred()
         return data
+
+    def standalone_module_checks(
+        self,
+        contract: Mapping[str, Any],
+        resources: Dict[str, Any],
+        data: Dict[str, Any],
+        providers: Dict[str, Dict[str, str]],
+    ) -> None:
+        """The module of ``fluid generate iac`` stops at plan time unless the account owns the
+        default table bucket (``iac/default_bucket.py``). ``fluid apply`` asks S3 itself, with a
+        smaller right, so the module it runs has no such check and no newer provider."""
+        cid = safe_ident(contract.get("id") or contract.get("name") or "product")
+        if default_bucket.add_module_check(contract, cid, resources, data):
+            providers["aws"] = {**providers["aws"], "version": default_bucket.PROVIDER_VERSION}
 
     def credential_env(self, env: Mapping[str, str]) -> Dict[str, str]:
         """The ``hashicorp/aws`` provider reads the standard ``AWS_*``

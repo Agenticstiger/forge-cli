@@ -427,3 +427,20 @@ def test_the_here_documents_of_a_script_nested_in_quotes_cost_in_proportion():
         R.safe_command(text)
         R.safe_args([text])
     assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize(
+    ("name", "holds_one"),
+    [
+        ("tokenization_key", True),
+        ("--tokenization-key", True),
+        ("X-Authorize", True),
+        ("db_author_password", True),
+        ("author", False),
+        ("tokenizer", False),
+        ("spark.authenticate", False),
+        ("secretary", False),
+    ],
+)
+def test_a_word_that_contains_a_credentials_name(name, holds_one):
+    assert R.sensitive_name(name) is holds_one

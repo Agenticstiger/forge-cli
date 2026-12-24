@@ -16,7 +16,19 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
-from typing import AbstractSet, Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    AbstractSet,
+    Any,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from ._common import iter_exposes
 
@@ -741,13 +753,18 @@ def region_placed_exposes(
     contract: Mapping[str, Any], platforms: AbstractSet[str] = REGION_PLACED_PLATFORMS
 ) -> FrozenSet[str]:
     """``exposeId`` of every expose bound to one of ``platforms``, by default a
-    :data:`REGION_PLACED_PLATFORMS` cloud."""
+    :data:`REGION_PLACED_PLATFORMS` cloud or written by a managed Flink build, and the
+    :func:`client_regions` of those."""
     out: Set[str] = set()
     for expose in iter_exposes(dict(contract)):
         binding = expose.get("binding") or {}
         if isinstance(binding, Mapping):
             if str(binding.get("platform") or "").lower() in platforms:
                 out.add(str(expose.get("exposeId", "unknown")))
+    if platforms is REGION_PLACED_PLATFORMS:
+        # A managed Flink build writes to S3 whatever platform its expose names.
+        out |= {expose_id for _, expose_id, _ in _managed_writes(contract)}
+    out |= {place.where for place in client_regions(contract) if place.expose_id in out}
     return frozenset(out)
 
 
@@ -894,7 +911,7 @@ def contract_placements(contract: Mapping[str, Any]) -> List[Tuple[str, Optional
     An expose with a region is always listed. One without is listed with
     ``None`` only on a :data:`REGION_PLACED_PLATFORMS` platform, where the
     region is the platform's to pick; any other binding with no region is
-    left out, as before.
+    left out, as before. The :func:`client_regions` come after the exposes.
     """
     out: List[Tuple[str, Optional[str]]] = []
     for expose in iter_exposes(dict(contract)):
@@ -905,7 +922,81 @@ def contract_placements(contract: Mapping[str, Any]) -> List[Tuple[str, Optional
         platform = str(binding.get("platform") or "").lower()
         if region or platform in REGION_PLACED_PLATFORMS:
             out.append((str(expose.get("exposeId", "unknown")), region))
+    return out + [(place.where, place.region) for place in client_regions(contract)]
+
+
+class ClientRegion(NamedTuple):
+    """A region a managed Flink job writes an expose with, and what a finding calls it."""
+
+    where: str
+    expose_id: str
+    region: str
+
+
+def client_regions(contract: Mapping[str, Any]) -> List[ClientRegion]:
+    """Each region the S3 and catalog clients of a managed Flink build use that is not the one its
+    expose names as the policy compares it.
+
+    That is ``catalogProperties.client.region``, which the compiler takes before
+    ``binding.location.region`` (``streaming.compiler.client_region``), so an allowed binding
+    says nothing about where such a job writes. Or the region of the binding, when it is written
+    in a way only the clients read (:func:`_aws_region_of_client`)."""
+    named = {
+        str(expose.get("exposeId", "unknown")): expose.get("binding")
+        for expose in iter_exposes(dict(contract))
+    }
+    out: List[ClientRegion] = []
+    for build_id, expose_id, own in _managed_writes(contract):
+        binding = named.get(expose_id)
+        if not isinstance(binding, Mapping):
+            continue
+        bound = binding_region(binding)
+        used = own or bound
+        region = _aws_region_of_client(used) if used else None
+        if region and bound != region:
+            setting = "catalogProperties.client.region" if own else "binding.location.region"
+            out.append(ClientRegion(f"{expose_id}, {setting} of {build_id}", expose_id, region))
     return out
+
+
+def _aws_region_of_client(name: Any) -> str:
+    """The region an AWS client uses for ``name``: its SDKs also take the FIPS spellings
+    (``fips-us-east-1``, ``us-east-1-fips``) and ``aws-global``, which S3 serves from
+    ``us-east-1``. As written, none of them meets an entry of a region list."""
+    region = str(name).removeprefix("fips-").removesuffix("-fips")
+    return "us-east-1" if region == "aws-global" else region
+
+
+def _managed_writes(contract: Mapping[str, Any]) -> List[Tuple[str, str, Any]]:
+    """``(build id, expose id, its own client.region or None)`` for each expose a managed Flink
+    build writes. Nothing when one of the builds cannot be read: the compiler refuses the whole
+    contract then, on ``fluid validate``, ``plan``, ``apply`` and ``generate flink``."""
+    if not _has_flink_parameters(contract):
+        return []  # the light path: nothing of the streaming lane is imported
+    from ..streaming.compiler import client_region, managed_builds, managed_config
+
+    try:
+        return [
+            (str(build.get("id")), str(expose_id), client_region(managed_config(build) or {}))
+            for build in managed_builds(contract)
+            for expose_id in build.get("outputs") or []
+        ]
+    except (ValueError, TypeError, AttributeError):
+        return []
+
+
+def _flink_parameters(build: Any) -> Any:
+    """``properties.parameters.flink`` of a build of any shape, or ``None``."""
+    for key in ("properties", "parameters", "flink"):
+        build = build.get(key) if isinstance(build, Mapping) else None
+    return build
+
+
+def _has_flink_parameters(contract: Mapping[str, Any]) -> bool:
+    builds = contract.get("builds")
+    return isinstance(builds, list) and any(
+        _flink_parameters(build) is not None for build in builds
+    )
 
 
 def regions_as_written(contract: Mapping[str, Any]) -> Dict[str, str]:
@@ -952,8 +1043,9 @@ def _shown_region(
 
 
 def placement_view(contract: Mapping[str, Any]) -> Dict[str, Any]:
-    """The part of ``contract`` a sovereignty check reads: the policy, and where each expose is
-    placed. What a caller fills in from the environment, and nothing beside it."""
+    """The part of ``contract`` a sovereignty check reads: the policy, where each expose is
+    placed, and the region a managed Flink build gives its clients. What a caller fills in from
+    the environment, and nothing beside it."""
     exposes = []
     for expose in iter_exposes(dict(contract)):
         binding = expose.get("binding")
@@ -967,7 +1059,29 @@ def placement_view(contract: Mapping[str, Any]) -> Dict[str, Any]:
                 "binding": {"platform": platform, "location": kept},
             }
         )
-    return {"sovereignty": contract.get("sovereignty"), "exposes": exposes}
+    view = {"sovereignty": contract.get("sovereignty"), "exposes": exposes}
+    if _has_flink_parameters(contract):
+        view["fluidVersion"] = contract.get("fluidVersion")
+        view["builds"] = [_client_region_view(build) for build in contract["builds"]]
+    return view
+
+
+def _client_region_view(build: Any) -> Dict[str, Any]:
+    """What :func:`client_regions` reads of a build. Of ``catalogProperties`` the region alone:
+    the rest of the Flink block may hold a sign-in, and is not to be filled in."""
+    if not isinstance(build, Mapping):
+        return {}
+    kept = {key: build[key] for key in ("id", "engine", "outputs") if key in build}
+    props = build.get("properties")
+    if isinstance(props, Mapping):
+        kept["properties"] = {key: props[key] for key in ("language",) if key in props}
+        flink = _flink_parameters(build)
+        if isinstance(flink, Mapping):
+            given = flink.get("catalogProperties")
+            region = given.get("client.region") if isinstance(given, Mapping) else None
+            block = {"catalogProperties": {"client.region": region}} if region else {}
+            kept["properties"]["parameters"] = {"flink": block}
+    return kept
 
 
 def _regions_in_the_contract(contract: Mapping[str, Any]) -> Dict[str, str]:

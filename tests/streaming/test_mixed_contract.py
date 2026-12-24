@@ -434,6 +434,17 @@ def test_no_planner_creates_the_table_a_managed_job_owns(mixed, tmp_path, platfo
     ]
 
 
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["managed-first", "batch-first"])
+def test_the_managed_table_s_cloud_asks_no_question_of_the_batch_half(mixed, tmp_path, order):
+    """Managed on aws, batch on ``local``: ``--provider`` is not needed, whichever comes first."""
+    from fluid_build.cli.apply import run as apply_run
+
+    mixed["exposes"] = [mixed["exposes"][i] for i in order]
+    source, _, _ = _plan(mixed, tmp_path)
+    args = build_parser().parse_args(["apply", str(source), "--mode", "dry-run"])
+    assert apply_run(args, LOG) == 0
+
+
 def test_generate_iac_reads_the_cloud_of_the_batch_half_not_the_managed_table(mixed, tmp_path):
     """The managed table is on aws; the batch half is on gcp. The module is the batch half's."""
     mixed["exposes"][1]["binding"] = {

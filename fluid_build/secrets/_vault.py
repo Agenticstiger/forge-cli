@@ -494,6 +494,9 @@ def token_for(ref: Optional[SecretRef], config: VaultConfig, run: RunState) -> s
     tokens: Dict[str, str] = run.scratch.setdefault(_TOKENS, {})
     cached = tokens.get(config.key)
     if cached is not None:
+        # Known to the log redactor again: an engine call forgets what it registered, and a
+        # lookup outside every stage keeps its token for the process.
+        _register(cached)
         return cached
     shipped = _ship_token.take()
     wrapped = _env(WRAPPED_TOKEN_ENV)

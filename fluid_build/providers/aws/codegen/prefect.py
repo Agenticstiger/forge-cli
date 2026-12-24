@@ -27,6 +27,7 @@ from typing import Any, Dict, List
 
 from fluid_build.providers.common.codegen_utils import (
     escape_for_docstring,
+    first_set,
     json_literal,
     py_str_literal,
     task_identifier,
@@ -123,7 +124,7 @@ def _generate_single_task(task: Dict[str, Any], account_id: str, region: str) ->
     """Generate code for a single Prefect task."""
     task_id = task.get("taskId")
     action = task.get("action")
-    params = task.get("params", {})
+    params = task.get("params") or {}
 
     # Parse action to determine service
     action_parts = action.split(".")
@@ -152,12 +153,14 @@ def {_sanitize_task_name(task_id)}() -> Dict[str, Any]:
     logger.info({executing_literal})
     params = json.loads({json_literal(params)})
     
-    {_generate_task_implementation(action, service, region)}
+    {_generate_task_implementation(task_id, action, params, service, region)}
     
     return {{"status": "success", "task_id": {task_id_literal}}}'''
 
 
-def _generate_task_implementation(action: str, service: str, region: str) -> str:
+def _generate_task_implementation(
+    task_id: Any, action: str, params: Dict[str, Any], service: str, region: str
+) -> str:
     """Generate task implementation code."""
     # `region` reaches this generator from the contract on the plan path
     # (contract['region'] / exposes[].binding.location.region), so it is data,
@@ -201,6 +204,15 @@ def _generate_task_implementation(action: str, service: str, region: str) -> str
         logger.info(f"Ensuring Glue table: {{database}}.{{table}}")"""
 
     elif service == "athena":
+        location = first_set(
+            task_id,
+            action,
+            "params.output_location",
+            params.get("output_location"),
+            params.get("outputLocation"),
+            where="the task's params",
+        )
+        results = py_str_literal(location)
         return f"""# Athena operation
     athena_client = boto3.client('athena', region_name={region_literal})
     query = params.get("query")
@@ -210,9 +222,7 @@ def _generate_task_implementation(action: str, service: str, region: str) -> str
         response = athena_client.start_query_execution(
             QueryString=query,
             QueryExecutionContext={{'Database': database}},
-            ResultConfiguration={{
-                'OutputLocation': params.get("outputLocation", "s3://athena-results/")
-            }}
+            ResultConfiguration={{'OutputLocation': {results}}}
         )
         query_id = response['QueryExecutionId']
         logger.info(f"Started Athena query: {{query_id}}")

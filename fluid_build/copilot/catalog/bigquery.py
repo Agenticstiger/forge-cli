@@ -22,9 +22,10 @@ Configuration honours the standard Google auth chain:
 * ``GOOGLE_APPLICATION_CREDENTIALS`` → service account JSON.
 * ``gcloud auth application-default login`` → ADC (developer
   laptops).
-* GCE / GKE / Cloud Run metadata server → workload identity (only
-  used when ``--allow-metadata-service`` / ``FLUID_ALLOW_METADATA_SERVICE=1``
-  is set per the V1.5 plan's Choice 3 = (B)).
+* GCE / GKE / Cloud Run metadata server → workload identity (for a
+  saved source with ``auth_method: adc``; without a source name only
+  when ``--allow-metadata-service`` / ``FLUID_ALLOW_METADATA_SERVICE=1``
+  is set).
 
 Lazy SDK import: ``google.cloud.bigquery`` lives inside :meth:`_client`
 so a forge-cli install without the ``[gcp]`` extra still loads the

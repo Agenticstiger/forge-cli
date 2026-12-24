@@ -16,6 +16,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ci" / "assert_lane_coverage.py"
 _spec = importlib.util.spec_from_file_location("assert_lane_coverage", _SCRIPT)
 assert _spec and _spec.loader
@@ -140,3 +142,40 @@ def test_a_dotted_module_containing_py_is_not_mangled(tmp_path: Path) -> None:
     assert guard.normalise("tests.pytest_helpers") == "tests/pytest_helpers"
     report = _report(tmp_path, '<testcase classname="tests.pytest_helpers" name="test_thing"/>')
     assert guard.main([str(report), "--require", "Helpers=tests/pytest_helpers.py"]) == 0
+
+
+def _cases(*outcomes: str) -> str:
+    name = "tests.integration.test_garden"
+    bodies = {"pass": "", "skip": "<skipped/>"}
+    return "".join(
+        f'<testcase classname="{name}" name="test_{i}">{bodies[o]}</testcase>'
+        for i, o in enumerate(outcomes)
+    )
+
+
+class TestNoSkips:
+    PATH = "tests/integration/test_garden.py"
+
+    def _run(self, tmp_path: Path, body: str) -> int:
+        report = _report(tmp_path, body)
+        return guard.main(
+            [str(report), "--require", f"Garden={self.PATH}", "--no-skips", self.PATH]
+        )
+
+    def test_one_skipped_test_fails_although_another_passed(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture
+    ) -> None:
+        assert self._run(tmp_path, _cases("pass", "skip", "skip")) == 1
+        assert "test_1, test_2" in capsys.readouterr().out
+
+    def test_all_passing_is_a_pass(self, tmp_path: Path) -> None:
+        assert self._run(tmp_path, _cases("pass", "pass")) == 0
+
+    def test_a_file_the_report_does_not_have_fails(self, tmp_path: Path) -> None:
+        report = _report(tmp_path, "")
+        assert guard.main([str(report), "--no-skips", self.PATH]) == 1
+
+    def test_the_oauth_lane_asks_it(self) -> None:
+        workflow = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        text = (workflow / "integration-emulated-heavy.yml").read_text(encoding="utf-8")
+        assert "--no-skips tests/integration/test_lakekeeper_oauth_live.py" in text

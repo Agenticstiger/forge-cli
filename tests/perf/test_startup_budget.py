@@ -232,8 +232,9 @@ _PROVIDERS_CMD_PROBE = (
 # ``main()`` loads before it parses, the ship token and the credential store's dotenv
 # switch, which must run first; and the help renderer's emoji and cell width tables.
 # None of them can wait. One environment with more packages installed measures 327,
-# so the ceiling is one above that.
-MAX_PROFILE_HELP_MODULES = 328
+# so the ceiling was one above that. The redactor has two parts more since then
+# (``spoken_names`` and ``sql_credentials``, standard library only): 330.
+MAX_PROFILE_HELP_MODULES = 330
 FORBIDDEN_ON_PROFILE_HELP = (
     *HEAVY_NUMERICAL,
     "duckdb",

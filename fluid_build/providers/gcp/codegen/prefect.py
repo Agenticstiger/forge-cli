@@ -21,6 +21,7 @@ from fluid_build.providers.common.codegen_utils import (
     escape_for_docstring,
     json_literal,
     py_str_literal,
+    require_gcp_name,
     task_identifier,
     task_upstream_ids,
 )
@@ -130,14 +131,15 @@ def _generate_tasks(tasks: List[Dict[str, Any]], project: str, region: str) -> s
 
 def _generate_single_task(task_spec: Dict[str, Any], project: str, region: str) -> str:
     """Generate code for a single task."""
-    task_spec.get("taskId")
     action = task_spec.get("action", "")
-    params = task_spec.get("params", {})
+    params = task_spec.get("params") or {}
 
     # Parse action
     action_parts = action.split(".")
     if len(action_parts) < 3:
         return _generate_generic_task(task_spec, project, region)
+
+    require_gcp_name(task_spec.get("taskId"), action, params)
 
     service = action_parts[1]
     operation = action_parts[2]
@@ -163,7 +165,7 @@ def _generate_bigquery_task(
     task_id = task_identifier(task_spec.get("taskId"))
 
     if operation == "create_dataset":
-        dataset_id = params.get("dataset_id", "unknown_dataset")
+        dataset_id = params["dataset_id"]
         location = params.get("location", "US")
 
         # The dataset id used to land inside a *generated* f-string, so a brace
@@ -220,7 +222,7 @@ def _generate_gcs_task(task_spec: Dict[str, Any], operation: str, params: Dict[s
     task_id = task_identifier(task_spec.get("taskId"))
 
     if operation == "create_bucket" or operation == "ensure_bucket":
-        bucket_name = params.get("bucket", "unknown-bucket")
+        bucket_name = params["bucket"]
         location = params.get("location", "US")
 
         return f'''@task(retries=3, retry_delay_seconds=30, timeout_seconds=300)
@@ -251,7 +253,7 @@ def _generate_pubsub_task(task_spec: Dict[str, Any], operation: str, params: Dic
     task_id = task_identifier(task_spec.get("taskId"))
 
     if operation == "create_topic":
-        topic_name = params.get("topic", "unknown-topic")
+        topic_name = params["topic"]
 
         return f'''@task(retries=3, retry_delay_seconds=30, timeout_seconds=300)
 def {task_id}():
@@ -281,7 +283,7 @@ def _generate_generic_task(task_spec: Dict[str, Any], project: str, region: str)
     # identifier site in the file.
     task_id = task_identifier(task_spec.get("taskId"))
     action = task_spec.get("action")
-    params = task_spec.get("params", {})
+    params = task_spec.get("params") or {}
 
     # Both logger lines kept an ``f`` prefix into the generated file, so a brace
     # in ``action`` — or anywhere in the ``params`` repr — became a live

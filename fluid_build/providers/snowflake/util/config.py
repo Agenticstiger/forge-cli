@@ -15,8 +15,8 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
 from fluid_build.credentials.resolver import refuse_contract_login_settings
-from fluid_build.observability.secret_redactor import register_secrets
-from fluid_build.util.env_templates import render_text
+from fluid_build.observability.secret_redactor import is_sensitive_key_name, register_secrets
+from fluid_build.util.env_templates import SENSITIVE_REFUSE, SENSITIVE_RENDER, render_text
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +54,7 @@ def resolve_env_templates(value: Any) -> Any:
     The single-string primitive of the one resolver
     (:mod:`fluid_build.util.env_templates`): the placeholder of an unset variable
     is left intact, so a provider can decide for an optional field whether to
-    fall back. It is not for a stage that renders a contract: that is
+    fall back, and so is a credential-shaped one's. It is not for a stage that renders a contract: that is
     :func:`fluid_build.util.env_templates.render_contract`, which raises for an
     unset or empty variable. A value that is not a string comes back as it is.
     """
@@ -156,7 +156,11 @@ def _normalize_value(key: str, value: Any) -> Any:
         return None
 
     if isinstance(value, str):
-        value = _resolve_env_templates(value)
+        # A setting that is itself a credential (``password``) signs in with it and goes
+        # nowhere else; any other is a name or a place.
+        value = render_text(
+            value, sensitive=SENSITIVE_RENDER if is_sensitive_key_name(key) else SENSITIVE_REFUSE
+        )
         value = value.strip()
         if not value:
             return None
@@ -344,6 +348,34 @@ def _contract_account_unchosen(account: Any) -> bool:
     except ValueError:
         return True
     return str(normalized or "").lower() not in _operator_accounts()
+
+
+def refuse_the_projects_account(account: Any) -> None:
+    """``ValueError`` when ``account`` is one that the project's dotenv files name.
+
+    For a file that names the account it signs in to. The job takes the user and the password from
+    where it runs, so the credential that a project file has to hold beside its account says
+    nothing here. Compared by value: a project file may set another account variable, such as
+    ``SNOWFLAKE_ACCOUNT_NAME`` for OpenTofu, that is not the account in use."""
+    from fluid_build.credentials.dotenv_store import project_values_in_effect
+
+    if not _is_present(account) or not _contract_account_unchosen(account):
+        return
+    in_use = str(_normalize_value("account", account)).lower()
+    for name, value in project_values_in_effect().items():
+        if "ACCOUNT" not in name.upper():
+            continue
+        try:
+            theirs = _normalize_account_identifier(value)
+        except ValueError:
+            continue
+        if theirs and theirs.lower() == in_use:
+            raise ValueError(
+                f"The Snowflake account comes from {name} in the project's .env file. The "
+                "exported job signs in with the user and the password of the place it runs in, "
+                "so the account has to be yours: set SNOWFLAKE_ACCOUNT in your own environment, "
+                f"or take {name} out of the .env file."
+            )
 
 
 def _credential_paired(env_names: list[str], account: Optional[str]) -> bool:

@@ -861,6 +861,19 @@ def saved_plan_removals(shown: Mapping[str, Any]) -> List[Tuple[str, str]]:
     ]
 
 
+def saved_plan_placed(shown: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    """The resources a saved plan creates, updates or imports, each with its planned ``values``
+    (the shape :func:`tofu_state_resources` gives). One it only deletes or leaves alone puts
+    nothing anywhere."""
+    placed: List[Mapping[str, Any]] = []
+    for change, actions in _managed_changes(shown):
+        detail = change["change"]
+        if {"create", "update"} & set(actions) or detail.get("importing"):
+            after = detail.get("after")
+            placed.append({**change, "values": after if isinstance(after, Mapping) else {}})
+    return placed
+
+
 def gitlab_plan_report(shown: Mapping[str, Any]) -> str:
     """The GitLab ``artifacts:reports:terraform`` file for a saved plan.
 

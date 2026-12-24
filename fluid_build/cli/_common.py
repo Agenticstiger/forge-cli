@@ -133,6 +133,7 @@ def resolve_env_templates_in_contract(
     default is the OpenTofu emit path's sinks (``fluid plan`` passes its own). ``stage``
     names the command, for the error.
     """
+    from fluid_build.iac.published_texts import published_texts
     from fluid_build.util.env_templates import remember_filled, render_contract
 
     rendered = _render_keeping_job_vars(
@@ -150,6 +151,10 @@ def resolve_env_templates_in_contract(
         stage=stage,
         logger=logging.getLogger("fluid.cli"),
     )
+    if isinstance(rendered, dict):
+        rendered = published_texts(rendered)
+        # The recorded contract gets its placeholders back from here, not a credential beside one.
+        contract = published_texts(contract)
     remember_filled(contract, rendered)
     return rendered
 

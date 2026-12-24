@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
-from ...observability.secret_redactor import collect_secret_values, redact_secret_text
+from ...observability.secret_redactor import collect_secret_values
 from ...providers._iceberg_catalog import (
     FAMILY_GLUE,
     STORAGE_PROVIDERS,
@@ -46,6 +46,7 @@ from ...providers._iceberg_catalog import (
     iceberg_external_volume_name,
 )
 from ...providers._sql_safety import validate_ident
+from ...util.masked_values import contract_secrets, mask_record_text
 from .. import column_types
 from ..base import UnsupportedBindingError
 from ..contract_record import contract_record_yaml
@@ -53,6 +54,7 @@ from ..importer import ImportBlock
 from ..naming import safe_ident, tofu_ref
 from ..packaging import ContainerDecision, PackagingResolution, resolve_packaging
 from ..provider_match import is_cloud
+from ..published_texts import published_texts, refuse_labels
 from ..versions import required_providers
 from . import (
     snowflake_adoption,
@@ -494,6 +496,8 @@ class SnowflakeIacPlugin:
         from .snowflake_bindings import refuse_binding_shape
 
         refuse_binding_shape(contract)
+        refuse_labels(contract, "snowflake")
+        contract = published_texts(contract)
         task_refusals = snowflake_tasks.task_findings(contract, on_snowflake=True)
         if task_refusals:
             raise task_refusals[0]
@@ -1927,7 +1931,9 @@ def _build_horizon_table_comment(
     # truncated at a ``;`` / ``"`` / space inside the password the way the
     # pattern layer would. Scoping them to this call keeps one contract's
     # inline strings from altering redaction anywhere else in the run.
-    return redact_secret_text("\n\n".join(sections), extra_secrets=collect_secret_values(contract))
+    held = {*collect_secret_values(contract), *contract_secrets(contract)}
+    longest_first = tuple(sorted(held, key=lambda secret: (-len(secret), secret)))
+    return mask_record_text("\n\n".join(sections), longest_first)
 
 
 # Snowflake object types granted via ``on_account_object``; every other

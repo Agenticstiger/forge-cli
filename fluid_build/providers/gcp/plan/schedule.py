@@ -48,7 +48,6 @@ def plan_schedule_actions(
         logger = logging.getLogger(__name__)
 
     trigger_type = trigger.get("type")
-    trigger.get("properties", {})
 
     logger.debug(
         format_event(
@@ -71,6 +70,13 @@ def plan_schedule_actions(
         return []
 
 
+def _properties(trigger: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The trigger's settings. An empty ``properties:`` is none: ``generate iac`` takes an error of
+    another kind for a planner that is not there, and would leave the service out."""
+    properties = trigger.get("properties")
+    return properties if isinstance(properties, Mapping) else {}
+
+
 def _plan_scheduled_execution(
     trigger: Mapping[str, Any],
     contract: Mapping[str, Any],
@@ -86,7 +92,7 @@ def _plan_scheduled_execution(
     2. Cloud Scheduler + Cloud Run (serverless)
     """
     actions = []
-    properties = trigger.get("properties", {})
+    properties = _properties(trigger)
 
     cron_expression = trigger.get("cron")
     if not cron_expression:
@@ -165,7 +171,7 @@ def _plan_composer_dag(
     Plan Composer DAG deployment and configuration.
     """
     actions = []
-    properties = trigger.get("properties", {})
+    properties = _properties(trigger)
 
     contract_id = contract.get("id", "unknown")
     dag_id = properties.get("dag_id", f"fluid_{contract_id}")
@@ -255,6 +261,18 @@ def _plan_composer_dag(
     return actions
 
 
+def _image(properties: Mapping[str, Any], service_name: str) -> str:
+    """The image the contract names for a Cloud Run service: what runs in the user's project is
+    theirs to choose. A PlanValidationError, as in :func:`_render_composer_dag`."""
+    image = str(properties.get("image") or "").strip()
+    if not image:
+        raise PlanValidationError(
+            f"The Cloud Run service {service_name!r} has no container image. Set "
+            "execution.trigger.properties.image to the image it runs; there is no default."
+        )
+    return image
+
+
 def _plan_scheduler_job(
     trigger: Mapping[str, Any],
     contract: Mapping[str, Any],
@@ -266,7 +284,7 @@ def _plan_scheduler_job(
     Plan Cloud Scheduler job with Cloud Run target.
     """
     actions = []
-    properties = trigger.get("properties", {})
+    properties = _properties(trigger)
 
     contract_id = contract.get("id", "unknown")
     job_name = normalize_job_name(properties.get("job_name", f"fluid-{contract_id}"))
@@ -280,7 +298,7 @@ def _plan_scheduler_job(
             "project": project,
             "region": region,
             "service_name": service_name,
-            "image": properties.get("image", "gcr.io/fluid-forge/runner:latest"),
+            "image": _image(properties, service_name),
             "cpu": properties.get("cpu", "1"),
             "memory": properties.get("memory", "512Mi"),
             "concurrency": properties.get("concurrency", 1),
@@ -370,7 +388,7 @@ def _plan_event_driven_execution(
     Plan event-driven execution via Pub/Sub and Cloud Run.
     """
     actions = []
-    properties = trigger.get("properties", {})
+    properties = _properties(trigger)
 
     contract_id = contract.get("id", "unknown")
     topic_name = properties.get("topic_name", f"fluid-{contract_id}-events")
@@ -400,7 +418,7 @@ def _plan_event_driven_execution(
             "project": project,
             "region": region,
             "service_name": service_name,
-            "image": properties.get("image", "gcr.io/fluid-forge/runner:latest"),
+            "image": _image(properties, service_name),
             "cpu": properties.get("cpu", "1"),
             "memory": properties.get("memory", "512Mi"),
             "concurrency": properties.get("concurrency", 1000),  # Higher for event processing
@@ -486,7 +504,7 @@ def _plan_manual_execution(
     Creates Cloud Run service that can be invoked manually or via API.
     """
     actions = []
-    properties = trigger.get("properties", {})
+    properties = _properties(trigger)
 
     contract_id = contract.get("id", "unknown")
     service_name = normalize_job_name(properties.get("service_name", f"fluid-{contract_id}"))
@@ -499,7 +517,7 @@ def _plan_manual_execution(
             "project": project,
             "region": region,
             "service_name": service_name,
-            "image": properties.get("image", "gcr.io/fluid-forge/runner:latest"),
+            "image": _image(properties, service_name),
             "cpu": properties.get("cpu", "2"),
             "memory": properties.get("memory", "1Gi"),
             "concurrency": properties.get("concurrency", 1),

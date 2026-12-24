@@ -31,7 +31,8 @@ contract schema (all pre-existing v0.7.x fields — nothing invented):
   text column with a description and no sensitive signal is labelled
   ``ai-embeddable: "true"`` (schema-valid ``column.labels``) and surfaced in
   the report so a vector output port knows which columns to embed. PII text
-  is deliberately excluded — you don't embed someone's email.
+  is deliberately excluded — you don't embed someone's email — and so is a
+  column that a restriction or a masking rule names.
 * **Description completeness** — embedding quality is a direct function of
   description quality (column name + description + values is the standard
   column-embedding input). Ports / columns lacking a description are
@@ -58,9 +59,10 @@ import logging
 import os
 import re
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from fluid_build.copilot.pii import classify_contract_schemas
+from fluid_build.policy.column_selection import ColumnSelectionError, restricted_columns
 
 LOG = logging.getLogger("fluid.copilot.ai_ready")
 
@@ -279,12 +281,24 @@ def _looks_like_identifier(col: Dict[str, Any]) -> bool:
     return bool(_ID_NAME_RE.search(str(col.get("name") or "").strip().lower()))
 
 
+def _never_embedded(expose: Dict[str, Any], schema: List[Dict[str, Any]]) -> Set[str]:
+    """The columns, in one case, that a restriction or a masking rule names. All of them when a
+    rule's columns cannot be told."""
+    try:
+        names = set(restricted_columns(expose))
+    except ColumnSelectionError as exc:
+        LOG.debug("ai_ready: no column is labelled for embedding: %s", exc)
+        names = {str(col.get("name") or "").strip() for col in schema if isinstance(col, dict)}
+    return {name.strip().casefold() for name in names}
+
+
 def _annotate_embeddable(
     expose_id: str,
     schema: List[Dict[str, Any]],
     report: AiReadyReport,
+    withheld: Set[str],
 ) -> None:
-    """Label embedding-friendly text columns and record them in the report."""
+    """Label embedding-friendly text columns, except ``withheld``, and record them in the report."""
     for col in schema:
         if not isinstance(col, dict):
             continue
@@ -296,6 +310,8 @@ def _annotate_embeddable(
             continue
         if _column_sensitivity(col) in _SENSITIVE_LEVELS:
             # Never embed PII / PHI / restricted free text.
+            continue
+        if name.casefold() in withheld:
             continue
         if _looks_like_identifier(col):
             # IDs / keys carry no semantic text worth embedding.
@@ -390,8 +406,10 @@ def enforce_ai_ready(
         schema = _schema_of(expose)
 
         sensitive = _expose_is_sensitive(expose)
+        # Before the policy is filled in, which replaces one that cannot be read.
+        withheld = _never_embedded(expose, schema)
         _enforce_agent_policy(expose, sensitive=sensitive, allowed_models=report.allowed_models)
-        _annotate_embeddable(expose_id, schema, report)
+        _annotate_embeddable(expose_id, schema, report, withheld)
         _scan_descriptions(expose_id, expose, schema, report)
 
         report.exposes_annotated.append(expose_id)

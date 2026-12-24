@@ -203,14 +203,17 @@ def test_generate_vector_keeps_the_error_whole(tmp_path, capsys):
     assert "exposes[0].binding.location.bucket" in shown and "Export S3_BUCKET" in shown
 
 
+@pytest.mark.parametrize("held_back", [None, "the-value-itself"])
 def test_verify_makes_an_unset_variable_that_exposes_result_and_checks_the_rest(
-    tmp_path, capsys, monkeypatch
+    tmp_path, capsys, monkeypatch, held_back
 ):
-    """One expose naming an unset variable does not end the run, lose the other exposes' results
-    or the --out report."""
+    """One expose naming an unset variable, or a credential-shaped one whether it is set or not,
+    does not end the run, lose the other exposes' results or the --out report."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "data.csv").write_text("id,name\n1,a\n", encoding="utf-8")
-    monkeypatch.delenv("DATA_KEY_DIR", raising=False)
+    monkeypatch.delenv("DATA_API_KEY", raising=False)
+    if held_back:
+        monkeypatch.setenv("DATA_API_KEY", held_back)
     monkeypatch.delenv("OUTDIR", raising=False)
     schema = {"schema": [{"name": "id", "type": "integer", "required": True}]}
     doc = {
@@ -225,7 +228,7 @@ def test_verify_makes_an_unset_variable_that_exposes_result_and_checks_the_rest(
             }
             for expose_id, path in (
                 ("unset_one", "{{ env.DIR }}/x.csv"),
-                ("credential_shaped", "{{ env.DATA_KEY_DIR }}/x.csv"),
+                ("credential_shaped", "{{ env.DATA_API_KEY }}/x.csv"),
                 ("fine_one", "data.csv"),
             )
         ]
@@ -249,8 +252,9 @@ def test_verify_makes_an_unset_variable_that_exposes_result_and_checks_the_rest(
 
     assert rc == 1
     assert all(name in shown for name in ("unset_one", "credential_shaped", "legacy", "fine_one"))
-    assert "DIR" in shown and "DATA_KEY_DIR" in shown and "OUTDIR" in shown
+    assert "DIR" in shown and "DATA_API_KEY" in shown and "OUTDIR" in shown
     assert report.exists()
+    assert "the-value-itself" not in shown + report.read_text()
     results = json.loads(report.read_text())["results"]
     assert set(results) == {"unset_one", "credential_shaped", "legacy", "fine_one"}
     assert results["fine_one"].get("status") != "error"
@@ -298,9 +302,14 @@ def test_validate_says_nothing_when_the_variable_is_set(tmp_path, capsys, monkey
     assert rc == 0 and "env.S3_BUCKET" not in shown
 
 
-def test_validate_does_not_ask_for_a_credential_shaped_variable(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("value", [None, "the-value-itself"])
+def test_validate_says_that_plan_and_apply_refuse_a_credential_shaped_variable_in_a_location(
+    tmp_path, capsys, monkeypatch, value
+):
     """Policy refuses to render one, so a missing value is not what is wrong with it."""
     monkeypatch.delenv("WAREHOUSE_PASSWORD", raising=False)
+    if value:
+        monkeypatch.setenv("WAREHOUSE_PASSWORD", value)
     path = _contract(
         tmp_path,
         {
@@ -309,5 +318,21 @@ def test_validate_does_not_ask_for_a_credential_shaped_variable(tmp_path, capsys
             "location": {"bucket": "b", "path": "{{ env.WAREHOUSE_PASSWORD }}/x"},
         },
     )
+    rc, shown = _run(["validate", str(path), "--strict"], capsys)
+    flat = " ".join(shown.split())
+    assert rc == 1 and "WAREHOUSE_PASSWORD }} at exposes[0].binding.location.path" in flat, shown
+    assert "refuse a contract that needs one in a name or a location" in flat, shown
+    assert "unset or empty" not in flat and "the-value-itself" not in shown
+    assert _run(["validate", str(path)], capsys)[0] == 0
+
+
+def test_validate_says_nothing_of_a_credential_shaped_variable_in_a_text(tmp_path, capsys):
+    path = _contract(
+        tmp_path,
+        {"platform": "aws", "format": "parquet", "location": {"bucket": "b", "path": "x/"}},
+    )
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc["exposes"][0]["description"] = "Loaded with {{ env.WAREHOUSE_PASSWORD }}"
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
     rc, shown = _run(["validate", str(path), "--strict"], capsys)
     assert rc == 0 and "WAREHOUSE_PASSWORD" not in shown

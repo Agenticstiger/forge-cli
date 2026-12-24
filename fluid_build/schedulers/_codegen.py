@@ -57,6 +57,17 @@ def setting(config: Dict[str, Any], key: str, default: str) -> str:
     return str(config.get(key) or default)
 
 
+def gcp_project(config: Dict[str, Any]) -> str:
+    """The project the generated file runs in, or a refusal: none is made up."""
+    if not config.get("project"):
+        raise ValueError(
+            "the GCP project is not set, and the contract's exposes do not agree on one. Set "
+            "GOOGLE_CLOUD_PROJECT to the project that the generated file runs in; the renderer "
+            "does not invent one."
+        )
+    return str(config["project"])
+
+
 def own_name(contract_id: str, reserved: Iterable[str], derived_suffix: str, label: str) -> str:
     """The name of the function a generated file defines for the contract itself.
 

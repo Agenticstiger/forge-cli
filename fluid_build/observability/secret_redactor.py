@@ -44,8 +44,18 @@ import re
 import threading
 import traceback
 from bisect import bisect_left
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+
+from fluid_build.observability.spoken_names import (
+    give_spoken_names_back,
+    join_spoken_names,
+    names_an_argument,
+)
+from fluid_build.observability.sql_credentials import mask_sql_credentials, sets_an_argument
 
 if TYPE_CHECKING:
     from fluid_build.observability._terminal_text import Reading
@@ -1018,6 +1028,12 @@ def register_secret(value: Any, *, credential_key: bool = False) -> bool:
         return False
     global _known_secrets
     with _registry_lock:
+        call = _call_of_this_code()
+        if call is not None and call is not _call:
+            _remember_for_the_host({secret})  # a worker that outlived its call
+            return True
+        if call is None and _call is not None:
+            _call.of_the_host.add(secret)
         if secret in _known_secret_set:
             return True
         if len(_known_secret_set) >= _MAX_REGISTERED_SECRETS:
@@ -1037,6 +1053,100 @@ def register_secret(value: Any, *, credential_key: bool = False) -> bool:
         )
         return False
     return True
+
+
+@dataclass(eq=False)
+class _Call:
+    """One call that a host runs for one of its callers."""
+
+    #: The threads that ran when the call began.
+    others: frozenset[threading.Thread]
+    #: What the host registered meanwhile.
+    of_the_host: set[str] = field(default_factory=set)
+
+
+#: The call that runs now. Calls do not overlap (``engine._STAGE_LOCK``).
+_call: _Call | None = None
+#: The call this code belongs to, also when that has ended. A task and ``asyncio.to_thread`` copy
+#: it; a thread started by hand does not (:func:`_call_of_this_code`).
+_CALL: ContextVar[_Call | None] = ContextVar("fluid_secrets_of_one_call", default=None)
+#: Whether this code masks a log record that only the host reads.
+_MASKS_A_RECORD: ContextVar[bool] = ContextVar("fluid_masks_a_record", default=False)
+#: What earlier calls registered, the oldest first: known to the host's own log lines, which may
+#: be written or formatted later, and to nothing else.
+_past_secrets: tuple[str, ...] = ()
+_MAX_PAST_SECRETS = 64
+#: ``(_known_secrets, _past_secrets, both)`` of the last look.
+_host_view: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]] = ((), (), ())
+
+
+def _call_of_this_code() -> _Call | None:
+    """The call that this code runs for, or ``None`` for the host's own."""
+    mark = _CALL.get()
+    if mark is not None:
+        return mark
+    # No mark: a thread that ran before the call is the host's, a new one a worker of the stage.
+    call = _call  # read once: it may end meanwhile
+    return call if call is not None and threading.current_thread() not in call.others else None
+
+
+def _visible_secrets() -> tuple[str, ...]:
+    """What masks a text here, longest first: what the host knows, and what a running call
+    registered. A log record of the host is masked for what earlier calls registered as well
+    (:class:`SecretRedactingFilter`), and no other text is, since a caller may get it."""
+    global _host_view
+    known, past = _known_secrets, _past_secrets
+    if not past or not _MASKS_A_RECORD.get():
+        return known
+    call = _call
+    if call is not None and _call_of_this_code() is call:
+        return known  # not so for code that outlived its call
+    view = _host_view
+    if view[0] is not known or view[1] is not past:
+        both = tuple(sorted({*known, *past}, key=lambda s: (-len(s), s)))
+        view = _host_view = (known, past, both)
+    return view[2]
+
+
+def _remember_for_the_host(secrets: set[str]) -> None:
+    """Under ``_registry_lock``."""
+    global _past_secrets
+    kept = dict.fromkeys(s for s in _past_secrets if s not in secrets)
+    _past_secrets = (*kept, *sorted(secrets))[-max(_MAX_PAST_SECRETS, len(secrets)) :]
+
+
+@contextmanager
+def secrets_of_one_call() -> Iterator[None]:
+    """Give the registry back at the end as the call found it, so that what one caller's call
+    learned does not reach the next one.
+
+    What the host registers meanwhile stays, and the host's own log lines stay masked for the
+    call's secrets too (:data:`_past_secrets`). Mask what the caller gets before this ends:
+    afterwards another call may run, and mask it with its own secrets.
+    """
+    global _call, _known_secrets
+    with _registry_lock:
+        secrets, warned, outer = set(_known_secret_set), set(_warned), _call
+        call = _call = _Call(frozenset(threading.enumerate()))
+    mark = _CALL.set(call)
+    try:
+        yield
+    finally:
+        with _registry_lock:
+            _call = outer
+            if outer is not None:
+                outer.of_the_host |= call.of_the_host
+            kept = secrets | call.of_the_host
+            _remember_for_the_host(_known_secret_set - kept)
+            _known_secret_set.clear()
+            _known_secret_set.update(kept)
+            _known_secrets = tuple(sorted(kept, key=lambda s: (-len(s), s)))
+            _warned.clear()
+            _warned.update(warned)
+        # Last: a coroutine of a loop that was closed is ended in another context, where the mark
+        # cannot be taken back, and nothing after this would run.
+        with suppress(ValueError):
+            _CALL.reset(mark)
 
 
 def register_secrets(values: Iterable[Any], *, credential_key: bool = False) -> int:
@@ -1193,10 +1303,10 @@ def _warn_short_environ_value(name: str) -> None:
 
 def forget_known_secrets() -> None:
     """Drop every registered secret. For tests and long-lived-process teardown."""
-    global _known_secrets
+    global _known_secrets, _past_secrets
     with _registry_lock:
         _known_secret_set.clear()
-        _known_secrets = ()
+        _known_secrets = _past_secrets = ()
         _warned.clear()
 
 
@@ -1235,7 +1345,7 @@ def redact_known_values(
         return text
     # Read once: each reading of the text needs every value.
     held = tuple(extra) if extra else ()
-    if not held and not _known_secrets:
+    if not held and not _visible_secrets():
         return text
     if not _holds_terminal_sequence(text):
         return _redact_known_values(
@@ -1274,7 +1384,7 @@ def _redact_known_values(
     text: str, *, placeholder: str, extra: tuple[str, ...], short_values: bool = True
 ) -> str:
     """:func:`redact_known_values` on one reading of the text."""
-    candidates: tuple[str, ...] = _known_secrets
+    candidates: tuple[str, ...] = _visible_secrets()
     passed: frozenset[str] = frozenset()
     if extra:
         # What a caller passes it holds as a credential, so a short one counts too.
@@ -1783,6 +1893,11 @@ def _redact_secret_text(
         if known_values
         else text
     )
+    # A name written with a space (``bearer token: ...``, ``API key: ...``) is one word for the rules
+    # below, before the first of them takes the word after ``bearer`` for the value.
+    redacted, spoken = join_spoken_names(redacted, mark)
+    # The same as SQL writes it, with neither ``:`` nor ``=`` (``PASSWORD '...'``).
+    redacted = mask_sql_credentials(redacted, mark)
     redacted = _BEARER_RE.sub(lambda m: m.group(1) + mark, redacted)
     redacted = _BASIC_AUTH_RE.sub(lambda m: m.group(1) + mark, redacted)
     redacted = _BASIC_CREDENTIAL_RE.sub(lambda m: _mask_basic_credential(m, mark), redacted)
@@ -1831,7 +1946,7 @@ def _redact_secret_text(
     redacted = _CONNECTION_STRING_FIRST_SECRET_RE.sub(lambda m: _mask_value(m, mark), redacted)
     if extras is not None:
         redacted = extras(redacted, mark)
-    redacted = mask_assigned_tails(redacted, mark)
+    redacted = give_spoken_names_back(mask_assigned_tails(redacted, mark), spoken)
     return redacted if mark == placeholder else redacted.replace(mark, placeholder)
 
 
@@ -1994,6 +2109,59 @@ def is_sensitive_key_name(name: str) -> bool:
     return _is_sensitive_key(name) or str(name).lower().replace("-", "_").startswith(
         _OPERATOR_SECRET_PREFIXES
     )
+
+
+#: Words that only contain a credential's name, and are none: ``authorized_by``, ``tokenizer``,
+#: ``secretary``. What judges a name by its words leaves them out first. A word stands here only when
+#: every reader may pass over it; each names its own further ones.
+ORDINARY_WORDS = frozenset(
+    {"author", "authors", "authored", "authority", "authorities", "authorized", "authorised"}
+    | {"tokenizer", "tokenizers", "tokenize", "tokenized", "secretary", "secretaries"}
+)
+#: Variables that hold a credential, or a whole file of them, under a name no other rule knows.
+_CREDENTIAL_VARIABLES = frozenset(
+    {
+        "COSIGN_PKCS11_PIN",
+        "GCLOUD_KEYFILE_JSON",
+        "GCP_SERVICE_ACCOUNT_JSON",
+        "GOOGLE_CLOUD_KEYFILE_JSON",
+        "GOOGLE_SERVICE_ACCOUNT_JSON",
+        "IDENTITY_HEADER",
+        "SNOWFLAKE_CONNECTIONS",
+        "SNOWFLAKE_PASSCODE",
+    }
+)
+#: The word before ``_KEY`` that says a variable holds no secret: the id of a KMS key, the public
+#: half of a pair, a column. Not ``PRIMARY``: ``AZURE_PRIMARY_KEY`` is a storage account's secret.
+_HARMLESS_KEY_WORDS = frozenset({"KMS", "PARTITION", "PUBLIC", "SORT"})
+
+
+def is_credential_variable_name(name: str) -> bool:
+    """Public predicate: True when the environment VARIABLE ``name`` looks like it holds a
+    credential, so a contract's ``{{ env.NAME }}`` is not filled in with its value.
+
+    Wider than :func:`is_sensitive_key_name`, which also judges the key of a mapping, where
+    ``partition_key`` and ``primary_key`` are ordinary names. A variable is judged before
+    anyone sees its value, so the suffixes the dotenv policy reads as a credential
+    (``credentials/protected_env.py::CREDENTIAL_NAME_SUFFIXES``: ``_KEY``, ``_PWD`` ...) count
+    here too, and so do the variables in ``_CREDENTIAL_VARIABLES``. Whether the
+    VALUE under a key of a document is a secret is a third question
+    (``util/masked_values.py::_is_credential_key``), which leaves out ``secret_name`` and
+    ``token_url``. ``tests/test_credential_variable_names.py`` holds the answers side by side.
+    """
+    from fluid_build.credentials.protected_env import CREDENTIAL_NAME_SUFFIXES
+
+    # Every separator reads as ``_`` (``DB.KEY``), and a letter as its capital, as Windows looks
+    # a variable up.
+    plain = re.sub(r"[^A-Z0-9]", "_", _INVISIBLE_RE.sub("", str(name)).upper())
+    if is_sensitive_key_name(name) or is_sensitive_key_name(plain):
+        return True
+    if plain in _CREDENTIAL_VARIABLES:
+        return True
+    if not plain.endswith(CREDENTIAL_NAME_SUFFIXES):
+        return False
+    words = plain.split("_")
+    return not (words[-1] == "KEY" and words[-2] in _HARMLESS_KEY_WORDS)
 
 
 def is_password_entry(key: Any, value: Any) -> bool:
@@ -2296,7 +2464,8 @@ def _mask_rendered_message(record: logging.LogRecord) -> None:
     A sequence can join a key to a value across the template and its arguments
     (``"%spassword=%s"`` with a colour first, or a ``%s`` inside the template's own
     ``\\x1b[%sm``), so the rendered message is redacted too, and replaces the template and
-    its arguments only when that masked something. A record that cannot render is left as
+    its arguments only when that masked something. So can a name of several words, and SQL
+    (``API key: [%s]``, ``PASSWORD '%s'``). A record that cannot render is left as
     it is: the handler reports that, as it always did.
     """
     try:
@@ -2353,7 +2522,19 @@ class SecretRedactingFilter(logging.Filter):
     args are left intact for unrelated fields to keep observability signal.
     """
 
+    #: Whether only the host reads what this filter lets through. The one that captures a call's
+    #: records for its caller sets it to ``False``.
+    for_the_host = True
+
     def filter(self, record: logging.LogRecord) -> bool:
+        """Mask ``record`` in place, for the host with the secrets of earlier calls too."""
+        mark = _MASKS_A_RECORD.set(self.for_the_host)
+        try:
+            return self._mask(record)
+        finally:
+            _MASKS_A_RECORD.reset(mark)
+
+    def _mask(self, record: logging.LogRecord) -> bool:
         if hasattr(record, "args") and record.args:
             msg = record.msg if isinstance(record.msg, str) else ""
             positional_hits, named_hits = _scan_sensitive_placeholders(msg, record.args)
@@ -2363,9 +2544,14 @@ class SecretRedactingFilter(logging.Filter):
                 record.args = _redact_positional_args(record.args, positional_hits)
             else:
                 record.args = redact_value(record.args)
+            # A name of several words, or SQL, tells its value only as a whole text.
+            if isinstance(record.msg, str) and (
+                names_an_argument(record.msg) or sets_an_argument(record.msg)
+            ):
+                _mask_rendered_message(record)
             # The template is text too: a registered value or a ``key=value`` pair written
             # into it is masked, and the placeholders of the arguments are kept.
-            if isinstance(record.msg, str):
+            if isinstance(record.msg, str) and record.args:
                 record.msg = _mask_template(record.msg)
             if _holds_terminal_control(record.msg, record.args):
                 _mask_rendered_message(record)

@@ -219,6 +219,7 @@ from ..principals import (
     resolve_principal,
 )
 from ..provider_match import canonical_cloud, is_cloud
+from ..published_texts import all_label_refusals, label_refusals, published_texts
 from ..versions import required_providers
 from . import databricks_alerts as _alerts
 from . import databricks_metrics as _metric_views
@@ -1425,6 +1426,7 @@ def _compile(
 ) -> _Compiled:
     """The whole module for ``contract``, and every refusal, in one pass (``key_lookup``:
     :func:`_rebuild_scripts`)."""
+    contract = published_texts(contract)
     compiled = _Compiled()
     refusals = compiled.refusals
     _refuse_build_hosts(contract, refusals)
@@ -1439,6 +1441,10 @@ def _compile(
     )
     if not exposures and not job_builds:
         return compiled
+    # A job carries the contract's labels too, so they are checked with no expose bound here.
+    # ``fluid validate`` reads it before a variable is filled in, and warns of a placeholder.
+    of_labels = label_refusals if validating else all_label_refusals
+    refusals.extend(of_labels(contract, "databricks", bound=True))
     if _set(contract.get("packaging")):
         refusals.append(_packaging_refusal("the contract"))
 

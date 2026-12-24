@@ -171,7 +171,9 @@ builds:
   platform to the local engine.
 
 `{{ env.X }}` placeholders are resolved before any engine sees the SQL, for
-both apply inputs (a `.fluid.yaml` path and a `plan.json`).
+both apply inputs (a `.fluid.yaml` path and a `plan.json`). SQL that names a
+variable that looks like a credential (`{{ env.X_TOKEN }}`, `_PASSWORD`, `_KEY`
+and the like) is refused before it runs.
 
 ### What a DuckDB embedded-SQL build reads, and where it lands
 

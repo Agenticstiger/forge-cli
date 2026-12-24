@@ -79,7 +79,8 @@ def _build_scan_location(platform: str, metadata: Dict[str, Any]) -> Dict[str, A
     target_kind = _scan_target_kind(metadata, platform)
     if platform == "gcp":
         return {
-            "project": metadata.get("target_database", "my-project"),
+            # The user's own setting when the scan names no project: never one made up here.
+            "project": metadata.get("target_database") or "{{ env.GOOGLE_CLOUD_PROJECT }}",
             "dataset": metadata.get("target_schema", "analytics"),
             "table": metadata.get("target_table", "output"),
         }

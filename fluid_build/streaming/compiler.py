@@ -228,6 +228,16 @@ def managed_config(build: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return cfg
 
 
+def client_region(cfg: Mapping[str, Any], binding_region: Any = None) -> Any:
+    """The region a managed job gives its S3 and catalog clients: its own
+    ``catalogProperties.client.region``, before the region of the binding it writes.
+
+    The sovereignty checks read it here too (``policy.sovereignty.client_regions``)."""
+    given = cfg.get("catalogProperties")
+    own = given.get("client.region") if isinstance(given, Mapping) else None
+    return own or binding_region
+
+
 def managed_lane_enabled(contract: Mapping[str, Any]) -> bool:
     """Whether the contract declares a bundled schema that has the managed lane.
 
@@ -529,8 +539,9 @@ def _build_neutral(
     }
     if resolved.io_impl:
         catalog_options["io-impl"] = resolved.io_impl
-    if resolved.region:
-        catalog_options.setdefault("client.region", resolved.region)
+    region = client_region(cfg, resolved.region)
+    if region:
+        catalog_options["client.region"] = region
     # Iceberg's REST client replaces any catalog property that starts with env: by
     # that variable from the pod (RESTSessionCatalog.initialize ->
     # EnvironmentUtil.resolveAll), so contract text here could have the pod send any

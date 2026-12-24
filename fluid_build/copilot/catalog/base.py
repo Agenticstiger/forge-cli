@@ -132,8 +132,9 @@ class CatalogAdapter(ABC):
 
     **The canonical construction path is** :meth:`from_resolver`. It
     routes through :class:`CredentialResolver` so the adapter never
-    sees raw secrets — credentials are pulled from inline → keyring
-    → ``~/.fluid/sources.yaml`` → env vars in priority order::
+    sees raw secrets — credentials are pulled from an inline block, from
+    the source that ``credential_id`` names (keyring and
+    ``~/.fluid/sources.yaml``), or, without a name, from env vars::
 
         adapter = SnowflakeCatalogAdapter.from_resolver(
             resolver,

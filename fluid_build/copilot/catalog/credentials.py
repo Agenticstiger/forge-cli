@@ -19,12 +19,13 @@ Adapter says "I need SnowflakeCredentials"
    ↓
 CredentialResolver tries (in order):
    1. Per-call inline credentials       (MCP ``credentials.inline`` arg)
-   2. Per-call by reference             (``credentials.credential_id`` → keyring lookup)
-   3. OS keyring entry                  (named ``fluid_source_<name>``)
-   4. ~/.fluid/sources.yaml entry       (chmod 600)
-   5. Environment variables             (SNOWFLAKE_*, DATABRICKS_*, …)
-   6. Cloud metadata service / ADC      (only when --allow-metadata-service)
-   7. Fail closed with actionable error
+   2. A source named by the caller      (``credentials.credential_id``): its secrets from the
+                                        OS keyring, its settings from ~/.fluid/sources.yaml.
+                                        A name that is not saved is an error
+   Without a name:
+   3. Environment variables             (SNOWFLAKE_*, DATABRICKS_*, …)
+   4. Cloud metadata service / ADC      (only when --allow-metadata-service)
+   5. Fail closed with actionable error
 ```
 
 Each step returns a typed credentials object (or raises). Adapters
@@ -101,7 +102,7 @@ PLAINTEXT_SOURCE_SECRETS_ENV = "FLUID_ALLOW_PLAINTEXT_SOURCE_SECRETS"
 
 
 class CredentialNotFoundError(CatalogConfigError):
-    """No credentials found for the requested source.
+    """No credentials found for the requested source, or none that can be used as saved.
 
     Carries actionable suggestions naming the exact ``fluid ai
     setup --source NAME`` command or the env-var pattern the
@@ -177,6 +178,10 @@ class SourceCredentials(BaseModel):
     own material (see :func:`pin_to_own_material`). Not being a field, no key in
     a credential block, inline or saved, can set or clear it.
     """
+
+    # A validation error names the field, not the block: it holds the source's secrets as text.
+    # The models that add their own ``model_config`` inherit this.
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     _own_material_only: bool = PrivateAttr(default=False)
 
@@ -284,7 +289,7 @@ class SnowflakeCredentials(SourceCredentials):
         if self.auth_method == "password":
             if self.password is None:
                 raise CredentialNotFoundError(
-                    message=f"Snowflake source for user {self.user!r} declares auth_method='password' but no password set.",
+                    message="The Snowflake source declares auth_method='password' but no password set.",
                     suggestions=[
                         "Run: fluid ai setup --source snowflake --name <credential-id> (re-prompts for password)",
                         "Or set SNOWFLAKE_PASSWORD env var.",
@@ -408,8 +413,8 @@ class DataplexCredentials(SourceCredentials):
 class GlueCredentials(SourceCredentials):
     """AWS Glue Data Catalog source credentials.
 
-    Recommended ``auth_method`` is ``iam_role`` (assume-role via STS,
-    no static credentials at rest). ``instance_profile`` is the
+    Recommended ``auth_method`` is ``iam_role`` (a named profile, which
+    may assume a role; no static credentials at rest). ``instance_profile`` is the
     federated path for code running on EC2 / Lambda. Static
     ``iam_key`` is legacy.
 
@@ -431,11 +436,22 @@ class GlueCredentials(SourceCredentials):
     def to_connection_kwargs(self) -> Dict[str, Any]:
         """Translate to ``boto3.session.Session(**)`` kwargs.
 
-        Note: boto3 ``Session`` doesn't take ``role_arn`` directly;
-        for ``iam_role`` we return profile-name and let the adapter
-        do the STS assume-role step. This keeps the credentials
-        model focused on identity, not the SDK's plumbing.
+        A ``role_arn`` is refused, as nothing here assumes it: a named
+        profile with ``role_arn`` and ``source_profile`` does, in boto3.
         """
+        if (self.role_arn or "").strip():
+            raise CredentialNotFoundError(
+                message=(
+                    "This Glue source names a role_arn, and forge-cli does not assume roles "
+                    "itself, so the catalog would be read with another identity."
+                ),
+                suggestions=[
+                    "Add a profile with role_arn and source_profile to ~/.aws/config, and save "
+                    "the source with that profile_name and no role_arn: boto3 assumes the role. "
+                    "On an instance, credential_source takes the place of source_profile.",
+                    "Run: fluid ai setup --source glue --name <credential-id>",
+                ],
+            )
         kw: Dict[str, Any] = {"region_name": self.region}
         if self.auth_method == "iam_key":
             if self.access_key_id is None or self.secret_access_key is None:
@@ -467,8 +483,9 @@ class GlueCredentials(SourceCredentials):
 class DataHubCredentials(SourceCredentials):
     """DataHub source credentials.
 
-    Recommended ``auth_method`` is ``oauth`` (rotation-friendly).
-    PAT is acceptable. ``none`` is allowed for self-hosted dev
+    Recommended ``auth_method`` is ``pat``. ``oauth`` (a client id and
+    secret) is refused when it is used: DataHub names no endpoint to
+    exchange them at. ``none`` is allowed for self-hosted dev
     instances without auth — the adapter will warn-on-construction
     so operators know they're in dev-mode.
 
@@ -497,15 +514,19 @@ class DataHubCredentials(SourceCredentials):
                 )
             kw["token"] = self.token.get_secret_value()
         elif self.auth_method == "oauth":
-            if not self.oauth_client_id or self.oauth_client_secret is None:
-                raise CredentialNotFoundError(
-                    message="DataHub auth_method='oauth' requires oauth_client_id + oauth_client_secret.",
-                    suggestions=[
-                        "Configure an OAuth client in your IDP (Okta / Azure AD / Auth0).",
-                    ],
-                )
-            kw["oauth_client_id"] = self.oauth_client_id
-            kw["oauth_client_secret"] = self.oauth_client_secret.get_secret_value()
+            raise CredentialNotFoundError(
+                message=(
+                    "DataHub auth_method='oauth' is not supported: forge-cli does not exchange a "
+                    "client id and secret for a token, so DataHub would be read without them."
+                ),
+                suggestions=[
+                    "Save the source with auth_method 'pat' and a DataHub access token, or a "
+                    "token your identity provider issued (these often expire soon).",
+                    "Run: fluid ai setup --source datahub --name <credential-id>",
+                    "With environment variables, set DATAHUB_GMS_TOKEN and unset "
+                    "DATAHUB_OAUTH_CLIENT_ID and DATAHUB_OAUTH_CLIENT_SECRET.",
+                ],
+            )
         # none: no kwargs — dev-mode path; adapter logs a warning.
         return kw
 
@@ -640,7 +661,8 @@ _NAMED_HTTP_ENDPOINT = (DataHubCredentials, UnityCredentials)
 # What a caller can send inline that is its own credential, per type.
 _INLINE_FORMS: Dict[Type[BaseModel], str] = {
     GlueCredentials: (
-        "auth_method 'iam_key' with access_key_id and secret_access_key, and no profile_name"
+        "auth_method 'iam_key' with access_key_id and secret_access_key, and no "
+        "profile_name or role_arn"
     ),
     UnityCredentials: (
         "auth_method 'pat' with token, or 'oauth_m2m' with oauth_client_id and "
@@ -713,7 +735,7 @@ def host_identity_reason(credentials: BaseModel) -> Optional[str]:
     * An ``auth_method`` that takes the SDK's default chain or a login on this
       host: Glue ``iam_role``, ``instance_profile``, ``sso`` or a named
       ``profile_name`` (read from ``~/.aws``, and a profile wins over keys;
-      ``role_arn`` is no material, the adapter never assumes it);
+      ``role_arn`` is no material, and is refused when it is used);
       BigQuery / Dataplex ``adc`` and ``oidc``; Unity ``azure_ad`` (this host's
       ``az login``) and ``google_id`` (this host's Google ADC); Snowflake
       ``sso`` (this host's browser session); DataHub ``none``, and ``oauth``,
@@ -850,8 +872,8 @@ def _auth_method_reason(credentials: BaseModel) -> Optional[str]:
                 return _NO_OWN_MATERIAL
             return (
                 "uses auth_method 'oauth', whose client id and secret this adapter "
-                "does not send; the DataHub SDK falls back to this host's "
-                "DATAHUB_SYSTEM_CLIENT_ID / DATAHUB_SYSTEM_CLIENT_SECRET"
+                "does not send, so it is refused whatever the server allows; send a "
+                "token with auth_method 'pat'"
             )
         if credentials.auth_method == "none":
             return (
@@ -862,6 +884,30 @@ def _auth_method_reason(credentials: BaseModel) -> Optional[str]:
     if isinstance(credentials, DataMeshManagerCredentials):
         return None if _has_material(credentials.api_key) else _NO_OWN_MATERIAL
     return "is a credential type this server does not classify"
+
+
+#: What the DataHub SDK signs in with when it is given no token.
+_DATAHUB_SYSTEM_LOGIN = ("DATAHUB_SYSTEM_CLIENT_ID", "DATAHUB_SYSTEM_CLIENT_SECRET")
+
+
+def _refuse_host_login(credentials: BaseModel, credential_id: str) -> None:
+    """Refuse a saved DataHub source without a login on a host whose environment holds one: the
+    SDK would sign in with it."""
+    if not isinstance(credentials, DataHubCredentials) or credentials.auth_method != "none":
+        return
+    if all(name in os.environ for name in _DATAHUB_SYSTEM_LOGIN):
+        names = " and ".join(_DATAHUB_SYSTEM_LOGIN)
+        raise CredentialNotFoundError(
+            message=(
+                f"Source {credential_id!r} is saved with auth_method 'none', and the DataHub SDK "
+                f"would sign in with {names}, which are set in this environment."
+            ),
+            suggestions=[
+                f"Unset {names} where this runs, to read without a login. For fluid mcp serve "
+                "that is the environment of the server, which then has to be restarted.",
+                "Or save the source with an access token (auth_method 'pat').",
+            ],
+        )
 
 
 def selects_host_identity(credentials: BaseModel) -> bool:
@@ -964,6 +1010,28 @@ def _databricks_env_auth_type() -> str:
 # ---------------------------------------------------------------------
 
 
+_REPAIR_SOURCES = (
+    "Repair ~/.fluid/sources.yaml on the machine that runs this: it is a YAML file with a mapping "
+    "under sources, and the user that runs this must be able to read it."
+)
+
+
+def sources_file_is_unreadable(path: Path) -> bool:
+    """Whether the file of saved sources exists and holds no mapping of sources that can be read.
+    An empty file, or one without sources, is readable."""
+    if not path.exists():
+        return False
+    try:
+        import yaml
+
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - whatever stops the read is the answer
+        return True
+    if data is None:
+        return False
+    return not isinstance(data, Mapping) or not isinstance(data.get("sources") or {}, Mapping)
+
+
 class CredentialResolver:
     """Resolve typed source credentials by name.
 
@@ -1031,7 +1099,8 @@ class CredentialResolver:
             resolver must return.
         credential_id:
             Saved-source name. When provided, the resolver looks the
-            name up in the keyring + ``sources.yaml``.
+            name up in the keyring + ``sources.yaml``, and nowhere
+            else: a name that is not saved is an error.
         inline_credentials:
             Per-call literal credentials dict. Highest priority —
             used by tests and one-shot CLI invocations that pass
@@ -1052,14 +1121,21 @@ class CredentialResolver:
                 ) from exc
 
         # 2. By credential_id → keyring + sources.yaml merge.
-        if credential_id:
-            from_storage = self._from_storage(
-                credential_id=credential_id,
-                catalog_name=catalog_name,
-                credential_type=credential_type,
+        if credential_id is not None:
+            from_storage = (
+                self._from_storage(
+                    credential_id=credential_id,
+                    catalog_name=catalog_name,
+                    credential_type=credential_type,
+                )
+                if str(credential_id).strip()
+                else None
             )
-            if from_storage is not None:
-                return from_storage
+            if from_storage is None:
+                # The caller named the identity to use: another one is no answer.
+                raise self._no_saved_source_error(catalog_name, credential_id)
+            _refuse_host_login(from_storage, credential_id)
+            return from_storage
 
         # 3. Environment variables (catalog-specific, no credential_id needed).
         from_env = self._from_env(catalog_name, credential_type)
@@ -1234,7 +1310,11 @@ class CredentialResolver:
                     f"Stored credentials for source {credential_id!r} failed validation: {exc}"
                 ),
                 suggestions=[
-                    f"Run: fluid ai setup --source {credential_id} --rotate",
+                    (
+                        _REPAIR_SOURCES
+                        if sources_file_is_unreadable(self.sources_config_path)
+                        else f"Save it again: fluid ai setup --source {catalog_name} --name <name>"
+                    ),
                 ],
                 original_error=exc,
             ) from exc
@@ -1267,8 +1347,10 @@ class CredentialResolver:
             data = yaml.safe_load(self.sources_config_path.read_text(encoding="utf-8"))
         except Exception as exc:  # pragma: no cover — defensive
             _log.warning(
-                "fluid.copilot.catalog.credentials.sources_yaml_unreadable: %s",
-                exc,
+                # Not the error's own text: YAML quotes the line it stops at.
+                "fluid.copilot.catalog.credentials.sources_yaml_unreadable: %s%s",
+                type(exc).__name__,
+                f" at line {mark.line + 1}" if (mark := getattr(exc, "problem_mark", None)) else "",
             )
             return None
         if not isinstance(data, Mapping):
@@ -1310,7 +1392,7 @@ class CredentialResolver:
             raw = keyring.get_password(KEYRING_PREFIX, credential_id)
         except Exception as exc:  # pragma: no cover — keyring backends vary
             _log.debug(
-                "fluid.copilot.catalog.credentials.keyring_error: %s — %s",
+                "fluid.copilot.catalog.credentials.keyring_error: %r — %s",
                 credential_id,
                 exc,
             )
@@ -1321,9 +1403,8 @@ class CredentialResolver:
             decoded = json.loads(raw)
         except json.JSONDecodeError:
             _log.warning(
-                "fluid.copilot.catalog.credentials.keyring_corrupt: %s — "
-                "entry isn't valid JSON. Run fluid ai setup --source %s --rotate",
-                credential_id,
+                "fluid.copilot.catalog.credentials.keyring_corrupt: %r — "
+                "entry isn't valid JSON. Save the source again with fluid ai setup.",
                 credential_id,
             )
             return None
@@ -1525,6 +1606,30 @@ class CredentialResolver:
     # -----------------------------------------------------------------
     # Error construction
     # -----------------------------------------------------------------
+
+    def _no_saved_source_error(
+        self, catalog_name: str, credential_id: str
+    ) -> CredentialNotFoundError:
+        """The error for a ``credential_id`` that neither store holds. An MCP client may read
+        it, so the suggestions repeat no name, and the file's own path goes to the log."""
+        message = f"No saved source is named {credential_id!r}."
+        if sources_file_is_unreadable(self.sources_config_path):
+            _log.warning("The saved sources cannot be read: %s", self.sources_config_path)
+            return CredentialNotFoundError(
+                message=f"{message} ~/.fluid/sources.yaml cannot be read, so it may be saved there.",
+                suggestions=[_REPAIR_SOURCES],
+            )
+        return CredentialNotFoundError(
+            message=message,
+            suggestions=[
+                "Run: fluid ai status, to see the sources saved in ~/.fluid/sources.yaml. An MCP "
+                "server reads the file of the user it runs as.",
+                f"Or save it: fluid ai setup --source {catalog_name} --name <name>",
+                "To read with the environment variables or the cloud identity of this machine, "
+                "name no source on the command line, or save a source whose auth_method takes "
+                "them (such as adc or instance_profile).",
+            ],
+        )
 
     def _not_found_error(
         self,

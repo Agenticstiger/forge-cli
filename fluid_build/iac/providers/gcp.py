@@ -69,8 +69,9 @@ from ..packaging import (
     PackagingResolution,
     resolve_packaging,
 )
-from ..principals import gcp_grants, grant_key
+from ..principals import gcp_grants, grant_key, maps_to_nobody, principal_map
 from ..provider_match import is_cloud
+from ..published_texts import published_texts, refuse_labels
 from ..row_access import row_filters_for
 from ..versions import required_providers
 from . import gcp_governance as _gov
@@ -975,6 +976,45 @@ def refuse_unmapped_grant_scopes(contract: Mapping[str, Any], *, validating: boo
     )
 
 
+def refuse_conditional_grants(contract: Mapping[str, Any], *, validating: bool = False) -> None:
+    """Refuse an ``accessPolicy`` grant with ``conditions`` that covers an expose whose grants
+    this emitter writes: the IAM member would give the access without them. The Snowflake and
+    Databricks emitters refuse it too. A principal the expose's binding maps to ``[]`` is given
+    nothing there. ``validating`` is :func:`refuse_unmapped_grant_scopes`'s.
+    """
+    conditional = [grant for grant in normalize_access_grants(contract) if grant.conditional]
+    if not conditional or (validating and not _emits_here(contract)):
+        return
+    exposes = [
+        (expose_id_of(exposure), principal_map(binding))
+        for exposure, binding, _target in _granted_exposes(contract)
+    ]
+    problems: List[str] = []
+    for grant in conditional:
+        who = grant_key(grant)
+        covered = [
+            _expose_label(expose_id)
+            for expose_id, mapping in exposes
+            if grant.scope.covers(expose_id)
+            and not maps_to_nobody(who, mapping, fallback=grant.principal)
+        ]
+        if covered:
+            problems.append(
+                f"accessPolicy grant to {who!r} has conditions, which the GCP emitter does not "
+                f"write: on {', '.join(covered)} the access would hold without them."
+            )
+    if problems:
+        raise UnsupportedBindingError(
+            "gcp-grant-conditions-unmapped",
+            " ".join(problems),
+            (
+                "Remove conditions from the grant if the access may hold without them.",
+                "If it may not, remove the grant and give the access outside the contract, in a "
+                "way that holds the condition.",
+            ),
+        )
+
+
 def _shared_bucket_problem(
     grant: AccessGrant, container: _Container, siblings: Sequence[str]
 ) -> Optional[str]:
@@ -1351,6 +1391,7 @@ def _placeable_containers(
     """Refuse a grant that cannot be placed on the exposes it names (never write it on more),
     then the exposes that share each dataset and bucket."""
     refuse_unmapped_grant_scopes(contract)
+    refuse_conditional_grants(contract)
     refuse_shared_bucket_grants(contract)
     refuse_shared_table_grants(contract)
     return _exposes_by_container(contract, cid)
@@ -1395,6 +1436,8 @@ class GcpIacPlugin:
         runs the same check itself and reports it (``GcpProvider.validate_sovereignty``,
         what ``fluid plan --check-sovereignty`` reads).
         """
+        refuse_labels(contract, "gcp")
+        contract = published_texts(contract)
         resources: Dict[str, Dict[str, Any]] = {}
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
         # The cost-attribution key set (and the deprecated spellings GCP carried) comes from

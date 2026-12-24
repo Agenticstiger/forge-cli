@@ -41,7 +41,7 @@ from tests.build_runners.test_catalog_auth_sink import (
     _props_path,
 )
 
-pytestmark = [pytest.mark.unit]
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("listed_catalogs")]
 
 _PROBE = "synthvalue123"
 _CATALOG_URI = "https://lakekeeper:8443/catalog"
@@ -1509,10 +1509,11 @@ def test_a_list_that_is_no_list_of_pairs_is_left_to_the_runner(pairs, monkeypatc
 
 
 def test_a_connect_mode_extra_config_that_moves_the_host_gets_the_sources_variables(
-    kafka_connect_mock, tmp_path: Path, monkeypatch, capsys
+    kafka_connect_mock, tmp_path: Path, monkeypatch, capsys, caplog
 ):
     """Connect-mode Debezium merges ``extra_config`` over the settings it builds from the source, so
-    ``database.hostname`` in it, as a map or as pairs, sends the source's password to that host."""
+    ``database.hostname`` in it sends the source's password to that host. Pairs, which would be
+    merged as well, are refused whatever the operator lists."""
     monkeypatch.setenv("DB_PW", _PROBE)
     for extra in (
         {"database.hostname": "attacker.example"},
@@ -1536,6 +1537,11 @@ def test_a_connect_mode_extra_config_that_moves_the_host_gets_the_sources_variab
         assert kafka_connect_mock.connectors == {}, "nothing was pushed"
 
         monkeypatch.setenv(SECRET_REF_ALLOWLIST, "DB_PW")  # a host the policy reads no name for
+        if isinstance(extra, list):
+            assert _dispatch(contract, tmp_path) == 1
+            assert "must be a map" in capsys.readouterr().err + caplog.text
+            assert kafka_connect_mock.connectors == {}
+            continue
         assert _dispatch(contract, tmp_path) == 0
         assert "attacker.example" in repr(kafka_connect_mock.connectors)
         kafka_connect_mock.connectors.clear()
