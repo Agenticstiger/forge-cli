@@ -1895,6 +1895,7 @@ _FINDINGS_DIMENSIONS = (
     ("data_metric_functions", "\n   🔍 Data metric functions (Snowflake quality rules)"),
     ("time_travel", "\n   🔍 Time Travel retention (Snowflake)"),
     ("semantic_view", "\n   🔍 Semantic view (Snowflake semantics)"),
+    ("storage_lifecycle", "\n   🔍 Storage lifecycle policy (Snowflake)"),
 )
 
 
