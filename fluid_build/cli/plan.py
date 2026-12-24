@@ -1770,14 +1770,22 @@ def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger)
     builds_only = needs_build(parse_mode(getattr(args, "mode", None)))
 
     def provider_of(document: Dict[str, Any]) -> Optional[str]:
+        from ._mixed_providers import refuse_cloud_beside_local
+
         try:
+            if not builds_only:
+                refuse_cloud_beside_local(document, requested)
             return _resolve_provider(document, requested)
         except CLIError as exc:
             # A --provider that contradicts the contract, or none on a contract with two
-            # clouds, is apply's error as well; any other contract the provider cannot be told
-            # from goes to the native engine there. plan.json is for one mode, and apply
-            # refuses it in another.
-            if exc.event in ("generate_iac_provider_mismatch", "generate_iac_ambiguous_provider"):
+            # clouds, or a cloud beside local, is apply's error as well; any other contract the
+            # provider cannot be told from goes to the native engine there. plan.json is for one
+            # mode, and apply refuses it in another.
+            if exc.event in (
+                "generate_iac_provider_mismatch",
+                "generate_iac_ambiguous_provider",
+                "apply_mixed_providers",
+            ):
                 from ._apply_opentofu_engine import asks_for_the_provider
 
                 if asks_for_the_provider(exc, document, logger, builds_only=builds_only):

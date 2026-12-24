@@ -3505,7 +3505,8 @@ def asks_for_the_provider(
     """Whether ``exc``, raised by ``_resolve_provider``, stops ``fluid apply`` (and so its plan
     and dry run) because only ``--provider`` can answer it.
 
-    Always for a ``--provider`` that contradicts the contract. For a contract on several clouds
+    Always for a ``--provider`` that contradicts the contract, and for a cloud beside a local
+    expose (``cli/_mixed_providers.py``). For a contract on several clouds
     without one: when the native way, which takes such a contract, would hand it to a cloud that
     applies through OpenTofu only. That run ended with "native apply is retired", after a plan
     and a dry run that showed one of the clouds. ``builds_only`` is a build mode: there the
@@ -3516,7 +3517,7 @@ def asks_for_the_provider(
     from fluid_build.iac.provider_match import detect_clouds
 
     event = getattr(exc, "event", None)
-    if event == "generate_iac_provider_mismatch":
+    if event in ("generate_iac_provider_mismatch", "apply_mixed_providers"):
         return True
     if event != "generate_iac_ambiguous_provider" or builds_only:
         return False
@@ -3556,7 +3557,12 @@ def resolve_apply_engine(
 
     try:
         contract = _load_contract(args, logger, contract)
-        provider = _resolve_provider(contract, getattr(args, "provider", None) or "auto")
+        requested = getattr(args, "provider", None) or "auto"
+        if not builds_only:
+            from ._mixed_providers import refuse_cloud_beside_local
+
+            refuse_cloud_beside_local(contract, requested)
+        provider = _resolve_provider(contract, requested)
     except CLIError as exc:
         # A `--provider` that contradicts the contract's binding is an
         # operator error, not a classification failure. Falling through to
