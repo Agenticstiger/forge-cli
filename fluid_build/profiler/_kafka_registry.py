@@ -243,8 +243,8 @@ _ADDRESS = {
 }
 
 _NO_PROXY = (
-    "An https registry can't be read through a proxy yet: if one is set and the registry can be "
-    "reached without it, name the registry's IP address in NO_PROXY (its name has no effect there)"
+    "If a proxy is set and the registry can be reached without it, name the registry's host in "
+    "NO_PROXY"
 )
 
 #: What a code of the client means here; the code itself is always shown too.

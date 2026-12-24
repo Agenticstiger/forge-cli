@@ -24,6 +24,14 @@ The guarantees:
   validated IP even if DNS flips between check and connect. The
   hostname is preserved for SNI / certificate verification + Host
   header.
+* **Proxies of the environment, chosen by the host's name**: see
+  :mod:`fluid_build.util._proxy_choice`. For an https service at a
+  public address, reached through an http(s) proxy, the pinning above
+  does not hold: the proxy looks the name up itself, and what holds is
+  that the certificate has to fit the name. For any other address the
+  proxy is given the address, so the pinning holds.
+  Behind a proxy that opens TLS itself, that is the proxy's certificate,
+  and only the proxy's own check says which service was reached.
 * **No redirect follow by default** — ``follow_redirects=False``.
   Auth-bearing clients should not ride a redirect to an unaudited
   second hop. Recent precedent: curl CVE-2026-3783 (bearer leak via
@@ -56,6 +64,9 @@ LOG = logging.getLogger(__name__)
 DEFAULT_TIMEOUT = 30.0  # seconds
 MAX_REMOTE_BYTES = 10 * 1024 * 1024  # 10 MiB
 
+#: The request extension that holds the URL as it was before the address was put in.
+NAMED_URL = "fluid_build.named_url"
+
 
 class UnsafeURLError(ValueError):
     """Raised when a URL targets a non-public address or non-http(s) scheme."""
@@ -85,7 +96,14 @@ def resolve_and_validate(hostname: str, *, allow_private: bool = False) -> str:
     try:
         infos = socket.getaddrinfo(hostname, None)
     except socket.gaierror as exc:
-        raise UnsafeURLError(f"cannot resolve hostname {hostname!r}") from exc
+        from urllib.request import getproxies  # not at the top: it loads much
+
+        hint = (
+            " (it is looked up on this machine, so a proxy does not help)"
+            if set(getproxies()) - {"no"}
+            else ""
+        )
+        raise UnsafeURLError(f"cannot resolve hostname {hostname!r}{hint}") from exc
     if not infos:
         raise UnsafeURLError(f"hostname {hostname!r} has no addresses")
     addrs = [info[4][0] for info in infos]
@@ -175,6 +193,7 @@ def _make_request_pin_hook(*, allow_private: bool):
     def _hook(request) -> None:
         hostname, pinned_ip = assert_safe_url(str(request.url), allow_private=allow_private)
         port = request.url.port
+        request.extensions[NAMED_URL] = request.url
         request.url = request.url.copy_with(host=pinned_ip)
         # The Host header MUST include the port when the URL has a
         # non-default one — AWS-style services (Glue, S3, …) validate
@@ -216,8 +235,14 @@ def safe_httpx_client(
     * ``require_https=True`` rejects ``http://`` base URLs (use for
       any client carrying a Bearer token / API key).
     * For trusted localhost / dev tooling pass ``allow_private=True``.
+    * The proxies of the environment are honoured by the host's name
+      (:mod:`fluid_build.util._proxy_choice`). A ``transport``, ``mounts``
+      or ``proxy`` of the caller's own is used as it is, and
+      ``trust_env=False`` reads none.
     """
     import httpx  # lazy import — keeps import-time graph light
+
+    from fluid_build.util._proxy_choice import ByName
 
     if base_url:
         parsed = urlparse(base_url)
@@ -231,6 +256,10 @@ def safe_httpx_client(
     request_hooks = list(hooks.get("request") or [])
     request_hooks.insert(0, _make_request_pin_hook(allow_private=allow_private))
     hooks["request"] = request_hooks
+
+    if not any(kwargs.get(own) is not None for own in ("transport", "mounts", "proxy")):
+        its = ("verify", "cert", "trust_env", "http1", "http2", "limits")
+        kwargs["transport"] = ByName(**{name: kwargs[name] for name in its if name in kwargs})
 
     return httpx.Client(
         base_url=base_url.rstrip("/") if base_url else "",

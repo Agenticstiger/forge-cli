@@ -19,7 +19,7 @@ from fluid_build.profiler import _kafka_registry
 from fluid_build.profiler._kafka_registry import Schemas, refuse_header_id, split_frame
 from fluid_build.profiler.sources import SourceError
 from fluid_build.schema_registry import clients
-from fluid_build.util import safe_http
+from fluid_build.util import _proxy_choice, safe_http
 from tests._loopback_tls_support import self_signed
 from tests.profiler import _registry
 
@@ -488,37 +488,38 @@ def certificate(tmp_path):
     return public, context
 
 
-def test_a_registry_past_a_proxy_is_read_once_its_address_is_in_no_proxy(
-    certificate, attempts, monkeypatch
+@pytest.mark.parametrize("listed", ["registry.example", "127.0.0.1"])
+def test_a_registry_past_a_proxy_is_read_once_no_proxy_lists_it(
+    tmp_path, attempts, monkeypatch, listed
 ):
-    public, context = certificate
+    """By its name, or by its address."""
+    pytest.importorskip("cryptography")
+    public, private = self_signed(tmp_path, "registry.example")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(public, private)
     monkeypatch.setenv("SSL_CERT_FILE", str(public))
+    local = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))]
+    real = socket.getaddrinfo
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, *more, **named: (
+            local if host == "registry.example" else real(host, *more, **named)
+        ),
+    )
+    # The registry is on this machine, which no proxy is asked for: here it counts as another.
+    monkeypatch.setattr(_proxy_choice, "_is_this_machine", lambda _address: False)
     with _registry.registry(tls=context) as held, _registry.registry() as proxy:
         held.holds(7, RECORD)
-        monkeypatch.setenv(ENDPOINT, held.url)
+        monkeypatch.setenv(ENDPOINT, held.url.replace("127.0.0.1", "registry.example"))
         for name in ("HTTPS_PROXY", "https_proxy"):
-            monkeypatch.setenv(name, proxy.url)
-        port = held.url.rpartition(":")[2]
-        with monkeypatch.context() as by_name:  # a name in NO_PROXY has no effect
-            local = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))]
-            real = socket.getaddrinfo
-            by_name.setattr(
-                socket,
-                "getaddrinfo",
-                lambda host, *more, **named: (
-                    local if host == "registry.example" else real(host, *more, **named)
-                ),
-            )
-            by_name.setenv(ENDPOINT, f"https://registry.example:{port}")
-            for name in ("NO_PROXY", "no_proxy"):
-                by_name.setenv(name, "registry.example")
-            assert "(proxy)" in _refused()
+            monkeypatch.setenv(name, proxy.url)  # it knows no CONNECT
         message = _refused()
         assert "did not pass the request on" in message and "(proxy)" in message
-        assert "name the registry's IP address in NO_PROXY" in message
-        assert "127.0.0.1" not in message and held.asked == []
+        assert "name the registry's host in NO_PROXY" in message
+        assert "registry.example" not in message and held.asked == []
         for name in ("NO_PROXY", "no_proxy"):
-            monkeypatch.setenv(name, "127.0.0.1")
+            monkeypatch.setenv(name, listed)
         with Schemas() as schemas:
             assert schemas.of(7, WHERE).schema_id == 7
     assert proxy.asked == []
