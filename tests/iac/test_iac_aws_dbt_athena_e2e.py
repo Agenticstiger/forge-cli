@@ -8,8 +8,9 @@ here with the real adapter:
 
 * the profile ``profiles.py::_build_generated_dbt_profile`` writes has every key the adapter
   needs, and ``dbt parse`` accepts it;
-* ``dbt compile`` of a model over a table that ``tofu apply`` made names that table;
-* the adapter's own listing of the Glue database finds the table.
+* ``dbt compile`` writes the name the plugin gives the table into the model's query, which dbt
+  takes from the project and does not look up;
+* the adapter's own listing of the Glue database finds the Iceberg table ``tofu apply`` made.
 
 No query runs: moto has no engine behind Athena. What Athena returns is proven on real AWS
 (``test_iac_aws_real_e2e.py``).
@@ -29,6 +30,7 @@ import yaml
 from fluid_build.build_runners.dbt.profiles import _build_generated_dbt_profile
 from fluid_build.iac import runner
 from tests.iac.conftest import aws_iceberg_contract
+from tests.iac.test_iac_aws_apply_engine_moto import _boto
 from tests.iac.test_iac_lakeformation_tags_moto import (  # noqa: F401 - two are fixtures
     _applied,
     _emit,
@@ -248,7 +250,7 @@ def test_dbt_parse_accepts_generated_profile(tmp_path):
     )
     # ``parse`` does not connect to Athena — it just validates YAML and
     # builds the manifest. A clean parse means the profile shape is good.
-    result = _dbt_invoke(["parse"], project_dir, profiles_dir, endpoint="http://localhost:4566")
+    result = _dbt_invoke(["parse"], project_dir, profiles_dir, endpoint="http://127.0.0.1:9")
     assert result.success, f"dbt parse failed: {result.exception}"
 
 
@@ -279,6 +281,8 @@ def garden(
     _write(_emit(contract, moto_endpoint), workdir, moto_endpoint)
     _init(workdir, tofu_env)
     _applied(workdir, tofu_env)
+    made = _boto("glue", moto_endpoint).get_table(DatabaseName="garden", Name="beds")
+    assert made["Table"]["Parameters"]["table_type"] == "ICEBERG"
     project_dir, profiles_dir = _scaffold_dbt_project(
         tmp_path,
         profile_name="garden",

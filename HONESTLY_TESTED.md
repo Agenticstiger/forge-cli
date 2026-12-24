@@ -24,7 +24,7 @@ count taken off `main` will not match the tag.
 | Stage | Definition | Where it runs |
 |---|---|---|
 | **Stage 1 — unit** | Pure-function emit + `tofu validate` against generated `.tf.json`. No creds, no docker, no cloud. | Every developer laptop + every PR. |
-| **Stage 2 — emulator** | Docker emulators of the cloud APIs (LocalStack for AWS, goccy/bigquery-emulator + fsouza/fake-gcs-server + gcloud pubsub for GCP). `tofu apply` round-trips where the emulator supports the provider; SDK-verified resource shape where it doesn't. | Local with docker; CI integration job. |
+| **Stage 2 — emulator** | Docker emulators of the cloud APIs (goccy/bigquery-emulator + fsouza/fake-gcs-server + gcloud pubsub for GCP in `iac-tests.yml`; the same and LocalStack for AWS in the weekly `integration-emulated-heavy.yml`). `tofu apply` round-trips where the emulator supports the provider; SDK-verified resource shape where it doesn't. | Local with docker; CI integration job. |
 | **Stage 3 — real cloud** | Real AWS / GCP / Snowflake accounts. Triple-gated (binary on PATH + opt-in env + bootstrap IAM). Per-test resource isolation: every name carries a per-process run token, and each session sweep drops its own run's objects plus other runs' leftovers older than 12 hours (`tests/iac/_live_names.py`), so concurrent runs never drop each other's. | Local with auth for Snowflake, through the release gate (`make snowflake-live-gate`); AWS and GCP run in CI with OIDC/WIF. |
 
 Every test stage rolls up to a single pytest invocation —
@@ -45,9 +45,9 @@ Stage 3, the nightly minilake run and `integration-emulated-heavy.yml` run
 | Tier | Tests | Status |
 |---|---|---|
 | Stage 1 unit | `tests/iac/test_iac_aws.py` + `test_iac_tofu_validate.py[aws]` | ✅ all green |
-| Stage 2 LocalStack Ultimate (weekly, `integration-emulated-heavy.yml`) | `tests/iac/test_iac_aws_localstack_e2e.py` | ✅ 12 round-trips + 2 expected failures. Not on pull requests: LocalStack needs a token that only the weekly workflow's environment holds |
-| Stage 1 planned actions (moto) | `tests/iac/test_iac_aws_planned_actions_moto.py` | ✅ 4: a Lambda function, a Step Functions state machine, an EventBridge schedule and a Glue job, each applied, planned again with no change and destroyed. moto runs none of them |
-| Stage 1 dbt-athena (moto) | `tests/iac/test_iac_aws_dbt_athena_e2e.py` | ✅ 5: the profile, `dbt parse`, `dbt compile` over an applied Iceberg table, and the adapter's listing of the Glue database. No query runs |
+| Stage 2 LocalStack Ultimate (weekly, `integration-emulated-heavy.yml`) | `tests/iac/test_iac_aws_localstack_e2e.py` | ✅ 12 round-trips + 2 expected failures. LocalStack needs a token that only that workflow's environment holds, so a pull request runs them only with the `ci:integration-emulated` label |
+| Stage 1 planned actions (moto) | `tests/iac/test_iac_aws_planned_actions_moto.py` | ✅ 4: a Lambda function, a Step Functions state machine, an EventBridge schedule and a Glue job, each applied, planned again with no change and destroyed. moto runs none of them. The provider asks moto for the account here; with the provider block forge emits for an emulator it does not, and then a Glue job's tags are planned again each time |
+| Stage 1 dbt-athena (moto) | `tests/iac/test_iac_aws_dbt_athena_e2e.py` | ✅ 5: the profile's keys, `dbt parse`, the name a model compiles to, the adapter's listing of the Glue database with the Iceberg table `tofu` made, and the keys of a dbt-glue profile. No query runs |
 | Stage 3 base | `tests/iac/test_iac_aws_real_e2e.py` | ✅ 11/11 — S3, Iceberg-on-Glue, Kinesis, Lambda, SFN, Redshift Serverless, Athena, dbt-athena CTAS, mesh dual-port, dry-run, idempotency |
 | Stage 3 dbt-via-CLI | `tests/iac/test_iac_aws_real_dbt_mesh_cli_e2e.py` | ✅ 3 active (athena / redshift-VPC / mesh) + 1 documented skip (dbt-glue) |
 | Stage 3 Lake Formation | `tests/iac/test_iac_aws_real_lakeformation_e2e.py` | ✅ 3/3 (location reg + grant, LF-TBAC, row+col filter) |

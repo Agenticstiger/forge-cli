@@ -589,7 +589,7 @@ jobs:
     # GCP only. test_iac_aws_localstack_e2e.py is not here: LocalStack does not start
     # without a token, this workflow has none, and a step that skips leaves its job green.
     # integration-emulated-heavy.yml runs that file every week and fails when it only
-    # skipped; the moto lanes above apply the AWS resources on every pull request.
+    # skipped; the moto lanes above apply AWS resources whenever this workflow runs.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -648,7 +648,11 @@ jobs:
           .venv/bin/python -m pytest \
             tests/iac/test_iac_gcp_emulator_e2e.py \
             tests/iac/test_iac_cross_project_gcp_emulator.py \
-            -q --no-header
+            -q --no-header --junitxml=gcp-emulators.xml
+          # The tests skip when an emulator does not answer, and pytest exits 0 then.
+          .venv/bin/python scripts/ci/assert_lane_coverage.py gcp-emulators.xml \
+            --require "GCP emulator e2e=tests/iac/test_iac_gcp_emulator_e2e.py" \
+            --require "GCP cross-project=tests/iac/test_iac_cross_project_gcp_emulator.py"
 
       - name: Stop GCP emulators
         if: always() && hashFiles('tests/iac/_gcp_emulator/docker-compose.yml') != ''

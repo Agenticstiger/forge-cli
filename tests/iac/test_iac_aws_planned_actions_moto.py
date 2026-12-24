@@ -5,7 +5,7 @@
 Lambda function with inline code, a Step Functions state machine, an EventBridge schedule and
 a Glue job.
 
-Each one is created as the action says it, plans no change right after, and is gone after the
+Each one is created with the action's settings, plans no change right after, and is gone after the
 destroy. ``tofu validate`` shows none of the three: what a service gives back beside what forge
 wrote (a default, an order, a hash of the code) shows only in a second plan. moto runs none of
 them; ``test_iac_aws_localstack_e2e.py`` creates them on LocalStack every week.
@@ -83,7 +83,7 @@ def _answers_what_the_provider_asks(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _names_no_execution_class(monkeypatch: pytest.MonkeyPatch) -> None:
     """moto says ``STANDARD`` for a Glue job that names no execution class. AWS says nothing: the
-    provider's acceptance tests, which run there, read an empty one."""
+    provider's acceptance tests, which are written for AWS, expect an empty one."""
     from moto.glue.models import FakeJob
 
     made, takes = FakeJob.__init__, inspect.signature(FakeJob.__init__)
@@ -123,6 +123,7 @@ def _state_machine_holds(client: Any) -> None:
 def _schedule_holds(client: Any) -> None:
     schedule = client.get_schedule(Name="garden-hourly")
     assert (schedule["ScheduleExpression"], schedule["State"]) == ("rate(1 hour)", "ENABLED")
+    assert schedule["ScheduleExpressionTimezone"] == "UTC"
     assert schedule["FlexibleTimeWindow"] == {"Mode": "OFF"}
     assert schedule["Target"]["Arn"].endswith(":function:fluid-target")
     assert json.loads(schedule["Target"]["Input"]) == {"x": 1}
@@ -134,6 +135,7 @@ def _glue_job_holds(client: Any) -> None:
     assert job["Command"]["ScriptLocation"] == "s3://fluid-mesh-scripts/etl.py"
     assert (job["GlueVersion"], job["WorkerType"], job["NumberOfWorkers"]) == ("4.0", "G.1X", 2)
     assert job["DefaultArguments"]["--enable-metrics"] == "true"
+    assert (job["Role"], job["Timeout"]) == (_role_arn("etl"), 60)
 
 
 PLANNED = {
@@ -175,7 +177,7 @@ def _boto(service: str, endpoint: str) -> Any:
         service,
         endpoint_url=endpoint,
         aws_access_key_id="testing",
-        aws_secret_access_key="testing",  # noqa: S106 - dummy, moto only
+        aws_secret_access_key="testing",  # noqa: S106  # pragma: allowlist secret - moto dummy
         region_name=REGION,
     )
 
@@ -186,8 +188,9 @@ def _emit(action: Dict[str, Any], workdir: Path, endpoint: str) -> Dict[str, Any
     override = _provider_override(endpoint)
     provider = override["provider"]["aws"]
     provider["endpoints"] = dict.fromkeys(_SERVICES, endpoint)
-    # Asked of moto's STS, as of AWS's: without the account the provider asks for a Glue job's
-    # tags at an ARN that names none, reads no tags and plans to write them again.
+    # Asked of moto's STS, as of AWS's. The block forge emits for an emulator turns this off, and
+    # then the provider asks for a Glue job's tags at an ARN with no account, reads none and
+    # plans to write them again at each plan. On AWS forge emits no such block.
     provider["skip_requesting_account_id"] = False
     (workdir / "main.tf.json").write_text(text, encoding="utf-8")
     (workdir / "provider_override.tf.json").write_text(json.dumps(override), encoding="utf-8")
