@@ -99,7 +99,7 @@ class TestTheVerbMap:
             {"platform": "gcp", "format": "gcs_file", "location": {"bucket": "library-shelf"}},
         )
         bindings, _ = compile_policy(
-            _contract([{"principal": "group:readers@library.test", "permissions": ["read"]}], gcs)
+            _contract([{"principal": "group:readers@library.org", "permissions": ["read"]}], gcs)
         )
         assert [b["provider"] for b in bindings] == ["gcp"]
 

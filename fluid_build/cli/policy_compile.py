@@ -44,7 +44,7 @@ def register(subparsers: argparse._SubParsersAction):
 #: named: it did not make the compiler fail.
 _COMPILER_READ_PATHS = re.compile(
     r"accessPolicy(?:\.grants(?:\[\d+\](?:\.permissions)?)?)?"
-    r"|exposes\[\d+\]\.binding(?:\.location)?"
+    r"|exposes\[\d+\](?:\.binding(?:\.location)?|\.contract(?:\.schema(?:\[\d+\])?)?)?|metadata"
 )
 
 

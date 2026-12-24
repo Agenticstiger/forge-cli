@@ -60,6 +60,11 @@ MODE_USERS = {
         "generate artifacts runs where the bundle is built, which need not hold the deploy "
         "environment's variables; fluid apply renders the same contract strictly"
     ),
+    "policy/gcp_bindings.py": (
+        "fluid policy compile lists the access that fluid apply deploys, and may run where the "
+        "apply's variables are not set: an unset one stays as written in bindings.json, or is "
+        "named in the warning when the contract is refused with it"
+    ),
     "providers/local/iceberg_publish.py": (
         "fluid validate judges a local Iceberg binding, and fluid verify finds its landed file, "
         "where the apply's variables need not be set; apply renders the binding strictly before "

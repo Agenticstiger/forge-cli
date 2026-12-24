@@ -2,20 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import re
-from typing import Any, Dict, Iterable, List, Mapping, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from ._common import iter_exposes
-
-SAFE_BQ_PERMS = {
-    "readData": ["roles/bigquery.dataViewer"],
-    "readMetadata": ["roles/bigquery.metadataViewer"],
-    "manage": ["roles/bigquery.dataOwner"],  # tighten in prod
-}
-SAFE_GCS_PERMS = {
-    "readData": ["roles/storage.objectViewer"],
-    "readMetadata": ["roles/storage.legacyBucketReader"],
-    "manage": ["roles/storage.objectAdmin"],  # tighten in prod
-}
 
 # AWS permission mappings
 SAFE_S3_PERMS = {
@@ -194,13 +183,20 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
     # accessPolicy), so it compiles on its own; see ``policy/lakekeeper.py``.
     lakekeeper_bindings, lakekeeper_warnings = _compile_lakekeeper(contract)
 
+    from .gcp_bindings import compile_gcp_bindings, is_on_gcp
+
+    gcp_bindings, gcp_warnings = compile_gcp_bindings(contract)
     if not grants:
         warnings.append(NO_GRANTS)
-        return lakekeeper_bindings, warnings + lakekeeper_warnings
+        return (
+            gcp_bindings + lakekeeper_bindings,
+            warnings + gcp_warnings + lakekeeper_warnings,
+        )
 
     from ..providers._access_grants import has_conditions
 
     exposes = iter_exposes(contract)
+    at: Optional[int] = None  # where the entries of the first expose on GCP go
     for index, g in enumerate(grants):
         principal = g.get("principal")
         if not principal:
@@ -218,6 +214,8 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
         permissions = g.get("permissions") if "permissions" in g else _ReadByDefault(["read"])
 
         for exp in _covered_exposes(g, principal, exposes, warnings):
+            if at is None and is_on_gcp(exp.get("binding")):
+                at = len(bindings)
             try:
                 _compile_grant_on(bindings, warnings, exp, principal, permissions)
             except SnowflakePermissionError as exc:
@@ -227,6 +225,11 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
                     f"'{expose_id}' {exc}"
                 ) from exc
 
+    # ``policy-apply`` hands the file to the provider of its first entry.
+    at = len(bindings) if at is None else at
+    bindings[at:at] = gcp_bindings
+    warnings += gcp_warnings
+
     if not bindings and not lakekeeper_bindings:
         warnings.append("No IAM bindings generated from contract")
 
@@ -235,12 +238,18 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
 
 def _compile_grant_on(bindings, warnings, exp, principal, permissions) -> None:
     """Compile one grant onto one expose it covers, by where the expose lives."""
+    from .gcp_bindings import is_on_gcp, not_deployed
+
     binding = exp.get("binding", {})
     platform = binding.get("platform", "")
     fmt = binding.get("format", "")
     loc = binding.get("location", {})
-    if platform == "gcp" or fmt in ("bigquery_table", "gcs_parquet_files", "gcs_file"):
-        _compile_gcp_bindings(bindings, fmt, loc, principal, permissions)
+    if is_on_gcp(binding):
+        # Compiled from the module (``compile_gcp_bindings``); here only what it leaves out.
+        asked = [] if isinstance(permissions, _ReadByDefault) else permissions
+        why = not_deployed(binding, asked)
+        if why:
+            warnings.append(f"Grant to {principal} on GCP expose {exp.get('exposeId')!r}: {why}.")
     elif not _glue_cataloged(binding):
         _compile_catalog_managed_iceberg(bindings, warnings, exp, binding, principal, permissions)
     elif _is_iceberg_on(binding, "confluent"):
@@ -322,48 +331,6 @@ def _compile_lakekeeper(contract) -> Tuple[List[Dict[str, Any]], List[str]]:
     if not exposes:
         return [], []
     return compile_lakekeeper_bindings(contract, exposes)
-
-
-def _compile_gcp_bindings(bindings, fmt, loc, principal, permissions):
-    """Generate GCP IAM bindings."""
-    if fmt == "bigquery_table":
-        dataset = loc.get("dataset")
-        project = loc.get("project")
-        if dataset:
-            perm_key = (
-                "manage"
-                if any(p in permissions for p in ("write", "insert", "update", "delete"))
-                else "readData"
-            )
-            bindings.append(
-                {
-                    "provider": "gcp",
-                    "resource_type": "bigquery.dataset",
-                    "resource_id": f"{project}.{dataset}" if project else dataset,
-                    "project": project,
-                    "dataset": dataset,
-                    "principal": principal,
-                    "roles": SAFE_BQ_PERMS.get(perm_key, SAFE_BQ_PERMS["readData"]),
-                }
-            )
-    elif fmt in ("gcs_parquet_files", "gcs_file"):
-        bucket = loc.get("bucket")
-        if bucket:
-            perm_key = (
-                "manage"
-                if any(p in permissions for p in ("write", "insert", "update", "delete"))
-                else "readData"
-            )
-            bindings.append(
-                {
-                    "provider": "gcp",
-                    "resource_type": "gcs.bucket",
-                    "resource_id": bucket,
-                    "bucket": bucket,
-                    "principal": principal,
-                    "roles": SAFE_GCS_PERMS.get(perm_key, SAFE_GCS_PERMS["readData"]),
-                }
-            )
 
 
 def _glue_cataloged(binding) -> bool:

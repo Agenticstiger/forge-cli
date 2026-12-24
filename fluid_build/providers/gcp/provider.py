@@ -321,7 +321,8 @@ class GcpProvider(BaseProvider):
             principal = binding.get("principal", "")
             roles = binding.get("roles", [])
             target = (
-                binding.get("dataset")
+                binding.get("resource_id")
+                or binding.get("dataset")
                 or binding.get("bucket")
                 or binding.get("project")
                 or resource_type

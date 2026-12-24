@@ -2025,6 +2025,17 @@ _NO_GOVERNANCE = _BqGovernance()
 
 #: Targets whose emitters write the contract's access grants.
 _GRANTED_TARGETS = frozenset({"bigquery_table", "bigquery_view", "gcs_bucket", "iceberg"})
+
+
+def roles_by_permission(binding: Mapping[str, Any]) -> Optional[Mapping[str, str]]:
+    """``{permission: role}`` of a grant on what ``binding`` names, ``None`` where the contract's
+    access grants are not written."""
+    target = resolve_gcp_target(binding)
+    if target not in _GRANTED_TARGETS:
+        return None
+    return _GCS_PERMISSION_ROLES if target in _BUCKET_TARGETS else _BQ_TABLE_IAM_ROLES
+
+
 #: The ones whose grants are made on a bucket.
 _BUCKET_TARGETS = frozenset({"gcs_bucket", "iceberg"})
 
