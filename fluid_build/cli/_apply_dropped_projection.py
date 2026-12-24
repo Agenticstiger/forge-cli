@@ -117,8 +117,10 @@ def check(shown: Any, entries: Mapping[str, Held]) -> None:
                     "addresses": [address],
                     "remediation": [
                         "Re-run the command: its plan is made again from the table as it is then",
-                        "If it fails again, remove the projection.* parameters from the live "
-                        "table, or report it as a bug",
+                        (
+                            "If it fails again, remove the projection.* parameters from the live "
+                            "table, or report it as a bug"
+                        ),
                     ],
                 },
             )

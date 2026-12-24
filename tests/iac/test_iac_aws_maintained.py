@@ -142,7 +142,8 @@ class TestEmit:
         data = document["data"]
         assert data["aws_s3_bucket"] == {BUCKET: {"bucket": "garden-lake"}}
         lookup = dict(data["aws_glue_catalog_table"][TABLE])
-        assert lookup.pop("lifecycle")["postcondition"]
+        lifecycle = lookup.pop("lifecycle")
+        assert lifecycle["postcondition"]
         assert lookup == {"name": "beds", "database_name": "garden"}
         for body in document["resource"]["aws_s3_object"].values():
             assert body["bucket"] == f"${{data.aws_s3_bucket.{BUCKET}.id}}"

@@ -36,7 +36,6 @@ from tests.iac.test_iac_aws_table_adoption_moto import (  # noqa: F401 - fixture
     _account,
     _apply_args,
     _boto,
-    _contract,
     _summary,
     _write_plan,
     moto_endpoint,
@@ -154,7 +153,16 @@ def test_a_diff_shows_what_the_apply_would_do(moto_endpoint: str, tmp_path: Path
     report = _diff_state.check_state_drift(_unpartitioned(cid), args, _LOG)
 
     assert report.checked, report.detail
-    assert report.plan_exit_code == 2, report.to_dict()
+    # By what it names and not by ``plan_exit_code``: the wrapper that setup-opentofu puts
+    # around ``tofu`` answers 0 for a plan with changes.
+    pending = {r.address.partition(".")[0]: r.planned for r in report.with_status("pending")}
+    assert set(pending) == {"aws_glue_catalog_table", "terraform_data"}, report.to_dict()
+    changed = [path for path in pending["aws_glue_catalog_table"] if path.startswith("parameters[")]
+    assert changed == [
+        "parameters['projection.enabled']",
+        "parameters['projection.region.type']",
+        "parameters['projection.region.values']",
+    ]
     assert _table(moto_endpoint)["Parameters"] == before["Parameters"]
 
 
