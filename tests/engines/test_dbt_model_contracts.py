@@ -260,6 +260,75 @@ class TestContractEmission:
         # most warehouses, so the post-build test still adds real checking.
         assert "unique" in col.get("tests", [])
 
+    @pytest.mark.parametrize(
+        "flags, key, held",
+        [
+            ([{"primaryKey": True}, {"primaryKey": True}, {}], ["a", "b"], ["a", "b"]),
+            ([{"labels": {"constraint": "primary_key"}}, {"unique": True}, {}], "a", ["a"]),
+            ([{"unique": True}, {"semanticType": "identifier"}, {}], None, []),
+            ([{"unique": True, "required": True}, {"unique": True}, {}], None, ["a"]),
+            ([{}, {"semanticType": "identifier"}, {}], "b", ["b"]),
+        ],
+        ids=["two flagged", "flagged beside unique", "two unique", "one required", "one"],
+    )
+    def test_a_model_has_one_primary_key_at_most(self, flags, key, held):
+        """dbt refuses a model with a ``primary_key`` constraint on two of its columns."""
+        schema = [
+            {"name": name, "type": "string", **flag}
+            for name, flag in zip("abc", flags, strict=True)
+        ]
+        out = generate_schema_yml(_contract(schema=schema), model_contracts=True, adapter="duckdb")
+        model = _parsed_model(out)
+        kinds = {c["name"]: [k["type"] for k in c.get("constraints", [])] for c in model["columns"]}
+
+        on_model = [{"type": "primary_key", "columns": key}] if isinstance(key, list) else None
+        assert model.get("constraints") == on_model
+        on_columns = [name for name, found in kinds.items() if "primary_key" in found]
+        assert on_columns == ([key] if isinstance(key, str) else [])
+        assert [name for name, found in kinds.items() if "not_null" in found] == held
+        tested = [c["name"] for c in model["columns"] if "unique" in c.get("tests", [])]
+        if isinstance(key, list):
+            # Each part may repeat: the combination is what may not.
+            assert tested == []
+            assert model["tests"] == [{"fluid_unique_combination": {"key_columns": key}}]
+        else:
+            assert tested == [n for n, flag in zip("abc", flags, strict=True) if flag]
+            assert "tests" not in model
+
+    @pytest.mark.parametrize("severity", [None, "error", "warn"])
+    def test_a_key_of_several_columns_has_one_test_that_fails_the_run(self, severity):
+        schema = [
+            {"name": "loan_id", "type": "string", "primaryKey": True, "unique": True},
+            {"name": "line_no", "type": "integer", "pk": True, "semanticType": "identifier"},
+        ]
+        contract = _contract(schema=schema)
+        if severity:
+            rule = {
+                "id": "key",
+                "type": "uniqueness",
+                "selector": "line_no, loan_id",
+                "severity": severity,
+            }
+            contract["exposes"][0]["contract"]["dq"] = {"rules": [rule]}
+
+        model = _parsed_model(generate_schema_yml(contract))
+
+        assert _column(model, "loan_id")["tests"] == ["unique"]
+        assert "tests" not in _column(model, "line_no")
+        combined = [t["fluid_unique_combination"] for t in model["tests"]]
+        levels = [body.get("config", {}).get("severity") for body in combined]
+        assert len([level for level in levels if level != "warn"]) == 1
+        assert len(combined) == (2 if severity == "warn" else 1)
+
+    def test_a_key_that_no_test_can_name_is_said(self, caplog):
+        schema = [
+            {"name": "loan id", "type": "string", "primaryKey": True},
+            {"name": "line_no", "type": "integer", "primaryKey": True},
+        ]
+        model = _parsed_model(generate_schema_yml(_contract(schema=schema)))
+        assert "tests" not in model
+        assert "no dbt test for the primary key (loan id, line_no)" in caplog.text
+
     def test_not_null_splits_from_tests_into_constraints(self):
         """Borrowed datacontract-cli rule: when constraints are supported,
         not_null intent lives in ``constraints:`` and the redundant

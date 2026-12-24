@@ -177,9 +177,13 @@ def test_the_default_contract_holds_only_what_the_module_declares() -> None:
 
 
 def test_an_opted_in_contract_keeps_its_key_constraints() -> None:
-    model = _model(generate_schema_yml(_with_keys(), model_contracts=True, adapter="bigquery"))
-    amount = next(c for c in model["columns"] if c["name"] == "amount")
-    assert amount["constraints"] == [{"type": "not_null"}, {"type": "primary_key"}]
+    """The one primary key: ``email`` is a key too, and dbt refuses a second constraint."""
+    contract = _with_keys()
+    contract["exposes"][0]["contract"]["schema"][2]["primaryKey"] = True
+    model = _model(generate_schema_yml(contract, model_contracts=True, adapter="bigquery"))
+    constraints = {c["name"]: c.get("constraints") for c in model["columns"]}
+    assert constraints["amount"] == [{"type": "not_null"}, {"type": "primary_key"}]
+    assert constraints["email"] is None
 
 
 def test_a_governed_model_that_cannot_enforce_a_contract_says_so(

@@ -1538,8 +1538,8 @@ def slugify_identifier(value: str, *, fallback: str = "project") -> str:
 
 # ── Column keys ────────────────────────────────────────────────────────────
 # Which columns are keys, read the same way wherever it matters: the dbt engine
-# gives these a ``primary_key`` constraint (``engines/dbt/schema_yml.py``), and
-# ``fluid diff`` reports one that becomes nullable as breaking.
+# makes a model's ``primary_key`` constraint of them (``engines/dbt/schema_yml.py``),
+# and ``fluid diff`` reports one that becomes nullable as breaking.
 
 _PK_KEYS = ("primary", "primaryKey", "primary_key", "pk", "isPrimary")
 
@@ -1553,18 +1553,33 @@ def is_truthy(value: Any) -> bool:
     return bool(value)
 
 
+def column_is_primary_key(col: Mapping[str, Any]) -> bool:
+    """True when the column is flagged as (a part of) the primary key, not only as unique."""
+    labels = col.get("labels")
+    constraint = labels.get("constraint") if isinstance(labels, Mapping) else None
+    return (
+        any(is_truthy(col.get(k)) for k in _PK_KEYS)
+        or str(col.get("semanticType") or "").strip().lower() == "primary_key"
+        or str(constraint or "").strip().lower() == "primary_key"
+    )
+
+
+def column_is_unique(col: Mapping[str, Any]) -> bool:
+    """True when the column is declared unique on its own. An ``identifier`` is not enough: a
+    part of a key of several columns is often called one."""
+    labels = col.get("labels")
+    labels = labels if isinstance(labels, Mapping) else {}
+    return (
+        is_truthy(col.get("unique"))
+        or is_truthy(labels.get("unique"))
+        or str(labels.get("constraint") or "").strip().lower() == "unique"
+    )
+
+
 def column_is_key(col: Mapping[str, Any]) -> bool:
     """True when the column is declared a uniqueness key / primary key."""
-    if is_truthy(col.get("unique")):
-        return True
-    if any(is_truthy(col.get(k)) for k in _PK_KEYS):
-        return True
-    if str(col.get("semanticType") or "").strip().lower() in ("identifier", "primary_key"):
-        return True
-    labels = col.get("labels")
-    if isinstance(labels, Mapping):
-        if is_truthy(labels.get("unique")):
-            return True
-        if str(labels.get("constraint") or "").strip().lower() in ("primary_key", "unique"):
-            return True
-    return False
+    return (
+        column_is_unique(col)
+        or column_is_primary_key(col)
+        or str(col.get("semanticType") or "").strip().lower() == "identifier"
+    )

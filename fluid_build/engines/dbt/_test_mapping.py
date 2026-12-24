@@ -63,15 +63,23 @@ those two when a rule only warns (:func:`with_severity`).
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Mapping, Sequence
 
 from ...util.column_type import read_enum_list
-from ...util.contract import column_is_key, is_truthy  # noqa: F401
 
 # Key recognition lives in ``util.contract`` so ``fluid diff`` judges a key the way this
 # engine builds one without importing every engine; re-exported for ``_tm.*`` callers.
+from ...util.contract import (  # noqa: F401
+    column_is_key,
+    column_is_primary_key,
+    column_is_unique,
+    is_truthy,
+)
 from ...util.dq_rule_kind import is_condition
+
+logger = logging.getLogger(__name__)
 
 # ── Package prefixes / canonical test names ───────────────────────────────
 # The single numeric range/between dialect (see module docstring).
@@ -603,7 +611,37 @@ def column_relationship(col: Mapping[str, Any]) -> tuple[str, str] | None:
     return None
 
 
-def constraint_tests(col: Mapping[str, Any]) -> list[Any]:
+def primary_key_columns(schema_cols: Any) -> list[str]:
+    """The names of the columns flagged as primary key, in the schema's order."""
+    columns = schema_cols if isinstance(schema_cols, Sequence) else ()
+    return [
+        str(col["name"])
+        for col in columns
+        if isinstance(col, Mapping) and col.get("name") and column_is_primary_key(col)
+    ]
+
+
+def primary_key_tests(key: Sequence[str], model_tests: Sequence[Any]) -> list[Any]:
+    """The model-level test of a primary key ``key`` of several columns: none may repeat as a
+    combination. None when a rule of ``model_tests`` fails the run for it already; a rule that
+    only warns replaces no constraint, as in :func:`merge_tests`."""
+    if len(key) < 2:
+        return []
+    for test in model_tests:
+        body = test.get(UNIQUE_COMBINATION_TEST_NAME) if isinstance(test, Mapping) else None
+        if body and set(body.get("key_columns") or ()) == set(key) and not _only_warns(test):
+            return []
+    if not all(is_plain_column(name) for name in key):
+        logger.warning(
+            "dbt_primary_key_not_tested: no dbt test for the primary key (%s): it has a name "
+            "that is not a plain column name.",
+            ", ".join(key),
+        )
+        return []
+    return [unique_combination_test(key)]
+
+
+def constraint_tests(col: Mapping[str, Any], *, key_part: bool = False) -> list[Any]:
     """Translate one schema column's field-level constraints to dbt tests.
 
     ``required`` → ``not_null``; a declared key → ``unique``; ``enum`` /
@@ -614,13 +652,16 @@ def constraint_tests(col: Mapping[str, Any]) -> list[Any]:
     schema-canonical ``validationRules[]`` (see the note on
     :data:`_RANGE_BOUND_RE`), so the mapping is reachable from a contract that
     passes ``fluid validate``.
+
+    ``key_part`` says that the primary key has other columns too: this one's values may
+    repeat then, and :func:`primary_key_tests` tests the combination.
     """
     tests: list[Any] = []
 
     if is_truthy(col.get("required")):
         tests.append(not_null_test())
 
-    if column_is_key(col):
+    if column_is_unique(col) if key_part else column_is_key(col):
         tests.append(unique_test())
 
     rel = column_relationship(col)

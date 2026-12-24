@@ -170,8 +170,8 @@ def generate_schema_yml(
     column NULLABLE), each expose model additionally gets a dbt model contract
     (dbt-core >= 1.5): ``config: {contract: {enforced: true}}``,
     per-column ``data_type`` (adapter-correct via ``adapter``), and
-    ``constraints`` (``not_null`` for required columns, plus
-    ``primary_key`` where the column is a declared key). ``dbt build``
+    ``constraints`` (``not_null`` for required columns, plus one
+    ``primary_key`` per model over its declared key). ``dbt build``
     then FAILS whenever the model's actual output columns/types
     diverge from ``exposes[].contract.schema[]`` — build-time
     enforcement of the data contract in producer CI. Enforcement is
@@ -950,8 +950,9 @@ def _apply_model_contract(
 ) -> None:
     """Turn one emitted model into a dbt model contract (in place).
 
-    ``enforce_keys`` holds a declared key column NOT NULL with a ``primary_key`` constraint
-    too (``--model-contracts``); without it only the required columns get ``not_null``.
+    ``enforce_keys`` holds the key columns (:func:`_primary_key`) NOT NULL with a
+    ``primary_key`` constraint too (``--model-contracts``), on the model when there are
+    several, as dbt asks; without it only the required columns get ``not_null``.
 
     Adds ``config: {contract: {enforced: true}}`` plus per-column
     ``data_type`` and ``constraints``. Mirrors datacontract-cli's
@@ -1002,14 +1003,17 @@ def _apply_model_contract(
     _types.refuse_type_arguments(
         model_def.get("name", "?"), [schema_by_name[entry["name"]] for entry in columns], adapter
     )
+    key = _primary_key(schema_by_name) if enforce_keys else []
+    if len(key) > 1:
+        model_def["constraints"] = [{"type": "primary_key", "columns": key}]
     for entry in columns:
         col = schema_by_name[entry["name"]]
 
         constraints: List[Dict[str, Any]] = []
-        is_key = enforce_keys and _tm.column_is_key(col)
+        is_key = entry["name"] in key
         if _tm.is_truthy(col.get("required")) or is_key:
             constraints.append({"type": "not_null"})
-        if is_key:
+        if key == [entry["name"]]:
             constraints.append({"type": "primary_key"})
 
         # Re-insert so the emitted key order reads name → description →
@@ -1023,6 +1027,17 @@ def _apply_model_contract(
             tests = [t for t in tests if _tm.test_name(t) != "not_null"] if tests else tests
         if tests:
             entry[tests_key] = _nest_args(tests, capabilities)
+
+
+def _primary_key(schema_by_name: Mapping[str, Dict[str, Any]]) -> List[str]:
+    """The columns of a model's primary key: those flagged as one, else the one column that is
+    unique. Several unique columns are several keys: one key over all of them would hold less
+    than each does, so they make none and keep their ``unique`` tests."""
+    flagged = _tm.primary_key_columns(list(schema_by_name.values()))
+    if flagged:
+        return flagged
+    keys = [name for name, col in schema_by_name.items() if _tm.column_is_key(col)]
+    return keys if len(keys) == 1 else []
 
 
 def _build_column_tests(
@@ -1041,6 +1056,8 @@ def _build_column_tests(
     name and emitted ``- name: '*'``.
     """
     rules_by_col, model_tests = _tm.partition_rules(dq_rules, schema_cols=schema_cols)
+    key = _tm.primary_key_columns(schema_cols)
+    model_tests.extend(_tm.primary_key_tests(key, model_tests))
 
     columns: List[Dict[str, Any]] = []
     seen_cols = set()
@@ -1053,7 +1070,8 @@ def _build_column_tests(
             continue
         seen_cols.add(col_name)
 
-        tests = _tests_for_column(col, rules_by_col.get(col_name, []))
+        key_part = len(key) > 1 and col_name in key
+        tests = _tests_for_column(col, rules_by_col.get(col_name, []), key_part=key_part)
         col_entry: Dict[str, Any] = {"name": col_name}
         if col.get("description"):
             col_entry["description"] = col["description"]
@@ -1077,6 +1095,8 @@ def _build_column_tests(
 def _tests_for_column(
     col_def: Dict[str, Any],
     rule_tests: List[Any],
+    *,
+    key_part: bool = False,
 ) -> List[Any]:
     """Merge already-mapped DQ-rule tests with inline column constraints.
 
@@ -1087,7 +1107,7 @@ def _tests_for_column(
     this path previously did not surface.
     """
     # dq-rule tests win over the generic constraint-derived form on collision.
-    tests = _tm.merge_tests(list(rule_tests), _tm.constraint_tests(col_def))
+    tests = _tm.merge_tests(list(rule_tests), _tm.constraint_tests(col_def, key_part=key_part))
     if isinstance(col_def.get("placeholders"), dict):
         # A placeholder is exempt from the column's own value checks (RFC-data-rules.md 4).
         from fluid_build.data_rules._dbt import exempt_placeholders
