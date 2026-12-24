@@ -20,9 +20,10 @@
 
 ### Upgrade notes
 
-- `fluid.compute.yaml` at a `fluid.workspace.yaml` above the contract's folder is now read only when
-  both are inside the git repository the contract is in. Above the repository, or with no
-  repository, it is refused: keep the workspace in a repository, or put the file beside the contract.
+- `fluid.compute.yaml` at a `fluid.workspace.yaml` above the contract's folder is no longer read
+  from everywhere. In a git repository it has to be inside that repository. With no repository (a
+  container image, an unpacked archive) the workspace file has to name its root, for example
+  `ref_root: .`. It is never read at the filesystem root, a home or a temp folder.
 - With a policy file, build and apply a bundle with the same release: an older one refuses a bundle
   that holds the file.
 - A Snowflake contract beside a policy file that is invalid, too large, not a plain file or a link

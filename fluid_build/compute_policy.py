@@ -156,38 +156,58 @@ def policy_schema() -> Dict[str, Any]:
     return json.loads(text)
 
 
-def _workspace_of(contract_path: Any) -> Tuple[Path, Optional[Path]]:
-    """``(the contract's directory, the workspace directory above it that is not trusted)``.
+def _workspace_names_root(directory: Path) -> bool:
+    """Whether the workspace above ``directory`` declares a ``ref_root`` the loader accepts for
+    it. The loader's own vetting: at or below the workspace file, holding the contract, and not
+    the filesystem root, a home or a temp root."""
+    from fluid_build import loader
 
-    The workspace is the nearest ``fluid.workspace.yaml`` above the contract. One above the
-    contract's own directory is trusted only inside the repository the contract is in: the
-    directory is at or below the one holding ``.git`` (a folder, or a file in a worktree or a
-    submodule), and neither is the filesystem root, a home or a temp root. A file planted
-    higher up, or above a contract that is in no repository, is not the workspace's."""
+    if os.environ.get(loader.IGNORE_WORKSPACE_REF_ROOT_ENV, "").strip():
+        return False
+    found = loader._workspace_ref_root(directory)
+    # With no ``ref_root`` the loader answers the plain directory; with one it refuses, why.
+    return not found.refused and found.root != loader._RefRoot(directory)
+
+
+def _workspace_of(contract_path: Any) -> Tuple[Path, Optional[Path], bool]:
+    """``(the contract's directory, the workspace directory above it that is not trusted,
+    whether the contract is in a repository)``.
+
+    The workspace is the nearest ``fluid.workspace.yaml`` above the contract. Its directory is
+    never trusted when it is the filesystem root, a home or a temp root. In a repository (a
+    ``.git`` folder, or a file in a worktree or a submodule) it is trusted at or below the
+    repository root. In none, a container image or an unpacked archive, it is trusted only when
+    the workspace file names a root (:func:`_workspace_names_root`)."""
     start = Path(str(contract_path)).resolve()
     directory = start if start.is_dir() else start.parent
     workspace = find_workspace_root(directory)
     if workspace is None or workspace == directory:
-        return directory, None
+        return directory, None, False
     # The vetting the workspace ``ref_root`` and the DuckDB sandbox use (loader.py).
     from fluid_build.providers._duckdb_sandbox import _VCS_MARKERS, broad_root_reason
 
-    for candidate in [directory, *directory.parents]:
-        if any(os.path.lexists(candidate / marker) for marker in _VCS_MARKERS):
-            # The nearest checkout: the workspace must be at or below its root.
-            if (workspace == candidate or candidate in workspace.parents) and broad_root_reason(
-                workspace
-            ) is None:
-                return directory, None
-            break
-    return directory, workspace
+    repository = next(
+        (
+            candidate
+            for candidate in [directory, *directory.parents]
+            if any(os.path.lexists(candidate / marker) for marker in _VCS_MARKERS)
+        ),
+        None,
+    )
+    if broad_root_reason(workspace) is None:
+        if repository is None:
+            if _workspace_names_root(directory):
+                return directory, None, False
+        elif workspace == repository or repository in workspace.parents:
+            return directory, None, True
+    return directory, workspace, repository is not None
 
 
 def policy_root(contract_path: Any) -> Path:
     """The workspace root a contract's policy lives at: the directory of the nearest trusted
     ``fluid.workspace.yaml`` above the contract (:func:`_workspace_of`), else the contract's
     own directory."""
-    directory, untrusted = _workspace_of(contract_path)
+    directory, untrusted, _ = _workspace_of(contract_path)
     if untrusted is not None:
         return directory
     return find_workspace_root(directory) or directory
@@ -197,7 +217,7 @@ def locate(contract_path: Any) -> Tuple[Path, Optional[Path]]:
     """``(root, policy file or None)`` for a contract. The file is the one at the root, and only
     that one: a link that leads out of the root is refused (:class:`ComputePolicyError`), and so
     is a file at a workspace above the contract that is not trusted (:func:`_workspace_of`)."""
-    directory, untrusted = _workspace_of(contract_path)
+    directory, untrusted, in_repository = _workspace_of(contract_path)
     root = policy_root(contract_path)
     candidate = root / POLICY_FILENAME
     try:
@@ -207,8 +227,13 @@ def locate(contract_path: Any) -> Tuple[Path, Optional[Path]]:
                     "compute-policy-outside-repository",
                     f"{POLICY_FILENAME} in {untrusted} is not read: that folder is not inside "
                     "the repository the contract is in.",
-                    "Keep the workspace in a git repository, or put the file beside the "
-                    f"contract in {directory}.",
+                    (
+                        "Move the workspace inside the git repository, or put the file beside "
+                        f"the contract in {directory}."
+                        if in_repository
+                        else "Run inside the git repository that holds the workspace, or set "
+                        "ref_root: . in its fluid.workspace.yaml."
+                    ),
                 )
             return root, None
         real = candidate.resolve()  # RuntimeError for a link that leads back to itself, before 3.13

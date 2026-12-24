@@ -7,6 +7,7 @@ validated against its schema, and answering what a class is in an environment.""
 from __future__ import annotations
 
 import os
+import tempfile
 import stat
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -564,6 +565,53 @@ def test_a_policy_above_a_contract_in_no_repository_is_refused(tmp_path: Path) -
     root = _workspace(tmp_path)
     (root / ".git").rmdir()
     _refusal_kind(root)
+
+
+def _names_a_root(root: Path, value: str = ".") -> None:
+    (root / "fluid.workspace.yaml").write_text(f"version: 1\nref_root: {value}\n")
+
+
+def test_in_no_repository_a_workspace_that_names_a_root_is_trusted(tmp_path: Path) -> None:
+    """A container image or an unpacked archive has no ``.git``."""
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    _names_a_root(root)
+    assert cp.locate(root.joinpath(*_CONTRACT))[1] == (root / cp.POLICY_FILENAME).resolve()
+
+
+def test_a_named_root_that_does_not_hold_the_contract_is_not_trusted(tmp_path: Path) -> None:
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    (root / "other").mkdir()
+    _names_a_root(root, "other")
+    _refusal_kind(root)
+
+
+def test_a_workspace_planted_in_a_temp_root_is_not_trusted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    _names_a_root(root, "products")  # a root the loader accepts, under a file it must not
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    _refusal_kind(root)
+
+
+def test_a_workspace_root_switched_off_trusts_no_ancestor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    _names_a_root(root)
+    monkeypatch.setenv("FLUID_IGNORE_WORKSPACE_REF_ROOT", "1")
+    _refusal_kind(root)
+
+
+def test_the_refusal_names_the_ways_out(tmp_path: Path) -> None:
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    message = _refusal_kind(root)
+    assert "git repository" in message and "ref_root" in message
 
 
 def test_a_git_file_marks_a_repository(tmp_path: Path) -> None:

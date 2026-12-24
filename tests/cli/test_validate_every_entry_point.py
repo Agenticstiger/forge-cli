@@ -162,11 +162,14 @@ def test_a_workspace_reads_each_products_own_file_for_its_checks(
 # -- what lies beside the contract --------------------------------------------------------------
 
 
-def _with_class(root: Path) -> Dict[str, Any]:
+def _with_class(root: Path, *, repository: bool = True) -> Dict[str, Any]:
     """A contract whose build names a compute class that its own workspace defines."""
-    # A workspace's policy is read only inside the repository the contract is in.
-    (root / ".git").mkdir(exist_ok=True)
-    (root / "fluid.workspace.yaml").write_text("name: library\n", encoding="utf-8")
+    # A workspace's policy is read inside the repository the contract is in, or with no
+    # repository when the workspace file names its root.
+    if repository:
+        (root / ".git").mkdir(exist_ok=True)
+    workspace = "name: library\n" if repository else "name: library\nref_root: .\n"
+    (root / "fluid.workspace.yaml").write_text(workspace, encoding="utf-8")
     (root / "fluid.compute.yaml").write_text(
         yaml.safe_dump(
             {
@@ -203,12 +206,13 @@ def _class_messages(messages: List[str]) -> List[str]:
     return [message for message in messages if "compute" in message.lower()]
 
 
+@pytest.mark.parametrize("repository", [True, False], ids=["repository", "named-root"])
 def test_a_path_is_where_the_rules_look_not_the_directory_of_the_process(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: bool
 ) -> None:
     home = tmp_path / "library"
     home.mkdir()
-    contract = _with_class(home)
+    contract = _with_class(home, repository=repository)
     path = _written(home, contract)
     _elsewhere(tmp_path, monkeypatch)
 
