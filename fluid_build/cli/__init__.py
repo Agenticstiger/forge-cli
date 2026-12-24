@@ -607,7 +607,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             cli.logger.log_safe(
                 "info", "CLI interrupted by user", extra={"cmd": getattr(args, "cmd", None)}
             )
-            return 1
+            # 128 + SIGINT: `fluid ship`, CI and schedulers tell a cancelled command, which
+            # may have changed its target, from one that failed.
+            return 130
 
         except SystemExit as e:
             # Handle explicit sys.exit() calls

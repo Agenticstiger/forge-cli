@@ -389,6 +389,18 @@ def test_only_the_plan_ship_wrote_since_counts_as_new(work: Path, fake: FakeStag
     assert _ship("--stage", "plan,apply") == 0
 
 
+def test_an_interrupted_policy_apply_has_an_unknown_outcome(work: Path, fake: FakeStages) -> None:
+    Path(st.POLICY_BINDINGS).parent.mkdir(parents=True)
+    Path(st.POLICY_BINDINGS).write_text("{}")
+    fake.outcome["policy-apply"] = 130  # what every command exits with on Ctrl-C
+    assert _ship("--stage", "bundle,policy-apply") != 0
+    assert _events(work)[-1]["status"] == "unknown"
+    fake.outcome.clear()
+    fake.calls.clear()
+    assert _ship("--stage", "bundle,policy-apply") == 1
+    assert "policy-apply" not in fake.calls
+
+
 def test_a_stage_killed_by_a_signal_has_an_unknown_outcome(
     work: Path, fake: FakeStages, caplog: pytest.LogCaptureFixture
 ) -> None:

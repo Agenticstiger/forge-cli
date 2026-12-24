@@ -178,7 +178,7 @@ class TestCLIContext:
         ctx = CLIContext(console=MagicMock())
         ctx.start_command("apply")
         code = ctx.handle_error(KeyboardInterrupt())
-        assert code == 1
+        assert code == 130
 
     def test_handle_unexpected_error(self):
         ctx = CLIContext(console=MagicMock())

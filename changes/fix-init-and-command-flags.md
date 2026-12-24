@@ -1,0 +1,11 @@
+### Fixed
+
+- **Ctrl-C exits 130 from every command.** `fluid policy-apply`, `fluid schedule-sync` and parts of
+  `fluid apply` exited 1, so `fluid ship` recorded an interrupted stage as failed. It records it as
+  unknown now.
+
+### Upgrade notes
+
+- After an interrupted `policy-apply` or `schedule-sync` stage, `fluid ship` asks for
+  `--acknowledge-inspected` before it runs that stage again, as it does for `apply`. A script that
+  tests for exit code 1 after Ctrl-C has to expect 130.

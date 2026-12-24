@@ -351,7 +351,7 @@ class CLIContext:
         elif isinstance(error, KeyboardInterrupt):
             self.console.print("\n[yellow]⚠️ Operation cancelled by user[/yellow]")
             self.finish_command(success=False)
-            return 1
+            return 130  # 128 + SIGINT, as the CLI's own handler
         else:
             # Unexpected error
             self.console.print(literal_error_text(f"❌ Unexpected error: {error}", "red"))
