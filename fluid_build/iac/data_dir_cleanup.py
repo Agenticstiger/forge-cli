@@ -77,7 +77,8 @@ def _temporary_folders() -> List[str]:
 
     Not the working directory, which Python falls back to where no temporary folder can be used,
     and not a folder that holds the user's home (``TMPDIR=$HOME``): projects lie in those."""
-    found = {os.path.realpath("/tmp")} if os.name == "posix" else set()
+    # Compared with a workspace's path only: no file is made in it.
+    found = {os.path.realpath("/tmp")} if os.name == "posix" else set()  # nosec B108
     shells = os.path.realpath(tempfile.gettempdir())
     if shells != os.path.realpath(os.getcwd()):
         found.add(shells)
