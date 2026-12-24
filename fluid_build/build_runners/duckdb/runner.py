@@ -2722,27 +2722,31 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     if _json_append_to_local_file(ctx, streams_to_run, partition_by):
         json_columns = _json_append_columns(ctx)
 
+    # A BigQuery binding lands the file locally and a load job moves it into
+    # the table (see ``_bigquery_load``). Refuse the shapes that path cannot
+    # load, and a table whose project nothing names, before the schema gate
+    # below reads the source, rather than land somewhere else and succeed.
+    sink_format = (ctx.sink.format or "parquet").lower()
+    bq_target = _bigquery_target(ctx)
+    if bq_target is not None:
+        from .._bigquery_load import no_project_reason, unsupported_reason
+
+        reason = unsupported_reason(
+            _mode_name(ctx), sink_format, len(streams_to_run)
+        ) or no_project_reason(bq_target)
+        if reason:
+            started_at = emit_start_lineage_event(ctx)
+            return _refused_run(
+                ctx, streams_to_run, started_at, time.time(), f"bigquery load: {reason}"
+            )
+
     # Shared run-opening chokepoint: timestamp + schema-evolution gate +
     # duration clock + the OpenLineage START event. duckdb previously
     # inlined the first three and therefore emitted no lineage at all,
     # even though it is the default engine.
     started_at, t_start = begin_acquisition_run(ctx, runner)
-    sink_format = (ctx.sink.format or "parquet").lower()
     out_dir = Path(ctx.workdir) / "out"
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    # A BigQuery binding lands the file locally and a load job moves it into
-    # the table (see ``_bigquery_load``). Refuse the shapes that path cannot
-    # load before any work runs, rather than land somewhere else and succeed.
-    bq_target = _bigquery_target(ctx)
-    if bq_target is not None:
-        from .._bigquery_load import unsupported_reason
-
-        reason = unsupported_reason(_mode_name(ctx), sink_format, len(streams_to_run))
-        if reason:
-            return _refused_run(
-                ctx, streams_to_run, started_at, t_start, f"bigquery load: {reason}"
-            )
 
     # A Databricks binding lands the file locally, uploads it to a Unity Catalog volume and
     # loads the table fluid apply created (see ``_databricks_load``). Everything it needs is

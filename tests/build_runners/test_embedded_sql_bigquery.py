@@ -877,11 +877,14 @@ def test_an_undeclared_landing_loads_where_the_table_is(bq, tmp_path):
     [
         ("demo_bronze", "customer_subscriptions", "northwind-demo"),
         ("Demo_Bronze", "Customer_Subscriptions", "NORTHWIND-DEMO"),
-        # A project left to the client may be the upstream's: refused, not assumed.
+        # The environment's, when the binding names none.
         ("demo_bronze", "customer_subscriptions", ""),
     ],
 )
-def test_a_landing_into_an_input_table_is_refused(bq, tmp_path, dataset, table, project):
+def test_a_landing_into_an_input_table_is_refused(
+    bq, tmp_path, monkeypatch, dataset, table, project
+):
+    monkeypatch.setenv("GOOGLE_PROJECT", "northwind-demo")
     fake = bq()
     _seed(fake)
     binding = _gcp_binding(dataset, table, project=project)
