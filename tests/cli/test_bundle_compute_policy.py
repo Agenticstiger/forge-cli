@@ -462,3 +462,9 @@ def test_verify_refuses_a_release_with_a_policy_when_the_policy_is_broken_today(
         _verify_block(tmp_path, sealed)
     message = str(caught.value.context["message"])
     assert "was not compared" in message and cp.POLICY_FILENAME in message
+
+
+def test_verify_refuses_a_release_that_pins_no_bundle_digest(tmp_path: Path) -> None:
+    _write(tmp_path, _released_contract(), policy="fluidComputePolicy: 9\n")
+    with pytest.raises(CLIError):
+        _verify_block(tmp_path, "")

@@ -679,7 +679,7 @@ def report_release_block(
             unpacked = ""
         if unpacked and unpacked == checked.bundle_digest:
             contract_digest = unpacked
-    if checked.bundle_digest is None or contract_digest != checked.bundle_digest:
+    if not checked.bundle_digest or contract_digest != checked.bundle_digest:
         raise ReceiptError(
             mismatch
             or f"the contract is {clean(contract_digest, 80)} for --env {clean(environment, 40)}; "
