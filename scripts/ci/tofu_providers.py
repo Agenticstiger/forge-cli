@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
+
 """The OpenTofu providers forge pins, for CI.
 
 ``mirror DIR`` fills DIR with ``tofu providers mirror``: every provider of each
