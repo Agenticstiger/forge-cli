@@ -120,6 +120,8 @@ def _scaffold_composer() -> str:
     return DAG_TMPL.format(
         dag_id="'orders'",
         cron="'0 2 * * *'",
+        zone_import="from zoneinfo import ZoneInfo\n",
+        tzinfo=", tzinfo=ZoneInfo('Europe/Zurich')",
         validate_cmd="'true'",
         plan_cmd="'true'",
         apply_cmd="'true'",

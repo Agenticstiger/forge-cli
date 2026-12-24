@@ -434,6 +434,6 @@ class TestNoSchedulerStartsAJobBuild:
         assert [t["taskId"] for t in tasks] == ["local_daily"]
 
     def test_a_composer_dag_takes_its_cron_from_another_build(self):
-        from fluid_build.cli.scaffold_composer import _extract_cron
+        from fluid_build.cli.scaffold_composer import _schedule_of
 
-        assert _extract_cron({"builds": [self.JOB, self.LOCAL]}) == "0 3 * * *"
+        assert _schedule_of({"builds": [self.JOB, self.LOCAL]}) == ("0 3 * * *", "UTC")
