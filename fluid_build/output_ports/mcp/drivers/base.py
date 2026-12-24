@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import re
+import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -210,8 +211,9 @@ class EngineDriver(ABC):
 
     Drivers are stateless from the server's perspective: the server
     creates one instance per stdio process and re-uses it for every
-    tools/call. Concrete drivers are free to maintain a pool / cached
-    client internally; the only invariant the server relies on is
+    tools/call, from several threads at once. Concrete drivers are free
+    to maintain a pool / cached client internally (``self._opening`` is
+    there to make it once); the only invariant the server relies on is
     that the methods below can be called repeatedly without producing
     side-effects beyond the audited query.
     """
@@ -253,6 +255,10 @@ class EngineDriver(ABC):
         # and again once PHYSICAL_TYPES_TTL_SECONDS have passed.
         self._physical_types: Optional[Dict[str, Optional[ColumnType]]] = None
         self._physical_types_read_at = 0.0
+        # Held while the connection or client is made on first use: the gateway runs its
+        # calls in threads, and the first ones can arrive together. Reentrant, since opening
+        # a connection can prepare what another method of the driver prepares too.
+        self._opening = threading.RLock()
 
     # ------------------------------------------------------------------
     # Abstract surface — concrete drivers must override these.

@@ -34,6 +34,7 @@ import functools
 import json
 import logging
 import os
+import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -264,25 +265,29 @@ class SessionState:
     # calendar-day, so the gate doesn't reset at midnight in a
     # different timezone than the operator expected).
     _DAILY_WINDOW_SECONDS: int = 86400
+    # Held while the driver is built: the first calls run in threads of their
+    # own, and each would build one.
+    _building_driver: Any = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def get_driver(self) -> EngineDriver:
         """Lazy driver build — defers cloud SDK loads until the first
         actual data tool fires, so ``describe`` / ``get_policy``
         keep working when credentials are missing."""
-        if self.driver is None:
-            self.driver = build_driver(
-                expose=self.expose,
-                contract=self.contract,
-                logger=self.logger,
-                # The ``--readable-paths`` allowlist lives on the policy and
-                # MUST reach the driver: the file-backed drivers gate
-                # ``binding.location.path`` / ``attach`` / ``dbFile`` against
-                # it. Omitting it here left the sandbox unarmed — a served
-                # contract could point ``path`` at any host file and the
-                # ``sample`` / ``query`` tools returned its contents.
-                readable_paths=self.policy.readable_paths,
-            )
-        return self.driver
+        with self._building_driver:
+            if self.driver is None:
+                self.driver = build_driver(
+                    expose=self.expose,
+                    contract=self.contract,
+                    logger=self.logger,
+                    # The ``--readable-paths`` allowlist lives on the policy and
+                    # MUST reach the driver: the file-backed drivers gate
+                    # ``binding.location.path`` / ``attach`` / ``dbFile`` against
+                    # it. Omitting it here left the sandbox unarmed — a served
+                    # contract could point ``path`` at any host file and the
+                    # ``sample`` / ``query`` tools returned its contents.
+                    readable_paths=self.policy.readable_paths,
+                )
+            return self.driver
 
     def close_driver(self) -> None:
         """Call the driver's close() method (now a first-class part
