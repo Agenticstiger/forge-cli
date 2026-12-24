@@ -45,6 +45,7 @@ from fluid_build.copilot.checkpoint import (
     JsonStageSerializer,
     get_default_saver,
 )
+from fluid_build.copilot.forge_record import FORGE_RECORD
 from fluid_build.copilot.schemas.intent import BusinessIntent
 from fluid_build.copilot.schemas.stage_outputs import (
     LogicalDraft,
@@ -282,6 +283,11 @@ class StageCoordinator(_RepairLoopMixin):
                         json.dumps(restored.payload, default=str),
                         expected_type=None,
                     )
+                    # The logical stage's checkpoint is older than the record, so this
+                    # stage's holds it. One from an earlier version is the contract alone.
+                    if contract.keys() == {"contract", FORGE_RECORD}:
+                        logical.source_summary[FORGE_RECORD] = contract[FORGE_RECORD]
+                        contract = contract["contract"]
                     # Restore the hash from the cursor so later stages
                     # see the same value — avoids a re-hash that could
                     # diverge on contract dict ordering.
@@ -291,7 +297,10 @@ class StageCoordinator(_RepairLoopMixin):
                         session, logical=logical, engine=engine
                     )
                     self._contract_hash = self._hash_contract(contract)
-                    self._save_stage(run_id, "contract_forge", contract)
+                    record = logical.source_summary.get(FORGE_RECORD, {})
+                    self._save_stage(
+                        run_id, "contract_forge", {"contract": contract, FORGE_RECORD: record}
+                    )
         return contract
 
     def _maybe_run_post_synthesis_stages(

@@ -171,6 +171,9 @@ dimensions:
     assert contract["labels"]["dataModelingTechnique"] == "dimensional"
     assert contract["labels"]["modelSidecar"] == sidecar.name
     assert contract["labels"]["modelDoc"] == model_doc.name
+    record = json.loads(sidecar.read_text(encoding="utf-8"))["source_summary"]["forge_record"]
+    assert [stage["stage"] for stage in record["stages"]] == ["logical", "contract"]
+    assert "forge_record" not in model_doc_text
     assert contract["labels"]["contractForgedBy"] == "ContractForgeAgent"
     assert contract["labels"]["agenticMode"] == "heuristic"
     assert contract["labels"]["agenticFallbackUsed"] == "false"

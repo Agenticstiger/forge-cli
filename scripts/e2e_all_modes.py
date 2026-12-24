@@ -64,7 +64,7 @@ import traceback
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 import yaml
 
@@ -260,6 +260,16 @@ def _check(
                 severity="error", phase=phase, title=title, detail=detail_on_fail, evidence=evidence
             )
         )
+
+
+def _forge_record(contract_path: Path, labels: Mapping[str, Any]) -> Dict[str, Any]:
+    """How the forge came to the model: in the model file beside the contract, which
+    ``labels.modelSidecar`` names. The labels say it in a few words only."""
+    model_path = contract_path.with_name(
+        str(labels.get("modelSidecar") or f"{contract_path.name}.model.json")
+    )
+    model = json.loads(model_path.read_text(encoding="utf-8"))
+    return (model.get("source_summary") or {}).get("forge_record") or {}
 
 
 def _stable_contract_signature(contract: Dict[str, Any]) -> Dict[str, Any]:
@@ -1996,8 +2006,6 @@ def _phase7_llm_providers(workspace: Path) -> PhaseResult:
                     run_outcome["repair_used"] = labels.get("agenticRepairUsed")
                     if labels.get("agenticRepairReasons"):
                         run_outcome["repair_reasons"] = labels.get("agenticRepairReasons")
-                    if labels.get("agenticRepairDetails"):
-                        run_outcome["repair_details"] = labels.get("agenticRepairDetails")
                     run_outcome["llm_provider"] = labels.get("llmProvider")
                     run_outcome["llm_model"] = labels.get("llmModel")
                     contract_signatures.append(_stable_contract_signature(contract))
@@ -2026,7 +2034,13 @@ def _phase7_llm_providers(workspace: Path) -> PhaseResult:
                     )
                     manifest_ok = False
                     try:
-                        manifest = json.loads(labels.get("agenticStageManifest") or "[]")
+                        record = _forge_record(contract_path, labels)
+                        repairs = [
+                            r["detail"] for r in record.get("repairs", []) if r.get("detail")
+                        ]
+                        if repairs:
+                            run_outcome["repair_details"] = " | ".join(repairs)
+                        manifest = record.get("stages", [])
                         manifest_stages = {
                             item.get("stage"): item.get("agent")
                             for item in manifest

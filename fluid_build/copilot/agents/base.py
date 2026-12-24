@@ -37,6 +37,7 @@ from fluid_build.llm.providers import (
     get_catalog_tier_model,
 )
 from fluid_build.schema_manager import FluidSchemaManager
+from fluid_build.util.masked_values import mask_stored
 
 StageOutputT = TypeVar("StageOutputT", bound=StructuredOutputModel)
 _T = TypeVar("_T")
@@ -223,7 +224,8 @@ class StageSession:
             "error_type": error_type,
         }
         if detail:
-            event["detail"] = detail[:500]
+            # Masked first: a cut through a secret leaves a part no mask knows.
+            event["detail"] = mask_stored(detail)[:500]
         self.repair_used = True
         self.repair_events.append(event)
 

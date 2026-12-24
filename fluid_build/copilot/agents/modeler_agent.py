@@ -64,6 +64,7 @@ from fluid_build.extension_schemas import (
     iter_extension_schemas,
 )
 from fluid_build.forge_datamodel.from_ddl.parser import TableDefinition
+from fluid_build.util.masked_values import mask_stored
 
 _MAX_SCHEMA_REPAIR_ATTEMPTS = 1
 
@@ -526,7 +527,7 @@ class ModelerAgent(BaseStageAgent):
 
     @staticmethod
     def _schema_error_detail(error: Exception) -> str:
-        error_text = str(error).strip()
+        error_text = mask_stored(str(error).strip())
         if not error_text:
             return type(error).__name__
         if len(error_text) > 500:

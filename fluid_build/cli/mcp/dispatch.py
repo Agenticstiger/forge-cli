@@ -25,6 +25,7 @@ from fluid_build.cli.mcp.models import (
     SOURCE_CATALOG_KINDS,
     SOURCE_CATALOG_TOOL,
 )
+from fluid_build.copilot.forge_record import without_record
 from fluid_build.copilot.store.audit_trail import write_audit_event
 from fluid_build.copilot.store.history import archive_snapshot
 from fluid_build.forge_datamodel.emit.fluid_contract import build_contract_from_logical
@@ -175,7 +176,7 @@ def _call_tool(
     if name == "read_logical_model":
         path = Path(arguments["path"])
         try:
-            return _load_logical_draft(path).model_dump(mode="json", by_alias=True)
+            return without_record(_load_logical_draft(path).model_dump(mode="json", by_alias=True))
         except LogicalDraftError as exc:
             return mask_emitted(exc.as_result())
     if name == "update_entity":
@@ -240,7 +241,8 @@ def _call_tool(
         if arguments.get("contract_path"):
             contract = _contract_file(arguments["contract_path"])
         # The report's message strings reach the client masked; ``read_logical_model`` above
-        # returns the model body as it is, since that is the content the caller asked to read.
+        # returns the model body as it is, since that is the content the caller asked to read,
+        # less the forge's own record.
         return mask_emitted(
             validator.validate(
                 logical=logical, contract=contract, check=_contract_check

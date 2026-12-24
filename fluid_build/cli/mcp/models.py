@@ -342,7 +342,10 @@ SERVER_INSTRUCTIONS = (
 TOOL_CAPABILITIES: Dict[str, ToolCapability] = {
     "read_logical_model": ToolCapability(
         name="read_logical_model",
-        description="Read a logical model sidecar",
+        description=(
+            "Read a logical model sidecar. The record of how it was forged, "
+            "source_summary.forge_record, is left out: only the file has it"
+        ),
         read_path_args=("path",),
         input_schema={
             "type": "object",

@@ -287,7 +287,7 @@ def _register_artifact_resource(app: Any) -> None:
 async def read_logical_model(
     path: Annotated[str, Field(description=_PATH_LOGICAL_DESCRIPTION)],
 ) -> Dict[str, Any]:
-    """Read a logical model sidecar."""
+    """Read a logical model sidecar, without the record of its forge."""
     return await _dispatch_sync_tool("read_logical_model", {"path": path})
 
 
