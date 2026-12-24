@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -25,7 +26,11 @@ from fluid_build.providers._duckdb_sandbox import (
     declared_output,
     secure_duckdb_connect,
 )
-from fluid_build.providers._sql_safety import quote_ansi_string_literal, validate_ident
+from fluid_build.providers._sql_safety import (
+    quote_ansi_string_literal,
+    quote_identifier_for,
+    validate_ident,
+)
 from fluid_build.providers.quality_engine import (
     QualityCheckResult,
     execute_quality_checks,
@@ -113,6 +118,30 @@ def _file_kind(schema: ResourceSchema) -> Optional[str]:
     metadata = schema.metadata if isinstance(schema.metadata, dict) else {}
     name = metadata.get("format")
     return _INFERRED_FORMATS.get(name) if isinstance(name, str) else None
+
+
+#: Where a schema keeps ``{column: nulls}`` of the required columns, by lower-cased name.
+_NULLS = "required_nulls"
+
+
+def _null_counts(schema: ResourceSchema) -> Dict[str, int]:
+    """The null counts read with ``schema``: none for a file that could not be counted."""
+    metadata = schema.metadata if isinstance(schema.metadata, dict) else {}
+    counts = metadata.get(_NULLS)
+    return dict(counts) if isinstance(counts, dict) else {}
+
+
+def _null_issue(name: str, nulls: int, rows: Optional[int]) -> ValidationIssue:
+    return ValidationIssue(
+        severity="error",
+        category="mode_mismatch",
+        message=f"Required field '{name}' holds {nulls} null value{'' if nulls == 1 else 's'}"
+        + (f" in {rows} rows" if rows is not None else ""),
+        path=f"fields.{name}.mode",
+        expected="REQUIRED",
+        actual=f"{nulls} null",
+        suggestion=f"Fill '{name}' in the build, or declare it with required: false",
+    )
 
 
 def _scoped_reference(
@@ -307,6 +336,7 @@ class LocalValidationProvider(ValidationProvider):
                         fields.append(FieldSchema(name=row[0], type=row[1], mode="NULLABLE"))
                     count_row = first_row(conn.execute(f"SELECT COUNT(*) FROM {table_ref}"))
                     row_count = count_row[0] if count_row else None
+                    nulls = self._required_nulls(conn, table_ref, fields, resource_spec, row_count)
                     size_bytes = Path(abs_path).stat().st_size
                     conn.close()
                     return ResourceSchema(
@@ -315,6 +345,7 @@ class LocalValidationProvider(ValidationProvider):
                         fields=fields,
                         row_count=row_count,
                         size_bytes=size_bytes,
+                        metadata={_NULLS: nulls},
                     )
 
                 if ext in (".parquet", ".pq"):
@@ -346,11 +377,26 @@ class LocalValidationProvider(ValidationProvider):
                     )
 
                 # Row count
-                count_sql = "SELECT COUNT(*) FROM {fn}({p})".format(
-                    fn=read_fn, p=quote_ansi_string_literal(abs_path)
+                quoted_path = quote_ansi_string_literal(abs_path)
+                count_row = first_row(
+                    conn.execute(f"SELECT COUNT(*) FROM {read_fn}({quoted_path})")
                 )
-                count_row = first_row(conn.execute(count_sql))
                 row_count = count_row[0] if count_row else None
+
+                # The nulls are counted without the types DuckDB guessed from the first rows: a
+                # later value that does not fit its column would end the query.
+                untyped = {
+                    "read_csv_auto": ", all_varchar=true, allow_quoted_nulls=false",
+                    "read_json_auto": ", maximum_depth=1",
+                }.get(read_fn, "")
+                nulls = self._required_nulls(
+                    conn,
+                    f"{read_fn}({quoted_path}{untyped})",
+                    fields,
+                    resource_spec,
+                    row_count,
+                    as_text=read_fn == "read_csv_auto",
+                )
 
                 # File size
                 size_bytes = Path(abs_path).stat().st_size
@@ -365,6 +411,7 @@ class LocalValidationProvider(ValidationProvider):
                     metadata={
                         "format": ext.lstrip("."),
                         "read_function": read_fn,
+                        _NULLS: nulls,
                     },
                 )
             finally:
@@ -372,6 +419,55 @@ class LocalValidationProvider(ValidationProvider):
 
         except Exception as e:
             raise Exception(f"Error reading local file: {str(e)}") from e
+
+    def required_columns(self, resource_spec: Dict[str, Any]) -> Dict[str, bool]:
+        """``{column: holds text}`` of the columns the contract requires, by lower-cased name.
+
+        The null counts of a schema are counted for these, so a cached schema answers only for
+        a contract that asks the same (``ContractValidator._resource_cache_key``)."""
+        text = self.normalize_type("VARCHAR")
+        return {
+            f.name.lower(): self.normalize_type(str(f.type).split("(")[0].strip()) == text
+            for f in self._extract_expected_fields(resource_spec)
+            if f.mode.upper() == "REQUIRED"
+        }
+
+    def _required_nulls(
+        self,
+        conn: Any,
+        source: str,
+        fields: List[FieldSchema],
+        resource_spec: Dict[str, Any],
+        rows: Optional[int],
+        *,
+        as_text: bool = False,
+    ) -> Dict[str, int]:
+        """``{column: nulls}`` in ``source``, for the columns the contract requires.
+
+        forge reads no constraint from a file, and CSV and JSON have no place for one, so the
+        data is asked. ``as_text`` is a CSV file read as text: an empty value is then a null of
+        a number or a date, and a value of a text column when it is quoted. Empty when the
+        file cannot be counted: the columns are then judged by their mode, as before."""
+        required = self.required_columns(resource_spec)
+        names = [f.name for f in fields if f.name.lower() in required]
+        if not names:
+            return {}
+        held = []
+        for name in names:
+            column = quote_identifier_for("duckdb", name)
+            if as_text and not required[name.lower()]:
+                column = f"NULLIF(TRIM({column}), '')"
+            held.append(f"COUNT({column})")
+        try:
+            counted = first_row(conn.execute(f"SELECT COUNT(*), {', '.join(held)} FROM {source}"))
+        except Exception as exc:  # noqa: BLE001 - the schema was read; only this check is left out
+            LOG.debug("required_nulls_not_counted err=%s", type(exc).__name__)
+            return {}
+        if not counted or counted[0] != rows:
+            return {}  # this read took a header for a row, or a row for a header
+        return {
+            name.lower(): counted[0] - held for name, held in zip(names, counted[1:], strict=True)
+        }
 
     def validate_resource(
         self,
@@ -405,12 +501,22 @@ class LocalValidationProvider(ValidationProvider):
 
         expected_fields = self._extract_expected_fields(contract_spec)
         if expected_fields:
+            nulls = _null_counts(actual_schema)
+            required = {f.name.lower() for f in expected_fields if f.mode.upper() == "REQUIRED"}
             schema_issues = self.compare_schemas(
                 expected_fields,
-                actual_schema.fields,
+                [
+                    replace(f, mode="REQUIRED") if f.name.lower() in required & set(nulls) else f
+                    for f in actual_schema.fields
+                ],
                 inferred_from=_file_kind(actual_schema),
             )
             issues.extend(schema_issues)
+            issues.extend(
+                _null_issue(field.name, nulls[field.name.lower()], actual_schema.row_count)
+                for field in expected_fields
+                if field.name.lower() in required and nulls.get(field.name.lower())
+            )
 
         if actual_schema.row_count == 0:
             issues.append(
