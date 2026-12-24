@@ -1,33 +1,21 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""Stage 2 — dbt-athena end-to-end against LocalStack.
+"""dbt-athena against the Glue catalog that the AWS plugin writes, with real OpenTofu and moto.
 
-The architectural premise of the AWS mesh path: Iceberg-in-Glue is the
-mesh interface, dbt-athena transforms run against the Glue Catalog the
-plugin provisions, output is queryable through Athena.
+Iceberg-in-Glue is the mesh interface: dbt-athena reads the tables the plugin declares. Proven
+here with the real adapter:
 
-These tests prove the integration on three layers:
+* the profile ``profiles.py::_build_generated_dbt_profile`` writes has every key the adapter
+  needs, and ``dbt parse`` accepts it;
+* ``dbt compile`` of a model over a table that ``tofu apply`` made names that table;
+* the adapter's own listing of the Glue database finds the table.
 
-* **Profile loadability** — the dbt-athena ``Credentials`` class accepts
-  the profile dict ``profiles.py::_build_generated_dbt_profile`` emits
-  (``dbt parse`` succeeds, so the YAML + adapter validators are happy).
-* **Catalog resolution** — ``dbt compile`` of a model that references
-  the Glue source emitted by the IaC plugin resolves the source to a
-  real catalog database (no "table not found" at compile time).
-* **Source resolution against live LocalStack** — same as above but with
-  ``state:modified+`` semantics: the model uses ``ref()`` over a Glue
-  table that the *same* test just provisioned via ``tofu apply``.
+No query runs: moto has no engine behind Athena. What Athena returns is proven on real AWS
+(``test_iac_aws_real_e2e.py``).
 
-``dbt run`` (actual CTAS execution against LocalStack's Athena query
-backend) is **not** asserted to complete — LocalStack 2026.5.0's Athena
-executor is flaky for trivial queries. The architectural claim "dbt-
-athena can address an Iceberg-on-Glue table the plugin provisioned"
-is proven at compile time; query result verification lives in Stage 3
-(real AWS).
-
-Triple-gated (``tofu`` + LocalStack reachable + ``FLUID_IAC_LIVE_LOCALSTACK=1``);
-plus ``dbt-athena-community`` must be importable.
+Skipped unless ``dbt-athena-community``, ``tofu`` and moto's ``server`` extra are installed;
+``iac-tests.yml`` Stage 1 installs them and fails if this file only skipped.
 """
 
 from __future__ import annotations
@@ -39,12 +27,16 @@ import pytest
 import yaml
 
 from fluid_build.build_runners.dbt.profiles import _build_generated_dbt_profile
-
-from .conftest import (
-    LOCALSTACK_ENABLED,
-    LOCALSTACK_SKIP_REASON,
-    aws_iceberg_contract,
-    localstack_boto,
+from fluid_build.iac import runner
+from tests.iac.conftest import aws_iceberg_contract
+from tests.iac.test_iac_lakeformation_tags_moto import (  # noqa: F401 - two are fixtures
+    _applied,
+    _emit,
+    _have_moto_server,
+    _init,
+    _write,
+    moto_endpoint,
+    tofu_env,
 )
 
 pytestmark = [
@@ -67,6 +59,8 @@ def _have_dbt_athena() -> bool:
 
 _HAVE_DBT_ATHENA = _have_dbt_athena()
 _DBT_SKIP_REASON = "needs dbt-athena-community + dbt-core installed in the venv"
+_NO_CATALOG = runner.tofu_path() is None or not _have_moto_server()
+_CATALOG_SKIP_REASON = "needs `tofu` on PATH + moto server extra (pip install 'moto[glue,server]')"
 
 
 # ---------------------------------------------------------------------------
@@ -163,12 +157,12 @@ def _scaffold_dbt_project(
 
 
 def _dbt_invoke(args: list, project_dir: Path, profiles_dir: Path, endpoint: str):
-    """Invoke dbt in-process with LocalStack endpoint env vars.
+    """Invoke dbt in-process with every AWS endpoint at ``endpoint``.
 
     Returns the ``dbtRunnerResult`` so the caller can assert ``.success``
     and ``.exception``. dbt-athena reads AWS endpoints from boto3, which
     honours ``AWS_ENDPOINT_URL_*`` overrides — set those so every call
-    goes to LocalStack instead of real AWS.
+    goes to moto instead of real AWS.
     """
     import os
 
@@ -259,120 +253,75 @@ def test_dbt_parse_accepts_generated_profile(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Layer B — dbt resolves the Glue catalog source the plugin provisioned
+# Layer B and C: dbt over a table that ``tofu apply`` made
 # ---------------------------------------------------------------------------
 
+_LISTS_THE_TABLE = """{% macro list_catalog() %}
+  {% set schema = api.Relation.create(database='awsdatacatalog', schema='garden') %}
+  {% set found = adapter.list_relations_without_caching(schema) | map(attribute='identifier') %}
+  {% set names = found | list %}
+  {% if names != ['beds'] %}
+    {{ exceptions.raise_compiler_error('the catalog lists ' ~ names) }}
+  {% endif %}
+{% endmacro %}
+"""
 
-@pytest.mark.skipif(
-    not (LOCALSTACK_ENABLED and _HAVE_DBT_ATHENA),
-    reason=LOCALSTACK_SKIP_REASON if not LOCALSTACK_ENABLED else _DBT_SKIP_REASON,
-)
-def test_dbt_compile_resolves_glue_source_provisioned_by_plugin(
-    localstack_project, localstack_endpoint, tmp_path
-):
-    """The mesh-interface assertion: ``dbt compile`` of a model that
-    references the Glue Catalog table provisioned by the AWS IaC plugin
-    succeeds.
 
-    Flow:
-    1. Apply Iceberg-on-Glue contract via tofu — Glue database + Iceberg
-       table land in LocalStack's Glue catalog.
-    2. Scaffold a dbt-athena project whose source declaration points at
-       that catalog database + table.
-    3. Run ``dbt compile``. Compile renders the model and resolves
-       ``source('silver_dbt', 'events')`` against the catalog. If the
-       catalog table did not exist (or the profile pointed at the wrong
-       schema), compile would fail with a source resolution error.
-    """
-    glue_db = "silver_dbt"
-    glue_table = "events"
-    bucket = "fluid-dbt-mesh"
-    localstack_project.apply_ok(
-        aws_iceberg_contract(bucket, database=glue_db, table=glue_table, cid="iac.aws.dbt")
-    )
-    # Confirm the catalog table exists before invoking dbt — keeps the
-    # failure attributable to dbt-athena if compile fails next.
-    table = localstack_boto("glue", localstack_endpoint).get_table(
-        DatabaseName=glue_db, Name=glue_table
-    )["Table"]
-    assert table["Parameters"]["table_type"] == "ICEBERG"
-
-    profile_name = "iac_aws_dbt"
-    profile = _generate_profile(profile_name, bucket, glue_database=glue_db)
+@pytest.fixture
+def garden(
+    moto_endpoint: str,  # noqa: F811 - the fixture
+    tofu_env: Dict[str, str],  # noqa: F811 - the fixture
+    tmp_path: Path,
+) -> tuple[Path, Path]:
+    """A dbt project whose source is the Iceberg table ``garden.beds``, applied to moto."""
+    contract = aws_iceberg_contract("garden-lake", database="garden", table="beds", cid="garden")
+    workdir = tmp_path / "tofu"
+    _write(_emit(contract, moto_endpoint), workdir, moto_endpoint)
+    _init(workdir, tofu_env)
+    _applied(workdir, tofu_env)
     project_dir, profiles_dir = _scaffold_dbt_project(
         tmp_path,
-        profile_name=profile_name,
-        profile=profile,
-        glue_database=glue_db,
-        glue_table=glue_table,
-        model_sql=(
-            "{{ config(materialized='view') }}\n"
-            f"select * from {{{{ source('{glue_db}', '{glue_table}') }}}}\n"
-        ),
+        profile_name="garden",
+        profile=_generate_profile("garden", "garden-lake", glue_database="garden"),
+        glue_database="garden",
+        glue_table="beds",
+        model_sql="select * from {{ source('garden', 'beds') }}\n",
     )
-    result = _dbt_invoke(["compile"], project_dir, profiles_dir, localstack_endpoint)
-    assert result.success, f"dbt compile failed: {result.exception}"
+    (project_dir / "macros").mkdir()
+    (project_dir / "macros" / "list_catalog.sql").write_text(_LISTS_THE_TABLE, encoding="utf-8")
+    return project_dir, profiles_dir
 
 
-# ---------------------------------------------------------------------------
-# Layer C — list_relations against LocalStack (the dbt-athena ↔ Glue handshake)
-# ---------------------------------------------------------------------------
+_NEEDS_BOTH = [
+    pytest.mark.skipif(not _HAVE_DBT_ATHENA, reason=_DBT_SKIP_REASON),
+    pytest.mark.skipif(_NO_CATALOG, reason=_CATALOG_SKIP_REASON),
+]
 
 
-@pytest.mark.skipif(
-    not (LOCALSTACK_ENABLED and _HAVE_DBT_ATHENA),
-    reason=LOCALSTACK_SKIP_REASON if not LOCALSTACK_ENABLED else _DBT_SKIP_REASON,
-)
-def test_dbt_run_operation_lists_glue_catalog_tables(
-    localstack_project, localstack_endpoint, tmp_path
-):
-    """``dbt run-operation`` against LocalStack — exercises the dbt-athena
-    adapter's catalog handshake: dbt connects via pyathena, pyathena calls
-    boto3, boto3 hits LocalStack's Glue service through ``AWS_ENDPOINT_URL_GLUE``.
+class TestOverAnAppliedTable:
+    pytestmark = _NEEDS_BOTH
 
-    Verifies dbt-athena can ENUMERATE Glue catalog relations the plugin
-    provisioned. Stage 3 (real AWS) covers the actual CREATE TABLE AS
-    SELECT path against Iceberg — LocalStack's Athena executor is flaky
-    on query execution, but its Glue list/describe APIs are reliable.
-    """
-    glue_db = "silver_dbtop"
-    glue_table = "events"
-    bucket = "fluid-dbt-runop"
-    localstack_project.apply_ok(
-        aws_iceberg_contract(bucket, database=glue_db, table=glue_table, cid="iac.aws.dbtop")
-    )
+    def test_a_model_compiles_to_the_table(
+        self, garden: tuple[Path, Path], moto_endpoint: str  # noqa: F811 - the fixture
+    ) -> None:
+        project_dir, profiles_dir = garden
 
-    profile_name = "iac_aws_dbtop"
-    profile = _generate_profile(profile_name, bucket, glue_database=glue_db)
-    project_dir, profiles_dir = _scaffold_dbt_project(
-        tmp_path,
-        profile_name=profile_name,
-        profile=profile,
-        glue_database=glue_db,
-        glue_table=glue_table,
-        model_sql="select 1 as one",
-    )
-    # A trivial dbt macro that asks the adapter for the list of relations
-    # in the Glue catalog database — the strongest "the catalog handshake
-    # works" assertion that doesn't depend on Athena query execution.
-    macros_dir = project_dir / "macros"
-    macros_dir.mkdir()
-    (macros_dir / "list_catalog.sql").write_text(
-        "{% macro list_catalog() %}\n"
-        f"  {{% set relations = adapter.list_relations_without_caching("
-        f"api.Relation.create(database='awsdatacatalog', schema='{glue_db}')"
-        f") %}}\n"
-        "  {% do log('FLUID_RELATIONS=' ~ (relations | length), info=True) %}\n"
-        "{% endmacro %}\n",
-        encoding="utf-8",
-    )
-    result = _dbt_invoke(
-        ["run-operation", "list_catalog"], project_dir, profiles_dir, localstack_endpoint
-    )
-    # The handshake itself succeeding is the assertion. LocalStack's Glue
-    # listing returns the table we created via tofu; dbt accepting the
-    # connection (no auth/endpoint mismatch) is the integration proof.
-    assert result.success, f"dbt run-operation failed: {result.exception}"
+        result = _dbt_invoke(["compile"], project_dir, profiles_dir, moto_endpoint)
+
+        assert result.success, f"dbt compile failed: {result.exception}"
+        (compiled,) = (project_dir / "target" / "compiled").rglob("events_view.sql")
+        assert '"awsdatacatalog"."garden"."beds"' in compiled.read_text(encoding="utf-8")
+
+    def test_the_adapter_lists_the_table(
+        self, garden: tuple[Path, Path], moto_endpoint: str  # noqa: F811 - the fixture
+    ) -> None:
+        project_dir, profiles_dir = garden
+
+        result = _dbt_invoke(
+            ["run-operation", "list_catalog"], project_dir, profiles_dir, moto_endpoint
+        )
+
+        assert result.success, f"dbt run-operation failed: {result.exception}"
 
 
 # ---------------------------------------------------------------------------

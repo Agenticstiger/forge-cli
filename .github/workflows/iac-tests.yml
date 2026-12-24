@@ -465,6 +465,17 @@ jobs:
             require: |
               AWS module moto=tests/iac/test_iac_moto_e2e.py
               AWS apply engine moto=tests/iac/test_iac_aws_apply_engine_moto.py
+          # dbt-athena over a Glue table that tofu made: the real adapter reads the profile
+          # forge writes, compiles a model to the table and lists it. No query runs. The
+          # requirement names the class over the applied table: the file's other tests pass
+          # without `tofu` and moto, and would cover for it when it skipped.
+          - name: "dbt-athena over the Glue catalog (dbt + tofu vs moto, creds-free)"
+            tests: tests/iac/test_iac_aws_dbt_athena_e2e.py
+            pytest-args: "-p no:randomly"
+            junit: dbt-athena-moto.xml
+            dbt-athena: true
+            require: |
+              dbt-athena moto=tests/iac/test_iac_aws_dbt_athena_e2e/TestOverAnAppliedTable
           # What only the binary decides without any cloud: the runner's init and validate of
           # an emitted module, whether the providers' own schemas accept the AWS and
           # Snowflake modules (semantic views and the repository's examples included), where
@@ -514,6 +525,12 @@ jobs:
           python -m venv .venv
           .venv/bin/pip install --quiet --upgrade pip
           .venv/bin/pip install --quiet -e ".[${LANE_EXTRAS}]"
+
+      # No extra of this project has the adapter. Capped below 2.0 as in Stage 3:
+      # dbt-athena-community declares no bound of its own.
+      - name: Install dbt-athena
+        if: matrix.lane.dbt-athena
+        run: .venv/bin/pip install --quiet 'dbt-core<2' dbt-athena-community
 
       # One provider download per lane. tests/_infrastructure/tofu_cache.py gives every
       # test the TF_PLUGIN_CACHE_DIR that is already set, and makes a cache of its own in

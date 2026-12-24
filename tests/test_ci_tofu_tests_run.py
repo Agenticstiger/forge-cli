@@ -34,9 +34,6 @@ _RUN_BY_HAND = {
     "tests/integration/test_iac_cross_account_localstack.py": (
         "needs a second LocalStack Pro with Lake Formation, and FLUID_IAC_LIVE_XACCT=1"
     ),
-    "tests/iac/test_iac_aws_dbt_athena_e2e.py": (
-        "needs a LocalStack with Athena, dbt-athena-community, and FLUID_IAC_LIVE_LOCALSTACK=1"
-    ),
 }
 
 #: The fixtures of ``tests/iac/conftest.py`` that give a test the binary, or a project it
