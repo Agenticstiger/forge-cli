@@ -220,6 +220,23 @@ _POSTGRES_RESERVED = frozenset(
     "symmetric system_user table tablesample then to trailing true union unique user using "
     "variadic verbose when where window with".split()
 )
+# What sqlglot's own lists for DuckDB and Trino lack in the oldest release forge takes, so that
+# the same names are quoted with every release (less the same one word on DuckDB).
+_ALSO_RESERVED = {
+    "duckdb": frozenset(
+        "anti asc asof at authorization binary by check collation columns concurrently create "
+        "cross desc describe end false full generated glob group ilike in inner is isnull "
+        "join lambda lateral left like map natural notnull null outer overlaps pivot "
+        "pivot_longer pivot_wider positional qualify right semi show similar struct summarize "
+        "tablesample true try_cast tuple unpack unpivot verbose".split()
+    ),
+    "trino": frozenset(
+        "auto cube current_catalog current_date current_path current_role current_schema "
+        "current_user grouping json_array json_exists json_object json_query json_serialize "
+        "json_table json_value listagg localtime localtimestamp normalize overlaps recursive "
+        "rollup skip trim uescape unnest".split()
+    ),
+}
 # Snowflake, "Reserved & limited keywords", less the words it only refuses in SHOW.
 _SNOWFLAKE_RESERVED = frozenset(
     "all alter and any as between by case cast check column connect constraint create cross "
@@ -2450,7 +2467,7 @@ def _reserved_words(read: str) -> FrozenSet[str]:
     from sqlglot.dialects.dialect import Dialect
 
     words = Dialect.get_or_raise(read).generator_class.RESERVED_KEYWORDS
-    return frozenset(word.lower() for word in words)
+    return frozenset(word.lower() for word in words) | _ALSO_RESERVED.get(read, frozenset())
 
 
 def _column(name: str, dialect: Optional[str]) -> str:
