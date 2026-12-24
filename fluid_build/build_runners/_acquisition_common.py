@@ -79,6 +79,36 @@ def is_acquisition_build(build: Dict[str, Any]) -> bool:
     return build.get("pattern") == "acquisition"
 
 
+#: One word or two: as a password, no reason to hide them in every line of a run.
+_WORDS = re.compile(r"[A-Za-z]+(?:[-_ ][A-Za-z]+)?")
+#: A text that holds a login beside other things, a host for example. The redactor's own rules mask
+#: the login in it.
+_ADDRESS = re.compile(
+    r"(?i)[a-z][a-z0-9+.:-]{0,64}://|\(description\s?=|(?:host|hostaddr|port|server|data source"
+    r"|address|addr|database|dbname|initial catalog|dsn|driver|provider|persist security info"
+    r"|user id|uid|user|endpoint|blobendpoint|accountname|defaultendpointsprotocol)\s?="
+)
+#: Endings of a key that names something about a credential, which an error has to show.
+_ABOUT_ONE = ("file", "path", "type")
+
+
+def _know_written_credentials(connection: Mapping[str, Any]) -> None:
+    """Mask a credential that a source's ``connection`` holds as text by its value too. A driver
+    quotes it in an error, where a pattern may take it to end at a ``;`` or a ``,`` inside it."""
+    from fluid_build.observability.secret_redactor import collect_secret_values, register_secrets
+
+    held = collect_secret_values(
+        {
+            key: v
+            for key, v in connection.items()
+            if not (isinstance(v, str) and str(key).lower().endswith(_ABOUT_ONE))
+        }
+    )
+    register_secrets(
+        (v for v in held if not _WORDS.fullmatch(v) and not _ADDRESS.match(v)), credential_key=True
+    )
+
+
 def build_acquisition_run_context(
     build: Dict[str, Any],
     contract: Dict[str, Any],
@@ -113,6 +143,7 @@ def build_acquisition_run_context(
         return None
     source_dict = resolve_source(source_dict)
     source = SourceSpec.from_dict(source_dict)
+    _know_written_credentials(source.connection.raw)
     sink = SinkSpec.from_dict(props.get("sink"))
 
     store = FileStateStore(state_root or (contract_dir / ".fluid"))

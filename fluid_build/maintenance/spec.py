@@ -432,7 +432,7 @@ def option_problems(value: Any, where: str, depth: int = 0) -> List[str]:
     """What keeps a plugin action's ``options`` from reaching the job config: JSON values only,
     no control character, no ``${``, nothing the redactor masks, and no key the redactor reads as
     a credential's (``password``, ``apiKey``, ``routing_key``, in any case or spelling), whatever
-    its value is. A value is never quoted."""
+    its value is but ``true`` or ``false``. A value is never quoted."""
     from fluid_build.alerts.routes import secret_option_key
     from fluid_build.observability.secret_redactor import redact_secret_text
 
@@ -464,7 +464,7 @@ def option_problems(value: Any, where: str, depth: int = 0) -> List[str]:
             if not isinstance(key, str) or not _OPTION_KEY.match(key):
                 out.append(f"{where} has a key that is not a plain name (key not shown)")
                 continue
-            if secret_option_key(key):
+            if secret_option_key(key) and not isinstance(item, bool):
                 out.append(
                     f"{where}.{key} is named like a secret; a plugin reads its secrets itself, "
                     "never from the contract (value not shown)"

@@ -120,6 +120,73 @@ class TestResolveSecretRef:
         assert self._resolve("Env://ACQ_TEST_SECRET") == "x"
 
 
+class TestAWrittenCredential:
+    """What a source's connection holds as text is known to the redactor once a run has its source."""
+
+    @staticmethod
+    def _said(tmp_path: Path, text: str, **connection: Any) -> str:
+        from fluid_build.build_runners._acquisition_common import build_acquisition_run_context
+        from fluid_build.observability.secret_redactor import redact_secret_text
+
+        given = {"host": "db.example", **connection}
+        source = {"kind": "mongodb", "mode": "full_refresh", "connection": given}
+        build = {"id": "load", "pattern": "acquisition", "properties": {"source": source}}
+        assert build_acquisition_run_context(build, {"id": "garden.beds"}, tmp_path) is not None
+        return redact_secret_text(text)
+
+    @pytest.mark.parametrize("sign", [";", ",", "}", "]", " ", "#", "=", "=x;"])
+    def test_it_is_masked_to_its_end(self, tmp_path: Path, sign: str):
+        """A driver quotes the connection it was given when it reconnects."""
+        password = f"Lq02vT{sign}Kd83hs"
+        text = f"lost connection: host=db.example password={password} port=5432"
+        said = self._said(tmp_path, text, user="alice", password=password)
+        assert "Lq02vT" not in said and "Kd83hs" not in said
+        assert "db.example" in said and "5432" in said
+
+    def test_a_long_one_too(self, tmp_path: Path):
+        token = "Lq02vT" * 60
+        assert "Lq02vT" not in self._said(tmp_path, f"access_token={token}", access_token=token)
+
+    def test_a_passphrase_too(self, tmp_path: Path):
+        phrase = "correct horse battery staple"
+        said = self._said(tmp_path, f"password={phrase} port=5432", password=phrase)
+        assert "horse" not in said and "staple" not in said and "5432" in said
+
+    @pytest.mark.parametrize(
+        "about",
+        [
+            {"credentials_file": "/keys/sa-1.json"},
+            {"private_key_path": "/keys/key-1.p8"},
+            {"token_type": "oauth2"},
+        ],
+    )
+    def test_what_is_said_about_a_credential_stays(self, tmp_path: Path, about: Dict[str, str]):
+        [value] = about.values()
+        assert self._said(tmp_path, f"no such file: {value}", **about) == f"no such file: {value}"
+
+    def test_one_below_a_key_with_such_an_ending_is_masked(self, tmp_path: Path):
+        said = self._said(tmp_path, "password=Lq02;Kd83hs", profile={"password": "Lq02;Kd83hs"})
+        assert "Lq02" not in said and "Kd83hs" not in said
+
+    @pytest.mark.parametrize("word", ["gardenbeds", "SQL Server", "change-me"])
+    def test_a_word_stays_a_word_elsewhere(self, tmp_path: Path, word: str):
+        text = f"table {word} is read"
+        assert self._said(tmp_path, text, password=word) == text
+
+    @pytest.mark.parametrize(
+        "written",
+        [
+            "Server=db.example;User Id=alice;Password=Lq02vTKd83hs;",
+            "Provider=SQLNCLI;Data Source=db.example;Password=Lq02vTKd83hs;",
+            "port=5432 host=db.example password=Lq02vTKd83hs",
+            "jdbc:postgresql://db.example/garden?user=alice&password=Lq02vTKd83hs",
+        ],
+    )
+    def test_the_host_of_a_connection_string_stays(self, tmp_path: Path, written: str):
+        said = self._said(tmp_path, f"cannot open {written}", connection_string=written)
+        assert "db.example" in said and "Lq02vT" not in said
+
+
 class TestResolveConnectionSecrets:
     """Convenience wrapper that places the resolved secret into a target field."""
 
