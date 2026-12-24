@@ -263,6 +263,32 @@ def get_build_engine(build: Mapping[str, Any]) -> Optional[str]:
     return build.get("engine")
 
 
+#: What the schema says of a build that names no ``pattern``.
+DEFAULT_BUILD_PATTERN = "hybrid-reference"
+
+#: The patterns that say the build's code lives outside the contract. The schema has the first;
+#: contracts it never checked have the others too.
+REFERENCE_PATTERNS = frozenset({"hybrid-reference", "reference", "external-reference"})
+
+
+def build_pattern(build: Mapping[str, Any]) -> str:
+    """The build's ``pattern`` as written, else the default.
+
+    ``engine: sql`` has a default of its own, ``embedded-logic``: that engine knows no reference
+    build, and forge-cli runs what it holds whatever the pattern
+    (``build_runners.base.is_embedded_sql_build``).
+
+    Not for a rule that a written ``hybrid-reference`` loosens
+    (``build_runners/_path_safety.py``)."""
+    pattern = build.get("pattern")
+    if pattern is not None and pattern != "":
+        return pattern if isinstance(pattern, str) else str(pattern)
+    engine = get_build_engine(build)
+    if isinstance(engine, str) and engine.strip().lower() == "sql":
+        return "embedded-logic"
+    return DEFAULT_BUILD_PATTERN
+
+
 #: Engines and code languages whose jobs run on a platform outside forge-cli,
 #: such as the Flink Kubernetes Operator or AWS Managed Service for Apache
 #: Flink. forge-cli validates and plans such a build but ships no runner for

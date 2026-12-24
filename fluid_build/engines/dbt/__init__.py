@@ -25,7 +25,7 @@ from .schema_yml import generate_schema_yml
 from .sources import generate_sources, generate_sources_from_logical_model
 
 try:
-    from fluid_build.util.contract import get_build_engine, get_exposes
+    from fluid_build.util.contract import build_pattern, get_build_engine, get_exposes
 except ImportError:  # pragma: no cover
 
     def get_build_engine(build):
@@ -287,7 +287,7 @@ class DbtEngine(TransformationEngine):
             severity = Severity.ERROR if is_error else Severity.WARNING
             issues.append(ValidationIssue(message, severity, field="builds[].engine"))
 
-        pattern = build.get("pattern", "hybrid-reference")
+        pattern = build_pattern(build)
         if pattern not in self.supported_patterns:
             issues.append(
                 ValidationIssue(

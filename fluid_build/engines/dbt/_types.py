@@ -22,6 +22,7 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from fluid_build.util import type_table
+from fluid_build.util.contract import build_pattern
 from fluid_build.util.dbt_engine import (
     PROFILE_TARGET_ADAPTERS,
     adapter_for_build,
@@ -218,7 +219,7 @@ def writes_column_types(build: Mapping[str, Any], *, model_contracts: bool = Fal
     multi-stage model is the build's own SQL (``models.generate_models``), except that a
     model building a governed BigQuery table gets a contract by default
     (:func:`_contracted_by_default`, judged per expose)."""
-    pattern = build.get("pattern", "hybrid-reference")
+    pattern = build_pattern(build)
     return model_contracts or pattern not in ("embedded-logic", "multi-stage")
 
 

@@ -18,7 +18,7 @@ from ..base import (
 from ..registry import register_engine
 
 try:
-    from fluid_build.util.contract import get_expose_id, get_exposes
+    from fluid_build.util.contract import build_pattern, get_expose_id, get_exposes
 except ImportError:  # pragma: no cover
 
     def get_exposes(contract):
@@ -92,7 +92,7 @@ def _generate_spark_job(
     expose_id = get_expose_id(exposes[0]) if exposes else "output"
     columns = _build_column_list(exposes)
     props = build.get("properties", {})
-    pattern = build.get("pattern", "hybrid-reference")
+    pattern = build_pattern(build)
 
     # Use embedded SQL from build properties if available (embedded-logic pattern)
     embedded_sql = str(props.get("sql") or "")
@@ -285,7 +285,7 @@ class SparkEngine(TransformationEngine):
                 )
             )
 
-        pattern = build.get("pattern", "hybrid-reference")
+        pattern = build_pattern(build)
         if pattern not in self.supported_patterns:
             issues.append(
                 ValidationIssue(

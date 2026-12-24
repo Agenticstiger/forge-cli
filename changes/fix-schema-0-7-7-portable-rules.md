@@ -5,9 +5,9 @@
   it. The accepted types are the same. ajv still needs `strict: false` and `validateFormats:
   false` (or `ajv-formats`) for this schema, as before.
 - **A 0.7.7 build with no `pattern` is checked as `hybrid-reference` only.** It was checked
-  against every build pattern at once, so one that had `properties` never validated. `fluid
-  verify`, artifact generation and the path of a shared dbt project still look for the pattern by
-  name: write `pattern: hybrid-reference` for those.
+  against every build pattern at once, so one that had `properties` never validated. The path of
+  a dbt project shared outside the contract's folder still needs the pattern written down: write
+  `pattern: hybrid-reference` for it.
 - **A 0.7.7 Airflow task is checked against its own rule only.** A task that gave `type` without
   `operator`, or `operator` without `type`, had to meet the rules for `fluid_execute`, `bash` and
   `python` tasks at once.
