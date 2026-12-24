@@ -153,10 +153,8 @@ def check_planner(contract: Mapping[str, Any], cloud: str) -> None:
 def _run_planner(contract: Mapping[str, Any], cloud: str, quiet: Any) -> None:
     if cloud == "gcp":
         from ..providers.gcp.plan.planner import plan_actions as plan_gcp
-        from ..providers.gcp.util.config import no_adc_lookup
 
-        with no_adc_lookup():
-            plan_gcp(contract, "placeholder-project", "us-central1", quiet)
+        plan_gcp(contract, "placeholder-project", "us-central1", quiet)
     else:
         from ..providers.snowflake.plan.planner import plan_actions as plan_snowflake
 

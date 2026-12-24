@@ -46,6 +46,8 @@ from __future__ import annotations
 import ipaddress
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
+from fluid_build._gcp_project import TOFU_PROJECT_ENV
+
 #: The ``provider`` key each plugin's block sits under in ``main.tf.json``.
 _PROVIDER_KEYS = {
     "aws": "aws",
@@ -54,12 +56,6 @@ _PROVIDER_KEYS = {
     "databricks": "databricks",
 }
 
-_GCP_PROJECT_ENV = (
-    "GOOGLE_PROJECT",
-    "GOOGLE_CLOUD_PROJECT",
-    "GCLOUD_PROJECT",
-    "CLOUDSDK_CORE_PROJECT",
-)
 _GCP_REGION_ENV = ("GOOGLE_REGION", "GCLOUD_REGION", "CLOUDSDK_COMPUTE_REGION")
 
 Identity = Dict[str, str]
@@ -189,13 +185,13 @@ def aws_profile_region(env: Mapping[str, str]) -> str:
 def _gcp(block: Mapping[str, Any], env: Mapping[str, str]) -> Tuple[Identity, Reasons]:
     identity: Identity = {}
     unread: Reasons = {}
-    project = _first(block, "project", env, _GCP_PROJECT_ENV)
+    project = _first(block, "project", env, TOFU_PROJECT_ENV)
     if project:
         identity["project"] = project
     else:
         # The provider reads no other default; a resource without its own project then
         # fails to plan, and each one forge emits names the binding's project.
-        unread["project"] = "no provider project and no " + ", ".join(_GCP_PROJECT_ENV)
+        unread["project"] = "no provider project and no " + ", ".join(TOFU_PROJECT_ENV)
     region = _first(block, "region", env, _GCP_REGION_ENV)
     if region:
         identity["region"] = region

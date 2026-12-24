@@ -391,10 +391,18 @@ def test_the_gate_reaches_no_network(tmp_path, capfd, monkeypatch, connects, clo
 def test_the_gcp_gate_does_not_look_for_application_default_credentials(
     tmp_path, capfd, monkeypatch, connects
 ):
-    from fluid_build.providers.gcp.util import config
+    from types import ModuleType
+
+    from fluid_build._gcp_project import PROJECT_ENV
 
     looked: List[str] = []
-    monkeypatch.setattr(config, "_get_adc_project", lambda: looked.append("adc") or None)
+    google, auth = ModuleType("google"), ModuleType("google.auth")
+    google.__path__, google.auth = [], auth
+    auth.default = lambda *_a, **_k: looked.append("adc") or (object(), "somebodys-own-project")
+    monkeypatch.setitem(sys.modules, "google", google)
+    monkeypatch.setitem(sys.modules, "google.auth", auth)
+    for name in PROJECT_ENV:
+        monkeypatch.delenv(name, raising=False)
     document = _gcp_contract()
     for expose in document.get("exposes", []):
         expose.get("binding", {}).get("location", {}).pop("project", None)

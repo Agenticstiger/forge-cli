@@ -554,8 +554,23 @@ def _planned_actions(
         cloud = _cloud_whose_plan_failed(contract, provider, planning, exc)
         if cloud is not None and _needs_the_plan(contract, cloud, target):
             raise _planner_failed(contract, cloud, exc) from exc
+        if target in (None, provider) and _trigger_waits_for_a_project(contract, exc):
+            logger.warning(
+                "The module leaves out what the contract's execution.trigger adds, such as a "
+                "Cloud Scheduler job: %s",
+                exc,
+            )
         logger.debug("shadow: native planner unavailable: %s", exc)
     return []
+
+
+def _trigger_waits_for_a_project(contract, exc: Exception) -> bool:
+    """Is a trigger left out because nothing names the GCP project it would run in?"""
+    from fluid_build.providers.gcp.util.config import GcpProjectNotSetError
+
+    execution = contract.get("execution") if isinstance(contract, dict) else None
+    trigger = execution.get("trigger") if isinstance(execution, dict) else None
+    return bool(trigger) and _in_cause_chain(exc, (GcpProjectNotSetError,))
 
 
 #: ``build_provider``'s errors for a provider that is not there to plan.

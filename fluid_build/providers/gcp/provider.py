@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
+from fluid_build._gcp_project import project_from_env, project_of_the_exposes
 from fluid_build.providers.base import (
     ApplyResult,
     BaseProvider,
@@ -23,6 +24,7 @@ from fluid_build.providers.base import (
 
 from .plan.planner import plan_actions
 from .util.auth import get_auth_report
+from .util.config import GcpProjectNotSetError, resolve_region
 
 
 class GcpProvider(BaseProvider):
@@ -65,14 +67,29 @@ class GcpProvider(BaseProvider):
     ) -> None:
         super().__init__(project=project, region=region, logger=logger, **kwargs)
 
-        # Import auth utilities to validate configuration early
-        from .util.config import resolve_project_and_region
-
-        self.project, self.region = resolve_project_and_region(project, region)
+        # None until something needs it (:meth:`_project_for`): ``fluid policy apply`` reports
+        # what a file holds, and needs no project.
+        self.project = project or project_from_env()
+        self.region = resolve_region(region)
 
         self.info_kv(
             event="provider_initialized", provider="gcp", project=self.project, region=self.region
         )
+
+    def _project_for(self, contract: Mapping[str, Any]) -> str:
+        """The project to plan or generate ``contract`` in, or a refusal: none is guessed.
+
+        The one given (``--project``, or the location the caller read), else the environment's,
+        else the one that the contract's exposes agree on.
+        """
+        project = self.project or project_of_the_exposes(contract)
+        if not project:
+            raise GcpProjectNotSetError(
+                "The GCP project is not set, and the contract's exposes do not agree on one. Set "
+                "binding.location.project, pass --project or set GOOGLE_CLOUD_PROJECT. The "
+                "project of your credentials is not used."
+            )
+        return project
 
     def capabilities(self) -> Mapping[str, bool]:
         """Advertise comprehensive GCP provider capabilities."""
@@ -157,11 +174,12 @@ class GcpProvider(BaseProvider):
         )
 
         try:
+            project = self._project_for(contract)
             try:
-                actions = plan_actions(contract, self.project, self.region, self.logger, mode=mode)
+                actions = plan_actions(contract, project, self.region, self.logger, mode=mode)
             except TypeError:
                 # Older planner signature without mode kwarg.
-                actions = plan_actions(contract, self.project, self.region, self.logger)
+                actions = plan_actions(contract, project, self.region, self.logger)
 
             # Sovereignty, the way AwsProvider.plan does it: a refusal raised
             # here reaches `fluid apply` / `fluid generate iac` through
@@ -239,7 +257,9 @@ class GcpProvider(BaseProvider):
             resource_placements,
         )
 
-        actions = plan_actions(contract, self.project, self.region, self.logger)
+        # Only the places are read below, so a contract without a project is checked all the same.
+        project = self.project or project_of_the_exposes(contract) or "no-project-is-set"
+        actions = plan_actions(contract, project, self.region, self.logger)
         # What apply emits from: the planned actions less the creations a
         # shared pool already holds (``generate_iac.native_actions``).
         kept, _dropped = filter_referenced_container_actions(contract, list(actions))
@@ -396,6 +416,7 @@ class GcpProvider(BaseProvider):
             raise ProviderError("Contract missing orchestration section - cannot export DAG")
 
         contract_id = contract.get("id", "unnamed")
+        project = self._project_for(contract)
 
         self.info_kv(
             event="export_started", contract_id=contract_id, engine=engine, output_dir=output_dir
@@ -414,20 +435,20 @@ class GcpProvider(BaseProvider):
                 code = render_dag(
                     contract,
                     provider="gcp",
-                    provider_config={"project": self.project, "region": self.region},
+                    provider_config={"project": project, "region": self.region},
                 )
                 filename = f"{safe_id}_dag.py"
 
             elif engine == "dagster":
                 from .codegen import generate_dagster_pipeline
 
-                code = generate_dagster_pipeline(contract, self.project, self.region)
+                code = generate_dagster_pipeline(contract, project, self.region)
                 filename = f"{safe_id}_pipeline.py"
 
             elif engine == "prefect":
                 from .codegen import generate_prefect_flow
 
-                code = generate_prefect_flow(contract, self.project, self.region)
+                code = generate_prefect_flow(contract, project, self.region)
                 filename = f"{safe_id}_flow.py"
 
             else:

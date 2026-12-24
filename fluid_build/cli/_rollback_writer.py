@@ -128,9 +128,8 @@ def _delegate_to_provider(provider_name: str, method: str, *args) -> Any:
             from fluid_build.providers.gcp import GcpProvider
 
             cls = GcpProvider
-            # GcpProvider.__init__ requires a project; pass a dummy
-            # since restore_ddl / cleanup_backups don't actually use
-            # the provider's project (they read from snapshot.location).
+            # A dummy project, for the client cleanup_backups makes: it and
+            # restore_ddl read each table's project from snapshot.location.
             init_kwargs = {"project": "_rollback_dispatch_dummy_"}
         elif provider_name == "aws":
             from fluid_build.providers.aws import AwsProvider as cls

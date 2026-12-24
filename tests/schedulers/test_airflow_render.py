@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from fluid_build._gcp_project import PROJECT_ENV
 from fluid_build.schedulers.airflow import render_dag
 from tests.schedulers.airflow_fixtures import CONTRACTS
 
@@ -544,11 +545,8 @@ def test_generate_schedule_reads_the_project_from_the_environment(tmp_path, monk
 
 
 def test_generate_schedule_refuses_a_gcp_task_when_no_project_resolves(tmp_path, monkeypatch):
-    for name in ("GOOGLE_CLOUD_PROJECT", "FLUID_PROJECT", "GCLOUD_PROJECT"):
+    for name in PROJECT_ENV:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(
-        "fluid_build.providers.gcp.util.config._get_adc_project", lambda: None, raising=False
-    )
     task = {"taskId": "t", "action": "gcp.pubsub.create_topic", "params": {"topic": "orders"}}
     path = _write_contract(tmp_path, "gcp", task)
     assert _generate_schedule(path, tmp_path / "dags") == 1

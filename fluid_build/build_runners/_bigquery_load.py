@@ -64,15 +64,16 @@ import logging
 import os
 from typing import Any, Dict, Mapping, Optional
 
+from fluid_build._gcp_project import TOFU_PROJECT_ENV
+
 # Write disposition per source mode. The other modes (merge, dedup, CDC) need a
 # MERGE this path does not do, and are refused rather than approximated. A full
 # refresh keeps the table's row access policies (see "Row access policies").
 _WRITE_DISPOSITION = {"full_refresh": "WRITE_TRUNCATE_DATA", "incremental_append": "WRITE_APPEND"}
 _SOURCE_FORMAT = {"parquet": "PARQUET"}
 
-# The project order ``terraform-provider-google`` reads, so the load goes to the
-# project ``tofu apply`` created the table in when the binding names none.
-_PROJECT_ENV = ("GOOGLE_PROJECT", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT")
+# The load goes to the project ``tofu apply`` created the table in when the binding names none.
+_PROJECT_ENV = TOFU_PROJECT_ENV
 
 
 _MISSING_EXTRA = "loading into BigQuery needs the gcp extra: pip install 'data-product-forge[gcp]'"
