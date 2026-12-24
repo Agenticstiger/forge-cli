@@ -56,13 +56,21 @@ from fluid_build.api.runner import (
     StreamResult,
 )
 from fluid_build.api.schema import SchemaFingerprint
+from fluid_build.iac.provider_match import is_cloud
 
 from .._acquisition_common import (
     landed_exposes,
     utc_now_iso,
     write_run_record_and_finalize,
 )
-from .._landing_place import first_elsewhere, landing_note, lands_elsewhere, local_path
+from .._landing_place import (
+    first_elsewhere,
+    google_region,
+    in_two_google_places,
+    landing_note,
+    lands_elsewhere,
+    local_path,
+)
 from .._path_safety import confine_to_workspace
 
 LOG = logging.getLogger("fluid.acquire.dlt")
@@ -331,11 +339,16 @@ class DltRunner:
         return RunPlan(streams_planned=streams)
 
     def run(self, ctx: RunContext) -> RunResult:
-        return _execute(ctx, self)
+        from .destinations import undo_bridge_writes
+
+        try:
+            return _execute(ctx, self)
+        finally:
+            undo_bridge_writes()  # a script of a later build can use dlt too
 
     def replay(self, ctx: RunContext, run_id: str) -> RunResult:
         ctx.run_id = run_id
-        return _execute(ctx, self)
+        return self.run(ctx)
 
     def fingerprint(self, ctx: RunContext) -> SchemaFingerprint:
         # dlt resolves the actual source schema inside ``pipeline.run`` —
@@ -363,7 +376,16 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
         resolve_connection_secrets,
     )
     from .._credentials import make_destination
-    from .destinations import set_until_the_next_build, undo_bridge_writes
+    from .destinations import (
+        bigquery_project,
+        no_bigquery_project,
+        operator_value,
+        place_folder,
+        set_until_the_next_build,
+        undo_bridge_writes,
+        use_for_dlt,
+        working_folder,
+    )
 
     started_at, t_start = begin_acquisition_run(ctx, runner)
 
@@ -388,6 +410,42 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     if refused:
         return _failed_result(ctx, started_at, refused, t_start)
 
+    # Destination: default DuckDB; override via dlt.destination.
+    dest_name = dlt_props.get("destination", "duckdb")
+
+    # Resolve {{ env.X }} placeholders in dataset_name / pipeline_name before
+    # passing to dlt.pipeline().  An unresolved placeholder (env var absent)
+    # must be caught here: dlt's identifier normaliser silently mangles it into
+    # a bogus schema name (e.g. ``env_snowflake_stage_schema__``) and writes
+    # data there, causing silent data misdirection.  We use
+    # ``resolve_env_templates`` (leaves the placeholder intact on miss) rather
+    # than the base runner's ``_resolve_env_placeholders`` (replaces with "")
+    # so the error message clearly identifies the missing variable name.
+    from fluid_build.providers.snowflake.util.config import resolve_env_templates
+    from fluid_build.util.env_templates import ENV_TEMPLATE_RE
+
+    _raw_dataset = dlt_props.get("dataset_name") or "fluid_acquire"
+    dataset_name = resolve_env_templates(_raw_dataset)
+    if ENV_TEMPLATE_RE.search(dataset_name):
+        # Still contains a {{ env.X }} token → env var was absent.
+        unresolved = ENV_TEMPLATE_RE.findall(dataset_name)
+        raise ValueError(
+            f"dlt runner: dataset_name contains unresolved env-template placeholders "
+            f"({', '.join(unresolved)}). Set the missing environment variable(s) before "
+            f"running the pipeline."
+        )
+
+    _raw_pipeline = dlt_props.get("pipeline_name")
+    pipeline_name_raw = _raw_pipeline or f"fluid_{ctx.product_id.replace('.', '_')}"
+    pipeline_name = resolve_env_templates(pipeline_name_raw)
+    if ENV_TEMPLATE_RE.search(pipeline_name):
+        unresolved = ENV_TEMPLATE_RE.findall(pipeline_name)
+        raise ValueError(
+            f"dlt runner: pipeline_name contains unresolved env-template placeholders "
+            f"({', '.join(unresolved)}). Set the missing environment variable(s) before "
+            f"running the pipeline."
+        )
+
     # The environment before the bridge copies anything into dlt's names: a
     # dlt variable set there is the operator's or the project's, never the
     # bridge's copy of a FLUID one (_project_endpoints_for_destination). An
@@ -397,6 +455,30 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     # from the environment as the operator left it.
     undo_bridge_writes()
     environ_before_bridge = dict(os.environ)
+    section, destination_kind = _dlt_destination(str(dest_name))
+    dlt_root = Path(ctx.workdir) / ".fluid" / "dlt" / ctx.product_id / ctx.build_id
+    place = None
+    if destination_kind == "bigquery":
+        # What the operator gave dlt itself stays. dlt's project of the destination wins over the
+        # one of the credentials, which only says who signs in.
+        google = next((e["binding"] for e in exposes if is_cloud(e.get("binding"), "gcp")), {})
+        own_project = operator_value(section, pipeline_name, "project_id")
+        own_region = operator_value(section, pipeline_name, "location")
+        project = own_project or bigquery_project(google)
+        # Without one dlt reads the bare variable, and makes a dataset in the US without that.
+        region = own_region or google_region(google) or os.environ.get("LOCATION", "").strip()
+        refused = in_two_google_places(
+            exposes, engine="dlt", project=not own_project, region=not own_region
+        )
+        if project is None:
+            refused = no_bigquery_project(str(dest_name))
+        else:
+            use_for_dlt(section, pipeline_name, "project_id", project)
+            place = place_folder(project, region, dataset_name)
+        if region:
+            use_for_dlt(section, pipeline_name, "location", region)
+        if refused:
+            return _failed_result(ctx, started_at, refused, t_start)
     if dest_platform:
         make_destination(
             "dlt",
@@ -439,49 +521,6 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
         LOG.error("dlt.source.build.failed err=%s", exc, exc_info=True)
         return _failed_result(ctx, started_at, str(exc), t_start)
 
-    # Destination: default DuckDB; override via dlt.destination.
-    dest_name = dlt_props.get("destination", "duckdb")
-
-    # Resolve {{ env.X }} placeholders in dataset_name / pipeline_name before
-    # passing to dlt.pipeline().  An unresolved placeholder (env var absent)
-    # must be caught here: dlt's identifier normaliser silently mangles it into
-    # a bogus schema name (e.g. ``env_snowflake_stage_schema__``) and writes
-    # data there, causing silent data misdirection.  We use
-    # ``resolve_env_templates`` (leaves the placeholder intact on miss) rather
-    # than the base runner's ``_resolve_env_placeholders`` (replaces with "")
-    # so the error message clearly identifies the missing variable name.
-    from fluid_build.providers.snowflake.util.config import resolve_env_templates
-    from fluid_build.util.env_templates import ENV_TEMPLATE_RE
-
-    _raw_dataset = dlt_props.get("dataset_name") or "fluid_acquire"
-    dataset_name = resolve_env_templates(_raw_dataset)
-    if ENV_TEMPLATE_RE.search(dataset_name):
-        # Still contains a {{ env.X }} token → env var was absent.
-        unresolved = ENV_TEMPLATE_RE.findall(dataset_name)
-        raise ValueError(
-            f"dlt runner: dataset_name contains unresolved env-template placeholders "
-            f"({', '.join(unresolved)}). Set the missing environment variable(s) before "
-            f"running the pipeline."
-        )
-
-    _raw_pipeline = dlt_props.get("pipeline_name")
-    pipeline_name_raw = _raw_pipeline or f"fluid_{ctx.product_id.replace('.', '_')}"
-    pipeline_name = resolve_env_templates(pipeline_name_raw)
-    if ENV_TEMPLATE_RE.search(pipeline_name):
-        unresolved = ENV_TEMPLATE_RE.findall(pipeline_name)
-        raise ValueError(
-            f"dlt runner: pipeline_name contains unresolved env-template placeholders "
-            f"({', '.join(unresolved)}). Set the missing environment variable(s) before "
-            f"running the pipeline."
-        )
-
-    # Pipeline working dir under .fluid/dlt/<product>/<build>/.
-    dlt_root = contract_dir / ".fluid" / "dlt" / ctx.product_id / ctx.build_id
-    dlt_root.mkdir(parents=True, exist_ok=True)
-    # Its own, put back before the next build: dlt loads what a failed run left in the folder
-    # into the destination of the run after it, and leaves that run's own data out.
-    set_until_the_next_build("DLT_DATA_DIR", str(dlt_root))
-
     # Defensive env-namespace cleanup: dlt's Snowflake destination has a
     # ``stage_name`` config field which dlt's configspec resolves from
     # env in this priority: explicit DESTINATION__SNOWFLAKE__STAGE_NAME
@@ -521,6 +560,18 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     )
     if failed is not None:
         return failed
+
+    # Pipeline working dir under .fluid/dlt/<product>/<build>/. Its own, put back before the next
+    # build: dlt loads what a failed run left in the folder into the destination of the run after
+    # it, and leaves that run's own data out.
+    data_dir = dlt_root
+    if place and not os.environ.get("DLT_DATA_DIR", "").strip():
+        data_dir, refused = working_folder(dlt_root, place, pipeline_name)
+        if refused:
+            return _failed_result(ctx, started_at, refused, t_start)
+    dlt_root.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(exist_ok=True)
+    set_until_the_next_build("DLT_DATA_DIR", str(data_dir))
 
     file_path = local_path(binding_path)
     if dest_name == "duckdb":

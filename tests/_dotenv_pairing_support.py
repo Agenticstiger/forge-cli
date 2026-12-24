@@ -173,7 +173,15 @@ class Captured(BaseException):
 
 
 def pipeline(**kwargs):
-    raise Captured((kwargs["destination"], kwargs["pipeline_name"]))
+    # Resolved here, as dlt does: what the bridge set is taken back when the build ends.
+    destination = kwargs["destination"]
+    if isinstance(destination, str):
+        destination = Destination.from_reference(destination)
+    with inject_section(ConfigSectionContext(pipeline_name=kwargs["pipeline_name"])):
+        config = destination.configuration(
+            destination.spec()._bind_dataset_name(dataset_name="x"), accept_partial=True
+        )
+    raise Captured({f: getattr(config.credentials, f, None) for f in fields})
 
 
 def failed(ctx, started_at, err, t_start):
@@ -193,20 +201,9 @@ for name in contracts:
     try:
         runner.execute_dlt_build(contract["builds"][0], contract, project)
     except Captured as done:
-        captured = done.args[0]
+        out.append(done.args[0])
     else:
         raise SystemExit("the dlt runner neither built its pipeline nor failed")
-    if isinstance(captured, dict):
-        out.append(captured)
-        continue
-    destination, pipeline_name = captured
-    if isinstance(destination, str):
-        destination = Destination.from_reference(destination)
-    with inject_section(ConfigSectionContext(pipeline_name=pipeline_name)):
-        config = destination.configuration(
-            destination.spec()._bind_dataset_name(dataset_name="x"), accept_partial=True
-        )
-    out.append({f: getattr(config.credentials, f, None) for f in fields})
 print(json.dumps(out, default=str))
 """
 

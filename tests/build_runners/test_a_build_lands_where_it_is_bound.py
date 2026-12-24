@@ -252,7 +252,7 @@ def test_each_dlt_build_has_a_working_folder_of_its_own(tmp_path, monkeypatch, g
         folders.append(os.environ.get("DLT_DATA_DIR"))
         raise RuntimeError("stopped")
 
-    monkeypatch.setattr(dlt, "_refuse_project_dlt_settings", stop)
+    monkeypatch.setattr(dlt, "local_path", stop)
     builds = [_build("dlt", name, source_module="loans.py") for name in ("first", "second")]
     contract = _contract(_binding("local", path="out/loans.duckdb"), *builds)
     for build in builds:
@@ -297,7 +297,8 @@ class TestDltWithADestination:
         said = capsys.readouterr().out + caplog.text
         assert opened == [] and "a folder on this machine instead" in said
 
-    def test_any_other_runs(self, tmp_path, opened):
+    def test_any_other_runs(self, tmp_path, monkeypatch, opened):
+        monkeypatch.setenv("GOOGLE_PROJECT", "library-prod")
         _run("dlt", _binding("gcp", "bigquery_table"), tmp_path, destination="bigquery")
         assert len(opened) == 1
 
