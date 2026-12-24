@@ -1,0 +1,222 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""A bundle carries the compute policy its release was made with: ``fluid bundle`` packs a snapshot
+of ``fluid.compute.yaml`` under the MANIFEST digest, ``fluid plan`` records what the class is under
+``planDigest``, and a bundle is read from its snapshot only, never from the file on disk."""
+
+from __future__ import annotations
+
+import json
+import logging
+import tarfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import pytest
+import yaml
+
+import fluid_build.cli as cli_mod
+from fluid_build import compute_policy as cp
+from fluid_build.cli import _apply_release_archive as arc
+from fluid_build.cli.bundle import run as bundle_run
+from fluid_build.cli.plan import run as plan_run
+from fluid_build.cli.validate import run as validate_run
+
+pytestmark = pytest.mark.unit
+
+LOG = logging.getLogger("test.bundle_compute_policy")
+
+_POLICY = """\
+fluidComputePolicy: 1
+environments: [dev, prod]
+defaultEnvironment: dev
+snowflake:
+  defaultClass: transform-small
+  classes:
+    transform-small:
+      statementTimeoutSeconds: 3600
+      warehouses: {dev: DEV_XS, prod: PRD_S}
+"""
+
+
+def _contract(**resources: Any) -> Dict[str, Any]:
+    return {
+        "fluidVersion": "0.7.7",
+        "kind": "DataProduct",
+        "id": "silver.shelf.loans",
+        "name": "Loans",
+        "metadata": {"layer": "Silver", "owner": {"team": "library-data"}},
+        "builds": [
+            {
+                "id": "transform",
+                "pattern": "embedded-logic",
+                "engine": "sql",
+                "properties": {"sql": "select 1 as LOAN_ID"},
+                "execution": {
+                    "trigger": {"type": "manual"},
+                    "runtime": {"platform": "snowflake", "resources": resources},
+                },
+            }
+        ],
+        "exposes": [
+            {
+                "exposeId": "loans",
+                "kind": "table",
+                "binding": {
+                    "platform": "snowflake",
+                    "format": "snowflake_table",
+                    "location": {"database": "SHELF_DB", "schema": "LENDING", "table": "LOANS"},
+                },
+                "contract": {"schema": [{"name": "LOAN_ID", "type": "integer"}]},
+            }
+        ],
+    }
+
+
+@pytest.fixture(autouse=True)
+def _workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("FLUID_ENV", raising=False)
+    return tmp_path
+
+
+def _run(run: Any, *argv: str) -> int:
+    return run(cli_mod.build_parser().parse_args(list(argv)), LOG)
+
+
+def _write(tmp_path: Path, contract: Dict[str, Any], policy: Optional[str] = _POLICY) -> None:
+    (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(contract, sort_keys=False))
+    if policy is not None:
+        (tmp_path / cp.POLICY_FILENAME).write_text(policy)
+
+
+def _bundle(*extra: str) -> int:
+    return _run(
+        bundle_run,
+        "bundle",
+        "contract.fluid.yaml",
+        "--format",
+        "tgz",
+        "--out",
+        "out.tgz",
+        *extra,
+    )
+
+
+def _members(path: str = "out.tgz") -> List[str]:
+    with tarfile.open(path) as tar:
+        return tar.getnames()
+
+
+def _plan(source: str, *extra: str) -> Dict[str, Any]:
+    assert _run(plan_run, "plan", source, "--out", "plan.json", *extra) == 0
+    return json.loads(Path("plan.json").read_text())
+
+
+# ------------------------------------------------------------------ fluid bundle
+
+
+def test_the_bundle_holds_the_policy_bytes_under_the_manifest(tmp_path: Path) -> None:
+    _write(tmp_path, _contract(computeClass="transform-small"))
+    assert _bundle() == 0
+    with tarfile.open("out.tgz") as tar:
+        packed = tar.extractfile(cp.BUNDLE_MEMBER).read()
+        manifest = json.loads(tar.extractfile("MANIFEST.json").read())
+    assert packed == _POLICY.encode()
+    assert cp.BUNDLE_MEMBER in manifest["files"]
+
+
+def test_a_default_class_is_snapshotted_for_a_contract_that_names_none(tmp_path: Path) -> None:
+    _write(tmp_path, _contract())
+    assert _bundle() == 0
+    assert cp.BUNDLE_MEMBER in _members()
+
+
+def test_no_policy_file_means_no_snapshot(tmp_path: Path) -> None:
+    _write(tmp_path, _contract(), policy=None)
+    assert _bundle() == 0
+    assert cp.BUNDLE_MEMBER not in _members()
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [None, "fluidComputePolicy: 9\n"],
+    ids=["no-policy-file", "policy-not-valid"],
+)
+def test_a_class_with_no_usable_policy_is_not_bundled(
+    tmp_path: Path, policy: Optional[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(tmp_path, _contract(computeClass="transform-small"), policy=policy)
+    assert _bundle() != 0
+    assert not Path("out.tgz").exists()
+    assert cp.POLICY_FILENAME in capsys.readouterr().err
+
+
+def test_a_class_the_policy_does_not_define_is_not_bundled(tmp_path: Path) -> None:
+    _write(tmp_path, _contract(computeClass="serve-bi"))
+    assert _bundle() != 0
+    assert not Path("out.tgz").exists()
+
+
+# ------------------------------------------------------------------ fluid plan
+
+
+def test_plan_records_class_warehouse_and_source(tmp_path: Path) -> None:
+    _write(tmp_path, _contract(computeClass="transform-small"))
+    plan = _plan("contract.fluid.yaml", "--env", "prod")
+    assert plan["attribution"]["compute"] == [
+        {
+            "build": "transform",
+            "class": "transform-small",
+            "source": "contract",
+            "environment": "prod",
+            "warehouse": "PRD_S",
+            "statementTimeoutSeconds": 3600,
+        }
+    ]
+
+
+def test_plan_of_a_bundle_reads_the_snapshot_not_the_file(tmp_path: Path) -> None:
+    _write(tmp_path, _contract(computeClass="transform-small"))
+    assert _bundle() == 0
+    (tmp_path / cp.POLICY_FILENAME).write_text(_POLICY.replace("DEV_XS", "EDITED_XL"))
+    plan = _plan("out.tgz")
+    assert [row["warehouse"] for row in plan["attribution"]["compute"]] == ["DEV_XS"]
+
+
+def test_plan_of_a_bundle_without_a_snapshot_reads_no_policy(tmp_path: Path) -> None:
+    _write(tmp_path, _contract(), policy=None)
+    assert _bundle() == 0
+    (tmp_path / cp.POLICY_FILENAME).write_text(_POLICY)
+    assert "compute" not in _plan("out.tgz")["attribution"]
+
+
+def test_a_contract_warehouse_is_not_recorded_as_the_default_class(tmp_path: Path) -> None:
+    _write(tmp_path, _contract(warehouse="MY_WH"))
+    assert "compute" not in _plan("contract.fluid.yaml")["attribution"]
+
+
+# ------------------------------------------------------------------ fluid validate
+
+
+def test_validate_of_a_bundle_checks_against_the_snapshot(tmp_path: Path) -> None:
+    _write(tmp_path, _contract(computeClass="transform-small"))
+    assert _bundle() == 0
+    (tmp_path / cp.POLICY_FILENAME).unlink()
+    assert _run(validate_run, "validate", "out.tgz", "--offline") == 0
+
+
+# ------------------------------------------------------------------ a release
+
+
+def test_a_release_unpacks_the_snapshot(tmp_path: Path) -> None:
+    _write(tmp_path, _contract(computeClass="transform-small"))
+    assert _bundle() == 0
+    data = Path("out.tgz").read_bytes()
+    scanned = arc.scan(data)
+    dest = tmp_path / "unpacked"
+    dest.mkdir()
+    arc.extract(data, scanned, dest)
+    arc.check_manifest(dest, scanned.manifest["digest"])
+    assert (dest / cp.BUNDLE_MEMBER).read_text() == _POLICY
