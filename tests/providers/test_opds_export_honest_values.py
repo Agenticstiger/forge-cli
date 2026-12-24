@@ -456,3 +456,16 @@ def test_contract_text_cannot_add_lines_to_stderr(
     lines = capsys.readouterr().err.splitlines()
     assert all(line.startswith(("⚠ Left out", "  - ")) for line in lines), lines
     assert "\u202e" not in "".join(lines)
+
+
+# ── no date nobody stated ─────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("version", ["4.1", "4.2"])
+@pytest.mark.parametrize("held", [None, {"a": 1}, [2024], 2024, True, ""])
+def test_a_date_the_contract_does_not_state_is_not_written(version: str, held: Any) -> None:
+    contract = _contract()
+    if held is not None:
+        contract["metadata"].update(created_at=held, updated_at=held)
+    details = _product(contract, version)["details"]["en"]
+    assert not {"created", "updated"} & set(details)

@@ -102,21 +102,17 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _now_date() -> str:
-    """Generate date string (YYYY-MM-DD) in UTC for ODPS v4.1 compliance."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
-
-
-def _to_date(value: Any) -> str:
+def _to_date(value: Any) -> Optional[str]:
     """Truncate an ISO datetime or date string to date-only (YYYY-MM-DD). A YAML
-    date or datetime (``created_at: 2024-01-01`` loads as one) is read as it is."""
+    date or datetime (``created_at: 2024-01-01`` loads as one) is read as it is. ``None``
+    for anything else: no date is made up."""
     if isinstance(value, datetime):
         return value.date().isoformat()
     if isinstance(value, date):
         return value.isoformat()
-    if isinstance(value, str) and len(value) >= 10:
+    if isinstance(value, str):
         return value[:10]
-    return value if isinstance(value, str) and value else _now_date()
+    return None
 
 
 def _safe_get(obj: Any, *keys: str, default: Any = None) -> Any:
@@ -1323,12 +1319,8 @@ class OdpsProvider(BaseProvider):
                         "type": self._map_fluid_kind_to_opds_type(
                             contract.get("kind", "DataProduct")
                         ),
-                        "created": _date_or_none(
-                            _to_date(_safe_get(metadata, "created_at", default=_now_date()))
-                        ),
-                        "updated": _date_or_none(
-                            _to_date(_safe_get(metadata, "updated_at", default=_now_date()))
-                        ),
+                        "created": _date_or_none(_to_date(_safe_get(metadata, "created_at"))),
+                        "updated": _date_or_none(_to_date(_safe_get(metadata, "updated_at"))),
                         "description": _description_text(contract.get("description", "")),
                         "valueProposition": metadata.get("value_proposition", ""),
                         "productVersion": self._extract_version_info(contract),

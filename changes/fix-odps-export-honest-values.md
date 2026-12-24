@@ -26,6 +26,8 @@
   - The quality target of a rule whose `operator` is not `>=` (`== 1` is the same as `>= 1`).
     An objective is a level to reach, so `<= 0.01` read as a target of 1 percent.
   - The quality target of a rule whose `selector` names no column of the output.
+  - `details.created` and `details.updated` set to the day of the export, when the contract
+    states no `metadata.created_at` or `metadata.updated_at`.
   - `execution.sla` of a build. It is not a field of the contract and names no output.
   - A quality target of a rule without a `type`, which was written as `validity`.
 
