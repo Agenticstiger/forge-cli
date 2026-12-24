@@ -603,10 +603,11 @@ def _prune(value: Any) -> Any:
 
 
 def _metadata_service_opt_in(arguments: Dict[str, Any], *, allow_metadata_service: bool) -> bool:
-    """Return whether this call may use the metadata-service credential fallback.
+    """Return whether the client asked for this host's cloud identity and the operator allows it.
 
-    The client's ``allow_metadata_service`` argument can only *request* the
-    fallback. Granting it is the operator's call, made at server start with
+    The client's ``allow_metadata_service`` argument can only *request* it, and
+    changes nothing for a source named by ``credential_id``, which is read as it
+    was saved. Granting it is the operator's call, made at server start with
     ``fluid mcp serve --allow-metadata-service`` or with
     ``FLUID_ALLOW_METADATA_SERVICE=1`` in the server's own environment (the
     same switch :class:`CredentialResolver` honours). A request without that
@@ -622,13 +623,12 @@ def _metadata_service_opt_in(arguments: Dict[str, Any], *, allow_metadata_servic
     if _operator_allows_metadata_service(allow_metadata_service):
         return True
     raise McpToolRefusal(
-        "Source-catalog tools refused allow_metadata_service over MCP: the "
-        "cloud metadata-service credential fallback (instance role, workload "
-        "identity, gcloud ADC) uses this host's ambient cloud identity and "
-        "must be enabled by the operator. Retry without allow_metadata_service "
-        "and pass credentials.credential_id, or restart the server with "
-        "--allow-metadata-service (or FLUID_ALLOW_METADATA_SERVICE=1 in the "
-        "server's environment)."
+        "Source-catalog tools refused allow_metadata_service over MCP: this "
+        "server was started without --allow-metadata-service (or "
+        "FLUID_ALLOW_METADATA_SERVICE=1 in its environment). Retry without "
+        "allow_metadata_service and pass credentials.credential_id: a saved "
+        "source is read with the identity the operator saved for it, which may "
+        "be this host's cloud identity."
     )
 
 
@@ -683,6 +683,13 @@ def _gate_inline_host_identity(resolver: Any) -> None:
         if reason is not None:
             catalog = kwargs.get("catalog_name") or "catalog"
             instead = inline_credential_forms(credentials)
+            restart = (
+                ", or restart the server with "
+                "--allow-metadata-service (or FLUID_ALLOW_METADATA_SERVICE=1 in the "
+                "server's environment)"
+            )
+            if catalog == "datahub" and credentials.auth_method == "oauth":
+                restart = "; --allow-metadata-service and FLUID_ALLOW_METADATA_SERVICE=1 do not change this"
             raise McpToolRefusal(
                 f"Source-catalog tools refused inline {catalog} credentials: the block "
                 f"{reason}, so it would authenticate as this host rather than as the "
@@ -691,9 +698,7 @@ def _gate_inline_host_identity(resolver: Any) -> None:
                 "server, and nothing this host holds may stand in for it."
                 + (f" {instead}" if instead else "")
                 + " Otherwise pass credentials.credential_id (a source the operator "
-                "saved with fluid ai setup), or restart the server with "
-                "--allow-metadata-service (or FLUID_ALLOW_METADATA_SERVICE=1 in the "
-                "server's environment)."
+                f"saved with fluid ai setup){restart}."
             )
         return pin_to_own_material(credentials)
 
@@ -724,8 +729,7 @@ def _build_source_adapter_impl(
     rejects ``inline`` so a malicious LLM client cannot push raw
     secrets through the tool surface.
 
-    Likewise ``allow_metadata_service: true`` (the cloud metadata-service
-    / ADC fallback) is refused unless the server was started with
+    Likewise ``allow_metadata_service: true`` is refused unless the server was started with
     ``--allow-metadata-service`` or ``FLUID_ALLOW_METADATA_SERVICE=1`` —
     see :func:`_metadata_service_opt_in`. The same opt-in governs inline
     credentials whose ``auth_method`` selects the host's identity — see

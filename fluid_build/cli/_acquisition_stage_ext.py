@@ -121,11 +121,15 @@ def _safe_subpath(root: Path, *segments: str) -> Path:
 
 def acquisition_builds(contract: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Return only the builds with ``pattern: acquisition``."""
-    return [b for b in contract.get("builds", []) if b.get("pattern") == "acquisition"]
+    return [
+        b
+        for b in contract.get("builds") or []
+        if isinstance(b, dict) and b.get("pattern") == "acquisition"
+    ]
 
 
 def is_acquisition_contract(contract: Dict[str, Any]) -> bool:
-    return any(b.get("pattern") == "acquisition" for b in contract.get("builds", []))
+    return bool(acquisition_builds(contract))
 
 
 def latest_run_record(workdir: Path, product_id: str, build_id: str) -> Optional[Dict[str, Any]]:
@@ -155,6 +159,15 @@ def unusable_record_detail(workdir: Path, product_id: str, build_id: str) -> str
 
 # ── Stage: verify ────────────────────────────────────────────────────────
 
+#: The checks whose failure fails ``fluid verify --strict`` (:func:`blocking_problems`).
+#: ``records_landed`` is not one: an incremental load with nothing new, or a connector that
+#: counts no rows, lands 0 in a run that succeeded. Neither is ``run_record_present``: verify
+#: may run before the first apply, or on another machine than the apply, whose record it cannot
+#: use. Such a build is not checked, and ``--strict`` fails when nothing else was.
+CRITICAL_ACQUISITION_CHECK_NAMES = frozenset(
+    {"run_state_succeeded", "no_unexpected_dlq_overflow", "cost_within_budget"}
+)
+
 
 @dataclass
 class VerifyCheck:
@@ -180,6 +193,17 @@ class VerifyResult:
             "all_passed": self.all_passed,
             "checks": [asdict(c) for c in self.checks],
         }
+
+
+def blocking_problems(results: List[VerifyResult]) -> List[str]:
+    """``<build>: <check> (<detail>)`` for each failed check that fails a ``--strict`` run
+    (:data:`CRITICAL_ACQUISITION_CHECK_NAMES`)."""
+    return [
+        f"{result.build_id}: {check.name} ({check.detail})"
+        for result in results
+        for check in result.checks
+        if not check.passed and check.name in CRITICAL_ACQUISITION_CHECK_NAMES
+    ]
 
 
 def verify_acquisition(contract: Dict[str, Any], workdir: Path) -> List[VerifyResult]:

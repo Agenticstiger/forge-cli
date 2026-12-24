@@ -62,11 +62,16 @@ from fluid_build.iac.encryption import (
 )
 from fluid_build.iac.module import MODULE_FILE_NAME, write_dependency_lock, write_module
 from fluid_build.iac.naming import safe_ident
-from fluid_build.iac.placement import check_module_placement
+from fluid_build.iac.placement import (
+    check_module_placement,
+    refuse_blocked_plan_region,
+    shell_region_findings,
+)
 from fluid_build.iac.source import contract_source, source_contract_file
 from fluid_build.iac.state_migration import (
     CURRENT,
     LEFT,
+    MIGRATED,
     NOTHING,
     OTHER_PROVIDER,
     PENDING,
@@ -78,11 +83,14 @@ from fluid_build.iac.state_migration import (
     records_backend,
 )
 from fluid_build.iac.state_migration import reconcile_state_key as _reconcile_state
+from fluid_build.iac.state_owner import StatePlace, place_of
+from fluid_build.iac.unfilled_names import refuse_unfilled_names
 from fluid_build.observability.secret_redactor import redact_secret_text
 
 from . import _apply_kept_parameters as _kept_parameters
 from . import _apply_policy_removal as policy_removal
 from . import _apply_same_objects as _same_objects
+from . import _apply_state_owner as _state_owner
 from . import _apply_table_adoption as _table_adoption
 from . import _apply_table_hold as _table_hold
 from ._apply_cc_report import current_report
@@ -291,6 +299,7 @@ def _apply_via_opentofu(
         # and row filters) goes onto the tables that already exist BEFORE the apply, so a
         # grant the apply adds lands on a protected table. A failure stops the run here:
         # nothing has been applied.
+        _state_owner.record_owner(eng.target, logger)
         _enforce_access(eng.plugin, "pre_apply", eng.contract)
         _prepare_destroys(eng.plugin, eng.contract, destroyed)
         imported.keep()
@@ -404,13 +413,14 @@ def _shown_for_review(
 ) -> Any:
     """The saved plan as ``tofu show -json`` prints it, read once for the reviews that need
     it: the tables to adopt, an in-place update the plugin may hold
-    (``_apply_table_hold.may_hold``), and a removal whose live object another address may
-    declare (``_apply_same_objects.may_find``). ``shown`` as it is when a review read it
-    already, and :data:`_UNREAD` when none needs it."""
+    (``_apply_table_hold.may_hold``), a removal whose live object another address may declare
+    (``_apply_same_objects.may_find``), and removals from a state two contracts can share.
+    ``shown`` as it is when a review read it already, and :data:`_UNREAD` when none needs it."""
     needed = (
         tables
         or _table_hold.may_hold(eng.plugin, changes)
         or _same_objects.may_find(eng.plugin, removals)
+        or _state_owner.may_remove(eng.target, changes)
     )
     if shown is not _UNREAD or not needed:
         return shown
@@ -512,6 +522,10 @@ def _open_engine(
     target = resolve_state_target(args, contract, provider)
     if bound is not None:
         _check_plan_target(bound, provider, target)
+        # With and without --no-verify-plan-binding, which skips the comparison of the targets.
+        recorded = _recorded_region(bound)
+        for finding in refuse_blocked_plan_region(contract, provider, recorded) if recorded else ():
+            logger.warning(finding)
     backend, backend_origin, workdir = target.backend, target.origin, target.workdir
     eng = _Engine(
         contract=contract,
@@ -527,7 +541,7 @@ def _open_engine(
     eng.emit(logger, check_placement=check_placement)
     from .plan import note_tasks_left_out_before  # plan imports this module
 
-    note_tasks_left_out_before(plugin, eng.actions)
+    note_tasks_left_out_before(plugin, contract, eng.actions)
     _refuse_unsupported_host(eng)
     # The provider version and checksums `tofu init` must accept, for a plugin
     # that ships a committed lock (iac/module.py::dependency_lock).
@@ -603,6 +617,9 @@ def _guard_before_plan(eng: _Engine, args, logger: logging.Logger) -> None:
     # contract without packaging and no --env, or an explicit key used for both) can hold
     # the other cloud's resources, which this plan would destroy.
     guard_state_shared_with_another_cloud(eng.target, eng.provider, eng.env)
+
+    # One location, two contracts: ids that differ only in case or punctuation.
+    _state_owner.check_state(eng.target, eng.env)
 
     # Pre-plan region guard. A module now pins the region its bindings name,
     # and moving a contract's resources to it would not show as a destroy.
@@ -773,6 +790,10 @@ def _review_plan(
     _stop_for_refused_removals(eng.plugin, eng.contract, removals, enforce=enforce)
     shown = _shown_for_review(eng, changes, shown)
     _report_refreshed_notices(eng, logger, shown)
+    # Before the data-loss gate, whose flag must not be given without knowing whose they are.
+    _state_owner.review_removals(
+        eng.target, args, logger, changes, _read(shown), eng.env, enforce=enforce
+    )
     # In-place updates that delete data — a dropped column — which the destroy
     # count above never sees (``~`` in the summary, not ``-``).
     lost_in_place = _in_place_changes(eng.plugin, changes, eng.workdir, eng.env, shown)
@@ -997,8 +1018,17 @@ def _plan_with_opentofu(
     # Before anything reads or writes state: the files go next to plan.json.
     out.parent.mkdir(parents=True, exist_ok=True)
     # Plan asked the sovereignty policy, or was told not to. The apply of this plan asks about its
-    # own contract and shell, and compares the target it was made for (``_check_plan_target``).
+    # own contract and shell, and about the region this plan is made for.
     eng = _open_engine(args, logger, contract, check_placement=False)
+    _say_shell_region(eng, logger)
+    from fluid_build.cli._default_bucket import check_default_bucket
+    from fluid_build.cli.apply import _spark_exposes
+
+    spark = _spark_exposes(eng.contract)
+    on_aws = eng.provider == "aws"
+    check_default_bucket(
+        eng.contract, writes=spark, only=None if on_aws else spark, creates=on_aws, preview=True
+    )
     reconcile_state_key(eng.target, eng.provider, eng.env, logger, migrate=True, ask="plan")
     _guard_before_plan(eng, args, logger)
     # The saved plan is made from the state as it is after this, so it creates again what
@@ -1417,6 +1447,45 @@ def _bound_tofu_plan(
     return record, data
 
 
+def _say_shell_region(eng: _Engine, logger: logging.Logger) -> None:
+    """``fluid plan --tofu``: say what the sovereignty policy finds about the region the shell
+    gives the module. The plan is written all the same: its apply asks again."""
+    for finding in shell_region_findings(eng.contract, eng.provider):
+        refused = " fluid apply refuses this plan." if "sovereignty (error)" in finding else ""
+        cprint_literal(f"  ⚠️  {finding.rstrip('.')}.{refused}")
+        warn(logger, "plan_tofu_sovereignty_shell_region", finding=finding)
+
+
+def _recorded_region(record: Mapping[str, Any]) -> List[str]:
+    """The region the plan's record names, or none: it could not be read, or there is no
+    readable record (``--no-verify-plan-binding`` lets one through)."""
+    target = record.get("target")
+    identity = target.get("identity") if isinstance(target, Mapping) else None
+    region = identity.get("region") if isinstance(identity, Mapping) else None
+    return [region.strip()] if isinstance(region, str) and region.strip() else []
+
+
+def _refuse_blocked_plan(
+    eng: _Engine, logger: logging.Logger, record: Mapping[str, Any], shown: Mapping[str, Any]
+) -> None:
+    """Ask the sovereignty policy about the regions the saved plan itself puts resources in: they
+    are what OpenTofu uses, and the record may be unread or, under ``--no-verify-plan-binding``,
+    edited. The recorded one was asked about before ``tofu init`` (:func:`_open_engine`)."""
+    placed = runner.saved_plan_placed(shown)
+    read = getattr(eng.plugin, "recorded_regions", None)
+    named = set(read(placed)) if callable(read) else set()
+    # As it is written too: a name the plug-in does not take for a region is still to be asked.
+    named |= {str(r["values"]["region"]) for r in placed if r["values"].get("region")}
+    recorded = set(_recorded_region(record))
+    unread = bool(placed) and not named and not recorded
+    if not unread and not named - recorded:
+        return
+    for finding in refuse_blocked_plan_region(
+        eng.contract, eng.provider, named - recorded, unread=unread
+    ):
+        logger.warning(finding)
+
+
 def _apply_bound_plan(
     eng: _Engine,
     args,
@@ -1437,13 +1506,18 @@ def _apply_bound_plan(
     dry_run = bool(getattr(args, "dry_run", False))
     # First: nothing (not even the state-key migration) runs against another target.
     _refuse_another_target(eng, args, logger, record)
-    if not dry_run:
-        reconcile_state_key(eng.target, eng.provider, eng.env, logger, migrate=True)
+    # Before the plan is written beside a state that is not this contract's. A state that moves
+    # below is asked about by the move itself.
+    _state_owner.check_state(eng.target, eng.env)
     plan_path = Path(eng.workdir) / _WORKDIR_PLAN
     _write_private(plan_path, saved)
     shown = runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
     if shown is None:
         raise _unreadable_saved_plan(record)
+    # Before the state moves: a refused plan leaves everything as it was.
+    _refuse_blocked_plan(eng, logger, record, shown)
+    if not dry_run:
+        reconcile_state_key(eng.target, eng.provider, eng.env, logger, migrate=True)
     # Before the hooks: a stale plan is refused before anything outside OpenTofu runs.
     _refuse_stale_before_hooks(eng, record)
     changes = runner.saved_plan_changes(shown)
@@ -1465,6 +1539,7 @@ def _apply_bound_plan(
     if dry_run:
         _preview_outside_opentofu(eng, logger, destroyed, changes)
         return 0
+    _state_owner.record_owner(eng.target, logger)
     _enforce_access(eng.plugin, "pre_apply", eng.contract)
     _prepare_destroys(eng.plugin, eng.contract, destroyed)
     adopted_tables = record.get("adoptedTables")
@@ -2251,6 +2326,9 @@ class StateTarget:
     #: The project folder whose ``.fluid/iac`` holds ``workdir`` (``_iac_root``): the workdir
     #: is reached below it without following a link out of it (:func:`make_workdir`).
     project: Path = Path(".")
+    #: The location, when another contract's id can lead to it (``iac.state_owner``), or
+    #: ``None``: whose the state is is then never asked.
+    place: Optional[StatePlace] = None
 
     @property
     def location(self) -> str:
@@ -2421,7 +2499,7 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
     if backend is None:
         _refuse_state_left_behind(args, root, parts)
     encryption, migrate = _state_encryption(args)
-    return StateTarget(
+    target = StateTarget(
         workdir=workdir,
         backend=backend,
         origin=backend_origin,
@@ -2435,7 +2513,15 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
         owner_env=owner,
         siblings_unlisted=unlisted,
         project=root,
+        place=place_of(
+            contract,
+            spec=backend_spec,
+            backend=backend,
+            folder=root / ".fluid" / "iac" / Path(*parts[:2]),
+        ),
     )
+    _state_owner.check_folder(target)
+    return target
 
 
 #: What to do about a workdir a link leads outside the project, shown with the refusal.
@@ -2470,6 +2556,7 @@ def make_workdir(target: StateTarget) -> None:
         raise output_path_leads_outside(
             refused, target.workdir, suggestions=_WORKDIR_LINK_FIXES
         ) from None
+    _state_owner.take_empty_folder(target)
 
 
 def _owner_answer(args, env: Optional[str]) -> Optional[str]:
@@ -2676,6 +2763,7 @@ def reconcile_state_key(
             env=env,
             migrate=migrate,
             logger=logger,
+            check_owner=_state_owner.owner_check(target),
         )
     except StateMigrationError as exc:
         raise _encryption_failure(str(exc)) or CLIError(
@@ -2854,9 +2942,12 @@ def _reconcile_env_state(
             encryption=_encryption_args(target) or None,
             shared=target.shared_backend,
             logger=logger,
+            check_owner=_state_owner.owner_check(target),
         )
     except StateMigrationError as exc:
         raise _env_state_error(exc, target, ask)
+    if outcome.outcome == MIGRATED:
+        _state_owner.carry_record(target, outcome.legacy, logger)
     line = outcome.summary()
     if line:
         cprint(f"  state move:  {line}")
@@ -3106,6 +3197,10 @@ def emit_module(
     builds the same module a second time, for one that only reads what is already deployed
     (``cli/_diff_state.py``), and for ``fluid plan``, which asks the policy itself.
     """
+    try:
+        refuse_unfilled_names(contract)
+    except UnsupportedBindingError as exc:
+        raise _binding_error(exc)
     cloud = getattr(plugin, "name", None)
     findings = check_module_placement(contract, cloud) if check_placement else []
     # Only plan's check asks for offline.
@@ -3271,8 +3366,45 @@ def _apply_lineage(contract: Mapping[str, Any], *, provider: str, planned: Mappi
     )
 
 
+def asks_for_the_provider(
+    exc: CLIError, contract: Mapping[str, Any], logger: logging.Logger, *, builds_only: bool
+) -> bool:
+    """Whether ``exc``, raised by ``_resolve_provider``, stops ``fluid apply`` (and so its plan
+    and dry run) because only ``--provider`` can answer it.
+
+    Always for a ``--provider`` that contradicts the contract. For a contract on several clouds
+    without one: when the native way, which takes such a contract, would hand it to a cloud that
+    applies through OpenTofu only. That run ended with "native apply is retired", after a plan
+    and a dry run that showed one of the clouds. ``builds_only`` is a build mode: there the
+    native way provisions nothing and runs the builds, so it stays. So does a contract the local
+    provider applies.
+    """
+    from fluid_build.iac.cutover import resolve_engine
+    from fluid_build.iac.provider_match import detect_clouds
+
+    event = getattr(exc, "event", None)
+    if event == "generate_iac_provider_mismatch":
+        return True
+    if event != "generate_iac_ambiguous_provider" or builds_only:
+        return False
+    from .apply import _simple_apply_provider  # apply imports this module
+
+    try:
+        chosen = [_simple_apply_provider(dict(contract), logger)]
+    except CLIError:
+        # No native provider for one of the platforms (Databricks): with two clouds that
+        # OpenTofu applies, naming one is still the answer.
+        chosen = detect_clouds(contract)
+        return sum(resolve_engine(None, cloud) == "opentofu" for cloud in chosen) > 1
+    return resolve_engine(None, chosen[0]) == "opentofu"
+
+
 def resolve_apply_engine(
-    args, logger: logging.Logger, contract: Optional[Mapping[str, Any]] = None
+    args,
+    logger: logging.Logger,
+    contract: Optional[Mapping[str, Any]] = None,
+    *,
+    builds_only: bool = False,
 ) -> str:
     """Resolve the apply engine for ``fluid apply`` — automatic, per-provider.
 
@@ -3284,6 +3416,7 @@ def resolve_apply_engine(
 
     ``contract``, when given, is the copy ``fluid apply`` loaded: the engine
     is chosen from it rather than from a second read of ``args.contract``.
+    ``builds_only`` says that the apply mode runs builds (:func:`asks_for_the_provider`).
     """
     from fluid_build.iac.cutover import resolve_engine
     from fluid_build.util.env_templates import EnvTemplateError
@@ -3297,8 +3430,11 @@ def resolve_apply_engine(
         # the broad handler would swallow it and route to the *native*
         # engine — trading one silent wrong-target apply for another. Let it
         # out so `fluid apply` fails with the same message
-        # `fluid generate iac` gives.
-        if getattr(exc, "event", None) == "generate_iac_provider_mismatch":
+        # `fluid generate iac` gives. So does a contract on two clouds
+        # that only `--provider` can settle.
+        if contract is not None and asks_for_the_provider(
+            exc, contract, logger, builds_only=builds_only
+        ):
             raise
         return "native"
     except EnvTemplateError:

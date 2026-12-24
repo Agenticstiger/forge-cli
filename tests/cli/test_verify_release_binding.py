@@ -90,7 +90,7 @@ def no_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     def reached(*_a: Any, **_k: Any) -> bool:
         raise AssertionError("a check ran against a release that was refused")
 
-    monkeypatch.setattr(verify, "_contract_is_reference_only", reached)
+    monkeypatch.setattr(verify, "_is_reference_only", reached)
 
 
 def _refused(args: argparse.Namespace) -> str:

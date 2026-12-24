@@ -47,6 +47,11 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Tuple
 
 from fluid_build.iac.naming import safe_ident
+from fluid_build.policy.column_selection import (
+    ColumnSelectionError,
+    restricted_columns,
+    top_level_columns,
+)
 from fluid_build.providers._sql_safety import validate_ident
 
 __all__ = [
@@ -173,6 +178,47 @@ def embeddable_columns(expose: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
+def _restriction_errors(expose: Mapping[str, Any]) -> List[str]:
+    """One error per labelled column that a restriction or a masking rule names, and one when it is
+    the source key: whoever queries the embeddings would read its values. The columns are the ones
+    the MCP output port leaves out. An expose with no labelled column embeds nothing, so its rules
+    are not read."""
+    labelled = [_as_str(col.get("name")) for col in embeddable_columns(expose)]
+    if not labelled:
+        return []
+    where = f"expose {_as_str(expose.get('exposeId')) or '?'!r}"
+    try:
+        rules = {name.strip().casefold(): at for name, at in restricted_columns(expose).items()}
+    except ColumnSelectionError as exc:
+        return [f"{where}: {exc.reason}, so no column can be embedded. {exc.fix}"]
+    errors = [
+        f"{where}: column {name!r} is labelled {AI_EMBEDDABLE_LABEL}, and {rules[name.casefold()]} "
+        "restricts it: its text would be in the embeddings table for everyone who reads that. "
+        f"Remove the label labels.{AI_EMBEDDABLE_LABEL} from the column."
+        for name in labelled
+        if name.casefold() in rules
+    ]
+    key = _source_key(expose)
+    # As a rule's name is read: in quotes, or a nested field of a restricted column.
+    names = {key, *(top_level_columns(expose, key) or ())} if key else set()
+    at = next(
+        (rules[name] for name in sorted(n.strip().casefold() for n in names) if name in rules), ""
+    )
+    if at:
+        errors.append(
+            f"{where}: binding.vectorConfig.sourceKeyColumn is {key!r}, and {at} restricts that "
+            "column: its values would be in the embeddings table for everyone who reads that. Name "
+            "another column that identifies a row."
+        )
+    return errors
+
+
+def _source_key(expose: Mapping[str, Any]) -> str:
+    """The column whose value each row of the embeddings table carries, or ``""``."""
+    vcfg = (expose.get("binding") or {}).get("vectorConfig")
+    return _as_str(vcfg.get("sourceKeyColumn")) if isinstance(vcfg, dict) else ""
+
+
 def resolve_table_name(vcfg: Mapping[str, Any], expose_id: str) -> str:
     """Return the injection-safe embeddings-table name for an expose.
 
@@ -194,6 +240,9 @@ def _resolve_target(
     vcfg: Mapping[str, Any],
     product: str,
 ) -> VectorTarget:
+    refused = _restriction_errors(expose)
+    if refused:
+        raise ValueError("; ".join(refused))
     expose_id = _as_str(expose.get("exposeId")) or _as_str(expose.get("id")) or "expose"
     vector_type = _as_str(vcfg.get("vectorType")).lower() or "vector"
     if vector_type not in _VECTOR_TYPES:
@@ -370,7 +419,8 @@ def validate_vector_binding(
     or colliding target at apply time. Returns ``(errors, warnings)``.
 
     Errors (hard): missing ``dimensions``; a table-name collision between two
-    exposes. Warnings (soft): an expose with no ``ai-embeddable`` column
+    exposes; an ``ai-embeddable`` column or a source key that a restriction or a masking
+    rule names. Warnings (soft): an expose with no ``ai-embeddable`` column
     (nothing to embed); a missing ``embeddingModel`` / ``sourceKeyColumn``
     (incomplete RAG provenance — retrieval still works, lineage is degraded).
     """
@@ -387,6 +437,7 @@ def validate_vector_binding(
                 f"binding.vectorConfig.dimensions (a positive integer), got {dims!r}"
             )
 
+        errors.extend(_restriction_errors(expose))
         if not embeddable_columns(expose):
             warnings.append(
                 f"expose '{eid}': no ai-embeddable column in the schema — the vector "

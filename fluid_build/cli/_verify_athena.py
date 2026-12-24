@@ -1173,7 +1173,7 @@ def _row_count_dimension(
         # Bug 6's case with the table present: apply creates the Glue table,
         # and the pipeline that owns the rows may not have run yet.
         message = (
-            f"{engine} counted 0 rows in {table_id}; not gated, because the contract is "
+            f"{engine} counted 0 rows in {table_id}; not gated, because the expose is "
             "reference-only and the pipeline that owns the table may not have written it yet"
         )
         status = "info"
@@ -1259,14 +1259,14 @@ def _resolved_binding(binding: Any) -> Dict[str, Any]:
 
 def _unresolved_template(field: str, value: Any) -> Optional[str]:
     """Why ``value`` is still a template after resolution; ``None`` when it is not."""
-    from fluid_build.observability.secret_redactor import is_sensitive_key_name
+    from fluid_build.observability.secret_redactor import is_credential_variable_name
     from fluid_build.util.env_templates import ENV_TEMPLATE_RE
 
     text = str(value or "")
     if "{{" not in text:
         return None
     names = sorted({name.strip() for name in ENV_TEMPLATE_RE.findall(text)})
-    sensitive = [name for name in names if is_sensitive_key_name(name)]
+    sensitive = [name for name in names if is_credential_variable_name(name)]
     if sensitive:
         return (
             f"{field} names {', '.join(sensitive)}, which looks like a credential, so it is "
@@ -1285,8 +1285,9 @@ def _resolve_region(binding: Mapping[str, Any], loc: Mapping[str, Any]) -> Tuple
     The binding's own region first (``binding`` has been through
     ``_resolved_binding``). One still templated, because its variable is unset
     or names a credential, is passed over, as the IaC emitter passes over a
-    region value that is not a region code (``provider_block_for``): apply
-    then deployed in the environment's region, so that is where to look.
+    region value that is not a region code (``provider_block_for``). An
+    apply of an earlier release then deployed in the environment's region, so
+    that is where to look; apply now refuses a region that names a credential.
     """
     for source, raw in (
         ("binding.location.region", loc.get("region")),

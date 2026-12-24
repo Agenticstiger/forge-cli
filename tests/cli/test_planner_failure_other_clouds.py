@@ -410,7 +410,7 @@ class TestPlanNamesTheTask:
             {"op": "sf.sql.execute", "quoted_names": ["LOAN-EVENTS"]},
             {"op": "sf.task.ensure", "name": "ROLLUP"},
         ]
-        note_tasks_left_out_before(get_iac_plugin(cloud), actions)
+        note_tasks_left_out_before(get_iac_plugin(cloud), _contract(), actions)
         assert ("ROLLUP" in capsys.readouterr().out) is said
 
     def test_a_name_that_is_not_filled_in_here_says_nothing(self):

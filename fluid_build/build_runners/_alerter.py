@@ -241,6 +241,16 @@ def channels_from_config(
                 LOG.warning("webhook channel rejected: %s", exc)
         elif kind == "file" and spec.get("path"):
             path = spec["path"]
+            from fluid_build.util.acquisition_credentials import shell_credentials
+
+            named = shell_credentials(path)
+            if named:
+                # The value would be the file's name.
+                LOG.warning(
+                    "file channel skipped: its path names %s, which looks like a credential",
+                    ", ".join(named),
+                )
+                continue
             # Expand ${HOME}-style env interpolation for convenience.
             out.append(file_channel(os.path.expandvars(path)))
     return out

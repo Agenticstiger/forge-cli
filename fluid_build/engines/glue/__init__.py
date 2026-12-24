@@ -94,6 +94,11 @@ def _generate_glue_job(
         "from awsglue.transforms import *",
         "from awsglue.utils import getResolvedOptions",
         "from pyspark.context import SparkContext\n\n",
+        "# ── Paths ─────────────────────────────────────────────────────────\n",
+        "# TODO: Replace with your own sink",
+        f"OUTPUT_PATH = {py_str_literal(f's3://<your-bucket>/{expose_id}/')}",
+        'if "://<" in OUTPUT_PATH:',
+        '    raise SystemExit("Set OUTPUT_PATH in this file to your own path.")\n\n',
         "# ── Glue job boilerplate ──────────────────────────────────────────\n",
         "args = getResolvedOptions(sys.argv, ['JOB_NAME'])",
         "sc = SparkContext()",
@@ -146,7 +151,7 @@ def _generate_glue_job(
     lines.append("    frame=result_dyf,")
     lines.append('    connection_type="s3",')
     lines.append("    connection_options={")
-    lines.append(f'        "path": {py_str_literal(f"s3://my-bucket/{expose_id}/")},')
+    lines.append('        "path": OUTPUT_PATH,')
     lines.append("    },")
     lines.append('    format="parquet",')
     lines.append(")\n\n")
@@ -169,12 +174,12 @@ def _generate_glue_config(
         "role": "arn:aws:iam::ACCOUNT_ID:role/GlueServiceRole",
         "command": {
             "name": "glueetl",
-            "scriptLocation": "s3://my-bucket/scripts/glue_job.py",
+            "scriptLocation": "s3://<your-bucket>/scripts/glue_job.py",
             "pythonVersion": "3",
         },
         "defaultArguments": {
             "--job-language": "python",
-            "--TempDir": "s3://my-bucket/temp/",
+            "--TempDir": "s3://<your-bucket>/temp/",
             "--enable-metrics": "",
             "--enable-continuous-cloudwatch-log": "true",
         },

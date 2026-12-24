@@ -230,6 +230,7 @@ def test_benign_apostrophe_does_not_break_output(emitter):
                 "sql": BENIGN_APOSTROPHE,
                 "database": "db",
                 "bucket": "b",
+                "output_location": "s3://b/results/",
             },
         }
     ]
@@ -252,6 +253,7 @@ def test_multiline_sql_does_not_break_output(emitter):
                 "sql": "SELECT a,\n  b\nFROM t",
                 "database": "db",
                 "bucket": "b",
+                "output_location": "s3://b/results/",
             },
         }
     ]

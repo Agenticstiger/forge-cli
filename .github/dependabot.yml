@@ -25,6 +25,32 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    # A lower bound in a .in file is a decision, so it stays while the release it allows
+    # moves in the compiled .txt. An exact pin still moves.
+    versioning-strategy: increase-if-necessary
+    # Separate pull requests rewrite the same compiled files and need each other, so a week
+    # gives one. The release tools (release-tools.in) travel apart from the rest.
+    groups:
+      release-tools:
+        patterns:
+          - "pip"
+          - "build"
+          - "twine"
+          - "cyclonedx-bom"
+          - "setuptools"
+          - "setuptools-scm"
+          - "wheel"
+      requirements:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "pip"
+          - "build"
+          - "twine"
+          - "cyclonedx-bom"
+          - "setuptools"
+          - "setuptools-scm"
+          - "wheel"
     commit-message:
       prefix: "chore(deps)"
     labels:

@@ -60,6 +60,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build._errors import doc_url
+from fluid_build.iac.default_bucket import expected_owner
 from fluid_build.spark.compiler import TARGET_ALLOWLIST_ENV as _TARGET_ALLOWLIST_ENV
 
 #: Operator-only: the roles a contract's ``executionRoleArn`` may name. An entry is a
@@ -702,6 +703,14 @@ def _escape(text: str) -> str:
     return text.replace("${", "$${").replace("%{", "%%{")
 
 
+def _only_while_owned(statements: List[Dict[str, Any]], bucket: Any, account: Any) -> None:
+    """Statements on the account's default table bucket hold only while the account owns it: a
+    bucket that was deleted and taken by somebody else gets nothing (``iac/default_bucket.py``)."""
+    owner = expected_owner(bucket, account)
+    for statement in statements if owner else ():
+        statement["condition"] = [*statement.get("condition", []), *owner]
+
+
 def access_document(access: JobAccess) -> Dict[str, Any]:
     """The job's least-privilege ``aws_iam_policy_document`` body."""
     region, account = access.region, access.account
@@ -709,6 +718,7 @@ def access_document(access: JobAccess) -> Dict[str, Any]:
     object_arns: List[Any] = []
     for grant in access.s3:
         bucket_arn = _join("arn:aws:s3:::", grant.bucket)
+        first = len(statements)
         if grant.write:
             statements.append(
                 {
@@ -772,6 +782,7 @@ def access_document(access: JobAccess) -> Dict[str, Any]:
                 "resources": [_join(bucket_arn, "/", _slashless(p)) for p in prefixes],
             }
         )
+        _only_while_owned(statements[first:], grant.bucket, account)
         # With an S3 Bucket Key the encryption context is the bucket's ARN; without one
         # it is the object's.
         object_arns.extend([bucket_arn, *(_join(bucket_arn, "/", p, "*") for p in prefixes)])
@@ -1199,14 +1210,32 @@ def caller_document(runs: Sequence[CallerRun], *, account: Any, region: Any) -> 
                 "resources": ["*"],
             }
         )
-    statements.append(
-        {
-            "sid": "Artifacts",
+    # The runner and its config are the code a run starts with, so the ones in the account's
+    # default bucket are a statement of their own, which holds while the account owns it.
+    by_bucket: Dict[str, List[Any]] = {}
+    for obj in _unique([obj for run in runs for obj in run.objects]):
+        name = str(obj)[len("arn:aws:s3:::") :].split("/", 1)[0]
+        by_bucket.setdefault(name if expected_owner(name, account) else "", []).append(obj)
+    for number, (name, objects) in enumerate(by_bucket.items()):
+        artifacts: Dict[str, Any] = {
+            "sid": f"ArtifactsDefaultBucket{number}" if name else "Artifacts",
             "effect": "Allow",
             "actions": ["s3:GetObject"],
-            "resources": _unique([obj for run in runs for obj in run.objects]),
+            "resources": objects,
         }
-    )
+        added = [artifacts]
+        if name:
+            # ``fluid apply --mode reconcile`` and ``maintain`` ask whose bucket it is first.
+            added.append(
+                {
+                    "sid": f"OwnDefaultBucket{number}",
+                    "effect": "Allow",
+                    "actions": ["s3:ListBucket"],
+                    "resources": [_join("arn:aws:s3:::", name)],
+                }
+            )
+        _only_while_owned(added, name, account)
+        statements.extend(added)
     # With an S3 Bucket Key the encryption context is the bucket's ARN; without one it is
     # the object's.
     contexts = _unique(
@@ -1260,13 +1289,13 @@ def registration_trust(account: Any) -> Dict[str, Any]:
     }
 
 
-def registration_document(bucket: Any, prefix: Any, *, region: Any) -> Dict[str, Any]:
+def registration_document(bucket: Any, prefix: Any, *, region: Any, account: Any) -> Dict[str, Any]:
     """Read and write on the registered prefix: what the credentials Lake Formation vends
     to a writer (EMR 7.12 writes Iceberg with them) can do. The service-linked role has no
     ``s3:PutObject``, so a write through Lake Formation needs a role like this one."""
     bucket_arn = _join("arn:aws:s3:::", bucket)
     objects = _join(bucket_arn, "/", prefix, "*")
-    return {
+    document: Dict[str, Any] = {
         "statement": [
             {
                 "sid": "ReadWrite",
@@ -1308,3 +1337,6 @@ def registration_document(bucket: Any, prefix: Any, *, region: Any) -> Dict[str,
             },
         ]
     }
+    # The statements on S3 itself; the key's follows.
+    _only_while_owned(document["statement"][:2], bucket, account)
+    return document

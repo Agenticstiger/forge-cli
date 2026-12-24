@@ -405,9 +405,9 @@ def _aws_contract(**orchestration):
                 "params": {
                     "database": POC_SQL,
                     "table": POC_SQUOTE,
-                    # a bool proves raw json.dumps splicing is gone: Python has
-                    # no bare ``true``
-                    "partitioned": True,
+                    "s3_location": POC_SQL,
+                    "schema": {"columns": [{"name": POC_SQUOTE, "type": POC_SQL}]},
+                    "description": POC_SQUOTE,
                 },
             },
             {

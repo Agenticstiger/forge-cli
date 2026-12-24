@@ -33,8 +33,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, Optional, Sequen
 
 from fluid_build.policy.column_selection import (
     ColumnSelectionError,
-    restriction_selections,
-    top_level_columns,
+    restricted_columns,
 )
 from fluid_build.providers._sql_safety import (
     names_duckdb_setting_reader,
@@ -619,67 +618,25 @@ class EngineDriver(ABC):
     def _compute_restricted_columns(cls, expose: Mapping[str, Any]) -> Set[str]:
         """Return the set of column names that must never be returned.
 
-        Reads ``expose.policy.authz.columnRestrictions`` and the
-        privacy block. Every column a restriction names is dropped for
-        every client, whatever its ``access`` and principal. The gateway
-        reads with its own engine account, so the platform's masks and
-        column grants do not stand between a client and the raw values:
-        ``mask`` promises that its principal never reads them, and
-        ``allow`` that nobody else does. Serving masked values, or raw
-        ones to the principal an ``allow`` names, is not implemented.
+        :func:`~fluid_build.policy.column_selection.restricted_columns` reads them from
+        ``expose.policy.authz.columnRestrictions`` and the privacy block, for this port and the
+        vector port. Every column a rule names is dropped for every client. ``mask`` promises
+        that its principal never reads the raw values, and ``allow`` that nobody else does.
+        Serving masked values, or raw ones to the principal an ``allow`` names, is not
+        implemented. Nor are a masking rule's strategies (``mask`` / ``hash`` / ``tokenize`` /
+        ``encrypt``; ``scale`` / ``shift`` / ``permute`` are applied at landing and do not stop
+        the gateway from dropping the column). Dropping it is safer than returning the raw value
+        with a comment-only mask annotation.
 
-        Every column a privacy ``masking`` rule names is dropped the
-        same way, whatever the strategy (``mask`` / ``hash`` /
-        ``tokenize`` / ``encrypt``, and also ``scale`` / ``shift`` /
-        ``permute``, which are applied at landing and do not stop the
-        gateway from dropping the column); Phase-2 will render the
-        actual masking expression in the engine. This is safer than
-        returning the raw value with a comment-only mask annotation.
-
-        A restriction may select its columns by tag (``tag: pii``): the columns of the
-        expose's schema whose ``tags`` hold the word. Every restriction is read, whatever its
-        access, and one whose columns cannot be told (a tag no column carries, a malformed
-        entry) raises :class:`~fluid_build.policy.column_selection.ColumnSelectionError`, so
-        the expose is not served rather than served with the columns left in.
-
-        A name of a nested field (``address.city``) restricts its top-level column, as rows are
-        projected by top-level columns. A name that is no column of the schema raises the same
-        error, and so does a ``masking`` that cannot be read.
+        Columns that cannot be told (a tag no column carries, a name that is no column, a
+        malformed entry) raise
+        :class:`~fluid_build.policy.column_selection.ColumnSelectionError`, so the expose is not
+        served rather than served with the columns left in.
         """
-        restricted: Set[str] = set()
-        policy = expose.get("policy") or {}
         try:
-            selections = restriction_selections(expose)
+            return set(restricted_columns(expose))
         except ColumnSelectionError as exc:
-            raise _not_served(f"policy.authz.{exc.reason}", exc.fix) from None
-        for index, (_restriction, columns) in enumerate(selections):
-            at = f"policy.authz.columnRestrictions[{index}]"
-            for name in columns:
-                restricted |= cls._covered(expose, name, at)
-        privacy = policy.get("privacy") or {}
-        rules = (privacy.get("masking") if isinstance(privacy, Mapping) else privacy) or []
-        for index, rule in enumerate(rules if isinstance(rules, list) else [None]):
-            column = rule.get("column") if isinstance(rule, Mapping) else None
-            if not isinstance(column, str) or not column:
-                raise _not_served(
-                    "policy.privacy.masking is not a list of rules that each name a column",
-                    "Write masking as a list, each rule with column and strategy.",
-                )
-            restricted |= cls._covered(expose, column, f"policy.privacy.masking[{index}]")
-        return restricted
-
-    @staticmethod
-    def _covered(expose: Mapping[str, Any], name: str, at: str) -> Set[str]:
-        """``name`` as the rule ``at`` writes it, and the top-level columns it covers. Refuses a
-        name that covers none: the column it means would be served."""
-        covered = top_level_columns(expose, name)
-        if covered is None:
-            raise _not_served(
-                f"{at} names {name!r}, and which column of the expose's schema it means cannot "
-                "be told",
-                "Write the top-level column as exposes[].contract.schema does.",
-            )
-        return {name, *covered}
+            raise _not_served(exc.reason, exc.fix) from None
 
     @staticmethod
     def _compute_pii_columns(expose: Mapping[str, Any]) -> Set[str]:

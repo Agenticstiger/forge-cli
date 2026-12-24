@@ -299,8 +299,27 @@ class TestHostIdentityAtTheSink:
             _call_tool("source_catalog", _glue_args(), read_only=True, allow_metadata_service=True)
         assert metadata_endpoint.requests == []
 
-    def test_operator_opt_in_plus_request_reaches_it(self, metadata_endpoint):
-        """Positive control: the logger does see the SDK when both sides opt in."""
+    def test_both_opt_ins_do_not_stand_in_for_a_name_that_is_not_saved(self, metadata_endpoint):
+        with _credentials_not_found(match="not-saved-on-this-host"):
+            _call_tool(
+                "source_catalog",
+                _glue_args(allow_metadata_service=True),
+                read_only=True,
+                allow_metadata_service=True,
+            )
+        assert metadata_endpoint.requests == []
+
+    def test_a_saved_source_that_names_the_hosts_identity_reaches_it(
+        self, metadata_endpoint, tmp_path, monkeypatch
+    ):
+        """Positive control: the logger does see the SDK when the operator saved this identity."""
+        saved = tmp_path / "saved-sources.yaml"
+        monkeypatch.setattr("fluid_build.copilot.catalog.credentials.SOURCES_CONFIG_DEFAULT", saved)
+        saved.write_text(
+            "sources:\n  not-saved-on-this-host:\n    source_type: glue\n"
+            "    config: {region: us-east-1, auth_method: instance_profile}\n",
+            encoding="utf-8",
+        )
         with pytest.raises(Exception):
             _call_tool(
                 "source_catalog",

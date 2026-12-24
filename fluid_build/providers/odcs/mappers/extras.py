@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import copy
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from typing import Any, Dict, List
 
 from ..versions import DEFAULT_VERSION
@@ -462,23 +462,41 @@ def _strip_regex_patterns(fluid: Mapping[str, Any]) -> None:
                 pt.pop("logical_type_options")
 
 
-def _restore(ctx: ImportCtx, extras: Mapping[str, Any]) -> None:
+def recorded_document(odcs: Mapping[str, Any]) -> Dict[str, Any]:
+    """The contract-level blocks a FLUID export recorded in ``odcs`` (``builds``, ``packaging``,
+    ``fluidVersion``, the ``metadata`` keys), in the shape the import pipeline works on, or ``{}``.
+
+    For the import of an ODPS bundle, whose product document has no field for them: each output
+    port's ODCS contract carries the whole contract's copy. The import of one ODCS file reads
+    them through the same :func:`_restore_document`."""
+    extras = _find(odcs.get("customProperties"))
+    document: Dict[str, Any] = {}
+    if isinstance(extras, Mapping):
+        _restore_document(document, extras)
+    return document
+
+
+def _restore_document(fluid: MutableMapping[str, Any], extras: Mapping[str, Any]) -> None:
+    """Put the contract-level blocks of ``extras`` (its root and ``metadata``) on ``fluid``."""
     defaulted = extras.get(DEFAULTED_VERSION_KEY)
     if isinstance(defaulted, str) and defaulted:
         # Private to the import: ``to_document`` reads it and it never reaches the document.
-        ctx.fluid[IMPORT_DEFAULTED_VERSION_KEY] = defaulted
+        fluid[IMPORT_DEFAULTED_VERSION_KEY] = defaulted
     root = extras.get("root")
     if isinstance(root, Mapping):
         for key, value in root.items():
-            ctx.fluid[key] = copy.deepcopy(value)
+            fluid[key] = copy.deepcopy(value)
 
     metadata_extra = extras.get("metadata")
     if isinstance(metadata_extra, Mapping):
-        metadata = ctx.fluid.setdefault("metadata", {})
+        metadata = fluid.setdefault("metadata", {})
         if isinstance(metadata, dict):
             for key, value in metadata_extra.items():
                 metadata[key] = copy.deepcopy(value)
 
+
+def _restore(ctx: ImportCtx, extras: Mapping[str, Any]) -> None:
+    _restore_document(ctx.fluid, extras)
     exposes_extra = extras.get("exposes")
     if not isinstance(exposes_extra, Mapping):
         return

@@ -341,7 +341,7 @@ class TestTheHeadlineCase:
         _assert_valid(imported)
         assert imported["fluidVersion"] == recorded
 
-        # Three of the five come back as the fields they were written as.
+        # All five come back as the fields they were written as.
         assert imported["metadata"]["team"] == source["metadata"]["team"]
         assert _expose(imported)["contract"]["id"] == PORT_CONTRACT_ID
         assert _expose(imported)["binding"]["location"]["host"] == ("acme.snowflakecomputing.com")
@@ -355,14 +355,9 @@ class TestTheHeadlineCase:
         assert imported["description"] == source["description"]
         assert imported["extensions"]["odps"]["metadata"]["description"] == source["description"]
 
-        # ``consumers`` does not survive an ODPS round trip at all. It is
-        # recorded (in the sibling ODCS ``fluidExtras`` root, next to the
-        # fluidVersion this change rescues), but the ODPS importer merges only
-        # each sibling's first EXPOSE into the port stub and discards the
-        # sibling document's root, so every root-level FLUID block recorded
-        # there is dropped. Independent of the version pin: it was dropped when
-        # the import pinned to stable too.
-        assert "consumers" not in imported
+        # ``consumers`` has no field in the product document. It comes back from the root the
+        # sibling ODCS recorded, next to the fluidVersion this change rescues.
+        assert imported["consumers"] == source["consumers"]
 
     @pytest.mark.parametrize("recorded", _RECORDED_WITH_THE_FIELDS)
     def test_the_product_doc_still_round_trips_zero_diff(

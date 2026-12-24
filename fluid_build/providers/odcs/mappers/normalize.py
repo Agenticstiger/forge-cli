@@ -278,6 +278,13 @@ def place_version(
         bucket["version"] = version
 
 
+def own_version(work: Dict[str, Any], stated: Any) -> Any:
+    """``stated``, the version a source document gives, or ``None`` where it is only the
+    fallback the exporter wrote for a contract that states none (which ``work`` is relieved of)."""
+    fallback = work.pop("_defaulted_version", None)
+    return None if fallback and stated == fallback and not work.get("version") else stated
+
+
 @lru_cache(maxsize=None)
 def _identifier_pattern(version: str) -> Optional[re.Pattern]:
     """The regex this bundled FLUID schema's ``$defs.identifier`` declares.
@@ -382,11 +389,7 @@ def to_document(fluid: Mapping[str, Any], odcs: Mapping[str, Any]) -> Dict[str, 
 
     # The contract's own version has a root home only where the declared schema has
     # one (and the value suits it); everywhere else it rides in the bucket.
-    # Unless it is only the fallback the exporter wrote because the contract stated none.
-    fallback = work.pop("_defaulted_version", None)
-    stated = metadata.pop("version", None)
-    if not work.get("version") and fallback and stated == fallback:
-        stated = None
+    stated = own_version(work, metadata.pop("version", None))
     place_version(doc, bucket, str(doc["fluidVersion"]), stated, work.get("version"))
 
     # Remaining non-FLUID metadata keys (tenant, dataProduct, ...) → bucket.

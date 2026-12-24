@@ -179,7 +179,8 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
     Snowflake Iceberg table in Glue is granted in Snowflake too
     (:func:`_compile_snowflake_glue_iceberg`).
     Each grant compiles onto the exposes its ``resources`` name, and only
-    those (:func:`_covered_exposes`).
+    those (:func:`_covered_exposes`). One with ``conditions`` compiles onto none, with a
+    warning: a binding would give the access without them.
 
     Returns:
         (bindings, warnings) where bindings is a list of IAM binding dicts
@@ -197,11 +198,21 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
         warnings.append(NO_GRANTS)
         return lakekeeper_bindings, warnings + lakekeeper_warnings
 
+    from ..providers._access_grants import has_conditions
+
     exposes = iter_exposes(contract)
     for index, g in enumerate(grants):
         principal = g.get("principal")
         if not principal:
             warnings.append("Grant missing principal, skipping")
+            continue
+        if has_conditions(g):
+            warnings.append(
+                f"Grant to {principal} has conditions, which a binding cannot hold, so none was "
+                "compiled for it. Remove conditions if the access may hold without them. If not, "
+                "remove the grant and give the access outside the contract, in a way that holds "
+                "the condition."
+            )
             continue
 
         permissions = g.get("permissions") if "permissions" in g else _ReadByDefault(["read"])

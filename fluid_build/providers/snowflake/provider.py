@@ -399,6 +399,11 @@ class SnowflakeProviderEnhanced(BaseProvider):
         safe_id = re.sub(r"[^a-zA-Z0-9_\-.]", "_", contract_id)
 
         try:
+            if engine in ("dagster", "prefect"):  # these files name the account they sign in to
+                from .util.config import refuse_the_projects_account
+
+                refuse_the_projects_account(self.account)
+
             # Generate code based on engine
             if engine == "airflow":
                 from fluid_build.schedulers.airflow import render_dag

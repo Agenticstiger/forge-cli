@@ -106,7 +106,9 @@ from urllib.parse import quote
 
 from ...policy._common import mapping_at
 from ...providers._sql_safety import validate_ident, validate_sql_expression_allowlist
+from ...util.prose_masking import mask_prose
 from ..base import UnsupportedBindingError
+from ..published_texts import published_texts
 from . import databricks_enforce as _enforce
 from .databricks_folders import (
     ALL_USERS,
@@ -290,6 +292,7 @@ def compile_space(
     out = Compiled(product_id=_text(contract.get("id")))
     if not requested(contract):
         return out
+    contract = published_texts(contract)
     title = _block_title(contract, out)
     parent_path = _block_parent_path(contract, out)
     out.refusals += _table_refusals(tables)
@@ -668,7 +671,10 @@ def _rule_parts(rules: Any) -> List[str]:
         if not isinstance(rule, Mapping):
             continue
         kind = _text(rule.get("type")).lower()
+        # Masked here only: elsewhere the data is checked by it.
         constraint = rule.get("constraint")
+        if isinstance(constraint, str):
+            constraint = mask_prose(constraint)
         values = _split(constraint, "|", ",") if kind == "enum" else []
         if values:
             parts.append(f"Allowed values: {', '.join(values)}.")

@@ -1471,7 +1471,7 @@ _CANARY = "canary-value-that-must-stay-out-of-the-report"
 @pytest.mark.parametrize(
     ("field", "value", "expect_code"),
     [
-        # apply passes over a region that is not a region code; so does verify.
+        # verify passes over a region that is not a region code, as apply did.
         pytest.param("region: eu-north-1", "region: '{{ env.NW_REGION_SECRET }}'", 0, id="region"),
         pytest.param(
             "table: customer_subscriptions",

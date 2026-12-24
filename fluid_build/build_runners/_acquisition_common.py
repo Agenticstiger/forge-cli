@@ -100,18 +100,18 @@ def build_acquisition_run_context(
     from fluid_build.api.hooks import HookChain
     from fluid_build.api.runner import RunContext
     from fluid_build.api.source import SinkSpec, SourceSpec
+    from fluid_build.util.acquisition_credentials import resolve_source
 
     from ._cost import InMemoryCostTracker
     from ._lineage import resolve_lineage_emitter
     from ._state import FileStateStore
-    from .base import _resolve_env_placeholders
 
     props = get_acquisition_build_props(build)
     source_dict = props.get("source")
     if not source_dict:
         LOG.error("acquisition build missing properties.source")
         return None
-    source_dict = _resolve_env_placeholders(source_dict)
+    source_dict = resolve_source(source_dict)
     source = SourceSpec.from_dict(source_dict)
     sink = SinkSpec.from_dict(props.get("sink"))
 

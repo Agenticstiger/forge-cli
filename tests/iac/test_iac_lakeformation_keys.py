@@ -967,7 +967,8 @@ def test_a_plan_with_nothing_to_follow_is_made_once(live, tmp_path):
 def test_a_real_change_of_a_grant_goes_through(live, tmp_path):
     one = _contract(_expose("east"))
     held = _in_state(_grant("east", ["DROP", "SELECT"]))
-    _answers(live, _plan(_change(_new(one, "east"), ["delete", "create"], held, EAST)))
+    shown = _plan(_change(_new(one, "east"), ["delete", "create"], held, EAST))
+    _answers(live, {**shown, "prior_state": {"values": {"root_module": {}}}})
 
     assert _apply(tmp_path, one) == 0
     assert len(live["plans"]) == 1 and live["apply"] == 1
@@ -1020,7 +1021,14 @@ def test_a_saved_plan_that_destroys_a_live_grant_is_refused(
     for name in ("_refuse_another_target", "_refuse_stale_before_hooks", "_record_planned"):
         monkeypatch.setattr(engine, name, lambda *a, **k: None)
     monkeypatch.setattr(engine, "_review_plan", reviewed)
-    eng = SimpleNamespace(plugin=get_iac_plugin("aws"), workdir=str(tmp_path), env={})
+    eng = SimpleNamespace(
+        plugin=get_iac_plugin("aws"),
+        provider="aws",
+        contract=copy.deepcopy(TWO),
+        workdir=str(tmp_path),
+        env={},
+        target=SimpleNamespace(place=None),
+    )
     record = {"planFile": "plan.tfplan", "sha256": "sha256:0"}
     args = _args(tmp_path, contract=copy.deepcopy(TWO), dry_run=True)
 

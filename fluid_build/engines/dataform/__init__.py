@@ -67,7 +67,7 @@ def _generate_project_config(
         "defaultSchema": props.get("dataset", "analytics"),
         "assertionSchema": props.get("assertionSchema", "dataform_assertions"),
         "warehouse": "bigquery",
-        "defaultDatabase": props.get("project", "my-gcp-project"),
+        "defaultDatabase": props.get("project") or "<your-project>",
         "defaultLocation": props.get("location", "US"),
         "_comment": "TODO: Update GCP project, dataset, and location settings",
     }

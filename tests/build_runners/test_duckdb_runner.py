@@ -18,6 +18,7 @@ import pytest
 
 from fluid_build.api.runner import RunState
 from fluid_build.build_runners.duckdb.runner import DuckdbRunner, execute_duckdb_build
+from tests._infrastructure.live_needs import databases_required, extension_missing
 
 # ── fixtures ──────────────────────────────────────────────────────────────
 
@@ -218,7 +219,7 @@ def _require_extension(kind: str) -> None:
         probe.execute(f"INSTALL {kind}; LOAD {kind}")
         probe.close()
     except duckdb.Error:
-        pytest.skip(f"the {kind} extension is not installable here (offline)")
+        raise extension_missing(f"the {kind} extension is not installable here (offline)")
 
 
 def _database_source_contract(kind: str, connection: Dict[str, Any], out_path: Path) -> dict:
@@ -483,8 +484,8 @@ def test_a_contract_that_types_text_string_lands_under_a_strict_policy(csv_contr
 
 @pytest.mark.integration
 @pytest.mark.skipif(
-    os.environ.get("FLUID_TEST_POSTGRES_HOST") is None,
-    reason="Set FLUID_TEST_POSTGRES_HOST/PORT/USER/PASSWORD/DB to run (no CI job sets them).",
+    os.environ.get("FLUID_TEST_POSTGRES_HOST") is None and not databases_required(),
+    reason="Set FLUID_TEST_POSTGRES_HOST/PORT/USER/PASSWORD/DB to run, as ci.yml does.",
 )
 class TestDuckdbPostgresLive:
     def test_postgres_round_trip(self, tmp_path):
@@ -577,8 +578,8 @@ class TestDuckdbPostgresLive:
 
 @pytest.mark.integration
 @pytest.mark.skipif(
-    os.environ.get("FLUID_TEST_MYSQL_HOST") is None,
-    reason="Set FLUID_TEST_MYSQL_HOST/PORT/USER/PASSWORD/DB to run (no CI job sets them).",
+    os.environ.get("FLUID_TEST_MYSQL_HOST") is None and not databases_required(),
+    reason="Set FLUID_TEST_MYSQL_HOST/PORT/USER/PASSWORD/DB to run, as ci.yml does.",
 )
 class TestDuckdbMysqlLive:
     def test_mysql_scan_round_trip(self, tmp_path):

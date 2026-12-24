@@ -268,7 +268,8 @@ def test_no_take_over_is_audited_by_a_run_that_applies_none(tofu, tmp_path, capl
                     "type": "aws_s3_bucket",
                     "change": {"actions": ["delete"], "before": {}, "after": None},
                 }
-            ]
+            ],
+            "prior_state": {"values": {"root_module": {}}},
         }
         removal = {
             "type": "planned_change",

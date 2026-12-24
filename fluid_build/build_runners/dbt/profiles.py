@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, 
 import yaml
 
 from fluid_build._errors import FluidUserError, doc_url
+from fluid_build.observability.secret_redactor import is_credential_variable_name
 from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE
 from fluid_build.util.dbt_jinja import GeneratedJinja, inert
 from fluid_build.util.env_templates import placeholder_names
@@ -144,50 +145,24 @@ def _refuse_glue_text(resources: Mapping[str, Any]) -> None:
             )
 
 
-#: Variables the profile itself reads as credentials that neither rule below flags: the BigQuery
-#: service account key, whole (:func:`_profile_for_runtime`).
-_KEY_VARIABLES = ("GCP_SERVICE_ACCOUNT_JSON", "GOOGLE_SERVICE_ACCOUNT_JSON")
-
-
-def _is_credential_name(name: str) -> bool:
-    """Whether the variable ``name`` holds a credential, by either rule the
-    codebase keeps: the redactor's (``is_sensitive_key_name``) and the dotenv
-    policy's suffixes (``credentials/protected_env.py::CREDENTIAL_NAME_SUFFIXES``:
-    ``_KEY``, ``_PAT``, ``_PASS`` ...), which catch names the first misses, such
-    as ``FLUID_ENCRYPTION_KEY`` and ``APP_PWD``, and the variables the profile reads as a
-    credential whatever their name (:data:`_KEY_VARIABLES`)."""
-    from fluid_build.credentials.protected_env import CREDENTIAL_NAME_SUFFIXES
-    from fluid_build.observability.secret_redactor import is_sensitive_key_name
-
-    return (
-        is_sensitive_key_name(name)
-        or name.upper().endswith(CREDENTIAL_NAME_SUFFIXES)
-        or name.upper() in _KEY_VARIABLES
-    )
-
-
 def _credentials_in(text: str, *, plan_resolvable: bool = False) -> Set[str]:
     """The credential variables in the environment whose value ``text`` holds.
 
-    For a placeholder resolved before this runner saw it, which leaves no name
-    to read: ``fluid apply plan.json`` resolves the contract's ``{{ env.* }}``
-    first, all but the names ``is_sensitive_key_name`` flags, so the values that
-    arrive resolved belong to names only the suffix rule
-    (``credentials/protected_env.py::CREDENTIAL_NAME_SUFFIXES``) knows. That
-    rule alone also suits a scan of the whole environment: the redactor's
-    matches ``auth`` inside ``GIT_AUTHOR_NAME``, and would refuse a schema
-    ``airflow_staging`` because that variable holds ``airflow``.
+    For text that carries a value and no name to read. ``fluid apply plan.json``
+    leaves a credential-shaped ``{{ env.NAME }}`` as written
+    (``is_credential_variable_name``), so this is the second look, at the names the
+    suffix rule (``credentials/protected_env.py::CREDENTIAL_NAME_SUFFIXES``) knows and
+    those of a service account's key file. The redactor's rule does not suit a scan of
+    the whole environment: it matches ``auth`` inside ``GIT_AUTHOR_NAME``, and would
+    refuse a schema ``airflow_staging`` because that variable holds ``airflow``.
 
     Values are compared stripped: the loader strips what it resolves, so a
     secret mounted from a file keeps its newline in the environment and loses
     it in the name.
 
-    ``plan_resolvable`` narrows the scan to the variables whose placeholder a plan fills in with the
-    value: the names the suffix rule flags and the redactor does not. A name the redactor flags is
-    left as written by the plan's resolver (``util/env_templates.py``) and refused by name when this
-    runner reads it, so its value cannot reach a path as text; looking for it anyway refuses a
-    file named after a service whose test password is a common word (``postgres_mirror.duckdb``
-    with ``POSTGRES_PASSWORD=postgres``).
+    ``plan_resolvable`` narrows the scan to the names the redactor does not flag. Looking for the
+    others refuses a file named after a service whose test password is a common word
+    (``postgres_mirror.duckdb`` with ``POSTGRES_PASSWORD=postgres``).
     """
     from fluid_build.credentials.protected_env import CREDENTIAL_NAME_SUFFIXES
     from fluid_build.observability.secret_redactor import is_sensitive_key_name
@@ -197,7 +172,8 @@ def _credentials_in(text: str, *, plan_resolvable: bool = False) -> Set[str]:
         for name, value in os.environ.items()
         if len(value.strip()) >= _MIN_CREDENTIAL_VALUE_LEN
         and value.strip() in text
-        and name.upper().endswith(CREDENTIAL_NAME_SUFFIXES)
+        and is_credential_variable_name(name)
+        and (name.upper().endswith(CREDENTIAL_NAME_SUFFIXES) or not is_sensitive_key_name(name))
         and not (plan_resolvable and is_sensitive_key_name(name))
     }
 
@@ -216,7 +192,7 @@ def _databricks_name(
     ``{{ env_var('NAME') }}`` with an identifier default, NAME ending in
     ``_CATALOG`` or ``_SCHEMA`` and the variable holding one. And no credential
     may reach it: no variable it reads is credential-named
-    (:func:`_is_credential_name`), and it holds no credential variable's value.
+    (:func:`is_credential_variable_name`), and it holds no credential variable's value.
     The allowlist of ``engines/dbt/profiles.py::_contract_expr``, refusing
     instead of falling back: a build must not run in a catalog the contract did
     not name.
@@ -284,7 +260,7 @@ def _databricks_name(
             extras={"field": field, "variables": variables},
         )
 
-    named = sorted(name for name in names if _is_credential_name(name))
+    named = sorted(name for name in names if is_credential_variable_name(name))
     if named:
         raise _carries(named, by_value=False)
     if call and not call.group(1).upper().endswith(_ENV_VAR_NAME_SUFFIXES):
@@ -421,7 +397,7 @@ class _ProfileFields(Mapping[str, Any]):
 
     ``{{ env.NAME }}`` is filled in (:func:`_resolve_env_placeholders`). A field the profile
     writes may not read a credential, on any platform: a placeholder that names one
-    (:func:`_is_credential_name`) is refused when the field is read, the way a Databricks catalog
+    (:func:`is_credential_variable_name`) is refused when the field is read, the way a Databricks catalog
     or a DuckDB path already refuses it, because dbt shows a profile's values (``dbt debug``, its
     errors and run logs). The ``guarded`` fields are left to their own guard. Only a field the
     profile reads is looked at, so a key it never writes is not refused.
@@ -442,7 +418,7 @@ class _ProfileFields(Mapping[str, Any]):
             named = sorted(
                 name
                 for name in placeholder_names(self.written.get(key))
-                if _is_credential_name(name)
+                if is_credential_variable_name(name)
             )
             if named:
                 raise _credential_placeholder(self.build, f"{self.where}.{key}", named)
@@ -603,9 +579,8 @@ def _refuse_credentials_in_path(
 ) -> None:
     """Refuse a DuckDB path that carries a credential. dbt prints the path back (errors, run
     logs) and forge records it in the apply log, and a MotherDuck name is sent to the service, so a
-    ``{{ env.NAME }}`` for a credential-shaped variable (:func:`_is_credential_name`), or a path
-    that already holds a credential's value (a plan resolves the contract's placeholders before
-    this runner sees them, :func:`_credentials_in`), is not resolved into it. Names the variable,
+    ``{{ env.NAME }}`` for a credential-shaped variable (:func:`is_credential_variable_name`), or a path
+    that already holds a credential's value (:func:`_credentials_in`), is not resolved into it. Names the variable,
     never the value. The names are read the way the resolver reads them (``placeholder_names``: any
     run of non-space characters, so ``{{ env.MD-TOKEN }}`` and ``{{ env.a.password }}`` count), not
     as identifiers, which is what lets a variable of such a name through. A path past
@@ -619,7 +594,7 @@ def _refuse_credentials_in_path(
             "many guesses at a credential in one run.",
             "Name a shorter path, or leave it out for target/dev.duckdb under the dbt project.",
         )
-    named = sorted({n for n in placeholder_names(written) if _is_credential_name(n)})
+    named = sorted({n for n in placeholder_names(written) if is_credential_variable_name(n)})
     held = [] if named else sorted(_credentials_in(resolved, plan_resolvable=True))
     if named or held:
         listed = ", ".join(named or held)

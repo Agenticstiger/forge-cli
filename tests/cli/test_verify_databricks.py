@@ -641,7 +641,8 @@ def test_a_table_the_emitter_refuses_is_not_verified_and_its_values_stay_out(
 
     result = verify(workspace, contract)
 
-    assert result["status"] == "unsupported"
+    assert result["status"] == "error"
+    assert "fluid apply refuses this contract" in result["error"]
     assert secret not in json.dumps(result)
 
 

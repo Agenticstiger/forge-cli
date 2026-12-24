@@ -170,6 +170,36 @@ def py_str_literal(value: Any) -> str:
     return repr("" if value is None else str(value))
 
 
+def first_set(task_id: Any, action: Any, what: str, *values: Any, where: str) -> Any:
+    """The first of ``values`` that is set, or a refusal.
+    ``where`` tells the user where to set ``what``."""
+    for value in values:
+        if value not in (None, "", [], {}):
+            return value
+    raise ValueError(
+        f"task {task_id!r} ({action}): {what} is not set. Set it in {where}; "
+        "the renderer does not invent one."
+    )
+
+
+#: What a GCP action creates, by service and operation: the param that names it.
+_NAMED_BY = {
+    ("bigquery", "create_dataset"): "dataset_id",
+    ("gcs", "create_bucket"): "bucket",
+    ("gcs", "ensure_bucket"): "bucket",
+    ("storage", "create_bucket"): "bucket",
+    ("storage", "ensure_bucket"): "bucket",
+    ("pubsub", "create_topic"): "topic",
+}
+
+
+def require_gcp_name(task_id: Any, action: str, params: Dict[str, Any]) -> None:
+    """Refuse a task that creates a dataset, a bucket or a topic without its name."""
+    param = _NAMED_BY.get(tuple(action.split(".")[1:3]))
+    if param:
+        first_set(task_id, action, f"params.{param}", params.get(param), where="the task's params")
+
+
 #: Every control character and Unicode line separator. Python ends a comment
 #: (and a physical line) at LF, CR LF or a bare CR; the rest are kept out of
 #: generated source too, since a NUL makes the file unparseable.

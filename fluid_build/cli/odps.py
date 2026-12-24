@@ -396,6 +396,10 @@ def cmd_opds_import(args: argparse.Namespace, logger: logging.Logger) -> int:
             import yaml
 
             cprint(yaml.dump(fluid, default_flow_style=False, sort_keys=False))
+
+    from fluid_build.cli._import_runs import note_what_runs
+
+    note_what_runs(fluid)
     return 0
 
 

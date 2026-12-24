@@ -21,7 +21,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from fluid_build._console import cprint, cprint_literal, literal_error_text, one_line, success
 from fluid_build._console import error as console_error
@@ -30,7 +30,7 @@ from fluid_build._contract_loader import (
     applied_input_folder,
     load_contract_with_overlay,
 )
-from fluid_build._errors import spell
+from fluid_build._errors import doc_url, spell
 from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE, resolve_env_placeholders
 from fluid_build.util.contract import (
     SCHEDULER_TRIGGER_TYPES,
@@ -761,9 +761,10 @@ def _execute_acquisition_build(
     # Secrets policy: this is the runtime path. A value is not written to a
     # catalog or a file, but a connector can send it to a host (an Iceberg sink
     # sends its catalog URI and token there), so the fields that name a host are
-    # judged first, below. Elsewhere we resolve everything, secret-shaped
-    # variables included: a connection's ``password: "{{ env.PGPASSWORD }}"``
-    # reaches the engine that connects. Catalog-export paths use
+    # judged first, below. A connection's ``password: "{{ env.PGPASSWORD }}"``
+    # reaches the engine that connects; a credential-shaped variable in a setting
+    # that is no sign-in is refused, and stays as written behind that
+    # (``util/acquisition_credentials.py``). Catalog-export paths use
     # ``_contract_loader.resolve_contract_env_templates`` instead, which leaves
     # sensitive placeholders literal.
     unresolved_contract = contract if as_written is None else as_written
@@ -774,6 +775,10 @@ def _execute_acquisition_build(
     # destination: a variable renders into a source or a sink block only for the endpoints of
     # that block the operator paired it with, whatever the variable is called. Read as written,
     # before anything is expanded. A variable that is unset or empty is refused by the render below.
+    from fluid_build.util.acquisition_credentials import resolve_for_runner
+
+    # A client's connect error can quote what it signed in with.
+    _register_placeholder_secrets(unresolved_build, unresolved_contract)
     from fluid_build.util.env_templates import (
         EnvTemplateError,
         check_env_pairing,
@@ -789,8 +794,13 @@ def _execute_acquisition_build(
         if as_written is None:
             check_host_templates({"build": build}, stage="fluid apply, acquisition build")
             check_env_pairing({"build": build}, stage="fluid apply, acquisition build")
-        build = _resolve_env_placeholders(build)
-        contract = _resolve_env_placeholders(contract)
+        # After the two above, which also name the host a value would be sent to.
+        _refuse_credential_names(unresolved_contract, unresolved_build)
+        _refuse_credential_names(contract, build)
+        _refuse_credentials_elsewhere(unresolved_contract, unresolved_build)
+        _refuse_credentials_elsewhere(contract, build)
+        build = resolve_for_runner(build)
+        contract = resolve_for_runner(contract)
     except EnvTemplateError as exc:
         _print_typed_error(exc)
         return 1
@@ -1083,32 +1093,145 @@ def _plan_duckdb_io(
     return io
 
 
+def _refuse_credential_names(contract: Any, build: Any) -> None:
+    """Raise :class:`EnvTemplateError` when a name or a place of ``contract``, or of a ``build``
+    passed beside it, names a credential-shaped variable as written. The render for a runner
+    fills every variable in, so the value would become a file's, a table's or a dataset's name."""
+    from fluid_build.iac.unfilled_names import unfilled_names
+
+    found = unfilled_names(contract if isinstance(contract, Mapping) else {})
+    if not found and isinstance(build, Mapping):
+        found = unfilled_names({"builds": [build]})
+    if found:
+        raise _credential_variable_error(
+            found,
+            why="The value would become a name that is written to the target and to the logs.",
+            otherwise="or write the name in the contract.",
+        )
+
+
+#: Says nothing: the contract of a build that runs SQL may hold another build's password, which
+#: stays as written there and needs no word. Built outside the logging registry, so no logging
+#: configuration can give it a handler or a level.
+_SILENT_LOG = logging.Logger("fluid.build_runners.silent", logging.CRITICAL + 1)
+_SILENT_LOG.addHandler(logging.NullHandler())
+_SILENT_LOG.propagate = False
+
+
+def _refuse_credentials_elsewhere(contract: Any, build: Any) -> None:
+    """Raise :class:`EnvTemplateError` when an acquisition build of ``contract``, or ``build``
+    passed beside it, names a credential-shaped variable in a setting that signs in to nothing."""
+    from fluid_build.util.acquisition_credentials import (
+        SIGN_IN_PLACES,
+        credential_variables_elsewhere,
+    )
+
+    found = credential_variables_elsewhere(contract if isinstance(contract, Mapping) else {})
+    if not found and isinstance(build, Mapping):
+        found = credential_variables_elsewhere({"builds": [build]})
+    if found:
+        raise _credential_variable_error(
+            found,
+            why="Only a sign-in takes a credential.",
+            otherwise=f"or move it. {SIGN_IN_PLACES}",
+        )
+
+
+def _refuse_credentials_in_dbt_vars(build: Any) -> None:
+    """Raise :class:`EnvTemplateError` when a dbt build's ``properties.vars`` names a
+    credential-shaped variable."""
+    from fluid_build.util.acquisition_credentials import (
+        DBT_SECRET_PLACE,
+        credential_variables_elsewhere,
+    )
+
+    found = credential_variables_elsewhere({"builds": [build]})
+    if found:
+        shown = one_line(str(build.get("id", "unknown")))
+        raise _credential_variable_error(
+            [(field.replace("builds[0]", f"builds[{shown}]", 1), name) for field, name in found],
+            why="dbt hands the variables to every model, so they are no place for a secret.",
+            otherwise=f"or read it in the project. {DBT_SECRET_PLACE}",
+        )
+
+
+def _resolve_for_sql(value: Any, *, log: Optional[logging.Logger] = None) -> Any:
+    """``value`` with its placeholders filled in, for a build that runs SQL: a credential-shaped
+    variable stays as written in every field. No credential is read from the contract there
+    (Snowflake signs in from the environment)."""
+    from fluid_build.util.env_templates import render_contract
+
+    return render_contract(
+        value,
+        strip=False,
+        purpose="A build that runs SQL reads no credential from the contract",
+        logger=log,
+    )
+
+
+def _refuse_credentials_in_sql(build: Any) -> None:
+    """Raise :class:`EnvTemplateError` when the SQL of ``build``, or a parameter beside it, names
+    a credential-shaped variable."""
+    from fluid_build.iac.unfilled_names import credential_variables_in_sql
+
+    found = credential_variables_in_sql({"builds": [build]})
+    if found:
+        shown = one_line(str(build.get("id", "unknown")))
+        raise _credential_variable_error(
+            [(field.replace("builds[0]", f"builds[{shown}]", 1), name) for field, name in found],
+            why="The value would be part of the SQL.",
+            otherwise="and keep a secret out of the SQL.",
+        )
+
+
+def _credential_variable_error(found: List[Tuple[str, str]], *, why: str, otherwise: str) -> Any:
+    """The refusal for ``found``, ``(field, variable)`` each; never a value."""
+    from fluid_build.iac.unfilled_names import name_the_fields
+    from fluid_build.util.env_templates import EnvTemplateError
+
+    return EnvTemplateError(
+        what=f"{name_the_fields(found)}, which looks like a credential",
+        where=found[0][0],
+        why=why,
+        fix=(
+            "If the value is not a secret, rename the variable outside the "
+            f"password/secret/token/key family, {otherwise}"
+        ),
+        doc=doc_url(),
+        extras={
+            "fields": [field for field, _name in found],
+            "variables": list(dict.fromkeys(name for _field, name in found)),
+        },
+    )
+
+
 def _register_placeholder_secrets(*values: Any) -> None:
     """Register the value of every credential-named ``{{ env.X }}`` in ``values``.
 
-    The runtime path resolves every placeholder, secrets included, into the
-    SQL the provider runs, and an engine error can quote that SQL back
-    (``CAST('{{ env.PARTNER_API_TOKEN }}' AS INTEGER)`` fails naming the
-    value). Registered, the value is masked by exact match wherever the shared
+    A build that runs SQL fills none of them in (:func:`_resolve_for_sql`), but an
+    engine signs in from the same environment, and its error can quote what it
+    read. An acquisition signs in with them, and a client's connect error can
+    quote the whole connection. Registered, the value is masked by exact match wherever the shared
     redactor runs: the build output, the provider's apply log, and every log
     line the CLI's redacting filter sees. Names follow the redactor's own
-    predicate (``is_sensitive_key_name``). A name that only names an authentication
-    mode (``AUTH_MODE``, ``SNOWFLAKE_AUTHENTICATOR``) is registered unless its value is a known
+    predicate for a variable (``is_credential_variable_name``). A name that only
+    names an authentication mode (``AUTH_MODE``, ``SNOWFLAKE_AUTHENTICATOR``) is registered unless its value is a known
     mode word (``is_auth_mode_word``): a mode is a word of ordinary text, which an exact match
     would mask wherever its letters appear.
     """
     from fluid_build.observability.secret_redactor import (
         is_auth_mode_key_name,
         is_auth_mode_word,
-        is_sensitive_key_name,
+        is_credential_variable_name,
         register_secret,
     )
+    from fluid_build.util.env_templates import placeholder_names
 
     names: Set[str] = set()
 
     def _walk(value: Any) -> None:
         if isinstance(value, str):
-            names.update(m.group(1) for m in ENV_PLACEHOLDER_RE.finditer(value))
+            names.update(placeholder_names(value))
         elif isinstance(value, list):
             for item in value:
                 _walk(item)
@@ -1120,7 +1243,7 @@ def _register_placeholder_secrets(*values: Any) -> None:
         _walk(value)
     for name in sorted(names):
         value = os.environ.get(name)
-        if not value or not is_sensitive_key_name(name):
+        if not value or not is_credential_variable_name(name):
             continue
         if is_auth_mode_key_name(name) and is_auth_mode_word(value):
             continue
@@ -1177,13 +1300,13 @@ def _execute_embedded_sql_build(
       downgrading a declared platform without telling anyone.
 
     ``{{ env.X }}`` placeholders in the build are resolved before any engine
-    sees the SQL — the plan.json input shape resolved them (via
+    sees the SQL, except a credential-shaped one, which is refused in SQL and
+    left as written elsewhere — the plan.json input shape resolved them (via
     ``resolve_contract_env_templates`` in :func:`run_builds_from_args`) and
     the YAML shape did not, so the same contract shipped a literal
     ``{{ env.SNOWFLAKE_DATABASE }}`` to the executor depending on which
     documented input the operator used. Resolving here makes both shapes
-    identical, and mirrors what ``_execute_acquisition_build`` already does
-    on the runtime path.
+    identical.
 
     On the DuckDB engine, ``consumes[]`` is resolved to the relations the
     upstream products land (``_embedded_sql_io.resolve_consumes``): each entry
@@ -1216,16 +1339,19 @@ def _execute_embedded_sql_build(
     # ``{{ env.X }}`` templates as written (an unset one is refused there, and by
     # the resolver below).
     unresolved_contract = contract
-    # Runtime path: resolve every placeholder, secrets included — the value
-    # stays in process memory and is never serialised to a catalog. See the
-    # secrets note in ``_execute_acquisition_build``. Credential-named ones are
-    # registered with the redactor first, so an error quoting one is masked.
+    # What a query selects is written to the output, so its SQL, parameters and stage
+    # names may name no credential-shaped variable (:func:`_refuse_credentials_in_sql`),
+    # and one in any other field stays as written (:func:`_resolve_for_sql`). Its value is
+    # registered with the redactor all the same: an engine may quote its environment.
     _register_placeholder_secrets(build, contract)
     from fluid_build.util.env_templates import EnvTemplateError
 
     try:
-        build = _resolve_env_placeholders(build)
-        contract = _resolve_env_placeholders(contract)
+        _refuse_credential_names(contract if as_written is None else as_written, build)
+        _refuse_credential_names(contract, build)
+        _refuse_credentials_in_sql(build)
+        build = _resolve_for_sql(build)
+        contract = _resolve_for_sql(contract, log=_SILENT_LOG)
     except EnvTemplateError as exc:
         _print_typed_error(exc)
         return 1

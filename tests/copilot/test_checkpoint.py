@@ -488,3 +488,20 @@ def test_total_cost_usd_accumulates_across_stages(store: FileCheckpointStore) ->
     run = [r for r in store.list_runs() if r.run_id == "rc1"][0]
     assert run.total_cost_usd == pytest.approx(0.06)
     assert run.status == "complete"
+
+
+class TestAManifestThatCannotBeRead:
+    def test_the_next_put_rebuilds_it(
+        self, store: FileCheckpointStore, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        store.put("r1", "logical", {"tables": 1})
+        manifest = store._manifest_path("r1")  # type: ignore[attr-defined]
+        manifest.write_text("{not json", encoding="utf-8")
+
+        with caplog.at_level("WARNING"):
+            store.put("r1", "contract_forge", {"tables": 2})
+
+        assert "manifest unreadable" in caplog.text
+        rebuilt = json.loads(manifest.read_text(encoding="utf-8"))
+        assert rebuilt["run_id"] == "r1"
+        assert "contract_forge" in rebuilt["completed_stages"]
