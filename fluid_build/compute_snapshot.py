@@ -12,6 +12,8 @@ or changes which warehouse a run uses.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import tarfile
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -98,17 +100,33 @@ def take(
     return data, []
 
 
+def _unusable_member() -> cp.ComputePolicyError:
+    return cp.ComputePolicyError(
+        "compute-policy-unreadable",
+        f"{COMPUTE_POLICY_MEMBER} in the bundle is not a file the MANIFEST covers.",
+        "Build the bundle again with fluid bundle.",
+    )
+
+
 def read_bundle_policy(bundle: Any) -> Optional[cp.ComputePolicy]:
     """The policy the bundle carries, or ``None`` for a bundle without one. Every member is
-    checked against the MANIFEST before the policy is parsed.
+    checked against the MANIFEST before the policy is parsed, and the bytes parsed are bytes the
+    MANIFEST names: a link or another non-file under the policy's name is refused.
 
     Raises :class:`ValueError` for a bundle that fails that check, and
     :class:`~fluid_build.compute_policy.ComputePolicyError` for a snapshot that is no policy."""
     validate_manifest(Path(bundle))
     with tarfile.open(bundle, mode="r:gz") as tar:
-        if COMPUTE_POLICY_MEMBER not in tar.getnames():
+        members = [member for member in tar.getmembers() if member.name == COMPUTE_POLICY_MEMBER]
+        if not members:
             return None
+        manifest = json.loads(read_tar_member_bounded(tar, "MANIFEST.json").decode("utf-8"))
+        expected = (manifest.get("files") or {}).get(COMPUTE_POLICY_MEMBER)
+        if expected is None or not all(member.isreg() for member in members):
+            raise _unusable_member()
         data = read_tar_member_bounded(tar, COMPUTE_POLICY_MEMBER, cap=cp.MAX_POLICY_BYTES)
+    if "sha256:" + hashlib.sha256(data).hexdigest() != expected:
+        raise _unusable_member()
     return cp.parse_policy(data, source=cp.POLICY_FILENAME)
 
 

@@ -7,6 +7,7 @@ of ``fluid.compute.yaml`` under the MANIFEST digest, ``fluid plan`` records what
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import tarfile
@@ -18,6 +19,7 @@ import yaml
 
 import fluid_build.cli as cli_mod
 from fluid_build import compute_policy as cp
+from fluid_build import compute_snapshot
 from fluid_build.cli import _apply_release_archive as arc
 from fluid_build.cli._common import CLIError
 from fluid_build.cli.bundle import run as bundle_run
@@ -300,3 +302,40 @@ def test_a_release_unpacks_the_snapshot(tmp_path: Path) -> None:
     arc.extract(data, scanned, dest)
     arc.check_manifest(dest, scanned.manifest["digest"])
     assert (dest / COMPUTE_POLICY_MEMBER).read_text() == _POLICY
+
+
+@pytest.mark.parametrize("link", [tarfile.LNKTYPE, tarfile.SYMTYPE], ids=["hard", "symbolic"])
+def test_a_policy_member_that_is_a_link_is_refused(tmp_path: Path, link: bytes) -> None:
+    """A link is no file, so the MANIFEST does not cover what it leads to."""
+    _write(tmp_path, _contract(computeClass="transform-small"), policy=None)
+    build_bundle_tgz(_contract(computeClass="transform-small"), Path("plain.tgz"))
+    other = _POLICY.replace("DEV_XS", "BIG_XL").encode()
+    with tarfile.open("plain.tgz") as tar:
+        members = [(m, tar.extractfile(m).read()) for m in tar.getmembers() if m.isfile()]
+    resolved = next(m.name for m, _ in members if m.name.startswith("contract.resolved"))
+    with tarfile.open("out.tgz", "w:gz") as tar:
+        first = tarfile.TarInfo(resolved)
+        first.size = len(other)
+        tar.addfile(first, io.BytesIO(other))
+        entry = tarfile.TarInfo(COMPUTE_POLICY_MEMBER)
+        entry.type = link
+        entry.linkname = resolved
+        tar.addfile(entry)
+        for member, data in members:
+            tar.addfile(member, io.BytesIO(data))
+    with pytest.raises(cp.ComputePolicyError):
+        compute_snapshot.read_bundle_policy("out.tgz")
+    with pytest.raises(CLIError) as caught:
+        _plan("out.tgz")
+    assert caught.value.event == "plan_bundle_invalid"
+
+
+def test_doctor_on_a_bundle_checks_against_the_snapshot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(tmp_path, _contract(computeClass="transform-small"))
+    assert _bundle() == 0
+    (tmp_path / cp.POLICY_FILENAME).unlink()
+    cli_mod.main(["doctor", "--contract", "out.tgz", "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert cp.POLICY_FILENAME not in json.dumps(report["capabilities"])

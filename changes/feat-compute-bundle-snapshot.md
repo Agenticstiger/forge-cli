@@ -3,15 +3,16 @@
 - **A bundle carries the compute policy its release was made with.** For a contract that targets
   Snowflake, `fluid bundle --format tgz` packs `fluid.compute.yaml` as it is, under the bundle's
   digest. The file is packed as written, `description` and comments included, with the warehouse
-  names of every environment in it. `fluid plan` and `fluid validate`
-  read a bundle's own copy, never the file on disk.
+  names of every environment in it. `fluid plan`, `fluid validate`
+  and `fluid doctor --contract` read a bundle's own copy, never the file on disk.
 - `fluid plan` records, under `planDigest`, the compute class, warehouse, statement timeout and
-  source of each Snowflake build (`attribution.compute` in `plan.json`). The run does not choose its
-  warehouse from the class yet.
+  source of each Snowflake build (`attribution.compute` in `plan.json`). A build with no class is
+  left out when the contract names its own warehouse. The run does not choose its warehouse from the
+  class yet.
 
 ### Changed
 
-- `fluid bundle` refuses a contract that names a compute class the policy cannot answer for, as
+- `fluid bundle --format tgz` refuses a contract that names a compute class the policy cannot answer for, as
   `fluid validate` does. For a Snowflake contract it also refuses, class or no class, a policy file
   at the workspace root that cannot be used. A policy above the trusted root is left out, with a
   warning, unless the contract names a class.

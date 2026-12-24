@@ -169,7 +169,7 @@ def run_resolve(args: argparse.Namespace, logger: logging.Logger) -> int:
     if args.contract.lower().endswith((".tgz", ".tar.gz")):
         raise _error(
             "compute_bundle_unsupported",
-            "A bundle carries no compute policy yet, so it cannot be resolved.",
+            "This command does not read a bundle.",
             "Resolve the contract file the bundle was made from.",
         )
     if not Path(args.contract).is_file():

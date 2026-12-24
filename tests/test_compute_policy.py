@@ -7,8 +7,8 @@ validated against its schema, and answering what a class is in an environment.""
 from __future__ import annotations
 
 import os
-import tempfile
 import stat
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -610,8 +610,9 @@ def test_a_workspace_root_switched_off_trusts_no_ancestor(
 def test_the_refusal_names_the_ways_out(tmp_path: Path) -> None:
     root = _workspace(tmp_path)
     (root / ".git").rmdir()
-    message = _refusal_kind(root)
-    assert "git repository" in message and "ref_root" in message
+    with pytest.raises(cp.ComputePolicyError) as caught:
+        cp.locate(root.joinpath(*_CONTRACT))
+    assert "git repository" in caught.value.remediation and "ref_root" in caught.value.remediation
 
 
 def test_a_git_file_marks_a_repository(tmp_path: Path) -> None:
