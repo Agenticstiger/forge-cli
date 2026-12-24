@@ -1786,18 +1786,19 @@ class OdpsProvider(BaseProvider):
         port_type = self._output_port_type(binding, location)
         if v4_2 and port_type is None:
             return None
+        # ODPS requires neither a name nor a description, so none is made up.
+        described = _description_text(expose.get("description"))
         item: Dict[str, Any] = {
-            "name": {"en": expose_id or "data_access"},
-            "description": {
-                "en": _description_text(expose.get("description")) or "Data access endpoint"
-            },
+            "name": {"en": expose_id} if expose_id else None,
+            "description": {"en": described} if described else None,
             "outputPortType": port_type,
             "format": _map_lf_format(binding.get("format") or expose.get("format"), v4_2),
             "accessURL": self._access_url(binding, location),
         }
         if v4_2:
             item["compression"] = _compression_of(binding)
-        return expose_id, {k: v for k, v in item.items() if _present(v)}
+        written = {k: v for k, v in item.items() if _present(v)}
+        return (expose_id, written) if written else None
 
     def _contract_profiles(
         self,

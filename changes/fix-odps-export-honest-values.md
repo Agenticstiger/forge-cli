@@ -31,6 +31,8 @@
     states no `metadata.created_at` or `metadata.updated_at`.
   - `execution.sla` of a build. It is not a field of the contract and names no output.
   - A quality target of a rule without a `type`, which was written as `validity`.
+  - The filler name `data_access` and description `Data access endpoint` of a data access
+    profile whose output has no id or description of its own.
   - `details.status` `production` for a `metadata.status` word the export does not know, such as
     `preview` or `experimental`. It is written as `draft`.
   - `details.status` `draft` for a contract whose `lifecycle.state` is `active`, `deprecated` or

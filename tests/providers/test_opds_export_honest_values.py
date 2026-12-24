@@ -592,3 +592,17 @@ def test_an_output_without_a_port_type_is_named_from_4_2() -> None:
     contract = _bound("other", {})
     assert "/exposes/0" in _left_out(contract, "4.2")
     assert "/exposes/0" not in _left_out(contract, "4.1")
+
+
+# ── a data access profile carries no filler ───────────────────────────────
+
+
+@pytest.mark.parametrize("version", ["4.1", "4.2"])
+def test_a_data_access_profile_has_no_text_the_contract_does_not_give(version: str) -> None:
+    item = _product(_contract(), version)["dataAccess"]["default"]
+    assert item["name"] == {"en": "loans"}
+    assert "description" not in item
+
+    unnamed = _contract()
+    del unnamed["exposes"][0]["exposeId"]
+    assert "name" not in _product(unnamed, version)["dataAccess"]["default"]

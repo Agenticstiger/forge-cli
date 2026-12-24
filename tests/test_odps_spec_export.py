@@ -1218,7 +1218,7 @@ def test_an_expose_whose_only_description_is_unclean_still_validates(
     rendered = _export(contract)
     assert rendered["validation"] == {"valid": True, "errors": []}
     access = rendered["artifacts"]["product"]["dataAccess"]["default"]
-    assert "description" not in access or access["description"] == {"en": "Data access endpoint"}
+    assert "description" not in access
     rc, out = _run_cli(tmp_path, contract)
     assert rc == 0
     assert _SECRET not in out.read_text()
