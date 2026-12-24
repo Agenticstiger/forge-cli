@@ -31,7 +31,9 @@ in S or C (the tests check every code point), so:
 
 Nothing else in the pattern changes, and the parts that do change hold no anchor and
 no lookaround, so a value matches the stand-in exactly when it matches the original.
-The 0.7.7 preview, which is not released, now holds the linear text itself.
+The 0.7.7 preview holds the linear form written without ``(?i)``, each letter in both
+cases, so that an ECMA-262 (JavaScript) validator loads it; it runs as written. The tests
+prove that it matches what ``PREVIEW_COLUMN_TYPE`` matches.
 
 A linear-time engine such as RE2 or Rust's ``regex`` was the other way out. RE2 has
 no lookahead, which the 0.7.7 enum rule uses, and its ``\s`` is ASCII only, which
@@ -87,10 +89,11 @@ RELEASED_COLUMN_TYPE = _released(BACKTRACKING_ARGUMENTS)
 #: What the validator runs in its place.
 RELEASED_COLUMN_TYPE_LINEAR = _released(LINEAR_ARGUMENTS)
 
-#: The 0.7.7 preview's column type pattern: the linear form.
+#: The linear 0.7.7 preview pattern with ``(?i)``, as a cached or vendored copy of that
+#: preview may hold it.
 PREVIEW_COLUMN_TYPE = _preview(LINEAR_ARGUMENTS)
 #: The 0.7.7 preview's pattern before it was made linear, as a cached or vendored copy
-#: of that schema still holds it.
+#: of that schema may still hold it.
 PREVIEW_COLUMN_TYPE_BACKTRACKING = _preview(BACKTRACKING_ARGUMENTS)
 
 #: Each backtracking pattern a bundled schema has shipped, and its linear equivalent.
