@@ -246,7 +246,12 @@ def _incomplete(failed: Any, contract: str, pr: int) -> CLIError:
     """The error of a create that stopped after its first change: why, and who can read the
     preview now. That only the running role can is said only when a read showed it."""
     cause = getattr(failed.cause, "message", None) or str(failed.cause)
-    again = f"fluid preview create {contract} --pr {pr} --reuse"
+    # The environment and the reviewers again: without the first the retry stops, and without the
+    # second it takes the reviewers' access away.
+    record = failed.record
+    options = [f"--from-env {record.from_env}"] if record.from_env else []
+    options += [f"--reviewer-role {role}" for role in record.reviewer_roles]
+    again = " ".join([f"fluid preview create {contract} --pr {pr}", *options, "--reuse"])
     drop = f"fluid preview destroy {contract} --pr {pr}"
     if failed.not_private:
         readers = (
@@ -260,7 +265,7 @@ def _incomplete(failed: Any, contract: str, pr: int) -> CLIError:
             "it."
         )
         steps = [f"Run {again} to try again,", f"or {drop} to drop the preview."]
-    record = (
+    noted = (
         "The preview's record says its privacy step failed."
         if failed.unsaved is None
         else _unsaved(failed.unsaved)
@@ -271,7 +276,7 @@ def _incomplete(failed: Any, contract: str, pr: int) -> CLIError:
         {
             "error": (
                 f"fluid preview create stopped after it began making pr-{pr}: "
-                f"{cause.rstrip('.')}. {readers} {record}"
+                f"{cause.rstrip('.')}. {readers} {noted}"
             )
         },
     )

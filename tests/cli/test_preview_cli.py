@@ -114,6 +114,23 @@ class TestCreate:
         assert any("--reuse" in s for s in caught.value.suggestions)
         assert pe.load_record(project, "library.loans", 7).privacy == "failed"
 
+    def test_the_command_to_try_again_names_the_environment_and_the_reviewers(
+        self, project, monkeypatch
+    ) -> None:
+        overlay = project / "overlays" / "prod.yaml"
+        overlay.parent.mkdir()
+        overlay.write_text("description: The library's own.\n", encoding="utf-8")
+        session = Snowflake(copied=_analyst_select()).session()
+        session.on_execute = []  # the revokes change nothing
+        _use(monkeypatch, session)
+        with pytest.raises(CLIError) as caught:
+            cli.run_create(_args(from_env="prod", reviewer_roles=["REVIEW", "OTHER"]))
+        again = (
+            "fluid preview create contract.fluid.yaml --pr 7 --from-env prod "
+            "--reviewer-role REVIEW --reviewer-role OTHER --reuse"
+        )
+        assert any(again in s for s in caught.value.suggestions)
+
     @pytest.mark.parametrize(
         "refused,left",
         [
