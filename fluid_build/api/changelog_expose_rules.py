@@ -100,7 +100,14 @@ EXPOSE_FIELDS: Mapping[str, Union[Compared, NotCompared, EachKey]] = {
     "qos.errorBudget": Compared(("changelog_expose_rules.diff_qos",)),
     "qos.tags": NotCompared(_ANNOTATION),
     "qos.labels": NotCompared(_ANNOTATION),
-    "policy": NotCompared("expose-level policy is not graded; access grants are, with --impact"),
+    "policy": EachKey(),
+    "policy.agentPolicy": Compared(("changelog_policy_rules.diff_agent_policy",)),
+    "policy.authn": NotCompared("how callers sign in is not graded"),
+    "policy.authz": NotCompared("who may read is not graded here; access grants are, with --impact"),
+    "policy.privacy": NotCompared("masking and row filters are not graded yet"),
+    "policy.classification": NotCompared("a label; the columns it covers are compared"),
+    "policy.tags": NotCompared(_ANNOTATION),
+    "policy.labels": NotCompared(_ANNOTATION),
     "binding": NotCompared(
         "where the expose lands; --impact lists its platform, format, location and partitioning"
     ),

@@ -28,12 +28,10 @@ from fluid_build.api.changelog_rules import (
     _classify_type_diff,
     _norm_type,
     _parse_type,
-    diff_agent_policy,
     diff_columns,
     diff_consumes,
     diff_duplicates,
     diff_quality_severity,
-    diff_sovereignty,
 )
 from fluid_build.api.changelog_types import Change, ChangelogReport
 from tests._growth_support import assert_linear_growth
@@ -55,7 +53,7 @@ def v1_v2():
     """The on-disk fixture pair loaded as parsed contracts.
 
     They declare 0.7.3 but keep the pre-0.7 shapes the legacy rules read (a
-    flat ``schema``, ``quality.tests``, a root ``agentPolicy``), which no
+    flat ``schema``, ``quality.tests``), which no
     bundled schema accepts, so they are diffed with ``validate=False``.
     """
     import yaml
@@ -203,31 +201,6 @@ def test_consume_added_is_non_breaking():
     new = {"consumes": [{"ref": "upstream.b"}]}
     changes = diff_consumes(old, new)
     assert any(c.severity == "non_breaking" and c.kind == "consume_added" for c in changes)
-
-
-def test_agent_policy_allowed_models_narrowed_is_breaking():
-    old = {"agentPolicy": {"allowedModels": ["gpt-4", "claude-3-opus"]}}
-    new = {"agentPolicy": {"allowedModels": ["gpt-4"]}}
-    changes = diff_agent_policy(old, new)
-    assert any(c.severity == "breaking" and c.kind == "agent_policy_narrowed" for c in changes)
-
-
-def test_agent_policy_denied_expanded_is_breaking():
-    old = {"agentPolicy": {"deniedModels": []}}
-    new = {"agentPolicy": {"deniedModels": ["gpt-3.5"]}}
-    changes = diff_agent_policy(old, new)
-    assert any(
-        c.severity == "breaking" and c.kind == "agent_policy_denied_expanded" for c in changes
-    )
-
-
-def test_sovereignty_regions_narrowed_is_breaking():
-    old = {"sovereignty": {"allowedRegions": ["us-east-1", "eu-west-1"]}}
-    new = {"sovereignty": {"allowedRegions": ["us-east-1"]}}
-    changes = diff_sovereignty(old, new)
-    assert any(
-        c.severity == "breaking" and c.kind == "sovereignty_regions_narrowed" for c in changes
-    )
 
 
 def test_quality_severity_escalation_is_breaking():

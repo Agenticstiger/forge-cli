@@ -25,15 +25,14 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Sequence
 
 from .changelog_expose_rules import diff_expose_fields
+from .changelog_policy_rules import diff_agent_policy, diff_sovereignty
 from .changelog_rules import (
-    diff_agent_policy,
     diff_columns,
     diff_consumes,
     diff_duplicates,
     diff_identity,
     diff_metadata,
     diff_quality_severity,
-    diff_sovereignty,
     iter_expose_pairs,
 )
 from .changelog_stream_rules import diff_streams
@@ -97,8 +96,7 @@ def compare_contracts(
     # Consumes / upstream lineage.
     report.extend(diff_consumes(baseline, new))
 
-    # Agent policy + sovereignty.
-    report.extend(diff_agent_policy(baseline, new))
+    # Where the data may lie.
     report.extend(diff_sovereignty(baseline, new))
 
     # What streaming builds read (builds[].properties.stream).
@@ -140,6 +138,8 @@ def compare_contracts(
         assert base_expose is not None and new_expose is not None
         report.extend(diff_columns(base_expose, new_expose, expose_id, idx))
         report.extend(diff_quality_severity(base_expose, new_expose, expose_id, idx))
+        # What AI systems may do with it.
+        report.extend(diff_agent_policy(base_expose, new_expose, expose_id, idx))
         # Its version, service levels and quality rules added or removed, and a
         # change to any field nothing compares (``EXPOSE_FIELDS``).
         report.extend(diff_expose_fields(base_expose, new_expose, expose_id, idx))
