@@ -19,7 +19,7 @@ keyring>=24.0
 # The sandbox floor, and below 3.
 duckdb>=1.5.0,<3
 pandas>=2.2
-psycopg[binary]>=3.1
+psycopg[binary]>=3.3.10
 pytest
 pytest-cov
 # dlt for in-process Python ingestion verification: the runner imports from
