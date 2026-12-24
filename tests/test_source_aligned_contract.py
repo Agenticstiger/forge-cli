@@ -298,7 +298,7 @@ class TestQualityCostCatalog:
 
 
 class TestImageSignatureSupplyChain:
-    def test_image_signature_validates(
+    def test_the_schema_knows_the_block_and_the_contract_checks_refuse_it(
         self, manager: FluidSchemaManager, minimal_acquisition_contract: Dict[str, Any]
     ):
         contract = copy.deepcopy(minimal_acquisition_contract)
@@ -312,7 +312,8 @@ class TestImageSignatureSupplyChain:
             },
         }
         result = _validate(manager, contract)
-        assert result.is_valid, f"errors={result.errors}"
+        (error,) = result.errors
+        assert "image_signature asks for a signed connector image" in error
 
 
 class TestDeploymentModes:

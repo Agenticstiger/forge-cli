@@ -8,9 +8,9 @@ server. Embedded mode (PyAirbyte) runs connectors in-process — kept for
 parity but exercised via the REST path in tests since PyAirbyte requires a
 heavyweight install.
 
-Image-signature verification: when ``properties.airbyte.image_signature`` is
-set, the connector image is verified via the configured ``ImageSignatureVerifier``
-before any sync triggers.
+This runner checks no image signature: the server or PyAirbyte picks the image that runs. The
+contract checks and the dispatcher refuse a declared ``properties.airbyte.image_signature``
+(``fluid_build.util.image_signatures``).
 """
 
 from __future__ import annotations
@@ -31,7 +31,6 @@ from fluid_build.api.runner import (
     StreamResult,
 )
 from fluid_build.api.schema import SchemaFingerprint
-from fluid_build.api.security import ImageSignatureVerifier
 from fluid_build.build_runners._deployment_host_policy import (
     refuse_unless_host_allowed,
 )
@@ -229,8 +228,6 @@ class AirbyteRunner:
     )
     declared_modes: ClassVar[FrozenSet[str]] = frozenset({"embedded", "bring-your-own", "managed"})
 
-    image_verifier: Optional[ImageSignatureVerifier] = None
-
     def plan(self, ctx: RunContext) -> RunPlan:
         return RunPlan(streams_planned=list(ctx.source.streams) or [ctx.source.kind])
 
@@ -274,29 +271,6 @@ def _execute(ctx: RunContext, runner: AirbyteRunner) -> RunResult:
         )
     except ValueError as exc:
         return _failed(ctx, started_at, t_start, str(exc))
-    sig_block = airbyte_props.get("image_signature") or {}
-    if sig_block and runner.image_verifier is not None:
-        sig_result = runner.image_verifier.verify(
-            image_ref,
-            public_key=sig_block.get("publicKey", ""),
-            require_slsa_provenance=(sig_block.get("slsaProvenance") == "required"),
-        )
-        if not sig_result.signed:
-            from fluid_build._errors import SupplyChainViolationError
-
-            # Five-field typed error — the CLI top-level handler renders
-            # the Panel. The dispatcher's existing exception path also
-            # writes a failed run record, so audit trails on disk are
-            # preserved.
-            LOG.error(
-                "airbyte.signature_failed image=%s err=%s",
-                image_ref,
-                sig_result.error,
-            )
-            raise SupplyChainViolationError.for_image(
-                image_ref=image_ref,
-                reason=str(sig_result.error or "verification failed"),
-            )
 
     if mode in ("bring-your-own", "managed"):
         return _execute_rest_mode(
@@ -859,7 +833,6 @@ def execute_airbyte_build(
     dry_run: bool = False,
     sample_rows: Optional[int] = None,
     state_root: Optional[Path] = None,
-    image_verifier: Optional[ImageSignatureVerifier] = None,
 ) -> int:
     from .._acquisition_common import build_acquisition_run_context
 
@@ -869,7 +842,7 @@ def execute_airbyte_build(
     if ctx is None:
         return 1
     store = ctx.state_store
-    runner = AirbyteRunner(image_verifier=image_verifier)
+    runner = AirbyteRunner()
     if dry_run:
         plan = runner.plan(ctx)
         LOG.info("airbyte.dry-run streams=%s", plan.streams_planned)
@@ -885,16 +858,6 @@ def execute_airbyte_build(
 
         if isinstance(exc, BuildOutputsError):
             raise
-        # Image-signature / supply-chain failures raise typed errors
-        # from inside ``_execute``; the operator's contract is "non-zero
-        # exit when the build aborts", not "trace-back surfaced". The
-        # CLI top-level handler still renders a Panel for typed
-        # ``SupplyChainViolationError`` etc. when the call is from
-        # ``fluid apply --mode amend-and-build``; standalone callers of
-        # ``execute_airbyte_build`` (tests, other runners) just see a
-        # non-zero return code with the error logged at ERROR level.
-        from fluid_build._errors import SupplyChainViolationError
-
         LOG.error(
             "airbyte.run_aborted err=%s exc_type=%s",
             exc,
@@ -923,15 +886,7 @@ def execute_airbyte_build(
                 "abort_type": type(exc).__name__,
             },
         )
-        # Re-raise typed supply-chain errors when called from a
-        # ``fluid apply`` context (the apply path's exception handler
-        # converts them to typed ``CLIError`` events). Standalone
-        # callers (tests) with ``raise_supply_chain=False`` get the
-        # rc-based contract instead. Default: surface as rc only,
-        # matching ``execute_airbyte_build``'s int-returning contract.
         write_run_record_and_finalize(engine="airbyte", ctx=ctx, result=result, state_store=store)
-        if isinstance(exc, SupplyChainViolationError):
-            return 3  # supply-chain abort exit code
         return 1
 
     return write_run_record_and_finalize(
