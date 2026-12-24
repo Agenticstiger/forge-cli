@@ -58,6 +58,9 @@ RESOURCE_STATUSES = (DRIFT, PENDING, MATCH)
 #: read" (or no ``tofu`` to read it with), never a pass or a failure;
 #: ``error`` is "the state is there and could not be compared".
 CHECKED = "checked"
+
+#: Starts the ``planned`` entry that names the column comments the apply will write.
+COMMENTS = "column comment of "
 NOT_CHECKED = "not_checked"
 ERROR = "error"
 
@@ -113,7 +116,9 @@ class ResourceState:
         if self.status == DRIFT:
             if self.deleted_outside:
                 return "drift: deleted outside the apply; apply will create it again"
-            return "drift: changed outside the apply, " + shown(self.drifted)
+            comments = [p for p in self.planned if p.startswith(COMMENTS)]
+            also = f"; apply will update the {shown(comments)}" if comments else ""
+            return "drift: changed outside the apply, " + shown(self.drifted) + also
         if self.status == PENDING:
             verb = _action_label(self.actions)
             text = f"pending: apply will {verb} it"
