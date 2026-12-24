@@ -134,51 +134,71 @@ def _dlt_source(connection):
     return _make_sql_database_source(connection, [])
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "fields",
-    [
-        {"database": f"db?host={ELSEWHERE}"},
-        {"database": f"db?options=x&host={ELSEWHERE}"},
-        {"host": f"localhost/db?host={ELSEWHERE}"},
-        {"drivername": f"postgresql+psycopg://x@{ELSEWHERE}/db?options="},
-        {"drivername": "postgresql+psycopg+extra"},
-    ],
-)
-def test_dlt_refuses_a_field_that_would_change_the_url(captured, fields):
-    with pytest.raises(ValueError) as info:
-        _dlt_source({**BASE, "database": "orders", **fields})
-    assert captured == {}
-    assert ELSEWHERE not in str(info.value)
-    assert "pw" not in str(info.value)
+class TestDltSqlDatabase:
+    """CI's credential pairing job, which installs dlt, fails when these skip."""
 
-
-@pytest.mark.unit
-def test_dlt_url_parses_back_to_exactly_the_connection(captured):
-    from sqlalchemy.engine import make_url
-
-    password = "p@ss/w?rd#;&%"  # pragma: allowlist secret
-    _dlt_source({**BASE, "password": password, "database": "orders", "host": "db.internal"})
-    url = make_url(captured["credentials"])
-    assert (url.drivername, url.username, url.password) == ("postgresql+psycopg", "u", password)
-    assert (url.host, url.port, url.database, dict(url.query)) == (
-        "db.internal",
-        5432,
-        "orders",
-        {},
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"host": f"localhost/db?host={ELSEWHERE}"},
+            {"drivername": f"postgresql+psycopg://x@{ELSEWHERE}/db?options="},
+            {"drivername": "postgresql+psycopg+extra"},
+        ],
     )
+    def test_dlt_refuses_a_field_that_would_change_the_url(self, captured, fields):
+        with pytest.raises(ValueError) as info:
+            _dlt_source({**BASE, "database": "orders", **fields})
+        assert captured == {}
+        assert ELSEWHERE not in str(info.value)
+        assert "pw" not in str(info.value)
 
+    @pytest.mark.unit
+    @pytest.mark.parametrize("database", [f"db?host={ELSEWHERE}", f"db?options=x&host={ELSEWHERE}"])
+    def test_dlt_never_reads_another_host_out_of_a_database_name(self, captured, database):
+        """Up to SQLAlchemy 2.0 the ``?`` of a database name begins the URL's query, so the name is
+        refused. From 2.1 on it is written as ``%3F`` and read back as part of the name."""
+        from sqlalchemy.engine import make_url
 
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "fields",
-    [{"password": 12345}, {"password": True}, {"host": ""}],
-    ids=["numeric-password", "boolean-password", "empty-host"],
-)
-def test_dlt_keeps_a_field_the_url_reads_back_alike(captured, fields):
-    """A YAML number is rendered as its text, and an empty host is the local socket."""
-    _dlt_source({**BASE, "database": "orders", **fields})
-    assert captured["credentials"].startswith("postgresql+psycopg://u:")
+        try:
+            _dlt_source({**BASE, "database": database})
+        except ValueError as refused:
+            assert captured == {}
+            assert ELSEWHERE not in str(refused)
+            assert "pw" not in str(refused)
+            return
+        credentials_module = pytest.importorskip("dlt.sources.credentials")
+        url = make_url(captured["credentials"])
+        dlts = credentials_module.ConnectionStringCredentials(captured["credentials"])
+        for read in (url, dlts):
+            assert (read.host, read.port, read.database) == ("localhost", 5432, database)
+            assert not read.query
+
+    @pytest.mark.unit
+    def test_dlt_url_parses_back_to_exactly_the_connection(self, captured):
+        from sqlalchemy.engine import make_url
+
+        password = "p@ss/w?rd#;&%"  # pragma: allowlist secret
+        _dlt_source({**BASE, "password": password, "database": "orders", "host": "db.internal"})
+        url = make_url(captured["credentials"])
+        assert (url.drivername, url.username, url.password) == ("postgresql+psycopg", "u", password)
+        assert (url.host, url.port, url.database, dict(url.query)) == (
+            "db.internal",
+            5432,
+            "orders",
+            {},
+        )
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        "fields",
+        [{"password": 12345}, {"password": True}, {"host": ""}],
+        ids=["numeric-password", "boolean-password", "empty-host"],
+    )
+    def test_dlt_keeps_a_field_the_url_reads_back_alike(self, captured, fields):
+        """A YAML number is rendered as its text, and an empty host is the local socket."""
+        _dlt_source({**BASE, "database": "orders", **fields})
+        assert captured["credentials"].startswith("postgresql+psycopg://u:")
 
 
 # ── a refused field is a failed build, not an unexpected error ───────────────

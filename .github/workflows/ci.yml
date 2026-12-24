@@ -1502,9 +1502,10 @@ jobs:
   # Credential-pairing guards. These suites protect the rules that tie a
   # credential to the host it may be sent to (the dlt destination pin, the
   # Postgres host and service-file handling, the bridge undo, the Snowflake
-  # and Unity logins of the inline MCP host config). They import dlt,
-  # psycopg2, the Snowflake connector, boto3 and the Databricks SDK, and
-  # skip when one is missing. No other job installs dlt or psycopg2, so
+  # and Unity logins of the inline MCP host config, the URL a dlt source is
+  # handed, the spans a trace gets). They import dlt, psycopg2, the Snowflake
+  # connector, boto3, the Databricks SDK and opentelemetry-sdk, and skip when
+  # one is missing. No other job installs dlt, psycopg2 or the last one, so
   # without this job they skipped on every run and guarded nothing in CI.
   # The coverage step fails the job if any file goes back to skipping.
   #
@@ -1550,7 +1551,9 @@ jobs:
             tests/build_runners/test_dlt_full_matrix.py \
             tests/build_runners/test_credentials_drift.py \
             tests/build_runners/test_runner_outputs_exposes.py \
-            tests/build_runners/test_acquisition_common.py
+            tests/build_runners/test_acquisition_common.py \
+            tests/build_runners/test_url_bound_connection_fields.py \
+            tests/observability/test_tracing.py
       - name: Assert every guard file ran
         run: |
           python scripts/ci/assert_lane_coverage.py credential-pairing.xml \
@@ -1564,7 +1567,9 @@ jobs:
             --require "dlt full matrix=tests/build_runners/test_dlt_full_matrix.py" \
             --require "credentials drift=tests/build_runners/test_credentials_drift.py" \
             --require "runner outputs exposes=tests/build_runners/test_runner_outputs_exposes.py" \
-            --require "acquisition common=tests/build_runners/test_acquisition_common.py"
+            --require "acquisition common=tests/build_runners/test_acquisition_common.py" \
+            --require "URL syntax in a dlt connection=tests.build_runners.test_url_bound_connection_fields.TestDltSqlDatabase" \
+            --require "spans=tests.observability.test_tracing.TestSpanEmission"
 
   security:
     name: Security Scan
