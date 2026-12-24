@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -139,3 +141,34 @@ def test_both_variables_pass_through_the_environment_tofu_is_given():
     from fluid_build.iac.credentials import TOFU_ENV_NAMES
 
     assert {cache.CACHE_DIR_ENV, cache.TRUST_CACHE_ENV} <= TOFU_ENV_NAMES
+
+
+# ── the cache of whoever runs the tests ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "environ", [{}, {"PATH": "/usr/bin"}, {"XDG_CACHE_HOME": "relative"}, None]
+)
+def test_no_run_keeps_opentofu_data_in_the_users_own_cache(tmp_path, tofu_data_home, environ):
+    from fluid_build.iac import data_dir
+
+    chosen = data_dir.data_dir_for(tmp_path, os.environ if environ is None else environ)
+    assert Path(os.path.expanduser("~")) / ".cache" not in chosen.parents
+    assert tofu_data_home in chosen.parents
+
+
+def test_a_program_that_inherits_the_environment_keeps_it_there_neither(tofu_data_home):
+    script = "from fluid_build.paths import xdg_cache_home; print(xdg_cache_home())"
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60, check=True
+    )
+    assert done.stdout.strip() == str(tofu_data_home)
+
+
+def test_a_test_that_moves_the_home_directory_gets_the_cache_in_it(tmp_path, monkeypatch):
+    from fluid_build.iac import data_dir
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    chosen = data_dir.data_dir_for(tmp_path, {})
+    assert tmp_path / "home" / ".cache" in chosen.parents
