@@ -3,6 +3,9 @@
 
 """Container image signature verification (Cosign-compatible).
 
+Nothing in forge calls these classes: a declared ``image_signature`` is refused
+(``fluid_build.util.image_signatures``), because forge does not pick the image that runs.
+
 Two implementations:
 - ``CosignCliVerifier`` — shells out to ``cosign verify``. Production path.
 - ``NullVerifier`` — used in tests / dev to assert the call sites without

@@ -11,52 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from tests._infrastructure.cosign_mock import CosignMock
 from tests._infrastructure.respx_fixtures import (
     AirbyteMockServer,
     DataHubMockServer,
     KafkaConnectMockServer,
     MarquezMockServer,
 )
-
-# ── CosignMock ───────────────────────────────────────────────────────────
-
-
-class TestCosignMock:
-    def test_unsigned_image_fails(self):
-        c = CosignMock()
-        r = c.verify("registry.example/img:1.0", "kms://test")
-        assert not r.signed
-        assert "no signature" in (r.error or "")
-
-    def test_signed_with_correct_key_passes(self):
-        c = CosignMock()
-        c.sign("registry.example/img:1.0", "kms://test")
-        r = c.verify("registry.example/img:1.0", "kms://test")
-        assert r.signed
-        assert r.error is None
-
-    def test_signed_with_wrong_key_fails(self):
-        c = CosignMock()
-        c.sign("registry.example/img:1.0", "kms://test-prod")
-        r = c.verify("registry.example/img:1.0", "kms://test-dev")
-        assert not r.signed
-        assert "different key" in (r.error or "")
-
-    def test_slsa_required_but_missing_fails(self):
-        c = CosignMock()
-        c.sign("registry.example/img:1.0", "kms://test", slsa=False)
-        r = c.verify("registry.example/img:1.0", "kms://test", require_slsa_provenance=True)
-        assert not r.signed
-        assert "SLSA" in (r.error or "")
-
-    def test_slsa_required_and_present_passes(self):
-        c = CosignMock()
-        c.sign("registry.example/img:1.0", "kms://test", slsa=True)
-        r = c.verify("registry.example/img:1.0", "kms://test", require_slsa_provenance=True)
-        assert r.signed
-        assert r.slsa_provenance_present
-
 
 # ── Mock server smoke ────────────────────────────────────────────────────
 

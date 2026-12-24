@@ -1952,6 +1952,12 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_image_signature_not_checked": (
+        [
+            "Do what the message says, then remove image_signature from the build",
+        ],
+        "validate",
+    ),
     "contract_dq_rule_not_executed": (
         [
             "Fix what the message names so the rule runs: list each key column once and only "
@@ -2457,6 +2463,14 @@ _EXAMPLES: Dict[str, str] = {
         "  properties:\n    source:\n      kind: filesystem\n      mode: full_refresh\n"
         "      connection:\n        uri: data/orders.csv\n      reader:\n        format: csv\n"
         "    sink:\n      format: parquet\n    preLand:\n    - dlp_scan\n"
+        "  outputs:\n  - orders_raw\n"
+    ),
+    "contract_image_signature_not_checked": (
+        "# builds[]\n- id: ingest_orders\n  pattern: acquisition\n  engine: airbyte\n"
+        "  properties:\n    source:\n      kind: postgres\n      mode: full_refresh\n"
+        "      connection:\n        secretRef: env://ORDERS_DATABASE\n      streams:\n      - orders\n"
+        "    sink:\n      format: parquet\n    airbyte:\n      deployment:\n"
+        "        mode: bring-your-own\n        server_url: https://airbyte.example.com\n"
         "  outputs:\n  - orders_raw\n"
     ),
     "contract_dq_rule_not_executed": (

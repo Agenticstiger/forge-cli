@@ -1310,6 +1310,7 @@ class FluidSchemaManager:
             valid = self._validate_kafka_topics(contract, result) and valid
             valid = self._validate_task_runner_placement(contract, result) and valid
             valid = self._validate_pre_land_hooks(contract, result) and valid
+            valid = self._validate_image_signatures(contract, result) and valid
             self._warn_unexecuted_dq_rules(contract, result)
             self._warn_unenforced_topic_grants(contract, result)
         except Exception as e:
@@ -1339,6 +1340,30 @@ class FluidSchemaManager:
                     message,
                     event="contract_pre_land_hooks_unsupported",
                     pointer=json_pointer(["builds", i, "properties", "preLand"]),
+                )
+        return len(result.errors) == before
+
+    def _validate_image_signatures(
+        self, contract: Dict[str, Any], result: ValidationResult
+    ) -> bool:
+        """No build declares an ``image_signature``: forge checks none, so the contract would name
+        a protection that nobody applies. Read apart from the schema's verdict, like the checks
+        around it.
+        """
+        from fluid_build.util.image_signatures import declared_in, image_signature_problem
+
+        builds = contract.get("builds")
+        if not isinstance(builds, list):
+            return True
+        before = len(result.errors)
+        for i, build in enumerate(builds):
+            message = image_signature_problem(build, i)
+            if message is not None:
+                block = declared_in(build)
+                result.add_error(
+                    message,
+                    event="contract_image_signature_not_checked",
+                    pointer=json_pointer(["builds", i, "properties", block, "image_signature"]),
                 )
         return len(result.errors) == before
 
