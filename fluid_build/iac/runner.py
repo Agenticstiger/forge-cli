@@ -23,7 +23,7 @@ import signal
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import data_dir, data_dir_cleanup
 from .credentials import TOFU_WRAPPER_ENV_NAMES
@@ -576,16 +576,27 @@ def tofu_plan(workdir: str, *, out_file: str = "tfplan", env: Mapping[str, str])
     )
 
 
-def tofu_plan_check(workdir: str, *, env: Mapping[str, str]) -> TofuResult:
+def tofu_plan_check(
+    workdir: str, *, env: Mapping[str, str], targets: Sequence[str] = ()
+) -> TofuResult:
     """``tofu plan`` to look, never to apply: no refresh, no lock, nothing saved.
 
     Without ``-out`` there is no plan file, so no copy of the state reaches the disk.
     ``-refresh=false`` compares the module with the state as recorded, and
     ``-lock=false`` reads a state another run holds
-    (opentofu.org/docs/cli/commands/plan).
+    (opentofu.org/docs/cli/commands/plan). ``targets`` limits the plan to those addresses
+    (``-target``); a data source is read, and its postconditions checked, either way.
     """
     return _run(
-        ["plan", "-input=false", "-no-color", "-json", "-refresh=false", "-lock=false"],
+        [
+            "plan",
+            "-input=false",
+            "-no-color",
+            "-json",
+            "-refresh=false",
+            "-lock=false",
+            *(f"-target={target}" for target in targets),
+        ],
         workdir=workdir,
         env=env,
         command="plan-check",

@@ -151,6 +151,13 @@ def _normalize_account_identifier(account: Optional[str]) -> Optional[str]:
     return normalized or None
 
 
+def normalize_account_identifier(account: Optional[str]) -> Optional[str]:
+    """``account`` as the connector reads it: a host, a scheme or an ``app-`` prefix removed, a
+    cloud suffix dropped. ``None`` for a blank account; a :class:`ValueError` for text that is no
+    account identifier."""
+    return _normalize_account_identifier(account)
+
+
 def _normalize_value(key: str, value: Any) -> Any:
     if not _is_present(value):
         return None
