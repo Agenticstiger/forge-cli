@@ -177,3 +177,20 @@ fluid schedule-sync --scheduler airflow --dags-dir dist/artifacts/schedule/ \
 
 `az`, `scp`, `composer`, `astronomer`, `prefect` and `dagster` never delete
 at the destination and ignore the flag.
+
+### A product with nothing to schedule any more
+
+`fluid generate artifacts` writes no `schedule/` for it, so there is nothing to mirror, and the
+DAGs of an earlier run would keep starting. Stage 11 of `fluid ship` then runs:
+
+```bash
+fluid schedule-sync --scheduler airflow --nothing-scheduled <contract id> --env prod \
+    --destination /opt/airflow/dags/
+```
+
+It pushes nothing. In that product's folder it deletes only the files that carry forge's own mark
+for the product and the env, and leaves every other file. The old `<contract id>/` folder of
+forge-cli 0.16.7 and earlier is looked at too. It does this on a local path and on
+`git+ssh://`, where it can read the files. Elsewhere, and with `--delete-scope none`, it deletes
+nothing and says what is left to do. With `orchestration.engine: none` stage 11 deletes nothing
+either; on a local path it names the DAGs that stay.

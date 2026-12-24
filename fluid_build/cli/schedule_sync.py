@@ -53,11 +53,16 @@ Security posture (high level — detailed notes inline at each touchpoint):
   for the same product and env, where the destination can be read here (a
   local path, a git+ssh clone). Every other transport prints the one step
   left to do, and the report lists each case (``superseded_scopes``).
+* ``--nothing-scheduled <product-id>`` pushes nothing. ``fluid ship`` passes it
+  for a product that no longer has a build to schedule: its DAGs would stay and
+  keep starting runs. Only files that carry forge's own mark for that product
+  and ``--env`` go (``fluid_apply.rendered_dag_of``), from that product's
+  directory, where the destination can be read as above.
 
 CLI surface::
 
     fluid schedule-sync --scheduler {airflow|mwaa|composer|astronomer|prefect|dagster}
-                        --dags-dir <path>
+                        {--dags-dir <path> | --nothing-scheduled <product-id>}
                         [--destination <url-or-path>]        # airflow URL-scheme dispatch
                         [--environment-name <name>]          # mwaa / composer / astronomer
                         [--location <region>]                # composer GCP region
@@ -102,7 +107,7 @@ from urllib.parse import urlparse
 
 from fluid_build.cli._common import CLIError, write_report
 from fluid_build.cli.auth import _sanitize_argv
-from fluid_build.cli.console import cprint
+from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.observability.secret_redactor import redact_secret_text
 from fluid_build.observability.tracing import traced_stage
 from fluid_build.util.release_record import clean
@@ -219,10 +224,19 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         choices=list(_SCHEDULERS),
         help="Target scheduler. mwaa/composer/astronomer are hosted Airflow variants.",
     )
-    p.add_argument(
+    what = p.add_mutually_exclusive_group(required=True)
+    what.add_argument(
         "--dags-dir",
-        required=True,
         help="Directory containing DAG files to push (typically dist/artifacts/schedule/).",
+    )
+    what.add_argument(
+        "--nothing-scheduled",
+        metavar="PRODUCT_ID",
+        help=(
+            "Push nothing: the product has nothing to schedule any more, so retire the DAGs "
+            "forge rendered for it and --env at the destination. Only a local path and "
+            "git+ssh:// can be read here; for any other, the step that is left is printed."
+        ),
     )
     p.add_argument(
         "--destination",
@@ -726,6 +740,11 @@ def _sync_units(dags_dir: Path, args: argparse.Namespace) -> List[Tuple[str, str
     return [(f"{source}{name}/", f"{name}/", True) for name in _product_scopes(dags_dir)]
 
 
+def _local_path(destination: str) -> str:
+    """The path of a local destination, which may be written as ``file://<path>``."""
+    return destination[len("file://") :] if destination.startswith("file://") else destination
+
+
 def _under(root: str, suffix: str) -> str:
     """``root`` itself for an empty suffix, else ``root/<suffix>``."""
     return root if not suffix else root.rstrip("/") + "/" + suffix
@@ -838,6 +857,8 @@ def _superseded_dags(directory: Path, product: str, env: str) -> List[str]:
     return out
 
 
+#: The schedulers that read a folder of Airflow DAG files.
+_AIRFLOW_SCHEDULERS = ("airflow", "mwaa", "composer", "astronomer")
 #: The transports whose destination this command can read, and so retire in.
 _RETIRING_SCHEMES = ("file", "git+ssh")
 #: The transports that mirror with deletion (``--delete-scope destination``
@@ -888,21 +909,82 @@ def _report_superseded_scopes(dags_dir: Path, args: argparse.Namespace) -> List[
     return out
 
 
-def _retire_argvs(
-    rsync: str, root: Path, dest_root: str, replaced: List[Tuple[str, str, str]], empty: str
-) -> List[List[str]]:
-    """An ``rsync --delete`` from an empty directory, filtered to the superseded DAGs.
+def _stale_dags(
+    root: Path, dags_dir: Optional[Path], args: argparse.Namespace
+) -> List[Tuple[str, List[str]]]:
+    """``(directory, file names)`` of the DAGs to retire below ``root``, where the destination
+    can be read (a local path, or the git+ssh clone): the ones an env's directory replaced,
+    or, without a ``dags_dir``, all that forge rendered for a product with nothing to schedule."""
+    if dags_dir is not None:
+        if _delete_scope(args) != "product":
+            return []
+        replaced = _replaced_scopes(dags_dir)
+        return [(p, _superseded_dags(root / p, p, env)) for _scope, p, env in replaced]
+    from fluid_build.schedulers.airflow import fluid_apply
 
-    ``root`` is where the destination can be read (a local path, or the
-    git+ssh clone); ``dest_root`` is how rsync names it. Only the files
-    :func:`_superseded_dags` names are deleted: everything else in the old
-    directory is excluded, and rsync never deletes an excluded file. ``-r``,
+    product, env = args.nothing_scheduled, args.env or ""
+    if not root.is_dir():
+        cprint(f"[schedule-sync] note: {root} does not exist: nothing to read", markup=False)
+        return []
+    scope = fluid_apply.schedule_scope_for(product, env)
+    stale = [(scope, _rendered_dags(root / scope, product, env))]
+    if env:
+        # The old dag ids of 0.16.7 and earlier, and forge's mark as well: nothing is deleted
+        # here on the names in the file alone.
+        marked = _rendered_dags(root / product, product, env, name_others=False)
+        old = _superseded_dags(root / product, product, env) if marked else []
+        stale.append((product, [name for name in old if name in marked]))
+    return stale
+
+
+def _rendered_dags(
+    directory: Path, product: str, env: str, *, name_others: bool = True
+) -> List[str]:
+    """The files in ``directory`` that carry forge's mark for ``product`` and ``env``. Any other
+    ``.py`` file there is someone's own, or cannot be told: it stays, and is named. So does all
+    that a link in the directory's place leads to."""
+    from fluid_build.schedulers.airflow import fluid_apply
+
+    if directory.is_symlink():
+        cprint(
+            f"[schedule-sync] note: {directory} is a link, so nothing behind it is deleted: "
+            f"remove the DAGs of {product} there yourself",
+            markup=False,
+        )
+        return []
+    try:
+        inside = sorted(directory.iterdir()) if directory.is_dir() else []
+    except OSError as exc:
+        cprint_literal(
+            f"[schedule-sync] note: {directory} cannot be read ({exc.strerror}): look there for "
+            f"DAGs of {product} yourself"
+        )
+        return []
+    found = [p for p in inside if _DAG_FILE_RE.fullmatch(p.name)]
+    ours = [p.name for p in found if fluid_apply.rendered_dag_of(p) == (product, env)]
+    others = [p.name for p in found if p.name not in ours]
+    if others and name_others:
+        cprint(
+            f"[schedule-sync] note: left in {directory.name}/, with no mark of forge's that "
+            f"could be read for {product} and env {env or '(none)'}: {', '.join(others)}",
+            markup=False,
+        )
+    return ours
+
+
+def _retire_argvs(
+    rsync: str, dest_root: str, stale: List[Tuple[str, List[str]]], empty: str
+) -> List[List[str]]:
+    """An ``rsync --delete`` from an empty directory, filtered to the ``stale`` DAGs.
+
+    ``dest_root`` is how rsync names the destination. Only the files
+    :func:`_stale_dags` names are deleted: everything else in the directory
+    is excluded, and rsync never deletes an excluded file. ``-r``,
     not ``-a``: the old directory keeps its own mode and times, not the
     empty source's (a private temporary directory).
     """
     argvs: List[List[str]] = []
-    for _scope, product, env in replaced:
-        names = _superseded_dags(root / product, product, env)
+    for directory, names in stale:
         if not names:
             continue
         argvs.append(
@@ -914,7 +996,7 @@ def _retire_argvs(
                 "--exclude=*",
                 "--",
                 empty.rstrip("/") + "/",
-                _under(dest_root, f"{product}/"),
+                _under(dest_root, f"{directory}/"),
             ]
         )
     return argvs
@@ -1296,8 +1378,11 @@ def _run_subprocess(argv: List[str], *, timeout: int, dry_run: bool) -> Dict:
 # -----------------------------------------------------------------------------
 
 
-def _airflow_dispatch(dags_dir: Path, args) -> List[Dict]:
+def _airflow_dispatch(dags_dir: Optional[Path], args) -> List[Dict]:
     """URL-scheme dispatch for vanilla Airflow destinations.
+
+    Without a ``dags_dir`` nothing is pushed: only the DAGs :func:`_stale_dags`
+    finds are retired (:func:`_retire_unscheduled`).
 
     Only validated schemes reach this function (see
     :func:`_validate_destination`). Each branch builds a plain ``argv``
@@ -1308,7 +1393,8 @@ def _airflow_dispatch(dags_dir: Path, args) -> List[Dict]:
     trailing_slash_src = str(dags_dir).rstrip("/") + "/"
     # Refuse an unscoped --dags-dir before anything runs, for every
     # transport that deletes at the destination.
-    units = _sync_units(dags_dir, args) if scheme in ("s3", "gs", "file", "ssh", "git+ssh") else []
+    mirrors = dags_dir is not None and scheme in _DELETING_SCHEMES
+    units = _sync_units(dags_dir, args) if mirrors else []
 
     def _git_ssh_dispatch(dest: str) -> List[Dict]:
         git = _which_or_raise("git")
@@ -1413,11 +1499,7 @@ def _airflow_dispatch(dags_dir: Path, args) -> List[Dict]:
 
             empty = str(Path(tmp) / "empty")
             Path(empty).mkdir()
-            retire = (
-                _retire_argvs(rsync, Path(clone_dir), "./", _replaced_scopes(dags_dir), empty)
-                if _delete_scope(args) == "product"
-                else []
-            )
+            retire = _retire_argvs(rsync, "./", _stale_dags(Path(clone_dir), dags_dir, args), empty)
             for argv in (
                 *rsync_argvs,
                 *retire,
@@ -1561,28 +1643,24 @@ def _airflow_dispatch(dags_dir: Path, args) -> List[Dict]:
             "--overwrite",
         ]
     elif scheme == "file":
-        binary = _which_or_raise("rsync")
         # Strip "file://" prefix for rsync (it doesn't understand the URL form).
-        dest = _require_dispatch_destination(dest, scheme)
-        local_dest = dest
-        if local_dest.startswith("file://"):
-            local_dest = local_dest[len("file://") :]
+        local_dest = _local_path(_require_dispatch_destination(dest, scheme))
         # --delete is deliberate: Airflow expects DAG removal to propagate,
         # inside the scope ``--delete-scope`` allows (see _sync_units).
         # ``--`` end-of-options before the positional src / dest so a
         # future change to _validate_destination that lets a leading-'-'
         # path slip through still doesn't smuggle an rsync option.
         root = local_dest.rstrip("/") + "/"
-        if not args.dry_run:
+        stale = _stale_dags(Path(root), dags_dir, args)
+        if dags_dir is None and not any(names for _directory, names in stale):
+            return []  # nothing to retire: no rsync is needed either
+        binary = _which_or_raise("rsync")
+        if not args.dry_run and dags_dir is not None:
             _ensure_local_root(Path(root))
         with tempfile.TemporaryDirectory(prefix="fluid-schedule-sync-empty-") as empty:
             # The DAGs an env's directory replaced, once each env's own
             # directory is in place (see _replaced_scopes).
-            retire = (
-                _retire_argvs(binary, Path(root), root, _replaced_scopes(dags_dir), empty)
-                if _delete_scope(args) == "product"
-                else []
-            )
+            retire = _retire_argvs(binary, root, stale, empty)
             return _run_units(
                 [
                     [
@@ -1943,6 +2021,8 @@ def run(args, _logger: Optional[logging.Logger] = None) -> int:
     # Clamp + validate inputs first. Fails here are exit-2 (config error),
     # not exit-1 (transient scheduler failure).
     args.timeout = _clamp_timeout(args.timeout)
+    if getattr(args, "nothing_scheduled", None) is not None:
+        return _retire_unscheduled(args)
     dags_dir = _validate_dags_dir(args.dags_dir)
 
     if args.scheduler not in _DISPATCHERS:  # defensive — argparse choices enforces this
@@ -2146,6 +2226,122 @@ def run(args, _logger: Optional[logging.Logger] = None) -> int:
         markup=False,
     )
     return overall_exit
+
+
+def _refuse_nothing_scheduled(args: argparse.Namespace, scope: str) -> None:
+    """Exit 2 for what ``--nothing-scheduled`` gives no meaning to."""
+    if args.scheduler not in _AIRFLOW_SCHEDULERS:
+        raise CLIError(
+            2,
+            "schedule_sync_nothing_scheduled_scheduler",
+            {"scheduler": args.scheduler, "supported": list(_AIRFLOW_SCHEDULERS)},
+        )
+    if getattr(args, "verify_signature", False) or _airflow_flags_given(args):
+        raise CLIError(
+            2,
+            "schedule_sync_nothing_scheduled_flags",
+            {
+                "hint": "--verify-signature and the --airflow-* flags are about files that are pushed"
+            },
+        )
+    # The id as well: an empty one with an env makes a folder name that looks like one.
+    if not (_SCOPE_NAME_RE.fullmatch(args.nothing_scheduled) and _SCOPE_NAME_RE.fullmatch(scope)):
+        raise CLIError(2, "schedule_sync_invalid_product_dir", {"name": scope})
+
+
+def _retire_unscheduled(args: argparse.Namespace) -> int:
+    """``--nothing-scheduled``: retire the product's DAGs, or say which step is left."""
+    from fluid_build.schedulers.airflow import fluid_apply
+
+    product, env = args.nothing_scheduled, args.env or ""
+    scope = fluid_apply.schedule_scope_for(product, env)
+    _refuse_nothing_scheduled(args, scope)
+    delete_scope = _delete_scope(args)
+    scheme, dest = None, None
+    if args.scheduler == "airflow":
+        scheme, dest = _validate_destination(args.destination or "", args.scheduler)
+    cprint(
+        f"[schedule-sync] scheduler={args.scheduler} nothing scheduled for {product} "
+        f"env={env or '(none)'} delete-scope={delete_scope} dry-run={args.dry_run}",
+        markup=False,
+    )
+    results: List[Dict[str, Any]] = []
+    retired: List[str] = []
+    if scheme in _RETIRING_SCHEMES and delete_scope != "none":
+        results = _airflow_dispatch(None, args)
+        retired = _say_retired(results, args.dry_run, unread=args.dry_run and scheme == "git+ssh")
+    elif scheme == "file" and dest:
+        _say_kept(product, _stale_dags(Path(_local_path(dest)), None, args))
+    else:
+        _say_step_left(product, env, scope, delete_scope)
+    failed = any(r.get("exit_code", 1) != 0 for r in results)
+    if args.report:
+        report = {
+            "command": COMMAND,
+            "scheduler": args.scheduler,
+            "env": args.env,
+            "nothing_scheduled": product,
+            "delete_scope": delete_scope,
+            "dry_run": args.dry_run,
+            "results": results,
+            "retired": retired,
+            "overall_exit": int(failed),
+        }
+        write_report(args.report, json.dumps(report, indent=2, sort_keys=True) + "\n")
+        cprint(f"[schedule-sync] report → {Path(args.report).resolve()}", markup=False)
+    return int(failed)
+
+
+def _say_retired(results: List[Dict[str, Any]], dry_run: bool, *, unread: bool) -> List[str]:
+    """Print the DAGs the rsyncs of ``results`` name, and why one failed. Returns the retired
+    ones: none on a dry run, or when the run did not finish."""
+    failed = [r for r in results if r.get("exit_code", 1) != 0]
+    for result in failed:
+        _print_failure(result)
+    planned = dry_run or bool(failed)
+    prefix = "--include=/"
+    named = [
+        f"{Path(r['argv'][-1]).name}/{a[len(prefix):]}"
+        for r in results
+        for a in r["argv"]
+        if a.startswith(prefix)
+    ]
+    said = ", ".join(named) or "none found"
+    if unread:
+        said = "read from the clone, which a dry run does not make"
+    cprint(f"[schedule-sync] DAGs {'to retire' if planned else 'retired'}: {said}", markup=False)
+    return [] if planned else named
+
+
+def _say_kept(product: str, stale: List[Tuple[str, List[str]]]) -> None:
+    """``--delete-scope none``, where the files can be read: name the DAGs that stay."""
+    kept = ", ".join(f"{directory}/{name}" for directory, names in stale for name in names)
+    if kept:
+        said = (
+            f"note: {product} has nothing that forge schedules, and --delete-scope none deletes "
+            f"nothing. These DAGs of it stay, and the scheduler still runs them: {kept}. Delete "
+            "them if it should not."
+        )
+    else:
+        said = f"no DAG of {product} that forge deployed could be read there"
+    cprint(f"[schedule-sync] {said}", markup=False)
+
+
+def _say_step_left(product: str, env: str, scope: str, delete_scope: str) -> None:
+    """Print what forge does not do itself: the files to delete, and how to know them."""
+    where = f"{scope}/"
+    if env:
+        where += f" and, for DAGs of forge-cli 0.16.7 and earlier, from {product}/"
+    why = "this destination cannot be read here"
+    if delete_scope == "none":
+        why = "--delete-scope none deletes nothing"
+    cprint(
+        f"[schedule-sync] note: {product} has nothing to schedule, and {why}. If DAGs of it "
+        f"were deployed, delete them from {where} at the destination (each is a file whose "
+        f"PRODUCT_ID is {product!r} and FLUID_ENV_NAME is {env!r}), or the scheduler keeps "
+        "starting them.",
+        markup=False,
+    )
 
 
 def _failure_lines(result: Dict[str, Any]) -> List[str]:
