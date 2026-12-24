@@ -123,6 +123,30 @@ def aws_body(
     return f"client = {names.client}{code}"
 
 
+_RUN_STATEMENT = """
+    statement_id = client.execute_statement(
+        ClusterIdentifier=params["cluster"],
+        Database=params["database"],
+        Sql=params["sql"],
+    )["Id"]
+    while True:
+        status = client.describe_statement(Id=statement_id)
+        if status["Status"] in ("FINISHED", "FAILED", "ABORTED"):
+            break
+        time.sleep(2)
+    if status["Status"] != "FINISHED":
+        raise RuntimeError(
+            "Redshift statement " + statement_id + " ended as " + status["Status"] + ": "
+            + str(status.get("Error") or "no reason given")
+        )"""
+
+
+def redshift_sql(names: Names) -> str:
+    """Runs ``params["sql"]`` through the Data API, which answers before the statement ran: its
+    state is asked for until it ends. Needs what :func:`aws_body` needs."""
+    return f"client = {names.client}{_RUN_STATEMENT}"
+
+
 # --------------------------------------------------------------------------
 # GCP
 # --------------------------------------------------------------------------
@@ -207,10 +231,13 @@ def pubsub_topic(params: Dict[str, Any], names: Names) -> str:
 
 
 def snowflake_query(sql: str, names: Names) -> str:
-    return f"""conn = {names.client}
+    """The statement has a line of its own: a failed call is printed in the run log as it is
+    written in the file."""
+    return f"""query = {py_str_literal(sql)}
+    conn = {names.client}
     cursor = conn.cursor()
     try:
-        cursor.execute({py_str_literal(sql)})
+        cursor.execute(query)
         results = cursor.fetchall()
         {names.log}.info("Query executed: %s rows", len(results))
         return len(results)

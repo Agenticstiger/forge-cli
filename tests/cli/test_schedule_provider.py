@@ -358,14 +358,15 @@ def test_an_operation_of_another_cloud_does_not_run_on_this_one(
     assert "other.bigquery.run_query" in caplog.text
 
 
-def test_export_and_generate_schedule_write_the_same_job(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("engine", ["dagster", "prefect"])
+def test_export_and_generate_schedule_write_the_same_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, engine: str
 ) -> None:
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "garden-dev")
     exposes = [_expose("visits", "gcp", project="garden-prod", region="europe-west1")]
-    assert _generate(tmp_path, monkeypatch, _with_tasks(exposes, "dagster")) == 0
+    assert _generate(tmp_path, monkeypatch, _with_tasks(exposes, engine)) == 0
 
-    assert _export(tmp_path, monkeypatch, _with_tasks(exposes, "dagster")) == 0
+    assert _export(tmp_path, monkeypatch, _with_tasks(exposes, engine), engine=engine) == 0
 
     (generated,) = (tmp_path / "out").glob("*.py")
     (exported,) = (tmp_path / "exported").glob("*.py")

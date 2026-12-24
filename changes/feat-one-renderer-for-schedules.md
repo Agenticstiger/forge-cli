@@ -60,13 +60,11 @@
   `fluid generate schedule`.
 - `fluid export --engine dagster` asks for an AWS region and a Snowflake warehouse that nobody
   named, and for a GCP region when a task makes a dataset or a bucket without
-  `params.location`. It filled in `europe-west3` and `COMPUTE_WH`. An Airflow or Prefect export
-  on AWS runs in `us-east-1` when neither the bindings nor the environment name a region.
+  `params.location`. It filled in `europe-west3` and `COMPUTE_WH`. An Airflow export on AWS
+  runs in `us-east-1` when neither the bindings nor the environment name a region.
 - `fluid generate schedule --scheduler dagster` needs the GCP project, the AWS region, a GCP
   region when a task makes a dataset or a bucket without `params.location`, and the Snowflake
   account, database and warehouse, and asks for one that is missing. The account is always
   yours, from `SNOWFLAKE_ACCOUNT`, because the job logs in with your user and password: a
   contract bound to another account is refused, and so is an account from the project's own
   `.env` file.
-- `fluid generate schedule --scheduler prefect` still runs three BigQuery operations and refuses
-  everything else.

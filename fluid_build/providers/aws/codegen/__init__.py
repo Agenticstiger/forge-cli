@@ -4,9 +4,7 @@
 """AWS provider code generation utilities."""
 
 from .dagster import generate_dagster_pipeline
-from .prefect import generate_prefect_flow
 
 __all__ = [
     "generate_dagster_pipeline",
-    "generate_prefect_flow",
 ]

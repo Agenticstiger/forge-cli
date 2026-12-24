@@ -185,21 +185,6 @@ def _task():
     }
 
 
-def _log_text(code: str) -> str:
-    return "\n".join(line for line in code.splitlines() if "Params" in line)
-
-
-def test_prefect_generic_task_log_line_names_parameters_only():
-    from fluid_build.schedulers.prefect import _generate_single_task
-
-    code = _generate_single_task(_task(), "custom", {})
-
-    line = _log_text(code)
-    assert "Params" in line
-    assert "api_key" in line and "mode" in line
-    assert "Hunter2value9" not in line and HELD not in line and "full" not in line
-
-
 @pytest.mark.parametrize("params", [_task()["params"], {"dataset_id": "beds", "token": HELD}])
 @pytest.mark.parametrize(
     ("provider", "config"),
@@ -209,8 +194,9 @@ def test_prefect_generic_task_log_line_names_parameters_only():
         ("snowflake", {"account": "garden", "database": "BEDS", "warehouse": "WH"}),
     ],
 )
-def test_no_log_call_of_a_dagster_job_holds_a_parameter_value(provider, config, params):
-    """An op that runs reads its values from the file; the run log never gets one."""
+@pytest.mark.parametrize("engine", ["dagster", "prefect"])
+def test_no_log_call_of_a_generated_file_holds_a_parameter_value(engine, provider, config, params):
+    """A task that runs reads its values from the file; the run log never gets one."""
     from fluid_build.schedulers import get_scheduler
 
     tasks = [{**_task(), "params": params}]
@@ -218,7 +204,7 @@ def test_no_log_call_of_a_dagster_job_holds_a_parameter_value(provider, config, 
         tasks[0]["action"] = "gcp.bigquery.create_dataset"
     contract = {"id": "garden.beds", "name": "Beds", "orchestration": {"tasks": tasks}}
     [code] = (
-        get_scheduler("dagster")
+        get_scheduler(engine)
         .generate(contract, provider=provider, provider_config={**config, "allow_unmapped": True})
         .values()
     )
@@ -232,6 +218,49 @@ def test_no_log_call_of_a_dagster_job_holds_a_parameter_value(provider, config, 
     ]
     assert logged
     assert not [call for call in logged if HELD in call or "Hunter2value9" in call]
+
+
+@pytest.mark.parametrize(
+    ("engine", "action", "params"),
+    [
+        (engine, action, params)
+        for action, params in (
+            ("snowflake.sql.execute", {"sql": f"ALTER USER beds SET PASSWORD = '{HELD}'"}),
+            ("gcp.bigquery.run_query", {"query": f"SELECT '{HELD}'"}),
+            ("aws.athena.query", {"query": f"SELECT '{HELD}'", "output_location": "s3://beds/"}),
+            ("aws.lambda.invoke", {"function": "water", "payload": {"key": HELD}}),
+            ("aws.redshift.execute_sql", {"sql": HELD, "cluster": "beds", "database": "beds"}),
+        )
+        for engine in ("dagster", "prefect")
+        if (engine, action) != ("dagster", "aws.redshift.execute_sql")
+    ],
+)
+def test_a_failed_call_of_a_generated_file_prints_no_parameter_value(engine, action, params):
+    """A run log shows the statement that failed as the file has it, so a value stands only in a
+    statement that cannot fail."""
+    from fluid_build.schedulers import get_scheduler
+
+    provider = action.split(".")[0]
+    config = {"region": "eu-west-1", "project": "garden-dev", "account": "garden"}
+    config.update({"database": "BEDS", "warehouse": "WH"})
+    task = {"taskId": "t1", "type": "provider_action", "action": action, "params": params}
+    contract = {"id": "garden.beds", "name": "Beds", "orchestration": {"tasks": [task]}}
+    [code] = (
+        get_scheduler(engine).generate(contract, provider=provider, provider_config=config).values()
+    )
+
+    holding = [
+        node
+        for node in ast.walk(ast.parse(code))
+        if isinstance(node, ast.stmt) and not hasattr(node, "body") and HELD in ast.unparse(node)
+    ]
+    assert holding
+    for node in holding:
+        assert isinstance(node, ast.Assign), ast.unparse(node)
+        value = node.value
+        if isinstance(value, ast.Call) and ast.unparse(value.func) == "json.loads":
+            (value,) = value.args  # forge wrote this text as JSON
+        assert isinstance(value, ast.Constant), ast.unparse(node)
 
 
 # -- audit trail -------------------------------------------------------------------------

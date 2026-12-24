@@ -382,23 +382,23 @@ def _provider_config(
     """The settings the tasks run with. ``from_bindings``: the cloud was read from the bindings.
 
     A region nobody named is asked for: the default sent the tasks to a place nobody chose.
-    Airflow keeps it for a contract that names its ``provider``. A Dagster job logs in with the
-    operator's own Snowflake password, so its account is the operator's too, never the
-    contract's."""
+    Airflow keeps it for a contract that names its ``provider``. A Dagster or Prefect file signs
+    in with the operator's own Snowflake password, so its account is the operator's too, never
+    the contract's."""
     from fluid_build.schedulers.airflow._config import resolve_provider_config
 
     provider = str(contract.get("provider") or "").lower()
     config: Dict[str, Any] = resolve_provider_config(provider, contract)
     metadata = contract.get("metadata") or {}
-    dagster = scheduler_name == "dagster"
-    if from_bindings or dagster:
+    signs_in = scheduler_name in ("dagster", "prefect")
+    if from_bindings or signs_in:
         named = metadata.get(f"{provider}_region") or "region" in named_by_the_environment(provider)
         refuse_an_unnamed_region(provider, contract, named)
-    if provider == "aws" and dagster and not metadata.get("aws_region"):
+    if provider == "aws" and signs_in and not metadata.get("aws_region"):
         # The order of the AWS provider, which `fluid export` asks.
         named_first = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
         config["region"] = named_first or config.get("region")
-    if provider == "snowflake" and dagster:
+    if provider == "snowflake" and signs_in:
         config["account"] = _operators_snowflake_account(contract)
     return config
 
