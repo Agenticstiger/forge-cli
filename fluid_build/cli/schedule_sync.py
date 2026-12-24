@@ -107,7 +107,7 @@ from urllib.parse import urlparse
 
 from fluid_build.cli._common import CLIError, write_report
 from fluid_build.cli.auth import _sanitize_argv
-from fluid_build.cli.console import cprint
+from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.observability.secret_redactor import redact_secret_text
 from fluid_build.observability.tracing import traced_stage
 from fluid_build.util.release_record import clean
@@ -955,10 +955,9 @@ def _rendered_dags(
     try:
         inside = sorted(directory.iterdir()) if directory.is_dir() else []
     except OSError as exc:
-        cprint(
+        cprint_literal(
             f"[schedule-sync] note: {directory} cannot be read ({exc.strerror}): look there for "
-            f"DAGs of {product} yourself",
-            markup=False,
+            f"DAGs of {product} yourself"
         )
         return []
     found = [p for p in inside if _DAG_FILE_RE.fullmatch(p.name)]
