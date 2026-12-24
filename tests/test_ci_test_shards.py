@@ -154,7 +154,7 @@ def test_the_required_checks_are_carried_by_the_result_job_alone() -> None:
 
 def test_the_result_job_runs_after_failures_and_asks_for_nothing_else() -> None:
     result = _jobs()["test-result"]
-    assert result["needs"] == ["test", "provider-sdk", "credential-pairing"]
+    assert result["needs"] == ["test", "live-databases", "provider-sdk", "credential-pairing"]
     # Without it a job whose `needs` failed is skipped, and a skipped required check passes.
     assert result["if"] == "always()"
     assert result["permissions"] == {"actions": "read"}

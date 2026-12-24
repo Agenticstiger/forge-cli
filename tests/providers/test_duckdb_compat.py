@@ -33,6 +33,7 @@ from fluid_build.providers._duckdb_sandbox import (  # noqa: E402
     duckdb_version,
     secure_duckdb_connect,
 )
+from tests._infrastructure.live_needs import extension_missing  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = REPO_ROOT / "fluid_build"
@@ -446,7 +447,7 @@ def test_duckdb_2_has_no_postgres_scan_even_with_the_extension_loaded():
     try:
         con = secure_duckdb_connect(allow=DuckDBAllowlist.none(), extensions=["postgres"])
     except duckdb.Error as exc:
-        raise pytest.skip.Exception("the postgres extension is not installable here") from exc
+        raise extension_missing("the postgres extension is not installable here") from exc
     with pytest.raises(duckdb.CatalogException) as missing:
         con.execute("SELECT * FROM postgres_scan('host=127.0.0.1 port=9', 'public', 't')")
     assert "does not exist" in str(missing.value)

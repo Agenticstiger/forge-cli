@@ -87,6 +87,7 @@ def _unrecorded(command: str) -> List[str]:
 EXCEPTIONS: Dict[Tuple[str, str, str], str] = {
     ("ci.yml", "mcp-sdk-drift", '"mcp==${{'): "one MCP SDK version of the matrix",
     ("ci.yml", "duckdb-floor", '"${SPEC}"'): "the DuckDB floor or line of the matrix",
+    ("ci.yml", "live-databases", '"duckdb==${floor}"'): "the DuckDB floor leg",
     ("ci.yml", "sqlglot-floor", '"sqlglot==${floor}"'): "the sqlglot floor",
     ("ci.yml", "security", "--upgrade pip"): "pip-audit reads what a person installs",
     ("ci.yml", "security", '-e ".[dev]"'): "pip-audit reads what a person installs",
