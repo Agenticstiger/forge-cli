@@ -448,7 +448,7 @@ jobs:
     name: Test (Python ${{ matrix.python-version }})
     # `test` holds the shards. Every other job here is no required check of its own: the 3.12
     # result carries it (JOBS in the last step names it too).
-    needs: [test, provider-sdk]
+    needs: [test, provider-sdk, credential-pairing]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -533,7 +533,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           # Each name is also in `needs` above. Skipped or cancelled is not a pass.
-          JOBS: provider-sdk
+          JOBS: provider-sdk credential-pairing
         run: |
           red=0
           for job in $JOBS; do
@@ -1507,7 +1507,8 @@ jobs:
   # connector, boto3, the Databricks SDK and opentelemetry-sdk, and skip when
   # one is missing. No other job installs dlt, psycopg2 or the last one, so
   # without this job they skipped on every run and guarded nothing in CI.
-  # The coverage step fails the job if any file goes back to skipping.
+  # The coverage step fails the job if any file goes back to skipping, and
+  # `Test (Python 3.12)`, a required check, fails unless this job succeeded.
   #
   # IMPORTANT: like emulated-integration, this job MUST NOT reference any
   # secrets, because fork PRs run ci.yml.
