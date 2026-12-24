@@ -4016,9 +4016,9 @@ def _report_stopped_run(error: CLIError, args: Any) -> None:
 
 def _stopped_result(error: Exception) -> ValidationResult:
     """A result whose one error says why a contract was not checked."""
-    import fluid_build.cli.validate as _self
+    from fluid_build.schema_manager import ValidationResult
 
-    result = _self.ValidationResult(is_valid=False)
+    result = ValidationResult(is_valid=False)
     event = getattr(error, "event", "")
     result.add_error(
         _product_failure(error),
