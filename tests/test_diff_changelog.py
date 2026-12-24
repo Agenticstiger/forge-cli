@@ -659,6 +659,12 @@ def test_pii_removed_is_info_signal():
 # ---------------------------------------------------------------------------
 
 
+def _graded(report):
+    """How many changes a report holds beside the line on a version nobody stated, which
+    ``tests/test_diff_version_moved.py`` holds."""
+    return report.total - sum(c.kind == "version_not_stated" for c in report.info)
+
+
 def _contract_076(columns):
     """The valid 0.7.6 contract the schema tests share, with ``columns`` on its one expose.
 
@@ -705,7 +711,7 @@ def test_076_identical_contracts_have_no_changes():
 def test_076_added_column_severity_follows_required(column, severity):
     report = compare_contracts(_contract_076([_ID_COLUMN]), _contract_076([_ID_COLUMN, column]))
 
-    assert report.total == 1
+    assert _graded(report) == 1
     (change,) = getattr(report, severity)
     assert change.kind == "column_added"
     assert change.path == "exposes[0].contract.schema.note"
@@ -717,7 +723,7 @@ def test_076_column_removed_is_breaking():
 
     report = compare_contracts(old, _contract_076([_ID_COLUMN]))
 
-    assert report.total == 1
+    assert _graded(report) == 1
     (change,) = report.breaking
     assert change.kind == "column_removed"
     assert change.path == "exposes[0].contract.schema.note"
@@ -738,7 +744,7 @@ def test_076_column_type_change_is_classified(old_type, new_type, severity, kind
 
     report = compare_contracts(old, new)
 
-    assert report.total == 1
+    assert _graded(report) == 1
     (change,) = getattr(report, severity)
     assert change.kind == kind
     assert change.path == "exposes[0].contract.schema.id.type"
@@ -758,7 +764,7 @@ def test_076_required_flip_is_a_nullability_change(old_required, new_required, s
 
     report = compare_contracts(old, new)
 
-    assert report.total == 1
+    assert _graded(report) == 1
     (change,) = getattr(report, severity)
     assert change.kind == kind
     assert change.path == "exposes[0].contract.schema.id.required"
@@ -889,7 +895,7 @@ def test_a_column_dropped_while_moving_to_contract_schema_is_still_found():
     report = compare_contracts(old, new, validate=False)
 
     assert not report.non_breaking
-    assert {c.kind for c in report.info} == {"expose_field_not_compared"}
+    assert {c.kind for c in report.info} == {"expose_field_not_compared", "version_not_stated"}
     assert [(c.kind, c.path) for c in report.breaking] == [
         ("column_removed", "exposes[0].contract.schema.note")
     ]
@@ -1009,7 +1015,7 @@ def _type_change_report(old_type, new_type):
 def test_076_type_comparison(old_type, new_type, severity, kind):
     report = _type_change_report(old_type, new_type)
 
-    assert report.total == 1
+    assert _graded(report) == 1
     (change,) = getattr(report, severity)
     assert change.kind == kind
     assert change.path == "exposes[0].contract.schema.c.type"
@@ -1157,7 +1163,7 @@ def test_076_a_column_declared_twice_in_the_new_contract_is_breaking(declared, k
     report = compare_contracts(old, new)
 
     assert {c.kind for c in report.breaking} == kinds
-    assert report.total == len(kinds)
+    assert _graded(report) == len(kinds)
     (duplicate,) = [c for c in report.breaking if c.kind == "column_duplicate_name"]
     assert duplicate.path == "exposes[0].contract.schema.note"
     assert [c["type"] for c in duplicate.after] == declared
@@ -1216,7 +1222,7 @@ def test_076_an_expose_id_declared_twice_in_the_new_contract_is_breaking():
 
     report = compare_contracts(old, new, validate=False)
 
-    assert report.total == 1
+    assert _graded(report) == 1
     (change,) = report.breaking
     assert (change.kind, change.path) == ("expose_duplicate_id", "exposes[1]")
     assert change.after == {"id": "orders", "indexes": [0, 1]}
@@ -1296,7 +1302,7 @@ def test_076_a_duplicate_both_contracts_declare_is_still_reported():
     report = compare_contracts(contract, copy.deepcopy(contract))
 
     assert [c.kind for c in report.breaking] == ["column_duplicate_name"]
-    assert report.total == 1
+    assert _graded(report) == 1
 
 
 def test_076_a_duplicate_only_the_baseline_declares_is_not_reported():
@@ -1327,7 +1333,7 @@ def test_a_malformed_schema_in_an_expose_that_is_new_does_not_crash(schema):
     report = compare_contracts(old, new, validate=False)
 
     assert [c.kind for c in report.non_breaking] == ["expose_added"]
-    assert report.total == 1
+    assert _graded(report) == 1
 
 
 def test_the_duplicate_findings_render():
