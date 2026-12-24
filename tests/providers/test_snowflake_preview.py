@@ -239,6 +239,7 @@ class Snowflake:
         self.revoke_fails = False
         self.bodies: Dict[str, str] = {}
         self.container_tags: Dict[str, Rows] = {}
+        self.views: Dict[str, str] = {}  # the query of a view, by its full name
 
     def execute(self, sql: str) -> None:
         if sql.startswith("CREATE TRANSIENT DATABASE"):
@@ -326,8 +327,20 @@ class Snowflake:
 
         def describe(sql: str) -> Rows:
             name = sql.rsplit(" ", 1)[1].replace('"', "")
-            body = self.bodies.get(name, "body of " + name.rsplit(".", 1)[1])
+            body = self.bodies.get(name, "'body of " + name.rsplit(".", 1)[1] + "'")
             return [{"signature": "(V VARCHAR)", "return_type": "VARCHAR", "body": body}]
+
+        def views(sql: str) -> Rows:
+            scope = sql.rsplit(" ", 1)[1].replace('"', "")
+            return [
+                {
+                    "name": o["table_name"],
+                    "text": f"CREATE VIEW {scope}.{o['table_name']} AS "
+                    + self.views.get(f"{scope}.{o['table_name']}", "SELECT L.* FROM LOANS L"),
+                }
+                for o in self.objects
+                if "VIEW" in o["table_type"]
+            ]
 
         def tag_refs(sql: str) -> Rows:
             name = re.search(r"TAG_REFERENCES\('([^']+)'", sql).group(1)  # type: ignore[union-attr]
@@ -340,8 +353,7 @@ class Snowflake:
             (r"SHOW SCHEMAS LIKE 'LENDING' IN DATABASE", [{"name": "LENDING"}]),
             (r"SHOW SCHEMAS IN DATABASE", [{"name": "LENDING"}, {"name": "PUBLIC"}]),
             (r"SHOW TABLES IN SCHEMA", [{"name": "LOANS"}]),
-            (r"SHOW VIEWS IN SCHEMA \"LIBRARY\"", []),
-            (r"SHOW VIEWS IN SCHEMA", []),
+            (r"SHOW VIEWS IN SCHEMA", views),
             (r"SHOW SEMANTIC VIEWS IN SCHEMA", []),
             (r"SHOW TAGS IN SCHEMA", [{"name": t} for t in sp.PREVIEW_TAGS]),
             (r"INFORMATION_SCHEMA.TABLES", _tables(self.objects)),
@@ -761,7 +773,7 @@ class TestReviewers:
         session = account.session()
         result = _create(session, reviewer_roles=("REVIEW",))
         assert not [s for s in session.executed if s.startswith("GRANT SELECT")]
-        assert any("may lack a policy or tag of its source" in w for w in result.warnings)
+        assert any("cannot confirm to match their source" in w for w in result.warnings)
         assert result.record.reviewer_grants == ()
 
     def test_a_copy_with_every_policy_of_its_source_is_granted(self) -> None:
@@ -816,8 +828,8 @@ class TestReviewersHoldBack:
     def test_a_source_policy_whose_body_changed_since_the_clone_holds_the_object_back(self) -> None:
         account = self._account()
         account.bodies = {
-            "LIBRARY.LENDING.FLUID_MASK_X": "stricter body",
-            f"{P}.LENDING.FLUID_MASK_X": "older body",
+            "LIBRARY.LENDING.FLUID_MASK_X": "NULL",
+            f"{P}.LENDING.FLUID_MASK_X": "V",
         }
         assert self._selects(account) == []
 

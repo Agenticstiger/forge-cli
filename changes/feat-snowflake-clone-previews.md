@@ -1,27 +1,36 @@
 ### Added
 
-- **`fluid preview create|list|destroy|sweep` makes private Snowflake copies of a product,
-  one per pull request.** `create --pr <n> --from-env <env>` clones each schema the product
-  owns into a new TRANSIENT database `<SOURCE>__PR_<n>` (retention 0, tagged
-  `FLUID_PREVIEW`, `FLUID_PREVIEW_PR`, `FLUID_PREVIEW_SOURCE` and
-  `FLUID_PREVIEW_EXPIRES_AT` as it is created), revokes every grant the copy carries and
-  checks that none is left. A `--reviewer-role` then gets USAGE on the preview, and SELECT
-  only on the objects whose source it can already read and whose copy carries every policy of
-  the source, unchanged, so it reads what it reads on the source and no more: masks and row
-  filters are cloned and stay enforced. A `create` that fails after its first change revokes
-  again what the preview carries, USAGE on its database and schemas first, and reads it back.
-  Its error then says that only the running role can read the preview or, when a grant is left
-  or cannot be checked, names the preview that a role given access before may still read and
-  says to run `destroy`. The record, `.fluid/previews/<product>/pr-<n>.json`, says that the
-  privacy step failed. `create` refuses a contract that no longer binds a database or schema of
-  the pull request's earlier preview: run `destroy` first. `destroy` and `sweep --expired` drop a database
+- **`fluid preview create|list|destroy|sweep` makes private Snowflake copies of a product, one per
+  pull request.** `create --pr <n> --from-env <env>` clones each schema the product owns into a new
+  TRANSIENT database `<SOURCE>__PR_<n>` (retention 0, tagged `FLUID_PREVIEW`, `FLUID_PREVIEW_PR`,
+  `FLUID_PREVIEW_SOURCE` and `FLUID_PREVIEW_EXPIRES_AT` as it is created), revokes every grant the
+  copy carries and checks that none is left. A `--reviewer-role` then gets USAGE on the preview,
+  and SELECT only on the objects whose source it can already read, so it reads what it reads on the
+  source and no more: masks and row filters are cloned and stay enforced. `create` holds back
+  SELECT on an object where it cannot confirm that the copy matches the source as it is now: the
+  role that runs `create` must own both, their policies and, for a view, their text must be equal,
+  and no policy or view may be one that can answer differently in the preview with the same text.
+  Such a one is a policy that names a table without its database (in the preview that is the copy,
+  as old as the preview), a view that also asks who is reading (`CURRENT_ROLE`), and either of them
+  when it asks for a tag, the current database or a database role, calls a function forge does not
+  know as one of Snowflake's, or cannot be read. While one object is held back, no view of the
+  preview gets SELECT. `create` and `list` name each object held back, with the reason. To let
+  reviewers read a table or a view of that kind, write the database of every table in the policy or
+  the view on the source (`LIBRARY.ACCESS.MEMBERS`, not `ACCESS.MEMBERS`), then run `destroy` and
+  `create`: `--reuse` keeps the copies it has. A `create` that fails after its first change revokes
+  again what the preview carries, USAGE on its database and schemas first, and reads it back. Its
+  error then says that only the running role can read the preview or, when a grant is left or
+  cannot be checked, names the preview that a role given access before may still read and says to
+  run `destroy`. The record, `.fluid/previews/<product>/pr-<n>.json`, says that the privacy step
+  failed. `create` refuses a contract that no longer binds a database or schema of the pull
+  request's earlier preview: run `destroy` first. `destroy` and `sweep --expired` drop a database
   only when the guard holds, read live: the preview tags in the product's tag home, the
-  `<SOURCE>__PR_<n>` name, TRANSIENT, and not a source database. `create` refuses
-  ACCOUNTADMIN, ORGADMIN and SECURITYADMIN, and, unless `--allow-governance-role`, a role
-  with account-level APPLY MASKING POLICY, APPLY ROW ACCESS POLICY or APPLY TAG. It writes nothing
-  outside the preview: when the four preview tags are missing from the product's tag home,
-  it refuses and prints the `CREATE TAG` statements to run once. Plans, applies and builds
-  against a preview are not part of this release.
+  `<SOURCE>__PR_<n>` name, TRANSIENT, and not a source database. `create` refuses ACCOUNTADMIN,
+  ORGADMIN and SECURITYADMIN, and, unless `--allow-governance-role`, a role with account-level
+  APPLY MASKING POLICY, APPLY ROW ACCESS POLICY or APPLY TAG. It writes nothing outside the
+  preview: when the four preview tags are missing from the product's tag home, it refuses and
+  prints the `CREATE TAG` statements to run once. Plans, applies and builds against a preview are
+  not part of this release.
 
 ### Upgrade notes
 

@@ -449,7 +449,7 @@ def run_list(args: argparse.Namespace, logger: Optional[logging.Logger] = None) 
             f"pr-{record.pr} of {record.contract_id}: {names} (privacy {record.privacy}, expires "
             f"{record.expires_at.strftime('%Y-%m-%dT%H:%M:%SZ')})"
         )
-        for line in sp.semantic_views_line(record):
+        for line in sp.held_back_line(record) + sp.semantic_views_line(record):
             warning(line)
     for row in live:
         cprint(

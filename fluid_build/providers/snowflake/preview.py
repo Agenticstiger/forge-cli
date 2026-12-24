@@ -18,9 +18,11 @@ object. It then reads all three again and stops unless none is left and the runn
 the ownership of everything. A grant some other role keeps on a function or a stage of the
 copy stays, and opens nothing: no role but the owner and the reviewers holds USAGE on the
 preview. A reviewer role (``--reviewer-role``) then gets USAGE on the database and its schemas
-and SELECT on the objects whose source it can already read, when the copy carries every policy
-the source has: a column restriction masks or filters only the roles it names, so SELECT on an
-object whose source a role cannot read would show it the clear values. Once create has made
+and SELECT on the objects whose source it can already read, when the copy carries the policies
+of its source, no policy or view of it may answer differently there (:mod:`.preview_policies`),
+and the running role owns both. A
+column restriction masks or filters only the roles it names, so SELECT on an object whose source
+a role cannot read would show it the clear values. Once create has made
 its first change, any failure revokes again what the preview carries, USAGE on its databases
 and schemas first, reads it back, and leaves a record that says the privacy step failed. The
 error says that only the running role can read the preview when that read finds no grant, and
@@ -532,6 +534,7 @@ _KINDS = {
 
 #: The kinds a reviewer may be given SELECT on.
 _READABLE = ("TABLE", "VIEW", "MATERIALIZED VIEW")
+_VIEWS = ("VIEW", "MATERIALIZED VIEW")
 
 
 @dataclass(frozen=True)
@@ -710,35 +713,45 @@ def make_private(
     return done
 
 
-def _policy_body(session: Session, database: str, schema: str, name: str, kind: str) -> str:
-    """A policy's signature, return type and body: what a copy must still say."""
+#: A policy's signature, return type and body.
+PolicyText = Tuple[str, str, str]
+
+
+def _policy_text(session: Session, database: str, schema: str, name: str, kind: str) -> PolicyText:
+    """What a copy of the policy must still say. One that cannot be read has no body, and never
+    matches: the object is held back."""
+    unreadable = (f"<unreadable {database}.{schema}.{name}>", "", "")
     describe = kind.upper().replace("_", " ")
     try:
         rows = session.query(f"DESCRIBE {describe} {_fqn(database, schema, name)}")
-    except Exception:  # noqa: BLE001 - unreadable never matches: the object is held back
-        return f"<unreadable {database}.{schema}.{name}>"
+    except Exception:  # noqa: BLE001 - see above
+        return unreadable
     if not rows:
-        return f"<unreadable {database}.{schema}.{name}>"
-    row = rows[0]
-    return "|".join(str(row.get(k) or "") for k in ("signature", "return_type", "body"))
+        return unreadable
+    signature, returns, body = (
+        str(rows[0].get(k) or "") for k in ("signature", "return_type", "body")
+    )
+    return signature, returns, body
 
 
 def _policies(
     session: Session, database: str, schema: str, name: str, kind: str
-) -> Set[Tuple[str, str, str, str, str]]:
-    """``(kind, column, policy, tag, body)`` of every policy on table or view ``name``: the
-    database and schema of a policy are left out (a clone's policies are copies with the same
-    names), its body is kept, so a copy whose source policy changed since does not match."""
+) -> Set[Tuple[str, str, str, str, str, str, PolicyText]]:
+    """``(kind, column, argument columns, policy, tag, status, text)`` of every policy on table or
+    view ``name``: the database and schema of a policy are left out (a clone's policies are copies
+    with the same names), its text is kept, so a copy whose source policy changed since does not
+    match, nor one whose source policy now reads another column."""
     domain = "table" if kind in ("TABLE", "EXTERNAL TABLE", "EVENT TABLE") else "view"
     rows = session.query(
-        "SELECT POLICY_DB, POLICY_SCHEMA, POLICY_KIND, REF_COLUMN_NAME, POLICY_NAME, TAG_NAME "
+        "SELECT POLICY_DB, POLICY_SCHEMA, POLICY_KIND, REF_COLUMN_NAME, REF_ARG_COLUMN_NAMES, "
+        "POLICY_NAME, TAG_NAME, POLICY_STATUS "
         f"FROM TABLE({q(database)}.INFORMATION_SCHEMA.POLICY_REFERENCES("
         f"REF_ENTITY_NAME => {lit(_fqn(database, schema, name))}, REF_ENTITY_DOMAIN => {lit(domain)}))"
     )
     out = set()
     for r in rows:
         policy = str(r.get("policy_name") or "")
-        body = _policy_body(
+        text = _policy_text(
             session,
             str(r.get("policy_db") or ""),
             str(r.get("policy_schema") or ""),
@@ -749,9 +762,11 @@ def _policies(
             (
                 str(r.get("policy_kind") or ""),
                 str(r.get("ref_column_name") or ""),
+                str(r.get("ref_arg_column_names") or ""),
                 policy,
                 str(r.get("tag_name") or ""),
-                body,
+                str(r.get("policy_status") or ""),
+                text,
             )
         )
     return out
@@ -778,7 +793,7 @@ class Parity:
     """What a preview database's copies keep of their sources, read once for every object of
     every cloned schema, whatever a reviewer can read."""
 
-    failing: FrozenSet[Tuple[str, str]]
+    failing: Mapping[Tuple[str, str], str]  #: (schema, name) of each object held back: why
     tag_drift: FrozenSet[str]
     database_tags: bool
 
@@ -789,10 +804,61 @@ class Parity:
         return bool(self.failing) or bool(self.tag_drift) or self.database_tags
 
 
-def parity_of(session: Session, database: str, preview: str, schemas: Sequence[str]) -> Parity:
-    """The :class:`Parity` of ``preview`` against ``database``. A copy matches when it carries
-    every policy of its source (``POLICY_REFERENCES``) with the same signature, return type and
-    body, so a policy attached or changed on the source since the clone does not match."""
+def _not_owned(
+    session: Session, database: str, schemas: Sequence[str], running: RoleClosure
+) -> Callable[[str, str], bool]:
+    """Whether the running role, or a role it holds, does not own an object of ``database``."""
+    listed = ", ".join(lit(s) for s in schemas)
+    rows = session.query(
+        f"SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME FROM {q(database)}.INFORMATION_SCHEMA."
+        f"TABLE_PRIVILEGES WHERE PRIVILEGE_TYPE = 'OWNERSHIP' AND TABLE_SCHEMA IN ({listed})"
+    )
+    owned = {
+        (str(r.get("table_schema")), str(r.get("table_name")))
+        for r in rows
+        if str(r.get("grantee")) in running.roles
+    }
+    return lambda schema, name: (schema, name) not in owned
+
+
+def _view_queries(session: Session, database: str, schema: str) -> Dict[str, str]:
+    """The text of each view of a schema, as ``SHOW VIEWS`` gives it to the running role."""
+    rows = session.query(f"SHOW VIEWS IN SCHEMA {_fqn(database, schema)}")
+    return {_plain(r.get("name")): str(r.get("text") or "") for r in rows}
+
+
+def _why_policies_differ(
+    session: Session, database: str, preview: str, schema: str, name: str, kind: str
+) -> Optional[str]:
+    """Why the policies on a copy do not match those on its source, or ``None``."""
+    from .preview_policies import why_held_back
+
+    source = _policies(session, database, schema, name, kind)
+    copy = _policies(session, preview, schema, name, kind)
+    if source != copy:
+        return "its policies are not those of its source"
+    for *_where, policy, _tag, _status, (_signature, _returns, body) in sorted(copy):
+        reason = why_held_back(body)
+        if reason is not None:
+            return f"its policy {policy} {reason}"
+    return None
+
+
+def parity_of(
+    session: Session, database: str, preview: str, schemas: Sequence[str], running: RoleClosure
+) -> Parity:
+    """The :class:`Parity` of ``preview`` against ``database``. A copy matches when
+
+    * ``running``, the role that runs create, owns it and its source, so create can confirm the
+      policies of both;
+    * it carries the policies of its source (``POLICY_REFERENCES``) and no other, on the same
+      columns, with the same signature, return type and body, so a policy attached, changed or
+      removed on the source since the clone does not match;
+    * none of them may answer differently there (:mod:`.preview_policies`), for example from a
+      mapping table that is as old as the clone;
+    * a view has the text its source has now, and does not ask who is reading."""
+    from .preview_policies import query_of_view, why_view_held_back
+
     database_tags = bool(_container_tags(session, database, database, "database"))
     drift = frozenset(
         s
@@ -800,13 +866,27 @@ def parity_of(session: Session, database: str, preview: str, schemas: Sequence[s
         if _container_tags(session, database, f"{database}.{s}", "schema")
         != _container_tags(session, preview, f"{preview}.{s}", "schema")
     )
-    failing = set()
-    for schema, name, kind in _objects(session, preview, schemas):
-        source = _policies(session, database, schema, name, kind)
-        copy = _policies(session, preview, schema, name, kind)
-        if not source <= copy:
-            failing.add((schema, name))
-    return Parity(frozenset(failing), drift, database_tags)
+    objects = _objects(session, preview, schemas)
+    not_ours = [_not_owned(session, d, schemas, running) for d in (database, preview)]
+    texts = {
+        s: (_view_queries(session, database, s), _view_queries(session, preview, s))
+        for s in sorted({s for s, _name, kind in objects if kind in _VIEWS})
+    }
+
+    def why(schema: str, name: str, kind: str) -> Optional[str]:
+        if any(check(schema, name) for check in not_ours):
+            return "create cannot confirm its policies: the running role does not own it and its source"
+        reason = _why_policies_differ(session, database, preview, schema, name, kind)
+        if reason is not None or kind not in _VIEWS:
+            return reason
+        now, then = (t.get(name, "") for t in texts[schema])
+        if query_of_view(now) != query_of_view(then):
+            return "its text is not that of its source"
+        reason = why_view_held_back(then)
+        return None if reason is None else f"its text {reason}"
+
+    failing = {(s, n): reason for s, n, k in objects if (reason := why(s, n, k)) is not None}
+    return Parity(failing, drift, database_tags)
 
 
 def reviewer_grants(
@@ -821,8 +901,8 @@ def reviewer_grants(
     read on the source and no more: USAGE on the preview and on each schema whose source
     database and schema it can use, and SELECT on each table and view of those schemas whose
     source it can read (directly, through a role it holds, a database role, or PUBLIC), read
-    live from ``SHOW GRANTS ON`` the sources. ``parity`` holds back the rest: an object whose
-    copy lacks a policy of its source, the objects of a schema whose tags differ from its
+    live from ``SHOW GRANTS ON`` the sources. ``parity`` holds back the rest, each with its
+    reason: an object whose copy does not match its source, the objects of a schema whose tags differ from its
     source's, every object when the source database carries tags, and every view when any of
     that holds for any object. Nothing at all when the reviewer cannot use the source database."""
 
@@ -841,11 +921,16 @@ def reviewer_grants(
         return out, held_back
     reachable = [s for s in schemas if held(f"SCHEMA {_fqn(database, s)}", ("USAGE", "OWNERSHIP"))]
     if parity.database_tags:
-        held_back.extend(f"{preview}.{s}.{n}" for s, n, _k in _objects(session, preview, reachable))
+        held_back.extend(
+            f"{preview}.{s}.{n} (the source database carries tags of its own)"
+            for s, n, _k in _objects(session, preview, reachable)
+        )
         return out, sorted(set(held_back))
     for schema in [s for s in reachable if s in parity.tag_drift]:
         held_back.extend(
-            f"{preview}.{s}.{n}" for s, n, _k in _objects(session, preview, [schema]) if s == schema
+            f"{preview}.{s}.{n} (the tags of its schema differ from the source's)"
+            for s, n, _k in _objects(session, preview, [schema])
+            if s == schema
         )
         reachable.remove(schema)
     if not reachable:
@@ -868,8 +953,11 @@ def reviewer_grants(
         if kind not in _READABLE:
             held_back.append(f"{shown} ({kind.lower()}: not given SELECT on a preview)")
             continue
-        if (schema, name) in parity.failing or (kind != "TABLE" and parity.views_blocked):
-            held_back.append(shown)
+        if (schema, name) in parity.failing:
+            held_back.append(f"{shown} ({parity.failing[schema, name]})")
+            continue
+        if kind != "TABLE" and parity.views_blocked:
+            held_back.append(f"{shown} (a view, and another object of the preview is held back)")
             continue
         out.append(
             (
@@ -1212,16 +1300,17 @@ def _make_private_all(
 def _grant_reviewers(
     session: Session,
     record: pe.PreviewRecord,
+    running: RoleClosure,
     reviewers: Sequence[RoleClosure],
     progress: _Progress,
 ) -> Tuple[List[Tuple[str, str, str]], List[str]]:
     """``(SELECT grants made, objects held back)``: each reviewer's grants, then a read that
-    the preview carries no grant but those."""
+    the preview carries no grant but those. An object is named once, with its reviewers."""
     granted: List[Tuple[str, str, str]] = []
-    held_back: List[str] = []
+    held_back: Dict[str, List[str]] = {}
     planned: Set[Tuple[str, str, str]] = set()
     parities = {
-        d.preview: parity_of(session, d.source, d.preview, d.schemas)
+        d.preview: parity_of(session, d.source, d.preview, d.schemas, running)
         for d in record.databases
         if reviewers
     }
@@ -1235,7 +1324,8 @@ def _grant_reviewers(
                 reviewer,
                 parities[database.preview],
             )
-            held_back += [f"{name} (for {reviewer.role})" for name in back]
+            for name in back:
+                held_back.setdefault(name, []).append(reviewer.role)
             for statement, name, kind in grants:
                 session.execute(statement)
                 progress.statements.append(statement)
@@ -1257,7 +1347,7 @@ def _grant_reviewers(
                 f"{database.preview} carries a grant create did not make: "
                 + extra[0].revoke().replace("REVOKE", "", 1).strip(),
             )
-    return granted, held_back
+    return granted, [f"{name} (for {', '.join(roles)})" for name, roles in held_back.items()]
 
 
 def _inventory(
@@ -1426,13 +1516,25 @@ def semantic_views_line(record: pe.PreviewRecord) -> List[str]:
     ]
 
 
-def _closing_warnings(held_back: Sequence[str], views: Sequence[str]) -> List[str]:
+#: What the note of an object held back starts with; the object and the reason follow.
+_HELD_BACK = "held back: "
+
+
+def held_back_line(record: pe.PreviewRecord) -> List[str]:
+    """The line, if any, that names what no reviewer got SELECT on, and why."""
+    held = [n[len(_HELD_BACK) :] for n in record.notes if n.startswith(_HELD_BACK)]
+    if not held:
+        return []
+    more = f"; and {len(held) - 5} more" if len(held) > 5 else ""
+    return [
+        "No SELECT on objects of the preview that create cannot confirm to match their source, "
+        "nor on the views of such a preview: "
+        f"{'; '.join(held[:5])}{more}"
+    ]
+
+
+def _closing_warnings(views: Sequence[str]) -> List[str]:
     out: List[str] = []
-    if held_back:
-        out.append(
-            "No SELECT on objects whose copy may lack a policy or tag of its source, nor on the "
-            f"views of such a preview: {', '.join(held_back[:5])}"
-        )
     if views:
         out.append(
             f"{len(views)} views of the preview name a source database in their text, so they "
@@ -1484,7 +1586,9 @@ def create(
     try:
         _make(session, target, options, checked, expires, progress)
         _make_private_all(session, record, checked.reviewers, progress)
-        granted, held_back = _grant_reviewers(session, record, checked.reviewers, progress)
+        granted, held_back = _grant_reviewers(
+            session, record, checked.closure, checked.reviewers, progress
+        )
         calls, views, semantic, missing, warnings = _inventory(
             session, record, target, checked.closure
         )
@@ -1510,9 +1614,9 @@ def create(
         semantic_views_reading_source=tuple(semantic),
         not_cloned=tuple(missing),
         seconds=round(time.monotonic() - started, 2),
-        notes=tuple(f"held back: {name}" for name in held_back),
+        notes=tuple(f"{_HELD_BACK}{name}" for name in held_back),
     ).validate()
-    warnings += _closing_warnings(held_back, views) + semantic_views_line(record)
+    warnings += held_back_line(record) + _closing_warnings(views) + semantic_views_line(record)
     return CreateResult(record, warnings, progress.statements)
 
 
