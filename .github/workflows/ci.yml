@@ -113,6 +113,8 @@ jobs:
       # and would block every PR regardless of its content — a gate that
       # blocks everything gets deleted, not fixed. Catching what a change
       # ADDS is the job; auditing history is a separate, deliberate exercise.
+      # --no-verify: without it the tool asks outside services (AWS, Slack, Stripe and others)
+      # whether a key it finds is real, and drops one they call false.
       - name: Secret scan (detect-secrets on changed files)
         env:
           # Empty on a push build; set on pull_request and, from the queue's base, on a
@@ -143,7 +145,7 @@ jobs:
           # one impossible filename and then scans nothing. Silently scanning
           # nothing is the failure this step exists to prevent.
           # shellcheck disable=SC2086
-          detect-secrets-hook --baseline .secrets.baseline ${CHANGED}
+          detect-secrets-hook --no-verify --baseline .secrets.baseline ${CHANGED}
 
   # ── import-linter — architecture / cycle gate ───────────────────────
   # Runs the declarative contracts under ``[tool.importlinter]`` in

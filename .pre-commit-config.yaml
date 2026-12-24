@@ -4,7 +4,9 @@ repos:
     rev: v1.5.0
     hooks:
       - id: detect-secrets
-        args: ['--baseline', '.secrets.baseline']
+        # --no-verify: without it the hook asks the service a key belongs to whether it is
+        # real, and drops a key the service calls false.
+        args: ['--no-verify', '--baseline', '.secrets.baseline']
         exclude: '\.venv/|\.egg-info/|__pycache__/|\.pytest_cache/'
 
   - repo: https://github.com/psf/black
