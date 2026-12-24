@@ -65,7 +65,7 @@ _PERCENTAGE = re.compile(r"\d+(\.\d+)?", re.ASCII)
 _COLUMN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.\-]*", re.ASCII)
 
 #: ``qos`` keys no version of the export writes, and why.
-_NAME_IS_A_SECRET = "Its output or column name reads as a credential, so no text can name it."
+_UNNAMEABLE = "Its output or column name reads as a credential, so no text can name it."
 
 _QOS_NOT_WRITTEN = {
     "freshnessSLO": (
@@ -133,7 +133,7 @@ def service_levels(
             continue
         title = f"Service levels of the output {output.name}."
         if not written(title):
-            leave_out(left_out, f"{source}/availability", _NAME_IS_A_SECRET)
+            leave_out(left_out, f"{source}/availability", _UNNAMEABLE)
             continue
         declarative[output.key] = {
             "description": {"en": title},
@@ -284,7 +284,7 @@ def _quality_entries(
         parts = [f"Output {output.name}, {what}.", measure, f"Operator {operator}."]
         text = " ".join(part for part in parts if part)
         if not written(text):
-            return [], _NAME_IS_A_SECRET
+            return [], _UNNAMEABLE
         entries.append(
             {
                 "dimension": dimension,
