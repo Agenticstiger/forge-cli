@@ -408,7 +408,9 @@ REGISTRY: Dict[Site, Tuple[str, str]] = {
     **_register(
         NOT_A_CONTRACT,
         "the OpenTofu module the engine emitted (main.tf.json), given its import blocks for "
-        "--adopt-tables and the ignore_changes of what a live table keeps as it is",
+        "--adopt-tables, the ignore_changes of what a live table keeps as it is, and the moved "
+        "and removed blocks of an object with two addresses",
+        *_site("cli/_apply_same_objects.py", "follow"),
         *_site("cli/_apply_table_adoption.py", "write_import_blocks"),
         *_site("cli/_apply_table_hold.py", "hold_still"),
     ),

@@ -1276,40 +1276,59 @@ def init_local_db(project_dir: Path, provider: str, logger: logging.Logger):
         error(logger, "db_init_failed", error=str(e))
 
 
-def run_local_pipeline(project_dir: Path, logger: logging.Logger):
-    """Execute pipeline with local provider"""
+def run_local_pipeline(project_dir: Path, logger: logging.Logger) -> int:
+    """Run ``fluid apply`` on the project with the local provider; return its exit code.
+
+    The arguments come from the CLI's own ``build_parser``: a hand-written list of them
+    lacked every option ``apply`` gained later, so the run crashed and the demo reported
+    success. A typed error is raised on: the CLI prints its cause and its fix, and exits
+    with its code.
+    """
 
     if not RICH_AVAILABLE:
-        return
+        return 0
+
+    from fluid_build._errors import FluidUserError
+
+    from ._common import CLIError
 
     console.print("\n🚀 [bold]Running pipeline locally...[/bold]\n")
-
-    contract_path = project_dir / "contract.fluid.yaml"
-
     try:
-        # Try to use existing apply command
-        from .apply import run as apply_run
-
-        class ApplyArgs:
-            def __init__(self):
-                self.contract = str(contract_path)
-                self.provider = "local"
-                self.env = None
-                self.project = None
-                self.region = None
-                self.yes = True
-                self.dry_run = False
-
-        result = apply_run(ApplyArgs(), logger)
-
-        if result == 0:
-            console.print("\n✅ [green bold]Pipeline executed successfully![/green bold]")
-
+        result = _apply_inside(project_dir, logger)
+    except (CLIError, FluidUserError):
+        _say_how_to_run_it(project_dir, "fluid apply stopped with the error below")
+        raise
     except Exception as e:
-        console.print(literal_error_text(f"⚠️  Could not auto-run pipeline: {e}", "yellow"))
-        console.print("You can run it manually:")
-        console.print(f"  [cyan]$ cd {_cd_target(project_dir)}[/cyan]")
-        console.print("  [cyan]$ fluid apply contract.fluid.yaml --provider local[/cyan]")
+        _say_how_to_run_it(project_dir, str(e))
+        return 1
+    if result:
+        _say_how_to_run_it(project_dir, f"fluid apply exited with {result}")
+        return result
+    console.print("\n✅ [green bold]Pipeline executed successfully![/green bold]")
+    return 0
+
+
+def _apply_inside(project_dir: Path, logger: logging.Logger) -> int:
+    """``fluid apply`` from inside the project, as the next steps tell the user to run it:
+    the contract's SQL reads ``data/*.csv`` from the working directory."""
+    from . import apply, build_parser
+
+    previous = os.getcwd()
+    os.chdir(project_dir)
+    try:
+        args = build_parser().parse_args(
+            ["apply", "contract.fluid.yaml", "--provider", "local", "--yes"]
+        )
+        return int(apply.run(args, logger) or 0)
+    finally:
+        os.chdir(previous)
+
+
+def _say_how_to_run_it(project_dir: Path, reason: str) -> None:
+    console.print(literal_error_text(f"⚠️  Could not auto-run pipeline: {reason}", "yellow"))
+    console.print("You can run it manually:")
+    console.print(f"  [cyan]$ cd {_cd_target(project_dir)}[/cyan]")
+    console.print("  [cyan]$ fluid apply contract.fluid.yaml --provider local[/cyan]")
 
 
 def show_success_message(
@@ -1345,11 +1364,13 @@ def show_success_message(
     if provider == "local":
         output_dir = project_dir / "output"
         if output_dir.exists():
-            csv_files = list(output_dir.glob("*.csv"))
-            if csv_files:
+            results = sorted(
+                path for path in output_dir.iterdir() if path.suffix in (".csv", ".parquet")
+            )
+            if results:
                 console.print("\n[bold]Results:[/bold]")
-                for csv_file in csv_files:
-                    console.print(f"  📊 {csv_file.name}: {csv_file.relative_to(project_dir)}")
+                for result in results:
+                    console.print(f"  📊 {result.name}: {result.relative_to(project_dir)}")
 
         db_file = project_dir / ".fluid" / "db.duckdb"
         if db_file.exists():

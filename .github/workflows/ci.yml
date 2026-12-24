@@ -1242,6 +1242,7 @@ jobs:
             tests/output_ports/test_drivers_duckdb.py \
             tests/output_ports/test_duckdb_logging_gate.py \
             tests/profiler/consumer_queries/test_child.py \
+            tests/profiler/test_batches.py \
             tests/profiler/test_duck_fidelity.py \
             tests/profiler/test_held_reads.py \
             tests/profiler/test_held_measure_equivalence.py \

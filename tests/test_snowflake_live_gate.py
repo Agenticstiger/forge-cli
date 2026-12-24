@@ -1871,9 +1871,11 @@ class TestDiscovery:
         } <= set(files)
 
 
-#: Files that name the live gates without being live tests: the harness and its own tests.
+#: Files that name the live gates without being live tests: the harness and its own tests, and the
+#: guard that knows a live test by its gate, since no CI job runs one.
 _HELPERS = {
     "tests/iac/conftest.py",
+    "tests/test_ci_tofu_tests_run.py",
     "tests/test_snowflake_live_gate.py",
     "tests/iac/test_live_harness.py",
 }

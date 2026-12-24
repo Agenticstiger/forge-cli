@@ -124,6 +124,7 @@ def test_lake_formation_lets_the_job_commit_to_its_dead_letters(contract):
     assert grant["principal"] == f"${{aws_iam_role.{KEY}.arn}}"
     # Appends only: no DELETE, as for the stream's own output.
     assert grant["permissions"] == ["ALTER", "DESCRIBE", "INSERT", "SELECT"]
+    assert grant["permissions_with_grant_option"] == []
     assert grant["table"] == [
         {
             "database_name": f"${{aws_glue_catalog_table.{TABLE_KEY}.database_name}}",

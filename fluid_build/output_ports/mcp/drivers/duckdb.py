@@ -39,6 +39,7 @@ from fluid_build.providers._sql_safety import (
     validate_sql_expression_allowlist,
 )
 
+from .._circuit import engine_work
 from .base import (
     DriverDescriptor,
     EngineDriver,
@@ -159,7 +160,8 @@ class DuckDBDriver(EngineDriver):
         params: Sequence[Any] = (),
         timeout_seconds: Optional[float] = None,
     ) -> QueryResult:
-        connection = self._get_connection()
+        with engine_work():
+            connection = self._get_connection()
         # DuckDB's Python API uses positional params with `?`. Our
         # compiler emits named ``:p_<index>`` placeholders, which the
         # DuckDB driver also accepts via the ``execute(sql, dict)``
@@ -332,7 +334,8 @@ class DuckDBDriver(EngineDriver):
             )
         if driver.expose.get("binding") != target.get("binding"):
             raise UnsupportedBindingError("the expose supplied is not the one this gateway reads")
-        connection = self._get_connection()
+        with engine_work():
+            connection = self._get_connection()
         refused = self._related_refused.get(target_id)
         if refused:
             raise UnsupportedBindingError(refused)

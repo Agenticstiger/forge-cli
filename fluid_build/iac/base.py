@@ -97,6 +97,12 @@ class IacProviderPlugin(Protocol):
       keep them, ``drift`` their names. Every command that plans makes the plan again with
       those entries (``cli/_apply_kept_parameters.py``), and refuses one that still
       removes any.
+    * ``same_objects(plan)`` and ``same_object_types``: what must become of each resource of
+      those types that the state holds at an address the module does not declare
+      (:class:`~fluid_build.iac.same_objects.SameObjects`), so that none is destroyed while
+      another address declares its live object. Every command that plans makes the plan again
+      to follow it (``cli/_apply_same_objects.py``), and refuses one that does not, or where
+      it cannot be decided.
     * ``emit_refusals(contract)``: the :class:`UnsupportedBindingError` s that ``emit``
       would raise for ``contract``, as a list (empty when none), without reaching any
       network or credential. ``fluid plan`` asks for it (through ``emit_module``'s
@@ -138,6 +144,12 @@ class IacProviderPlugin(Protocol):
       does not declare, one line each naming the table and the policy as printed text;
       any line stops the apply unless ``--allow-policy-removal``
       (``cli/_apply_policy_removal.py``). A plugin without it plans as before.
+    * ``plan_unbuilt_columns(plan, contract)``: ``(lines, protected)``, the columns
+      ``contract`` declares that a table does not have and something the saved plan creates
+      reads, one line each naming the table, the column and what reads it, and the tables
+      that exist and that the plan puts a mask or a row filter back on. A line stops the apply,
+      whatever its flags, unless a table is protected by it or a build ran just before
+      (``cli/_apply_new_columns.py``). A plugin without it plans as before.
     * ``explain_plan_failure(output, contract, state)``: an
       :class:`UnsupportedBindingError` naming the fix for a failed ``tofu``
       run, or ``None``.
@@ -221,6 +233,19 @@ class IacProviderPlugin(Protocol):
         rules :meth:`emit` uses, and never list an address :meth:`emit` writes: OpenTofu
         rejects a ``removed`` block for an address still in the configuration. The module
         omits the section when the list is empty.
+        """
+        ...
+
+    def emit_moved(
+        self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
+    ) -> List[Tuple[str, str]]:
+        """Optional. The ``(from, to)`` addresses (``<type>.<name>``) of resources an earlier
+        version of this plugin gave another name, for the module's ``moved`` blocks: a state
+        that holds the first keeps its object under the second.
+
+        A plugin without it renamed none. List a pair only where the first address stood for
+        one resource, and never one :meth:`emit` writes: OpenTofu rejects a move from an
+        address still in the configuration, and two moves to one address.
         """
         ...
 

@@ -265,6 +265,7 @@ class _Audit:
         *,
         table: Any = None,
         cwd: Any = None,
+        offsets: Any = None,
         scales: Any = None,
     ) -> Any:
         if source == "branch":

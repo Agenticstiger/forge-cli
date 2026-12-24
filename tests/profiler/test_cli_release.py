@@ -555,6 +555,8 @@ def _without(argv, flag, count=2):
             "unit_bound_in_rows_mode",
         ),
         (lambda a: [*a, "--bundle", "somewhere"], "profile_request_with_bundle"),
+        (lambda a: _swap(a, "--source", "kafka:shop.orders"), "profile_release_topic"),
+        (lambda a: [*a, "--offsets", "0:0-9"], "profile_release_topic"),
         (lambda a: [*a, "--env", "prod"], "profile_request_with_env"),
         (lambda a: [*a, "--expose", "orders"], "profile_request_with_expose"),
         (lambda a: [*a, "--fractional-bits", "8"], "profile_request_fractional_bits_conflict"),

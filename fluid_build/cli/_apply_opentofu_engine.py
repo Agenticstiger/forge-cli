@@ -81,6 +81,7 @@ from fluid_build.observability.secret_redactor import redact_secret_text
 
 from . import _apply_kept_parameters as _kept_parameters
 from . import _apply_policy_removal as policy_removal
+from . import _apply_same_objects as _same_objects
 from . import _apply_table_adoption as _table_adoption
 from . import _apply_table_hold as _table_hold
 from ._apply_cc_report import current_report
@@ -250,7 +251,9 @@ def _apply_via_opentofu(
             raise _plan_failure(eng.plugin, eng.contract, plan, eng.workdir, eng.env)
         changes = runner.change_summary(plan)
         cprint(f"\n  tofu plan: +{changes['add']} ~{changes['change']} -{changes['remove']}")
-        shown = _shown_for_review(eng, changes, tables=tables)
+        shown = _shown_for_review(
+            eng, changes, tables=tables, removals=runner.planned_removals(plan)
+        )
         # A live Iceberg table the plan would update in place is left as it is, unless
         # --allow-iceberg-update (``_apply_table_hold``), whatever brought it in.
         held = _table_hold.to_hold(args, _table_hold.planned_updates(eng.plugin, eng.module, shown))
@@ -261,9 +264,16 @@ def _apply_via_opentofu(
         plan, changes, shown = _plan_holding_tables(
             eng, logger, held, adoption, plan, changes, shown
         )
+        _same_objects.say_moves(runner.planned_moves(plan))
         _record_planned(eng, changes, dry_run)
         destroyed, updated = _review_plan(
-            eng, args, logger, changes, runner.planned_removals(plan), shown=shown
+            eng,
+            args,
+            logger,
+            changes,
+            runner.planned_removals(plan),
+            shown=shown,
+            after_build=redeclare,
         )
         if dry_run:
             _preview_outside_opentofu(eng, logger, destroyed, changes)
@@ -337,10 +347,16 @@ def _plan_holding_tables(
     live parameters the contract does not write, the plan made again with those attributes
     in that table's ``ignore_changes``: checked to leave the first with no change at all
     (``_apply_table_hold``), and to remove none of the second (``_apply_kept_parameters``).
+    A live object the plan destroys at one address and declares at another is moved or
+    forgotten in the same second plan (``_apply_same_objects``).
     ``shown`` is the plan the run goes on with as ``tofu show -json`` prints it
     (:func:`_shown_for_review`)."""
     kept = _kept_parameters.kept(eng.plugin, _read(shown))
-    if not _table_hold.hold_still(eng.module_path, {**kept, **held}):
+    if _same_objects.may_find(eng.plugin, runner.planned_removals(plan)):
+        _same_objects.readable(_read(shown))
+    pairs = _same_objects.found(eng.plugin, _read(shown))
+    ignores = _table_hold.hold_still(eng.module_path, {**kept, **held})
+    if not _same_objects.follow(eng.module_path, pairs) and not ignores:
         return plan, changes, shown
     again = runner.tofu_plan(eng.workdir, out_file=_WORKDIR_PLAN, env=eng.env)
     if not again.ok:
@@ -348,6 +364,7 @@ def _plan_holding_tables(
     changes = runner.change_summary(again)
     left = ["live Iceberg tables left as they are"] if held else []
     left += ["table parameters the contract does not write kept"] if kept else []
+    left += ["live objects with a new address kept"] if pairs else []
     cprint(
         f"  tofu plan: +{changes['add']} ~{changes['change']} -{changes['remove']} "
         f"(again: {' and '.join(left)})"
@@ -356,8 +373,11 @@ def _plan_holding_tables(
     _table_hold.check_held(shown, held, adopted=adoption.addresses)
     if kept:
         _kept_parameters.check_kept(eng.plugin, shown)
+    if pairs:
+        _same_objects.check(eng.plugin, shown)
     _table_hold.say_held(logger, held)
     _kept_parameters.say_kept(logger, kept)
+    _same_objects.say(logger, pairs)
     return again, changes, shown
 
 
@@ -366,13 +386,24 @@ _UNREAD: Any = object()
 
 
 def _shown_for_review(
-    eng: _Engine, changes: Mapping[str, int], shown: Any = _UNREAD, *, tables: Sequence[Any] = ()
+    eng: _Engine,
+    changes: Mapping[str, int],
+    shown: Any = _UNREAD,
+    *,
+    tables: Sequence[Any] = (),
+    removals: Sequence[Tuple[str, str]] = (),
 ) -> Any:
     """The saved plan as ``tofu show -json`` prints it, read once for the reviews that need
-    it: the tables to adopt, and an in-place update the plugin may hold
-    (``_apply_table_hold.may_hold``). ``shown`` as it is when a review read it already, and
-    :data:`_UNREAD` when none needs it."""
-    if shown is not _UNREAD or not (tables or _table_hold.may_hold(eng.plugin, changes)):
+    it: the tables to adopt, an in-place update the plugin may hold
+    (``_apply_table_hold.may_hold``), and a removal whose live object another address may
+    declare (``_apply_same_objects.may_find``). ``shown`` as it is when a review read it
+    already, and :data:`_UNREAD` when none needs it."""
+    needed = (
+        tables
+        or _table_hold.may_hold(eng.plugin, changes)
+        or _same_objects.may_find(eng.plugin, removals)
+    )
+    if shown is not _UNREAD or not needed:
         return shown
     return runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
 
@@ -694,6 +725,7 @@ def _review_plan(
     enforce: bool = True,
     shown: Any = _UNREAD,
     recorded: Optional[List[str]] = None,
+    after_build: bool = False,
 ) -> Tuple[List[Dict[str, Any]], List[Any]]:
     """What the saved plan in the workdir does beyond its counts, then the data-loss gate.
 
@@ -701,6 +733,7 @@ def _review_plan(
     updates of live Iceberg tables the run may make (``_apply_table_hold.review``;
     ``recorded``: those a saved plan's record names). With ``enforce=False`` (``fluid plan
     --tofu``) the gates only say what the apply will refuse: the flags belong to the apply.
+    ``after_build``: the apply that follows a build (:func:`apply_again_after_build`).
     """
     # Revoking a grant destroys a member resource and loses no data: only the
     # removals of data-bearing resources reach the data-loss gate.
@@ -740,14 +773,48 @@ def _review_plan(
     updated = _table_hold.review(
         eng.plugin, eng.module, shown, args, changes, recorded=recorded, enforce=enforce
     )
+    # Before the gates a flag passes: no flag makes this apply work. What it says instead of
+    # stopping comes once every gate has let the apply on.
+    said = _review_new_columns(eng, changes, shown, enforce=enforce, after_build=after_build)
     if not enforce:
+        if said:
+            cprint_literal(said)
         _say_data_loss_ahead(data_changes, lost_in_place)
         policy_removal.stop_for_policy_removal(args, logger, removed_policies, enforce=False)
         return [], updated
     _enforce_gates(
         args, logger, eng.provider, changes, data_changes, lost_in_place, removed_policies
     )
+    if said:
+        cprint_literal(said)
     return _planned_destroys(eng.plugin, changes, eng.workdir, eng.env), updated
+
+
+def _review_new_columns(
+    eng: _Engine, changes: Mapping[str, int], shown: Any, *, enforce: bool, after_build: bool
+) -> str:
+    """Stop for a declared column its table does not have yet and something the plan creates
+    reads (``_apply_new_columns``), from the plugin's optional ``plan_unbuilt_columns``. Returns
+    what to print when the apply goes on, ``""`` when there is nothing to say. A check that
+    cannot be made never holds an apply back, which may be the one that protects a table a build
+    made again: it is said, and what the apply meets is the cloud's own error."""
+    find = getattr(eng.plugin, "plan_unbuilt_columns", None)
+    if not callable(find) or not int(changes.get("add", 0)):
+        return ""
+    if shown is _UNREAD:
+        shown = runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
+    cannot = "so a declared column its table does not have yet cannot be ruled out"
+    if shown is None:
+        return f"  the saved plan could not be read back, {cannot}"
+    try:
+        lines, protected = find(shown, eng.contract)
+    except Exception as exc:  # noqa: BLE001 - the check is not the apply: said, never a stop
+        return f"  the plan's new columns could not be checked ({type(exc).__name__}), {cannot}"
+    if not lines:
+        return ""
+    from . import _apply_new_columns
+
+    return _apply_new_columns.review(lines, protected, enforce=enforce, after_build=after_build)
 
 
 def _enforce_gates(
@@ -966,6 +1033,7 @@ def _plan_with_opentofu(
         eng.plugin, eng.module, tables, shown, logger, held=held, owners=found.owners
     )
     plan, changes, shown = _plan_holding_tables(eng, logger, held, adoption, plan, changes, shown)
+    _same_objects.say_moves(runner.planned_moves(plan))
     _, updated = _review_plan(
         eng, args, logger, changes, runner.planned_removals(plan), enforce=False, shown=shown
     )
@@ -1372,6 +1440,9 @@ def _apply_bound_plan(
     recorded = _table_hold.say_bound(args, record, logger)
     _record_planned(eng, changes, dry_run)
     removals = runner.saved_plan_removals(shown)
+    if _same_objects.may_find(eng.plugin, removals):
+        _same_objects.check(eng.plugin, shown)
+    _same_objects.say_moves(_same_objects.moves_in(shown))
     destroyed, updated = _review_plan(
         eng, args, logger, changes, removals, shown=shown, recorded=recorded
     )

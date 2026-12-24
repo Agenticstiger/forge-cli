@@ -1913,6 +1913,72 @@ def test_a_twin_added_to_the_contract_later_is_refused_in_a_run_that_does_not_na
     _refused_as_twins(caught.value)
 
 
+_TOPIC_BINDINGS = [
+    {"platform": "kafka", "location": {"topic": "gym.dues", "host": "broker.example.com:9093"}},
+    {"platform": "confluent", "location": {"topic": "gym.dues", "schema": "club"}},
+    {"platform": "aws", "location": {"topic": "gym.dues", "path": "dues/"}},
+]
+
+
+@pytest.mark.parametrize("alone", [EXPOSE, "dues_two"])
+@pytest.mark.parametrize("binding", _TOPIC_BINDINGS, ids=lambda each: each["platform"])
+def test_a_topic_a_run_reads_is_the_topic_a_binding_names_on_any_brokers(
+    tmp_path, no_reading, binding, alone
+):
+    built = _with_twin(_suppress)
+    at = 1 if alone == EXPOSE else 0  # the binding of the one this run does not read
+    built["exposes"][at]["binding"] = binding
+    with pytest.raises(ProfileError) as caught:
+        _profile_alone(built, alone, "kafka:gym.dues", tmp_path)
+    _refuses_one_source_two_ways(caught.value)
+
+
+@pytest.mark.parametrize(
+    "binding, topic",
+    [
+        ({"platform": "kafka", "format": "kafka_topic", "location": {}}, "dues_two"),
+        ({"platform": "confluent", "format": "kafka_topic", "location": {}}, "dues_two"),
+        ({"platform": "confluent", "location": {"table": "gym.dues"}}, "gym.dues"),
+        (
+            {"platform": "gcp", "format": "kafka_topic", "location": {"topic": "gym.dues"}},
+            "gym.dues",
+        ),
+    ],
+)
+def test_a_topic_is_named_as_forge_names_the_one_it_creates(tmp_path, no_reading, binding, topic):
+    built = _with_twin(_suppress)
+    built["exposes"][1]["binding"] = binding
+    with pytest.raises(ProfileError) as caught:
+        _profile_alone(built, EXPOSE, f"kafka:{topic}", tmp_path)
+    _refuses_one_source_two_ways(caught.value)
+
+
+def test_a_broker_address_in_a_binding_is_no_topic():
+    ours, theirs = (("kafka://b.example.com:9092", table) for table in ("dues", "visits"))
+    assert perturbed._identity(*ours, None) != perturbed._identity(*theirs, None)
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        {"platform": "kafka", "location": {"topic": "gym.visits"}},
+        {"platform": "kafka", "location": {"topic": "Gym.dues"}},  # a topic's case counts
+        {"platform": "gcp", "location": {"project": "p", "topic": "gym.dues"}},  # Pub/Sub's
+        {"platform": "kafka", "format": "kafka_topic", "location": {}},
+    ],
+)
+def test_another_topic_is_another_source(binding):
+    built = _with_twin(_suppress)
+    built["exposes"][1]["binding"] = binding
+    perturbed.prepare(
+        built,
+        [EXPOSE],
+        {EXPOSE: ("club",)},
+        {EXPOSE: frozenset({"amount"})},
+        sources={EXPOSE: ("kafka:gym.dues", None)},
+    )
+
+
 def test_twins_of_one_binding_are_refused_by_validate_alone():
     from fluid_build.cli.validate import _perturbation_twin_check
     from fluid_build.schema_manager import ValidationResult

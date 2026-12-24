@@ -580,7 +580,11 @@ def _identity(where: str, table: Optional[str], cwd: Optional[Path]) -> Hashable
     port (the engine's default if none), database and table (as the engine folds it, in the
     engine's default schema if it names none); the user and the password name no other source.
     A host spelled another way (``localhost`` and ``127.0.0.1``) is not known to be the same.
+    A Kafka topic is its name, on any brokers.
     """
+    topic = source_reader.topic_of(where)
+    if topic is not None:
+        return ("topic", topic)
     scheme = source_reader._scheme(where)
     named = (table or "").lower()
     stored = names.object_identity(where)
@@ -635,17 +639,44 @@ def _binding_identities(expose: Mapping[str, Any], cwd: Optional[Path]) -> List[
     binding = expose.get("binding")
     location = binding.get("location") if isinstance(binding, Mapping) else None
     platform = binding.get("platform") if isinstance(binding, Mapping) else None
+    topic = _bound_topic(expose)
+    found: List[Hashable] = [] if topic is None else [("topic", topic)]
     where, table = _binding_source(expose)
     if where is not None:
-        found = [_identity(where, table, cwd)]
+        found.append(_identity(where, table, cwd))
         if isinstance(location, str):
             found.extend(names.text_table_identities(where, platform))
         return found
-    found = names.table_identities(location, platform)
-    if found:
-        return found
+    tables = names.table_identities(location, platform)
+    if tables:
+        return [*found, *tables]
     named = location if location is not None else binding
-    return [("binding", _canonical_text(named))]
+    return [*found, ("binding", _canonical_text(named))]
+
+
+def _bound_topic(expose: Mapping[str, Any]) -> Optional[str]:
+    """The Kafka topic a binding names, as a run names one: without its brokers.
+
+    ``format: kafka_topic`` is Kafka's on any platform; without it, a Google Cloud topic is
+    Pub/Sub's. A Kafka topic with no name of its own is named by its expose, and a Confluent one
+    by its table first, as forge names each (:mod:`fluid_build.iac.kafka_topics`,
+    :mod:`fluid_build.iac.providers.confluent`).
+    """
+    from fluid_build.iac.provider_match import is_cloud
+
+    binding = expose.get("binding")
+    if not isinstance(binding, Mapping):
+        return None
+    location = binding.get("location")
+    location = location if isinstance(location, Mapping) else {}
+    confluent = is_cloud(binding, "confluent")
+    kafka = confluent or str(binding.get("format") or "").strip().lower() == "kafka_topic"
+    topic = location.get("topic")
+    if not kafka and names.is_google(binding.get("platform")):
+        return None
+    if not topic and kafka:
+        topic = (location.get("table") if confluent else None) or expose.get("exposeId")
+    return str(topic) if topic and isinstance(topic, (str, int)) else None
 
 
 def _canonical_text(node: Any) -> str:

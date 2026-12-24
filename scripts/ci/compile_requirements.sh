@@ -82,7 +82,7 @@ for target in "${targets[@]}"; do
       uv pip compile pyproject.toml requirements/ci-constraints.in \
         --extra dev --extra local --extra test-emulators --extra test-emulators-heavy \
         --extra privacy --extra audit --extra profile --extra postgres --extra aws --extra gcp \
-        --extra snowflake --extra databricks --extra litellm --extra mcp --extra lineage \
+        --extra snowflake --extra databricks --extra litellm --extra mcp --extra lineage --extra kafka \
         --override requirements/ci-constraints.overrides \
         --universal \
         --python-version 3.10 \

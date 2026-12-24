@@ -18,6 +18,7 @@ from fluid_build.iac import get_iac_plugin
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.module import build_module
 from fluid_build.iac.providers import aws_identity, aws_ingest
+from fluid_build.iac.providers.aws_lf_addresses import LakeFormationNames
 from fluid_build.spark import names, runner_source
 from fluid_build.spark.compiler import CONTRACT_SQL_ALLOWLIST_ENV
 from fluid_build.spark.policy import SparkPolicyError
@@ -918,9 +919,10 @@ def test_a_location_a_spark_job_writes_is_registered_with_a_role_that_can_write(
 
 def test_the_job_role_may_commit_to_the_table_through_lake_formation(contract):
     resources, _ = emit(_with_lake_formation(contract))
-    grant = resources["aws_lakeformation_permissions"][
-        "commerce_orders_stream_lf_spark_writer_order_lines_0"
-    ]
+    name = LakeFormationNames("commerce_orders_stream").name(
+        "grant", "commerce", "order_lines", f"${{aws_iam_role.{KEY}.arn}}"
+    )
+    grant = resources["aws_lakeformation_permissions"][name]
     assert grant["principal"] == f"${{aws_iam_role.{KEY}.arn}}"
     # A stream appends: no DELETE, and no DATA_LOCATION_ACCESS (the table exists).
     assert grant["permissions"] == ["ALTER", "DESCRIBE", "INSERT", "SELECT"]
@@ -950,7 +952,7 @@ def test_emr_on_ec2_gets_no_grant_for_a_role_forge_does_not_know(contract):
     params.update(runtime="emr-ec2", clusterId="j-1ABCDEF")
     del params["applicationId"]
     resources, _ = emit(_with_lake_formation(contract))
-    assert not any("spark_writer" in k for k in resources.get("aws_lakeformation_permissions", {}))
+    assert not resources.get("aws_lakeformation_permissions")
 
 
 @pytest.mark.integration

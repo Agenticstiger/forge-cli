@@ -43,8 +43,8 @@ on:
   pull_request:
     paths:
       - "fluid_build/iac/**"
-      - "fluid_build/cli/_apply_opentofu_engine.py"
-      - "fluid_build/cli/_apply_kept_parameters.py"
+      # Every module of the apply: a list of single files missed three of them.
+      - "fluid_build/cli/_apply_*.py"
       - "fluid_build/cli/_diff_state.py"
       - "fluid_build/cli/diff.py"
       - "fluid_build/build_runners/dbt/**"
@@ -128,8 +128,9 @@ jobs:
           cache: pip
 
       # Unit tests run the real `tofu validate` too when the binary is on PATH
-      # (test_iac_runner.py, test_iac_aws_iceberg_catalog.py), so the whole
-      # job runs per version, not only the step below.
+      # (test_iac_aws_iceberg_catalog.py, test_iac_module_key_escape.py), so the
+      # whole job runs per version, not only the step below. A file that needs tofu and
+      # is not marked unit belongs in a lane: tests/test_ci_tofu_tests_run.py says so.
       - name: Install OpenTofu
         uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4  # v2.0.2
         with:
@@ -273,6 +274,17 @@ jobs:
             junit: lf-tags-moto.xml
             require: |
               LF tags moto=tests/iac/test_iac_lakeformation_tags_moto.py
+          # Lake Formation addresses that name their database: whether a state of an
+          # earlier release keeps each live grant, when the old address stood for one
+          # table, for two, or is in the state beside the new one, depends on how
+          # `moved` and `removed` blocks meet the state, so only a real plan and apply
+          # prove that nothing is destroyed and that the next plan is empty.
+          - name: "Lake Formation addresses moved (tofu vs moto, creds-free)"
+            tests: tests/iac/test_iac_lakeformation_keys_moto.py
+            pytest-args: "-p no:randomly"
+            junit: lf-keys-moto.xml
+            require: |
+              LF keys moto=tests/iac/test_iac_lakeformation_keys_moto.py
           # The default state key names the provider, and the first apply
           # after the upgrade moves the old key's state with `tofu init
           # -migrate-state`. Only a real apply, move and plan prove the plan
@@ -366,6 +378,60 @@ jobs:
               Databricks examples fake tier=tests/iac/test_iac_databricks_examples_fake_e2e.py
               Databricks names fake tier=tests/iac/test_iac_databricks_names_fake_e2e.py
               Databricks environment state fake tier=tests/iac/test_iac_databricks_env_state_fake_e2e.py
+          # The same stand-in, in a second lane so neither is the longest one: Unity
+          # Catalog comments and tags, data quality monitors, owner alerts, a DuckDB build
+          # that lands bronze into the table the apply made, and a DuckDB connection in a
+          # workspace whose providers OpenTofu linked from a shared cache.
+          - name: "Databricks metadata, quality, alerts, landing (tofu vs a Unity Catalog stand-in, creds-free)"
+            tests: >-
+              tests/iac/test_iac_databricks_metadata_fake_e2e.py
+              tests/iac/test_iac_databricks_quality_fake_e2e.py
+              tests/iac/test_iac_databricks_alerts_fake_e2e.py
+              tests/iac/test_iac_databricks_landing_fake_e2e.py
+              tests/iac/test_iac_data_dir_duckdb_fake_e2e.py
+            pytest-args: "-p no:randomly"
+            junit: databricks-fake-governance.xml
+            extras: "dev,test-emulators,databricks"
+            require: |
+              Databricks metadata fake tier=tests/iac/test_iac_databricks_metadata_fake_e2e.py
+              Databricks quality fake tier=tests/iac/test_iac_databricks_quality_fake_e2e.py
+              Databricks alerts fake tier=tests/iac/test_iac_databricks_alerts_fake_e2e.py
+              Databricks landing fake tier=tests/iac/test_iac_databricks_landing_fake_e2e.py
+              DuckDB in an OpenTofu workspace=tests/iac/test_iac_data_dir_duckdb_fake_e2e.py
+          # The AWS emitter's first proof: a contract's module through a real init, plan,
+          # apply and destroy, and the same through the engine behind `fluid apply`, its
+          # data-loss gate and dry run included.
+          - name: "AWS module and apply engine (tofu vs moto, creds-free)"
+            tests: tests/iac/test_iac_moto_e2e.py tests/iac/test_iac_aws_apply_engine_moto.py
+            pytest-args: "-p no:randomly"
+            junit: aws-apply-moto.xml
+            require: |
+              AWS module moto=tests/iac/test_iac_moto_e2e.py
+              AWS apply engine moto=tests/iac/test_iac_aws_apply_engine_moto.py
+          # What only the binary decides without any cloud: the runner's init and validate of
+          # an emitted module, whether the providers' own schemas accept the AWS and
+          # Snowflake modules (semantic views and the repository's examples included), where
+          # OpenTofu keeps its data under a shared provider cache, and what it reads in the
+          # Snowflake region check (the HCL escaping, the RE2 pattern and the digests).
+          - name: "runner, module validation, data directory and Snowflake region check (tofu, creds-free)"
+            tests: >-
+              tests/iac/test_iac_runner.py
+              tests/iac/test_iac_aws_validate.py
+              tests/iac/test_iac_snowflake_validate.py
+              tests/iac/test_snowflake_semantics_validate.py
+              tests/iac/test_iac_tofu_data_dir_real.py
+              tests/iac/test_snowflake_region_tofu.py
+              tests/iac/test_snowflake_region_digest_tofu.py
+            pytest-args: "-p no:randomly"
+            junit: tofu-runner-region.xml
+            require: |
+              tofu runner=tests/iac/test_iac_runner.py
+              AWS modules=tests/iac/test_iac_aws_validate.py
+              Snowflake modules=tests/iac/test_iac_snowflake_validate.py
+              Snowflake semantic views=tests/iac/test_snowflake_semantics_validate.py
+              tofu data directory=tests/iac/test_iac_tofu_data_dir_real.py
+              Snowflake region check=tests/iac/test_snowflake_region_tofu.py
+              Snowflake region digests=tests/iac/test_snowflake_region_digest_tofu.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 

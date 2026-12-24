@@ -20,6 +20,8 @@ from typing import Any, Optional
 
 from rich.markup import escape as _escape_markup
 
+from fluid_build._errors import FluidUserError
+from fluid_build.cli._common import CLIError
 from fluid_build.cli._logging import error, info
 from fluid_build.cli.artifact_envelope import dump_json_with_envelope
 from fluid_build.cli.artifact_paths import workspace_init_receipt_path
@@ -167,7 +169,9 @@ def demo_mode(args, logger: logging.Logger) -> int:
 
         # Run pipeline if not --no-run
         if not args.no_run and args.provider == "local":
-            _init.run_local_pipeline(project_dir, logger)
+            failed = _init.run_local_pipeline(project_dir, logger)
+            if failed:
+                return failed  # no "ready" panel over a pipeline that did not run
 
         # NOTE: CI/CD scaffolding intentionally removed from this path.
         # Users who want Jenkinsfile / GitHub Actions / GitLab CI / Cloud
@@ -180,6 +184,8 @@ def demo_mode(args, logger: logging.Logger) -> int:
 
         return 0
 
+    except (CLIError, FluidUserError):
+        raise  # the CLI prints the cause and the fix, and exits with the error's code
     except Exception as e:
         error(logger, "demo_failed", error=str(e))
         if _init.RICH_AVAILABLE:
