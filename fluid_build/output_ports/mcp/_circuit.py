@@ -88,6 +88,11 @@ class _CircuitBreaker:
             self._failures.pop()
 
 
+class EngineBusy(RuntimeError):
+    """The engine works, and has no connection free for this call. Its message goes to the
+    caller as it is, so it names nothing of the binding. Never counts towards the breaker."""
+
+
 #: Set on an error that is the engine's whatever its class (:func:`engine_work`).
 _ENGINES_OWN = "_fluid_engines_own"
 
@@ -174,9 +179,10 @@ def is_engine_failure(exc: BaseException) -> bool:
 
     Every client of a gateway shares the breaker, so an error one caller can cause alone
     does not count: a refused input, a missing identity, a row filter that cannot be
-    applied, an error of the gateway itself. What counts is an error of the engine's own
-    work (:func:`engine_work`), a timeout included, and, while the values or the statement of
-    a caller run (``query``, ``query_sql``), a lost connection or a failed service.
+    applied, an engine that is busy with other calls, an error of the gateway itself. What
+    counts is an error of the engine's own work (:func:`engine_work`), a timeout included, and,
+    while the values or the statement of a caller run (``query``, ``query_sql``), a lost
+    connection or a failed service.
     """
     from .query_compiler import RowFilterUnavailable
 
@@ -185,4 +191,6 @@ def is_engine_failure(exc: BaseException) -> bool:
         if exc.__cause__ is None:
             return False
         exc = exc.__cause__
+    if isinstance(exc, EngineBusy):
+        return False
     return hasattr(exc, _ENGINES_OWN) or _connection_lost(exc)

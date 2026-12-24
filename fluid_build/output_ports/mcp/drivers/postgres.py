@@ -40,7 +40,6 @@ import contextlib
 import logging
 import os
 import re
-import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
@@ -48,8 +47,9 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 from fluid_build.providers._sql_safety import validate_ident
 from fluid_build.util.network import DEFAULT_CONNECT_TIMEOUT
 
-from .._circuit import engine_work
+from .._circuit import EngineBusy
 from ..query_compiler import declares_row_filters
+from ._postgres_connections import Connections
 from .base import (
     DriverDescriptor,
     EngineDriver,
@@ -138,11 +138,9 @@ class PostgresDriver(EngineDriver):
         self._schema = validate_ident(schema)
         self._table = validate_ident(str(table))
         self._fully_qualified = f'"{self._schema}"."{self._table}"'
-        self._connection = None  # lazy
-        # One request at a time on the shared connection: psycopg nests a transaction begun
-        # inside another and fails both when they do not end in the reverse order. It also
-        # guards ``_connection``, so a closed one is replaced once.
-        self._request = threading.Lock()
+        # One request at a time on a connection: psycopg nests a transaction begun inside
+        # another and fails both when they do not end in the reverse order.
+        self._connections = Connections(lambda: self._get_connection())
 
     # ------------------------------------------------------------------
     # EngineDriver surface
@@ -180,8 +178,8 @@ class PostgresDriver(EngineDriver):
         # filter) is doubled before the bind markers are written in.
         rendered = _PARAM_REWRITE.sub(r"%(p_\1)s", sql.replace("%", "%%") if bound else sql)
         guard_against_injection_markers(rendered, dialect="postgres")
-        # Each request is a read-only transaction of its own, rolled back at the end. The
-        # connection is shared by every caller and runs in autocommit, where neither its
+        # Each request is a read-only transaction of its own, rolled back at the end. A
+        # connection goes from caller to caller and runs in autocommit, where neither its
         # read-only flag nor a SET LOCAL lasts past one statement. Inside the transaction
         # both hold, and a session setting the statement changes is undone with it, so no
         # caller's statement runs under state another caller left on the connection.
@@ -210,9 +208,11 @@ class PostgresDriver(EngineDriver):
     def health_check(self) -> Dict[str, Any]:
         started = time.monotonic()
         try:
-            with self._request, self._get_connection().cursor() as cursor:
+            with self._connections.lend() as connection, connection.cursor() as cursor:
                 cursor.execute("SELECT 1")
                 cursor.fetchall()
+        except EngineBusy as busy:
+            return {"status": "degraded", "detail": str(busy), "engine": "postgres"}
         except Exception as exc:  # noqa: BLE001
             return {
                 "status": "unavailable",
@@ -227,14 +227,8 @@ class PostgresDriver(EngineDriver):
         }
 
     def close(self) -> None:
-        """Close the underlying connection. Idempotent."""
-        if self._connection is not None:
-            try:
-                self._connection.close()
-            except Exception as exc:  # noqa: BLE001
-                if self.logger is not None:
-                    self.logger.debug("postgres_close_failed: %s", exc)
-            self._connection = None
+        """Close every connection. Idempotent."""
+        self._connections.close()
 
     # ------------------------------------------------------------------
     # Internals
@@ -259,8 +253,8 @@ class PostgresDriver(EngineDriver):
         if sslmode and "sslmode" not in opts:
             opts["sslmode"] = sslmode
         if "PGCONNECT_TIMEOUT" not in os.environ:
-            # Requests connect one after another. At psycopg's own 130 seconds a host that
-            # answers nothing would never fail often enough to open the breaker.
+            # At psycopg's own 130 seconds a host that answers nothing would hold every
+            # call for two minutes before the breaker opens.
             opts.setdefault("connect_timeout", DEFAULT_CONNECT_TIMEOUT)
         # Drop any None values — psycopg complains about them.
         return {k: v for k, v in opts.items() if v is not None}
@@ -282,19 +276,16 @@ class PostgresDriver(EngineDriver):
 
     @contextlib.contextmanager
     def _one_request(self) -> Iterator[Any]:
-        """A cursor in a transaction of its own, with the connection held for this request."""
-        with self._request:
-            with engine_work():
-                connection = self._get_connection()
-            with connection.transaction(force_rollback=True), connection.cursor() as cursor:
-                yield cursor
+        """A cursor in a transaction of its own, with a connection held for this request."""
+        with (
+            self._connections.lend() as connection,
+            connection.transaction(force_rollback=True),
+            connection.cursor() as cursor,
+        ):
+            yield cursor
 
-    def _get_connection(self):
-        """The open connection, made anew when the last one was lost: psycopg closes a
-        connection the server dropped, and never opens it again. Called under ``_request``."""
-        if self._connection is not None and not self._connection.closed:
-            return self._connection
-        self._connection = None
+    def _get_connection(self) -> Any:
+        """A new connection, checked before its first request."""
         try:
             import psycopg  # type: ignore[import-not-found]
         except ImportError as exc:  # pragma: no cover - depends on optional dep
@@ -315,12 +306,11 @@ class PostgresDriver(EngineDriver):
             connection.autocommit = True
             self._check_the_role(connection)
         except BaseException:
-            # Kept only once the role check has passed: a check that failed for any
-            # reason (a timeout, a refused role) runs again on the next request.
+            # Lent only once the role check has passed: every connection is checked, and
+            # one whose check failed for any reason (a timeout, a refused role) is not used.
             with contextlib.suppress(Exception):
                 connection.close()
             raise
-        self._connection = connection
         return connection
 
     def _exposes_read_over_this_connection(self) -> List[Mapping[str, Any]]:

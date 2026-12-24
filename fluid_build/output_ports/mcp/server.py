@@ -158,6 +158,7 @@ from ._circuit import (  # noqa: E402,F401
     DEFAULT_CIRCUIT_COOLDOWN_SECONDS,
     DEFAULT_CIRCUIT_THRESHOLD,
     DEFAULT_CIRCUIT_WINDOW_SECONDS,
+    EngineBusy,
     _CircuitBreaker,
     is_engine_failure,
 )
@@ -287,6 +288,7 @@ class SessionState:
                     # ``sample`` / ``query`` tools returned its contents.
                     readable_paths=self.policy.readable_paths,
                 )
+                self.driver.statement_timeout_seconds = self.query_timeout_seconds
             return self.driver
 
     def close_driver(self) -> None:
@@ -1203,7 +1205,9 @@ class OutputPortMcpServer:
                     "output_port_circuit_tripped: cooling down for %.1fs",
                     self.state._circuit.cooldown_seconds,
                 )
-            is_validation_error = isinstance(exc, QueryValidationError)
+            # The same for a busy engine: the message names nothing, and
+            # says to try again.
+            message_is_the_callers = isinstance(exc, (QueryValidationError, EngineBusy))
             full_message = _annotate_engine_error(exc, expose=self.state.expose)
             self.state.logger.warning(
                 "output_port_tool_error",
@@ -1243,7 +1247,7 @@ class OutputPortMcpServer:
                     "tool": name,
                     "message": (
                         str(exc)
-                        if is_validation_error
+                        if message_is_the_callers
                         else (
                             f"Tool {name!r} failed; see server audit trail for the "
                             "full annotated error."

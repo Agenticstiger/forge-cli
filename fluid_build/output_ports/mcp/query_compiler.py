@@ -207,7 +207,8 @@ _SQLGLOT_DIALECTS = {
 
 # Words an engine does not read as a column when they stand bare, where sqlglot has no list
 # for it (:func:`_reserved_words`). PostgreSQL 17, appendix C.1: "reserved", and "reserved
-# (can be function or type)"; its CI job compares them with the server's own list.
+# (can be function or type)", less an option of VACUUM and COPY; its CI job compares them with
+# the server's own list.
 _POSTGRES_RESERVED = frozenset(
     "all analyse analyze and any array as asc asymmetric authorization binary both case cast "
     "check collate collation column concurrently constraint create cross current_catalog "

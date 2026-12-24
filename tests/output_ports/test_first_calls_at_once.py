@@ -113,6 +113,7 @@ def test_first_calls_on_a_gateway_build_one_driver(
 
     assert answers == [({"loan_id": 1, "branch": "north"},)] * _CALLS
     assert len(built) == 1
+    assert built[0].statement_timeout_seconds == state.query_timeout_seconds == 60.0
     state.close_driver()
 
 
