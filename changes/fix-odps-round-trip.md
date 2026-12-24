@@ -7,7 +7,9 @@
   recorded. What the product document states and somebody edited since wins over the record.
   Where the ODCS contracts of two ports disagree, the first port in the document wins. A
   warning names what is left out in either case. As before, a build comes back without
-  its SQL, connection and credentials, which an export never publishes.
+  its SQL, connection and credentials, which an export never publishes. A document written
+  by somebody else can hold more, so `fluid odps import` and `fluid odcs import` now name on
+  stderr the builds and the other blocks that `fluid apply` would run.
 - **A Bitol ODPS v1.1.0 document comes back from an import and an export as it was.**
   `deprecated`, `context`, `synonyms` and the `id` of an input or output port were lost.
   (`vendor` on a custom property of the `description` still needs ODCS v3.2.0.) An
