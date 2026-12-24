@@ -872,6 +872,23 @@ def _assemble_extensions(logical: LogicalDraft) -> Dict[str, Any]:
     )
 
 
+#: The most characters a tag value holds on Snowflake and on Databricks, where a label becomes a
+#: tag and a longer one is refused.
+_MAX_LABEL_VALUE = 256
+
+
+def _joined(names: List[str]) -> str:
+    """``names`` as one label value: with commas between them, or as many whole names as a tag
+    value holds "and N more". The model file has them all, under ``source_summary``."""
+    value = ",".join(names)
+    kept = len(names)
+    while len(value) > _MAX_LABEL_VALUE:
+        kept -= 1
+        more = f"{len(names) - kept} more"
+        value = f"{','.join(names[:kept])} and {more}" if kept else more
+    return value
+
+
 def build_contract_from_logical(
     logical: LogicalDraft,
     *,
@@ -885,10 +902,9 @@ def build_contract_from_logical(
     function promotes it into the emitted contract:
 
     * ``dominant_owner`` → ``metadata.owner.team``
-    * ``dominant_domain`` → ``metadata.domain`` and top-level
-      ``domain``
-    * ``lineage_upstream`` → ``metadata.lineage.upstream[]``
-    * ``classifications`` → ``metadata.classifications[]``
+    * ``dominant_domain`` → top-level ``domain``
+    * ``lineage_upstream`` → ``labels.catalogLineageUpstream``
+    * ``classifications`` → ``labels.catalogClassifications``
     * ``sensitivity_tags`` → labels (Fluid 0.7.x doesn't have a
       first-class ``agentPolicy.sensitiveData`` block; the labels
       hint surfaces the signal until the schema lands the field)
@@ -932,20 +948,22 @@ def build_contract_from_logical(
         "layer": "Logical",
         "owner": {"team": owner_team},
     }
-    if summary.get("dominant_domain"):
-        metadata["domain"] = summary["dominant_domain"]
-    lineage_upstream = summary.get("lineage_upstream") or []
-    if lineage_upstream:
-        metadata["lineage"] = {"upstream": [{"fqn": fqn} for fqn in lineage_upstream]}
     labels: Dict[str, Any] = {
         "dataModelingTechnique": logical.technique,
         "modelSidecar": f"{slug}.fluid.yaml.model.json",
     }
+    lineage_upstream = summary.get("lineage_upstream") or []
+    if lineage_upstream:
+        # The schema's ``lineage.upstream`` names data products and their exposes,
+        # which a catalog's table names are not. A label holds the first of many: the
+        # whole list is ``source_summary.lineage_upstream`` in the model file beside the
+        # contract, the one ``labels.modelSidecar`` names.
+        labels["catalogLineageUpstream"] = _joined(lineage_upstream)
     classifications = summary.get("classifications") or []
     if classifications:
         # Labels are string-valued; comma-join to keep the value
         # stable for downstream string-matching consumers.
-        labels["catalogClassifications"] = ",".join(classifications)
+        labels["catalogClassifications"] = _joined(classifications)
     creating_roles = summary.get("creating_roles") or []
     if creating_roles:
         # Audit-only info — surfaces the system roles that created
@@ -953,7 +971,7 @@ def build_contract_from_logical(
         # a contract reviewer can tell "this owner was inferred
         # from a privilege artefact, not a real team tag." Pairs
         # with the ``catalogOwnerSource`` label below.
-        labels["catalogCreatingRoles"] = ",".join(creating_roles)
+        labels["catalogCreatingRoles"] = _joined(creating_roles)
     owner_source = summary.get("dominant_owner_source")
     if owner_source:
         # ``tag`` = catalog tag like ``team:analytics``; that's the
@@ -969,7 +987,7 @@ def build_contract_from_logical(
         # tag list as a comma-separated string. When the schema
         # adds a first-class ``agentPolicy.sensitiveData`` block,
         # we'll promote this to the typed shape.
-        labels["sensitivityTags"] = ",".join(sensitivity_tags)
+        labels["sensitivityTags"] = _joined(sensitivity_tags)
     if summary.get("source_catalog_name"):
         labels["sourceCatalog"] = summary["source_catalog_name"]
     quality_score = summary.get("data_quality_score_min")
@@ -978,10 +996,10 @@ def build_contract_from_logical(
     freshness_set = summary.get("freshness_sla_set") or []
     if len(freshness_set) == 1:
         # When every table reports the same SLA, promote it cleanly.
-        # Mixed SLAs land in metadata for the operator to triage.
+        # Mixed SLAs get a label of their own for the operator to triage.
         labels["freshnessSla"] = freshness_set[0]
     elif len(freshness_set) > 1:
-        metadata["freshnessSlaSet"] = list(freshness_set)
+        labels["freshnessSlaSet"] = _joined(freshness_set)
 
     # Item 7 — emit per-claim provenance into the contract so
     # downstream tools (catalog publishers, governance dashboards,

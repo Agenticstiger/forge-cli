@@ -171,10 +171,8 @@ class TestStandardsDispatch:
         contract is ready to translate without information loss."""
         complete_contract = {
             "description": "Customer orders product",
-            "metadata": {
-                "domain": "commerce",
-                "owner": {"team": "data-eng"},
-            },
+            "domain": "commerce",
+            "metadata": {"owner": {"team": "data-eng"}},
             "exposes": [{"name": "orders"}],
         }
         report = ConformanceAgent().run(
@@ -191,7 +189,7 @@ class TestStandardsDispatch:
         know the field is required."""
         contract_missing_owner = {
             "description": "Customer orders product",
-            "metadata": {"domain": "commerce"},
+            "domain": "commerce",
             "exposes": [{"name": "orders"}],
         }
         report = ConformanceAgent().run(

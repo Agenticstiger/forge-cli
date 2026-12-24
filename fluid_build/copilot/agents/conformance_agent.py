@@ -68,7 +68,7 @@ SUPPORTED_STANDARDS = (
 * ``odcs_translation_readiness`` / ``dcs_translation_readiness``
   are NOT full ODCS / DCS validators — they check whether the
   Fluid contract carries the fields a future ODCS / DCS exporter
-  would need (description, metadata.domain, metadata.owner.team,
+  would need (description, domain, metadata.owner.team,
   ≥1 exposes[]). Naming makes the limited scope explicit so a
   caller doesn't mistake a clean translation-readiness pass for
   full ODCS / DCS conformance.
@@ -328,7 +328,7 @@ class ConformanceAgent:
         ``fluid export odcs`` call doesn't lose information. That
         check is small, deterministic, and useful right now:
 
-        * ``metadata.domain`` — required for ODCS ``dataProduct``.
+        * ``domain``: required for ODCS ``dataProduct``.
         * ``metadata.owner.team`` — required for ODCS ``team``.
         * ``description`` — required at top level.
         * At least one entry in ``exposes[]`` — ODCS demands ≥ 1
@@ -523,7 +523,7 @@ def _lint_translation_readiness(
     Validates four invariants that BOTH standards require:
 
     1. ``description`` is present at top level.
-    2. ``metadata.domain`` is set.
+    2. ``domain`` is set.
     3. ``metadata.owner.team`` is set.
     4. ``exposes`` has at least one entry.
 
@@ -564,16 +564,16 @@ def _lint_translation_readiness(
                 field="description",
             )
         )
-    if not metadata.get("domain"):
+    if not contract.get("domain"):
         findings.append(
             ValidationFinding(
                 message=(
                     f"{standard_name} translation readiness: "
-                    "'metadata.domain' is empty or missing — required by "
+                    "'domain' is empty or missing, and it is required by "
                     f"{standard_name}. See {doc_url}."
                 ),
                 severity="warning",
-                field="metadata.domain",
+                field="domain",
             )
         )
     if not owner.get("team"):

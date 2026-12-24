@@ -35,7 +35,7 @@ Three review surfaces in v1:
 2. ``review_contract`` — checks the Fluid contract after the
    BuilderAgent emits it. Heuristics:
    * ``exposes[]`` MUST be non-empty.
-   * ``metadata.domain`` SHOULD be set (warning, not error).
+   * ``domain`` SHOULD be set (warning, not error).
    * Each expose SHOULD have a description.
 3. ``review_transform`` — checks the ``TransformPlan.builds[]``
    after the TransformationAgent emits it. Heuristics:
@@ -306,18 +306,17 @@ class CriticAgent:
                 )
             )
 
-        metadata = contract.get("metadata") or {}
-        if not metadata.get("domain"):
+        if not contract.get("domain"):
             findings.append(
                 CriticFinding(
                     stage="builder",
                     severity="warning",
                     message=(
-                        "Contract is missing 'metadata.domain'. Downstream "
+                        "Contract is missing 'domain'. Downstream "
                         "tools (catalog publishers, governance dashboards) "
                         "use this for routing and ownership attribution."
                     ),
-                    target="metadata.domain",
+                    target="domain",
                 )
             )
 
