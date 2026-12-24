@@ -1330,28 +1330,30 @@ def test_explain_runs_schedule_sync_only_for_a_contract_with_something_to_schedu
     work: Path, fake: FakeRun, capsys: pytest.CaptureFixture[str]
 ) -> None:
     argv = ["--explain", "--stage", "1-4,11", "--schedule-sync", "--scheduler", "airflow"]
+    argv += ["--scheduler-destination", "/opt/airflow/dags"]
 
     def stage_11() -> List[str]:
         lines = capsys.readouterr().out.splitlines()
         return next(line for line in lines if "11 schedule-sync" in line).split()
 
     assert ship_run(argv) == 0
-    assert stage_11()[2] == "skip"  # no orchestration.engine and no scheduled build
+    # No orchestration.engine and no scheduled build: DAGs deployed before are retired.
+    assert "--nothing-scheduled" in stage_11()
     (work / "contract.fluid.yaml").write_text(
         HELLO.read_text() + "\norchestration:\n  engine: airflow\n"
     )
     assert ship_run(argv) == 0
-    assert stage_11()[2] == "run"
+    assert "--dags-dir" in stage_11()
 
 
 @pytest.mark.parametrize(
     "trigger, expected",
     [
-        ({"type": "manual"}, "skip"),
-        ({"type": "event"}, "skip"),
-        ({"type": "timetable"}, "skip"),
-        ({"type": "continuous"}, "skip"),
-        ({"type": "schedule", "schedule": "0 3 * * *"}, "run"),
+        ({"type": "manual"}, "--nothing-scheduled"),
+        ({"type": "event"}, "--nothing-scheduled"),
+        ({"type": "timetable"}, "--nothing-scheduled"),
+        ({"type": "continuous"}, "--nothing-scheduled"),
+        ({"type": "schedule", "schedule": "0 3 * * *"}, "--dags-dir"),
     ],
     ids=["manual", "event", "timetable", "continuous", "cron"],
 )
@@ -1364,7 +1366,8 @@ def test_explain_plans_schedule_sync_as_stage_3_will_leave_it(
 ) -> None:
     """A contract that names an engine but whose only builds nothing schedules (a person, an
     event or the platform starts them) gets no DAG: ``generate schedule`` writes none and stage 3
-    removes the empty folder, so stage 11 has nothing to mirror and is skipped."""
+    removes the empty folder, so stage 11 has nothing to mirror. It retires the DAGs of an
+    earlier run instead."""
     import yaml
 
     contract = yaml.safe_load(HELLO.read_text())
@@ -1373,10 +1376,11 @@ def test_explain_plans_schedule_sync_as_stage_3_will_leave_it(
     (work / "contract.fluid.yaml").write_text(yaml.safe_dump(contract, sort_keys=False))
 
     argv = ["--explain", "--stage", "1-4,11", "--schedule-sync", "--scheduler", "airflow"]
+    argv += ["--scheduler-destination", "/opt/airflow/dags"]
     assert ship_run(argv) == 0
     lines = capsys.readouterr().out.splitlines()
     stage_11 = next(line for line in lines if "11 schedule-sync" in line).split()
-    assert stage_11[2] == expected
+    assert stage_11[2] == "run" and expected in stage_11
 
 
 def test_explain_plans_schedule_sync_for_hand_declared_tasks_whatever_the_trigger(

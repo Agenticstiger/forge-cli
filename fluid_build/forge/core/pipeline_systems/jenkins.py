@@ -870,8 +870,8 @@ stage('10 - publish') {{
     }}
 }}
 
-// Stage 11: syncs the generated DAGs to SCHEDULER; skipped without one, or
-// without DAGs in dist/artifacts/schedule/.
+// Stage 11: syncs the generated DAGs to SCHEDULER, or retires those of an earlier
+// run when the product schedules nothing now; skipped without a SCHEDULER.
 stage('11 - schedule sync') {{
     {when(11).strip()}
     steps {{

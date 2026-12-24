@@ -660,19 +660,11 @@ def schedules_expected(opts: ShipOptions) -> bool:
     an event or its own platform, and stage 3 removes the empty folder, so stage 11 has
     nothing to mirror. Hand-declared ``orchestration.tasks`` always get a DAG. Only
     ``--explain`` asks; a run looks."""
-    from fluid_build.forge.core.artifact_fanout import (
-        FanoutError,
-        _load_schedule_contract,
-        _orchestration_engine,
-        _schedule_skip_reason,
-    )
+    from fluid_build.forge.core.artifact_fanout import _orchestration_engine, _schedule_skip_reason
     from fluid_build.schedulers.airflow import fluid_apply
 
+    contract = _schedule_contract(opts)
     with _quiet_probe():
-        try:
-            contract = _load_schedule_contract(Path(opts.contract), opts.env, logging.getLogger())
-        except FanoutError:  # a contract stage 3 cannot load fails stage 3 itself
-            return False
         if contract is None or _schedule_skip_reason(contract) is not None:
             return False
         if fluid_apply.has_explicit_tasks(contract):
@@ -684,6 +676,57 @@ def schedules_expected(opts: ShipOptions) -> bool:
             fluid_apply.runs_only_outside_schedulers(contract, keepalive=keepalive)
             or fluid_apply.nothing_to_schedule(contract, keepalive=keepalive)
         )
+
+
+def _schedule_contract(opts: ShipOptions) -> Optional[Dict[str, Any]]:
+    """The contract as stage 3 reads it for the schedule, ``None`` when it cannot be loaded:
+    stage 3 fails on that itself."""
+    from fluid_build.forge.core.artifact_fanout import FanoutError, _load_schedule_contract
+
+    with _quiet_probe():
+        try:
+            return _load_schedule_contract(Path(opts.contract), opts.env, logging.getLogger())
+        except FanoutError:
+            return None
+
+
+def _unscheduled_product(opts: ShipOptions, ws: Workspace) -> Optional[Tuple[str, str]]:
+    """The id of a product that stage 3 found nothing to schedule for, and the
+    ``--delete-scope`` for the DAGs an earlier run deployed: ``product`` retires them.
+    ``orchestration.engine: none`` takes the schedule out of forge's hands, so they stay
+    (``none``), and are named where the folder is a local one. ``None`` when nothing is certain
+    (stage 3 did not run, or not for the schedule)."""
+    from fluid_build.cli.schedule_sync import _AIRFLOW_SCHEDULERS, _SCOPE_NAME_RE
+    from fluid_build.forge.core.artifact_fanout import _orchestration_engine
+    from fluid_build.schedulers.airflow.fluid_apply import schedule_scope_for
+
+    asked = opts.generate_artifacts and emits(opts, "schedule")
+    stage_3_ran = asked and ws.has_dir(ARTIFACTS_DIR)
+    if not stage_3_ran or opts.scheduler not in _AIRFLOW_SCHEDULERS:
+        return None
+    contract = _schedule_contract(opts)
+    if contract is None or schedules_expected(opts):
+        return None
+    product = str(contract.get("id") or "")
+    scope = schedule_scope_for(product, opts.env or None)
+    if not product or not _SCOPE_NAME_RE.fullmatch(scope):
+        return None  # no such folder was ever written
+    if _orchestration_engine(contract) != "none":
+        return product, "product"
+    return (product, "none") if _syncs_to_a_folder(opts) else None
+
+
+def _syncs_to_a_folder(opts: ShipOptions) -> bool:
+    """Whether ``SCHEDULER_DESTINATION`` is a folder here, as schedule-sync itself reads it."""
+    from fluid_build.cli._common import CLIError
+    from fluid_build.cli.schedule_sync import _validate_destination
+
+    if opts.scheduler != "airflow" or not opts.scheduler_destination:
+        return False
+    try:
+        return _validate_destination(opts.scheduler_destination, opts.scheduler)[0] == "file"
+    except CLIError:
+        return False
 
 
 def _effective_build_id(opts: ShipOptions) -> str:
@@ -897,25 +940,35 @@ def _schedule_sync(a: StageAction, o: ShipOptions, ws: Workspace) -> None:
     reason = _skip_after_dry_run(o, "there is no applied product to schedule")
     if reason:
         a.skip_reason = reason
-    elif not o.scheduler:
+        return
+    if not o.scheduler:
         a.skip_reason = "SCHEDULER is blank: no scheduler to sync to"
         a.unsupported = True
-    elif not ws.dir_has_entries(SCHEDULE_DIR):
+        return
+    dags = ws.dir_has_entries(SCHEDULE_DIR)
+    unscheduled = None if dags else _unscheduled_product(o, ws)
+    if unscheduled and o.scheduler == "airflow" and not o.scheduler_destination:
+        a.unsupported = True
+        a.skip_reason = (
+            "the contract has nothing to schedule, and SCHEDULER_DESTINATION is blank: no folder "
+            "to look for the DAGs of an earlier run in"
+        )
+    elif not dags and unscheduled is None:
         a.unsupported = True
         a.skip_reason = (
             f"no {SCHEDULE_DIR}/ DAGs to sync (stage 3 not run, or the contract declares "
             "no orchestration.engine and no scheduled build)"
         )
     else:
+        product, delete_scope = unscheduled or ("", "product")
         argv = [
             "schedule-sync",
             "--scheduler",
             o.scheduler,
-            "--dags-dir",
-            SCHEDULE_DIR + "/",
+            *(["--dags-dir", SCHEDULE_DIR + "/"] if dags else ["--nothing-scheduled", product]),
             *_env_args(o),
             "--delete-scope",
-            "product",
+            delete_scope,
             "--report",
             SCHEDULE_SYNC_REPORT,
         ]
