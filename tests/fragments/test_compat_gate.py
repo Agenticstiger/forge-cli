@@ -733,6 +733,21 @@ def _provider_actions_unscheduled(*actions: Tuple[str, str]) -> Tuple[_Registere
 
 
 _REGISTERED_DIFFERENCES: Dict[Tuple[str, str, str], Tuple[_Registered, ...]] = {
+    # ── ODPS v4.1: a contract in ``lifecycle.state: active`` is production, not draft (3) ──
+    **{
+        (name, "odps41", "odps-v4.1.json"): (
+            _Registered(
+                "the ODPS export takes the status from lifecycle.state",
+                '"status": "draft",',
+                '"status": "production",',
+            ),
+        )
+        for name in (
+            "examples/policy-examples/customer-profiles-contract.yaml",
+            "templates/customer-360/contract.fluid.yaml",
+            "templates/first-dag/contract.fluid.yaml",
+        )
+    },
     # ── an example whose work stands in provider actions, which nothing schedules (1) ──
     (
         "examples/0.7.1/provider-actions-workflow.yaml",
@@ -994,6 +1009,137 @@ def _odps41_without_moved_parts(text: Optional[str]) -> Optional[str]:
     return json.dumps(doc, indent=2, sort_keys=True)
 
 
+# What the ODPS v4.1 export changed on purpose since the official-schema move, set aside one by
+# one and nothing wider: it writes no ``created`` or ``updated`` date the contract does not state
+# (v0.24.0 wrote the day of the export), it takes the status from ``lifecycle.state``
+# (registered below), and it names on stderr what it left out of the document and each required
+# value it wrote as a default. v0.24.0's output is rewritten by exactly these, then compared
+# byte for byte.
+_ODPS41_NO_DATE = "the ODPS export writes no date the contract does not state"
+_ODPS41_SAYS = "the ODPS export names on stderr what it left out and what it wrote as a default"
+_ODPS41_STATUS = "the ODPS export takes the status from lifecycle.state"
+_ODPS41_NAME = "Open Data Product Specification v4.1"
+_ODPS41_DATE_LINES = tuple(f'        "{key}": "<DATE>",\n' for key in ("created", "updated"))
+#: The contracts that state ``lifecycle.state: active``: ``production``, no default status.
+_ODPS41_STATES_ITS_STATUS = frozenset(
+    {
+        "examples/policy-examples/customer-profiles-contract.yaml",
+        "templates/customer-360/contract.fluid.yaml",
+        "templates/first-dag/contract.fluid.yaml",
+    }
+)
+_ODPS41_DEFAULTS = {"visibility": "private", "status": "draft", "type": "dataset"}
+_SCHEDULE = "A schedule says when a build is planned. It is not a service level."
+_NO_THRESHOLD = (
+    "It states no threshold, and only completeness and uniqueness ask for all rows without one."
+)
+_A_LIMIT = (
+    "Its threshold is a limit on values, not a share of rows, and accuracy in the specification "
+    "compares data with its source."
+)
+_NO_DIMENSION = "No data quality dimension of the specification states a rule of this type."
+_SQL_RULES = "SQL expression rules have no data quality dimension."
+#: What the export names as left out, per contract. A contract not here names nothing.
+_ODPS41_LEFT_OUT: Dict[str, Tuple[Tuple[str, str], ...]] = {
+    "examples/aws-glue-data-lake/contract-database.fluid.yaml": (
+        ("/exposes/0/contract/quality", _SQL_RULES),
+    ),
+    "examples/aws-glue-data-lake/contract-iceberg.fluid.yaml": (
+        ("/exposes/0/contract/quality", _SQL_RULES),
+    ),
+    "examples/aws-iceberg-lakehouse/contract.fluid.yaml": (
+        ("/exposes/0/contract/quality", _SQL_RULES),
+    ),
+    "examples/aws-medallion-lake/contract.fluid.yaml": (
+        ("/exposes/1/contract/quality", _SQL_RULES),
+    ),
+    "examples/aws-s3-glue-athena/contract.fluid.yaml": (
+        ("/exposes/0/contract/quality", _SQL_RULES),
+    ),
+    "examples/customer360/contract.fluid.yaml": (("/builds/0/execution/trigger", _SCHEDULE),),
+    "examples/policy-examples/contract-with-violations.yaml": (
+        ("/exposes/0/contract/dq/rules/0", _NO_DIMENSION),
+    ),
+    "examples/policy-examples/customer-profiles-contract.yaml": (
+        ("/exposes/0/contract/dq/rules/0", _NO_DIMENSION),
+        ("/exposes/0/contract/dq/rules/3", _NO_DIMENSION),
+    ),
+    "examples/snowflake/billing_history/contract.fluid.yaml": (
+        ("/builds/0/execution/trigger", _SCHEDULE),
+    ),
+    "examples/source-aligned-postgres-duckdb/contract.fluid.yaml": (
+        ("/builds/0/execution/trigger", _SCHEDULE),
+    ),
+    "templates/csv-basics/contract.fluid.yaml": (
+        ("/exposes/0/contract/dq/rules/1", _NO_THRESHOLD),
+        ("/exposes/0/contract/dq/rules/2", _A_LIMIT),
+    ),
+    "templates/customer-360/contract.fluid.yaml": (
+        ("/exposes/0/contract/dq/rules/1", _NO_THRESHOLD),
+        ("/exposes/0/contract/dq/rules/2", _NO_THRESHOLD),
+        ("/exposes/0/contract/dq/rules/3", _A_LIMIT),
+        ("/exposes/0/contract/dq/rules/4", _A_LIMIT),
+    ),
+    "templates/data-quality-validation/contract.fluid.yaml": (
+        ("/exposes/0/contract/dq/rules/2", _NO_THRESHOLD),
+        ("/exposes/0/contract/dq/rules/4", _A_LIMIT),
+    ),
+    "templates/external-sql-files/contract.fluid.yaml": (
+        ("/exposes/0/contract/dq/rules/0", _A_LIMIT),
+    ),
+    "templates/first-dag/contract.fluid.yaml": (
+        ("/builds/0/execution/trigger", _SCHEDULE),
+        ("/exposes/2/contract/dq/rules/0", _A_LIMIT),
+    ),
+    "templates/incremental-processing/contract.fluid.yaml": (
+        ("/builds/0/execution/trigger", _SCHEDULE),
+    ),
+    "templates/multi-source/contract.fluid.yaml": (
+        ("/exposes/0/contract/dq/rules/0", _A_LIMIT),
+        ("/exposes/0/contract/dq/rules/1", _NO_THRESHOLD),
+        ("/exposes/0/contract/dq/rules/2", _A_LIMIT),
+    ),
+    "templates/pipeline-orchestration/contract.fluid.yaml": (
+        ("/builds/0/execution/trigger", _SCHEDULE),
+    ),
+    "templates/testing-your-contract/contract.fluid.yaml": (
+        ("/exposes/0/contract/dq/rules/0", _A_LIMIT),
+    ),
+}
+
+
+def _odps41_said(name: str) -> str:
+    """What the checkout's ODPS v4.1 export of ``name`` says on stderr after what v0.24.0 said."""
+    lines: List[str] = []
+    left_out = _ODPS41_LEFT_OUT.get(name, ())
+    if left_out:
+        lines.append(f"⚠ Left out of the {_ODPS41_NAME} document ({len(left_out)}):")
+        lines += [f"  - {source}: {why}" for source, why in left_out]
+    fields = [
+        field
+        for field in _ODPS41_DEFAULTS
+        if field != "status" or name not in _ODPS41_STATES_ITS_STATUS
+    ]
+    lines.append(f"⚠ Written as a default in the {_ODPS41_NAME} document ({len(fields)}):")
+    lines += [
+        f"  - {field}: {_ODPS41_DEFAULTS[field]}. "
+        "The specification requires it and the contract does not state it."
+        for field in fields
+    ]
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _odps41_without_made_up_dates(text: Optional[str]) -> Tuple[Optional[str], List[str]]:
+    """v0.24.0's ``odps-v4.1.json`` without the two dates of the day it ran."""
+    problems: List[str] = []
+    for line in _ODPS41_DATE_LINES:
+        if (text or "").count(line) != 1:
+            problems.append(f"expected one {line.strip()!r} in v0.24.0's odps-v4.1.json")
+        else:
+            text = (text or "").replace(line, "")
+    return text, problems
+
+
 # The parts of an ODCS export the change to native fields moved on purpose. In
 # ``fluidExtras`` each build keeps only the keys ``providers/_export_safety.py`` allow-lists
 # (no connection, SQL or credentials), and a column's ``sensitivity`` and ``labels``, an
@@ -1156,6 +1302,8 @@ def mismatches(
         if key in ("stdout", "stderr") and name:
             a, problems = _apply_registered(a, (name, command, key))
             found += [f"{job}: {p}" for p in problems]
+        if key == "stderr" and command == "odps41" and name:
+            a += _odps41_said(name)
         if key == "stderr" and stderr_in_any_order:
             a, b = "\n".join(sorted(a.splitlines())), "\n".join(sorted(b.splitlines()))
         if a != b:
@@ -1170,6 +1318,9 @@ def mismatches(
         if filename == "odps-v4.1.json":
             old_file = _masked(diff.old, _odps41_without_moved_parts, directory, filename)
             new_file = _masked(diff.new, _odps41_without_moved_parts, directory, filename)
+        if filename == "odps-v4.1.json":
+            old_file, problems = _odps41_without_made_up_dates(old_file)
+            found += [f"{job}: {p}" for p in problems]
         if name:
             old_file, problems = _apply_registered(old_file, (name, command, filename))
             found += [f"{job}: {p}" for p in problems]
@@ -1630,6 +1781,21 @@ _INTENTIONAL_CHANGES: Dict[str, Tuple[str, str, str]] = {
         r"names the `providerActions` it does not schedule",
         "tests/schedulers/test_schedules_lose_no_task.py",
         r"^test_provider_actions_nothing_schedules_are_refused_by_name",
+    ),
+    "the ODPS export writes no date the contract does not state": (
+        r"no `created` or `updated` date|`details.created` and `details.updated`",
+        "tests/providers/test_opds_export_honest_values.py",
+        r"^test_a_date_the_contract_does_not_state_is_not_written",
+    ),
+    "the ODPS export names on stderr what it left out and what it wrote as a default": (
+        r"names on stderr",
+        "tests/providers/test_opds_export_honest_values.py",
+        r"^test_the_export_names_the_defaults_on_stderr",
+    ),
+    "the ODPS export takes the status from lifecycle.state": (
+        r"`lifecycle\.state`",
+        "tests/providers/test_opds_export_honest_values.py",
+        r"^test_the_status_comes_from_the_lifecycle_state",
     ),
     "fluid docs reads a contract whole, and the output changes": (
         r"fluid docs|`docs`",
