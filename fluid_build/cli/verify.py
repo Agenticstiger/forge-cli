@@ -405,17 +405,24 @@ def _bundle_env_matches(contract_path: str, env: Optional[str]) -> None:
         ) from None
 
 
-def _contract_bundle_digest(contract_path: str, env: Optional[str]) -> str:
+def _contract_bundle_digest(
+    contract_path: str, env: Optional[str], *, with_policy: bool = True
+) -> str:
     """The bundle digest of ``contract_path`` under ``env``: what ``fluid ship --env`` seals as
     the release's ``identity["bundle"]["manifest_digest"]``. Rebuilt with the functions
     ``fluid bundle --format tgz`` uses (the composed contract, its dbt projects, the bundle's
     merkle root), into a scratch directory that is removed.
+
+    With ``with_policy=False``, the digest of the bundle without its compute policy, as a release
+    sealed before bundles carried one has it; ``""`` when there is no policy to leave out.
 
     Raises:
         ValueError: the contract cannot be bundled.
     """
     import tempfile
 
+    from fluid_build import compute_snapshot
+    from fluid_build._contract_loader import _normalize_singular_build_key
     from fluid_build.cli import bundle
     from fluid_build.forge.core.bundle import build_bundle_tgz
 
@@ -430,7 +437,7 @@ def _contract_bundle_digest(contract_path: str, env: Optional[str]) -> str:
 
         _bundle_env_matches(contract_path, env)
         try:
-            return read_bundle_digest(path)
+            return read_bundle_digest(path) if with_policy else ""
         except Exception as exc:  # noqa: BLE001 - an unreadable bundle is a refusal
             raise ValueError(f"{type(exc).__name__}: {exc}") from None
     try:
@@ -438,6 +445,13 @@ def _contract_bundle_digest(contract_path: str, env: Optional[str]) -> str:
         packed = bundle._dbt_projects(compiled, path)
         if packed is None:
             raise ValueError("its dbt projects cannot be packed")
+        policy, _warnings = compute_snapshot.take(
+            _normalize_singular_build_key(compiled), path, env
+        )
+        if not with_policy:
+            if policy is None:
+                return ""
+            policy = None
         with tempfile.TemporaryDirectory(prefix="fluid-verify-") as scratch:
             return str(
                 build_bundle_tgz(
@@ -445,6 +459,7 @@ def _contract_bundle_digest(contract_path: str, env: Optional[str]) -> str:
                     Path(scratch) / "bundle.tgz",
                     contract_id=bundle.bundle_contract_id(compiled),
                     dbt_projects=packed[0],
+                    compute_policy=policy,
                 )
             )
     except ValueError:
@@ -481,13 +496,23 @@ def _release_block(args: argparse.Namespace, contract_id: Any) -> Optional[Dict[
         ) from None
     try:
         block = _release_receipt.report_release_block(
-            source, str(contract_id), environment=env or None, contract_digest=digest
+            source,
+            str(contract_id),
+            environment=env or None,
+            contract_digest=digest,
+            without_policy=lambda: _contract_bundle_digest(args.contract, env, with_policy=False),
         )
     except _release_receipt.ReceiptError as exc:
         raise CLIError(exc.exit_code, "verify_release_refused", {"message": str(exc)}) from None
     # a report on one expose is no check of the release: receipt record fails it
     block["expose"] = getattr(args, "expose_id", None)
     cprint(f"Release: {block['identity_digest']} ({block['environment']})", markup=False)
+    if block["contract_digest"] != digest:
+        cprint(
+            "Release: its bundle carries no compute policy, so the contract was compared "
+            "without fluid.compute.yaml.",
+            markup=False,
+        )
     return block
 
 

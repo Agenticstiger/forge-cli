@@ -21,11 +21,16 @@ import fluid_build.cli as cli_mod
 from fluid_build import compute_policy as cp
 from fluid_build import compute_snapshot
 from fluid_build.cli import _apply_release_archive as arc
+from fluid_build.cli import verify
 from fluid_build.cli._common import CLIError
+from fluid_build.cli.bundle import bundle_contract_id, materialize_contract
 from fluid_build.cli.bundle import run as bundle_run
 from fluid_build.cli.plan import run as plan_run
 from fluid_build.cli.validate import run as validate_run
+from fluid_build.cli.validate import validate_loaded_contract
 from fluid_build.forge.core.bundle import COMPUTE_POLICY_MEMBER, build_bundle_tgz, write_tgz
+from fluid_build.forge.core.plan_digest import read_bundle_digest
+from tests.cli.test_verify_release_binding import _args, _release
 
 pytestmark = pytest.mark.unit
 
@@ -339,3 +344,78 @@ def test_doctor_on_a_bundle_checks_against_the_snapshot(
     cli_mod.main(["doctor", "--contract", "out.tgz", "--json"])
     report = json.loads(capsys.readouterr().out)
     assert cp.POLICY_FILENAME not in json.dumps(report["capabilities"])
+
+
+def test_verify_rebuilds_the_same_bundle_digest(tmp_path: Path) -> None:
+    """``fluid verify --release`` compares the contract's bundle digest with the sealed one."""
+    _write(tmp_path, _contract(computeClass="transform-small"))
+    assert _bundle() == 0
+    sealed = read_bundle_digest(Path("out.tgz"))
+    assert verify._contract_bundle_digest("contract.fluid.yaml", None) == sealed
+
+
+def test_the_loaded_contract_of_a_bundle_is_checked_against_the_snapshot(tmp_path: Path) -> None:
+    """The door a catalog publish takes."""
+    contract = _contract(computeClass="transform-small")
+    _write(tmp_path, contract)
+    assert _bundle() == 0
+    (tmp_path / cp.POLICY_FILENAME).unlink()
+    result = validate_loaded_contract(contract, contract_path="out.tgz", plugins=False)
+    assert [m for m in result.errors if cp.POLICY_FILENAME in m] == []
+
+
+def _released_contract() -> Dict[str, Any]:
+    """The product the sealed release is of."""
+    return {**_contract(computeClass="transform-small"), "id": "acme.orders"}
+
+
+def _sealed_without_a_policy(env: str = "dev") -> str:
+    """The digest a release sealed before bundles carried a policy."""
+    compiled, _ = materialize_contract(Path("contract.fluid.yaml"), env, LOG)
+    return build_bundle_tgz(
+        compiled, Path("old.tgz"), contract_id=bundle_contract_id(compiled), dbt_projects={}
+    )
+
+
+def _verify_block(tmp_path: Path, digest: str) -> Dict[str, Any]:
+    release = tmp_path / "rel-dev"
+    if not release.exists():
+        release = _release(tmp_path, "dev", digest)
+    args = _args(Path("contract.fluid.yaml"), "dev", release, tmp_path / "report.json")
+    return verify._release_block(args, "acme.orders")
+
+
+def test_verify_passes_a_release_whose_bundle_carries_no_policy(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(tmp_path, _released_contract())
+    sealed = _sealed_without_a_policy()
+    block = _verify_block(tmp_path, sealed)
+    assert block["contract_digest"] == sealed
+    assert "carries no compute policy" in capsys.readouterr().out
+
+
+def test_verify_refuses_a_changed_contract_against_a_release_without_a_policy(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path, _released_contract())
+    sealed = _sealed_without_a_policy()
+    changed = _released_contract()
+    changed["name"] = "Loans, renamed"
+    _write(tmp_path, changed)
+    with pytest.raises(CLIError) as caught:
+        _verify_block(tmp_path, sealed)
+    assert "was sealed from" in str(caught.value.context["message"])
+
+
+def test_verify_refuses_a_policy_edited_after_sealing(tmp_path: Path) -> None:
+    _write(tmp_path, _released_contract())
+    assert _bundle("--env", "dev") == 0
+    sealed = read_bundle_digest(Path("out.tgz"))
+    assert _verify_block(tmp_path, sealed)["contract_digest"] == sealed
+    (tmp_path / cp.POLICY_FILENAME).write_text(_POLICY.replace("DEV_XS", "BIG_XL"))
+    with pytest.raises(CLIError) as caught:
+        _verify_block(tmp_path, sealed)
+    message = str(caught.value.context["message"])
+    assert cp.POLICY_FILENAME in message
+    assert verify._contract_bundle_digest("contract.fluid.yaml", "dev") in message

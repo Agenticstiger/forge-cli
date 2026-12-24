@@ -626,6 +626,7 @@ def report_release_block(
     environment: Optional[str],
     contract_digest: str,
     clients: Optional[ClientFactory] = None,
+    without_policy: Optional[Callable[[], str]] = None,
 ) -> Dict[str, Any]:
     """The ``release`` block ``fluid verify --release SRC --out R`` writes into its report: the
     release it checked, verified first, so ``receipt record`` can tie the report to it.
@@ -633,7 +634,9 @@ def report_release_block(
     ``environment`` and ``contract_digest`` are what verify used: its ``--env`` and the bundle
     digest of the contract it loaded (what ``fluid ship --env`` seals as the release's
     ``identity["bundle"]["manifest_digest"]``). They are recorded, and refused unless the release
-    was sealed from them.
+    was sealed from them. ``without_policy`` gives the digest of the contract's bundle without
+    its compute policy, for a release sealed before bundles carried one: asked only on a
+    mismatch, and ``""`` or an error leaves it a mismatch.
 
     Follows SLSA's verification summary (v1): the policy applied, here the contract, is named
     with a digest of its exact version, and a verification is of one resource in one environment
@@ -667,10 +670,18 @@ def report_release_block(
             f"{clean(checked.environment, 40)}",
             UNDECIDED,
         )
+    if contract_digest != checked.bundle_digest and without_policy is not None:
+        try:
+            unpacked = without_policy()
+        except Exception:  # noqa: BLE001 - a digest that cannot be computed matches nothing
+            unpacked = ""
+        if unpacked and unpacked == checked.bundle_digest:
+            contract_digest = unpacked
     if checked.bundle_digest is None or contract_digest != checked.bundle_digest:
         raise ReceiptError(
             f"the contract is {clean(contract_digest, 80)} for --env {clean(environment, 40)}; "
-            f"{checked.source} was sealed from {clean(checked.bundle_digest, 80) or 'no bundle'}",
+            f"{checked.source} was sealed from {clean(checked.bundle_digest, 80) or 'no bundle'}"
+            " (a change to fluid.compute.yaml counts too)",
             UNDECIDED,
         )
     return {

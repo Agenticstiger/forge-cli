@@ -25,6 +25,9 @@
   from everywhere. In a git repository it has to be inside that repository. With no repository (a
   container image, an unpacked archive) the workspace file has to name its root, for example
   `ref_root: .`. It is never read at the filesystem root, a home or a temp folder.
+- `fluid verify --release` with a contract file compares its compute policy too, so a change to
+  `fluid.compute.yaml` after sealing is a mismatch. A release whose bundle carries no policy is
+  compared without it, and verify says so.
 - With a policy file, build and apply a bundle with the same release: an older one refuses a bundle
   that holds the file.
 - A Snowflake contract beside a policy file that is invalid, too large, not a plain file or a link

@@ -4397,14 +4397,24 @@ def validate_loaded_contract(
     manager = manager or _self.FluidSchemaManager()
     version = manager.detect_version(loaded)
     path, env = _rule_source(contract_path, env)
+    bundle = _bundle_given(contract_path)
     with _beside(path) as names:
         result = manager.validate_contract(
             loaded, schema_version=version, offline_only=offline_only
         )
-        _run_rules_into(result, loaded, version, log, plugins, path, env)
+        _run_rules_into(result, loaded, version, log, plugins, path, env, bundle)
     if not path:
         _add_unread_workspace(result, loaded, names)
     return result
+
+
+def _bundle_given(contract_path: Optional[str]) -> Optional[str]:
+    """``contract_path`` when it is a bundle, whole: its compute classes are judged by it."""
+    from fluid_build._contract_loader import _is_bundle_path
+
+    if contract_path and _is_bundle_path(contract_path):
+        return str(Path(contract_path).resolve())
+    return None
 
 
 def _beside(path: Optional[str]) -> ContextManager[List[str]]:
@@ -4532,11 +4542,12 @@ def _run_rules_into(
     plugins: bool,
     path: Optional[str] = None,
     env: Any = None,
+    compute_bundle: Optional[str] = None,
 ) -> None:
     """Run the contract rules (and the plugin validators, when asked) into ``result``, for the
     contract file at ``path`` and its overlay ``env``."""
     rule_args = SimpleNamespace(quiet=True, verbose=False, strict=False, contract=path, env=env)
-    _run_contract_rules(contract, version, result, rule_args, log)
+    _run_contract_rules(contract, version, result, rule_args, log, compute_bundle=compute_bundle)
     if plugins:
         _run_plugin_checks(contract, result, log)
     result.is_valid = result.is_valid and not result.errors
