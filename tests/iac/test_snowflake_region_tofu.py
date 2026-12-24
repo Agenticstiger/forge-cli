@@ -25,6 +25,7 @@ import pytest
 from fluid_build.iac import build_module, runner
 from fluid_build.iac.module import write_dependency_lock
 from fluid_build.iac.providers.snowflake import SnowflakeIacPlugin
+from tests._infrastructure.tofu_report import skip_on_registry_outage
 
 pytestmark = [pytest.mark.integration, pytest.mark.provider]
 
@@ -152,7 +153,8 @@ def test_the_module_with_the_region_check_passes_tofu_validate(tmp_path: Path) -
         timeout=300,
     )
     if init.returncode != 0:
-        pytest.skip(f"tofu init could not install the provider: {(init.stderr or '')[:200]}")
+        skip_on_registry_outage(init.stderr + init.stdout)
+    assert init.returncode == 0, init.stderr or init.stdout
     validate = subprocess.run(
         [str(_TOFU), "validate", "-no-color"],
         cwd=tmp_path,

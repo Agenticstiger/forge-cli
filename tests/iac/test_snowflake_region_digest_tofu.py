@@ -30,6 +30,7 @@ from fluid_build.iac.providers.snowflake_region import (
     account_region_ids,
     is_known_region,
 )
+from tests._infrastructure.tofu_report import skip_on_registry_outage
 
 pytestmark = [pytest.mark.integration, pytest.mark.provider]
 
@@ -205,6 +206,7 @@ def test_the_module_with_a_digest_check_passes_tofu_validate(tmp_path: Path) -> 
     write_dependency_lock(plugin, str(tmp_path))
     init = _tofu(tmp_path, "init", "-backend=false", "-input=false", "-no-color")
     if init.returncode != 0:
-        pytest.skip(f"tofu init could not install the provider: {(init.stderr or '')[:200]}")
+        skip_on_registry_outage(init.stderr + init.stdout)
+    assert init.returncode == 0, init.stderr or init.stdout
     validate = _tofu(tmp_path, "validate", "-no-color")
     assert validate.returncode == 0, validate.stderr or validate.stdout
