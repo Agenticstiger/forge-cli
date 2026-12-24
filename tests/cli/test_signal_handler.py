@@ -28,12 +28,13 @@ from fluid_build.cli import _signal_handler
 
 @pytest.fixture(autouse=True)
 def _reset_state():
-    """Re-arm the re-entrance guard between tests."""
+    """Re-arm the re-entrance guard between tests, and put SIGINT's handler back."""
+    before = signal.getsignal(signal.SIGINT)
     _signal_handler.reset_handler_state()
     yield
-    # Always restore the SIGINT default after each test so we don't
-    # leak a handler into the rest of the suite.
-    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    # The one that was there, Python's own as a rule: with SIG_DFL a later Ctrl-C
+    # ends the process instead of raising KeyboardInterrupt.
+    signal.signal(signal.SIGINT, before)
 
 
 def _state_factory(**overrides):
