@@ -14,30 +14,43 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, MutableMapping, Sequence
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional
 
 from fluid_build.forge.product_types import LAYER_TO_PRODUCT_TYPE
-from fluid_build.providers.odcs.mappers.extras import IMPORT_DEFAULTED_VERSION_KEY
+from fluid_build.providers.odcs.mappers.extras import (
+    IMPORT_DEFAULTED_VERSION_KEY,
+    recorded_document,
+)
+from fluid_build.providers.odcs.mappers.team import _team_to_owner
+from fluid_build.util.contract import consumes_to_canonical_ports
 
-from .mappers.base import ExportCtx, fluid_id
-from .mappers.ports import _build_input_ports
+from .mappers.base import expect_passthrough
+from .mappers.ports import BESIDE_LINEAGE, consume_ports, port_key, port_objects
 from .mappers.product import _odps_type_from_classification
 
 LOG = logging.getLogger(__name__)
 
-#: What one ODCS contract recorded: the name to call it by in a message, and its blocks.
-Record = Tuple[str, Mapping[str, Any]]
-
 #: Facts about the ODCS document itself, not blocks of the contract: siblings may differ in them.
-_PER_DOCUMENT = frozenset({"fluidVersion", IMPORT_DEFAULTED_VERSION_KEY})
-#: ``metadata`` keys the import derives from the product document with less in them than the
-#: contract had, so the recorded value replaces the derived one.
-_RECORDED_WINS = frozenset({"owner", "team"})
+_PER_DOCUMENT = frozenset({"fluidVersion", IMPORT_DEFAULTED_VERSION_KEY, "version"})
+
+
+class Record(NamedTuple):
+    """What one ODCS contract of a bundle holds of the FLUID contract."""
+
+    #: What to call it in a message: its expose, or its file.
+    source: str
+    odcs: Mapping[str, Any]
+    #: The contract-level blocks, or ``{}`` for a document FLUID did not write.
+    blocks: Mapping[str, Any]
+
+
+def read_record(source: str, odcs: Mapping[str, Any]) -> Record:
+    return Record(source, odcs, recorded_document(odcs))
 
 
 def recorded_versions(records: Sequence[Record]) -> List[Any]:
     """The ``fluidVersion`` each contract recorded, raw, for those that recorded one."""
-    found = [record.get("fluidVersion") for _, record in records]
+    found = [record.blocks.get("fluidVersion") for record in records]
     return [version for version in found if version is not None]
 
 
@@ -67,8 +80,8 @@ def merge_records(records: Sequence[Record]) -> Dict[str, Any]:
                 kept_from[path],
             )
 
-    for source, record in records:
-        for key, value in record.items():
+    for source, _, blocks in records:
+        for key, value in blocks.items():
             if key != "metadata":
                 take(merged, key, value, key, source)
             elif isinstance(value, Mapping):
@@ -79,35 +92,103 @@ def merge_records(records: Sequence[Record]) -> Dict[str, Any]:
     return merged
 
 
-def apply_record(
+def apply_records(
     fluid: MutableMapping[str, Any],
-    record: Mapping[str, Any],
-    odps: Mapping[str, Any],
+    records: Sequence[Record],
+    odps: Optional[Mapping[str, Any]],
     *,
     default_port_version: str,
 ) -> None:
-    """Put the merged blocks on ``fluid``, the document the import mappers built.
+    """Put the recorded blocks on ``fluid``, the document the import mappers built from ``odps``.
 
-    What the product document states itself (its name, version, status, domain) stays: only it
-    was read for those, and it may have been edited since the export.
+    The record fills what the product document has no field for. What the document does state may
+    have been edited since the export, so there it wins, and a recorded block that no longer
+    fits it is left out with a warning. ``odps`` is ``None`` when there is no such document.
     """
-    if not record:
+    blocks = merge_records(records)
+    if not blocks:
         return
-    for key, value in record.items():
-        if key not in ("metadata", "fluidVersion"):
+    for key, value in blocks.items():
+        if key not in ("metadata", "fluidVersion", "version"):
             fluid.setdefault(key, value)
 
     metadata = fluid.setdefault("metadata", {})
-    recorded = dict(record.get("metadata") or {})
-    # The document's ``tags`` are the contract's root list, unless it kept them in ``metadata``.
-    if metadata.get("tags") and recorded.get("tags") != metadata["tags"]:
-        fluid.setdefault("tags", metadata.pop("tags"))
-    _settle_product_type(metadata, recorded, odps.get("type"))
+    recorded = dict(blocks.get("metadata") or {})
+    if odps is None:
+        # No document states the contract's version, so the recorded one is the only one.
+        if blocks.get("version"):
+            metadata["version"] = blocks["version"]
+    else:
+        beside = next(record.odcs for record in records if record.blocks)
+        _settle_tags(fluid, metadata, recorded, beside.get("tags"))
+        _settle_team(recorded, odps.get("team"), beside.get("team"))
+        _settle_product_type(metadata, recorded, odps.get("type"))
+        _settle_input_ports(fluid, odps, default_port_version)
     for key, value in recorded.items():
-        if key in _RECORDED_WINS or key not in metadata:
+        # The owner and the roster read from the document's team are the recorded ones with
+        # less in them.
+        if key in ("owner", "team") or key not in metadata:
             metadata[key] = value
 
-    _drop_rebuilt_input_ports(fluid, odps, default_port_version)
+
+def apply_records_of_files(
+    fluid: MutableMapping[str, Any], records: Sequence[Record], *, default_port_version: str
+) -> None:
+    """:func:`apply_records` for a folder of ODCS files with no product document.
+
+    Nothing there says that the files belong to one product, so their blocks are put on the
+    contract only while all of them record the same.
+    """
+
+    def contract_blocks(record: Record) -> Dict[str, Any]:
+        return {k: v for k, v in record.blocks.items() if k not in _PER_DOCUMENT}
+
+    if any(contract_blocks(record) != contract_blocks(records[0]) for record in records):
+        LOG.warning(
+            "ODPS import: the ODCS files %s record blocks of different contracts (builds, "
+            "metadata and the like), so none of those is on the imported contract. Import each "
+            "file by itself to get them.",
+            ", ".join(repr(record.source) for record in records),
+        )
+        return
+    apply_records(fluid, records, None, default_port_version=default_port_version)
+
+
+def _settle_tags(
+    fluid: MutableMapping[str, Any],
+    metadata: MutableMapping[str, Any],
+    recorded: MutableMapping[str, Any],
+    exported: Any,
+) -> None:
+    """Put the document's ``tags`` where the contract had them: in ``metadata`` when the tags the
+    export wrote (``exported``) are recorded from there, else at the root."""
+    if "tags" in recorded and recorded["tags"] == exported:
+        del recorded["tags"]
+    elif metadata.get("tags"):
+        fluid.setdefault("tags", metadata.pop("tags"))
+
+
+def _settle_team(recorded: MutableMapping[str, Any], stated: Any, exported: Any) -> None:
+    """Drop the recorded owner and roster once the document's team is not the one the export
+    wrote (``exported``, which the ODCS contract still has).
+
+    An imported team goes out as it came in, so the two can differ with no edit where the owner
+    was completed after the import. An owner the document's team does not contradict stays.
+    """
+    team = _team_to_owner(stated)
+    if team == _team_to_owner(exported):
+        return
+    recorded.pop("team", None)
+    owner = recorded.get("owner")
+    if isinstance(owner, Mapping) and team:
+        if all(owner.get(key) == team[key] for key in ("team", "email") if key in team):
+            return
+    if recorded.pop("owner", None) is not None:
+        LOG.warning(
+            "ODPS import: the product's team was changed after the export. The contract's owner "
+            "is read from it, and the owner recorded before (with any on-call contact) is left "
+            "out."
+        )
 
 
 def _settle_product_type(
@@ -124,7 +205,8 @@ def _settle_product_type(
         metadata.pop("productType", None)
         return
     recorded.pop("productType", None)
-    if recorded.get("layer") in LAYER_TO_PRODUCT_TYPE:
+    layer = recorded.get("layer")
+    if isinstance(layer, str) and layer in LAYER_TO_PRODUCT_TYPE:
         LOG.warning(
             "ODPS import: the product's type %r does not fit the recorded metadata.layer %r. "
             "The document's type is kept and the layer is left out.",
@@ -133,24 +215,53 @@ def _settle_product_type(
         )
 
 
-def _drop_rebuilt_input_ports(
+def _settle_input_ports(
     fluid: MutableMapping[str, Any], odps: Mapping[str, Any], default_port_version: str
 ) -> None:
-    """Drop each parked input port that the restored ``consumes`` or ``builds`` export again.
+    """Bring the restored ``consumes`` and the document's input ports together.
 
-    A port kept in both places would come back in the next export after its ``consumes`` entry
-    was deleted. One the restored blocks do not reproduce exactly stays parked.
+    Each upstream is stated once. A port the ``consumes`` give exactly is not parked as well,
+    or it would come back after its entry was deleted; one they give with less in it is
+    parked as an addition to theirs; any other stays a port of its own. An entry whose port the
+    document no longer has was edited there or deleted, so the entry goes.
     """
-    lineage = {key: fluid[key] for key in ("id", "consumes", "builds", "build") if key in fluid}
-    if not lineage.keys() - {"id"}:
+    consumes = fluid.get("consumes")
+    if not isinstance(consumes, list):
         return
-    ctx = ExportCtx(
-        fluid=lineage, odps={}, logger=LOG, options={"default_port_version": default_port_version}
-    )
-    rebuilt, _ = _build_input_ports(lineage, ctx, fluid_id(fluid) or "product")
-    ports = [port for port in odps.get("inputPorts") or [] if isinstance(port, Mapping)]
-    fluid["expects"] = [
-        expect
-        for expect, port in zip(fluid.get("expects") or [], ports, strict=True)
-        if port not in rebuilt
+    given = [
+        consumes_to_canonical_ports({"consumes": [consume]}, default_version=default_port_version)
+        for consume in consumes
     ]
+    own_ports = iter(consume_ports([port for found in given for port in found]))
+    # ``None`` for an entry that is no consume: it stays, and validation names it.
+    port_of: List[Optional[Dict[str, Any]]] = [
+        next(own_ports) if found else None for found in given
+    ]
+
+    unmatched = {id(port): port for port in port_of if port is not None}
+    parked: List[Any] = []
+    # The stubs were made from these ports a moment ago, one each and in order.
+    for expect, port in zip(
+        fluid.get("expects") or [], port_objects(odps, "inputPorts"), strict=True
+    ):
+        partner = next((own for own in unmatched.values() if port_key(own) == port_key(port)), None)
+        if partner is not None:
+            del unmatched[id(partner)]
+            if partner == port:
+                continue
+            expect_passthrough(expect)[BESIDE_LINEAGE] = True
+        parked.append(expect)
+    fluid["expects"] = parked
+    if unmatched:
+        LOG.warning(
+            "ODPS import: the document no longer has the input ports %s as they were exported. "
+            "Its ports are kept, and the consumes entries recorded for those are left out.",
+            ", ".join(f"{port['name']!r} {port['version']}" for port in unmatched.values()),
+        )
+        fluid["consumes"] = [
+            consume
+            for consume, port in zip(consumes, port_of, strict=True)
+            if port is None or id(port) not in unmatched
+        ]
+        if not fluid["consumes"]:
+            del fluid["consumes"]

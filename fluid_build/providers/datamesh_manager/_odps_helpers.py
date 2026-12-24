@@ -33,7 +33,10 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Mapping, Optional
 
-from fluid_build.providers.odps_standard.mappers.ports import input_port_contract_id
+from fluid_build.providers.odps_standard.mappers.ports import (
+    input_port_contract_id,
+    with_expose_ids_as_port_names,
+)
 from fluid_build.util.contract import (
     builds_to_canonical_input_ports,
     consumes_to_canonical_ports,
@@ -97,8 +100,11 @@ def normalize_fluid_for_odps_standard(fluid: Mapping[str, Any]) -> Dict[str, Any
     The ODPS converter walks ``exposes[].id`` (newer FLUID) but some
     legacy contracts use ``exposes[].exposeId``. This shim copies the
     legacy field into ``id`` so the same converter handles both.
+
+    Entropy keeps a port under its name, so two versions of one port go out
+    under their exposeIds.
     """
-    normalized: Dict[str, Any] = dict(fluid)
+    normalized: Dict[str, Any] = dict(with_expose_ids_as_port_names(fluid))
 
     exposes = fluid.get("exposes", [])
     normalized_exposes: List[Dict[str, Any]] = []

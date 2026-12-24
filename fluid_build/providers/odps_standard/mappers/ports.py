@@ -21,13 +21,20 @@ Per-port pass-throughs flow through ``expose.odps_passthrough.*`` /
   - ``sbom``, ``input_contracts``  (output-port only)
   - ``custom_properties``, ``authoritative_definitions``, ``tags``
   - ``port_type``                  (overrides the provider-derived type)
+  - ``untyped_platform``           (the platform of a port whose document states no type)
+  - ``port_name``                  (the port's own name, where the exposeId is not it:
+    see :func:`expose_ids_for_ports`)
+  - ``v1_1_0``                     (``id``, ``deprecated``, ``synonyms``, ``context``)
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from typing import Any, Dict, List, Optional, Tuple
 
+from fluid_build.policy._common import mapping_at
 from fluid_build.util.contract import (
     builds_to_canonical_input_ports,
     consumes_to_canonical_ports,
@@ -45,6 +52,8 @@ from .base import (
     fluid_id,
     get_expect_passthrough,
     get_expose_passthrough,
+    keep_v110_fields,
+    replay_v110_fields,
 )
 from .types import provider_to_port_type
 
@@ -52,6 +61,10 @@ from .types import provider_to_port_type
 # exact version — so the FLUID consume's ``versionConstraint`` rides in the one
 # open slot the closed object leaves, under a name that says whose it is.
 VERSION_CONSTRAINT_PROPERTY = "fluidVersionConstraint"
+
+# What v1.1.0 added to a port and FLUID has no field for (RFC 0051, 0041, 0038, optional ids).
+INPUT_PORT_V110_FIELDS = ("id", "deprecated")
+OUTPUT_PORT_V110_FIELDS = ("id", "deprecated", "synonyms", "context")
 
 
 def _range_lower_bound(constraint: Any) -> Optional[str]:
@@ -124,7 +137,7 @@ def to_odps(ctx: ExportCtx) -> None:
     for expose in fluid.get("exposes") or []:
         if not isinstance(expose, Mapping):
             continue
-        port = _expose_to_output_port(expose, product_id, derived_input_contracts)
+        port = _expose_to_output_port(expose, product_id, ctx, derived_input_contracts)
         if port:
             output_ports.append(port)
     if output_ports:
@@ -216,6 +229,45 @@ def _consume_to_input_port(
     return port
 
 
+def consume_ports(canonicals: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """The input port of each normalized ``consumes[]`` entry, in order.
+
+    Entries that name one upstream port get the same object. Two that share only its name get a
+    name each."""
+    by_upstream: Dict[Tuple[str, Optional[str]], Dict[str, Any]] = {}
+    taken: set = set()
+
+    def unique_name(base: str, ref: Optional[str]) -> str:
+        """Return ``base`` if not yet used, otherwise a disambiguated form
+        derived from ``ref`` (the upstream productId). Falls back to a
+        numeric suffix when ``ref`` is missing or already collides too."""
+        if base not in taken:
+            return base
+        if ref:
+            # productId is dot-segmented; take the tail segment as the
+            # disambiguator so the resulting name stays readable.
+            tail = str(ref).rsplit(".", 1)[-1]
+            candidate = f"{tail}__{base}" if tail and tail != base else f"{ref}__{base}"
+            if candidate not in taken:
+                return candidate
+        # Last resort: numeric suffix.
+        i = 2
+        while f"{base}_{i}" in taken:
+            i += 1
+        return f"{base}_{i}"
+
+    ports: List[Dict[str, Any]] = []
+    for canonical in canonicals:
+        contract_id = input_port_contract_id(canonical)
+        upstream = (canonical["name"], contract_id)
+        if upstream not in by_upstream:
+            name = unique_name(canonical["name"], canonical.get("reference"))
+            taken.add(name)
+            by_upstream[upstream] = _consume_to_input_port(canonical, name, contract_id)
+        ports.append(by_upstream[upstream])
+    return ports
+
+
 def _build_input_ports(
     fluid: Mapping[str, Any], ctx: ExportCtx, product_id: str
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -265,53 +317,28 @@ def _build_input_ports(
     Deriving it there made import → export add a dependency the author never
     wrote, which the round-trip tests caught.
     """
-    input_ports: List[Dict[str, Any]] = []
-    authored_ports: List[Dict[str, Any]] = []
-    seen: set = set()  # ``(name, contract_id)`` tuples — true dedup key.
-    seen_names: set = set()  # ``name`` only — drives the collision-rename path.
     logger = getattr(ctx, "logger", None)
     default_version = (ctx.options or {}).get("default_port_version", "1.0.0")
 
-    def _unique_name(base: str, ref: Optional[str]) -> str:
-        """Return ``base`` if not yet used, otherwise a disambiguated form
-        derived from ``ref`` (the upstream productId). Falls back to a
-        numeric suffix when ``ref`` is missing or already collides too."""
-        if base not in seen_names:
-            return base
-        if ref:
-            # productId is dot-segmented; take the tail segment as the
-            # disambiguator so the resulting name stays readable.
-            tail = str(ref).rsplit(".", 1)[-1]
-            candidate = f"{tail}__{base}" if tail and tail != base else f"{ref}__{base}"
-            if candidate not in seen_names:
-                return candidate
-        # Last resort: numeric suffix.
-        i = 2
-        while f"{base}_{i}" in seen_names:
-            i += 1
-        return f"{base}_{i}"
-
-    # Path 1 — consumes[]
-    for canonical in consumes_to_canonical_ports(
-        fluid, default_version=default_version, logger=logger
+    # Path 1: consumes[]
+    authored_ports: List[Dict[str, Any]] = []
+    for consume_port in consume_ports(
+        consumes_to_canonical_ports(fluid, default_version=default_version, logger=logger)
     ):
-        contract_id = input_port_contract_id(canonical)
-        dedup_key = (canonical["name"], contract_id)
-        if dedup_key in seen:
-            continue
-        seen.add(dedup_key)
-        name = _unique_name(canonical["name"], canonical.get("reference"))
-        seen_names.add(name)
-        consume_port = _consume_to_input_port(canonical, name, contract_id)
-        input_ports.append(consume_port)
-        authored_ports.append(consume_port)
+        # Two consumes of one upstream share one port object.
+        if not any(consume_port is port for port in authored_ports):
+            authored_ports.append(consume_port)
+    input_ports = list(authored_ports)
+    seen_names = {port["name"] for port in input_ports}
 
     # An input port an ODPS import parked says what the document said. A build restored beside
     # it was published without its connection, so the port derived from it would say less.
     imported = {
         expect.get("id")
         for expect in fluid.get("expects") or []
-        if isinstance(expect, Mapping) and PASSTHROUGH_KEY in expect
+        if isinstance(expect, Mapping)
+        and PASSTHROUGH_KEY in expect
+        and not get_expect_passthrough(expect).get(BESIDE_LINEAGE)
     }
 
     # Path 2 — builds[].properties.source (SDP source streams)
@@ -338,16 +365,77 @@ def _build_input_ports(
             port["customProperties"] = custom_props
         input_ports.append(port)
 
-    # Path 3 — expects[] (FLUID 0.7.1 legacy)
-    for expect in fluid.get("expects") or []:
-        if not isinstance(expect, Mapping):
-            continue
-        port_obj = _expect_to_input_port(expect, product_id)
-        if port_obj and port_obj.get("name") not in seen_names:
-            seen_names.add(port_obj["name"])
-            input_ports.append(port_obj)
+    # Path 3: expects[] (FLUID 0.7.1 legacy, and the input ports an ODPS import parked)
+    _add_expected_ports(input_ports, fluid, ctx, product_id)
 
     return input_ports, authored_ports
+
+
+#: What makes two input ports the same one: name, version and contract.
+PortKey = Tuple[str, str, str]
+#: On a parked input port that ``consumes`` also states: it holds only what the
+#: document said beyond them, and is no port of its own once they no longer state it.
+BESIDE_LINEAGE = "beside_lineage"
+#: The option an export lists such a leftover in, for the provider to report.
+UNPLACED_OPTION = "unplaced"
+
+
+def _add_expected_ports(
+    input_ports: List[Dict[str, Any]], fluid: Mapping[str, Any], ctx: ExportCtx, product_id: str
+) -> None:
+    """Add the ports of ``expects[]`` to ``input_ports``, which holds what the lineage gave."""
+    names = {port["name"] for port in input_ports}
+    placed: Dict[PortKey, List[Dict[str, Any]]] = {}
+    for port in input_ports:
+        placed.setdefault(port_key(port), []).append(port)
+    for expect in fluid.get("expects") or []:
+        expected = (
+            _expect_to_input_port(expect, product_id, ctx) if isinstance(expect, Mapping) else None
+        )
+        if not expected:
+            continue
+        if PASSTHROUGH_KEY not in expect:
+            # Written by hand: it repeats an upstream above by its name.
+            if expected["name"] not in names:
+                names.add(expected["name"])
+                input_ports.append(expected)
+            continue
+        # Imported: the same port is the one with its name, version and contract. One name can
+        # carry several versions, so a name alone pairs nothing.
+        partners = placed.get(port_key(expected))
+        if partners:
+            _add_what_the_document_said(partners.pop(0), expected)
+        elif get_expect_passthrough(expect).get(BESIDE_LINEAGE):
+            ctx.options.setdefault(UNPLACED_OPTION, []).append(
+                f"inputPorts[{expected['name']}] version {expected['version']}"
+            )
+        else:
+            input_ports.append(expected)
+
+
+def port_key(port: Mapping[str, Any]) -> PortKey:
+    return (str(port.get("name")), str(port.get("version", 1)), str(port.get("contractId")))
+
+
+def _add_what_the_document_said(port: Dict[str, Any], imported: Mapping[str, Any]) -> None:
+    """Add to ``port``, which the contract's own lineage gave, what the imported one has more.
+
+    What the lineage states wins, so an edit to the contract is never undone. The range a
+    consume accepts is the contract's alone: a document's older copy of it is not brought back.
+    """
+    for key, value in imported.items():
+        if key != "customProperties":
+            port.setdefault(key, value)
+            continue
+        own = port.get(key) or []
+        stated = {VERSION_CONSTRAINT_PROPERTY, *(item.get("property") for item in own)}
+        more = [
+            item
+            for item in value
+            if not (isinstance(item, Mapping) and item.get("property") in stated)
+        ]
+        if own or more:
+            port[key] = [*own, *more]
 
 
 def input_port_contract_id(canonical: Mapping[str, Any]) -> Optional[str]:
@@ -377,6 +465,7 @@ def input_port_contract_id(canonical: Mapping[str, Any]) -> Optional[str]:
 def _expose_to_output_port(
     expose: Mapping[str, Any],
     product_id: str,
+    ctx: ExportCtx,
     derived_input_contracts: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     from fluid_build.providers.base import ProviderError
@@ -385,25 +474,31 @@ def _expose_to_output_port(
     # FLUID's three name-bearing fields (LLM-generated contracts vary
     # by template): ``exposeId`` (canonical), ``id`` (FLUID 0.7.1
     # legacy), ``name`` (forge AI default when neither is set).
-    name = expose.get("exposeId") or expose.get("id") or expose.get("name")
-    if not name:
+    expose_id = expose_port_key(expose)
+    if not expose_id:
         raise ProviderError(
             "FLUID expose has no usable name — Bitol ODPS v1.0.0 "
             "OutputPort requires a stable port name. Set expose.exposeId, "
             "expose.id, or expose.name."
         )
 
+    pt = get_expose_passthrough(expose)
+    # The contract id is resolved by exposeId, as the ODCS contract beside the port is: two
+    # versions of one port share the name and never the id.
+    name = pt.get("port_name") or expose_id
     port: Dict[str, Any] = {
         "name": name,
         "version": str(expose.get("version", 1)),
-        "contractId": contract_id_for_expose(expose, product_id, name),
+        "contractId": contract_id_for_expose(expose, product_id, expose_id),
     }
     text = description_text(expose.get("description"))
     if text:
         port["description"] = text
 
-    pt = get_expose_passthrough(expose)
-    port_type = pt.get("port_type") or _port_type_from_expose(expose)
+    port_type = pt.get("port_type")
+    platform = mapping_at(expose, "binding").get("platform")
+    if not port_type and not (platform and platform == pt.get("untyped_platform")):
+        port_type = _port_type_from_expose(expose)
     if port_type:
         port["type"] = port_type
 
@@ -428,10 +523,18 @@ def _expose_to_output_port(
         port["customProperties"] = list(pt["custom_properties"])
     if "authoritative_definitions" in pt:
         port["authoritativeDefinitions"] = list(pt["authoritative_definitions"])
+    replay_v110_fields(ctx, port, pt, f"outputPorts[{name}].")
     return port
 
 
-def _expect_to_input_port(expect: Mapping[str, Any], product_id: str) -> Optional[Dict[str, Any]]:
+def expose_port_key(expose: Mapping[str, Any]) -> Any:
+    """What an expose is called as an output port: the first name-bearing field it has."""
+    return next((expose[key] for key in ("exposeId", "id", "name") if expose.get(key)), None)
+
+
+def _expect_to_input_port(
+    expect: Mapping[str, Any], product_id: str, ctx: ExportCtx
+) -> Optional[Dict[str, Any]]:
     name = expect.get("id")
     if not name:
         return None
@@ -460,6 +563,7 @@ def _expect_to_input_port(expect: Mapping[str, Any], product_id: str) -> Optiona
         port["customProperties"] = list(pt["custom_properties"])
     if "authoritative_definitions" in pt:
         port["authoritativeDefinitions"] = list(pt["authoritative_definitions"])
+    replay_v110_fields(ctx, port, pt, f"inputPorts[{name}].")
     return port
 
 
@@ -491,23 +595,82 @@ def to_fluid(ctx: ImportCtx) -> None:
     fluid = ctx.fluid
 
     exposes = fluid.setdefault("exposes", [])
-    for port in odps.get("outputPorts") or []:
-        if not isinstance(port, Mapping):
-            continue
-        exposes.append(_output_port_to_expose_stub(port))
+    output_ports = port_objects(odps, "outputPorts")
+    for port, expose_id in zip(output_ports, expose_ids_for_ports(output_ports), strict=True):
+        exposes.append(_output_port_to_expose_stub(port, expose_id))
 
     expects = fluid.setdefault("expects", [])
-    for port in odps.get("inputPorts") or []:
-        if not isinstance(port, Mapping):
-            continue
+    for port in port_objects(odps, "inputPorts"):
         expects.append(_input_port_to_expect_stub(port))
 
 
-def _output_port_to_expose_stub(port: Mapping[str, Any]) -> Dict[str, Any]:
-    name = port.get("name") or "output"
+def with_expose_ids_as_port_names(fluid: Mapping[str, Any]) -> Mapping[str, Any]:
+    """``fluid`` for a catalog that knows an output port by its name alone.
+
+    There two versions of one port would be one entry, so each goes out under its exposeId.
+    ``fluid`` itself when no import kept a port name apart from the exposeId.
+    """
+    exposes = mapping_at(fluid, "extensions", "odps", "exposes")
+    renamed = {
+        expose_id: {**entry, "expose": {k: v for k, v in parked.items() if k != "port_name"}}
+        for expose_id, entry in exposes.items()
+        if "port_name" in (parked := mapping_at(entry, "expose"))
+    }
+    if not renamed:
+        return fluid
+    extensions = fluid["extensions"]
+    odps = {**extensions["odps"], "exposes": {**exposes, **renamed}}
+    return {**fluid, "extensions": {**extensions, "odps": odps}}
+
+
+def port_objects(odps: Mapping[str, Any], key: str) -> List[Mapping[str, Any]]:
+    """The ports an import reads, in order: one stub is made for each of them."""
+    return [port for port in odps.get(key) or [] if isinstance(port, Mapping)]
+
+
+def expose_ids_for_ports(ports: Sequence[Mapping[str, Any]]) -> List[str]:
+    """One exposeId per output port, in order.
+
+    A port name can carry several versions in ODPS and an exposeId is unique in FLUID. A name
+    one port has is its exposeId. Where ports share a name, each of them is
+    ``<name>_v<version>`` (``loans_v1_0_0``), the first one too, so the ids do not depend on
+    the order of the document (only versions spelt alike, ``1.0.0`` and ``v1.0.0``, are told
+    apart by a number). Two ports with one name and one version cannot be told apart by
+    a reader of the document, so they are refused.
+    """
+    from fluid_build.providers.base import ProviderError
+
+    names = [port.get("name") or "output" for port in ports]
+    shared = {name for name, count in Counter(names).items() if count > 1}
+    taken = set(names) - shared
+    seen: set = set()
+    expose_ids: List[str] = []
+    for name, port in zip(names, ports, strict=True):
+        if name not in shared:
+            expose_ids.append(name)
+            continue
+        version = str(port.get("version", 1))
+        if (name, version) in seen:
+            raise ProviderError(
+                f"Two output ports are both named {name!r} with version {version!r}. A data "
+                "product can offer one port name in several versions, but each version once: "
+                "give one of the two its own version or its own name."
+            )
+        seen.add((name, version))
+        suffix = re.sub(r"[^A-Za-z0-9]+", "_", version).strip("_")
+        base = f"{name}_{suffix}" if suffix[:1] in ("v", "V") else f"{name}_v{suffix}"
+        expose_id, number = base, 2
+        while expose_id in taken:
+            expose_id, number = f"{base}_{number}", number + 1
+        taken.add(expose_id)
+        expose_ids.append(expose_id)
+    return expose_ids
+
+
+def _output_port_to_expose_stub(port: Mapping[str, Any], expose_id: str) -> Dict[str, Any]:
     stub: Dict[str, Any] = {
-        "id": name,
-        "exposeId": name,
+        "id": expose_id,
+        "exposeId": expose_id,
         "version": str(port.get("version", 1)),
     }
     text = description_text(port.get("description"))
@@ -518,6 +681,8 @@ def _output_port_to_expose_stub(port: Mapping[str, Any]) -> Dict[str, Any]:
 
     pt = expose_passthrough(stub)
     pt["contract_id"] = port.get("contractId")
+    if port.get("name") and port["name"] != expose_id:
+        pt["port_name"] = port["name"]
     if port.get("type"):
         pt["port_type"] = port["type"]
     if port.get("sbom"):
@@ -528,6 +693,7 @@ def _output_port_to_expose_stub(port: Mapping[str, Any]) -> Dict[str, Any]:
         pt["custom_properties"] = list(port["customProperties"])
     if port.get("authoritativeDefinitions"):
         pt["authoritative_definitions"] = list(port["authoritativeDefinitions"])
+    keep_v110_fields(pt, port, OUTPUT_PORT_V110_FIELDS)
     return stub
 
 
@@ -545,4 +711,5 @@ def _input_port_to_expect_stub(port: Mapping[str, Any]) -> Dict[str, Any]:
         pt["custom_properties"] = list(port["customProperties"])
     if port.get("authoritativeDefinitions"):
         pt["authoritative_definitions"] = list(port["authoritativeDefinitions"])
+    keep_v110_fields(pt, port, INPUT_PORT_V110_FIELDS)
     return stub

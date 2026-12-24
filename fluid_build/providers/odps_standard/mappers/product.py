@@ -24,17 +24,22 @@ from fluid_build.providers.base import ProviderError
 from fluid_build.util.contract import get_contract_version
 
 from .base import (
+    API_V100,
     ExportCtx,
     ImportCtx,
     fluid_id,
     get_metadata_passthrough,
+    keep_v110_fields,
     metadata_passthrough,
+    replay_v110_fields,
     resolve_status,
 )
 from .types import bitol_to_fluid_status, fluid_to_bitol_status
 
-API_VERSION = "v1.0.0"
+API_VERSION = API_V100
 KIND = "DataProduct"
+# RFC 0051, 0041 and 0038. The product's ``type`` (RFC 0029) has a FLUID home and is not here.
+PRODUCT_V110_FIELDS = ("deprecated", "synonyms", "context")
 
 
 # ----- FLUID → ODPS --------------------------------------------------------
@@ -137,6 +142,8 @@ def to_odps(ctx: ExportCtx) -> None:
     if "authoritative_definitions" in pt:
         odps["authoritativeDefinitions"] = list(pt["authoritative_definitions"])
 
+    replay_v110_fields(ctx, odps, pt, "")
+
 
 # ----- ODPS → FLUID (Phase 3) ---------------------------------------------
 
@@ -187,6 +194,7 @@ def to_fluid(ctx: ImportCtx) -> None:
         pt["custom_properties"] = list(odps["customProperties"])
     if odps.get("authoritativeDefinitions"):
         pt["authoritative_definitions"] = list(odps["authoritativeDefinitions"])
+    keep_v110_fields(pt, odps, PRODUCT_V110_FIELDS)
 
 
 def _description_object(

@@ -143,12 +143,13 @@ class TestWhatThePortRecorded:
         assert imported["exposes"][0]["title"] == "The loans of the library"
 
     def test_a_folder_of_odcs_files_alone_keeps_the_blocks(self, tmp_path: Path) -> None:
-        source = _library("loans", "returns")
+        source = _library("loans", "returns", fluidVersion="0.7.7", version="3.0.0")
         _bundle(source, tmp_path)
         next(tmp_path.glob("*.odps.yaml")).unlink()
 
         imported = BitolOdpsProvider().import_directory(tmp_path)
 
+        assert imported["version"] == "3.0.0"
         assert imported["packaging"] == source["packaging"]
         assert imported["metadata"]["layer"] == "Silver"
         assert [b["id"] for b in imported["builds"]] == ["make"]
@@ -203,6 +204,146 @@ class TestTheProductType:
         assert any("'Silver'" in m and "'consumerAligned'" in m for m in _warnings(caplog))
         assert run_on_contract_dict(copy.deepcopy(imported))[1] == 0
         assert _again(imported)["product"]["type"] == "consumerAligned"
+
+
+class TestADocumentEditedAfterTheExport:
+    """What the product document states wins, and what the record says against it is named."""
+
+    @staticmethod
+    def _cycle(contract: Dict[str, Any], base: Path, change: Any) -> Dict[str, Any]:
+        _bundle(contract, base)
+        _edit(next(base.glob("*.odps.yaml")), change)
+        return BitolOdpsProvider().import_directory(base)
+
+    def test_the_team(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+        team = {"name": "risk", "members": [{"username": "risk@library.example"}]}
+
+        imported = self._cycle(_library(), tmp_path, lambda doc: doc.update(team=team))
+
+        assert imported["metadata"]["owner"] == {"team": "risk", "email": "risk@library.example"}
+        assert _again(imported)["product"]["team"] == team
+        assert any("team was changed" in m for m in _warnings(caplog))
+
+    def test_an_owner_completed_after_an_import_is_no_edited_team(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        document = {
+            "apiVersion": "v1.1.0",
+            "kind": "DataProduct",
+            "id": "library.loans",
+            "name": "Library loans",
+            "status": "active",
+            "team": {"name": "lending"},
+            "outputPorts": [{"name": "loans", "version": "1.0.0", "contractId": "loans"}],
+        }
+        contract = BitolOdpsProvider().import_contract(document, base_path=tmp_path, lenient=True)
+        owner = {"team": "lending", "email": "lending@library.example", "oncall": "desk"}
+        contract["metadata"]["owner"] = owner
+
+        caplog.clear()
+        imported = self._cycle(contract, tmp_path / "out", lambda doc: None)
+
+        assert imported["metadata"]["owner"] == owner
+        assert not any("team was changed" in m for m in _warnings(caplog))
+
+    def test_the_version(self, tmp_path: Path) -> None:
+        contract = _library(fluidVersion="0.7.7", version="2.0.0")
+
+        imported = self._cycle(contract, tmp_path, lambda doc: doc.update(version="3.0.0"))
+
+        assert imported["version"] == "3.0.0"
+        assert _again(imported)["product"]["version"] == "3.0.0"
+
+    @pytest.mark.parametrize("home", ["root", "metadata"])
+    @pytest.mark.parametrize("tags", [["weekly"], None])
+    def test_the_tags(self, tmp_path: Path, home: str, tags: Any) -> None:
+        contract = _library()
+        (contract if home == "root" else contract["metadata"])["tags"] = ["daily"]
+        contract["exposes"][0]["tags"] = ["pii"]
+
+        def change(document: Dict[str, Any]) -> None:
+            del document["tags"], document["outputPorts"][0]["tags"]
+            if tags:
+                document["tags"] = tags
+
+        product = _again(self._cycle(contract, tmp_path, change))["product"]
+
+        assert product.get("tags") == tags
+        assert "tags" not in product["outputPorts"][0]
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda doc: doc["inputPorts"][0].update(version="3.0.0"),
+            lambda doc: doc["inputPorts"][0].update(contractId="another"),
+            lambda doc: doc["inputPorts"].pop(0),
+            lambda doc: doc.pop("inputPorts"),
+        ],
+        ids=["version", "contract", "one-deleted", "all-deleted"],
+    )
+    def test_the_input_ports(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, change: Any
+    ) -> None:
+        contract = _library(consumes=copy.deepcopy(TestInputPorts.CONSUMES))
+
+        imported = self._cycle(contract, tmp_path, change)
+
+        document = yaml.safe_load(next(tmp_path.glob("*.odps.yaml")).read_text(encoding="utf-8"))
+
+        def by_name(product: Dict[str, Any]) -> List[Any]:
+            return sorted(product.get("inputPorts") or [], key=lambda port: port["name"])
+
+        assert by_name(_again(imported)["product"]) == by_name(document)
+        assert any("'books' 2.1.0" in m for m in _warnings(caplog))
+
+
+@pytest.mark.parametrize("fluid_version", ["0.7.5", "0.7.6", "0.7.7"])
+def test_a_second_round_trip_still_validates(tmp_path: Path, fluid_version: str) -> None:
+    contract = _library(fluidVersion=fluid_version)
+    del contract["exposes"][0]["version"]
+    if fluid_version == "0.7.5":
+        del contract["packaging"]
+
+    for cycle in ("first", "second", "third"):
+        _bundle(contract, tmp_path / cycle)
+        contract = BitolOdpsProvider().import_directory(tmp_path / cycle)
+        result, rc = run_on_contract_dict(copy.deepcopy(contract))
+        assert rc == 0, (cycle, result.errors)
+
+
+@pytest.mark.parametrize(
+    "blocks",
+    [
+        {"root": {"builds": [{"id": "b", "properties": "x"}], "consumes": "x"}},
+        {"root": {"builds": "x", "consumes": ["x", {"exposeId": 5}]}},
+        {"root": [], "metadata": {"layer": ["Gold"], "tags": 5, "owner": "x"}},
+        {"root": {"expects": 5}, "metadata": []},
+    ],
+)
+def test_odd_types_in_a_record_do_not_stop_the_import_itself(tmp_path: Path, blocks: Any) -> None:
+    """The validation before the write refuses them, with a message that names them."""
+    _bundle(_library(consumes=TestInputPorts.CONSUMES), tmp_path)
+
+    def change(document: Dict[str, Any]) -> None:
+        document["customProperties"] = [{"property": "fluidExtras", "value": blocks}]
+
+    _edit(next(tmp_path.glob("*.odcs.yaml")), change)
+
+    assert BitolOdpsProvider().import_directory(tmp_path)["id"] == "library.loans"
+
+
+def test_files_of_two_products_do_not_lend_each_other_their_blocks(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    for name in ("loans", "returns"):
+        _bundle(_library(name, id=f"library.{name}"), tmp_path)
+    for product in tmp_path.glob("*.odps.yaml"):
+        product.unlink()
+
+    imported = BitolOdpsProvider().import_directory(tmp_path)
+
+    assert not {"builds", "packaging"} & imported.keys()
+    assert any("blocks of different contracts" in m for m in _warnings(caplog))
 
 
 class TestSiblingContracts:
@@ -266,6 +407,50 @@ class TestInputPorts:
 
         ports = _again(imported)["product"]["inputPorts"]
         assert [port["name"] for port in ports] == ["members"]
+
+    @staticmethod
+    def _deprecate_books(document: Dict[str, Any]) -> None:
+        port = next(p for p in document["inputPorts"] if p["name"] == "books")
+        port["deprecated"] = True
+        port["customProperties"].append({"property": "shelf", "value": "B2"})
+
+    def test_what_the_document_says_beyond_the_consume_goes_out_with_it(
+        self, tmp_path: Path
+    ) -> None:
+        _bundle(_library(consumes=self.CONSUMES), tmp_path)
+        product = next(tmp_path.glob("*.odps.yaml"))
+        _edit(product, self._deprecate_books)
+        imported = BitolOdpsProvider().import_directory(tmp_path)
+
+        # Another order in the contract gives no port the data of another one.
+        imported["consumes"].reverse()
+
+        ports = {p["name"]: p for p in _again(imported)["product"]["inputPorts"]}
+        edited = yaml.safe_load(product.read_text(encoding="utf-8"))["inputPorts"]
+        assert ports == {port["name"]: port for port in edited}
+
+    @pytest.mark.parametrize("change", ["version", "deleted"])
+    def test_a_consume_changed_since_keeps_its_own_word_and_the_rest_is_named(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, change: str
+    ) -> None:
+        _bundle(_library(consumes=self.CONSUMES), tmp_path)
+        _edit(next(tmp_path.glob("*.odps.yaml")), self._deprecate_books)
+        imported = BitolOdpsProvider().import_directory(tmp_path)
+        if change == "deleted":
+            del imported["consumes"][0]
+        else:
+            imported["consumes"][0]["versionConstraint"] = "^3.0"
+
+        caplog.clear()
+        ports = {p["name"]: p for p in _again(imported)["product"]["inputPorts"]}
+
+        assert "deprecated" not in ports["members"]
+        if change == "deleted":
+            assert "books" not in ports
+        else:
+            assert ports["books"]["version"] == "3.0.0" and "deprecated" not in ports["books"]
+        (message,) = [m for m in _warnings(caplog) if "is left out" in m]
+        assert "'inputPorts[books] version 2.1.0'" in message
 
     def test_the_port_of_an_acquisition_build_keeps_what_the_document_said(
         self, tmp_path: Path
