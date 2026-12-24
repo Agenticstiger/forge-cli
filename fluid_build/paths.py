@@ -40,10 +40,14 @@ def workspace_root() -> Path:
     so test suites and per-tenant runners can sandbox their state
     files without colliding with the user's working directory.
     """
+    return workspace_override() or Path.cwd()
+
+
+def workspace_override() -> Optional[Path]:
+    """The folder ``$FLUID_WORKSPACE_ROOT`` names, or ``None`` when it is not set: for a record
+    that otherwise goes beside what it is about, a product folder and not the working one."""
     override = os.environ.get("FLUID_WORKSPACE_ROOT")
-    if override:
-        return Path(override).expanduser().resolve()
-    return Path.cwd()
+    return Path(override).expanduser().resolve() if override else None
 
 
 def user_home() -> Path:

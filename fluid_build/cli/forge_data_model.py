@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 import yaml
 
+from fluid_build import paths
 from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.copilot.schemas.stage_outputs import LogicalDraft
 from fluid_build.copilot.store.audit_trail import write_audit_event
@@ -814,7 +815,9 @@ def _persist_run_cost_receipt(
 
             run_id = _mint()
         workspace_root = (
-            getattr(session, "workspace_root", None) or output_path.parent or Path.cwd()
+            paths.workspace_override()
+            or getattr(session, "workspace_root", None)
+            or output_path.parent
         )
         run_dir = Path(workspace_root) / ".fluid" / "agents" / run_id
         from fluid_build.copilot.cost import get_run_tracker

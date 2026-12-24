@@ -7,11 +7,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 from fluid_build.util.upstream_discovery import (
     collect_search_roots,
     discover_upstream_products,
+    index_contract_paths,
     project_upstream_for_prompt,
 )
 
@@ -82,6 +84,23 @@ class TestDiscoverUpstreamProducts:
         )
         idx = discover_upstream_products(tmp_path)
         assert "bronze.good_v1" in idx
+
+    @pytest.mark.parametrize("line", ["since: 2025-02-30", "since: !!bool maybe"])
+    def test_leaves_out_a_contract_with_an_impossible_value_and_names_it_once(
+        self, tmp_path, monkeypatch, line
+    ):
+        monkeypatch.delenv("FLUID_UPSTREAM_CONTRACTS", raising=False)
+        broken = tmp_path / "broken" / "contract.fluid.yaml"
+        broken.parent.mkdir()
+        broken.write_text(f"id: bronze.bad_v1\n{line}\n", encoding="utf-8")
+        _write_contract(tmp_path / "good", {"id": "bronze.good_v1", "exposes": []})
+        unread = []
+
+        idx = discover_upstream_products(tmp_path, extra_paths=[tmp_path / "broken"], unread=unread)
+
+        assert list(idx) == ["bronze.good_v1"]
+        assert unread == [broken]
+        assert [path for path, _why in index_contract_paths([tmp_path])[1]] == [broken]
 
     def test_skips_ignored_dirs(self, tmp_path, monkeypatch):
         monkeypatch.delenv("FLUID_UPSTREAM_CONTRACTS", raising=False)

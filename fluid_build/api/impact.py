@@ -173,7 +173,7 @@ def find_consumers(
     reads it, ``unknown`` when there is no workspace to search. Only files
     named ``contract.fluid.yaml`` (or ``.json``) in the workspace are read, and
     a reader outside it is never seen, so neither of the last two means nobody
-    reads it; ``reason`` says so.
+    reads it; ``reason`` says so, and names the contracts that could not be read.
     """
     from fluid_build.util.upstream_discovery import discover_upstream_products
     from fluid_build.util.workspace_root import find_workspace_root
@@ -199,7 +199,8 @@ def find_consumers(
             "items": items,
         }
 
-    for other_id, contract in sorted(discover_upstream_products(root).items()):
+    unread: List[Path] = []
+    for other_id, contract in sorted(discover_upstream_products(root, unread=unread).items()):
         if other_id in ids:
             continue
         refs = [
@@ -213,7 +214,7 @@ def find_consumers(
 
     scope = (
         "readers outside the workspace, or in files not named contract.fluid.yaml, are not listed"
-    )
+    ) + _unread_note(unread)
     if items:
         return {"status": "known", "reason": scope, "items": items}
     return {
@@ -221,6 +222,20 @@ def find_consumers(
         "reason": f"no contract in the workspace reads {', '.join(sorted(ids))}; {scope}",
         "items": [],
     }
+
+
+#: How many contracts that could not be read a reason names; the rest are counted.
+_UNREAD_NAMED = 5
+
+
+def _unread_note(unread: Sequence[Path]) -> str:
+    """What ``reason`` adds for the contracts nobody could look into."""
+    if not unread:
+        return ""
+    named = ", ".join(_shown(path) for path in unread[:_UNREAD_NAMED])
+    more = f" and {len(unread) - _UNREAD_NAMED} more" if len(unread) > _UNREAD_NAMED else ""
+    count = "1 contract" if len(unread) == 1 else f"{len(unread)} contracts"
+    return f"; {count} could not be read and may be a reader: {named}{more}"
 
 
 def _consumer_interface(

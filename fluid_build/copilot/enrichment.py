@@ -36,6 +36,7 @@ from typing import Any, Dict, List, Optional
 
 import yaml
 
+from fluid_build import paths
 from fluid_build.copilot.pii import classify_contract_schemas
 from fluid_build.copilot.tools.dbt_test_generator import generate_dbt_tests
 from fluid_build.copilot.tools.freshness_emitter import propose_freshness
@@ -357,7 +358,7 @@ def _persist_artifacts(
     if not run_id:
         return
 
-    root = Path(workspace_root or Path.cwd()).resolve()
+    root = Path(workspace_root or paths.workspace_root()).resolve()
     out_dir = root / ".fluid" / "agents" / run_id / ENRICHMENT_DIRNAME
     out_dir.mkdir(parents=True, exist_ok=True)
 

@@ -40,6 +40,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from fluid_build import paths
 from fluid_build.util.masked_values import mask_emitted, mask_printed
 
 LOG = logging.getLogger("fluid.cli.agents")
@@ -121,7 +122,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     lst.add_argument(
         "--root",
         dest="root",
-        help="Workspace root to scan (default: cwd).",
+        help="Workspace root to scan (default: $FLUID_WORKSPACE_ROOT, else cwd).",
     )
     lst.add_argument(
         "--json",
@@ -163,7 +164,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     show.add_argument(
         "--root",
         dest="root",
-        help="Workspace root to scan (default: cwd).",
+        help="Workspace root to scan (default: $FLUID_WORKSPACE_ROOT, else cwd).",
     )
     show.add_argument(
         "--json",
@@ -212,7 +213,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     prune.add_argument(
         "--root",
         dest="root",
-        help="Workspace root to scan (default: cwd).",
+        help="Workspace root to scan (default: $FLUID_WORKSPACE_ROOT, else cwd).",
     )
     # Mutually-exclusive: --archive (default behaviour, kept for
     # explicit/back-compat use) vs --delete (permanent rmtree).
@@ -271,7 +272,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
 
 
 def _run_list(args: argparse.Namespace, logger: logging.Logger) -> int:
-    root = Path(getattr(args, "root", None) or Path.cwd()).resolve()
+    root = Path(getattr(args, "root", None) or paths.workspace_root()).resolve()
     cutoff = _parse_since(getattr(args, "since", None))
     incomplete_only = bool(getattr(args, "incomplete", False))
     emit_json = bool(getattr(args, "emit_json", False))
@@ -409,7 +410,7 @@ def _render_list_table(
 
 
 def _run_show(args: argparse.Namespace, logger: logging.Logger) -> int:
-    root = Path(getattr(args, "root", None) or Path.cwd()).resolve()
+    root = Path(getattr(args, "root", None) or paths.workspace_root()).resolve()
     run_id_query = args.run_id
     emit_json = bool(getattr(args, "emit_json", False))
 
@@ -532,7 +533,7 @@ def _render_show(detail: Dict[str, Any], *, run_dir: Path) -> None:
 
 
 def _run_prune(args: argparse.Namespace, logger: logging.Logger) -> int:
-    root = Path(getattr(args, "root", None) or Path.cwd()).resolve()
+    root = Path(getattr(args, "root", None) or paths.workspace_root()).resolve()
     older_than = getattr(args, "older_than", f"{DEFAULT_PRUNE_CUTOFF_DAYS}d")
     dry_run = bool(getattr(args, "dry_run", False))
     yes = bool(getattr(args, "yes", False))

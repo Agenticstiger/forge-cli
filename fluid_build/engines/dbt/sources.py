@@ -202,7 +202,15 @@ def generate_sources(
     if not canonical:
         return None
 
-    upstream_index = discover_upstream_products(workspace_root)
+    unread: List[Path] = []
+    upstream_index = discover_upstream_products(workspace_root, unread=unread)
+    if unread:
+        _logger.warning(
+            "sources: %d contract(s) in the workspace could not be read, so a product they "
+            "declare is not found: %s",
+            len(unread),
+            ", ".join(str(path) for path in unread),
+        )
 
     # Whether the consumer's target adapter can compute freshness from
     # warehouse metadata (so a ``loaded_at_field`` is optional).

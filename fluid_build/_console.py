@@ -386,8 +386,11 @@ def warning(msg: str) -> None:
     cprint(f"[yellow]⚠️  {msg}[/yellow]")
 
 
-def error(msg: str) -> None:
+def error(msg: str, *, soft_wrap: bool = False) -> None:
     """Error message (red ❌) – written to *stderr*.
+
+    ``soft_wrap`` leaves the wrapping to the terminal, for an error that must stay one line in
+    a log or a pipe, where Rich would break it at 80 columns.
 
     ``msg`` is printed literally, never parsed as Rich markup. An error
     quotes data: a contract id, a schema ``pattern``, an exception message.
@@ -402,7 +405,7 @@ def error(msg: str) -> None:
     safe_msg = _redact_str(_show_controls(_redact_error_str(msg)))
     if RICH_AVAILABLE:
         _err_console = RichConsole(stderr=True)
-        _err_console.print(RichText(f"❌ {safe_msg}", style="red"))
+        _err_console.print(RichText(f"❌ {safe_msg}", style="red"), soft_wrap=soft_wrap)
     else:
         print(f"❌ {safe_msg}", file=sys.stderr)
 
