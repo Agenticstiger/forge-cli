@@ -30,6 +30,7 @@ from fluid_build.copilot.store.history import archive_snapshot
 from fluid_build.forge_datamodel.emit.fluid_contract import build_contract_from_logical
 from fluid_build.forge_datamodel.emit.validator import FluidContractValidator
 from fluid_build.util.masked_values import mask_emitted
+from fluid_build.util.source_names import plain_when_from_source
 
 if TYPE_CHECKING:
     from fluid_build.schema_manager import ValidationResult
@@ -213,8 +214,11 @@ def _call_tool(
             raise RuntimeError("Server is running in read-only mode")
         path = Path(arguments["path"])
         logical = _load_logical_draft(path)
-        contract = build_contract_from_logical(
-            logical, build_engine=str(arguments.get("engine") or "dbt")
+        contract = plain_when_from_source(
+            build_contract_from_logical(
+                logical, build_engine=str(arguments.get("engine") or "dbt")
+            ),
+            logical.source_summary,
         )
         contract_path = Path(arguments.get("contract_path") or f"{path}.fluid.yaml")
         contract_path.parent.mkdir(parents=True, exist_ok=True)

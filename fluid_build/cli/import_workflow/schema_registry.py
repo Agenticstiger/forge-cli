@@ -22,6 +22,8 @@ import copy
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
+from fluid_build.util.source_names import usable_columns
+
 from .registry import Importer, ImportReport
 
 TOOL = "schema-registry"
@@ -391,10 +393,16 @@ class SchemaRegistryImporter(Importer):
         read = reader.read
         # Pinned to the version read, also when the read was "latest".
         stream["registry"]["version"] = read.version
-        columns = stream["schema"]
+        report = ImportReport()
+        kept = usable_columns(
+            stream["topic"],
+            [(column["name"], str(column.get("type"))) for column in stream["schema"]],
+            report.unsupported.append,
+        )
+        columns = [column for column in stream["schema"] if column["name"] in kept]
+        stream["schema"] = columns
         contract = _build_contract(stream["topic"], stream, kind, source, contract_version())
         _check_importable(contract, stream, source, read.version)
-        report = ImportReport()
         report.mapped_one_to_one += [
             f"topic {stream['topic']}",
             f"schema version {read.version} read ({len(columns)} columns, "

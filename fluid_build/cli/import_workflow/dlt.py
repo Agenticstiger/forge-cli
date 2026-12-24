@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from fluid_build.util.source_names import usable_names
+
 from .registry import Importer, ImportReport
 
 
@@ -83,7 +85,9 @@ class DltImporter(Importer):
                             "kind": source_name,
                             "connection": {},
                             "mode": "full_refresh",
-                            "streams": list(state.get("schemas", {}).keys()),
+                            "streams": usable_names(
+                                "stream", state.get("schemas", {}), report.unsupported.append
+                            ),
                         },
                         "sink": {"format": "parquet"},
                         "dlt": {

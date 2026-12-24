@@ -43,6 +43,8 @@ from fluid_build.cli.discover.registry import DiscoveredStream
 from fluid_build.cli.discover.sqlite import sqlite_path
 from fluid_build.observability import secret_redactor
 from fluid_build.observability.secret_redactor import redact_secret_text, register_secret
+from fluid_build.util.project_location import project_directory
+from fluid_build.util.source_names import usable_table
 
 # URI scheme → (engine, source.kind) tuple. The runner contract requires
 # ``engine`` (which runner module to dispatch to) plus ``source.kind``
@@ -207,18 +209,10 @@ def run_discover(args, logger: logging.Logger, *, uri: str) -> int:
         connection, outside = _sqlite_connection(uri, target_dir)
         named_after = Path(connection["path"]).stem
     project = getattr(args, "name", None) or _slug(named_after) or scheme_base
-    written: List[Path] = []
 
-    for stream in streams:
-        slug = base = _slug(stream.name)
-        # Two names can read the same once they are a file name: ``orders`` and ``orders_``.
-        for number in range(2, len(streams) + 2):
-            if target_dir / f"contract.{slug}.fluid.yaml" not in written:
-                break
-            slug = f"{base}_{number}"
-        contract_id = f"bronze.{project}.{slug}"
-        contract = emit_contract(
-            product_id=contract_id,
+    def contract_of(stream: DiscoveredStream, slug: str) -> Dict[str, Any]:
+        return emit_contract(
+            product_id=f"bronze.{project}.{slug}",
             name=f"{project} / {stream.name}",
             domain=getattr(args, "domain", None) or "data",
             owner_team=getattr(args, "owner_team", None) or "data-platform",
@@ -228,12 +222,8 @@ def run_discover(args, logger: logging.Logger, *, uri: str) -> int:
             connection=connection,
             streams=[stream],
         )
-        out_path = target_dir / f"contract.{slug}.fluid.yaml"
-        if not dry_run:
-            out_path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
-        written.append(out_path)
-        cprint(f"  ✓ {out_path.relative_to(target_dir)}  ({len(stream.columns)} cols)")
 
+    written = _write_contracts(streams, contract_of, target_dir, dry_run=dry_run)
     if dry_run:
         cprint(f"\nDry run - would write {len(written)} contract(s) to {target_dir}.")
     else:
@@ -249,6 +239,32 @@ def run_discover(args, logger: logging.Logger, *, uri: str) -> int:
             "keep the contract beside the file."
         )
     return 0
+
+
+def _write_contracts(
+    streams: Sequence[DiscoveredStream],
+    contract_of: Callable[[DiscoveredStream, str], Dict[str, Any]],
+    folder: Path,
+    *,
+    dry_run: bool,
+) -> List[Path]:
+    """One contract per stream in ``folder``, each under a file name of its own; the files. A dry
+    run names them and writes none."""
+    written: List[Path] = []
+    for stream in streams:
+        slug = base = _slug(stream.name)
+        # Two names can read the same once they are a file name: ``orders`` and ``orders_``.
+        for number in range(2, len(streams) + 2):
+            if folder / f"contract.{slug}.fluid.yaml" not in written:
+                break
+            slug = f"{base}_{number}"
+        out_path = folder / f"contract.{slug}.fluid.yaml"
+        contract = contract_of(stream, slug)
+        if not dry_run:
+            out_path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+        written.append(out_path)
+        cprint(f"  ✓ {out_path.name}  ({len(stream.columns)} cols)")
+    return written
 
 
 def _probe_error(exc: Exception, uri: str, safe_uri: str, view: _UriView) -> FluidUserError:
@@ -994,28 +1010,19 @@ def _value_spans(text: str, lo: int, hi: int) -> List[Tuple[int, int]]:
 
 
 def _without_placeholders(streams: Sequence[DiscoveredStream]) -> List[DiscoveredStream]:
-    """``streams`` less each table and column whose name, or type, holds ``{{``, naming them.
+    """``streams`` less each table and column whose name a contract cannot use, naming them.
 
-    The one place where the names of a source come in, whatever discoverer read them. A
-    contract's text is read for placeholders, and a name from a source has to stay a name. A
-    type counts too: that of a struct spells out its fields' names.
-    """
-    why = "holds a placeholder ({{ ... }}), which a contract cannot use as a name"
+    The one place where the names of a source come in, whatever discoverer read them."""
+
+    def say(text: str) -> None:
+        cprint_literal(f"  - {text}")
+
     kept = []
     for stream in streams:
-        if "{{" in stream.name:
-            cprint_literal(f"  - left out the table {stream.name!a}: its name {why}")
-            continue
-        columns = [c for c in stream.columns if "{{" not in c.name and "{{" not in c.type]
-        for column in stream.columns:
-            if column not in columns:
-                told = f"the column {column.name!a} of {stream.name!a}"
-                part = "its name" if "{{" in column.name else "its type"
-                cprint_literal(f"  - left out {told}: {part} {why}")
-        if columns or not stream.columns:
+        usable = usable_table([stream.name], [(c.name, c.type) for c in stream.columns], say)
+        if usable is not None:
+            columns = [column for column in stream.columns if column.name in usable]
             kept.append(replace(stream, columns=columns))
-        else:
-            cprint_literal(f"  - left out the table {stream.name!a}: it has no other column")
     return kept
 
 
@@ -1137,12 +1144,11 @@ def _sqlite_connection(uri: str, folder: Path) -> Tuple[Dict[str, Any], bool]:
     """The connection block for the file ``uri`` names, and whether it is outside ``folder``.
 
     A file under the contracts' ``folder`` is named so that the contracts can be committed:
-    from where ``fluid apply`` reads it, the working directory, or ``folder`` when that is not
-    below it (``util/project_location.py``). Any other file is named by its whole path.
+    from where ``fluid apply`` runs for a contract there. Any other is named by its whole path.
     """
-    file, here = Path(sqlite_path(uri)).resolve(), Path.cwd().resolve()
+    file = Path(sqlite_path(uri)).resolve()
     if file.is_relative_to(folder):
-        root = here if folder.is_relative_to(here) else folder
+        root = project_directory(str(folder / "contract.fluid.yaml"))
         return {"path": file.relative_to(root).as_posix()}, False
     return {"path": str(file)}, True
 

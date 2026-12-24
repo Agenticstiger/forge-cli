@@ -62,7 +62,7 @@ def test_it_is_left_out_and_named(
     (expose,) = yaml.safe_load(text)["exposes"]
     assert [column["name"] for column in expose["contract"]["schema"]] == ["loan_id"]
     said = capfd.readouterr().out
-    assert "left out the table 'main.{{ shelf }}': its name holds a placeholder" in said
+    assert "left out the table 'main.{{ shelf }}': its name, schema or database holds" in said
     assert "left out the column '{{ shelf }}' of 'main.loans': its name" in said
     assert "left out the column 'book' of 'main.loans': its type" in said
     assert "left out the table 'main.members'" in said

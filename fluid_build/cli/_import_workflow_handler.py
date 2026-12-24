@@ -44,6 +44,7 @@ from fluid_build.cli.import_workflow._pysource import clean_chars
 from fluid_build.cli.import_workflow.airbyte import SERVER_URL_ENV as AIRBYTE_SERVER_URL_ENV
 from fluid_build.util.atomic_write import atomic_write_bytes
 from fluid_build.util.safe_yaml import read_bounded_file
+from fluid_build.util.source_names import as_plain_text
 
 if TYPE_CHECKING:
     from fluid_build.cli.import_workflow._drift import DriftReport
@@ -220,7 +221,7 @@ def _run_importer(importer, tool: str, source: str, options: dict) -> tuple:
         # any object with the report's four lists.
         if not isinstance(contracts, list) or not all(isinstance(c, dict) for c in contracts):
             raise TypeError("an importer returns a contract mapping, or a list of them")
-        return contracts, coerce_report(report)
+        return [as_plain_text(contract) for contract in contracts], coerce_report(report)
     except FluidUserError:
         # Already a typed refusal in the house shape, and its `fix` is the
         # specific one — "set --server-url or FLUID_IMPORT_AIRBYTE_URL", say.
@@ -437,12 +438,11 @@ def _drift_report(args: Any, tool: str, source: str, paths: List[Path]) -> "Drif
     for dest in REGISTRY_FLAGS:
         options.pop(dest, None)
     trace = run_import_traced(tool, source, options)
+    contracts = [as_plain_text(contract) for contract in trace.contracts]  # as they are written
     _drift.require_readable(trace.unreadable)
-    paths.extend(
-        _planned_paths(trace.contracts, getattr(args, "out_path", None), existing_dir=True)
-    )
+    paths.extend(_planned_paths(contracts, getattr(args, "out_path", None), existing_dir=True))
     report = _drift.DriftReport(tool, source, strict=bool(getattr(args, "strict", False)))
-    return _drift.check(trace.contracts, trace.sources, paths, report, trace.roots)
+    return _drift.check(contracts, trace.sources, paths, report, trace.roots)
 
 
 def _file_state(path: Path, data: bytes, *, guarded: bool) -> str:

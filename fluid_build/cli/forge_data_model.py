@@ -36,6 +36,7 @@ from fluid_build.forge_datamodel.from_intent.intent_loader import (
 )
 from fluid_build.util.own_files import write_text
 from fluid_build.util.safe_yaml import quoting_no_secrets
+from fluid_build.util.source_names import plain_when_from_source
 
 if TYPE_CHECKING:  # resolve annotation names for ruff/type-checkers only
     from fluid_build.cli.forge_copilot_llm_providers import CopilotGenerationError
@@ -1166,6 +1167,9 @@ def _maybe_run_custom_technique(args: Any, logger: logging.Logger) -> Optional[i
     except Exception as exc:  # noqa: BLE001 — surface the validation error cleanly
         _print_failure("--logical-model is not a valid logical model:", f"{exc}")
         return 1
+    # Whatever it was made from, it is the operator's own now, and its sidecar says so: its
+    # placeholders are meant (``util/source_names.py``), here and when a contract is made again.
+    logical.source_summary["source_kind"] = "custom"
     engine = getattr(args, "engine", None) or "dbt"
     output_path = Path(args.output)
     contract = _finalize_contract(
@@ -1257,6 +1261,7 @@ def _finalize_contract(
         if contract is not None
         else build_contract_from_logical(logical, build_engine=engine)
     )
+    contract = plain_when_from_source(contract, logical.source_summary)
     contract.setdefault("labels", {})
     contract["labels"] = dict(contract["labels"])
     contract["labels"]["modelSidecar"] = f"{output_path.name}.model.json"

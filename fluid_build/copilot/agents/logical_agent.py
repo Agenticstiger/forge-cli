@@ -44,6 +44,7 @@ V1.5 design principles enforced here:
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fluid_build.copilot.agents.base import StageSession
@@ -53,6 +54,38 @@ from fluid_build.forge_datamodel.from_ddl.parser import (
     ColumnDefinition,
     TableDefinition,
 )
+from fluid_build.util.source_names import holds_placeholder, usable_table
+
+LOG = logging.getLogger(__name__)
+
+
+def _with_usable_names(table: Any) -> Any:
+    """``table`` less the columns, keys and upstream tables whose name a contract cannot use, or
+    ``None`` when its own is one (``util/source_names.py``). Each is named in a warning."""
+    say = LOG.warning
+    names = [table.name, table.fqn, table.schema_name, table.database]
+    kept = usable_table(names, [(c.name, c.data_type) for c in table.columns], say)
+    if kept is None:
+        return None
+    lineage = table.lineage
+    if lineage is not None:
+        upstream = [ref for ref in lineage.upstream if not holds_placeholder(ref.fqn)]
+        lineage = lineage.model_copy(update={"upstream": upstream})
+    return table.model_copy(
+        update={
+            "columns": [column for column in table.columns if column.name in kept],
+            "foreign_keys": [
+                key
+                for key in table.foreign_keys
+                if not holds_placeholder(*key.from_columns, *key.to_columns, key.to_table)
+            ],
+            **{
+                part: [name for name in getattr(table, part) if not holds_placeholder(name)]
+                for part in ("primary_key_columns", "partition_keys", "clustering_keys")
+            },
+            "lineage": lineage,
+        }
+    )
 
 
 class LogicalAgent:
@@ -153,7 +186,9 @@ class LogicalAgent:
         tables: list[TableDefinition] = []
         full_catalog_tables = []
         for catalog_table in catalog_tables:
-            full = adapter.get_table(catalog_table.fqn)
+            full = _with_usable_names(adapter.get_table(catalog_table.fqn))
+            if full is None:
+                continue
             full_catalog_tables.append(full)
             tables.append(_translate_catalog_table(full))
 

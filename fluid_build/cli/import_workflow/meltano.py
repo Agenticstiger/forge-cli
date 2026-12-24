@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional
 
 import yaml
 
+from fluid_build.util.source_names import usable_names
+
 from .registry import Importer, ImportReport
 
 
@@ -76,7 +78,9 @@ class MeltanoImporter(Importer):
                             "kind": tap_kind,
                             "connection": _redact_secrets(config),
                             "mode": "full_refresh",
-                            "streams": _streams_from_select(extractor),
+                            "streams": usable_names(
+                                "stream", _streams_from_select(extractor), report.unsupported.append
+                            ),
                         },
                         "sink": {"format": "parquet"},
                         "meltano": {"tap": tap_name, "project_dir": str(project_dir)},
