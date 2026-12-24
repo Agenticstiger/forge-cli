@@ -657,7 +657,8 @@ class LocalProvider(BaseProvider):
                 fix=(
                     "Give each expose a build that names it in builds[].outputs and "
                     "carries properties.sql (or, for a pattern: multi-stage build, a stage "
-                    "whose outputs name it), or declare the expose's source_table."
+                    "whose outputs name it), or declare the expose's source_table. An expose "
+                    "that a script or a dbt project writes needs --mode amend-and-build."
                 ),
                 doc=doc_url(),
                 extras={"errors": list(problems)},

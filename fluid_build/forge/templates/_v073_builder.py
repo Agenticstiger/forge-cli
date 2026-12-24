@@ -240,15 +240,6 @@ def _normalise_properties(spec: TemplateSpec) -> Dict[str, Any]:
     """
     p = dict(spec.properties)
     if spec.pattern == "embedded-logic":
-        if spec.engine == "python":
-            # Python builds run as embedded-logic with ``language: python``
-            # — the JSON schema's embeddedLogicPattern requires ``sql`` so
-            # we ship a placeholder query that flags "see model" rather
-            # than emitting an empty schema-violating contract.
-            return {
-                "sql": p.get("sql") or "-- python entrypoint defined in builds[0].repository",
-                "language": "python",
-            }
         # SQL embedded-logic: only ``sql`` + optional ``language`` allowed
         return {"sql": p.get("sql") or "SELECT 1 AS id"}
     if spec.pattern == "hybrid-reference":
@@ -358,9 +349,15 @@ def build_contract(
         ],
     }
 
-    # Python-engine builds need ``repository`` next to properties.model.
-    if spec.engine == "python" and spec.pattern == "embedded-logic":
-        contract["builds"][0]["repository"] = "src/main.py"
+    # The python runner runs ``<repository>/<model>.py``, a file the user writes.
+    if spec.engine == "python" and spec.pattern == "hybrid-reference":
+        build = contract["builds"][0]
+        build["repository"] = "./src"
+        build["description"] = (
+            f"Runs src/{build['properties']['model']}.py, which does not exist yet. Write it so "
+            f"that it writes the data of {spec.expose_id}, then run fluid apply with "
+            "--mode amend-and-build."
+        )
 
     return contract
 

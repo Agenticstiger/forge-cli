@@ -1171,7 +1171,8 @@ def _gate_contract_for_plan_or_apply(
     local provider cannot publish; ``local_iceberg=False`` skips
     it for an apply mode that writes nothing, ``reconcile`` and ``maintain``;
     ``local_masking=False`` skips the refusal of a masking rule the local apply cannot
-    check, for a build mode, whose runner refuses a masked SQL build in its own words):
+    check, and of code in another language beside ``properties.sql``, for a build mode: its
+    runner refuses such a build in its own words, and only when it runs it, ``--build-id``):
 
     1. **Pre-0.7 rejection.** Shares ``validate.py::_reject_pre_07_contract``
        so a 0.4.x / 0.5.x / 0.6.x contract is rejected here exactly as
@@ -1264,6 +1265,7 @@ def _gate_contract_for_plan_or_apply(
         _refuse_local_iceberg(contract)
         if local_masking:
             _refuse_local_masking(contract)
+            _refuse_code_beside_sql(contract)
 
 
 def refuse_sink_changes(contract: Any) -> None:
@@ -1328,6 +1330,15 @@ def _refuse_local_iceberg(contract: Dict[str, Any]) -> None:
     unlanded = runner_landing_refusals(contract)
     if unlanded:
         _raise_local_refusal("local_iceberg_unsupported", local_iceberg_landing_error(unlanded))
+
+
+def _refuse_code_beside_sql(contract: Dict[str, Any]) -> None:
+    """Refuse a build of a local expose whose ``properties.sql`` is code in another language."""
+    from fluid_build.providers.local.planner import local_code_language_error
+
+    refused = local_code_language_error(contract)
+    if refused is not None:
+        _raise_local_refusal(refused.code, refused)
 
 
 def _raise_local_refusal(code: str, exc: Any) -> None:

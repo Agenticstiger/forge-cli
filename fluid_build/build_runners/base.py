@@ -34,6 +34,7 @@ from fluid_build._errors import spell
 from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE, resolve_env_placeholders
 from fluid_build.util.contract import (
     SCHEDULER_TRIGGER_TYPES,
+    code_language_refusal,
     describe_externally_run_build,
     is_continuous_build,
     is_databricks_job_build,
@@ -2002,6 +2003,10 @@ def run_builds_from_args(
                 total_external += 1
                 continue
             result = spark_result
+        elif is_embedded_sql_build(build) and (refusal := code_language_refusal(build)):
+            what, why, fix = refusal
+            cprint(f"\n❌ {what}\n   {why}\n   {fix}", markup=False)
+            result = 1
         elif is_embedded_sql_build(build):
             # An inline-SQL build that ALSO declares a dbt(-adapter) engine
             # still runs via the local DuckDB engine below — NOT dbt. Surface

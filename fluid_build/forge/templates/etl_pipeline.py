@@ -78,9 +78,9 @@ class ETLPipelineTemplate(ProjectTemplate):
         spec = TemplateSpec(
             template_name="etl_pipeline",
             product_type="ADP",
-            pattern="embedded-logic",
+            pattern="hybrid-reference",
             engine="python",
-            properties={"model": "etl_pipeline.main"},
+            properties={"model": "main"},
             expose_id="processed_records",
             binding_format="parquet",
             description_suffix="Multi-stage ETL pipeline with quality gates",
