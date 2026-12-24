@@ -213,10 +213,14 @@ def _schema_manager() -> Iterator[Any]:
         yield FluidSchemaManager(cache_dir=Path(cache))
 
 
-#: The checks whose errors a baseline may carry: a build or expose id used twice. The change that
-#: removes the repeat is diffed against the contract that has it, so the baseline is not refused for it
-#: (the contract being compared still is).
-_BASELINE_MAY_REPEAT = ("contract_duplicate_build_id", "contract_duplicate_expose_id")
+#: The checks whose errors a baseline may carry: a build or expose id used twice, or a connector
+#: name two builds share. The change that removes the repeat is diffed against the contract that
+#: has it, so the baseline is not refused for it (the contract being compared still is).
+_BASELINE_MAY_REPEAT = (
+    "contract_duplicate_build_id",
+    "contract_duplicate_expose_id",
+    "contract_connector_name_clash",
+)
 
 
 def _schema_errors(

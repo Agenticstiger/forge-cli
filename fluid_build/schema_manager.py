@@ -1334,7 +1334,7 @@ class FluidSchemaManager:
     ) -> bool:
         """The checks of a whole contract that JSON Schema cannot express, added to ``result``:
         managed streaming (only when ``schema_valid``: it reads shapes the schema has checked),
-        repeated build and expose ids, an expose's ``producer`` marker, and quality rules that cannot
+        repeated build and expose ids, builds that share a Kafka Connect connector, an expose's ``producer`` marker, and quality rules that cannot
         run. ``False`` when one of them found an error.
 
         The one list of these checks for both reports of ``fluid validate``: a contract file's
@@ -1347,6 +1347,7 @@ class FluidSchemaManager:
             # other shape, so a contract with this and another problem reports both in one run.
             valid = self._validate_unique_build_ids(contract, result) and valid
             valid = self._validate_unique_expose_ids(contract, result) and valid
+            valid = self._validate_connector_names(contract, result) and valid
             # Read apart from the schema's verdict, like the repeated ids above: it looks at
             # the markers it can read and skips every other shape.
             valid = self._validate_producer(contract, result) and valid
@@ -1491,6 +1492,23 @@ class FluidSchemaManager:
                 pointer=json_pointer(["builds", position, "id"]),
             )
         return len(result.errors) == before
+
+    def _validate_connector_names(self, contract: Dict[str, Any], result: ValidationResult) -> bool:
+        """Two builds that lead to one Kafka Connect connector, or to one Debezium server name:
+        an error at the later one (``build_runners/_connector_names.py``)."""
+        builds = contract.get("builds")
+        if not isinstance(builds, list) or len(builds) < 2:
+            return True
+        from fluid_build.build_runners._connector_names import name_clashes
+
+        clashes = name_clashes(contract)
+        for position, message in clashes:
+            result.add_error(
+                message,
+                event="contract_connector_name_clash",
+                pointer=json_pointer(["builds", position, "properties"]),
+            )
+        return not clashes
 
     def _validate_unique_expose_ids(
         self, contract: Dict[str, Any], result: ValidationResult
