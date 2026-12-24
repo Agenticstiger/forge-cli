@@ -494,7 +494,10 @@ def _release_block(args: argparse.Namespace, contract_id: Any) -> Optional[Dict[
     except ComputePolicyError as exc:
         # Today's policy cannot be packed. A release sealed with none is still comparable.
         digest = ""
-        unusable = f"the contract cannot be bundled to compare it with the release: {exc}"
+        unusable = (
+            "the contract was not compared with the release, because fluid.compute.yaml cannot "
+            f"be used for it: {exc}"
+        )
     except ValueError as exc:
         raise CLIError(
             2,

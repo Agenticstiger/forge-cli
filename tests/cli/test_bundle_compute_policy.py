@@ -461,4 +461,4 @@ def test_verify_refuses_a_release_with_a_policy_when_the_policy_is_broken_today(
     with pytest.raises(CLIError) as caught:
         _verify_block(tmp_path, sealed)
     message = str(caught.value.context["message"])
-    assert "cannot be bundled" in message and cp.POLICY_FILENAME in message
+    assert "was not compared" in message and cp.POLICY_FILENAME in message
