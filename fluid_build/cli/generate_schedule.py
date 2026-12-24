@@ -352,6 +352,8 @@ def run(args: Any, logger: logging.Logger) -> int:
             provider_config["dag_id"] = args.dag_id
         if getattr(args, "dag_schedule", None):
             provider_config["schedule"] = args.dag_schedule
+        if scheduler_name == "prefect" and dag_env:
+            provider_config["env"] = dag_env
 
         # --- Generate ---
         files = scheduler.generate(

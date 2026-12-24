@@ -553,7 +553,9 @@ class AwsProvider(BaseProvider):
                 from fluid_build.schedulers.prefect import render_flow
 
                 code = render_flow(
-                    contract, provider="aws", provider_config={"region": self.region}
+                    contract,
+                    provider="aws",
+                    provider_config={"region": self.region, "env": kwargs.get("env")},
                 )
                 filename = f"{safe_id}_flow.py"
 

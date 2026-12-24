@@ -272,7 +272,7 @@ def test_the_file_serves_the_flow_on_the_schedule_of_the_contract(
     seen = load(monkeypatch, render(cloud, [one(cloud, "dig")]), Client())
 
     assert seen.served == {
-        "name": f"gold_garden_{cloud}-deployment",
+        "name": f"gold.garden-{cloud}",
         "schedule": ("0 5 * * 1", "Europe/Berlin"),
         "tags": ["fluid", "auto-generated", cloud, f"gold.garden-{cloud}"],
     }
@@ -437,11 +437,21 @@ def test_the_real_prefect_runs_the_flow(tmp_path: Path, cloud: str) -> None:
     assert ran["ran"] == [t["taskId"] for t in tasks]
     assert ran["schedule"] == {"cron": "0 5 * * 1", "timezone": "Europe/Berlin"}
     assert ran["served"] == {
-        "name": f"gold_garden_{cloud}-deployment",
+        "name": f"gold.garden-{cloud}",
         "tags": ["fluid", "auto-generated", cloud, f"gold.garden-{cloud}"],
     }
     if cloud == "snowflake":  # from the two blocks, which the loader saved in Prefect
         assert (ran["login"]["user"], ran["login"]["password"]) == ("gardener", "20261224")
+
+
+@REAL
+def test_the_real_prefect_takes_the_name_of_an_environment(tmp_path: Path) -> None:
+    config = {**CONFIG["aws"], "env": "dev"}
+    given = contract("aws", [one("aws", "dig")])
+
+    ran = in_real_prefect(tmp_path, render_flow(given, provider="aws", provider_config=config))
+
+    assert ran["served"]["name"] == "gold.garden-aws__dev"
 
 
 @REAL

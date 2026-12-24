@@ -39,8 +39,8 @@
 - `schedule: daily`, `weekly` and `monthly` in an exported AWS flow mean midnight, as everywhere
   else. The file said 02:00.
 - An `aws.redshift.execute_sql` task needs `params.database`. The file filled in `dev`.
-- The deployment is named after the contract's id. Serve the flows of two environments, or of two
-  contracts whose ids differ only in `.`, `-` or `_`, from two Prefect servers or workspaces.
+- The deployment is named after the contract's id, with `--env` as `<contract id>__<env>`. A
+  deployment that an earlier file made stays in Prefect until you delete it.
 - Make a generated Dagster job for Snowflake again, so that a failure no longer logs the SQL.
 - Both commands ask for the GCP project, the AWS region, and the Snowflake account, database and
   warehouse when nobody named them, and for a GCP region when a task makes a dataset or a bucket

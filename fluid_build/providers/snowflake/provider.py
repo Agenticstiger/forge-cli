@@ -446,6 +446,7 @@ class SnowflakeProviderEnhanced(BaseProvider):
                         "account": self.account,
                         "database": self.database,
                         "warehouse": self.warehouse,
+                        "env": kwargs.get("env"),
                     },
                 )
                 filename = f"{safe_id}_flow.py"

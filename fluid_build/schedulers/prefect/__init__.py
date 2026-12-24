@@ -16,6 +16,7 @@ Every contract value is written as data: text through :func:`py_str_literal` or
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime
 from datetime import timezone as dt_timezone
 from graphlib import TopologicalSorter
@@ -111,8 +112,10 @@ def render_flow(
 ) -> str:
     """The Prefect source for ``contract``'s ``orchestration`` section.
 
-    Takes and refuses what :func:`fluid_build.schedulers.dagster.render_job` does."""
+    Takes and refuses what :func:`fluid_build.schedulers.dagster.render_job` does. The environment
+    the flow is made for comes as ``provider_config["env"]``: it is in the deployment's name."""
     config = dict(provider_config or {})
+    env = config.pop("env", None)
     allow = bool(config.pop("allow_unmapped", False))
     cloud, contract = checked_contract(_TASK_RULE, contract, provider, allow=allow)
     if cloud not in _SETUP:
@@ -139,7 +142,7 @@ def render_flow(
         setup,
         *(_task(task, cloud, names[task_id(task)]) for task in tasks),
         _flow(flow_name, title, edges, names),
-        _serve(flow_name, contract_id, cloud, when),
+        _serve(flow_name, _deployment_name(contract_id, flow_name, env), contract_id, cloud, when),
     ]
     return "\n\n\n".join(parts) + "\n"
 
@@ -393,7 +396,22 @@ def {flow_name}_flow():
         future.result()'''
 
 
-def _serve(flow_name: str, contract_id: str, cloud: str, when: When) -> str:
+def _deployment_name(contract_id: str, flow_name: str, env: Optional[str]) -> str:
+    """``<contract id>``, or ``<contract id>__<env>`` for an environment's flow.
+
+    Prefect stores a deployment by its flow and its name, and a second one of both replaces the
+    schedule of the first. So the id stands here as it is written: the flow's own name is an
+    identifier, in which ``gold.garden`` and ``gold-garden`` are one. An id that no contract may
+    have is cleaned as well, since Prefect refuses some characters in a name."""
+    name = contract_id if re.fullmatch(r"[A-Za-z0-9_.-]+", contract_id) else flow_name
+    if not env:
+        return name
+    from fluid_build.schedulers.airflow.fluid_apply import validate_env_name
+
+    return f"{name}__{validate_env_name(env)}"
+
+
+def _serve(flow_name: str, deployment: str, contract_id: str, cloud: str, when: When) -> str:
     tags = ["fluid", "auto-generated", cloud, contract_id]
     starts = "waits for a run started by hand"
     schedule = ""
@@ -405,6 +423,6 @@ def _serve(flow_name: str, contract_id: str, cloud: str, when: When) -> str:
     # Keeps running, and {starts}. With a work pool, call .deploy() here
     # instead: https://docs.prefect.io/v3/how-to-guides/deployments/create-deployments
     {flow_name}_flow.serve(
-        name={py_str_literal(f"{flow_name}-deployment")},
+        name={py_str_literal(deployment)},
 {schedule}        tags={tags!r},
     )"""

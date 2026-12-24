@@ -458,7 +458,11 @@ class GcpProvider(BaseProvider):
                 code = render_flow(
                     contract,
                     provider="gcp",
-                    provider_config={"project": project, "region": self.region},
+                    provider_config={
+                        "project": project,
+                        "region": self.region,
+                        "env": kwargs.get("env"),
+                    },
                 )
                 filename = f"{safe_id}_flow.py"
 
