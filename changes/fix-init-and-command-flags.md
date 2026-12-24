@@ -3,6 +3,7 @@
 - **Ctrl-C exits 130 from every command.** `fluid policy-apply`, `fluid schedule-sync` and parts of
   `fluid apply` exited 1, so `fluid ship` recorded an interrupted stage as failed. It records it as
   unknown now.
+- **`fluid product-new` writes a contract that `fluid validate` accepts.** It had no expose.
 
 ### Upgrade notes
 

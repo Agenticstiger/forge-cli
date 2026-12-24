@@ -71,6 +71,14 @@ def test_fluid_product_new(pinned: str, tmp_path: pathlib.Path) -> None:
     assert "fluidVersion" not in SAMPLE and SAMPLE["id"] == "gold.customer360_v1"  # untouched
 
 
+def test_fluid_product_new_writes_a_contract_that_validates(tmp_path: pathlib.Path) -> None:
+    from fluid_build.cli import main
+
+    assert main(["product-new", "--id", "gold.orders_v1", "--out-dir", str(tmp_path)]) == 0
+    written = tmp_path / "gold_orders_v1" / "contract.fluid.json"
+    assert main(["validate", str(written), "--offline"]) == 0
+
+
 def test_the_discover_emitter(pinned: str) -> None:
     from fluid_build.cli.discover.emitter import emit_contract
     from fluid_build.cli.discover.registry import DiscoveredStream

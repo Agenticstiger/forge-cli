@@ -47,7 +47,20 @@ SAMPLE = {
             "execution": {"trigger": {"type": "schedule", "cron": "15 2 * * *"}},
         }
     ],
-    "exposes": [],
+    # A schema refuses a product without an expose: one to replace, which validates.
+    "exposes": [
+        {
+            "exposeId": "customer360",
+            "kind": "table",
+            "version": "1.0.0",
+            "binding": {
+                "platform": "local",
+                "format": "csv",
+                "location": {"path": "runtime/customer360.csv"},
+            },
+            "contract": {"schema": [{"name": "customer_id", "type": "string", "required": True}]},
+        }
+    ],
 }
 
 
