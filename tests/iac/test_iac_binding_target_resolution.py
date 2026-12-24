@@ -256,9 +256,7 @@ class TestGcpEmitsForTheResolvedTarget:
         fixture whose format could never have matched would pass here for the
         wrong reason.
 
-        Step 1 (the explicit-format table) remains platform-agnostic, which is
-        pre-existing behaviour: ``format: iceberg`` on a non-GCP binding is
-        still claimed. See the module docstring.
+        An explicit GCP format on a foreign platform is the next test's.
         """
         contract = _contract(
             [
@@ -273,19 +271,13 @@ class TestGcpEmitsForTheResolvedTarget:
         )
         assert get_iac_plugin("gcp").emit(contract, []) == {}
 
-    def test_the_explicit_format_table_is_still_platform_agnostic(self):
-        """Documents a PRE-EXISTING leak this change does not alter.
-
-        ``_FORMAT_TARGETS`` is consulted before any platform check, so a GCP
-        format spelling on a foreign binding is claimed by the GCP emitter —
-        byte-identical to the behaviour before this change. Pinned so the
-        behaviour is visible and a future narrowing is a deliberate, reviewed
-        edit rather than a silent one.
-        """
+    def test_the_explicit_format_table_does_not_claim_a_foreign_platform(self):
+        """The format was read before the platform, so an S3 Iceberg table got a
+        Cloud Storage bucket (``test_iac_gcp_platform_first.py`` has every format)."""
         contract = _contract(
             [_expose({"platform": "aws", "format": "iceberg", "location": {"bucket": "s3-lake"}})]
         )
-        assert "google_storage_bucket" in get_iac_plugin("gcp").emit(contract, [])
+        assert get_iac_plugin("gcp").emit(contract, []) == {}
 
 
 class TestEmitAndImportsAgree:

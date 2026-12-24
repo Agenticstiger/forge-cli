@@ -245,12 +245,16 @@ def _plan_iam_policies(
     if not policies:
         return actions
 
+    from fluid_build.iac.provider_match import names_another_platform
+
     # For each exposure, apply relevant policies
     for exposure in contract.get("exposes", []):
         binding = exposure.get("binding") or {}
         format_type = binding.get("format")
         properties = binding.get("location", {})
 
+        if names_another_platform(binding, "gcp"):
+            continue  # its table is not in BigQuery: nothing to grant on
         if format_type == "bigquery_table":
             dataset_project = properties.get("project", project)
             dataset_name = properties.get("dataset")
@@ -566,6 +570,8 @@ def _plan_exposures(
     SQL-build target, left to a ``CREATE OR REPLACE TABLE`` that dropped
     the table's governance.
     """
+    from fluid_build.iac.provider_match import names_another_platform
+
     actions = []
     for exposure in contract.get("exposes", []):
         exposure_id = exposure.get("exposeId")
@@ -606,7 +612,7 @@ def _plan_exposures(
                 }
             )
 
-        elif format_type == "pubsub_topic":
+        elif format_type == "pubsub_topic" and not names_another_platform(binding, "gcp"):
             actions.append(
                 {
                     "op": "ps.ensure_topic",
