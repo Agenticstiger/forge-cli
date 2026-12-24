@@ -206,19 +206,26 @@ _WATCHED_DIRECTORIES: Tuple[str, ...] = ("~/.aws/sso/cache", "~/.aws/cli/cache")
 
 
 def _file_stamp(path: str) -> str:
-    """A file's mtime and size; a directory's entries' (an in-place rewrite leaves its own alone)."""
+    """A file's mtime and size; for a directory each entry's (an in-place rewrite leaves its own
+    alone). ``""`` for what is not there or cannot be read."""
+    target = os.path.expanduser(path)
     try:
-        target = os.path.expanduser(path)
         if os.path.isdir(target):
             with os.scandir(target) as entries:
-                return ";".join(
-                    f"{e.name}:{e.stat().st_mtime_ns}:{e.stat().st_size}"
-                    for e in sorted(entries, key=lambda e: e.name)[:64]
-                )
+                return ";".join(_entry_stamp(e) for e in sorted(entries, key=lambda e: e.name))
         stat = os.stat(target)
     except OSError:
         return ""
     return f"{stat.st_mtime_ns}:{stat.st_size}"
+
+
+def _entry_stamp(entry: "os.DirEntry[str]") -> str:
+    """One that is gone since the listing counts by its name: the others still tell."""
+    try:
+        stat = entry.stat()
+    except OSError:
+        return f"{entry.name}:"
+    return f"{entry.name}:{stat.st_mtime_ns}:{stat.st_size}"
 
 
 def _environment_key() -> Tuple[Tuple[str, str], ...]:

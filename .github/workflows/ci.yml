@@ -363,7 +363,15 @@ jobs:
           # shard because that test file sits in tests/ itself, which only
           # `rest` collects; tests/test_ci_test_shards.py checks the two agree.
           FLUID_SHARD_UNION_CHECK: ${{ matrix.python-version == '3.12' && matrix.shard == 'rest' && '1' || '' }}
+          # Turns a test red that opens or lists the login below the real ~/.aws
+          # (tests/_infrastructure/aws_folder_watch.py). Every shard of one Python version.
+          FLUID_TESTS_WATCH_AWS: ${{ matrix.python-version == '3.12' && '1' || '' }}
         run: |
+          if [ -n "${FLUID_TESTS_WATCH_AWS:-}" ]; then
+            # Empty ones: what is not there is only looked for, and that leaves no trace.
+            mkdir -p ~/.aws/sso/cache ~/.aws/cli/cache
+            touch ~/.aws/config ~/.aws/credentials
+          fi
           # Not `mapfile < <(...)`: the exit status of a process substitution is
           # lost, and a failed script would leave no arguments, so pytest would
           # run all of tests/ in this shard. The assignment stops the step.

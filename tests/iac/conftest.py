@@ -1579,6 +1579,11 @@ def aws_real_project(aws_account: Dict[str, str], tmp_path: Path) -> Iterator[Re
                 project.destroy()
 
 
+@pytest.fixture(autouse=True)
+def _never_the_real_aws_folder() -> None:
+    """In place of the one in ``tests/conftest.py``: the live tests here use a real identity."""
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _aws_live_sweeper(request) -> Iterator[None]:
     """Session finalizer: drop this run's AWS objects, and other runs' stale ones.
