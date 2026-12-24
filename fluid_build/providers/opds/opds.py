@@ -41,8 +41,11 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import quote, unquote, unquote_plus
+
+if TYPE_CHECKING:
+    from .draft import DraftOptions
 
 from fluid_build.observability.secret_key_names import (  # noqa: F401  (re-exported)
     describes_a_flag,
@@ -75,7 +78,14 @@ from .statements import (
     quality_targets,
     service_levels,
 )
-from .versions import OpdsVersionError, at_least, normalize_version, schema_url
+from .versions import (
+    DRAFT_VERSION,
+    OpdsVersionError,
+    at_least,
+    declared_version,
+    normalize_version,
+    schema_url,
+)
 
 #: Where the ODPS v4.1 specification publishes its JSON Schema. It serves the vendored
 #: ``opds-schema-v4.1.0.json`` byte for byte (``tests/test_odps_vendored_schema.py`` pins its
@@ -266,24 +276,33 @@ def _stated_status(
     return status, "/metadata/status", why
 
 
+def _required_fields(
+    contract: Mapping[str, Any], metadata: Mapping[str, Any]
+) -> Tuple[Tuple[str, Optional[str], str, str, str], ...]:
+    """``visibility``, ``status`` and ``type``, which the specification requires: each with
+    the value the contract states (or ``None``), the field that states it, the default, and why
+    the default is written."""
+    status, source, why = _stated_status(contract, metadata)
+    kind = _TYPE_BY_KIND.get(str(contract.get("kind") or "").lower())
+    visibility = metadata.get("visibility")
+    return (
+        ("visibility", visibility, "/metadata/visibility", _DEFAULT_VISIBILITY, _UNSTATED),
+        ("status", status, source, _DEFAULT_STATUS, why),
+        ("type", kind, "/kind", _DEFAULT_TYPE, _UNSTATED),
+    )
+
+
 def _required_details(
     contract: Mapping[str, Any],
     metadata: Mapping[str, Any],
     defaulted: List[Dict[str, str]],
 ) -> Dict[str, str]:
-    """``visibility``, ``status`` and ``type``, which the specification requires. Each one the
-    contract does not state takes a default, and ``defaulted`` takes it too."""
-    status, _source, why = _stated_status(contract, metadata)
-    kind = str(contract.get("kind") or "").lower()
-    required = (
-        ("visibility", metadata.get("visibility"), _DEFAULT_VISIBILITY, _UNSTATED),
-        ("status", status, _DEFAULT_STATUS, why),
-        ("type", _TYPE_BY_KIND.get(kind), _DEFAULT_TYPE, _UNSTATED),
-    )
+    """The required details of :func:`_required_fields`. Each one the contract does not state
+    takes its default, and ``defaulted`` takes it too."""
     details = {}
-    for field, stated, default, reason in required:
+    for field, stated, _source, default, why in _required_fields(contract, metadata):
         if not stated:
-            defaulted.append({"field": field, "value": default, "why": reason})
+            defaulted.append({"field": field, "value": default, "why": why})
         details[field] = stated or default
     return details
 
@@ -1104,13 +1123,19 @@ class OdpsProvider(BaseProvider):
     - Extensible metadata preservation under x-fluid namespace
     """
 
-    def __init__(self, version: Optional[str] = None, odcs_version: Optional[str] = None):
+    def __init__(
+        self,
+        version: Optional[str] = None,
+        odcs_version: Optional[str] = None,
+        draft: Optional["DraftOptions"] = None,
+    ):
         """``version`` is the ODPS version to write (``4.1`` or ``4.2``): the one asked for,
         else ``ODPS_VERSION`` from the environment, else ``4.1``. A version asked for that the
         exporter does not write is an :class:`~.versions.OpdsVersionError`; one the
         environment names is logged and ``4.1`` is written. ``odcs_version`` is the ODCS version
         a 4.2 document names for the contract of each data access profile (the default of the
-        ODCS exporter when none is given).
+        ODCS exporter when none is given). ``draft`` is what the caller says that the
+        contract does not, for a document of the 4.3 development draft (``4.3-draft``).
         """
         super().__init__()
         self.logger = logging.getLogger(f"{__name__}.{self.__class__.__name__}")
@@ -1148,6 +1173,7 @@ class OdpsProvider(BaseProvider):
             except OpdsVersionError as exc:
                 self.logger.warning("ODPS_VERSION ignored: %s", exc)
         self.opds_version = normalize_version(version)
+        self.draft = draft
         self.opds_spec_url = f"https://github.com/Open-Data-Product-Initiative/v{self.opds_version}"
         # The URL the specification publishes its schema at, which serves the vendored
         # ``opds-schema-v<version>.0.json`` byte for byte; not a GitHub page on a moving branch.
@@ -1321,6 +1347,7 @@ class OdpsProvider(BaseProvider):
         processing_errors: List[Dict[str, Any]] = []
         left_out: List[Dict[str, str]] = []
         defaulted: List[Dict[str, str]] = []
+        values: List[Dict[str, str]] = []
         validation_errors: List[str] = []
         validated = False
 
@@ -1328,9 +1355,11 @@ class OdpsProvider(BaseProvider):
             try:
                 noted: List[Dict[str, str]] = []
                 assumed: List[Dict[str, str]] = []
-                opds_artifact = self._contract_to_opds(contract, noted, assumed)
+                marked: List[Dict[str, str]] = []
+                opds_artifact = self._contract_to_opds(contract, noted, assumed, marked)
                 left_out.extend(_named_after(noted, contract, len(contracts)))
                 defaulted.extend(_named_after(assumed, contract, len(contracts)))
+                values.extend(_named_after(marked, contract, len(contracts)))
 
                 # Validate if enabled
                 if self.validate_output:
@@ -1392,6 +1421,8 @@ class OdpsProvider(BaseProvider):
             payload["left_out"] = left_out
         if defaulted:
             payload["defaulted"] = defaulted
+        if values:
+            payload["values"] = values  # the draft's mapping report
 
         # Handle output
         if out and out != "-":
@@ -1406,6 +1437,7 @@ class OdpsProvider(BaseProvider):
         contract: Mapping[str, Any],
         left_out: Optional[List[Dict[str, str]]] = None,
         defaulted: Optional[List[Dict[str, str]]] = None,
+        values: Optional[List[Dict[str, str]]] = None,
     ) -> Dict[str, Any]:
         """Convert a single FLUID contract to OPDS format.
 
@@ -1423,6 +1455,13 @@ class OdpsProvider(BaseProvider):
         """
         left_out = [] if left_out is None else left_out
         defaulted = [] if defaulted is None else defaulted
+        if self.opds_version == DRAFT_VERSION:
+            # The draft has its own document: it states less and links the FLUID contract.
+            from .draft import DraftOptions, build_draft
+
+            options = self.draft or DraftOptions()
+            marks = [] if values is None else values
+            return build_draft(self, contract, options, left_out, defaulted, marks)
         contract_id = contract.get("id")
         if not contract_id:
             raise ProviderError("Contract missing required 'id' field")
@@ -1439,7 +1478,7 @@ class OdpsProvider(BaseProvider):
         opds_artifact = {
             # OPDS v4.1 required fields
             "schema": self.opds_schema_url,  # 'schema' not '$schema' per v4.1
-            "version": self.opds_version,  # OPDS version
+            "version": declared_version(self.opds_version),  # OPDS version
             # Product section with language-specific details (OPDS v4.1 structure)
             "product": {
                 "details": {

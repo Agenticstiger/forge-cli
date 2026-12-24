@@ -309,6 +309,23 @@ transformations, access grants, and orchestration tasks.
         default=None,
         help="generate HTML visualization (default path: plan.html in the current directory)",
     )
+    p.add_argument(
+        "--odps",
+        dest="odps_path",
+        default=None,
+        metavar="PATH",
+        help=(
+            "an ODPS 4.3 development draft document that pins the bundle: verify the bundle "
+            "being planned against its contract profile's checksum, and stop on a mismatch"
+        ),
+    )
+    p.add_argument(
+        "--odps-contract",
+        dest="odps_contract",
+        default="default",
+        metavar="NAME",
+        help="with --odps: the contract profile that names the bundle (default: default)",
+    )
     p.set_defaults(cmd=COMMAND, func=run)
 
 
@@ -371,6 +388,40 @@ def _planned_env(args: argparse.Namespace, bundle_path: Optional[Path]) -> Optio
     return str(requested) if requested else None
 
 
+def _verify_odps_contract(args: argparse.Namespace, logger: logging.Logger) -> None:
+    """``--odps``: the bundle being planned is the one the document's contract profile pins."""
+    from fluid_build.cli.security import validate_cli_path
+    from fluid_build.forge.core import odps_contract
+
+    if not is_bundle_path(args.contract):
+        raise CLIError(
+            1,
+            "plan_odps_needs_bundle",
+            {"error": "--odps checks the bytes of a bundle: plan the .tgz that was published."},
+        )
+    if not args.odps_path.strip():
+        raise CLIError(1, "plan_odps_needs_document", {"error": "--odps names no document."})
+    document = validate_cli_path(args.odps_path, mode="read", file_type="ODPS document")
+    try:
+        odps_contract.verify_archive(
+            odps_contract.load_document(Path(document)),
+            Path(args.contract),
+            args.odps_contract,
+        )
+    except odps_contract.OdpsContractError as exc:
+        raise CLIError(
+            1,
+            exc.event,
+            {
+                "odps": str(document),
+                "message": str(exc),
+                "expected": exc.expected,
+                "actual": exc.actual,
+            },
+        ) from exc
+    logger.info("odps_contract_verified", extra={"odps": str(document)})
+
+
 @_traced_stage("plan")
 @environment_scoped(_planned_env_of)
 def run(args, logger: logging.Logger) -> int:
@@ -383,6 +434,9 @@ def run(args, logger: logging.Logger) -> int:
     """
     try:
         _refuse_flags_that_need_tofu(args)
+        # ``is not None``: ``--odps ""`` (an unset variable) must not skip the check.
+        if isinstance(getattr(args, "odps_path", None), str):
+            _verify_odps_contract(args, logger)  # before anything is loaded or written
 
         # UX hardening — accept bare ``fluid plan`` when CWD has a contract.
         from fluid_build.cli._common import auto_find_contract

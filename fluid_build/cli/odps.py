@@ -39,6 +39,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
+from fluid_build.cli import _odps_draft_export
 from fluid_build.cli._common import CLIError, print_cli_error_to_stderr, write_report
 from fluid_build.cli.console import cprint, cprint_json
 from fluid_build.cli.console import error as console_error
@@ -57,7 +58,9 @@ LOG = logging.getLogger("fluid.cli.opds")
 SPEC_BITOL_1_0_0 = "bitol-1.0.0"
 SPEC_ODPS_4_1 = "odps-4.1"
 DEFAULT_SPEC = SPEC_BITOL_1_0_0
-SUPPORTED_SPECS = (SPEC_BITOL_1_0_0, SPEC_ODPS_4_1)
+#: The 4.3 development draft of the Linux Foundation specification, not released.
+SPEC_ODPS_DRAFT = _odps_draft_export.SPEC
+SUPPORTED_SPECS = (SPEC_BITOL_1_0_0, SPEC_ODPS_4_1, SPEC_ODPS_DRAFT)
 
 # Deprecated alias for SPEC_ODPS_4_1. The v4.1 spec is "Open Data Product
 # Specification" (acronym: ODPS); ODPI is the *organization* (Open Data
@@ -186,6 +189,11 @@ def cmd_opds_export(args: argparse.Namespace, logger: logging.Logger) -> int:
         console_error(f"Error loading contract: {e}")
         return 1
 
+    if spec == SPEC_ODPS_DRAFT:
+        return _odps_draft_export.export(args, contract, logger)
+    refused = _odps_draft_export.refuse_for_other_specs(args, spec)
+    if refused:
+        return refused
     if spec == SPEC_BITOL_1_0_0:
         return _export_bitol(args, contract, logger)
     if spec == SPEC_ODPS_4_1:
@@ -328,6 +336,12 @@ def cmd_opds_import(args: argparse.Namespace, logger: logging.Logger) -> int:
     """
     warn_if_opds_alias()
     spec = resolve_spec(args)
+    if spec == SPEC_ODPS_DRAFT:
+        console_error(
+            "the Open Data Product Specification (Linux Foundation) is export-only; import is "
+            "supported only for --spec bitol-1.0.0"
+        )
+        return 2
     if spec == SPEC_ODPS_4_1:
         console_error(
             "the Open Data Product Specification v4.1 (Linux Foundation) is export-only; import is supported only for --spec bitol-1.0.0"
@@ -617,6 +631,21 @@ def cmd_opds_info(args: argparse.Namespace, logger: logging.Logger) -> int:
         return 1
 
     spec = resolve_spec(args)
+    if spec == SPEC_ODPS_DRAFT:
+        from fluid_build.providers.opds.versions import DRAFT_VERSION, schema_url
+
+        info = {
+            "spec": SPEC_ODPS_DRAFT,
+            "name": _odps_draft_export.NAME,
+            "status": "development draft, not released",
+            "schema_url": schema_url(DRAFT_VERSION),
+        }
+        if getattr(args, "json", False):
+            cprint_json(json.dumps(info, indent=2))
+        else:
+            cprint(info["name"])
+            cprint(f"Schema URL:  {info['schema_url']}")
+        return 0
     if getattr(args, "json", False):
         if spec == SPEC_BITOL_1_0_0:
             info = {
@@ -708,7 +737,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         description=(
             "Export a FLUID contract to ODPS. --spec selects the target spec; default is "
             "bitol-1.0.0 (1 ODPS doc + N sibling ODCS contracts). --spec odps-4.1 emits a "
-            "single Open Data Product Specification v4.1 (Linux Foundation) JSON document."
+            "single Open Data Product Specification v4.1 (Linux Foundation) JSON document. "
+            "--spec odps-4.3-draft emits the development draft of 4.3, which is not released."
         ),
     )
     export.add_argument("contract", help="Path to FLUID contract file (YAML/JSON)")
@@ -770,6 +800,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         action="store_false",
         help="(odps-4.1) Compact JSON output (no indentation).",
     )
+    _odps_draft_export.add_arguments(export)
     export.set_defaults(func=cmd_opds_export)
 
     # --- import (Bitol ODPS only)
