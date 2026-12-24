@@ -99,7 +99,8 @@ def _litellm_inside(project: Path) -> Path:
 def test_dbt_does_not_reload_the_project_dotenv(project: Path) -> None:
     # dbt.cli.main runs ``load_dotenv(find_dotenv(usecwd=True))`` on import,
     # and fluid runs dbt with the contract's directory as its cwd.
-    if importlib.util.find_spec("dbt.cli") is None:
+    # "dbt" first: find_spec("dbt.cli") raises when there is no dbt package at all.
+    if importlib.util.find_spec("dbt") is None or importlib.util.find_spec("dbt.cli") is None:
         pytest.skip("dbt-core not installed")
 
     hydrate_dotenv(project)
