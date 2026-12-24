@@ -24,7 +24,8 @@ protect the SQL the operator runs at task time.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Set, Tuple
 
 from fluid_build.providers._sql_safety import validate_ident, validate_sql_type_name
@@ -133,71 +134,100 @@ HELPERS: Dict[str, str] = {
         logger.info(f"Glue database already exists: {database}")
 ''',
     "_ensure_glue_table": '''def _ensure_glue_table(database: str, table: str, params: dict, region: str):
-    """Ensure Glue table exists."""
+    """Create the Glue table, or change what ``params`` names on the table that is there."""
     import boto3
     client = boto3.client('glue', region_name=region)
 
-    columns = params.get('columns', [])
-    location = params.get('location', '')
-    input_format = params.get('input_format', 'parquet')
-
-    FORMAT_MAP = {
-        'parquet': {
-            'InputFormat': 'org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat',
-            'OutputFormat': 'org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat',
-            'SerDe': 'org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe',
-        },
-        'orc': {
-            'InputFormat': 'org.apache.hadoop.hive.ql.io.orc.OrcInputFormat',
-            'OutputFormat': 'org.apache.hadoop.hive.ql.io.orc.OrcOutputFormat',
-            'SerDe': 'org.apache.hadoop.hive.ql.io.orc.OrcSerde',
-        },
-        'json': {
-            'InputFormat': 'org.apache.hadoop.mapred.TextInputFormat',
-            'OutputFormat': 'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat',
-            'SerDe': 'org.openx.data.jsonserde.JsonSerDe',
-        },
-        'csv': {
-            'InputFormat': 'org.apache.hadoop.mapred.TextInputFormat',
-            'OutputFormat': 'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat',
-            'SerDe': 'org.apache.hadoop.hive.serde2.OpenCSVSerde',
-        },
+    FORMATS = {  # format: (InputFormat, OutputFormat, SerDe)
+        'parquet': (
+            'org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat',
+            'org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat',
+            'org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe',
+        ),
+        'orc': (
+            'org.apache.hadoop.hive.ql.io.orc.OrcInputFormat',
+            'org.apache.hadoop.hive.ql.io.orc.OrcOutputFormat',
+            'org.apache.hadoop.hive.ql.io.orc.OrcSerde',
+        ),
+        'json': (
+            'org.apache.hadoop.mapred.TextInputFormat',
+            'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat',
+            'org.openx.data.jsonserde.JsonSerDe',
+        ),
+        'csv': (
+            'org.apache.hadoop.mapred.TextInputFormat',
+            'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat',
+            'org.apache.hadoop.hive.serde2.OpenCSVSerde',
+        ),
     }
-    fmt = FORMAT_MAP.get(input_format, FORMAT_MAP['parquet'])
-
-    table_input = {
-        'Name': table,
-        'StorageDescriptor': {
-            'Columns': columns,
-            'Location': location,
-            'InputFormat': fmt['InputFormat'],
-            'OutputFormat': fmt['OutputFormat'],
-            'SerdeInfo': {'SerializationLibrary': fmt['SerDe']},
-        },
-        'TableType': 'EXTERNAL_TABLE',
+    OTHER_SERDES = {  # another SerDe that reads the format: a table that has it keeps it
+        'org.apache.hive.hcatalog.data.JsonSerDe': 'json',
+        'org.apache.hadoop.hive.serde2.JsonSerDe': 'json',
+        'org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe': 'csv',
     }
-    description = params.get('description')
-    if description:
-        table_input['Description'] = description
+    # What get_table returns and update_table takes back. An update replaces the whole
+    # definition, so a setting left out here would be lost.
+    SETTINGS = (
+        'Name', 'Description', 'Owner', 'LastAccessTime', 'LastAnalyzedTime', 'Retention',
+        'StorageDescriptor', 'PartitionKeys', 'TableType', 'Parameters', 'ViewOriginalText',
+        'ViewExpandedText', 'FederatedTable',
+    )
 
     try:
         existing = client.get_table(DatabaseName=database, Name=table)['Table']
-        parameters = existing.get('Parameters') or {}
-        if str(parameters.get('table_type', '')).upper() == 'ICEBERG':
-            # A Hive TableInput would drop table_type and metadata_location: the table
-            # stops being an Iceberg table. The engine that writes it owns its definition.
+    except client.exceptions.EntityNotFoundException:
+        existing = None
+    if existing is not None:
+        if str((existing.get('Parameters') or {}).get('table_type', '')).upper() == 'ICEBERG':
+            # The engine that writes an Iceberg table owns its definition.
             logger.info(f"Glue table {database}.{table} is an Iceberg table: left as it is")
             return
-        # Keep what is already on the table (a crawler's or a job's parameters).
-        table_input['Parameters'] = parameters
-        update = {'DatabaseName': database, 'TableInput': table_input}
+        view = existing.get('ViewDefinition') or existing.get('TableType') == 'VIRTUAL_VIEW'
+        if view or existing.get('TargetTable'):
+            raise RuntimeError(f"{database}.{table} is a view or a link, not a table to define")
+
+    before = {k: v for k, v in (existing or {'Name': table}).items() if k in SETTINGS}
+    after = dict(before)
+    after.setdefault('TableType', 'EXTERNAL_TABLE')
+    if params.get('description'):
+        after['Description'] = params['description']
+
+    def described(columns, had):
+        # A column keeps what the table says about it and the task does not (its comment).
+        known = {c['Name'].lower(): c for c in had or []}
+        return [{**known.get(c['Name'].lower(), {}), **c} for c in columns]
+
+    keys = params.get('partition_keys')
+    if keys is not None or existing is None:
+        after['PartitionKeys'] = described(keys or [], before.get('PartitionKeys'))
+    key_names = {c['Name'].lower() for c in after.get('PartitionKeys') or []}
+    storage = dict(before.get('StorageDescriptor') or {})
+    storage['Columns'] = described(
+        [c for c in params['columns'] if c['Name'].lower() not in key_names],
+        storage.get('Columns'),
+    )
+    if not storage['Columns']:
+        raise RuntimeError(f"{database}.{table} partitions by every column the task declares")
+    storage['Location'] = params['location']
+    serde = (storage.get('SerdeInfo') or {}).get('SerializationLibrary')
+    has = {**{f[2]: name for name, f in FORMATS.items()}, **OTHER_SERDES}.get(serde)
+    wanted = params.get('format') or ('parquet' if existing is None else None)
+    if wanted and wanted != has:
+        storage['InputFormat'], storage['OutputFormat'], library = FORMATS[wanted]
+        storage['SerdeInfo'] = {'SerializationLibrary': library}
+    after['StorageDescriptor'] = storage
+
+    if existing is None:
+        client.create_table(DatabaseName=database, TableInput=after)
+        logger.info(f"Created Glue table: {database}.{table}")
+    elif after == before:
+        logger.info(f"Glue table {database}.{table} is as declared")
+    else:
+        update = {'DatabaseName': database, 'TableInput': after}
         if existing.get('VersionId'):
             update['VersionId'] = existing['VersionId']
         client.update_table(**update)
         logger.info(f"Updated Glue table: {database}.{table}")
-    except client.exceptions.EntityNotFoundException:
-        client.create_table(DatabaseName=database, TableInput=table_input)
-        logger.info(f"Created Glue table: {database}.{table}")
 ''',
 }
 
@@ -424,7 +454,97 @@ def gcp_task(ctx: TaskContext) -> Emitted:
 # --------------------------------------------------------------------------
 
 
+#: The formats ``_ensure_glue_table`` can write.
+_GLUE_FORMATS = ("parquet", "orc", "json", "csv")
+_ACCOUNT_ID = re.compile(r"\{\{\s*account_id\s*\}\}")
+
+
+def _refused(ctx: TaskContext, why: str) -> ValueError:
+    return ValueError(f"task {ctx.task_id!r} ({ctx.action}): {why}")
+
+
+def _glue_columns(ctx: TaskContext, what: str, columns: Any) -> List[Dict[str, Any]]:
+    """``columns`` as Glue takes them. A contract writes ``name`` and ``type``, or Glue's own
+    ``Name`` and ``Type``."""
+    out: List[Dict[str, Any]] = []
+    for column in columns if isinstance(columns, list) else [columns]:
+        written = column if isinstance(column, dict) else {}
+        name = written.get("name") or written.get("Name")
+        kind = written.get("type") or written.get("Type")
+        if not name or not kind:
+            raise _refused(ctx, f"each entry of {what} needs a name and a type")
+        comment = written.get("description") or written.get("comment") or written.get("Comment")
+        out.append(
+            {
+                "Name": str(name),
+                "Type": str(kind),
+                # Glue takes one line of at most 255 characters.
+                **({"Comment": " ".join(str(comment).split())[:255]} if comment else {}),
+            }
+        )
+    return out
+
+
+def _glue_table(ctx: TaskContext) -> Dict[str, Any]:
+    """The table an ``ensure_table`` task describes, under the keys ``_ensure_glue_table`` reads.
+
+    A table with no columns or no location is refused: the helper would write that over the
+    table that is there. So is a format it cannot write."""
+    params = ctx.params
+    schema = params.get("schema")
+    nested = schema if isinstance(schema, dict) else {"columns": schema}
+    what = "params.schema.columns (or params.columns)"
+    columns = _need(ctx, what, params.get("columns"), nested.get("columns"))
+    what = "params.s3_location (or params.location)"
+    location = str(_need(ctx, what, params.get("s3_location"), params.get("location")))
+    if re.search(r"\{\{|\{%", _ACCOUNT_ID.sub("", location)):
+        raise _refused(ctx, "Airflow fills in no template in the location of a Glue table")
+    table = {"columns": _glue_columns(ctx, "the columns", columns), "location": location}
+    for held in (params, nested):
+        for key in ("partition_keys", "partitionKeys"):
+            if held.get(key) and "partition_keys" not in table:
+                table["partition_keys"] = _glue_columns(ctx, "the partition keys", held[key])
+    fmt = params.get("format") or params.get("input_format")
+    if fmt:
+        table["format"] = str(fmt).lower()
+        if table["format"] not in _GLUE_FORMATS:
+            raise _refused(ctx, f"format {fmt!r} is not one of {', '.join(_GLUE_FORMATS)}")
+    if params.get("description"):
+        table["description"] = str(params["description"])[:2048]  # the most Glue takes
+    return table
+
+
+def _with_account_id(ctx: TaskContext) -> TaskContext:
+    """``ctx`` with ``{{account_id}}`` in its params filled in from the provider settings, when
+    they hold it. Airflow has no such variable; its own templates (``{{ ds }}``) stay."""
+    account = str(ctx.config.get("account_id") or "")
+    if not account:
+        return ctx
+
+    def fill(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: fill(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [fill(item) for item in value]
+        return _ACCOUNT_ID.sub(lambda _: account, value) if isinstance(value, str) else value
+
+    return replace(ctx, task={**ctx.task, "params": fill(ctx.params)})
+
+
 def aws_task(ctx: TaskContext) -> Emitted:
+    ctx = _with_account_id(ctx)
+    emitted = _aws_operator(ctx)
+    # A log-only task calls nothing, so it may keep the name.
+    if UNMAPPED not in emitted[1] and _ACCOUNT_ID.search(emitted[0]):
+        raise _refused(
+            ctx,
+            "{{account_id}} stands for the AWS account id, which is not known here. Set "
+            "AWS_ACCOUNT_ID, or write the id in the task's params",
+        )
+    return emitted
+
+
+def _aws_operator(ctx: TaskContext) -> Emitted:
     service, operation = ctx.service_and_operation
     params = ctx.params
     region = ctx.config.get("region", "us-east-1")
@@ -445,7 +565,7 @@ def aws_task(ctx: TaskContext) -> Emitted:
                 f"_ensure_glue_table(\n"
                 f"        database={py_str_literal(params.get('database'))},\n"
                 f"        table={py_str_literal(params.get('table'))},\n"
-                f"        params=json.loads({json_literal(params)}),\n"
+                f"        params=json.loads({json_literal(_glue_table(ctx))}),\n"
                 f"        region={region_lit}\n"
                 f"    )"
             )

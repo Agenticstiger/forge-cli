@@ -28,7 +28,7 @@ def main():
         contract = json.load(f)
 
     # Create provider
-    provider = AwsProvider(account_id="YOUR_AWS_ACCOUNT_ID", region="us-east-1")
+    provider = AwsProvider(account_id="123456789012", region="us-east-1")
 
     # Output directory
     output_dir = "examples/generated_dags"
