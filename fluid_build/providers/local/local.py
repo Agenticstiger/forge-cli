@@ -36,6 +36,7 @@ from fluid_build._errors import user_error_text
 from fluid_build.observability.secret_redactor import redact_secret_text, redact_value
 from fluid_build.providers._duckdb_compat import (
     NO_ROWS_TO_WRITE,
+    is_one_statement,
     one_row,
     pin_session_zone_to_utc,
     query_relation,
@@ -628,8 +629,16 @@ class LocalProvider(BaseProvider):
         # A planner-shaped action (it carries a ``payload``) that validate_plan rejects, an
         # expose with no source table for one, used to get a placeholder file and a green
         # "deployed successfully": the plan was logged as invalid and applied anyway.
-        from .planner import LocalPlanError, validate_plan
+        from .planner import (
+            LocalPlanError,
+            url_file_write_error,
+            url_file_writes,
+            validate_plan,
+        )
 
+        at_a_url = url_file_writes(norm_actions)
+        if at_a_url:
+            raise url_file_write_error(at_a_url)
         planned = [
             a for a in norm_actions if isinstance(a, dict) and isinstance(a.get("payload"), dict)
         ]
@@ -1421,11 +1430,14 @@ class LocalProvider(BaseProvider):
         )
 
         try:
-            # Execute SQL with retry logic (handles transient DuckDB errors)
+            # Execute SQL with retry logic (handles transient DuckDB errors). SQL of
+            # several statements runs once: a retry repeated the INSERT ahead of the
+            # statement that failed, and the doubled rows were reported as a success.
             def _execute_sql():
                 return query_relation(con, sql)
 
-            rel = with_retry(_execute_sql, logger=self.logger, max_attempts=3)
+            attempts = 3 if is_one_statement(con, sql) else 1
+            rel = with_retry(_execute_sql, logger=self.logger, max_attempts=attempts)
 
         except Exception as e:
             self._log_error(
@@ -1454,15 +1466,8 @@ class LocalProvider(BaseProvider):
         # A failure is an error: it was a warning, and the expose that reads this
         # table was then written as a placeholder.
         output_table = action.get("output_table") or action.get("table_name")
-        if output_table and rel is not None:
-            # The author's SQL is wrapped on its own lines and without its trailing ``;``:
-            # a statement terminator or a ``-- comment`` at its end must not break (or
-            # swallow) the closing parenthesis.
-            body = sql.strip().rstrip(";").rstrip()
-            con.execute(
-                f"CREATE OR REPLACE TABLE {validate_ident(output_table)} "
-                f"AS SELECT * FROM (\n{body}\n)"
-            )
+        if output_table:
+            rel = self._create_output_table(con, rel, output_table)
 
         written: List[str] = []
         if outputs:
@@ -1498,6 +1503,35 @@ class LocalProvider(BaseProvider):
             },
         )
         return {"op": "sql", "written": written, "rows": rowcount, "inputs": reg_info}
+
+    def _create_output_table(self, con: Any, rel: Any, output_table: Any) -> Any:
+        """Store the rows of *rel* as *output_table*; return the relation that reads it.
+
+        Built from the relation, never from the author's SQL text: SQL of several
+        statements, or with a comment after its last ``;``, does not fit in a subquery.
+        The rows of a ``SELECT`` are read here, so this has its own retry. It repeats only
+        that read, not the statements before it. What is written and counted afterwards
+        reads the table, so the SQL runs once.
+
+        A temp table or view the SQL left under the same name is dropped once the table
+        holds the rows. It would hide the table from every later read, and its own rows
+        would be written instead.
+        """
+        table = validate_ident(output_table)
+
+        def _build():
+            with relation_view(con, rel, "__fluid_output_table") as view:
+                con.execute(f"CREATE OR REPLACE TABLE {table} AS SELECT * FROM {view}")
+
+        with_retry(_build, logger=self.logger, max_attempts=3)
+        hidden_by = con.execute(
+            "SELECT table_type FROM information_schema.tables "
+            "WHERE table_catalog = 'temp' AND lower(table_name) = lower(?)",
+            [table],
+        ).fetchall()
+        for (kind,) in hidden_by:
+            con.execute(f"DROP {'VIEW' if kind == 'VIEW' else 'TABLE'} temp.main.{table}")
+        return con.table(table)
 
     def _sandbox_refusal(self, refused: BaseException) -> PermissionError:
         """``refused`` as a PermissionError that names what the SQL may read instead."""
@@ -1668,21 +1702,11 @@ class LocalProvider(BaseProvider):
         file_src = None if action.get("source_table") else action.get("src")
         self._allowlist([file_src] if file_src else [], outputs=[dst])
 
-        dst = Path(str(dst))
-        _mkdir(dst.parent)
-
-        source_table = action.get("source_table")
-        fmt = (action.get("format") or _ext(dst) or "csv").lower()
-        if source_table:
-            return self._materialize_source_table(idx, dst, fmt, source_table)
-
-        if src:
-            return self._copy_source_file(idx, Path(str(src)), dst, fmt)
-
         landed_by = action.get("landed_by")
-        if landed_by:
+        if landed_by and not src:
             # A build runner lands this expose (``--mode amend-and-build``): there is
-            # nothing for this action to write, and it says so.
+            # nothing for this action to write, and it says so. Decided before a folder is
+            # made: one for an ``s3://`` location was left behind as ``./s3:/bucket``.
             self._log_info("local_materialize_landed_by_build", {"i": idx, "dst": str(dst)})
             return {
                 "op": "noop",
@@ -1692,10 +1716,23 @@ class LocalProvider(BaseProvider):
                 "landed_by": list(landed_by),
             }
 
-        raise ValueError(
-            f"materialize {dst}: no source table and no build lands it, so there is nothing to "
-            "write (a placeholder file is never written)"
-        )
+        if not src:
+            from .planner import shown_location
+
+            raise ValueError(
+                f"materialize {shown_location(dst)}: no source table and no build lands it, so there is nothing to "
+                "write (a placeholder file is never written)"
+            )
+
+        dst = Path(str(dst))
+        _mkdir(dst.parent)
+
+        source_table = action.get("source_table")
+        fmt = (action.get("format") or _ext(dst) or "csv").lower()
+        if source_table:
+            return self._materialize_source_table(idx, dst, fmt, source_table)
+
+        return self._copy_source_file(idx, Path(str(src)), dst, fmt)
 
     def _materialize_source_table(
         self, idx: int, dst: Path, fmt: str, source_table: Any

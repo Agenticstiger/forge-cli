@@ -437,6 +437,7 @@ def run(args, logger: logging.Logger) -> int:
         _note_local_masking(contract)
         _warn_unapplied_masking(contract)
         print_governance_notes(contract)
+        _warn_local_urls(contract, args)
         from fluid_build.cli._snowflake_build_role import build_role_notes
 
         _print_notes(build_role_notes(contract))
@@ -1436,6 +1437,48 @@ def print_governance_notes(contract: Dict[str, Any]) -> None:
     _print_notes(notes)
     for message in warnings:
         cprint_literal(f"\nWarning: {message}", highlight=False, soft_wrap=True)
+
+
+def warn_local_url_writes(actions: List[Any]) -> None:
+    """Print a warning for each file the local provider's ``actions`` would write at a URL, which
+    ``fluid apply`` refuses. Printed by ``fluid plan`` and by a dry run of the apply, which both
+    go on; never recorded in ``plan.json``."""
+    from fluid_build.providers.local.planner import url_file_write_warning, url_file_writes
+
+    found = url_file_writes(actions)
+    if found:
+        message = url_file_write_warning(found)
+        cprint_literal(f"\nWarning: {message}", highlight=False, soft_wrap=True)
+
+
+def _warn_local_urls(contract: Dict[str, Any], args: argparse.Namespace) -> None:
+    """:func:`warn_local_url_writes` for the steps the apply would run. The local planner runs
+    only for a contract the local provider applies with a URL in an expose. A mode that runs the
+    builds writes through them, not through it. A contract it cannot plan costs the warning,
+    never the plan: the apply names what is wrong with it."""
+    from fluid_build.forge.core.apply_modes import needs_build, parse_mode
+    from fluid_build.util.location_scheme import url_scheme
+
+    try:
+        if needs_build(parse_mode(getattr(args, "mode", None))):
+            return
+        paths = [
+            ((expose.get("binding") or {}).get("location") or {}).get("path")
+            for expose in contract.get("exposes") or []
+        ]
+        if not any(isinstance(p, str) and url_scheme(p.strip()) is not None for p in paths):
+            return
+        provider = getattr(args, "provider", None) or resolve_provider_from_contract(contract)[0]
+        if str(provider).lower() != "local":
+            return
+        from fluid_build.providers.local.planner import plan_actions
+
+        quiet = logging.getLogger(f"{__name__}.local_urls")
+        quiet.disabled = True  # the plan has its own log lines
+        actions = plan_actions(contract, logger=quiet, mode=getattr(args, "mode", None))
+    except Exception:  # noqa: BLE001 - see the docstring
+        return
+    warn_local_url_writes(actions)
 
 
 def _validate_plan_actions(plan: Dict[str, Any], logger: logging.Logger) -> None:

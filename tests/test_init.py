@@ -430,34 +430,30 @@ class TestRunLocalPipeline:
 
         with patch("fluid_build.cli.init.RICH_AVAILABLE", False):
             result = run_local_pipeline(tmp_path, logger)
-        assert result is None
+        assert result == 0
 
     def test_apply_run_called_on_success(self, tmp_path, logger, monkeypatch):
         from fluid_build.cli.init import run_local_pipeline
 
         (tmp_path / "contract.fluid.yaml").write_text("name: test\n")
         mock_apply = MagicMock(return_value=0)
-        mock_apply_mod = MagicMock()
-        mock_apply_mod.run = mock_apply
-        monkeypatch.delitem(sys.modules, "fluid_build.cli.apply", raising=False)
-        with patch.dict("sys.modules", {"fluid_build.cli.apply": mock_apply_mod}):
-            with patch("fluid_build.cli.init.RICH_AVAILABLE", True):
-                with patch("fluid_build.cli.init.console") as mock_con:
-                    mock_con.print = MagicMock()
-                    run_local_pipeline(tmp_path, logger)
+        monkeypatch.setattr("fluid_build.cli.apply.run", mock_apply)
+        with patch("fluid_build.cli.init.RICH_AVAILABLE", True):
+            with patch("fluid_build.cli.init.console"):
+                assert run_local_pipeline(tmp_path, logger) == 0
         mock_apply.assert_called_once()
 
     def test_exception_handled_gracefully(self, tmp_path, logger, monkeypatch):
         from fluid_build.cli.init import run_local_pipeline
 
-        mock_apply_mod = MagicMock()
-        mock_apply_mod.run.side_effect = RuntimeError("apply failed")
-        monkeypatch.delitem(sys.modules, "fluid_build.cli.apply", raising=False)
-        with patch.dict("sys.modules", {"fluid_build.cli.apply": mock_apply_mod}):
-            with patch("fluid_build.cli.init.RICH_AVAILABLE", True):
-                with patch("fluid_build.cli.init.console"):
-                    # Should not raise
-                    run_local_pipeline(tmp_path, logger)
+        before = os.getcwd()
+        monkeypatch.setattr(
+            "fluid_build.cli.apply.run", MagicMock(side_effect=RuntimeError("apply failed"))
+        )
+        with patch("fluid_build.cli.init.RICH_AVAILABLE", True):
+            with patch("fluid_build.cli.init.console"):
+                assert run_local_pipeline(tmp_path, logger) == 1
+        assert os.getcwd() == before
 
 
 # ===========================================================================

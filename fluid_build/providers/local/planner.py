@@ -40,6 +40,7 @@ except ImportError:
 
 from fluid_build._errors import FluidUserError, doc_url
 from fluid_build.data_profile import is_profile
+from fluid_build.observability.secret_redactor import redact_secret_text
 from fluid_build.providers.local.iceberg_publish import (
     PUBLISH_OP,
     IcebergPublishError,
@@ -72,6 +73,7 @@ from fluid_build.util.contract import (
     is_spark_job_build,
     runtime_platform,
 )
+from fluid_build.util.location_scheme import has_scheme, url_scheme
 
 
 @dataclass
@@ -84,7 +86,8 @@ class LocalPlanError(FluidUserError):
     ``SELECT 1 AS demo_col``) and "Data product deployed successfully".
     ``local_iceberg_unsupported`` is an expose bound to platform local with an
     Iceberg format that cannot be published: the engine would write a plain file
-    and no table.
+    and no table. ``local_object_store_unsupported`` is a file this provider would
+    write to a location that is a URL (:func:`url_file_writes`).
 
     The stages of a ``pattern: multi-stage`` build add ``build_stage_cycle``,
     ``build_stage_unknown_dependency``, ``build_stage_has_no_sql``,
@@ -2186,6 +2189,101 @@ def _topological_sort(
     return sorted_actions
 
 
+def _names_an_s3_object(location: str) -> bool:
+    """Whether ``location`` is ``s3://<bucket>/<key>`` as the S3 writer reads it."""
+    bucket, _, key = location.partition("://")[2].partition("/")
+    return has_scheme(location, "s3") and bool(bucket and key) and not key.endswith(("/", " "))
+
+
+def _written_locations(action: Mapping[str, Any]) -> Tuple[Any, List[str]]:
+    """``(the action's own name, the locations it writes a file at)``, less what a SQL step sends
+    to a bucket. A step with no source writes nothing: a build runner lands its expose, or the
+    step is refused."""
+    payload = action.get("payload")
+    flat = {**(payload if isinstance(payload, Mapping) else {}), **action}
+    op = str(flat.get("op") or flat.get("type") or "").strip().lower()
+    is_sql = op in {"sql", "query", "execute_sql"}
+    targets: List[Any] = []
+    if is_sql:
+        declared = flat.get("outputs") or flat.get("out") or []
+        targets = declared if isinstance(declared, list) else [declared]
+    elif op in {"copy", "materialize"} and (flat.get("source_table") or flat.get("src")):
+        targets = [flat.get("dst") or flat.get("out") or flat.get("path")]
+    paths = [target.get("path") if isinstance(target, Mapping) else target for target in targets]
+    locations = [path for path in paths if isinstance(path, str)]
+    if is_sql:
+        locations = [location for location in locations if not _names_an_s3_object(location)]
+    return flat.get("expose_id") or flat.get("resource_id"), locations
+
+
+def url_file_writes(actions: Sequence[Any]) -> List[Tuple[str, str]]:
+    """``(name, location)`` of each file ``actions`` would write at a URL no step can write.
+
+    A ``copy`` or ``materialize`` step writes a local file, whatever its path says, so
+    ``s3://bucket/out/x.csv`` became the folder ``./s3:/bucket/out`` and the apply reported
+    success. A SQL step sends an output that names an S3 object to the bucket, and any other
+    URL to such a folder.
+    """
+    found: List[Tuple[str, str]] = []
+    for position, action in enumerate(actions):
+        if isinstance(action, Mapping):
+            name, locations = _written_locations(action)
+            found.extend(
+                (str(name or f"action_{position}"), location)
+                for location in locations
+                if url_scheme(location.strip()) is not None
+            )
+    return found
+
+
+def shown_location(location: Any) -> str:
+    """``location`` for a message. Of a URL only the scheme, the host and the path: the rest
+    can hold a password or a signature."""
+    text = str(location).strip()
+    if url_scheme(text) is not None:
+        text = re.split(r"[?;#]", re.sub(r"://[^/]*@", "://", text), maxsplit=1)[0]
+    return redact_secret_text(text)
+
+
+def _named_urls(found: Sequence[Tuple[str, str]]) -> str:
+    return ", ".join(f"{name!r} ({shown_location(location)})" for name, location in found)
+
+
+def _url_write_fix(found: Sequence[Tuple[str, str]]) -> str:
+    fix = "Set binding.location.path to a local path, such as out/data.csv."
+    if any(url_scheme(location.strip()) == "s3" for _name, location in found):
+        fix += (
+            " A build with properties.sql and one expose can write to an s3:// location: "
+            "name the object, such as s3://bucket/out/data.csv, and run `fluid apply` with "
+            "--mode amend-and-build."
+        )
+    return fix
+
+
+def url_file_write_warning(found: Sequence[Tuple[str, str]]) -> str:
+    """What a plan or a dry run says of what :func:`url_file_writes` found: that the apply will
+    refuse it."""
+    return (
+        f"`fluid apply` will refuse {_named_urls(found)}: the local provider cannot write a file "
+        f"at a URL. {_url_write_fix(found)}"
+    )
+
+
+def url_file_write_error(found: Sequence[Tuple[str, str]]) -> LocalPlanError:
+    """The refusal for what :func:`url_file_writes` found, naming each location."""
+    return LocalPlanError(
+        code="local_object_store_unsupported",
+        what=f"the local provider cannot write {_named_urls(found)}; nothing was written",
+        why=(
+            "This step writes a local file, and the location is a URL, so the file would land "
+            "in a local folder named after the URL."
+        ),
+        fix=_url_write_fix(found),
+        doc=doc_url(),
+        extras={"exposeIds": sorted({name for name, _location in found})},
+    )
+
+
 def validate_plan(
     actions: List[Dict[str, Any]], logger=None, *, report: bool = True
 ) -> Tuple[bool, List[str]]:
@@ -2197,13 +2295,17 @@ def validate_plan(
     - All execute_sql actions have SQL text
     - All materialize actions have source tables, except one whose expose a
       build runner lands (``payload.landed_by``)
+    - No file is written at a URL (:func:`url_file_writes`)
     - No missing dependencies
 
     Returns:
         (is_valid, list_of_errors)
     """
     log = logger or logging.getLogger(__name__)
-    errors = []
+    errors = [
+        f"{name}: the local provider cannot write {shown_location(location)}"
+        for name, location in url_file_writes(actions)
+    ]
 
     for i, action in enumerate(actions):
         op = action.get("op")
