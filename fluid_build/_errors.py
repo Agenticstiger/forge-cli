@@ -532,10 +532,13 @@ class ResidencyViolationError(FluidUserError):
     ) -> "ResidencyViolationError":
         return cls(
             what=f"data residency violation: {from_region} → {to_region}",
-            why=f"sovereignty.dataResidency.prohibitTransferTo includes {to_region} for {jurisdiction}.",
+            why=(
+                f"sovereignty.allowedRegions or sovereignty.deniedRegions keeps the data out of "
+                f"{from_region} (allowed: {jurisdiction})."
+            ),
             fix=(
-                "Use a destination in an allowed region, update sovereignty.dataResidency, or "
-                "obtain compliance approval before changing."
+                "Use an allowed region, or update sovereignty.allowedRegions and "
+                "sovereignty.deniedRegions once compliance has approved the change."
             ),
             doc=doc_url("sovereignty#residency"),
         )

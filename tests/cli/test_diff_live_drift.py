@@ -1258,6 +1258,77 @@ def test_glue_column_names_match_without_case(workspace, built_providers, glue):
     assert expose["columns"] == []
 
 
+ADDRESS = {
+    "name": "address",
+    "type": "struct",
+    "fields": [
+        {"name": "street", "type": "VARCHAR"},
+        {"name": "fee", "type": "DECIMAL(18,2)"},
+        {"name": "tags", "type": "array", "element": {"type": "VARCHAR"}},
+    ],
+}
+GLUE_ADDRESS = "struct<street:string,fee:decimal(18,2),tags:array<string>>"
+
+
+def _nested_diff(workspace, glue, live_type: str, *more: str):
+    glue.stubber.add_response(
+        "get_table",
+        _glue_table(GLUE_COLUMNS + [{"Name": "address", "Type": live_type}]),
+        GLUE_PARAMS,
+    )
+    contract = _contract(AWS_BINDING, schema=SCHEMA + [ADDRESS], policy="strict")
+    path = _write_contract(workspace, {**contract, "fluidVersion": "0.7.7"})
+    rc, event = _invoke(["diff", str(path), "--out", "diff.json", "--exit-on-drift", *more])
+    (expose,) = _report(workspace / "diff.json")["live"]["exposes"]
+    return rc, event, expose
+
+
+@pytest.mark.parametrize("live_type", [GLUE_ADDRESS, GLUE_ADDRESS.upper().replace(",", ", ")])
+def test_a_glue_struct_as_apply_wrote_it_is_no_drift(workspace, built_providers, glue, live_type):
+    rc, event, expose = _nested_diff(workspace, glue, live_type)
+
+    assert (rc, event, expose["status"], expose["columns"]) == (0, None, "match", [])
+
+
+@pytest.mark.parametrize(
+    "live_type",
+    [
+        "struct<street:string,fee:decimal(18,4),tags:array<string>>",
+        "struct<street:string,fee:decimal(18,2)>",
+        "struct<street:string,fee:decimal(18,2),tags:array<int>>",
+        "string",
+    ],
+)
+def test_a_glue_struct_that_changed_inside_is_drift(workspace, built_providers, glue, live_type):
+    rc, _event, expose = _nested_diff(workspace, glue, live_type)
+
+    (column,) = expose["columns"]
+    assert (rc, expose["status"], column["column"]) == (1, "drift", "address")
+    assert column["contract_type"] == GLUE_ADDRESS
+    assert column["target_type"].lower() == live_type  # read from Glue in capitals
+
+
+def test_a_field_the_contract_added_since_the_last_apply_is_pending(
+    workspace, built_providers, glue
+):
+    """The last apply's struct is read by its fields too, or the change reads as drift."""
+    before = {**ADDRESS, "fields": ADDRESS["fields"][:2]}
+    applied = _contract(AWS_BINDING, schema=SCHEMA + [before], policy="strict")
+    (workspace / "applied.json").write_text(
+        json.dumps({**applied, "fluidVersion": "0.7.7"}), encoding="utf-8"
+    )
+
+    rc, _event, expose = _nested_diff(
+        workspace,
+        glue,
+        "struct<street:string,fee:decimal(18,2)>",
+        "--last-applied",
+        "applied.json",
+    )
+
+    assert (rc, expose["status"]) == (0, "pending")
+
+
 # ---------------------------------------------------------------------------
 # --last-applied: a change the contract made is pending, not drift
 # ---------------------------------------------------------------------------
