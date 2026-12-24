@@ -116,7 +116,7 @@ _CATALOG = (
 
 
 def test_a_session_build_is_submitted_upgraded_through_a_savepoint_and_survives_the_gateway(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, capsys
 ):
     if shutil.which("docker") is None:
         pytest.skip("Docker is required")
@@ -254,6 +254,26 @@ def test_a_session_build_is_submitted_upgraded_through_a_savepoint_and_survives_
         with pytest.raises(StreamingError, match="differs from the contract"):
             apply(drifted)
         assert [j["jid"] for j in running_jobs()] == [new_job["jid"]]
+
+        # (v) a job that ended by itself: a new one starts, and what it lacks is said
+        capsys.readouterr()
+        ended = subprocess.run(
+            ["curl", "-s", "-X", "PATCH", f"{flink}/jobs/{new_job['jid']}?mode=cancel"],
+            capture_output=True,
+        )
+        assert ended.returncode == 0
+        _wait(
+            flink + "/jobs/overview",
+            lambda x: not [j for j in x["jobs"] if j["state"] in ("RUNNING", "CANCELLING")],
+        )
+        (third,) = apply(upgraded)
+        assert third["status"] == "running" and third["jobId"] != new_job["jid"]
+        captured = capsys.readouterr()
+        said = " ".join((captured.out + captured.err).split())
+        assert f"job {new_job['jid']} ended (CANCELED)" in said and "WITHOUT its state" in said
+        # earliest-offset: the topic is read again, and the table then holds the rows twice.
+        assert "written a second time" in said
+        assert _count_rows(gateway_url, 300) == (300, 150)
     finally:
         if (
             os.environ.get("FLUID_TEST_KEEP_STACK") != "1"

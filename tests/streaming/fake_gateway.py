@@ -138,7 +138,10 @@ class FakeGateway:
         if upper.startswith("SHOW JOBS"):
             return {
                 "columns": ["job id", "job name", "status", "start time"],
-                "rows": [[j["id"], j["name"], j["status"], "2026-12-09"] for j in self.jobs],
+                "rows": [
+                    [j["id"], j["name"], j["status"], j.get("start", "2026-12-09")]
+                    for j in self.jobs
+                ],
             }
         return {}
 

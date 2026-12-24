@@ -479,7 +479,7 @@ def _submit_one(
                             f"started without it. {_manual_route(artifact)}"
                         )
                     if pending is None:
-                        _warn_if_ended_jobs(store, product, artifact, build_jobs)
+                        _warn_if_ended_jobs(store, product, artifact, build_jobs, cfg["source"])
                     _prepare(client, handle, artifact)
                     if pending is not None:
                         restore = (_restore_key(client), str(pending.savepoint))
@@ -651,18 +651,24 @@ def _stop_with_savepoint(
 
 
 def _warn_if_ended_jobs(
-    store: Any, product: str, artifact: FlinkArtifacts, build_jobs: list[dict[str, Any]]
+    store: Any,
+    product: str,
+    artifact: FlinkArtifacts,
+    build_jobs: list[dict[str, Any]],
+    source: Mapping[str, Any],
 ) -> None:
     """Say so when a new job starts without the state a record of this machine should give it.
 
     Always a warning, never a refusal. A mark says this machine signed a record for the build,
     but no record that counts (the same test as ``_pending``) is left, or the newest is older
-    than the mark: a record of this machine is missing. Or there is no mark and no record, and
+    than the mark: a record of this machine is missing. Or the newest record says a job runs, and
+    none does: it ended by itself (:func:`_state_lost`). Or there is no mark and no record, and
     the gateway lists an ended job of the build: a savepoint an interrupted upgrade took is not
     known here.
     """
-    from fluid_build._console import warning
+    from fluid_build._console import cprint_literal, warning
 
+    ended = [j for j in build_jobs if _is_over(j)]
     build_id = artifact.build_id
     mark = record_trust.latest(_scope(product, build_id))
     counted = None
@@ -686,11 +692,21 @@ def _warn_if_ended_jobs(
         )
         return
     if counted is not None:
+        job_id, status = str((_facet(counted) or {}).get("job_id")), None
+        # The last one that ran, which need not be the recorded one: a job started by hand, by
+        # another machine, or too slowly for its apply to record it.
+        shaped = [j for j in ended if _JOB_ID.match(str(j.get("job id")))]
+        if shaped:
+            last = max(shaped, key=lambda j: (_started(j), j.get("job id") == job_id))
+            job_id, status = str(last.get("job id")), str(last.get("status", "")).upper()
+        # Literal: a group id is the contract's text, and markup in it would be read as such.
+        cprint_literal(
+            f"⚠️  Build {product}/{build_id}: {_state_lost(artifact, job_id, status, source)}"
+        )
         return
-    ended = [j for j in build_jobs if _is_over(j)]
     if not ended:
         return
-    last = max(ended, key=lambda j: str(j.get("start time", "")))
+    last = max(ended, key=_started)
     job_id, status = str(last.get("job id")), str(last.get("status"))
     # What the gateway says is shown only when it has the shape of a job id and a status.
     what = f"{job_id} ({status})" if _JOB_ID.match(job_id) and _STATUS.match(status) else "one"
@@ -702,6 +718,64 @@ def _warn_if_ended_jobs(
         "restore by hand from the savepoint in the cluster's savepoint directory (the machine "
         "that took it, if it still exists, holds the record of it)"
     )
+
+
+def _started(job: Mapping[str, Any]) -> str:
+    return str(job.get("start time", ""))
+
+
+def _state_lost(
+    artifact: FlinkArtifacts, job_id: str, status: Optional[str], source: Mapping[str, Any]
+) -> str:
+    """What a new job starts without when the last one ended by itself, and the way back.
+
+    Forge does not restore here: its record holds the savepoint of the last upgrade at most,
+    which is older than the state the job ended with, and the SQL Gateway does not name a
+    checkpoint. What the cluster still has depends on how the job ended and on its settings
+    (Flink's ``CheckpointProperties``): by default no checkpoint outlives a job, one can be kept
+    for a job that failed or was cancelled, and none is for a job that finished.
+    """
+    known = status is not None and bool(_STATUS.match(status))
+    shown = job_id if _JOB_ID.match(job_id) else "of its last run record"
+    ended = f"ended ({status})" if known else "is not on the cluster any more"
+    group = ascii(str(source.get("groupId")))
+    if source.get("startupMode", "group-offsets") == "earliest-offset":
+        reads = (
+            "It reads the topic from the beginning again (startupMode: earliest-offset), so rows "
+            "that are in the table already are written a second time"
+        )
+    else:
+        reads = (
+            f"It reads on from the offsets the consumer group {group} last committed; for a "
+            "partition with none, or none any more, it reads from the beginning, which writes "
+            "rows that are in the table already a second time"
+        )
+    if status == "FINISHED":
+        kept = (
+            "Flink keeps no checkpoint of a job that finished, but a savepoint taken when it was "
+            "stopped by hand is still there"
+        )
+    else:
+        kept = (
+            "If the cluster keeps checkpoints (its setting "
+            "execution.checkpointing.externalized-checkpoint-retention; Flink's default keeps "
+            f"none), the last one is in its checkpoint directory, under {shown}"
+        )
+    return (
+        f"job {shown} {ended}, and a new job starts WITHOUT its state: joins, aggregates and "
+        f"windows start empty. {reads}. {kept}. To go back to one, stop the new job, then start "
+        f"it by hand with the script `session/{artifact.build_id}/submit.sql` that `fluid "
+        f"generate flink` writes, with a SET of the cluster's restore key ({_restore_keys()}) to "
+        "its path before the INSERT"
+    )
+
+
+def _restore_keys() -> str:
+    """The keys of :data:`_RESTORE_KEYS`, each with the Flink versions that take it."""
+    keys: dict[str, list[str]] = {}
+    for (major, minor), key in sorted(_RESTORE_KEYS.items()):
+        keys.setdefault(key, []).append(f"{major}.{minor}")
+    return ", ".join(f"{key} on Flink {' and '.join(v)}" for key, v in keys.items())
 
 
 def _counts(path: Path, record: Any) -> bool:
@@ -770,10 +844,6 @@ def _manual_route(
     artifact: FlinkArtifacts, saved: Optional[str] = None, where: Optional[str] = None
 ) -> str:
     """The two ways out of a refusal, and which is which. Forge takes no savepoint from a flag."""
-    keys: dict[str, list[str]] = {}
-    for (major, minor), key in sorted(_RESTORE_KEYS.items()):
-        keys.setdefault(key, []).append(f"{major}.{minor}")
-    named = ", ".join(f"{key} on Flink {' and '.join(v)}" for key, v in keys.items())
     where = where or (
         f"The savepoint is {saved}"
         if saved
@@ -785,8 +855,8 @@ def _manual_route(
         f"`session/{artifact.build_id}/submit.sql` that `fluid generate flink` writes (it holds "
         f"the job's name '{artifact.extra['jobName']}' and its settings, which the files of "
         "single statements do not), with a SET of the cluster's restore key "
-        f"({named}) to the savepoint's path added before its INSERT; then delete that record "
-        "file. To start without state instead (offsets and aggregates start over), delete that "
+        f"({_restore_keys()}) to the savepoint's path added before its INSERT; then delete that "
+        "record file. To start without state instead (offsets and aggregates start over), delete that "
         "record file and apply again"
     )
 
