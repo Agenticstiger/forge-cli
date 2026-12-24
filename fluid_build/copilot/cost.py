@@ -588,7 +588,8 @@ class RunCostTracker:
         ``run_dir`` is created if missing. The write is atomic — temp
         file then rename — to keep partial reads safe, and never goes
         through a link that leads outside the project of ``workspace``,
-        the folder whose ``.fluid`` holds ``run_dir`` (``util/run_files``).
+        the folder whose ``.fluid`` holds ``run_dir`` (``util/run_files``);
+        by default the one of ``<folder>/.fluid/agents/<run-id>``.
         """
         from fluid_build.util import run_files
 
@@ -641,8 +642,11 @@ class RunCostTracker:
             ],
         }
         cost_path = run_dir / "cost.json"
+        if workspace is None:
+            in_agents = run_dir.parts[-3:-1] == (".fluid", "agents")
+            workspace = Path(os.path.abspath(run_dir)).parents[2] if in_agents else run_dir
         run_files.write(
-            run_dir if workspace is None else workspace,
+            workspace,
             cost_path,
             json.dumps(payload, indent=2, sort_keys=True, default=str),
         )

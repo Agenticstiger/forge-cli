@@ -1379,6 +1379,9 @@ def _write_forge_receipt(
     that touched several products), the receipt is scoped to the most
     recently modified one.
     """
+    from fluid_build.cli._common import say_not_recorded
+    from fluid_build.util.own_files import OwnFileRefused
+
     try:
         after_snapshot = _forge_snapshot(scan_root, args)
         entries = diff_snapshots(before_snapshot, after_snapshot)
@@ -1467,6 +1470,12 @@ def _write_forge_receipt(
         receipt_path = product_forge_receipt_path(product_root)
         run_files.write(product_root, receipt_path, payload_bytes)
         logger.debug("forge_receipt_written", extra={"path": str(receipt_path)})
+    except OwnFileRefused as refused:
+        say_not_recorded(
+            "The forge receipt",
+            refused,
+            "Remove the link, or point it at a folder inside the project.",
+        )
     except Exception as exc:  # noqa: BLE001 — never abort forge on receipt failure
         logger.debug("forge_receipt_write_failed", extra={"error": str(exc)})
 

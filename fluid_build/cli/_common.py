@@ -317,16 +317,16 @@ def check_output_folders(*paths: Optional[str]) -> None:
             raise output_path_leads_outside(refused, path) from None
 
 
-def check_run_records(*workspaces: Union[str, Path]) -> None:
-    """Refuse a workspace whose ``.fluid``, or the runs' folder in it, is a link that leads
-    outside the project (``util/run_files``), before a run writes its records there or
-    ``fluid agents prune`` moves or deletes one. Nothing is made."""
+def check_run_records(*workspaces: Union[str, Path], folder: str = "") -> None:
+    """Refuse a workspace whose ``.fluid``, or the runs' folder in it, or ``folder`` in that, is a
+    link that leads outside the project (``util/run_files``), before a run writes its records
+    there or ``fluid agents prune`` moves or deletes one. Nothing is made."""
     from fluid_build.util import run_files
     from fluid_build.util.own_files import OwnFileRefused
 
     for workspace in workspaces:
         try:
-            run_files.check(workspace)
+            run_files.check(workspace, *([folder] if folder else []))
         except OwnFileRefused as refused:
             from .security import output_path_leads_outside
 
@@ -339,6 +339,17 @@ def check_run_records(*workspaces: Union[str, Path]) -> None:
                     "Or name the folder whose .fluid holds the records: FLUID_WORKSPACE_ROOT",
                 ],
             ) from None
+
+
+def say_not_recorded(what: str, refused: OSError, way_on: str) -> None:
+    """Say on stderr that ``what`` of a finished run was not written, with the link that is the
+    reason (``refused``) and the ``way_on``. The run itself goes on: a record never fails one."""
+    from rich.console import Console
+
+    from fluid_build._console import _redact_error_str, literal_text
+
+    text = f"{what} was not written: {refused}. {way_on}"
+    Console(stderr=True).print(literal_text(_redact_error_str(text), "yellow"))
 
 
 def resolve_edited_file(path: str) -> Path:

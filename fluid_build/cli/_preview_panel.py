@@ -313,7 +313,7 @@ class PreviewPanel:
                 raise PreviewError(
                     f"Refusing to write outside target directory: {pending.relpath!r}"
                 ) from exc
-            _atomic_write(self.target_dir, dest, pending.content)
+            _atomic_write(target_root, dest, pending.content)
             written.append(dest)
         return written
 

@@ -402,7 +402,8 @@ def run_from_ddl_command(args: Any, logger: logging.Logger) -> int:
     if rc is not None:
         return rc
     output_path = Path(args.output)
-    _check_artifact_folders(args, output_path)  # before the session writes its state there
+    # Before the session writes its state there.
+    _check_artifact_folders(args, output_path, records=True)
     try:
         session = _build_session(args, workspace_root=output_path.parent, logger=logger)
     except CopilotGenerationError as exc:
@@ -513,7 +514,8 @@ def run_from_intent_command(args: Any, logger: logging.Logger) -> int:
         return 2
 
     output_path = Path(args.output)
-    _check_artifact_folders(args, output_path)  # before the session writes its state there
+    # Before the session writes its state there.
+    _check_artifact_folders(args, output_path, records=True)
     try:
         session = _build_session(args, workspace_root=output_path.parent, logger=logger)
     except CopilotGenerationError as exc:
@@ -651,7 +653,8 @@ def run_from_source_command(args: Any, logger: logging.Logger) -> int:
     from fluid_build.forge_datamodel.from_catalog.pipeline import run_from_catalog
 
     output_path = Path(args.output)
-    _check_artifact_folders(args, output_path)  # before the session writes its state there
+    # Before the session writes its state there.
+    _check_artifact_folders(args, output_path, records=True)
     try:
         session = _build_session(args, workspace_root=output_path.parent, logger=logger)
     except CopilotGenerationError as exc:
@@ -1479,12 +1482,12 @@ def _write_auxiliary_artifacts(args: Any, *, output_path: Path, logical: Logical
         cprint(f"[green]Wrote dimensional variants[/green] {variant_path}")
 
 
-def _check_artifact_folders(args: Any, output_path: Path) -> None:
+def _check_artifact_folders(args: Any, output_path: Path, *, records: bool = False) -> None:
     """Refuse, before the first file is written, a folder that a link below the working
     folder takes outside it: the contract's (its sidecars sit beside it), the
-    ``--emit-ddl-dir`` and ``--emit-dimensional-variants`` folders, and the ``.fluid`` that
-    takes the run's records: the one of ``FLUID_WORKSPACE_ROOT``, else the cost receipt goes
-    beside the contract and the checkpoints to the working folder."""
+    ``--emit-ddl-dir`` and ``--emit-dimensional-variants`` folders, and with ``records`` the
+    ``.fluid`` that takes the run's records: the one of ``FLUID_WORKSPACE_ROOT``, else the cost
+    receipt goes beside the contract and the checkpoints to the working folder."""
     from fluid_build.cli._common import check_output_folders, check_run_records
 
     folders = (
@@ -1493,7 +1496,8 @@ def _check_artifact_folders(args: Any, output_path: Path) -> None:
     )
     # A file in each named folder: the check covers that folder and every one above it.
     check_output_folders(str(output_path), *(os.path.join(f, "_") for f in folders if f))
-    check_run_records(paths.workspace_override() or output_path.parent, paths.workspace_root())
+    if records:
+        check_run_records(paths.workspace_override() or output_path.parent, paths.workspace_root())
 
 
 def _safe_child_path(root: Path, filename: str, *, used_names: set[str]) -> Path:

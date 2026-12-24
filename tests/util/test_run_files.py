@@ -160,6 +160,45 @@ def test_a_workspace_outside_the_working_folder_is_its_own_project(
         write(other)
 
 
+@WRITERS
+@LINKED
+def test_another_name_of_the_workspace_does_not_lift_the_rule(
+    places: Tuple[Path, Path], write: Callable[[Path], Path], linked: str
+) -> None:
+    """The operator names a folder of the project by a link that stands outside it."""
+    desk, shed = places
+    (desk / "out").mkdir()
+    (shed / "other").mkdir()
+    (shed / "name").symlink_to(desk / "out")
+    _link(desk / "out", linked, shed / "other")
+    with pytest.raises(OwnFileRefused, match="leads outside"):
+        write(shed / "name")
+    assert list((shed / "other").iterdir()) == []
+
+
+def test_a_record_that_is_not_below_its_workspace_is_refused(places: Tuple[Path, Path]) -> None:
+    desk, shed = places
+    for path in (desk / ".fluid" / "agents" / ".." / ".." / ".." / "x.json", shed / "x.json"):
+        with pytest.raises(OwnFileRefused, match="is not below"):
+            run_files.write(desk, path, "{}")
+    assert list(shed.iterdir()) == [] and not (desk.parent / "x.json").exists()
+
+
+@LINKED
+def test_the_cost_receipt_finds_its_workspace_from_the_run_folder(
+    places: Tuple[Path, Path], linked: str
+) -> None:
+    from fluid_build.copilot.cost import RunCostTracker
+
+    _desk, shed = places
+    (shed / "other").mkdir()
+    (shed / "ws").mkdir()
+    _link(shed / "ws", linked, shed / "other")
+    with pytest.raises(OwnFileRefused):
+        RunCostTracker().persist_to_run_dir(shed / "ws" / ".fluid" / "agents" / RUN)
+    assert list((shed / "other").iterdir()) == []
+
+
 def test_the_check_makes_nothing(places: Tuple[Path, Path]) -> None:
     desk, shed = places
     run_files.check(desk)
@@ -297,3 +336,153 @@ def test_prune_moves_and_deletes_nothing_behind_a_link(
         agents_cmd._run_prune(args, LOG)
     assert refused.value.event == "output_path_leads_outside"
     assert kept.is_file() and not (runs / ".archived").exists()
+
+
+@pytest.mark.parametrize("delete", [False, True], ids=["archive", "delete"])
+def test_prune_asks_about_a_linked_archive_before_it_asks_the_user(
+    places: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, delete: bool
+) -> None:
+    from fluid_build.cli import agents_cmd
+
+    desk, shed = places
+    kept = desk / ".fluid" / "agents" / RUN / "cost.json"
+    kept.parent.mkdir(parents=True)
+    kept.write_text("{}", encoding="utf-8")
+    _link(desk, ".fluid/agents/.archived", shed)
+    asked = []
+    monkeypatch.setattr(
+        agents_cmd, "_confirm_prune_prompt", lambda n, *, archive: asked.append(archive) or True
+    )
+    args = argparse.Namespace(
+        root=str(desk), older_than="1d", dry_run=False, yes=False, delete=delete, run_id=None
+    )
+    if delete:  # needs no archive
+        assert agents_cmd._run_prune(args, LOG) == 0
+        assert not kept.exists() and asked == [False]
+    else:
+        with pytest.raises(FluidCLIError) as refused:
+            agents_cmd._run_prune(args, LOG)
+        assert refused.value.event == "output_path_leads_outside"
+        assert kept.is_file() and asked == []
+    assert list(shed.iterdir()) == []
+
+
+# ── fluid forge: the run goes on, and says what it did not write ──────────
+
+
+def _request(desk: Path) -> Any:
+    from fluid_build.cli import forge_ai
+
+    return forge_ai.AuthoringRequest(
+        intent="loans", workspace=desk, contract_path=desk / "contract.fluid.yaml"
+    )
+
+
+def _said(capsys: pytest.CaptureFixture[str]) -> str:
+    """stderr without the line breaks of the terminal's width."""
+    return "".join(capsys.readouterr().err.split())
+
+
+@LINKED
+def test_a_paid_run_says_that_its_cost_was_not_written(
+    places: Tuple[Path, Path], capsys: pytest.CaptureFixture[str], linked: str
+) -> None:
+    from types import SimpleNamespace
+
+    from fluid_build.cli import forge_ai
+
+    desk, shed = places
+    _link(desk, linked, shed)
+    config = SimpleNamespace(provider="anthropic", model="m")
+    forge_ai._write_receipt(_request(desk), config, 0.0, tokens={"input_tokens": 7})
+    said = _said(capsys)
+    assert said.count("wasnotwritten") == 1 and "FLUID_WORKSPACE_ROOT" in said
+    assert str(desk / linked) in said and list(shed.iterdir()) == []
+
+
+def test_a_forge_says_that_its_receipt_was_not_written(
+    places: Tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from fluid_build.cli import forge
+
+    desk, shed = places
+    before = forge.snapshot_workspace(desk)
+    product = desk / "loans"
+    product.mkdir()
+    (product / "contract.fluid.yaml").write_text("name: loans\n", encoding="utf-8")
+    _link(product, ".fluid", shed)
+    forge._write_forge_receipt(
+        flow="copilot",
+        args=argparse.Namespace(blank=False, non_interactive=True, target_dir="loans"),
+        before_snapshot=before,
+        scan_root=desk,
+        logger=LOG,
+    )
+    said = _said(capsys)
+    assert said.count("wasnotwritten") == 1 and str(product / ".fluid") in said
+    assert list(shed.iterdir()) == []
+
+
+@LINKED
+def test_a_failed_refine_keeps_the_draft_and_puts_the_original_back(
+    places: Tuple[Path, Path], linked: str
+) -> None:
+    from fluid_build.cli import forge_ai
+
+    desk, shed = places
+    _link(desk, linked, shed)
+    request = _request(desk)
+    request.contract_path.write_text("the agent's", encoding="utf-8")
+    draft = forge_ai._abandon(request, b"the original")
+    assert request.contract_path.read_text(encoding="utf-8") == "the original"
+    assert draft is not None and draft.parent == desk.resolve()
+    assert draft.read_text(encoding="utf-8") == "the agent's" and list(shed.iterdir()) == []
+
+
+# ── from-source with a database ───────────────────────────────────────────
+
+
+def _from_database(monkeypatch: pytest.MonkeyPatch, output: str) -> Tuple[Callable[[], int], list]:
+    from fluid_build.cli.discover import _jdbc_introspect as introspect
+    from fluid_build.cli.forge_data_model import run_from_source_command
+
+    asked: list = []
+
+    def found(**_kwargs: Any) -> Any:
+        asked.append(True)
+        column = introspect.IntrospectedColumn(name="loan_id", type_name="INTEGER")
+        table = introspect.IntrospectedTable(schema="main", name="loans", columns=[column])
+        return introspect.IntrospectedDatabase("sqlite", "library", [table])
+
+    monkeypatch.setattr(introspect, "introspect_jdbc", found)
+    args = argparse.Namespace(
+        source="sqlite", uri="sqlite:///library.db", name="loans", output=output, schema_name=None
+    )
+    args.tables = None
+    return (lambda: run_from_source_command(args, LOG)), asked
+
+
+def test_a_linked_output_folder_is_refused_before_the_database_is_asked(
+    places: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk, shed = places
+    _link(desk, "out", shed)
+    run, asked = _from_database(monkeypatch, "out/loans.fluid.yaml")
+    with pytest.raises(FluidCLIError) as refused:
+        run()
+    assert refused.value.event == "output_path_leads_outside"
+    assert asked == [] and list(shed.iterdir()) == []
+
+
+def test_a_link_at_the_contract_s_name_is_replaced(
+    places: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk, shed = places
+    note = shed / "notes.txt"
+    note.write_text("kept", encoding="utf-8")
+    _link(desk, "out/loans.fluid.yaml", note)
+    run, asked = _from_database(monkeypatch, "out/loans.fluid.yaml")
+    assert run() == 0 and asked == [True]
+    written = desk / "out" / "loans.fluid.yaml"
+    assert not written.is_symlink() and "loan_id" in written.read_text(encoding="utf-8")
+    assert note.read_text(encoding="utf-8") == "kept"
