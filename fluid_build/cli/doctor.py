@@ -144,6 +144,13 @@ ENV_KILL_SWITCHES: List[Tuple[str, str, str]] = [
         "Per-`tofu` invocation wall-clock cap",
     ),
     (
+        "FLUID_TOFU_DATA_KEEP_DAYS",
+        "7 days",
+        "How long the OpenTofu data of a workspace deleted from a temporary folder is kept "
+        "after its last use "
+        "(=0 keeps it for ever)",
+    ),
+    (
         "FLUID_DATABRICKS_RUN_TIMEOUT_SECONDS",
         "3600s, or the job's own limits + 15 min",
         "How long `fluid apply --mode amend-and-build` waits for a Databricks job run "
@@ -589,7 +596,7 @@ def run(args, logger: logging.Logger) -> int:
 
     # If features-only mode, just show features and exit
     if getattr(args, "features_only", False):
-        _print_feature_checks(feature_checks, verbose)
+        _print_feature_checks(feature_checks + _check_tofu_data(), verbose)
         return 0 if feature_checks_ok else 1
 
     # --json on the default path emits the structured payload (currently
@@ -626,7 +633,7 @@ def run(args, logger: logging.Logger) -> int:
 
     # Show feature checks first
     if verbose or not feature_checks_ok:
-        _print_feature_checks(feature_checks, verbose)
+        _print_feature_checks(feature_checks + _check_tofu_data(), verbose)
         cprint()  # Spacing
 
     _print_doctor_next_steps(
@@ -1006,6 +1013,46 @@ def _check_databricks_readiness() -> Dict[str, any]:
         "ok": True,
         "details": "; ".join(part.rstrip(".") for part in (who, warehouse, sdk)),
     }
+
+
+def _check_tofu_data() -> List[Dict[str, any]]:
+    """The row on the OpenTofu data directories in the user's cache; none when there are none.
+    Asked for only where the table is printed: it walks them for up to two seconds."""
+    from fluid_build.iac.data_dir_cleanup import NOTE_NAME, keep_days, usage
+
+    try:
+        used = usage(os.environ)
+    except OSError:
+        used = None
+    if used is None:
+        return []
+    least = "" if used.complete else "at least "
+    days = keep_days()
+    details = [f"in {used.base}"]
+    if used.leaving:
+        when = f"removed {days} days after the last use" if days else "kept"
+        details.append(
+            f"{least}{used.leaving} of workspaces deleted from a temporary folder: {when}"
+        )
+    if used.gone:
+        details.append(
+            f"{least}{used.gone} of other workspaces that are gone: kept, and {NOTE_NAME} in each "
+            "names its workspace"
+        )
+    if used.unnoted:
+        details.append(
+            f"{least}{used.unnoted} that do not name their workspace, as earlier releases made them: "
+            "kept, and the date of each folder shows when it was last changed"
+        )
+    return [
+        {
+            "check": "OpenTofu data",
+            "category": "engines",
+            "status": f"✅ {used.directories} folders, {least}{used.bytes / 1024**2:.0f} MB",
+            "ok": True,
+            "details": "; ".join(details),
+        }
+    ]
 
 
 def _check_fluid_features() -> Tuple[bool, List[Dict[str, any]]]:

@@ -23,7 +23,7 @@ from typing import Dict, List
 
 import pytest
 
-from fluid_build.iac import data_dir, runner
+from fluid_build.iac import data_dir, data_dir_cleanup, runner
 from fluid_build.iac.credentials import build_tofu_env
 from tests._infrastructure.tofu_report import skip_on_registry_outage
 
@@ -176,3 +176,24 @@ def test_a_workdir_an_older_release_initialised_goes_on_without_a_reinit_surpris
     plan = runner.tofu_plan(str(workdir), env=env)
     assert plan.ok, plan.stderr or plan.stdout
     assert runner.change_summary(plan) == {"add": 0, "change": 0, "remove": 0}
+
+
+def test_tofu_leaves_the_note_of_the_workspace_alone_and_keeps_no_state_beside_it(
+    shared_cache, workdir
+):
+    """What ``iac/data_dir_cleanup.py`` rests on: its note survives every command, and removing the
+    directory loses no state."""
+    env = build_tofu_env()
+    _init(workdir, env)
+    chosen = data_dir.data_dir_for(workdir, env)
+    noted = (chosen / data_dir_cleanup.NOTE_NAME).read_text()
+    assert json.loads(noted)["workdir"] == os.path.realpath(workdir)
+    assert runner.tofu_plan(str(workdir), env=env).ok
+    assert runner.tofu_apply(str(workdir), env=env).ok
+    assert (chosen / data_dir_cleanup.NOTE_NAME).read_text() == noted
+
+    shutil.rmtree(chosen)
+    _init(workdir, env)
+    again = runner.tofu_plan(str(workdir), env=env)
+    assert again.ok, again.stderr or again.stdout
+    assert runner.change_summary(again)["add"] == 0
