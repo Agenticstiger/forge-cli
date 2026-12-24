@@ -67,12 +67,11 @@ The engine is resolved per provider — there is no user-facing switch.
 Three mode behaviours differ by engine. Know them before you plan a
 destructive change:
 
-**1. No pre-replace snapshot.** `tofu` has no CTAS/CLONE step, so on every
-cloud provider **no backup table is created and `fluid rollback` has no
-restore point**. The data-loss gate says so explicitly, and so does the
-`--allow-data-loss` override warning. The local provider takes no snapshot
-either, although the gate's message for it still names one. `fluid rollback`
-restores only what an earlier release recorded in `.fluid/rollback-state.json`.
+**1. No pre-replace snapshot.** `tofu` has no CTAS/CLONE step, and the local
+provider takes no snapshot either, so **no backup table is created and
+`fluid rollback` has no restore point**. The data-loss gate says so. `fluid
+rollback` restores only what an earlier release recorded in
+`.fluid/rollback-state.json`.
 Back the target up yourself first if you need one.
 
 **2. Column changes are not reconciled by `tofu`.** The Snowflake emitter
