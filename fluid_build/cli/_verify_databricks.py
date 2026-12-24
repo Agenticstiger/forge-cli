@@ -1221,6 +1221,20 @@ def _shape_dimensions(
     }
 
 
+def _no_table(refused: Sequence[str]) -> Dict[str, Any]:
+    """The result for an expose the emitter names no table for: an error with the kinds of the
+    refusal when ``fluid apply`` refuses its table, else ``unsupported``."""
+    if refused:
+        return _error(
+            f"fluid apply refuses this contract ({', '.join(refused)}), so it names no table "
+            "for this expose; run fluid validate on it for the reason"
+        )
+    return {
+        "status": "unsupported",
+        "error": "The Databricks provider manages no Unity Catalog table for this expose",
+    }
+
+
 def verify_databricks_expose(
     expose_id: str,
     expose: Mapping[str, Any],
@@ -1232,7 +1246,8 @@ def verify_databricks_expose(
     """Verify one Databricks-bound expose. Returns the shape the other verifiers return.
 
     ``status`` is ``match``, ``mismatch`` (with a ``severity``), ``error`` or
-    ``unsupported`` (the emitter manages no table for this expose). Never raises
+    ``unsupported`` (the emitter manages no table for this expose). A table missing because
+    ``fluid apply`` refuses the contract is an ``error``, as in ``fluid diff``. Never raises
     for a configuration, SDK or HTTP failure: the reason is the result.
     ``reference_only`` downgrades a missing table to the INFO every verifier
     gives one (an external pipeline owns its creation).
@@ -1240,7 +1255,11 @@ def verify_databricks_expose(
     """
     from fluid_build.cli._common import resolve_env_templates_in_contract
     from fluid_build.iac.base import UnsupportedBindingError
-    from fluid_build.iac.providers.databricks import managed_alerts, managed_objects
+    from fluid_build.iac.providers.databricks import (
+        managed_alerts,
+        managed_objects,
+        table_refusal_kinds,
+    )
 
     try:
         # What fluid apply provisions, from the contract as apply reads it: with its
@@ -1248,6 +1267,8 @@ def verify_databricks_expose(
         resolved = resolve_env_templates_in_contract(copy.deepcopy(dict(contract or {})))
         tables, jobs = managed_objects(resolved, os.environ)
         owner_alerts = [a for a in managed_alerts(resolved, os.environ) if a.expose_id == expose_id]
+        table = next((t for t in tables if t.expose_id == expose_id), None)
+        refused = table_refusal_kinds(resolved, expose_id) if table is None else []
     except UnsupportedBindingError as exc:
         # An emitter refusal repeats contract values, ``{{ env.X }}`` ones resolved from
         # the environment included: name its kind, and let fluid validate give the reason.
@@ -1257,12 +1278,8 @@ def verify_databricks_expose(
         )
     except Exception as exc:  # noqa: BLE001 — the emitter's refusal is the result
         return _error(f"Could not work out what fluid apply provisions: {_failure(exc)}")
-    table = next((t for t in tables if t.expose_id == expose_id), None)
     if table is None:
-        return {
-            "status": "unsupported",
-            "error": "The Databricks provider manages no Unity Catalog table for this expose",
-        }
+        return _no_table(refused)
     target = table.full_name
 
     try:

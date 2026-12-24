@@ -23,19 +23,11 @@ from pathlib import Path
 
 import pytest
 
-try:
-    import fluid_provider_sdk  # noqa: F401
-
-    HAS_SDK = True
-except ImportError:
-    HAS_SDK = False
-
-pytestmark = pytest.mark.skipif(not HAS_SDK, reason="fluid-provider-sdk not installed")
-
 # ---------------------------------------------------------------------------
 # Local imports
 # ---------------------------------------------------------------------------
 from fluid_build.providers.local.local import LocalProvider, _validate_ident
+from tests.providers._provider_sdk import needs_provider_sdk
 
 # ===========================================================================
 # Test: SQL identifier validation
@@ -392,9 +384,11 @@ class TestEndToEndPlanApply:
         assert result["failed"] == 0
         assert result["applied"] >= 2
 
-    def test_csv_input_e2e(self, tmp_path):
+    def test_csv_input_e2e(self, tmp_path, monkeypatch):
         """Contract with CSV input should load, transform, and materialize."""
         pytest.importorskip("duckdb")
+        # The local provider reads and writes below the working directory only.
+        monkeypatch.chdir(tmp_path)
         # Create a temp CSV file
         csv_file = tmp_path / "data.csv"
         csv_file.write_text("id,name,value\n1,alpha,100\n2,beta,200\n3,gamma,300\n")
@@ -452,6 +446,7 @@ class TestEndToEndPlanApply:
 # ===========================================================================
 
 
+@needs_provider_sdk
 class TestApplyResultAccess:
     """Test that ApplyResult supports dict-like access correctly."""
 

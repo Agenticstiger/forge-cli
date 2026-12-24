@@ -836,7 +836,7 @@ def _stdio_run(server_flags: List[str], root: Path) -> StdioRun:
 
             async def _run(pipe: Optional[PipeWatch]) -> _Seen:
                 seen: _Seen = {}
-                async with stdio_client(params) as (read, write):
+                async with stdio_client(params, errlog=sys.__stderr__) as (read, write):
                     async with ClientSession(read, write) as client:
                         await client.initialize()
                         for case, arguments in _stdio_cases(host, endpoint.url).items():

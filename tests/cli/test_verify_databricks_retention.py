@@ -20,8 +20,11 @@ from fluid_build.cli._verify_databricks import verify_databricks_expose
 from tests.cli.test_verify_databricks import (
     CONTRACT,
     LIVE_COLUMNS,
+    PRODUCT_TAGS,
     TABLE,
+    TABLE_COMMENT,
     StubWorkspace,
+    _run_verify,
     job_name,
 )
 
@@ -194,11 +197,36 @@ def test_the_other_dimensions_are_untouched(workspace):
     assert result["dimensions"]["jobs"]["status"] == "pass"
 
 
-def test_a_table_the_module_refuses_to_expire_is_not_verified(workspace):
+def test_a_table_the_module_refuses_to_expire_is_an_error_that_names_why(workspace):
     contract = _contract()
     contract["builds"][0]["repository"] = "https://github.com/o/r?tag=v1"
     result = _verify(workspace, contract)
-    assert result["status"] == "unsupported"
+    assert result["status"] == "error"
+    assert "(databricks-retention-dbt-unresolved)" in result["error"]  # and no other kind
+    assert "fluid validate" in result["error"]
+
+
+@pytest.mark.parametrize("flags", [(), ("--strict",)], ids=["plain", "strict"])
+def test_a_healthy_second_expose_does_not_hide_a_refused_one(
+    tmp_path, monkeypatch, capfd, workspace, flags
+):
+    contract = _contract()
+    contract["builds"][0]["repository"] = "https://github.com/o/r?tag=v1"
+    healthy = copy.deepcopy(CONTRACT["exposes"][0])
+    healthy["exposeId"] = "returns"
+    healthy["binding"]["location"]["table"] = "returns"
+    contract["exposes"].append(healthy)
+    returns = TABLE.replace("orders", "returns")
+    workspace.tables[returns] = copy.deepcopy(LIVE_COLUMNS)
+    workspace.tags[("tables", returns)] = dict(PRODUCT_TAGS)
+    workspace.comments[returns] = TABLE_COMMENT
+
+    code, out = _run_verify(tmp_path, monkeypatch, capfd, workspace, *flags, contract=contract)
+
+    assert code == 1
+    assert "Match: 1" in out and "Error: 1" in out
+    assert "databricks-retention-dbt-unresolved" in out
+    assert "Skipped" not in out
 
 
 # ── over HTTP, against the stand-in workspace ───────────────────────────────

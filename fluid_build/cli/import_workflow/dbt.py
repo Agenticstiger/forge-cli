@@ -39,7 +39,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .registry import Importer, ImportReport
 
@@ -735,9 +735,13 @@ def _build_columns(
         if cat_name.lower() not in {c.lower() for c in ordered}:
             ordered.append(cat_name)
 
-    not_null_cols = {t["column"] for t in tests if t["name"] == "not_null" and t.get("column")}
-    unique_cols = {t["column"] for t in tests if t["name"] == "unique" and t.get("column")}
-    pk_columns = _infer_primary_key(node, manifest_cols, not_null_cols, unique_cols)
+    # A test that does not fail the run on every row that breaks it lets the source hold such
+    # rows, so its column is not required, and not a key.
+    not_null_any, not_null_cols = _tested_columns(tests, "not_null")
+    unique_any, unique_cols = _tested_columns(tests, "unique")
+    loose = (not_null_any - not_null_cols) | (unique_any - unique_cols)
+    pk_columns = _infer_primary_key(node, manifest_cols, not_null_any, unique_any, loose)
+    tests = [t for t in tests if not t.get("partial")]
 
     columns: List[Dict[str, Any]] = []
     for col_name in ordered:
@@ -823,11 +827,19 @@ def _column_has_not_null_constraint(manifest_col: Dict[str, Any]) -> bool:
     )
 
 
+def _tested_columns(tests: List[Dict[str, Any]], name: str) -> Tuple[Set[str], Set[str]]:
+    """``(columns with a test called name, those where one fails the run on any row)``."""
+    found = [t for t in tests if t["name"] == name and t.get("column")]
+    enforced = [t for t in found if not t.get("partial") and t["severity"] == "error"]
+    return {t["column"] for t in found}, {t["column"] for t in enforced}
+
+
 def _infer_primary_key(
     node: Dict[str, Any],
     manifest_cols: Dict[str, Any],
     not_null_cols: set,
     unique_cols: set,
+    loose: set,
 ) -> set:
     """PK inference precedence (reimplements dbt's ModelNode.infer_primary_key,
     per the datacontract-cli borrow):
@@ -836,6 +848,10 @@ def _infer_primary_key(
     2. column-level ``constraints`` with type primary_key
     3. columns with both ``unique`` AND ``not_null`` tests
     4. columns with ``unique`` tests
+
+    ``loose`` holds the columns with a ``unique`` or ``not_null`` test that does not fail the
+    run. The tests choose the key with them, and then leave them out: the contract would
+    enforce what the project does not, and no other column takes the place of the key it means.
     """
     model_pk = {
         str(col)
@@ -855,10 +871,7 @@ def _infer_primary_key(
     }
     if column_pk:
         return column_pk
-    both = unique_cols & not_null_cols
-    if both:
-        return both
-    return set(unique_cols)
+    return ((unique_cols & not_null_cols) or unique_cols) - loose
 
 
 def _column_validation_rules(
@@ -871,6 +884,7 @@ def _column_validation_rules(
     for test in tests:
         if test.get("column") != col_name:
             continue
+        before = len(rules)
         if test["name"] == "relationships":
             to_model, field = test.get("to") or "?", test.get("field") or "?"
             rules.append(
@@ -892,6 +906,11 @@ def _column_validation_rules(
                 bounds.append(f"<= {test['max_value']}")
             if bounds:
                 rules.append({"type": "range", "constraint": " and ".join(bounds)})
+        if len(rules) > before and test["severity"] == "warn":
+            report.unsupported.append(
+                f"dbt test {test['name']} on {model_name}.{col_name} only warns, and the "
+                "validation rule written for it has no severity, so the warning is lost"
+            )
     return rules
 
 
@@ -926,9 +945,26 @@ def _collect_generic_tests(
         kwargs = _test_kwargs(test_meta)
         namespace = test_meta.get("namespace")
         short_name = str(test_meta.get("name") or "")
+        full_name = f"{namespace}.{short_name}" if namespace else short_name
+        column = node.get("column_name") or kwargs.get("column_name")
+        partial = _judges_only_part(node, kwargs)
+        if partial:
+            # No statement about every row, so not a rule, a required column or a validation
+            # rule. Its name and column stay, for the key inference alone.
+            model_name = str((nodes.get(model_uid) or {}).get("name"))
+            report.unsupported.append(
+                f"dbt test {full_name} on {model_name}"
+                + (f".{column}" if column else "")
+                + f" {partial}, and a rule holds for every row: nothing is written for it, "
+                "re-author it as a dq rule"
+            )
+            by_model.setdefault(model_uid, []).append(
+                {"name": full_name, "column": column, "partial": True}
+            )
+            continue
         descriptor: Dict[str, Any] = {
-            "name": f"{namespace}.{short_name}" if namespace else short_name,
-            "column": node.get("column_name") or kwargs.get("column_name"),
+            "name": full_name,
+            "column": column,
             "severity": _test_severity(node),
             "values": kwargs.get("values"),
             "expression": kwargs.get("expression"),
@@ -938,6 +974,9 @@ def _collect_generic_tests(
             "fluid_window": kwargs.get("_fluid_window"),
             "min_value": kwargs.get("min_value"),
             "max_value": kwargs.get("max_value"),
+            "at_least": kwargs.get("at_least"),
+            "at_most": kwargs.get("at_most"),
+            "group_by_columns": kwargs.get("group_by_columns"),
             "to": _parse_ref(kwargs.get("to")),
         }
         by_model.setdefault(model_uid, []).append(descriptor)
@@ -975,6 +1014,25 @@ def _test_target_model(node: Dict[str, Any], model_uids: set) -> Optional[str]:
     return None
 
 
+#: The ``error_if`` and ``warn_if`` that let no failing row through (``!= 0`` is dbt's default).
+_NO_ROW_ALLOWED = frozenset({"!=0", "<>0", ">0", ">=1"})
+
+
+def _judges_only_part(node: Dict[str, Any], kwargs: Dict[str, Any]) -> str:
+    """How a dbt test passes although a row of the model breaks its check, or ``""``: it reads
+    some rows only, or it allows a number of failing ones."""
+    config = node.get("config") or {}
+    if config.get("where"):
+        return "judges only the rows of its where"
+    if kwargs.get("row_condition"):
+        return "judges only the rows of its row_condition"
+    key = "warn_if" if _test_severity(node) == "warn" else "error_if"
+    allowed = config.get(key)
+    if allowed and re.sub(r"\s+", "", str(allowed)) not in _NO_ROW_ALLOWED:
+        return f"allows failing rows ({key}: {allowed})"
+    return ""
+
+
 def _test_severity(node: Dict[str, Any]) -> str:
     severity = str((node.get("config") or {}).get("severity") or "error").lower()
     return "warn" if severity == "warn" else "error"
@@ -996,7 +1054,10 @@ def _build_dq_rules(
     import fluid_build.engines.dbt._test_mapping as _tm
 
     rules: List[Dict[str, Any]] = []
+    taken: Set[str] = set()
     for test in tests:
+        if test.get("partial"):
+            continue
         rule_type = _tm.test_to_rule_type(test["name"])
         if rule_type is None:
             # relationships / range are recovered as column validationRules;
@@ -1013,8 +1074,11 @@ def _build_dq_rules(
             continue
 
         column = test.get("column")
+        if test["name"] == _tm.NOT_NULL_SHARE_TEST_NAME:
+            rules.extend(_completeness_share_rules(model_name, test, taken, report))
+            continue
         rule: Dict[str, Any] = {
-            "id": _dq_rule_id(model_name, rule_type, column),
+            "id": _dq_rule_id(model_name, rule_type, column, taken),
             "type": rule_type,
             "severity": test["severity"],
         }
@@ -1048,8 +1112,58 @@ def _build_dq_rules(
     return rules
 
 
-def _dq_rule_id(model_name: str, rule_type: str, column: Optional[str]) -> str:
-    return f"{model_name}_{rule_type}" + (f"_{column}" if column else "")
+def _completeness_share_rules(
+    model_name: str, test: Dict[str, Any], taken: Set[str], report: ImportReport
+) -> List[Dict[str, Any]]:
+    """The completeness rules of one ``dbt_utils.not_null_proportion`` test: its ``at_least`` and
+    ``at_most`` as thresholds, one rule per bound. A test no rule can say is reported."""
+    import fluid_build.engines.dbt._test_mapping as _tm
+
+    column = test.get("column")
+    where = f"{model_name}.{column}" if column else model_name
+    bounds = _tm.completeness_bounds(test.get("at_least"), test.get("at_most"))
+    why = ""
+    if not column:
+        why = "names no column"
+    elif test.get("group_by_columns"):
+        why = "is judged per group"
+    elif not bounds:
+        why = "has a bound that is not a number from 0 to 1"
+    if why:
+        report.unsupported.append(
+            f"dbt test {test['name']} on {where} {why}, which a completeness rule cannot say; "
+            "re-author it as a dq rule"
+        )
+        return []
+    rules = []
+    for operator, threshold in bounds or []:
+        rules.append(
+            {
+                "id": _dq_rule_id(model_name, "completeness", column, taken),
+                "type": "completeness",
+                "severity": test["severity"],
+                "selector": str(column),
+                "threshold": threshold,
+                "operator": operator,
+            }
+        )
+        report.mapped_one_to_one.append(
+            f"test.{test['name']} → dq.completeness ({where} {operator} {threshold})"
+        )
+    return rules
+
+
+def _dq_rule_id(model_name: str, rule_type: str, column: Optional[str], taken: Set[str]) -> str:
+    """``<model>_<type>_<column>``, numbered from the second one on: a model may hold two tests
+    of one type on one column, and a rule's results are reported under its id. ``taken`` holds
+    the ids given so far, compared without case as a dbt test name is."""
+    base = rule_id = f"{model_name}_{rule_type}" + (f"_{column}" if column else "")
+    number = 1
+    while rule_id.lower() in taken:
+        number += 1
+        rule_id = f"{base}_{number}"
+    taken.add(rule_id.lower())
+    return rule_id
 
 
 _ISO_DURATION_RE = re.compile(r"^P(?!$)(\d+Y)?(\d+M)?(\d+W)?(\d+D)?(T(\d+H)?(\d+M)?(\d+S)?)?$")
@@ -1153,35 +1267,69 @@ METRICFLOW_TO_AGG = {
 
 _VALID_SEMANTIC_AGGS = frozenset(METRICFLOW_TO_AGG)
 
-# The percentile a measure answers when the contract carries no aggParams.
-# MUST stay equal to ``engines/dbt/semantic_models.DEFAULT_PERCENTILE`` and
-# ``output_ports/mcp/query_compiler.DEFAULT_PERCENTILE`` (pinned by tests) —
-# it is the number an imported percentile measure would silently start
-# returning if its parameters were dropped.
-_DEFAULT_PERCENTILE = 0.5
+#: The dbt ``agg_params`` a contract's ``aggParams`` (schema 0.7.6) holds, and one it need not:
+#: an approximate percentile estimates the exact one a contract measure states.
+_AGG_PARAMS = frozenset({"percentile", "use_discrete_percentile", "use_approximate_percentile"})
 
 
-def _percentile_params_are_default(agg_params: Any) -> bool:
-    """True when ``agg_params`` describe exactly the importer's default.
+def _percentile_agg_params(raw: Any) -> Tuple[Dict[str, Any], str]:
+    """``(aggParams, "")`` for a percentile measure's dbt ``agg_params``, or ``({}, why)`` for
+    parameters the contract cannot hold: the measure would keep its name and answer another
+    number, so the caller drops it and says why.
 
-    A percentile measure can only be imported losslessly when dropping its
-    ``agg_params`` changes nothing: percentile == :data:`_DEFAULT_PERCENTILE`
-    and no discrete-percentile flag. Anything else (``percentile: 0.9``) would
-    keep the measure's *name* while changing the number it answers.
+    The inverse of ``engines/dbt/semantic_models._percentile_agg_params``. No parameters are no
+    ``aggParams``, which every reader takes as the median. A parameter dbt writes as unset
+    (``null`` or ``false``) says nothing.
     """
-    if not agg_params:
-        return True
-    if not isinstance(agg_params, dict):
-        return False
-    if agg_params.get("use_discrete_percentile"):
-        return False
-    percentile = agg_params.get("percentile", _DEFAULT_PERCENTILE)
-    if isinstance(percentile, bool) or not isinstance(percentile, (int, float)):
-        return False
-    if float(percentile) != _DEFAULT_PERCENTILE:
-        return False
-    # Any other key is something we cannot reason about — refuse to guess.
-    return not (set(agg_params) - {"percentile", "use_discrete_percentile"})
+    if not raw:
+        return {}, ""
+    if not isinstance(raw, dict):
+        return {}, "are not a mapping"
+    params = {key: value for key, value in raw.items() if value is not None and value is not False}
+    unknown = sorted(str(key) for key in set(params) - _AGG_PARAMS)
+    if unknown:
+        return {}, f"set {', '.join(unknown)}, which aggParams has no field for"
+    out: Dict[str, Any] = {}
+    if "percentile" in params:
+        percentile = params["percentile"]
+        number = isinstance(percentile, (int, float)) and not isinstance(percentile, bool)
+        if not number or not 0 <= percentile <= 1:
+            return {}, "hold a percentile that is not a number from 0 to 1"
+        out["percentile"] = percentile
+    if params.get("use_discrete_percentile"):
+        out["useDiscretePercentile"] = True
+    return out, ""
+
+
+def _measure_agg_params(
+    raw: Dict[str, Any], agg: str, sm_name: str, report: ImportReport
+) -> Optional[Dict[str, Any]]:
+    """The contract's ``aggParams`` for one dbt measure, empty when it needs none, and in the
+    report what they leave out. ``None`` drops the measure: a percentile the contract cannot
+    state."""
+    given = raw.get("agg_params")
+    label = f"semantic model {sm_name}: measure {raw['name']!r}"
+    if agg != "percentile":
+        # They carry no numeric meaning for another aggregation: record the loss, keep the measure.
+        if given and (not isinstance(given, dict) or any(given.values())):
+            report.unsupported.append(
+                f"{label} agg_params dropped: aggParams holds the parameters of a percentile "
+                "measure only"
+            )
+        return {}
+    params, why = _percentile_agg_params(given)
+    if why:
+        report.unsupported.append(
+            f"{label} dropped: it is a percentile whose agg_params ({given!r}) {why}. Without "
+            "them it would answer the median under the same name."
+        )
+        return None
+    if isinstance(given, dict) and given.get("use_approximate_percentile"):
+        report.unsupported.append(
+            f"{label} is imported as an exact percentile: the contract has no field for "
+            "use_approximate_percentile"
+        )
+    return params
 
 
 _VALID_ENTITY_TYPES = {"primary", "foreign", "unique", "natural"}
@@ -1285,7 +1433,7 @@ def _attach_semantic_models(
     brownfield dbt project lost its semantic layer on the way IN. The
     posture matches the rest of the importer — map faithfully what the
     contract schema can hold, degrade loudly (report notes) for what it
-    can't (agg_params, which it does not carry yet, window_groupings,
+    can't (window_groupings, an aggregation parameter ``aggParams`` has no field for,
     cumulative/conversion metric types).
     """
     semantic_models = manifest.get("semantic_models") or {}
@@ -1457,21 +1605,12 @@ def _semantics_block_from_semantic_model(
                 f"unsupported agg {raw.get('agg')!r} — dropped"
             )
             continue
-        if agg == "percentile" and not _percentile_params_are_default(raw.get("agg_params")):
-            # ``measures[].aggParams`` arrived in schema 0.7.6 and this importer
-            # does not carry it, so the parameters cannot be kept. Keeping the
-            # measure without them would silently re-default it to
-            # DEFAULT_PERCENTILE — a p90 measure would keep its name and start
-            # answering the median. Drop the whole measure so the loss is loud
-            # instead of numeric.
-            report.unsupported.append(
-                f"semantic model {sm_name}: measure {raw['name']!r} is a percentile "
-                f"measure whose agg_params ({raw.get('agg_params')!r}) fluid import "
-                "does not carry yet — measure dropped rather than re-defaulted "
-                f"to percentile={_DEFAULT_PERCENTILE}."
-            )
+        agg_params = _measure_agg_params(raw, agg, sm_name, report)
+        if agg_params is None:
             continue
         measure: Dict[str, Any] = {"name": str(raw["name"]), "agg": agg}
+        if agg_params:
+            measure["aggParams"] = agg_params
         if raw.get("expr"):
             measure["expr"] = _flag_sql_jinja(
                 raw["expr"], field_desc=f"measure {raw['name']} expr", report=report
@@ -1497,13 +1636,6 @@ def _semantics_block_from_semantic_model(
                     "non_additive_dimension.window_groupings has no contract "
                     "slot yet — dropped"
                 )
-        if raw.get("agg_params") and agg != "percentile":
-            # Non-percentile agg_params carry no numeric meaning we would
-            # silently change; record the loss and keep the measure.
-            report.unsupported.append(
-                f"semantic model {sm_name}: measure {raw['name']!r} agg_params "
-                "dropped: fluid import does not carry agg_params yet"
-            )
         measures.append(measure)
     if measures:
         block["measures"] = measures

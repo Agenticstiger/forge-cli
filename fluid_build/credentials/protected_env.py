@@ -244,6 +244,9 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "FLUID_STATE_ENCRYPTION",
         # =0 turns S3 state locking off: the operator's call, never a checkout's
         "FLUID_TOFU_S3_LOCKFILE",
+        # how long unused OpenTofu data directories in the user's cache are kept
+        # (iac/data_dir_cleanup.py): a checkout does not choose what is removed from there
+        "FLUID_TOFU_DATA_KEEP_DAYS",
         # the scheduler run a command belongs to (observability/run_id.scheduler_run), which the
         # scheduler sets per run: a checkout's .env would claim one scheduler run for every run
         # (Airflow's own AIRFLOW_CTX_* names are protected by prefix)

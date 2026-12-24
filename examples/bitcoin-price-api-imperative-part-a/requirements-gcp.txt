@@ -7,7 +7,7 @@ pandas>=3.1.2
 # published advisories.
 certifi>=2026.11.20
 idna>=3.22
-protobuf>=7.37.0
+protobuf>=7.37.1
 
 # Google Cloud
 google-cloud-bigquery>=3.47.2

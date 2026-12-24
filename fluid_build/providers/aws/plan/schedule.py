@@ -8,7 +8,7 @@ Maps FLUID ``orchestration`` to AWS resources, where AWS is the right place to r
 
 - ``engine: airflow`` or ``mwaa`` with a schedule plans an MWAA environment.
 - ``engine: dagster``, ``prefect``, ``kubeflow`` or ``custom`` with a schedule plans nothing
-  on AWS: that engine's own scheduler runs it (``fluid generate schedule``).
+  on AWS: that engine's own scheduler runs it.
 - Anything else that asks AWS to run the product on a schedule or event is refused:
   forge deploys nothing on AWS that runs a product's builds, so a generated schedule
   would fire and do nothing.

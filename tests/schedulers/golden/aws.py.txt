@@ -69,71 +69,100 @@ def _ensure_glue_database(database: str, region: str):
         logger.info(f"Glue database already exists: {database}")
 
 def _ensure_glue_table(database: str, table: str, params: dict, region: str):
-    """Ensure Glue table exists."""
+    """Create the Glue table, or change what ``params`` names on the table that is there."""
     import boto3
     client = boto3.client('glue', region_name=region)
 
-    columns = params.get('columns', [])
-    location = params.get('location', '')
-    input_format = params.get('input_format', 'parquet')
-
-    FORMAT_MAP = {
-        'parquet': {
-            'InputFormat': 'org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat',
-            'OutputFormat': 'org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat',
-            'SerDe': 'org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe',
-        },
-        'orc': {
-            'InputFormat': 'org.apache.hadoop.hive.ql.io.orc.OrcInputFormat',
-            'OutputFormat': 'org.apache.hadoop.hive.ql.io.orc.OrcOutputFormat',
-            'SerDe': 'org.apache.hadoop.hive.ql.io.orc.OrcSerde',
-        },
-        'json': {
-            'InputFormat': 'org.apache.hadoop.mapred.TextInputFormat',
-            'OutputFormat': 'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat',
-            'SerDe': 'org.openx.data.jsonserde.JsonSerDe',
-        },
-        'csv': {
-            'InputFormat': 'org.apache.hadoop.mapred.TextInputFormat',
-            'OutputFormat': 'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat',
-            'SerDe': 'org.apache.hadoop.hive.serde2.OpenCSVSerde',
-        },
+    FORMATS = {  # format: (InputFormat, OutputFormat, SerDe)
+        'parquet': (
+            'org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat',
+            'org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat',
+            'org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe',
+        ),
+        'orc': (
+            'org.apache.hadoop.hive.ql.io.orc.OrcInputFormat',
+            'org.apache.hadoop.hive.ql.io.orc.OrcOutputFormat',
+            'org.apache.hadoop.hive.ql.io.orc.OrcSerde',
+        ),
+        'json': (
+            'org.apache.hadoop.mapred.TextInputFormat',
+            'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat',
+            'org.openx.data.jsonserde.JsonSerDe',
+        ),
+        'csv': (
+            'org.apache.hadoop.mapred.TextInputFormat',
+            'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat',
+            'org.apache.hadoop.hive.serde2.OpenCSVSerde',
+        ),
     }
-    fmt = FORMAT_MAP.get(input_format, FORMAT_MAP['parquet'])
-
-    table_input = {
-        'Name': table,
-        'StorageDescriptor': {
-            'Columns': columns,
-            'Location': location,
-            'InputFormat': fmt['InputFormat'],
-            'OutputFormat': fmt['OutputFormat'],
-            'SerdeInfo': {'SerializationLibrary': fmt['SerDe']},
-        },
-        'TableType': 'EXTERNAL_TABLE',
+    OTHER_SERDES = {  # another SerDe that reads the format: a table that has it keeps it
+        'org.apache.hive.hcatalog.data.JsonSerDe': 'json',
+        'org.apache.hadoop.hive.serde2.JsonSerDe': 'json',
+        'org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe': 'csv',
     }
-    description = params.get('description')
-    if description:
-        table_input['Description'] = description
+    # What get_table returns and update_table takes back. An update replaces the whole
+    # definition, so a setting left out here would be lost.
+    SETTINGS = (
+        'Name', 'Description', 'Owner', 'LastAccessTime', 'LastAnalyzedTime', 'Retention',
+        'StorageDescriptor', 'PartitionKeys', 'TableType', 'Parameters', 'ViewOriginalText',
+        'ViewExpandedText', 'FederatedTable',
+    )
 
     try:
         existing = client.get_table(DatabaseName=database, Name=table)['Table']
-        parameters = existing.get('Parameters') or {}
-        if str(parameters.get('table_type', '')).upper() == 'ICEBERG':
-            # A Hive TableInput would drop table_type and metadata_location: the table
-            # stops being an Iceberg table. The engine that writes it owns its definition.
+    except client.exceptions.EntityNotFoundException:
+        existing = None
+    if existing is not None:
+        if str((existing.get('Parameters') or {}).get('table_type', '')).upper() == 'ICEBERG':
+            # The engine that writes an Iceberg table owns its definition.
             logger.info(f"Glue table {database}.{table} is an Iceberg table: left as it is")
             return
-        # Keep what is already on the table (a crawler's or a job's parameters).
-        table_input['Parameters'] = parameters
-        update = {'DatabaseName': database, 'TableInput': table_input}
+        view = existing.get('ViewDefinition') or existing.get('TableType') == 'VIRTUAL_VIEW'
+        if view or existing.get('TargetTable'):
+            raise RuntimeError(f"{database}.{table} is a view or a link, not a table to define")
+
+    before = {k: v for k, v in (existing or {'Name': table}).items() if k in SETTINGS}
+    after = dict(before)
+    after.setdefault('TableType', 'EXTERNAL_TABLE')
+    if params.get('description'):
+        after['Description'] = params['description']
+
+    def described(columns, had):
+        # A column keeps what the table says about it and the task does not (its comment).
+        known = {c['Name'].lower(): c for c in had or []}
+        return [{**known.get(c['Name'].lower(), {}), **c} for c in columns]
+
+    keys = params.get('partition_keys')
+    if keys is not None or existing is None:
+        after['PartitionKeys'] = described(keys or [], before.get('PartitionKeys'))
+    key_names = {c['Name'].lower() for c in after.get('PartitionKeys') or []}
+    storage = dict(before.get('StorageDescriptor') or {})
+    storage['Columns'] = described(
+        [c for c in params['columns'] if c['Name'].lower() not in key_names],
+        storage.get('Columns'),
+    )
+    if not storage['Columns']:
+        raise RuntimeError(f"{database}.{table} partitions by every column the task declares")
+    storage['Location'] = params['location']
+    serde = (storage.get('SerdeInfo') or {}).get('SerializationLibrary')
+    has = {**{f[2]: name for name, f in FORMATS.items()}, **OTHER_SERDES}.get(serde)
+    wanted = params.get('format') or ('parquet' if existing is None else None)
+    if wanted and wanted != has:
+        storage['InputFormat'], storage['OutputFormat'], library = FORMATS[wanted]
+        storage['SerdeInfo'] = {'SerializationLibrary': library}
+    after['StorageDescriptor'] = storage
+
+    if existing is None:
+        client.create_table(DatabaseName=database, TableInput=after)
+        logger.info(f"Created Glue table: {database}.{table}")
+    elif after == before:
+        logger.info(f"Glue table {database}.{table} is as declared")
+    else:
+        update = {'DatabaseName': database, 'TableInput': after}
         if existing.get('VersionId'):
             update['VersionId'] = existing['VersionId']
         client.update_table(**update)
         logger.info(f"Updated Glue table: {database}.{table}")
-    except client.exceptions.EntityNotFoundException:
-        client.create_table(DatabaseName=database, TableInput=table_input)
-        logger.info(f"Created Glue table: {database}.{table}")
 
 # Task definitions
 make_bucket = S3CreateBucketOperator(
@@ -158,7 +187,7 @@ make_table = PythonOperator(
     python_callable=lambda: _ensure_glue_table(
         database='lake',
         table='orders',
-        params=json.loads('{"columns": [{"Name": "id", "Type": "bigint"}], "database": "lake", "location": "s3://lake-raw/orders/", "table": "orders"}'),
+        params=json.loads('{"columns": [{"Name": "id", "Type": "bigint"}], "location": "s3://lake-raw/orders/"}'),
         region='eu-west-1'
     ),
     dag=dag,

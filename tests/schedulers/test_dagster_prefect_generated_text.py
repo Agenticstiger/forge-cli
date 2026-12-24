@@ -115,10 +115,12 @@ def generate(
     provider_config: Optional[Dict[str, Any]] = None,
     schedule_intent: Optional[ScheduleIntent] = None,
 ) -> str:
+    # Most of these tasks name actions no engine runs: the text must stay data in their
+    # log-only form too, which a caller has to ask for.
     files = scheduler_cls().generate(
         contract,
         provider=provider,
-        provider_config=provider_config,
+        provider_config={**(provider_config or {}), "allow_unmapped": True},
         schedule_intent=schedule_intent,
     )
     assert len(files) == 1
@@ -692,6 +694,7 @@ def test_generate_schedule_writes_a_file_that_keeps_the_name_as_text(
         "fluidVersion": "0.7.2",
         "kind": "DataProduct",
         "id": "sales.orders",
+        "provider": "gcp",
         "name": name,
         "metadata": {"layer": "Gold", "owner": {"team": "sales"}},
         "exposes": [],
@@ -729,10 +732,11 @@ def test_a_dependency_that_names_no_task_is_not_wired_to_another_task():
 def test_validate_compares_ids_as_text_like_the_generator(scheduler_cls, edge_key):
     # ``1`` and ``"1"`` give one name, so they are one id; a missing id is the empty id.
     def issues(*ids, depends_on=None):
-        tasks = [task(i, "x.y.z") for i in ids]
+        tasks = [task(i, "gcp.bigquery.query", {"query": "SELECT 2"}) for i in ids]
         if depends_on is not None:
             tasks[-1][edge_key] = depends_on
-        return [str(i) for i in scheduler_cls().validate({"orchestration": {"tasks": tasks}})]
+        contract = {"provider": "gcp", "orchestration": {"tasks": tasks}}
+        return [str(i) for i in scheduler_cls().validate(contract)]
 
     assert any("Duplicate" in i for i in issues(1, "1"))
     assert any("Duplicate" in i for i in issues("a", "b", "a"))
@@ -745,7 +749,8 @@ def test_validate_compares_ids_as_text_like_the_generator(scheduler_cls, edge_ke
 @pytest.mark.parametrize("scheduler_cls", SCHEDULERS)
 @pytest.mark.parametrize("edge_key", EDGE_KEYS)
 def test_validate_says_which_key_names_the_missing_task(scheduler_cls, edge_key):
-    tasks = [task("a", "x.y.z"), task("b", "x.y.z", None, ["ghost"], edge_key)]
-    (issue,) = scheduler_cls().validate({"orchestration": {"tasks": tasks}})
+    query = ("gcp.bigquery.query", {"query": "SELECT 2"})
+    tasks = [task("a", *query), task("b", *query, ["ghost"], edge_key)]
+    (issue,) = scheduler_cls().validate({"provider": "gcp", "orchestration": {"tasks": tasks}})
     assert "non-existent task 'ghost'" in issue.message
     assert issue.field == f"orchestration.tasks[b].{edge_key}"

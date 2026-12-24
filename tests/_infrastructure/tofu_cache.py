@@ -49,8 +49,9 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import sys
 from pathlib import Path
-from typing import Dict, Iterator, Mapping, Optional
+from typing import Callable, Dict, Iterator, Mapping, Optional
 
 import pytest
 
@@ -129,18 +130,44 @@ def tofu_plugin_cache(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Opti
 DATA_HOME_NAME = "tofu-xdg-cache"
 
 
+CacheHome = Callable[[Optional[Mapping[str, str]]], Optional[Path]]
+
+
+def apart_from(users: Path, runs: Path, cache_home: CacheHome) -> CacheHome:
+    """``cache_home`` with ``runs`` wherever it answers ``users``, the cache of whoever runs the
+    tests. An environment a test wrote itself has no ``XDG_CACHE_HOME``, and forge then takes
+    ``~/.cache``: every such test left a data directory there for good."""
+
+    def cache_home_of_the_run(environ: Optional[Mapping[str, str]] = None) -> Optional[Path]:
+        root = cache_home(environ)
+        return runs if root == users else root
+
+    return cache_home_of_the_run
+
+
 @pytest.fixture(scope="session", autouse=True)
 def tofu_data_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     """Point ``XDG_CACHE_HOME`` at the run's own directory, so a test that runs ``tofu`` through
     forge leaves its data directory in the pytest basetemp and never in the user's cache.
 
     Autouse and session-scoped, for the same reason as :func:`tofu_plugin_cache`. A test that
-    wants another cache root sets the variable itself (``monkeypatch.setenv``).
+    wants another cache root sets the variable itself (``monkeypatch.setenv``). One that hands
+    forge an environment without the variable gets the run's directory too (:func:`apart_from`),
+    unless it has moved the home directory.
     """
+    from fluid_build import paths
+
     basetemp = tmp_path_factory.getbasetemp()
     shared = basetemp.parent if os.environ.get("PYTEST_XDIST_WORKER") else basetemp
     home = shared / DATA_HOME_NAME
     home.mkdir(parents=True, exist_ok=True)
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("XDG_CACHE_HOME", str(home))
+        users = Path(os.path.expanduser("~")) / ".cache"
+        apart = apart_from(users, home, paths.xdg_cache_home)
+        patch.setattr(paths, "xdg_cache_home", apart)
+        # It holds the function by name when a test module imported it at collection.
+        data_dir = sys.modules.get("fluid_build.iac.data_dir")
+        if data_dir is not None:
+            patch.setattr(data_dir, "xdg_cache_home", apart)
         yield home

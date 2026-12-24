@@ -36,6 +36,7 @@ import pytest
 from fluid_build.cli._apply_opentofu_engine import _data_loss_blocked
 from fluid_build.iac import build_module, get_iac_plugin, runner
 from fluid_build.iac.credentials import build_tofu_env
+from tests._infrastructure.tofu_report import skip_on_registry_outage
 
 from ._fake_bigquery import DEFAULT_ACCESS, FakeBigQuery
 
@@ -127,8 +128,8 @@ def _write(contract: Dict[str, Any], workdir: Path, endpoint: str) -> None:
 
 def _init(workdir: Path, env: Dict[str, str]) -> None:
     done = runner.tofu_init(str(workdir), backend=False, env=env)
-    if not done.ok and "registry" in (done.stderr + done.stdout).lower():
-        pytest.skip(f"tofu init could not reach the provider registry: {done.stderr[:200]}")
+    if not done.ok:
+        skip_on_registry_outage(done.stderr + done.stdout)
     assert done.ok, done.stderr or done.stdout
 
 

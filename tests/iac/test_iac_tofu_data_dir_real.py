@@ -23,9 +23,9 @@ from typing import Dict, List
 
 import pytest
 
-from fluid_build.iac import data_dir, runner
+from fluid_build.iac import data_dir, data_dir_cleanup, runner
 from fluid_build.iac.credentials import build_tofu_env
-from tests.iac.test_iac_tofu_validate import _REGISTRY_FAILURE_MARKERS
+from tests._infrastructure.tofu_report import skip_on_registry_outage
 
 pytestmark = [
     pytest.mark.integration,
@@ -52,9 +52,8 @@ def _links_under(root: Path) -> List[str]:
 
 
 def _skip_on_registry_outage(result: runner.TofuResult) -> None:
-    text = ((result.stderr or "") + (result.stdout or "")).lower()
-    if not result.ok and any(marker in text for marker in _REGISTRY_FAILURE_MARKERS):
-        pytest.skip("the provider registry is not reachable: " + text[:200])
+    if not result.ok:
+        skip_on_registry_outage((result.stderr or "") + (result.stdout or ""))
 
 
 @pytest.fixture
@@ -65,6 +64,8 @@ def shared_cache(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("TF_PLUGIN_CACHE_DIR", str(cache))
     monkeypatch.setenv("TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE", "true")
     monkeypatch.delenv("TF_DATA_DIR", raising=False)
+    # Two tests list the folder of all data directories: other workers share the run's own.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "user-cache"))
     return cache
 
 
@@ -175,3 +176,24 @@ def test_a_workdir_an_older_release_initialised_goes_on_without_a_reinit_surpris
     plan = runner.tofu_plan(str(workdir), env=env)
     assert plan.ok, plan.stderr or plan.stdout
     assert runner.change_summary(plan) == {"add": 0, "change": 0, "remove": 0}
+
+
+def test_tofu_leaves_the_note_of_the_workspace_alone_and_keeps_no_state_beside_it(
+    shared_cache, workdir
+):
+    """What ``iac/data_dir_cleanup.py`` rests on: its note survives every command, and removing the
+    directory loses no state."""
+    env = build_tofu_env()
+    _init(workdir, env)
+    chosen = data_dir.data_dir_for(workdir, env)
+    noted = (chosen / data_dir_cleanup.NOTE_NAME).read_text()
+    assert json.loads(noted)["workdir"] == os.path.realpath(workdir)
+    assert runner.tofu_plan(str(workdir), env=env).ok
+    assert runner.tofu_apply(str(workdir), env=env).ok
+    assert (chosen / data_dir_cleanup.NOTE_NAME).read_text() == noted
+
+    shutil.rmtree(chosen)
+    _init(workdir, env)
+    again = runner.tofu_plan(str(workdir), env=env)
+    assert again.ok, again.stderr or again.stdout
+    assert runner.change_summary(again)["add"] == 0

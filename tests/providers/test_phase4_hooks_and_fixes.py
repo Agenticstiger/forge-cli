@@ -11,7 +11,7 @@ Tests cover:
   - CLI hook integration (run_pre_plan, run_post_plan, etc.)
   - ProviderCapabilities v2 (new fields: dry_run, rollback, cost_estimation, ...)
   - Bugfix validation:
-      H1  proxy dicts for PROVIDERS / DISCOVERY_ERRORS
+      H1  one registry: no PROVIDERS / DISCOVERY_ERRORS in providers.base
       H2  targeted TypeError catch in build_provider
       H3  ProviderCapabilities __iter__, __len__, extra
       M1  ConsumeSpec operator precedence
@@ -30,10 +30,12 @@ from typing import List
 
 import pytest
 
+from tests.providers._provider_sdk import HAS_SDK, REQUIRED, needs_provider_sdk
+
 # ---------------------------------------------------------------------------
 # SDK imports
 # ---------------------------------------------------------------------------
-try:
+if HAS_SDK or REQUIRED:
     from fluid_provider_sdk import (
         ApplyResult,
         BaseProvider,
@@ -45,17 +47,12 @@ try:
         invoke_hook,
     )
 
-    HAS_SDK = True
-except ImportError:
-    HAS_SDK = False
-
-pytestmark = pytest.mark.skipif(not HAS_SDK, reason="fluid-provider-sdk not installed")
-
 # ===================================================================
 # SECTION 1: CostEstimate
 # ===================================================================
 
 
+@needs_provider_sdk
 class TestCostEstimate:
     def test_defaults(self):
         c = CostEstimate()
@@ -81,6 +78,7 @@ class TestCostEstimate:
 # ===================================================================
 
 
+@needs_provider_sdk
 class TestProviderHookSpec:
     def test_pre_plan_passthrough(self):
         spec = ProviderHookSpec()
@@ -119,6 +117,7 @@ class TestProviderHookSpec:
 # ===================================================================
 
 
+@needs_provider_sdk
 class TestInvokeHook:
     def test_invoke_existing_hook(self):
         class P:
@@ -202,6 +201,7 @@ class TestCLIHookWrappers:
         contract = {"id": "c1"}
         assert run_pre_plan(P(), contract, self._logger()) is contract
 
+    @needs_provider_sdk
     def test_run_pre_plan_with_hook(self):
         from fluid_build.cli.hooks import run_pre_plan
 
@@ -257,6 +257,7 @@ class TestCLIHookWrappers:
 
         assert run_estimate_cost(P(), [], self._logger()) is None
 
+    @needs_provider_sdk
     def test_run_estimate_cost_with_hook(self):
         from fluid_build.cli.hooks import run_estimate_cost
 
@@ -283,6 +284,7 @@ class TestCLIHookWrappers:
 
         assert run_validate_sovereignty(P(), {}, self._logger()) is None
 
+    @needs_provider_sdk
     def test_run_validate_sovereignty_raising_hook_is_none_not_empty(self):
         """A hook that raises must not be indistinguishable from a clean pass."""
         from fluid_build.cli.hooks import run_validate_sovereignty
@@ -295,6 +297,7 @@ class TestCLIHookWrappers:
 
         assert run_validate_sovereignty(P(), {}, self._logger()) is None
 
+    @needs_provider_sdk
     def test_run_validate_sovereignty_with_hook(self):
         from fluid_build.cli.hooks import run_validate_sovereignty
 
@@ -313,6 +316,7 @@ class TestCLIHookWrappers:
 # ===================================================================
 
 
+@needs_provider_sdk
 class TestProviderCapabilitiesV2:
     def test_new_fields_default_false(self):
         cap = ProviderCapabilities()
@@ -359,24 +363,21 @@ class TestProviderCapabilitiesV2:
 # ===================================================================
 
 
-class TestBugfixH1ProxyDicts:
-    """H1: PROVIDERS and DISCOVERY_ERRORS in base.py should proxy to canonical."""
+class TestBugfixH1OneRegistry:
+    """H1: base.py keeps no provider registry of its own, which could differ from the real one."""
 
-    def test_providers_proxy_reflects_canonical(self):
-        from fluid_build.providers import PROVIDERS as canonical
-        from fluid_build.providers.base import PROVIDERS
+    @pytest.mark.parametrize(
+        "name", ["PROVIDERS", "DISCOVERY_ERRORS", "register_provider", "get_provider"]
+    )
+    def test_the_registry_is_in_the_package_only(self, name):
+        from fluid_build import providers
+        from fluid_build.providers import base
 
-        # They should reflect the same data
-        for name in canonical:
-            assert name in PROVIDERS
-
-    def test_discovery_errors_proxy_reflects_canonical(self):
-        from fluid_build.providers import DISCOVERY_ERRORS as canonical
-        from fluid_build.providers.base import DISCOVERY_ERRORS
-
-        assert len(DISCOVERY_ERRORS) == len(canonical)
+        assert hasattr(providers, name)
+        assert not hasattr(base, name)
 
 
+@needs_provider_sdk
 class TestBugfixH2TypeErrorCatch:
     """H2: build_provider should not swallow real TypeErrors."""
 
@@ -407,6 +408,7 @@ class TestBugfixH2TypeErrorCatch:
             PROVIDERS.pop("bad_type_error_test", None)
 
 
+@needs_provider_sdk
 class TestBugfixH3Capabilities:
     """H3: ProviderCapabilities must have __iter__, __len__, extra."""
 
@@ -423,6 +425,7 @@ class TestBugfixH3Capabilities:
         assert cap["my_flag"] is True
 
 
+@needs_provider_sdk
 class TestBugfixM1ConsumeSpec:
     """M1: ConsumeSpec.from_dict should handle both dict and string locations."""
 
@@ -517,6 +520,7 @@ class TestBugfixM7VersionChecking:
 # ===================================================================
 
 
+@needs_provider_sdk
 class TestHookedProviderIntegration:
     """Test a provider that implements hooks end-to-end."""
 

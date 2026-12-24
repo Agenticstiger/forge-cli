@@ -472,7 +472,7 @@ class TestTheOldFolderIsRemoved:
         (chosen / "terraform.tfstate").write_text("newer", encoding="utf-8")
         assert not data_dir.import_old_record(workdir, {})
         assert (chosen / "terraform.tfstate").read_text() == "newer"
-        assert [p.name for p in chosen.iterdir()] == ["terraform.tfstate"]
+        assert {p.name for p in chosen.iterdir()} == {"terraform.tfstate", "fluid-workspace.json"}
 
     def test_the_workspace_choice_comes_with_the_record(self, cache_root, workdir, monkeypatch):
         self._old(workdir)

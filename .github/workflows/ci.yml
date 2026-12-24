@@ -446,7 +446,9 @@ jobs:
   # for each of those cases.
   test-result:
     name: Test (Python ${{ matrix.python-version }})
-    needs: test
+    # `test` holds the shards. Every other job here is no required check of its own: the 3.12
+    # result carries it (JOBS in the last step names it too).
+    needs: [test, live-databases, provider-sdk, credential-pairing]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -525,6 +527,24 @@ jobs:
               print(f"::error::{line}")
           sys.exit(1 if bad else 0)
           PYTHON
+
+      - name: The jobs that count for Python 3.12 besides the shards succeeded
+        if: always() && matrix.python-version == '3.12'
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          # Each name is also in `needs` above. Skipped or cancelled is not a pass.
+          JOBS: live-databases provider-sdk credential-pairing
+        run: |
+          red=0
+          for job in $JOBS; do
+            result=$(jq -r --arg job "$job" '.[$job].result // "not needed by this job"' <<< "$NEEDS")
+            echo "${job}: ${result}"
+            if [ "$result" != "success" ]; then
+              echo "::error::${job}: ${result}"
+              red=1
+            fi
+          done
+          exit "$red"
 
   # ── Coverage & audit — the heavy leg, run once in parallel ──────────
   # Lift-and-shift of everything that used to be gated on
@@ -975,6 +995,44 @@ jobs:
         run: python -m pytest tests/profiler -q -p no:randomly -n auto --dist load
 
   # ──────────────────────────────────────────────────────────────
+  # Provider SDK tests. forge takes its provider classes from the package
+  # fluid-provider-sdk when that is installed, and uses its own copies when it
+  # is not. No extra installs it ([sdk] brings data-product-forge-sdk, another
+  # module), so the tests of the first case skip in the matrix above. Here
+  # FLUID_REQUIRE_PROVIDER_SDK=1 turns a missing package into a failure, so
+  # this lane cannot pass by skipping them. tests/test_ci_provider_sdk.py
+  # checks that it names every file with such a test.
+  # ──────────────────────────────────────────────────────────────
+  provider-sdk:
+    name: Provider SDK tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: ./.github/actions/ci-constraints
+
+      - name: Install with the local extra and the provider SDK (hash-locked)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,local]"
+          # A lock of its own: pip takes no constraints without hashes beside it.
+          PIP_CONSTRAINT='' python -m pip install --require-hashes -r requirements/ci-provider-sdk.txt
+      - name: Run the provider tests with the SDK
+        env:
+          FLUID_REQUIRE_PROVIDER_SDK: "1"
+        run: |
+          python -m pytest -q -p no:randomly \
+            tests/providers/test_registry.py \
+            tests/providers/test_phase2_contract_actions.py \
+            tests/providers/test_phase3_harness_scaffold.py \
+            tests/providers/test_phase4_hooks_and_fixes.py \
+            tests/providers/test_phase5_tightening.py
+
+  # ──────────────────────────────────────────────────────────────
   # fluid privacy-audit's membership inference check, with the [audit] extra
   # (SynthEval, pandas, scikit-learn, LightGBM). The plain test install leaves
   # the extra out, so the tests that run SynthEval skip in the matrix above;
@@ -1130,6 +1188,94 @@ jobs:
           tests/providers/test_sql_literal_postgres_live.py
 
   # ──────────────────────────────────────────────────────────────
+  # The DuckDB runner's Postgres and MySQL sources against real servers
+  # (ATTACH, empty temporary secret, READ_ONLY, COPY), on the DuckDB floor and
+  # on 2.x. `Test (Python 3.12)`, a required check, needs this job and fails
+  # unless it succeeded.
+  # ──────────────────────────────────────────────────────────────
+  live-databases:
+    name: Live Postgres and MySQL (DuckDB ${{ matrix.label }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: floor
+            spec: ""
+          - label: 2.x
+            spec: "duckdb>=2,<3"
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_PASSWORD: fluid-ci-only  # pragma: allowlist secret
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+      mysql:
+        image: mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+        env:
+          MYSQL_ROOT_PASSWORD: fluid-ci-only  # pragma: allowlist secret
+          MYSQL_DATABASE: test
+        ports:
+          - 33306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pfluid-ci-only"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: ./.github/actions/ci-constraints
+
+      - name: Install, then the DuckDB version of this leg
+        env:
+          SPEC: ${{ matrix.spec }}
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,local]"
+          if [ -z "$SPEC" ]; then
+            floor=$(python -c "from fluid_build.providers._duckdb_sandbox import MIN_DUCKDB_VERSION as v; print('.'.join(map(str, v)))")
+            # Another DuckDB than the recorded one, so this install drops the constraints.
+            PIP_CONSTRAINT='' python -m pip install "duckdb==${floor}"
+          else
+            python -m pip install "$SPEC"
+          fi
+          python -c "import duckdb; print('duckdb', duckdb.__version__)"
+      - name: Round trips through both servers
+        env:
+          FLUID_TEST_DUCKDB_EXTENSIONS_REQUIRED: "1"
+          FLUID_TEST_LIVE_DATABASES_REQUIRED: "1"
+          FLUID_TEST_POSTGRES_HOST: 127.0.0.1
+          FLUID_TEST_POSTGRES_PORT: "55433"
+          FLUID_TEST_POSTGRES_USER: postgres
+          FLUID_TEST_POSTGRES_PASSWORD: fluid-ci-only  # pragma: allowlist secret
+          FLUID_TEST_POSTGRES_DB: postgres
+          FLUID_TEST_MYSQL_HOST: 127.0.0.1
+          FLUID_TEST_MYSQL_PORT: "33306"
+          FLUID_TEST_MYSQL_USER: root
+          FLUID_TEST_MYSQL_PASSWORD: fluid-ci-only  # pragma: allowlist secret
+          FLUID_TEST_MYSQL_DB: test
+        run: |
+          python -m pytest -q -p no:randomly \
+            "tests/build_runners/test_duckdb_runner.py::TestDuckdbPostgresLive" \
+            "tests/build_runners/test_duckdb_runner.py::TestDuckdbMysqlLive" \
+            --junitxml=live-databases.xml
+          python scripts/ci/assert_lane_coverage.py live-databases.xml \
+            --require "Postgres=tests/build_runners/test_duckdb_runner/TestDuckdbPostgresLive" \
+            --require "MySQL=tests/build_runners/test_duckdb_runner/TestDuckdbMysqlLive"
+
+  # ──────────────────────────────────────────────────────────────
   # DuckDB versions. pyproject.toml takes duckdb>=1.5.0,<3, so every other job
   # gets a 2.x (the recorded one; the newest in the daily run), never the floor and never
   # 1.5 (DuckDB 2 needs Python 3.11 or newer: the Python 3.10 jobs get 1.5.x).
@@ -1220,6 +1366,9 @@ jobs:
           # The quickstart and example suites fail, rather than skip, without
           # duckdb (as in the DuckDB end-to-end job).
           FLUID_REQUIRE_DUCKDB: "1"
+          # A test that needs a DuckDB extension fails instead of skipping
+          # (tests/_infrastructure/live_needs.py).
+          FLUID_TEST_DUCKDB_EXTENSIONS_REQUIRED: "1"
         run: |
           python -m pytest -q \
             tests/providers/test_duckdb_compat.py \
@@ -1444,11 +1593,13 @@ jobs:
   # Credential-pairing guards. These suites protect the rules that tie a
   # credential to the host it may be sent to (the dlt destination pin, the
   # Postgres host and service-file handling, the bridge undo, the Snowflake
-  # and Unity logins of the inline MCP host config). They import dlt,
-  # psycopg2, the Snowflake connector, boto3 and the Databricks SDK, and
-  # skip when one is missing. No other job installs dlt or psycopg2, so
+  # and Unity logins of the inline MCP host config, the URL a dlt source is
+  # handed, the spans a trace gets). They import dlt, psycopg2, the Snowflake
+  # connector, boto3, the Databricks SDK and opentelemetry-sdk, and skip when
+  # one is missing. No other job installs dlt, psycopg2 or the last one, so
   # without this job they skipped on every run and guarded nothing in CI.
-  # The coverage step fails the job if any file goes back to skipping.
+  # The coverage step fails the job if any file goes back to skipping, and
+  # `Test (Python 3.12)`, a required check, fails unless this job succeeded.
   #
   # IMPORTANT: like emulated-integration, this job MUST NOT reference any
   # secrets, because fork PRs run ci.yml.
@@ -1492,7 +1643,9 @@ jobs:
             tests/build_runners/test_dlt_full_matrix.py \
             tests/build_runners/test_credentials_drift.py \
             tests/build_runners/test_runner_outputs_exposes.py \
-            tests/build_runners/test_acquisition_common.py
+            tests/build_runners/test_acquisition_common.py \
+            tests/build_runners/test_url_bound_connection_fields.py \
+            tests/observability/test_tracing.py
       - name: Assert every guard file ran
         run: |
           python scripts/ci/assert_lane_coverage.py credential-pairing.xml \
@@ -1506,7 +1659,9 @@ jobs:
             --require "dlt full matrix=tests/build_runners/test_dlt_full_matrix.py" \
             --require "credentials drift=tests/build_runners/test_credentials_drift.py" \
             --require "runner outputs exposes=tests/build_runners/test_runner_outputs_exposes.py" \
-            --require "acquisition common=tests/build_runners/test_acquisition_common.py"
+            --require "acquisition common=tests/build_runners/test_acquisition_common.py" \
+            --require "URL syntax in a dlt connection=tests.build_runners.test_url_bound_connection_fields.TestDltSqlDatabase" \
+            --require "spans=tests.observability.test_tracing.TestSpanEmission"
 
   security:
     name: Security Scan

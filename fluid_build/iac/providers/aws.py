@@ -2014,8 +2014,8 @@ _UNEMITTED_OPS: Dict[str, Tuple[str, str]] = {
     "events.ensure_schedule": (
         "execution.trigger of type schedule",
         "Remove execution.trigger. To run the product on a schedule, use a scheduler that "
-        "runs it (`fluid generate schedule` for airflow, dagster or prefect), or run "
-        "`fluid apply --mode amend-and-build` on that cadence from CI.",
+        "runs it (`fluid generate schedule` for airflow), or run "
+        "`fluid apply --mode amend-and-build` on that cadence from Dagster, Prefect or CI.",
     ),
 }
 _OPS_NOT_YET_EMITTED = frozenset(_UNEMITTED_OPS)
@@ -2151,8 +2151,8 @@ def _refuse_mwaa_environment(name: Any, request: Optional[_MwaaRequest]) -> Unsu
         "Airflow environment, so nothing was applied.",
         (
             "To schedule without an MWAA environment from forge, run the product from a "
-            "scheduler you run (`fluid generate schedule` writes it for Airflow, Dagster or "
-            "Prefect), or on a CI cadence with `fluid apply --mode amend-and-build`, and "
+            "scheduler you run (`fluid generate schedule` writes it for Airflow; Dagster, "
+            "Prefect or CI can run `fluid apply --mode amend-and-build` on that cadence), and "
             "remove orchestration.schedule from what AWS is asked to do.",
             keep_airflow,
         ),

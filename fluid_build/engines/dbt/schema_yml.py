@@ -985,7 +985,7 @@ def _apply_model_contract(
             entry["constraints"] = constraints
             # The build-time not_null constraint supersedes the post-build
             # not_null data test (datacontract-cli's constraints/tests split).
-            tests = [t for t in tests if t != "not_null"] if tests else tests
+            tests = [t for t in tests if _tm.test_name(t) != "not_null"] if tests else tests
         if tests:
             entry[tests_key] = _nest_args(tests, capabilities)
 

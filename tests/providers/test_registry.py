@@ -11,12 +11,7 @@ import warnings
 
 import pytest
 
-try:
-    import fluid_provider_sdk  # noqa: F401
-
-    HAS_SDK = True
-except ImportError:
-    HAS_SDK = False
+from tests.providers._provider_sdk import needs_provider_sdk
 
 
 @pytest.fixture(autouse=True)
@@ -262,25 +257,28 @@ class TestBuildProviderNormalization:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(not HAS_SDK, reason="fluid-provider-sdk not installed")
 class TestSDKIntegration:
     """Verify that the standalone SDK package is wired into the CLI."""
 
+    @needs_provider_sdk
     def test_has_sdk_flag(self):
         from fluid_build.providers.base import _HAS_SDK
 
         assert _HAS_SDK is True
 
+    @needs_provider_sdk
     def test_sdk_version_exposed(self):
         from fluid_build.providers.base import SDK_VERSION
 
         assert SDK_VERSION == "0.1.0"
 
+    @needs_provider_sdk
     def test_baseprovider_comes_from_sdk(self):
         from fluid_build.providers.base import BaseProvider
 
         assert "fluid_provider_sdk" in BaseProvider.__module__
 
+    @needs_provider_sdk
     def test_provider_metadata_type(self):
         from fluid_build.providers.base import ProviderMetadata
 
@@ -300,10 +298,10 @@ class TestSDKIntegration:
         assert set(c.keys()) >= {"planning", "apply", "render", "graph", "auth"}
 
 
-@pytest.mark.skipif(not HAS_SDK, reason="fluid-provider-sdk not installed")
 class TestProviderInfo:
     """Verify get_provider_info() on built-in providers."""
 
+    @needs_provider_sdk
     def test_local_provider_info(self):
         from fluid_build.providers.local.local import LocalProvider
 
