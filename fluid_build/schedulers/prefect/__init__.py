@@ -29,6 +29,7 @@ from fluid_build.providers.common.codegen_utils import (
     sanitize_identifier,
     task_edges,
 )
+from fluid_build.providers.common.schedule_operations import PREFECT_OPERATIONS
 from fluid_build.schedulers._codegen import (
     gcp_project,
     name_of,
@@ -39,7 +40,6 @@ from fluid_build.schedulers._codegen import (
     task_names,
 )
 from fluid_build.schedulers.base import (
-    BIGQUERY_OPERATIONS,
     ProviderActionsOnly,
     ScheduleEngine,
     ScheduleGenerationResult,
@@ -67,7 +67,7 @@ _MODULE_NAMES: Tuple[str, ...] = (
 
 #: This engine makes tasks of ``provider_action`` tasks only, and only of those it has code for.
 _TASK_RULE = ProviderActionsOnly(
-    engine="Prefect", units="tasks", artifact="flow", operations=BIGQUERY_OPERATIONS
+    engine="Prefect", units="tasks", artifact="flow", operations=PREFECT_OPERATIONS
 )
 
 

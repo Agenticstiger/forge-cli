@@ -1,0 +1,94 @@
+# Loads the jobs `fluid generate schedule --scheduler dagster` and `fluid export --engine dagster`
+# write in a real Dagster.
+#
+# What tests/schedulers/test_dagster_operations.py proves here, for AWS, GCP and Snowflake: a job
+# with every operation of DAGSTER_OPERATIONS loads, each task is one op, the ops run in the order
+# the contract gives, every resource an op asks for is there, and the schedule has the contract's
+# cron and timezone. No op runs and no cloud is reached: that each op makes its call and fails when
+# the service does is tested with stand-in clients in the main suite.
+#
+# Dagster is in a virtual environment of its own, from the hash-locked requirements/ci-dagster.txt.
+# forge does not depend on it. The weekly run is for the day a new pip or runner image breaks it.
+#
+# The live test skips itself when FLUID_DAGSTER_PYTHON is not set, so that the light suite runs
+# anywhere. `scripts/ci/assert_lane_coverage.py` fails the job unless it really ran and passed.
+name: Dagster job load
+
+on:
+  pull_request:
+    paths:
+      - "fluid_build/schedulers/dagster/**"
+      - "fluid_build/schedulers/base.py"
+      - "fluid_build/providers/common/schedule_operations.py"
+      - "fluid_build/providers/common/codegen_utils.py"
+      - "fluid_build/providers/*/codegen/dagster.py"
+      - "tests/schedulers/test_dagster_operations.py"
+      - "tests/schedulers/_load_dagster_job.py"
+      - "requirements/ci-dagster.*"
+      - ".github/workflows/dagster-job-load.yml"
+  push:
+    branches: [main]
+    paths:
+      - "fluid_build/schedulers/dagster/**"
+      - "fluid_build/schedulers/base.py"
+      - "fluid_build/providers/common/schedule_operations.py"
+      - "fluid_build/providers/common/codegen_utils.py"
+      - "fluid_build/providers/*/codegen/dagster.py"
+      - "tests/schedulers/test_dagster_operations.py"
+      - "tests/schedulers/_load_dagster_job.py"
+      - "requirements/ci-dagster.*"
+      - ".github/workflows/dagster-job-load.yml"
+  schedule:
+    - cron: "17 5 * * 3"  # Wednesdays 05:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dagster-job-load-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  job-load:
+    name: Dagster (Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: ./.github/actions/ci-constraints
+
+      # The test renders the jobs in this interpreter and has the Dagster below load them.
+      - name: Install fluid-build
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . "pytest>=7.4" "pytest-timeout>=2.3" "hypothesis>=6.100"
+
+      - name: Install Dagster
+        # The lock names every version for this environment of its own.
+        env:
+          PIP_CONSTRAINT: ""
+          PIP_BUILD_CONSTRAINT: ""
+        run: |
+          python -m venv "$RUNNER_TEMP/dagster"
+          "$RUNNER_TEMP/dagster/bin/python" -m pip install --require-hashes -r requirements/ci-dagster.txt
+
+      - name: Load the jobs in Dagster
+        run: |
+          export FLUID_DAGSTER_PYTHON="$RUNNER_TEMP/dagster/bin/python"
+          python -m pytest -v -p no:randomly tests/schedulers/test_dagster_operations.py \
+            -k real_dagster --junitxml=dagster-job-load.xml
+
+      # pytest exits 0 on an all-skipped run. This does not.
+      - name: Assert the lane actually loaded the jobs
+        if: always()
+        run: |
+          python scripts/ci/assert_lane_coverage.py dagster-job-load.xml \
+            --require "Jobs in Dagster=tests/schedulers/test_dagster_operations.py"

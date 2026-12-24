@@ -180,9 +180,13 @@ For more information, visit: https://github.com/Agenticstiger/forge-cli
         default=os.getenv("FLUID_PROVIDER"),
         help="Infrastructure provider (env: FLUID_PROVIDER; see `fluid providers`)",
     )
+    # Kept beside the option: `fluid export` asks whether the project was typed, and a typed one
+    # may have the same text. argparse hands this very object on when nothing was.
+    project_default = os.getenv("FLUID_PROJECT")
+    p.set_defaults(project_default=project_default)
     p.add_argument(
         "--project",
-        default=os.getenv("FLUID_PROJECT"),
+        default=project_default,
         help="Cloud project/account identifier (env: FLUID_PROJECT)",
     )
     p.add_argument(

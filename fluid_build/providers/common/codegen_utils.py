@@ -142,6 +142,35 @@ def unique_task_identifiers(
     return identifiers
 
 
+#: Builtins a generated file reads. A task called ``len`` is a function of the file, so a later
+#: ``len(rows)`` in another task would call it.
+BUILTINS_READ = frozenset(
+    {
+        "Exception",
+        "NotImplementedError",
+        "RuntimeError",
+        "len",
+        "map",
+        "print",
+        "repr",
+        "set",
+        "sorted",
+        "str",
+    }
+)
+
+
+def unique_job_name(contract_id: Any, reserved: Iterable[str]) -> str:
+    """The name of the job a generated file defines for the contract itself: valid, and kept apart
+    from ``reserved`` (what the file binds), as is ``<name>_schedule``. An id of
+    ``ScheduleDefinition`` or ``bigquery`` rebound the import that a later line reads."""
+    raw = str(contract_id)
+    names = unique_task_identifiers(
+        [{"taskId": raw}], reserved, task_identifier, ("_schedule",), "dagster"
+    )
+    return names[raw]
+
+
 def py_str_literal(value: Any) -> str:
     """Return a safe Python **string-literal** for ``value`` for embedding
     into generated source code.

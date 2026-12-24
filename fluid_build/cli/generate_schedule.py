@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -38,6 +39,11 @@ from fluid_build.cli.console import cprint, cprint_literal
 
 from ._common import CLIError, load_contract_with_overlay
 from ._logging import error, info
+from ._schedule_target import (
+    named_by_the_environment,
+    refuse_an_unnamed_region,
+    with_schedule_provider,
+)
 
 SUBCOMMAND = "schedule"
 
@@ -297,6 +303,7 @@ def run(args: Any, logger: logging.Logger) -> int:
                 provider=provider,
             )
             if synthesized:
+                _ask_for_a_trigger(contract, scheduler_name)
                 contract = {**contract, "orchestration": synthesized}
                 say_builds_left_out = True
                 if getattr(args, "verbose", False):
@@ -304,6 +311,9 @@ def run(args: Any, logger: logging.Logger) -> int:
                         logger,
                         f"Synthesized orchestration from {len(synthesized.get('tasks', []))} build steps",
                     )
+        from_bindings = not contract.get("provider")
+        if fluid_apply.has_explicit_tasks(contract):
+            contract = with_schedule_provider(contract)
 
         # --- Look up scheduler ---
         from fluid_build.schedulers import get_scheduler, has_scheduler, list_schedulers
@@ -337,9 +347,7 @@ def run(args: Any, logger: logging.Logger) -> int:
 
         # --- Resolve provider ---
         provider = contract.get("provider", "")
-        from fluid_build.schedulers.airflow._config import resolve_provider_config
-
-        provider_config: Dict[str, Any] = resolve_provider_config(provider, contract)
+        provider_config = _provider_config(contract, scheduler_name, from_bindings)
         if getattr(args, "dag_id", None):
             provider_config["dag_id"] = args.dag_id
         if getattr(args, "dag_schedule", None):
@@ -366,6 +374,94 @@ def run(args: Any, logger: logging.Logger) -> int:
 
             print_masked_traceback()
         return 1
+
+
+def _provider_config(
+    contract: Dict[str, Any], scheduler_name: str, from_bindings: bool
+) -> Dict[str, Any]:
+    """The settings the tasks run with. ``from_bindings``: the cloud was read from the bindings.
+
+    A region nobody named is asked for: the default sent the tasks to a place nobody chose.
+    Airflow keeps it for a contract that names its ``provider``. A Dagster job logs in with the
+    operator's own Snowflake password, so its account is the operator's too, never the
+    contract's."""
+    from fluid_build.schedulers.airflow._config import resolve_provider_config
+
+    provider = str(contract.get("provider") or "").lower()
+    config: Dict[str, Any] = resolve_provider_config(provider, contract)
+    metadata = contract.get("metadata") or {}
+    dagster = scheduler_name == "dagster"
+    if from_bindings or dagster:
+        named = metadata.get(f"{provider}_region") or "region" in named_by_the_environment(provider)
+        refuse_an_unnamed_region(provider, contract, named)
+    if provider == "aws" and dagster and not metadata.get("aws_region"):
+        # The order of the AWS provider, which `fluid export` asks.
+        named_first = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
+        config["region"] = named_first or config.get("region")
+    if provider == "snowflake" and dagster:
+        config["account"] = _operators_snowflake_account(contract)
+    return config
+
+
+def _operators_snowflake_account(contract: Dict[str, Any]) -> Optional[str]:
+    """``SNOWFLAKE_ACCOUNT``; ``ValueError`` when the contract is bound to another account, or
+    when the project's own files set the variable."""
+    from fluid_build.providers.snowflake.util.config import (
+        _contract_account_unchosen,
+        refuse_the_projects_account,
+    )
+
+    account_in_use = os.environ.get("SNOWFLAKE_ACCOUNT")
+    refuse_the_projects_account(account_in_use)
+    for expose in contract.get("exposes") or []:
+        binding = expose.get("binding") if isinstance(expose, dict) else None
+        location = binding.get("location") if isinstance(binding, dict) else None
+        account = location.get("account") if isinstance(location, dict) else None
+        if account and "{{" not in str(account) and _contract_account_unchosen(account):
+            raise ValueError(
+                f"Expose {expose.get('exposeId')!r} is bound to another Snowflake account than "
+                "SNOWFLAKE_ACCOUNT names. The job logs in with your own user and password, so it "
+                "runs on your account only: set SNOWFLAKE_ACCOUNT to the account you mean."
+            )
+    return account_in_use
+
+
+def _ask_for_a_trigger(contract: Dict[str, Any], scheduler_name: str) -> None:
+    """Refuse (``ValueError``) the builds of a contract with no section and no DAG, by name.
+
+    They got a nightly schedule nobody wrote, whose tasks no engine could render: the contract
+    names no ``provider``. One that names it keeps that default, and so does a caller who asked for
+    log-only tasks. A build that has a trigger is Airflow's to run, not Dagster's or Prefect's."""
+    from fluid_build.schedulers import has_scheduler
+    from fluid_build.schedulers.airflow import allows_unmapped
+    from fluid_build.util.contract import get_builds, is_unscheduled_build, unscheduled_trigger_type
+
+    log_only = scheduler_name == "airflow" and allows_unmapped()
+    if contract.get("provider") or log_only or not has_scheduler(scheduler_name):
+        return
+    triggered: List[str] = []
+    untriggered: List[str] = []
+    for index, build in enumerate(get_builds(contract)):
+        if not isinstance(build, dict) or is_unscheduled_build(build):
+            continue
+        if unscheduled_trigger_type(build):
+            continue
+        execution = build.get("execution")
+        trigger = execution.get("trigger") if isinstance(execution, dict) else None
+        name = str(build.get("id") or build.get("name") or f"#{index + 1}")
+        (triggered if trigger else untriggered).append(name)
+    if untriggered:
+        raise ValueError(
+            f"Nothing says when these builds run: {', '.join(untriggered)}. Give each a trigger "
+            "(execution.trigger, type schedule with a cron) and generate for Airflow, whose DAG "
+            "runs `fluid apply` for it."
+        )
+    raise ValueError(
+        f"The {scheduler_name} scheduler starts no builds, so these would not run: "
+        f"{', '.join(triggered)}. Generate for Airflow (--scheduler airflow), whose DAG runs "
+        f"`fluid apply` on their trigger, or have {scheduler_name} run "
+        "`fluid apply --mode amend-and-build --build-id <build>` for each."
+    )
 
 
 def _only_provider_actions(

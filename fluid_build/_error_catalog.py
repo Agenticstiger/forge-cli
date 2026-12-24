@@ -2019,11 +2019,22 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
     "contract_unrendered_orchestration_task": (
         [
             "Remove the task, or run it outside the schedule: the engines render provider_action "
-            + "tasks only, and Dagster and Prefect have code for three BigQuery operations, so "
-            + "fluid generate schedule refuses a contract that declares another one",
+            + "tasks only, and each has code for the operations its message lists, so fluid "
+            + "generate schedule refuses a contract that declares another one",
             "To run builds on a schedule instead, remove orchestration.tasks, give each build a "
             + "trigger (builds[].execution.trigger) and let fluid generate schedule write the "
             + "DAG; to order builds, list the earlier one in builds[].dependencies",
+        ],
+        "validate",
+    ),
+    "contract_unscheduled_provider_action": (
+        [
+            "Write the work as orchestration.tasks (provider_action tasks that name an operation, "
+            + "such as gcp.bigquery.run_query): forge schedules tasks and builds, never "
+            + "providerActions, so fluid generate schedule refuses a contract whose only work "
+            + "they are",
+            "If nothing has to run on a schedule, remove the orchestration section, or set "
+            + "orchestration.engine: none",
         ],
         "validate",
     ),
@@ -2442,6 +2453,11 @@ _EXAMPLES: Dict[str, str] = {
         "# orchestration.tasks: provider_action tasks only\norchestration:\n  engine: airflow\n"
         "  tasks:\n  - taskId: make_dataset\n    type: provider_action\n"
         "    action: gcp.bigquery.create_dataset\n    params:\n      dataset_id: sales\n"
+    ),
+    "contract_unscheduled_provider_action": (
+        "# instead of providerActions\norchestration:\n  engine: airflow\n  tasks:\n"
+        "  - taskId: count_loans\n    type: provider_action\n"
+        "    action: gcp.bigquery.run_query\n    params:\n      query: SELECT 1\n"
     ),
     "contract_maintenance_actions": _VERBOSE,
     "contract_confluent_binding": _VERBOSE,
