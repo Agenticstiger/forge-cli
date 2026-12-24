@@ -1,10 +1,11 @@
 ### Added
 
 - **A Snowflake binding's declared account is checked against the account the settings name.**
-  `binding.location.account` (or `binding.properties.account`) was read by `fluid verify` only,
-  so a contract that named one account could be applied to another. An account written as a
-  locator (`xy12345`, `xy12345.eu-central-1`, `xy12345.us-east-2.aws`, or its host) is checked at
-  the plan, together with its region and cloud when it names them; an account written as an
+  `binding.location.account` (or `binding.properties.account`) was not read by the module apply,
+  while `fluid verify`, `fluid test` and an embedded SQL build signed in to it, so a contract
+  that named one account could be applied to another. An account written as a locator
+  (`xy12345`, `xy12345.eu-central-1`, `xy12345.us-east-2.aws`, or its host) is checked at the
+  plan, together with its region and cloud when it names them; an account written as an
   `<organization>-<account>` name is compared with the name the provider is given, before
   `tofu init`, in `fluid plan --tofu`, `fluid apply`, its dry run, an apply of a saved plan and the
   apply after a build. A mismatch stops the run before anything is imported or created, with a
@@ -29,3 +30,6 @@
   profile) names now stops at the plan. An `app-` prefix in `SNOWFLAKE_ACCOUNT` is read as the
   organization name by the provider, so it is another account than the one the contract names
   without the prefix.
+- `fluid validate` now stops on a `binding.location.account` that is no account identifier, and on
+  Snowflake exposes that name different accounts or locators, also for a contract that passed
+  before.
