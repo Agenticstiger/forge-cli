@@ -314,7 +314,8 @@ def test_a_redeclaration_plans_afresh_and_reports_nothing(
             argparse.Namespace(), logging.getLogger("test"), {}, None, redeclare
         )
     assert calls["bound"] == (0 if redeclare else 1)
-    assert calls["open"] == {"bound": None, "with_report": not redeclare}
+    first = not redeclare
+    assert calls["open"] == {"bound": None, "with_report": first, "check_placement": first}
 
 
 def _rebuilt(tmp_path, fake, tofu_env) -> Tuple[str, str, str]:

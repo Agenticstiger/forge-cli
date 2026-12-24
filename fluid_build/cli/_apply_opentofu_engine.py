@@ -62,6 +62,7 @@ from fluid_build.iac.encryption import (
 )
 from fluid_build.iac.module import MODULE_FILE_NAME, write_dependency_lock, write_module
 from fluid_build.iac.naming import safe_ident
+from fluid_build.iac.placement import check_module_placement
 from fluid_build.iac.source import contract_source, source_contract_file
 from fluid_build.iac.state_migration import (
     CURRENT,
@@ -151,12 +152,15 @@ class _Engine:
     def workdir(self) -> str:
         return str(self.target.workdir)
 
-    def emit(self, logger: logging.Logger) -> None:
+    def emit(self, logger: logging.Logger, *, check_placement: bool = True) -> None:
         """Compile the contract for :attr:`target` and write the module in its workdir, made
-        first without following a link out of the project (:func:`make_workdir`)."""
+        first without following a link out of the project (:func:`make_workdir`).
+        ``check_placement`` is :func:`emit_module`'s."""
         from fluid_build.util.own_files import OwnFileRefused
 
-        self.module, self.actions = emit_module(self.plugin, self.contract, self.target, logger)
+        self.module, self.actions = emit_module(
+            self.plugin, self.contract, self.target, logger, check_placement=check_placement
+        )
         make_workdir(self.target)
         try:
             write_module(self.module_path, self.module)
@@ -187,7 +191,12 @@ def _apply_via_opentofu(
     _refuse_answer_with_a_saved_plan(args, bound)
 
     eng = _open_engine(
-        args, logger, contract, bound=bound[0] if bound else None, with_report=not redeclare
+        args,
+        logger,
+        contract,
+        bound=bound[0] if bound else None,
+        with_report=not redeclare,
+        check_placement=not redeclare,
     )
     # Consumed subjects whose registry needs a credential: plan leaves them to apply,
     # which resolves it. Before any tofu apply, saved plan or not (schema_registry/verify.py).
@@ -208,7 +217,7 @@ def _apply_via_opentofu(
         if read is not eng.target:
             eng.target = read
             eng.module_path = read.workdir / MODULE_FILE_NAME
-            eng.emit(logger)
+            eng.emit(logger, check_placement=False)
             init = runner.tofu_init(
                 eng.workdir,
                 backend=read.backend is not None,
@@ -429,6 +438,7 @@ def _open_engine(
     *,
     bound: Optional[Mapping[str, Any]] = None,
     with_report: bool = True,
+    check_placement: bool = True,
 ) -> _Engine:
     """Everything up to and including ``tofu init``, shared by ``fluid apply`` and
     ``fluid plan --tofu``: the contract, the plugin, a usable ``tofu``, the state
@@ -436,7 +446,8 @@ def _open_engine(
 
     ``bound`` is the ``opentofuPlan`` record of a saved plan being applied: one
     made for another provider or state is refused before anything is initialised.
-    ``with_report=False`` leaves the run's Command Center report alone.
+    ``with_report=False`` leaves the run's Command Center report alone. ``check_placement`` is
+    :func:`emit_module`'s: off for the second apply after a build, as the first one asked.
     """
     contract = _load_contract(args, logger, contract)
     provider = _resolve_provider(contract, getattr(args, "provider", None) or "auto")
@@ -513,7 +524,10 @@ def _open_engine(
         env={},
         report=report,
     )
-    eng.emit(logger)
+    eng.emit(logger, check_placement=check_placement)
+    from .plan import note_tasks_left_out_before  # plan imports this module
+
+    note_tasks_left_out_before(plugin, eng.actions)
     _refuse_unsupported_host(eng)
     # The provider version and checksums `tofu init` must accept, for a plugin
     # that ships a committed lock (iac/module.py::dependency_lock).
@@ -982,7 +996,9 @@ def _plan_with_opentofu(
 
     # Before anything reads or writes state: the files go next to plan.json.
     out.parent.mkdir(parents=True, exist_ok=True)
-    eng = _open_engine(args, logger, contract)
+    # Plan asked the sovereignty policy, or was told not to. The apply of this plan asks about its
+    # own contract and shell, and compares the target it was made for (``_check_plan_target``).
+    eng = _open_engine(args, logger, contract, check_placement=False)
     reconcile_state_key(eng.target, eng.provider, eng.env, logger, migrate=True, ask="plan")
     _guard_before_plan(eng, args, logger)
     # The saved plan is made from the state as it is after this, so it creates again what
@@ -3076,6 +3092,7 @@ def emit_module(
     logger: logging.Logger,
     *,
     offline: bool = False,
+    check_placement: bool = True,
 ) -> Tuple[str, List[Any]]:
     """``(main.tf.json text, native actions)`` the apply emits for ``contract``.
 
@@ -3084,14 +3101,21 @@ def emit_module(
     ``offline``, and a plugin's ``emit_refusals`` where it has one, since its ``emit`` may
     read the workspace). The same refusals raise the same errors; where the plugin has
     ``emit_refusals`` the text is ``""``, as no module is built.
+
+    ``check_placement=False`` leaves the contract's sovereignty policy out: for a run that
+    builds the same module a second time, for one that only reads what is already deployed
+    (``cli/_diff_state.py``), and for ``fluid plan``, which asks the policy itself.
     """
     cloud = getattr(plugin, "name", None)
+    findings = check_module_placement(contract, cloud) if check_placement else []
     # Only plan's check asks for offline.
     actions = (
         native_actions(contract, logger, offline=True, target=cloud)
         if offline
         else native_actions(contract, logger, target=cloud)
     )
+    for finding in findings:
+        logger.warning(finding)
     refusals = getattr(plugin, "emit_refusals", None) if offline else None
     try:
         if callable(refusals):

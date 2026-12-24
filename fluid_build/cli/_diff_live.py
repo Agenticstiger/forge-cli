@@ -131,8 +131,9 @@ _MAX_DETAIL_CHARS = 500
 # A BigQuery project/dataset/table id goes into the REST path of the
 # authenticated ``tables.get`` call unencoded (``TableReference.path``), so a
 # contract value holding ``/``, ``?`` or ``#`` would change which URL is read.
-# BigQuery ids never contain those, nor a dot (the part separator),
-# whitespace or control characters.
+# Project and dataset ids never contain those, nor a dot (the part separator),
+# whitespace or control characters; only a domain-scoped project has dots. A table
+# name has its own list (``validate_bq_table``), which holds none of them either.
 _BQ_ID_PART = re.compile(r"[^/\\?#%.\s\x00-\x1f\x7f]+")
 
 # Files that carry no column types of their own: DuckDB sniffs them on read,
@@ -850,6 +851,20 @@ def _bigquery_table(
     return (str(project) if project else None), dataset, table
 
 
+def _is_bigquery_id(project: Optional[str], dataset: str, table: str) -> bool:
+    """Whether the three parts can go into a request path (see :data:`_BQ_ID_PART`)."""
+    from fluid_build.providers.gcp.util.names import validate_bq_project, validate_bq_table
+
+    try:
+        validate_bq_table(table)
+        if project and ":" in project:
+            validate_bq_project(project)
+            project = None
+    except ValueError:
+        return False
+    return all(_BQ_ID_PART.fullmatch(part) for part in (project or "x", dataset))
+
+
 def _inspect_bigquery(
     expose: Mapping[str, Any],
     binding: Mapping[str, Any],
@@ -860,7 +875,7 @@ def _inspect_bigquery(
     project, dataset, table = _bigquery_table(expose, binding, default_project)
     table_id = ".".join(p for p in (project, dataset, table) if p)
     base.target = f"bigquery:{table_id}" + ("" if project else " (default project)")
-    if not all(_BQ_ID_PART.fullmatch(p) for p in (project or "x", dataset, table)):
+    if not _is_bigquery_id(project, dataset, table):
         base.status = ERROR
         base.detail = "the binding's BigQuery project, dataset or table is not a valid id"
         return base

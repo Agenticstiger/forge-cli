@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from fluid_build._errors import SovereigntyViolationError
 from fluid_build.cli import generate_iac
 from fluid_build.cli._common import (
     CLIError,
@@ -173,6 +174,14 @@ def _export_env_of(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(name, "123456789012" if "ACCOUNT_ID" in name else "example-value")
 
 
+#: Snowflake contracts with a sovereignty policy and no region, which ``fluid validate`` refuses:
+#: the command asks the policy before it builds a module.
+REFUSED_BY_THEIR_POLICY = {
+    "tests/fixtures/changelog/v1.fluid.yaml",
+    "tests/fixtures/changelog/v2.fluid.yaml",
+}
+
+
 class TestGenerateIacByteIdentity:
     """The release gate: resolver wired in, output byte-identical."""
 
@@ -185,6 +194,11 @@ class TestGenerateIacByteIdentity:
         # never depends on the developer's cloud environment.
         monkeypatch.setattr(generate_iac, "native_actions", lambda contract, logger, **_: [])
         _export_env_of(path, monkeypatch)
+        if path.relative_to(REPO_ROOT).as_posix() in REFUSED_BY_THEIR_POLICY:
+            with pytest.raises(SovereigntyViolationError, match="declares no region"):
+                _run_generate_iac(path, tmp_path)
+            assert not (tmp_path / "main.tf.json").exists()
+            return
         try:
             _, expected = _expected_module_bytes(path)
         except CLIError as exc:

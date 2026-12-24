@@ -288,7 +288,9 @@ def _plan_and_classify(
     location = target.location
     module_path = workdir / MODULE_FILE_NAME
     try:
-        module, _actions = emit_module(plugin, contract, target, logger)
+        # ``fluid diff`` has asked the sovereignty policy itself, and ``fluid verify`` reads
+        # what is deployed, wherever that is.
+        module, _actions = emit_module(plugin, contract, target, logger, check_placement=False)
     except CLIError as exc:
         return _error(f"the module could not be emitted: {_cli_error_text(exc)}", location)
     try:
@@ -339,7 +341,7 @@ def _plan_and_classify(
             return _not_checked(_no_state_detail(target), state=location)
         if read is not target:
             target, location = read, read.location
-            module, _actions = emit_module(plugin, contract, target, logger)
+            module, _actions = emit_module(plugin, contract, target, logger, check_placement=False)
             write_module(module_path, module)
             init = runner.tofu_init(str(workdir), backend=True, env=env, reconfigure=True)
             if not init.ok:
