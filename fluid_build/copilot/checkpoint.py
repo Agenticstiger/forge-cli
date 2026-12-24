@@ -79,6 +79,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional, Protocol, runtime_checkable
 
+from fluid_build import paths
+
 LOG = logging.getLogger(__name__)
 
 
@@ -400,7 +402,7 @@ class FileCheckpointStore:
 
     Layout::
 
-        <workspace>/.fluid/agents/<run-id>/checkpoints/
+        <workspace>/.fluid/agents/<run-id>/checkpoints/   (paths.workspace_root())
             manifest.json
             <stage>.json    (one per stage in STAGE_NAMES)
             .paused         (marker — present when run is paused)
@@ -411,7 +413,7 @@ class FileCheckpointStore:
     """
 
     def __init__(self, workspace_root: Optional[Path] = None) -> None:
-        self._workspace_root = (workspace_root or Path.cwd()).resolve()
+        self._workspace_root = (workspace_root or paths.workspace_root()).resolve()
 
     # ── path helpers ───────────────────────────────────────────────
 

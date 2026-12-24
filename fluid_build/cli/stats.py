@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
+from fluid_build import paths
 from fluid_build.util.masked_values import mask_emitted, mask_printed
 
 LOG = logging.getLogger("fluid.cli.stats")
@@ -57,7 +58,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--root",
         dest="root",
-        help="Workspace root to scan (default: cwd).",
+        help="Workspace root to scan (default: $FLUID_WORKSPACE_ROOT, else cwd).",
     )
     p.add_argument(
         "--json",
@@ -74,7 +75,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
 
 def run(args, logger: logging.Logger) -> int:
     """Execute ``fluid stats``."""
-    root = Path(args.root or Path.cwd()).resolve()
+    root = Path(args.root or paths.workspace_root()).resolve()
     try:
         cutoff = _parse_since(args.since)
     except ValueError as exc:

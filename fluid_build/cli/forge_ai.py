@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from fluid_build import paths
 from fluid_build.util.own_files import write_bytes, write_text
 
 LOG = logging.getLogger(__name__)
@@ -725,9 +726,13 @@ def _restore(path: Path, original: Optional[bytes]) -> None:
 def _records_root(request: AuthoringRequest, *, kept: bool) -> Path:
     """The folder whose ``.fluid/agents/`` holds this run's records.
 
-    The product folder, unless the run made that folder and keeps nothing in it: then the
-    workspace, so a discarded run does not leave the folder behind.
+    The one ``FLUID_WORKSPACE_ROOT`` names. Else the product folder, unless the run made that
+    folder and keeps nothing in it: then the workspace, so a discarded run does not leave the
+    folder behind.
     """
+    named = paths.workspace_override()
+    if named is not None:
+        return named
     return request.target_dir if kept or not request.new_dirs else request.workspace
 
 
@@ -744,9 +749,13 @@ def _save_draft(request: AuthoringRequest, contract_text: str) -> Path:
     """Keep a rejected answer next to the run's receipts, out of the workspace's way."""
     from fluid_build.cli._preview_panel import run_dir_for
 
-    run_dir = run_dir_for(_records_root(request, kept=False), request.run_id)
-    draft = run_dir / "contract.draft.yaml"  # its folders are made as the write reaches them
-    write_text(draft, contract_text)
+    root = _records_root(request, kept=False)
+    draft = run_dir_for(root, request.run_id) / "contract.draft.yaml"
+    named = paths.workspace_override()
+    if named is not None:
+        named.mkdir(parents=True, exist_ok=True)
+    # The folders below the root are made as the write reaches them.
+    write_text(draft, contract_text, root=named)
     return draft
 
 

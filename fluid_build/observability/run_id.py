@@ -39,14 +39,16 @@ import stat
 from pathlib import Path
 from typing import Dict, Mapping, NamedTuple, Optional
 
+from fluid_build import paths
+
 LOG = logging.getLogger("fluid.observability.run_id")
 
 #: Canonical env var name. Set to override the persisted id.
 RUN_ID_ENV_VAR = "FLUID_RUN_ID"
 
-#: Persisted file location relative to ``.fluid/``. Cleaned up on
-#: successful completion of the final pipeline stage (publish or
-#: schedule-sync) — see ``cli/_cleanup.py``.
+#: Persisted file location relative to ``.fluid/`` of the workspace (the working directory, or
+#: ``$FLUID_WORKSPACE_ROOT``: :func:`fluid_build.paths.workspace_root`). ``fluid ship``
+#: deletes it when it starts a new run (:func:`clear_run_id`).
 RUN_ID_FILE = "run-id.txt"
 
 #: The scheduler's run a command belongs to, set by whatever started it: the job the scheduler
@@ -105,7 +107,7 @@ _UNKEPT: Dict[str, str] = {}
 
 
 def _workspace(workspace_root: Optional[Path] = None) -> Path:
-    return workspace_root or Path.cwd()
+    return workspace_root or paths.workspace_root()
 
 
 def _kept_folder(root: Path) -> Optional[str]:
@@ -239,10 +241,8 @@ def _keep(root: Path, folder: str, run_id: str) -> None:
 def clear_run_id(workspace_root: Optional[Path] = None) -> None:
     """Delete the persisted run-id file.
 
-    Called by the final pipeline stage (publish / schedule-sync) when
-    the run completes successfully — keeps the workspace from
-    accumulating stale ids that would silently cross-correlate
-    across logically-distinct deploys.
+    ``fluid ship`` calls it when it starts a new run, so that the run does not
+    take the id of an earlier, unrelated one in the same workspace.
     """
     folder = _kept_folder(_workspace(workspace_root))
     if folder is None:  # a ``.fluid`` that leads outside the workspace keeps no id of ours
