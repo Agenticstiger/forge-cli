@@ -194,6 +194,11 @@ class TestGenerateIacByteIdentity:
         # never depends on the developer's cloud environment.
         monkeypatch.setattr(generate_iac, "native_actions", lambda contract, logger, **_: [])
         _export_env_of(path, monkeypatch)
+        if path.relative_to(REPO_ROOT).as_posix() in REFUSED_BY_THEIR_POLICY:
+            with pytest.raises(SovereigntyViolationError, match="declares no region"):
+                _run_generate_iac(path, tmp_path)
+            assert not (tmp_path / "main.tf.json").exists()
+            return
         try:
             _, expected = _expected_module_bytes(path)
         except CLIError as exc:
@@ -206,11 +211,6 @@ class TestGenerateIacByteIdentity:
                 _run_generate_iac(path, tmp_path)
             assert wired.value.event == "unsupported_binding"
             assert wired.value.context["kind"] == refused.kind
-            assert not (tmp_path / "main.tf.json").exists()
-            return
-        if path.relative_to(REPO_ROOT).as_posix() in REFUSED_BY_THEIR_POLICY:
-            with pytest.raises(SovereigntyViolationError, match="declares no region"):
-                _run_generate_iac(path, tmp_path)
             assert not (tmp_path / "main.tf.json").exists()
             return
         actual = _run_generate_iac(path, tmp_path)
