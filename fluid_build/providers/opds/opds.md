@@ -13,7 +13,7 @@ The **OPDS (Open Data Product Specification)** provider converts FLUID contracts
 
 ### 🔧 **Enhanced Functionality**
 - **Governance extraction**: Access policies, compliance metadata, data classification
-- **SLA information**: The availability each output declares; no schedule or freshness promise
+- **SLA information**: The availability each output declares; for one output also its freshness objective
 - **Lineage tracking**: Complete dependency graph and transformation details
 - **Build metadata**: Transformation patterns, execution configuration
 - **Quality metrics**: Data quality rules and monitoring configuration
