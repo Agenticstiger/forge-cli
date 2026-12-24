@@ -24,6 +24,6 @@ pytest
 pytest-cov
 # dlt for in-process Python ingestion verification: the runner imports from
 # dlt.sources.sql_database, which only ships under the sql_database extra.
-dlt[postgres,duckdb,sql_database]>=0.5
+dlt[postgres,duckdb,sql_database]>=1.33.0
 pyarrow
 sqlalchemy>=2.0
