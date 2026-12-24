@@ -16,9 +16,12 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List
 
+import pytest
 import yaml
 
+from fluid_build.cli._common import CLIError
 from fluid_build.iac.versions import PROVIDER_PINS
+from tests._infrastructure import tofu_report
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "iac-tests.yml"
@@ -108,6 +111,25 @@ class TestTheCachedMirrorIsRenewed:
         assert steps[-1]["uses"] == "./.github/actions/tofu-mirror"
         assert steps[-1]["with"] == {"fill-only": "true"}
         assert steps[-2]["run"] == "python3 scripts/ci/tofu_providers.py direct"
+
+
+class TestAGapInTheMirrorIsRed:
+    def test_the_action_says_the_lane_is_on_the_mirror(self) -> None:
+        assert f"{tofu_report.MIRROR_VARIABLE}=1" in ACTION.read_text(encoding="utf-8")
+
+    def test_and_there_a_provider_failure_does_not_become_a_skip(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv(tofu_report.MIRROR_VARIABLE, raising=False)
+        assert tofu_report.registry_outage_may_skip()
+        monkeypatch.setenv(tofu_report.MIRROR_VARIABLE, "1")
+        assert not tofu_report.registry_outage_may_skip()
+
+    def test_a_failed_init_shows_what_tofu_printed(self) -> None:
+        failed = CLIError(1, "opentofu_init_failed", {"error": "Error: no such provider"})
+        assert tofu_report.tofu_output(failed) == "Error: no such provider"
+        assert tofu_report.tofu_output(CLIError(1, "other_event", {"error": "x"})) == ""
+        assert tofu_report.tofu_output(ValueError("x")) == ""
 
 
 class TestTheScript:

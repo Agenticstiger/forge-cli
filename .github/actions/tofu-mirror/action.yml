@@ -39,3 +39,5 @@ runs:
       run: |
         python3 scripts/ci/tofu_providers.py config "${RUNNER_TEMP}/tofu-mirror" "${RUNNER_TEMP}/tofurc"
         echo "TF_CLI_CONFIG_FILE=${RUNNER_TEMP}/tofurc" >> "${GITHUB_ENV}"
+        # tests/iac then fails, not skips, on a provider it cannot get.
+        echo "FLUID_TEST_PROVIDER_MIRROR=1" >> "${GITHUB_ENV}"
