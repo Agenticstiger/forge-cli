@@ -67,7 +67,7 @@ Design provenance:
   in which region or project, comes from the IaC emitters' and the load
   path's own resolvers (``_bq_table_name``, ``provider_block_for``,
   ``bigquery_load_target``), and the declared types go through the emitters'
-  own type tables (``_hive_type``, ``_bq_type``), so the comparison is
+  own type tables (``_hive_column_type``, ``_bq_type``), so the comparison is
   against what ``fluid apply`` created.
 
 Those inspectors were chosen over ``verify.py``'s per-target functions
@@ -89,7 +89,7 @@ from __future__ import annotations
 import copy
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
@@ -491,11 +491,22 @@ def _compact_lower(value: str) -> Optional[str]:
     return _compact(value) or None
 
 
-def _hive_key(value: str) -> Optional[str]:
-    """The Glue column type apply creates for a declared type."""
-    from fluid_build.iac.providers.aws import _hive_type
+def _glue_key(value: str) -> Optional[str]:
+    """A Glue column type as ``fluid verify`` compares it, with Hive's synonyms folded."""
+    from ._verify_athena import _canonical_glue_type
 
-    return _compact_lower(_hive_type(value))
+    return _canonical_glue_type(value) or None
+
+
+def _glue_declared(expose: Mapping[str, Any]) -> List[Column]:
+    """``(name, type)`` for every declared column, with the Hive type apply writes for it: a
+    struct, array or map by all it declares, not by its name alone."""
+    from fluid_build.iac.providers.aws import _hive_column_type
+
+    return [
+        (str(col["name"]), _hive_column_type(col) if col.get("type") else None)
+        for col in _declared_fields(expose)
+    ]
 
 
 def _bq_contract_key(value: str) -> Optional[str]:
@@ -533,20 +544,25 @@ def _bq_target_key(value: str) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 
-def _declared_columns(expose: Mapping[str, Any]) -> List[Column]:
-    """``(name, type)`` for every column the expose declares."""
+def _declared_fields(expose: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    """Every column the expose declares, as written; one without a name is left out."""
     contract_block = expose.get("contract") or {}
     raw = (contract_block.get("schema") if isinstance(contract_block, dict) else None) or (
         expose.get("schema") or []
     )
     if isinstance(raw, dict):
         raw = raw.get("fields") or []
-    columns: List[Column] = []
-    for col in raw if isinstance(raw, list) else []:
-        if isinstance(col, dict) and col.get("name"):
-            typ = col.get("type")
-            columns.append((str(col["name"]), str(typ) if typ else None))
-    return columns
+    return [
+        c for c in (raw if isinstance(raw, list) else []) if isinstance(c, dict) and c.get("name")
+    ]
+
+
+def _declared_columns(expose: Mapping[str, Any]) -> List[Column]:
+    """``(name, type)`` for every column the expose declares."""
+    return [
+        (str(col["name"]), str(col["type"]) if col.get("type") else None)
+        for col in _declared_fields(expose)
+    ]
 
 
 def _schema_policy(expose: Mapping[str, Any]) -> Tuple[Any, Dict[str, str], str]:
@@ -593,6 +609,8 @@ class _Baseline:
     #: The expose whose ``schemaPolicy`` a build-written target is judged by:
     #: the last apply's, which is the one the builds since then ran under.
     policy_expose: Mapping[str, Any]
+    #: The last apply's expose, for a target whose types take more than a column's type name.
+    applied_expose: Optional[Mapping[str, Any]] = None
 
 
 def _compared(
@@ -802,12 +820,17 @@ def _inspect_glue(
         base.status = ABSENT
         base.detail = "Glue table does not exist yet; apply will create it"
         return base
+    applied = baseline.applied_expose
     return _compared(
         base,
-        baseline,
+        replace(
+            baseline,
+            declared=_glue_declared(expose),
+            last_applied=_glue_declared(applied) if applied else None,
+        ),
         schema.fields,
-        contract_key=_hive_key,
-        target_key=_compact_lower,
+        contract_key=_glue_key,
+        target_key=_glue_key,
         build_written=False,
     )
 
@@ -1109,6 +1132,7 @@ def _inspect_expose(
         declared=declared,
         last_applied=applied_columns or None,
         policy_expose=applied_expose if applied_columns and applied_expose else expose,
+        applied_expose=applied_expose if applied_columns else None,
     )
 
     try:

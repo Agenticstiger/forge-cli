@@ -72,7 +72,10 @@ def _expose(contract: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _changes(report: ChangelogReport) -> List[Change]:
-    return [*report.breaking, *report.non_breaking, *report.info]
+    """Every change but the line on the version beside a breaking one, which
+    ``tests/test_diff_version_moved.py`` holds."""
+    found = [*report.breaking, *report.non_breaking, *report.info]
+    return [c for c in found if c.kind != "version_not_bumped"]
 
 
 def _only(report: ChangelogReport) -> Change:

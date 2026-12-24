@@ -21,8 +21,9 @@ import pytest
 import yaml
 
 from fluid_build.cli._common import CLIError
-from fluid_build.iac import drift, runner
+from fluid_build.iac import build_module, drift, runner
 from fluid_build.iac.naming import safe_ident
+from fluid_build.iac.providers.snowflake import SnowflakeIacPlugin
 
 pytestmark = pytest.mark.unit
 
@@ -437,6 +438,95 @@ def test_a_failed_refresh_is_an_inspection_failure_not_a_pass(workspace, monkeyp
     # Informational without the gate.
     assert _invoke(["diff", str(contract), "--out", str(out)]) == (0, None)
     assert (workdir / "main.tf.json").read_text(encoding="utf-8") == '{"applied": true}'
+
+
+def test_a_failed_account_check_shows_no_account_of_the_session(workspace, monkeypatch):
+    """The module's own check fails the refresh plan. tofu's output of it holds the account the
+    session is in, so the pass reports what ``fluid apply`` would instead."""
+    contract = _contract(
+        {
+            "platform": "snowflake",
+            "format": "snowflake_table",
+            "location": {
+                "database": "LIBRARY",
+                "schema": "SILVER",
+                "table": "ORDERS",
+                "account": "xy12345",
+            },
+        }
+    )
+    workdir = workspace / ".fluid" / "iac" / "snowflake" / safe_ident(CID)
+    workdir.mkdir(parents=True)
+    (workdir / "main.tf.json").write_text('{"applied": true}', encoding="utf-8")
+    (workdir / "terraform.tfstate").write_text('{"resources": [1]}', encoding="utf-8")
+    _Tofu(monkeypatch)
+    data = json.loads(build_module(SnowflakeIacPlugin(), contract))["data"]
+    (source,) = data["snowflake_current_account"].values()
+    (check,) = source["lifecycle"]["postcondition"]
+    output = (
+        "\nError: Resource postcondition failed\n\n    \u251c\u2500\u2500\u2500\u2500\n"
+        f'    \u2502 self.account is "DEVLOC99"\n\n{check["error_message"]}\n'
+    )
+    monkeypatch.setattr(
+        runner,
+        "tofu_plan_detailed",
+        lambda *_a, **_k: runner.TofuResult("plan-detailed", 1, "", output),
+    )
+    out = workspace / "diff.json"
+
+    assert _invoke(["diff", str(_write(workspace, contract)), "--out", str(out)]) == (0, None)
+
+    detail = _state(out)["detail"]
+    assert "different account" in detail and "DEVLOC99" not in detail
+    assert "SNOWFLAKE_ACCOUNT" in detail  # the fix, as apply gives it
+
+
+def test_a_failed_account_check_on_the_second_plan_shows_no_account_of_the_session(
+    workspace, monkeypatch, capsys
+):
+    """The pass plans again when the module has to change to show what the apply will do. A
+    check that fails that second plan is reported as one that fails the first."""
+    contract = _contract(
+        {
+            "platform": "snowflake",
+            "format": "snowflake_table",
+            "location": {
+                "database": "LIBRARY",
+                "schema": "SILVER",
+                "table": "ORDERS",
+                "account": "xy12345",
+            },
+        }
+    )
+    workdir = workspace / ".fluid" / "iac" / "snowflake" / safe_ident(CID)
+    workdir.mkdir(parents=True)
+    (workdir / "main.tf.json").write_text('{"applied": true}', encoding="utf-8")
+    (workdir / "terraform.tfstate").write_text('{"resources": [1]}', encoding="utf-8")
+    _Tofu(monkeypatch, doc={"resource_changes": []})
+    data = json.loads(build_module(SnowflakeIacPlugin(), contract))["data"]
+    (source,) = data["snowflake_current_account"].values()
+    (check,) = source["lifecycle"]["postcondition"]
+    output = (
+        "\nError: Resource postcondition failed\n\n    \u251c\u2500\u2500\u2500\u2500\n"
+        f'    \u2502 self.account is "DEVLOC99"\n\n{check["error_message"]}\n'
+    )
+    results = [
+        runner.TofuResult("plan-detailed", 0, "", ""),
+        runner.TofuResult("plan-detailed", 1, "", output),
+    ]
+    monkeypatch.setattr(runner, "tofu_plan_detailed", lambda *_a, **_k: results.pop(0))
+    from fluid_build.cli import _apply_same_objects
+
+    monkeypatch.setattr(_apply_same_objects, "follow", lambda *_a: True)
+    out = workspace / "diff.json"
+
+    assert _invoke(["diff", str(_write(workspace, contract)), "--out", str(out)]) == (0, None)
+
+    assert results == []  # both plans were made
+    detail = _state(out)["detail"]
+    assert "different account" in detail and "DEVLOC99" not in detail
+    said = capsys.readouterr()
+    assert "DEVLOC99" not in said.out + said.err
 
 
 def test_the_state_backend_is_resolved_as_apply_resolves_it(workspace, monkeypatch):

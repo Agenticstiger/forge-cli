@@ -27,7 +27,6 @@ from __future__ import annotations
 import json
 import shlex
 from collections import Counter
-from dataclasses import dataclass
 from typing import (
     Any,
     Collection,
@@ -45,7 +44,7 @@ from fluid_build.util.excerpt import excerpt, spelled
 
 from ..base import UnsupportedBindingError
 from ..naming import safe_ident, short_digest
-from ..same_objects import SameObjects
+from ..same_objects import Declared, Held, SameObjects, read_plan
 
 PERMISSIONS = "aws_lakeformation_permissions"
 TAGS = "aws_lakeformation_resource_lf_tags"
@@ -220,23 +219,6 @@ def _label(database: Any, table: Any, principal: Any) -> str:
 # ── the saved plan ───────────────────────────────────────────────────────
 
 
-@dataclass(frozen=True)
-class _Held:
-    """One resource of the state, as the plan finds it."""
-
-    kind: str
-    values: Mapping[str, Any]
-    #: Where the plan has it: its new address, ``None`` when it is destroyed or forgotten.
-    now: Optional[str]
-    forgotten: bool
-    #: The module declares nothing at its address in the state, so it can be moved or
-    #: forgotten.
-    free: bool
-
-
-_Declared = Dict[str, Tuple[str, Mapping[str, Any]]]
-
-
 def same_objects(plan: Mapping[str, Any]) -> SameObjects:
     """What must become of each resource the state holds at an address the module does not
     declare: moved to the address that declares the same live object, forgotten where that
@@ -245,7 +227,7 @@ def same_objects(plan: Mapping[str, Any]) -> SameObjects:
     The live object of a grant is its principal and what it is on: the permissions, and the
     columns, are what the grant says. It is judged by what the state holds, never by an
     address. Where that does not settle it, ``uncertain`` names both sides."""
-    held, declared = _read(plan)
+    held, declared = read_plan(plan, TYPES)
     free = sorted(address for address, one in held.items() if one.free)
     uncertain: List[str] = []
     followers: Dict[str, List[str]] = {}
@@ -281,42 +263,7 @@ def same_objects(plan: Mapping[str, Any]) -> SameObjects:
     return SameObjects(moved, forgotten, tuple(sorted(destroyed)), settled, tuple(uncertain))
 
 
-def _read(plan: Mapping[str, Any]) -> Tuple[Dict[str, _Held], _Declared]:
-    """``({address in the state: what it holds}, {address: what the module declares})``."""
-    held: Dict[str, _Held] = {}
-    declared: _Declared = {}
-    for change in plan.get("resource_changes") or []:
-        if not isinstance(change, Mapping) or change.get("type") not in TYPES:
-            continue
-        detail = change.get("change")
-        if not isinstance(detail, Mapping) or change.get("mode", "managed") != "managed":
-            continue
-        actions = [str(action) for action in detail.get("actions") or []]
-        address, kind = str(change.get("address") or ""), str(change["type"])
-        before, after = detail.get("before"), detail.get("after")
-        leaves = actions in (["delete"], ["forget"])
-        if not leaves and isinstance(after, Mapping):
-            declared[address] = (kind, after)
-        if not isinstance(before, Mapping):
-            continue
-        origin = str(change.get("previous_address") or address)
-        held[origin] = _Held(
-            kind=kind,
-            values=before,
-            now=None if leaves else address,
-            forgotten=actions == ["forget"],
-            # A ``count`` that became 0 leaves the resource declared: OpenTofu refuses to
-            # move or forget it.
-            free=(
-                change.get("action_reason") in (None, "delete_because_no_resource_config")
-                if leaves
-                else origin != address
-            ),
-        )
-    return held, declared
-
-
-def _claims(one: _Held, declared: _Declared) -> List[str]:
+def _claims(one: Held, declared: Declared) -> List[str]:
     """The addresses that declare the live object of ``one``: those that also name the same
     columns, when there are any."""
     target = _target(one.kind, one.values)
@@ -332,7 +279,7 @@ def _claims(one: _Held, declared: _Declared) -> List[str]:
 
 
 def _settled_claim(
-    one: _Held, claims: List[str], held: Mapping[str, _Held], declared: _Declared
+    one: Held, claims: List[str], held: Mapping[str, Held], declared: Declared
 ) -> List[str]:
     """The one of several ``claims`` that ``one`` can follow: where the plan has it already,
     else one that declares everything it holds, on the same columns, so that nothing is lost
@@ -352,7 +299,7 @@ def _settled_claim(
 
 
 def _fates(
-    target: str, addresses: List[str], held: Mapping[str, _Held], declared: _Declared
+    target: str, addresses: List[str], held: Mapping[str, Held], declared: Declared
 ) -> Optional[Tuple[Optional[str], List[str], List[str]]]:
     """``(moved, forgotten, destroyed)`` of the ``addresses`` whose object ``target`` declares,
     ``None`` when no choice is safe.
@@ -404,7 +351,7 @@ def _fates(
     return None
 
 
-def _losses(held: Mapping[str, _Held], declared: _Declared) -> List[str]:
+def _losses(held: Mapping[str, Held], declared: Declared) -> List[str]:
     """Each resource the module declares at its address, but as another object or not at all
     any more, whose present object a different address declares: nothing can be moved there."""
     found = []
@@ -421,7 +368,7 @@ def _losses(held: Mapping[str, _Held], declared: _Declared) -> List[str]:
 
 
 def _unclear(
-    address: str, held: Mapping[str, _Held], claims: Iterable[str], declared: _Declared
+    address: str, held: Mapping[str, Held], claims: Iterable[str], declared: Declared
 ) -> str:
     one = held[address]
     others = ", ".join(

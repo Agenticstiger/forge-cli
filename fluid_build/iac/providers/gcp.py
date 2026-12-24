@@ -73,8 +73,11 @@ from ..principals import gcp_grants, grant_key, maps_to_nobody, principal_map
 from ..provider_match import is_cloud
 from ..published_texts import published_texts, refuse_labels
 from ..row_access import row_filters_for
+from ..same_objects import SameObjects
 from ..versions import required_providers
+from . import gcp_addresses
 from . import gcp_governance as _gov
+from .gcp_addresses import BigQueryNames
 
 # FLUID column type → BigQuery type, keyed on the lower-cased base name
 # (``varchar(255)`` is ``varchar``). Every entry is a type a BigQuery table schema
@@ -1200,9 +1203,9 @@ def refuse_shared_bucket_grants(contract: Mapping[str, Any], *, validating: bool
 def _table_resource(
     exposure: Mapping[str, Any], binding: Mapping[str, Any], cid: str
 ) -> Tuple[str, str]:
-    """``(resource key, table id)`` of the BigQuery table or view an expose is written as:
-    the key :func:`_emit_bigquery` files it under (``safe_ident`` of the table id) and the
-    id BigQuery knows it by."""
+    """``(name, table id)`` of the BigQuery table or view an expose is written as: the name
+    its address has while no other table of the contract folds to it (``gcp_addresses``) and
+    the id BigQuery knows it by."""
     table = str(_bq_table_name(exposure, binding.get("location") or {}))
     return safe_ident(f"{cid}_{table}"), table
 
@@ -1214,7 +1217,7 @@ def _shared_table_problem(grant: AccessGrant, resource_tables: Sequence[Tuple[st
     tables = ", ".join(repr(t) for t in sorted({table for _, table in resource_tables}))
     return (
         f"accessPolicy grant to {grant_key(grant)!r} would be written as a member of a table "
-        f"that {exposes} share: their table names {tables} fold to one table resource."
+        f"that {exposes} share: their table names {tables} fold to one name."
     )
 
 
@@ -1265,17 +1268,26 @@ def _table_site(
 
 
 def _tablemates(
-    exposes: Sequence[Tuple[Mapping[str, Any], Mapping[str, Any], str]], cid: str
+    exposes: Sequence[Tuple[Mapping[str, Any], Mapping[str, Any], str]],
+    cid: str,
+    *,
+    folded: bool = False,
 ) -> Dict[Tuple[_Container, str], List[str]]:
     """``{(dataset, table resource key): [exposeId]}`` for each BigQuery table that several
     exposes are written as: they sit in one dataset and name the same table. A member on
-    it reaches every one of them."""
+    it reaches every one of them. ``folded``: only those whose table ids differ."""
     tables: Dict[Tuple[_Container, str], List[str]] = {}
+    ids_there: Dict[Tuple[_Container, str], set] = {}
     for exposure, binding, target in exposes:
-        key, _ = _table_resource(exposure, binding, cid)
+        key, table = _table_resource(exposure, binding, cid)
         site = _table_site(binding, target, cid, key)
         tables.setdefault(site, []).append(expose_id_of(exposure))
-    return {site: ids for site, ids in tables.items() if len(ids) > 1}
+        ids_there.setdefault(site, set()).add(table)
+    return {
+        site: ids
+        for site, ids in tables.items()
+        if len(ids) > 1 and not (folded and len(ids_there[site]) < 2)
+    }
 
 
 def _takes_table_member(grant: AccessGrant, placement: _Placement, siblings: Sequence[str]) -> bool:
@@ -1302,6 +1314,7 @@ def _shared_table_problems(contract: Mapping[str, Any], validating: bool) -> Lis
     exposes = _bq_exposes(contract, validating)
     folded = _folded_tables(exposes, cid)
     mates = _tablemates(exposes, cid)
+    twins = _tablemates(exposes, cid, folded=True)
     if not folded and not mates:
         return []
     sharing = _exposes_by_container(contract, cid)
@@ -1314,8 +1327,13 @@ def _shared_table_problems(contract: Mapping[str, Any], validating: bool) -> Lis
             continue
         siblings = _siblings_of(sharing, _container_of(binding, target, cid), cid)
         placement = _placement(packaging, exposure)
+        # In a shared pool's dataset every grant is a table member, keyed by the folded names.
+        meets = placement.dataset_referenced and site in twins
         for grant in grants_covering(grants, exposure):
-            if not _takes_table_member(grant, placement, siblings):
+            if not (
+                _takes_table_member(grant, placement, siblings)
+                or (meets and role_grants([grant], _BQ_TABLE_IAM_ROLES))
+            ):
                 continue
             problem = (
                 _shared_table_problem(grant, folded[key])
@@ -1328,21 +1346,21 @@ def _shared_table_problems(contract: Mapping[str, Any], validating: bool) -> Lis
 
 
 def refuse_shared_table_grants(contract: Mapping[str, Any], *, validating: bool = False) -> None:
-    """Refuse a scoped grant that would be written on a table that several exposes share.
+    """Refuse a grant whose table members would meet, or reach the table of another expose.
 
-    The emitter files a BigQuery table under ``safe_ident`` of its id, so ``loans-x``,
-    ``loans.x`` and ``loans_x`` are one ``google_bigquery_table`` in the module, the last
-    expose written, and a table member addresses that one table. A grant that names some
-    exposes cannot be limited to the table of one of them there, so it is refused. So is a
-    grant that names some of the exposes written as one table (the same table id in one
-    dataset): a member on it reaches the table of each. An unscoped grant is meant for
-    every expose, and a dataset member addresses no table, so neither is.
+    ``loans-x``, ``loans.x`` and ``loans_x`` fold to one name (``safe_ident``), and a grant
+    that names some of such exposes is refused. In a shared pool's dataset every grant is a
+    table member with a key of folded names, so there a grant for every expose is refused too:
+    one of the tables would silently get none. So is a grant that names some of the exposes
+    written as one table (the same table id in one dataset): a member on it reaches the table
+    of each. In an owned dataset a grant for every expose is a dataset member, which addresses
+    no table.
     """
     _refuse_grants(
         "gcp-grant-scope-shared-table",
         _shared_table_problems(contract, validating),
-        "The module holds one table for them, so a member on it cannot be limited to the "
-        "exposes the grant names.",
+        "A member there cannot be limited to the exposes the grant names, or not every one of "
+        "the tables would get its own.",
         (
             "Give each expose its own table, with names that differ by more than '-', '.' "
             "and '_'.",
@@ -1436,10 +1454,20 @@ class GcpIacPlugin:
         runs the same check itself and reports it (``GcpProvider.validate_sovereignty``,
         what ``fluid plan --check-sovereignty`` reads).
         """
+        return self._emit_with_names(contract, actions, enforce_sovereignty)[0]
+
+    def _emit_with_names(
+        self,
+        contract: Mapping[str, Any],
+        actions: Iterable[Mapping[str, Any]] = (),
+        enforce_sovereignty: bool = True,
+    ) -> Tuple[Dict[str, Any], BigQueryNames]:
+        """:meth:`emit`, and the names it gave the BigQuery tables and their row policies."""
         refuse_labels(contract, "gcp")
         contract = published_texts(contract)
         resources: Dict[str, Dict[str, Any]] = {}
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
+        names = _bigquery_names(contract, cid)
         # The cost-attribution key set (and the deprecated spellings GCP carried) comes from
         # the registry; fluid's own ``managed_by`` rides beside it.
         base_labels = {"managed_by": "fluid", **tags_for("gcp", contract)}
@@ -1452,6 +1480,7 @@ class GcpIacPlugin:
         # One key per dataset: an unkeyed table in a keyed dataset would be
         # replaced on every apply (``gcp_governance.refuse_mixed_dataset_encryption``).
         _gov.refuse_mixed_dataset_encryption(contract)
+        _gov.refuse_shared_policy_tags(contract)
         sharing = _placeable_containers(contract, cid)
 
         for index, exposure in enumerate(contract.get("exposes") or []):
@@ -1489,6 +1518,7 @@ class GcpIacPlugin:
                     schema,
                     cid,
                     labels,
+                    names,
                     is_view=(target == BIGQUERY_VIEW),
                     grants=_place_grants(
                         grants,
@@ -1530,6 +1560,7 @@ class GcpIacPlugin:
                 )
             elif target == PUBSUB_TOPIC:
                 _emit_pubsub(resources, loc, cid, labels)
+        names.write_policies(resources)
         # Cloud Run / Cloud Scheduler / Pub-Sub event resources — the
         # planner already interpreted the loose `execution.trigger`
         # surface into structured `run.*` / `scheduler.*` / `ps.*` ops.
@@ -1546,7 +1577,43 @@ class GcpIacPlugin:
 
         if enforce_sovereignty:
             enforce_gcp_sovereignty(contract, resource_placements(resources))
-        return resources
+        return resources, names
+
+    def same_objects(self, plan: Mapping[str, Any]) -> SameObjects:
+        """What must become of the tables and row access policies the state holds at an address
+        the module does not declare (``gcp_addresses.same_objects``)."""
+        return gcp_addresses.same_objects(plan)
+
+    #: The resource types :meth:`same_objects` compares.
+    same_object_types = gcp_addresses.TYPES
+
+    def held_elsewhere(self, block: ImportBlock, resources: Iterable[Mapping[str, Any]]) -> bool:
+        """Does the state hold the table of ``block`` at an address it had before?"""
+        return gcp_addresses.held_elsewhere(block.to, block.id, resources)
+
+    def standalone_module_notices(self, contract: Mapping[str, Any]) -> List[str]:
+        """The addresses that stood for several tables or row access policies: ``fluid apply``
+        learns from its plan which one the state holds, a plain ``tofu apply`` does not."""
+        names, resources = self._met(contract)
+        return names.by_hand(resources.get(gcp_addresses.TRIGGER) or {}) if names else []
+
+    def standalone_forgotten(self, contract: Mapping[str, Any]) -> List[str]:
+        """The same addresses, for the module to forget (``BigQueryNames.met``)."""
+        names, _resources = self._met(contract)
+        return names.met() if names else []
+
+    def _met(
+        self, contract: Mapping[str, Any]
+    ) -> Tuple[Optional[BigQueryNames], Mapping[str, Any]]:
+        """The module's names and resources, without a second emit for a contract with fewer
+        than two tables."""
+        targets = [
+            resolve_gcp_target(e.get("binding") or {}) for e in contract.get("exposes") or []
+        ]
+        if sum(target in (BIGQUERY_TABLE, BIGQUERY_VIEW) for target in targets) < 2:
+            return None, {}
+        resources, names = self._emit_with_names(contract, enforce_sovereignty=False)
+        return names, resources
 
     def emit_data(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
@@ -1654,6 +1721,7 @@ class GcpIacPlugin:
             or os.environ.get("CLOUDSDK_CORE_PROJECT")
             or ""
         )
+        names = _bigquery_names(contract, cid)
         blocks: List[ImportBlock] = []
         seen: set[str] = set()
 
@@ -1703,7 +1771,7 @@ class GcpIacPlugin:
                 if not placement.dataset_referenced:
                     _add(f"google_bigquery_dataset.{ds_key}", ds_id)
                 if table:
-                    tbl_key = safe_ident(f"{cid}_{table}")
+                    tbl_key = names.table(loc.get("project"), dataset, table)
                     tbl_id = (
                         f"projects/{bq_project}/datasets/{dataset}/tables/{table}"
                         if bq_project
@@ -2174,28 +2242,27 @@ def _replaced_with_table(tbl_name: str) -> Dict[str, Any]:
 
 
 def _emit_row_policies(
-    resources: Dict[str, Any],
+    names: BigQueryNames,
     policies: Sequence[_gov.RowPolicy],
-    ds_ref: Any,
-    tbl_name: str,
-    project: Optional[str],
+    ref: _TableRef,
 ) -> None:
-    """A ``google_bigquery_row_access_policy`` per row policy of the table.
+    """A ``google_bigquery_row_access_policy`` per row policy of the table, in ``names`` until
+    every table's are known (``BigQueryNames.write_policies``).
 
     Each is recreated when the table is (:func:`_replaced_with_table`).
     """
     for policy in policies:
         row: Dict[str, Any] = {
-            "dataset_id": ds_ref,
-            "table_id": tofu_ref(f"google_bigquery_table.{tbl_name}.table_id"),
+            "dataset_id": ref.ds_ref,
+            "table_id": tofu_ref(f"google_bigquery_table.{ref.tbl_name}.table_id"),
             "policy_id": policy.policy_id,
             "filter_predicate": policy.predicate,
             "grantees": list(policy.grantees),
-            "lifecycle": _replaced_with_table(tbl_name),
+            "lifecycle": _replaced_with_table(ref.tbl_name),
         }
-        if project:
-            row["project"] = project
-        resources.setdefault("google_bigquery_row_access_policy", {})[policy.key] = row
+        if ref.project:
+            row["project"] = ref.project
+        names.add_policy(policy.key, ref.project, ref.dataset, ref.table, row)
 
 
 def _emit_data_policy(
@@ -2331,6 +2398,7 @@ def _emit_bigquery(
     schema: List[Mapping[str, Any]],
     cid: str,
     labels: Dict[str, str],
+    names: BigQueryNames,
     *,
     is_view: bool,
     grants: _Placed,
@@ -2346,7 +2414,7 @@ def _emit_bigquery(
     dataset = loc.get("dataset") or "default"
     table = _bq_table_name(exposure, loc)
     ds_name = safe_ident(f"{cid}_{dataset}")
-    tbl_name = safe_ident(f"{cid}_{table}")
+    tbl_name = names.table(loc.get("project"), dataset, table)
     kms_key, kms_deps = _emit_bigquery_key(resources, gov.encryption, cid, dataset, loc, labels)
 
     if placement.dataset_referenced:
@@ -2406,14 +2474,14 @@ def _emit_bigquery(
     if not is_view:
         _decimal_parameters_marker(resources, body, cid, schema)
     resources.setdefault("google_bigquery_table", {})[tbl_name] = body
-    _emit_row_policies(resources, gov.row_policies, ds_ref, tbl_name, loc.get("project"))
+    table_ref = _TableRef(ds_ref, tbl_name, cid, dataset, table, loc.get("project"))
+    _emit_row_policies(names, gov.row_policies, table_ref)
 
     # Table-level IAM replaces the dataset grants under shared mode: the same principals,
     # the same intent, the narrowest scope that still grants it (RFC §Security, "GCP
     # grants move to table level"). An owned dataset has them too, for a grant that names
     # only some of its exposes. The shared pool's members keep the key they were applied
     # with and name no project: changing either would replace every member already applied.
-    table_ref = _TableRef(ds_ref, tbl_name, cid, dataset, table, loc.get("project"))
     _emit_table_iam(resources, grants.table, table_ref, owned=not placement.dataset_referenced)
 
     # Cross-project access needs no new schema fields: declare the consumer
@@ -2463,7 +2531,7 @@ def _partition_table(
     if field:
         partitioning["field"] = field
     body["time_partitioning"] = partitioning
-    trigger = safe_ident(f"{tbl_name}_partitioning")
+    trigger = gcp_addresses.partition_trigger(tbl_name)
     resources.setdefault("terraform_data", {})[trigger] = {
         "input": _gov.partition_trigger_input(field)
     }
@@ -2758,6 +2826,18 @@ def validate_gcp_binding(contract: Mapping[str, Any]) -> Tuple[List[str], List[s
     # as another type.
     type_errors, type_warnings = validate_bigquery_column_types(contract)
     return errors + type_errors, warnings + type_warnings
+
+
+def _bigquery_names(contract: Mapping[str, Any], cid: str) -> BigQueryNames:
+    """The names of the module's tables, from every expose that is written as one."""
+    names = BigQueryNames(cid)
+    for exposure in contract.get("exposes") or []:
+        binding = exposure.get("binding") or {}
+        if resolve_gcp_target(binding) in (BIGQUERY_TABLE, BIGQUERY_VIEW):
+            loc = binding.get("location") or {}
+            dataset = loc.get("dataset") or "default"
+            names.add_table(loc.get("project"), dataset, _bq_table_name(exposure, loc))
+    return names
 
 
 def _bq_table_name(exposure: Mapping[str, Any], loc: Mapping[str, Any]) -> str:
@@ -3130,23 +3210,17 @@ def _module_table(
 ) -> Optional[str]:
     """The name of this module's ``google_bigquery_table`` for ``dataset.table``, if any.
 
-    Derived the way :func:`_emit_bigquery` names the table and its dataset, and
-    checked against what it wrote, so a planned grant on another product's table
-    is never tied to this one.
+    Looked for in what :func:`_emit_bigquery` wrote, by the dataset it named and the
+    table, so a planned grant on another product's table is never tied to this one.
     """
-    name = safe_ident(f"{cid}_{table}")
-    body = (resources.get("google_bigquery_table") or {}).get(name)
-    if not body or body.get("table_id") != table:
-        return None
     ds_name = safe_ident(f"{cid}_{dataset}")
-    if body.get("dataset_id") == tofu_ref(f"data.google_bigquery_dataset.{ds_name}.dataset_id"):
-        return name
+    refs = [tofu_ref(f"data.google_bigquery_dataset.{ds_name}.dataset_id")]
     owned = (resources.get("google_bigquery_dataset") or {}).get(ds_name) or {}
-    if (
-        body.get("dataset_id") == tofu_ref(f"google_bigquery_dataset.{ds_name}.dataset_id")
-        and owned.get("dataset_id") == dataset
-    ):
-        return name
+    if owned.get("dataset_id") == dataset:
+        refs.append(tofu_ref(f"google_bigquery_dataset.{ds_name}.dataset_id"))
+    for name, body in (resources.get("google_bigquery_table") or {}).items():
+        if body.get("table_id") == table and body.get("dataset_id") in refs:
+            return name
     return None
 
 

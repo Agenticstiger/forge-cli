@@ -42,9 +42,11 @@ VERSION = "1.0"
 
 UNKNOWN = "unknown"
 
-#: Changelog kinds that change what a reader may see or do, not the data's shape.
+#: Changelog kinds that change what a reader may see or do, not the data's shape. The lines on a
+#: version that did not move with a break are about the release: the break itself is listed where
+#: it belongs, and no reader is broken by the version.
 _GOVERNANCE_KINDS = re.compile(
-    r"(agent_policy_|sovereignty_|column_pii_|column_sensitivity_"
+    r"(agent_policy_|sovereignty_|column_pii_|column_sensitivity_|version_not_"
     r"|metadata_(owner|domain|tags)_changed)"
 )
 #: Changelog kinds that change only prose: no reader, grant or resource is reached.

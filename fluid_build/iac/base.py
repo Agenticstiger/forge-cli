@@ -103,6 +103,13 @@ class IacProviderPlugin(Protocol):
       another address declares its live object. Every command that plans makes the plan again
       to follow it (``cli/_apply_same_objects.py``), and refuses one that does not, or where
       it cannot be decided.
+    * ``held_elsewhere(block, resources)``: does the state (``tofu show -json``'s
+      ``resources``) hold the object of the import ``block`` at another address? It is then
+      not imported a second time: the plan moves it, by ``same_objects``.
+    * ``standalone_forgotten(contract)``: addresses that an earlier module gave to one of
+      several objects, which one only the state knows. ``fluid generate iac`` writes a
+      ``removed`` block with ``destroy = false`` for each, since a plain ``tofu apply`` of the
+      module would destroy what the state holds there. ``fluid apply`` moves it instead.
     * ``emit_refusals(contract)``: the :class:`UnsupportedBindingError` s that ``emit``
       would raise for ``contract``, as a list (empty when none), without reaching any
       network or credential. ``fluid plan`` asks for it (through ``emit_module``'s
@@ -121,6 +128,13 @@ class IacProviderPlugin(Protocol):
       subprocess, so a plugin calls it only when its module depends on the build. The engine
       runs it after the module is written and before ``tofu init``, for a plan, an apply and
       an apply of a saved plan.
+    * ``check_session(contract, env)``: raises :class:`UnsupportedBindingError` when an account
+      the contract names is not the one the provider is given in ``env`` (``tofu``'s
+      environment) or its profile, and returns the declared accounts it could not compare
+      (each with a ``label`` and a ``reason``; none when all were compared). The engine runs it
+      after the module is written and before ``tofu init``, for a plan, an apply, its dry run, an
+      apply of a saved plan and the apply after a build, and says what was not compared in one
+      line. The plan's own checks (a data source's postconditions) cover what ``tofu`` can read.
     * ``review_table_adoption(change, declared)``: ``(differences, updates)`` of
       one table the saved plan imports (a ``tofu show -json`` resource change,
       and the table's body in the module); any difference refuses the run.
