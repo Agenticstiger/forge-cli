@@ -49,16 +49,21 @@ def recorded(root: Path = ROOT) -> Dict[str, Set[str]]:
 def unmet(root: Path = ROOT) -> List[str]:
     """The requirements of pyproject.toml that no recorded version satisfies."""
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    own = canonicalize_name(project["name"])
+    extras = list(compiled_extras(root))
     lines = list(project["dependencies"])
-    for extra in compiled_extras(root):
-        lines += project["optional-dependencies"][extra]
+    for extra in extras:  # grows while it is walked
+        for line in project["optional-dependencies"][extra]:
+            named = Requirement(line)
+            if canonicalize_name(named.name) == own:  # an extra that names other extras
+                extras += [e for e in sorted(named.extras) if e not in extras]
+            else:
+                lines.append(line)
     held = recorded(root)
     found = []
     for line in lines:
         wanted = Requirement(line)
         name = canonicalize_name(wanted.name)
-        if name == canonicalize_name(project["name"]):  # an extra that names another extra
-            continue
         versions = held.get(name, set())
         if not any(wanted.specifier.contains(v, prereleases=True) for v in versions):
             has = ", ".join(sorted(versions)) or "no version"

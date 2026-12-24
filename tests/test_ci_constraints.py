@@ -353,3 +353,24 @@ def test_a_requirement_the_file_does_not_meet_is_named_with_the_command(
     monkeypatch.setattr(check, "unmet", lambda: unmet)
     assert check.main() == 1
     assert check.COMMAND in capsys.readouterr().out
+
+
+def test_an_extra_that_only_names_other_extras_is_followed(tmp_path: Path) -> None:
+    """``dev`` names other extras of the project. A package one of them asks for, missing
+    from the file, would go unheld."""
+    check = _check_script()
+    (tmp_path / "scripts" / "ci").mkdir(parents=True)
+    (tmp_path / "requirements").mkdir()
+    (tmp_path / "scripts" / "ci" / "compile_requirements.sh").write_text(
+        "    ci-constraints)\n      uv pip compile --extra dev\n      ;;\n", encoding="utf-8"
+    )
+    (tmp_path / "requirements" / "ci-constraints.txt").write_text("tool==1.0\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "p"\ndependencies = []\n'
+        "[project.optional-dependencies]\n"
+        'dev = ["p[shed,beds]"]\nshed = ["tool>=1"]\nbeds = ["p[paths]"]\n'
+        'paths = ["gravel>=2"]\n',
+        encoding="utf-8",
+    )
+    unmet = check.unmet(tmp_path)
+    assert len(unmet) == 1 and "gravel>=2" in unmet[0], unmet
