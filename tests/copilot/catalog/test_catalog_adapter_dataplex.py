@@ -3,24 +3,23 @@
 
 """Coverage for :class:`DataplexCatalogAdapter` (V1.5 Sprint B).
 
-The Dataplex adapter wraps Google's ``dataplex_v1`` SDK across three
-clients (catalog / lineage / glossary). Tests stub the entire SDK
-module so the adapter's lazy import + 3-client construction can
-be exercised offline.
+The Dataplex adapter reads three Google services from two packages: the catalog and the
+business glossary (``dataplex_v1``) and lineage (``datacatalog_lineage_v1``). The stub modules
+hold only names the released SDKs export, and the clients take only the arguments the real ones
+take: a stub that accepts anything kept this adapter green while it could not start.
 """
 
 from __future__ import annotations
 
+import inspect
 import sys
 from types import ModuleType, SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 
 from fluid_build.copilot.catalog.base import (
     CatalogConfigError,
-    CatalogConnectionError,
     CatalogPermissionError,
 )
 from fluid_build.copilot.catalog.credentials import (
@@ -30,26 +29,98 @@ from fluid_build.copilot.catalog.credentials import (
 from fluid_build.copilot.catalog.models import CatalogScope
 
 
-def _stub_dataplex_module() -> ModuleType:
-    """Build the minimal ``google.cloud.dataplex_v1`` stub."""
-    google_module = ModuleType("google")
-    google_cloud = ModuleType("google.cloud")
-    dataplex_v1 = ModuleType("google.cloud.dataplex_v1")
-    dataplex_v1.CatalogServiceClient = MagicMock(name="CatalogServiceClient")
-    dataplex_v1.LineageServiceClient = MagicMock(name="LineageServiceClient")
-    dataplex_v1.GlossaryServiceClient = MagicMock(name="GlossaryServiceClient")
-    google_cloud.dataplex_v1 = dataplex_v1
-    google_module.cloud = google_cloud
-    return google_module
+class _Catalog:
+    """``CatalogServiceClient`` with the signatures of google-cloud-dataplex."""
+
+    def __init__(self, entries: Any = (), error: Any = None) -> None:
+        self.entries = {entry.name: entry for entry in entries}
+        self.error = error
+        self.calls: list = []
+
+    def list_entries(self, request=None, *, parent=None, retry=None, timeout=None, metadata=()):
+        self.calls.append(parent)
+        if self.error:
+            raise self.error
+        return iter(self.entries.values())
+
+    def get_entry(self, request=None, *, name=None, retry=None, timeout=None, metadata=()):
+        self.calls.append(request)
+        return self.entries[request["name"]]
+
+
+class _Glossary:
+    def __init__(self, terms: Any = None) -> None:
+        self.terms = terms or {}
+
+    def list_glossaries(self, request=None, *, parent=None, retry=None, timeout=None, metadata=()):
+        return [SimpleNamespace(name=name) for name in self.terms]
+
+    def list_glossary_terms(
+        self, request=None, *, parent=None, retry=None, timeout=None, metadata=()
+    ):
+        return self.terms[parent]
+
+
+class _Lineage:
+    def __init__(self, links: Any = (), error: Any = None) -> None:
+        self.links, self.error = links, error
+
+    def search_links(self, request=None, *, retry=None, timeout=None, metadata=()):
+        if self.error:
+            raise self.error
+        end = "target" if "target" in request else "source"
+        wanted = request[end]["fully_qualified_name"]
+        return [link for link in self.links if getattr(link, end).fully_qualified_name == wanted]
+
+
+#: What the adapter uses of each SDK module: the client class and its methods.
+SDK_SURFACE = {
+    "google.cloud.dataplex_v1": {
+        "CatalogServiceClient": _Catalog,
+        "BusinessGlossaryServiceClient": _Glossary,
+    },
+    "google.cloud.datacatalog_lineage_v1": {"LineageClient": _Lineage},
+}
 
 
 @pytest.fixture
-def dataplex_sdk_stub(monkeypatch):
-    google_module = _stub_dataplex_module()
-    monkeypatch.setitem(sys.modules, "google", google_module)
-    monkeypatch.setitem(sys.modules, "google.cloud", google_module.cloud)
-    monkeypatch.setitem(sys.modules, "google.cloud.dataplex_v1", google_module.cloud.dataplex_v1)
-    yield google_module.cloud.dataplex_v1
+def sdk(monkeypatch):
+    """Install stub modules; ``sdk(catalog=..., glossary=..., lineage=...)`` sets the clients."""
+
+    def install(catalog=None, glossary=None, lineage=None):
+        clients = {
+            "CatalogServiceClient": catalog or _Catalog(),
+            "BusinessGlossaryServiceClient": glossary or _Glossary(),
+            "LineageClient": lineage or _Lineage(),
+        }
+        for name in ("google", "google.cloud"):
+            package = ModuleType(name)
+            package.__path__ = []
+            monkeypatch.setitem(sys.modules, name, package)
+        for name, classes in SDK_SURFACE.items():
+            module = ModuleType(name)
+            for class_name in classes:
+                setattr(module, class_name, lambda _client=clients[class_name], **_kw: _client)
+            monkeypatch.setitem(sys.modules, name, module)
+
+    return install
+
+
+ENTRY = "projects/my-proj/locations/EU/entryGroups/@bigquery/entries/"
+
+
+def _entry(table: str, *, schema: str = "analytics", kind: str = "bigquery-table", fields=()):
+    aspects = {}
+    if fields:
+        # The key holds the number of Google's own project.
+        aspects["655216118709.global.schema"] = SimpleNamespace(data={"fields": list(fields)})
+    return SimpleNamespace(
+        name=f"{ENTRY}{schema}.{table}",
+        fully_qualified_name=f"bigquery:my-proj.{schema}.{table}",
+        entry_type=f"projects/655216118709/locations/global/entryTypes/{kind}",
+        entry_source=SimpleNamespace(description=f"about {table}"),
+        aspects=aspects,
+    )
 
 
 def _make_adapter() -> Any:
@@ -85,21 +156,12 @@ class TestLazyImport:
     def test_method_call_without_sdk_raises_typed_config_error(self, monkeypatch):
         # Build the adapter BEFORE installing the import-blocker so the
         # fluid-side module imports cleanly. The blocker only triggers
-        # when ``adapter._clients()`` lazy-imports the Google SDK.
+        # when ``adapter._client()`` lazy-imports the Google SDK.
         adapter = _make_adapter()
 
-        import builtins
-
-        real_import = builtins.__import__
-
-        def fake_import(name, *args, **kwargs):
-            if name.startswith("google.cloud.dataplex") or name == "google.cloud.dataplex_v1":
-                raise ImportError("google-cloud-dataplex missing")
-            return real_import(name, *args, **kwargs)
-
-        monkeypatch.setattr(builtins, "__import__", fake_import)
+        monkeypatch.setitem(sys.modules, "google.cloud.dataplex_v1", None)
         with pytest.raises(CatalogConfigError) as exc_info:
-            adapter._clients()
+            adapter._client("catalog")
         assert "google-cloud-dataplex" in exc_info.value.message
         joined = " ".join(exc_info.value.suggestions or [])
         assert "[gcp]" in joined
@@ -124,111 +186,135 @@ class TestAuditContext:
         assert ctx["auth_method"] == "service_account_json"
 
 
-class TestThreeClientConstruction:
-    def test_clients_dict_holds_all_three_services(self, dataplex_sdk_stub):
-        """Pattern 4 — lazy SDK construction. Adapter materialises
-        three clients (catalog / lineage / glossary) on first
-        ``_clients()`` call and caches the dict for subsequent
-        calls."""
+class TestClients:
+    def test_tables_need_neither_lineage_nor_glossary(self, sdk, monkeypatch):
+        sdk(catalog=_Catalog([_entry("orders")]))
+        monkeypatch.setitem(sys.modules, "google.cloud.datacatalog_lineage_v1", None)
+        del sys.modules["google.cloud.dataplex_v1"].BusinessGlossaryServiceClient
+
+        assert [t.name for t in _make_adapter().list_tables(CatalogScope())] == ["orders"]
+
+    def test_a_client_is_made_once(self, sdk):
+        sdk()
         adapter = _make_adapter()
-        clients = adapter._clients()
-        assert set(clients.keys()) == {"catalog", "lineage", "glossary"}
 
-        # Cached on the instance.
-        clients_again = adapter._clients()
-        assert clients_again is clients
+        assert adapter._client("catalog") is adapter._client("catalog")
+
+    def test_a_missing_lineage_package_is_named_by_the_lineage_call(self, sdk, monkeypatch):
+        sdk()
+        monkeypatch.setitem(sys.modules, "google.cloud.datacatalog_lineage_v1", None)
+
+        with pytest.raises(CatalogConfigError) as refused:
+            _make_adapter().get_lineage("bigquery:my-proj.analytics.orders")
+        assert "google-cloud-datacatalog-lineage" in refused.value.message
+
+    def test_a_class_the_sdk_lacks_is_named_and_is_no_sign_in_problem(self, sdk):
+        sdk()
+        del sys.modules["google.cloud.dataplex_v1"].BusinessGlossaryServiceClient
+
+        with pytest.raises(CatalogConfigError) as refused:
+            _make_adapter().list_glossary_terms(CatalogScope())
+        assert "BusinessGlossaryServiceClient" in refused.value.message
+        assert "gcloud" not in " ".join(refused.value.suggestions)
+
+    @pytest.mark.parametrize("module", sorted(SDK_SURFACE))
+    def test_the_stubs_match_the_installed_sdk(self, module):
+        """Runs where the SDK is installed: every class and every argument used is real."""
+        real = pytest.importorskip(module)
+        for class_name, stub in SDK_SURFACE[module].items():
+            for method, function in vars(stub).items():
+                if method.startswith("_"):
+                    continue
+                actual = inspect.signature(getattr(getattr(real, class_name), method)).parameters
+                assert list(inspect.signature(function).parameters) == list(actual), method
 
 
-class TestListTables:
-    def test_list_tables_iterates_dataplex_entries(self, dataplex_sdk_stub):
-        catalog_instance = MagicMock()
-        dataplex_sdk_stub.CatalogServiceClient.return_value = catalog_instance
+class TestTables:
+    def test_the_scope_picks_tables_and_views_of_its_schema(self, sdk):
+        catalog = _Catalog(
+            [
+                _entry("orders"),
+                _entry("orders_v", kind="bigquery-view"),
+                _entry("analytics", kind="bigquery-dataset"),
+                _entry("events", kind="cloud-bigtable-instance"),
+                _entry("salaries", schema="hr"),
+            ]
+        )
+        sdk(catalog=catalog)
 
-        catalog_instance.list_entries.return_value = [
-            SimpleNamespace(
-                name="projects/my-proj/locations/EU/entryGroups/@bigquery/entries/orders",
-                fully_qualified_name="bigquery:my-proj.analytics.orders",
-                description="order events",
-                entry_type="bigquery-table",
-            ),
-            SimpleNamespace(
-                name="projects/my-proj/locations/EU/entryGroups/@bigquery/entries/customers",
-                fully_qualified_name="bigquery:my-proj.analytics.customers",
-                description=None,
-                entry_type="bigquery-table",
-            ),
+        tables = _make_adapter().list_tables(CatalogScope(schema_name="analytics"))
+
+        assert [t.name for t in tables] == ["orders", "orders_v"]
+        assert {(t.database, t.schema_name) for t in tables} == {("my-proj", "analytics")}
+        assert tables[0].fqn == f"{ENTRY}analytics.orders"
+        assert tables[0].description == "about orders"
+        assert catalog.calls == ["projects/my-proj/locations/EU/entryGroups/@bigquery"]
+
+    def test_named_tables_and_another_entry_group(self, sdk):
+        catalog = _Catalog([_entry("orders"), _entry("customers")])
+        sdk(catalog=catalog)
+
+        tables = _make_adapter().list_tables(CatalogScope(catalog="@custom", tables=["customers"]))
+
+        assert [t.name for t in tables] == ["customers"]
+        assert catalog.calls[0].endswith("/entryGroups/@custom")
+
+    def test_a_table_has_the_columns_of_its_schema_aspect(self, sdk):
+        fields = [
+            {"name": "order_id", "dataType": "STRING", "mode": "REQUIRED", "description": "key"},
+            {"name": "amount", "metadataType": "NUMBER", "mode": "NULLABLE"},
+            {"name": "notes", "dataType": "STRING", "mode": "REPEATED"},
         ]
+        catalog = _Catalog([_entry("orders", fields=fields)])
+        sdk(catalog=catalog)
 
-        adapter = _make_adapter()
-        scope = CatalogScope()  # default entry-group is @bigquery
-        tables = adapter.list_tables(scope)
-        assert len(tables) == 2
-        # FQN is the Dataplex resource name (preserves the canonical
-        # identity for the lineage / aspect API calls downstream).
-        for t in tables:
-            assert t.fqn.startswith("projects/my-proj/locations/EU/entryGroups/@bigquery/entries/")
+        table = _make_adapter().get_table(f"{ENTRY}analytics.orders")
 
-    def test_explicit_catalog_scope_overrides_default_entry_group(self, dataplex_sdk_stub):
-        catalog_instance = MagicMock()
-        dataplex_sdk_stub.CatalogServiceClient.return_value = catalog_instance
-        catalog_instance.list_entries.return_value = []
+        assert (table.name, table.schema_name, table.database) == ("orders", "analytics", "my-proj")
+        assert [(c.name, c.data_type, c.nullable, c.description) for c in table.columns] == [
+            ("order_id", "STRING", False, "key"),
+            ("amount", "NUMBER", True, None),
+            ("notes", "ARRAY<STRING>", True, None),
+        ]
+        assert catalog.calls == [{"name": f"{ENTRY}analytics.orders", "view": "ALL"}]
 
-        adapter = _make_adapter()
-        adapter.list_tables(CatalogScope(catalog="@custom-group"))
+    def test_permission_denied_names_the_role(self, sdk):
+        sdk(catalog=_Catalog(error=Exception("PERMISSION_DENIED: roles/dataplex.metadataReader")))
 
-        # The parent path passed to ``list_entries`` includes the
-        # explicit entry-group name from scope.
-        kwargs = catalog_instance.list_entries.call_args.kwargs
-        assert "@custom-group" in kwargs["parent"]
+        with pytest.raises(CatalogPermissionError) as refused:
+            _make_adapter().list_tables(CatalogScope())
+        assert "roles/dataplex" in " ".join(refused.value.suggestions or [])
 
 
-class TestErrorTranslation:
-    def test_permission_denied_translates_with_grant_hint(self, dataplex_sdk_stub):
-        catalog_instance = MagicMock()
-        dataplex_sdk_stub.CatalogServiceClient.return_value = catalog_instance
-        catalog_instance.list_entries.side_effect = Exception(
-            "PERMISSION_DENIED: roles/dataplex.metadataReader required"
+class TestLineageAndGlossary:
+    @staticmethod
+    def _link(source: str, target: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            source=SimpleNamespace(fully_qualified_name=source),
+            target=SimpleNamespace(fully_qualified_name=target),
         )
 
-        adapter = _make_adapter()
-        with pytest.raises(CatalogPermissionError) as exc_info:
-            adapter.list_tables(CatalogScope())
-        joined = " ".join(exc_info.value.suggestions or [])
-        assert "roles/dataplex" in joined or "gcloud" in joined
+    def test_lineage_is_asked_by_the_fully_qualified_name(self, sdk):
+        orders = "bigquery:my-proj.analytics.orders"
+        links = [self._link("bigquery:raw.orders", orders), self._link(orders, "bigquery:mart.x")]
+        sdk(catalog=_Catalog([_entry("orders")]), lineage=_Lineage(links))
 
+        lineage = _make_adapter().get_lineage(f"{ENTRY}analytics.orders")
 
-class TestEmptyByDesignFallthroughs:
-    def test_lineage_returns_empty_when_lineage_api_missing(self, dataplex_sdk_stub):
-        """Soft-fail when the Dataplex lineage API isn't enabled
-        on the project — adapter doesn't block the rest of the
-        forge."""
-        catalog_instance = MagicMock()
-        dataplex_sdk_stub.CatalogServiceClient.return_value = catalog_instance
-        lineage_instance = MagicMock()
-        dataplex_sdk_stub.LineageServiceClient.return_value = lineage_instance
-        glossary_instance = MagicMock()
-        dataplex_sdk_stub.GlossaryServiceClient.return_value = glossary_instance
+        assert [ref.fqn for ref in lineage.upstream] == ["bigquery:raw.orders"]
+        assert [ref.fqn for ref in lineage.downstream] == ["bigquery:mart.x"]
 
-        # Lineage call raises — soft-fail returns empty.
-        lineage_instance.search_links.side_effect = Exception("Lineage API not enabled")
+    def test_lineage_is_empty_when_its_api_is_off(self, sdk):
+        sdk(lineage=_Lineage(error=Exception("Lineage API not enabled")))
 
-        adapter = _make_adapter()
-        lineage = adapter.get_lineage(
-            "projects/my-proj/locations/EU/entryGroups/@bigquery/entries/orders"
-        )
-        assert lineage.upstream == []
-        assert lineage.downstream == []
+        lineage = _make_adapter().get_lineage("bigquery:my-proj.analytics.orders")
 
-    def test_glossary_returns_empty_when_no_glossary_set_up(self, dataplex_sdk_stub):
-        catalog_instance = MagicMock()
-        dataplex_sdk_stub.CatalogServiceClient.return_value = catalog_instance
-        lineage_instance = MagicMock()
-        dataplex_sdk_stub.LineageServiceClient.return_value = lineage_instance
-        glossary_instance = MagicMock()
-        dataplex_sdk_stub.GlossaryServiceClient.return_value = glossary_instance
+        assert (lineage.upstream, lineage.downstream) == ([], [])
 
-        glossary_instance.list_glossary_terms.side_effect = Exception("Glossary not configured")
+    def test_the_terms_of_every_glossary_are_listed(self, sdk):
+        term = SimpleNamespace(name="g/1/terms/churn", display_name="Churn", description="Left.")
+        sdk(glossary=_Glossary({"g/1": [term], "g/2": []}))
 
-        adapter = _make_adapter()
-        terms = adapter.list_glossary_terms(CatalogScope())
-        assert terms == []
+        (found,) = _make_adapter().list_glossary_terms(CatalogScope())
+
+        assert (found.term, found.definition) == ("Churn", "Left.")
