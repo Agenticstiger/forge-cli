@@ -239,8 +239,8 @@ DATEDIFF('day', MAX(o.order_date), CURRENT_DATE) AS days_since_last_order
 
 ## Next Steps
 
-### 004 - External SQL Files (10 minutes)
-Organize complex SQL in separate files:
+### 004 - SQL Stages (10 minutes)
+Split a transformation into stages of one build:
 ```bash
 fluid init sql-organized --template external-sql
 ```

@@ -246,7 +246,7 @@ fluid init --template customer-360
 | `incremental-processing` | Append/merge load patterns |
 | `multi-source` | Complex DAG dependency orchestration |
 | `data-quality-validation` | Quality rule patterns |
-| `external-sql-files` | Reference external `.sql` files |
+| `external-sql-files` | A SQL build split into stages |
 | `pipeline-orchestration` | Orchestration patterns |
 | `policy-examples` | Advanced RBAC and AI agent governance |
 
