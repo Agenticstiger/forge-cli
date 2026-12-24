@@ -887,6 +887,10 @@ class _WorkspaceProblem(NamedTuple):
     #: The sentence a WARNING and an escape error give: the value, what it
     #: resolved to, and why that cannot be the root.
     text: str
+    #: The declared value as a message shows it; for a file that cannot be
+    #: parsed, why. With ``code`` it keys the warn-once registry, and neither
+    #: names a directory, so the same mistake in a fresh directory is no new key.
+    value: str
 
 
 def _workspace_ref_root(contract_dir: Path) -> _WorkspaceRoot:
@@ -894,13 +898,14 @@ def _workspace_ref_root(contract_dir: Path) -> _WorkspaceRoot:
     one the workspace declares, if usable, else the contract's own directory.
 
     ``ref_root`` in the nearest ``fluid.workspace.yaml`` above the contract,
-    a path relative to that file. A project file must not reach outside its
-    own tree (a project ``.env`` may not set ``FLUID_REF_ROOT`` for that
-    reason), so the root must be a directory at or below the file's own,
-    contain the contract, and pass the vetting the DuckDB sandbox gives a
-    workspace grant: not the filesystem root, a home or a temp root, and not
-    above the repository the contract is in. A workspace file planted higher
-    up therefore widens nothing it does not own.
+    a path relative to that file, read at its top level or in its
+    ``workspace:`` mapping (:func:`_declared_ref_root`). A project file must
+    not reach outside its own tree (a project ``.env`` may not set
+    ``FLUID_REF_ROOT`` for that reason), so the root must be a directory at or
+    below the file's own, contain the contract, and pass the vetting the
+    DuckDB sandbox gives a workspace grant: not the filesystem root, a home or
+    a temp root, and not above the repository the contract is in. A workspace
+    file planted higher up therefore widens nothing it does not own.
 
     A value that cannot be used, or a file that cannot be parsed, is ignored:
     the contract keeps its own directory, a WARNING says why
@@ -930,12 +935,9 @@ def _workspace_ref_root(contract_dir: Path) -> _WorkspaceRoot:
             raise ValueError(f"its root is a {type(workspace).__name__}, not a mapping")
     except Exception as exc:  # noqa: BLE001 - a file that cannot be parsed declares nothing
         why = _why_unparseable(exc, source)
-        problem = _WorkspaceProblem("unparseable", f"{source.name} cannot be parsed ({why})")
+        problem = _WorkspaceProblem("unparseable", f"{source.name} cannot be parsed ({why})", why)
         return _workspace_refused(contract_dir, source, problem)
-    block = (
-        workspace.get("workspace") if isinstance(workspace.get("workspace"), dict) else workspace
-    )
-    value = block.get(WORKSPACE_REF_ROOT_KEY, block.get("refRoot"))
+    value = _declared_ref_root(workspace, source)
     if value is None:
         return own
     root = _workspace_root_or_problem(found, value, contract_dir)
@@ -951,6 +953,30 @@ def _workspace_ref_root(contract_dir: Path) -> _WorkspaceRoot:
             ),
         )
     )
+
+
+def _declared_ref_root(workspace: Mapping[str, Any], source: Path) -> Any:
+    """The ``ref_root`` a parsed workspace file declares, ``None`` for none.
+
+    Read in its ``workspace:`` mapping and at its top level: ``fluid init``
+    writes the mapping with envelope keys beside it, and a flat file has only
+    the top level. ``ref_root`` is read before ``refRoot``. When both places
+    set it, to different values, the ``workspace:`` one is used and a WARNING
+    says so (:func:`_note_workspace_ref_root_conflict`).
+    """
+
+    def declared(block: Mapping[str, Any]) -> Any:
+        return block.get(WORKSPACE_REF_ROOT_KEY, block.get("refRoot"))
+
+    top = declared(workspace)
+    block = workspace.get("workspace")
+    inner = declared(block) if isinstance(block, dict) else None
+    if inner is None:
+        return top
+    # Compared as text: a YAML alias can make a value that contains itself.
+    if top is not None and repr(top) != repr(inner):
+        _note_workspace_ref_root_conflict(source, inner, top)
+    return inner
 
 
 def _workspace_refused(
@@ -1016,12 +1042,13 @@ def _workspace_root_or_problem(
         return _WorkspaceProblem(
             "not_a_path",
             f"ref_root must be a directory path relative to the workspace file, got {shown}",
+            shown,
         )
     text = value.strip()
     shown = _shown(repr(text))
 
     def problem(code: str, why: str) -> _WorkspaceProblem:
-        return _WorkspaceProblem(code, f"ref_root {shown} {why}")
+        return _WorkspaceProblem(code, f"ref_root {shown} {why}", shown)
 
     if (
         text.startswith("~")
@@ -1071,23 +1098,58 @@ def _workspace_root_or_problem(
     return root
 
 
-#: Workspace files whose ``ref_root`` was reported as ignored in this process.
-#: Tests reset it with ``.clear()``.
-_NOTED_WORKSPACE_REF_ROOT_IGNORED: Set[str] = set()
+#: The workspace ``ref_root`` problems already reported in this process, each
+#: as ``(code, value)``: once per value and reason, not once per file, because
+#: a service loads each upload from a fresh temp directory and a per-file key
+#: would log the same mistake once per upload. A conflict between the two
+#: places a file may set it is ``("conflict", used, ignored)``. Bounded by
+#: :func:`_first_time`. Tests reset it with ``.clear()``.
+_NOTED_WORKSPACE_REF_ROOT_IGNORED: Set[Any] = set()
+#: What :data:`_NOTED_WORKSPACE_REF_ROOT_IGNORED` reports, as its cap notice names it.
+_WORKSPACE_REF_ROOT = "workspace ref_root"
 
 
 def _note_workspace_ref_root_ignored(source: Path, problem: _WorkspaceProblem) -> None:
-    key = str(source)
+    """WARN, once per value and reason per process, that a workspace's
+    ``ref_root`` was ignored, why, and the file that declares it."""
     text = (
         f"workspace_ref_root_ignored: {problem.text} ({source}). Contracts under it keep their "
         f"own directory as the ref root."
     )
-    extra = {"event": "workspace_ref_root_ignored", "workspace": key, "reason": problem.code}
-    if note_quiet_ref_warning("workspace_ref_root_ignored", key, text, extra):
+    extra = {
+        "event": "workspace_ref_root_ignored",
+        "workspace": str(source),
+        "reason": problem.code,
+    }
+    if note_quiet_ref_warning("workspace_ref_root_ignored", str(source), text, extra):
         return  # another product's workspace, read for a few values: a DEBUG line
-    if not _first_time(_NOTED_WORKSPACE_REF_ROOT_IGNORED, key):
+    key = (problem.code, problem.value)
+    if not _first_time(_NOTED_WORKSPACE_REF_ROOT_IGNORED, key, _WORKSPACE_REF_ROOT):
         return
-    LOG.warning("%s", text, extra=extra)
+    LOG.warning(
+        "%s Logged once per value and reason in this process; a later contract it is ignored "
+        "for gets no warning, but its escape errors say why.",
+        text,
+        extra=extra,
+    )
+
+
+def _note_workspace_ref_root_conflict(source: Path, used: Any, ignored: Any) -> None:
+    """WARN, once per pair of values per process, that a workspace file sets
+    ``ref_root`` in its ``workspace:`` mapping and, to another value, at its
+    top level."""
+    used_text, ignored_text = _shown(repr(used)), _shown(repr(ignored))
+    text = (
+        f"workspace_ref_root_conflict: {source} sets ref_root to {used_text} in its workspace: "
+        f"mapping and to {ignored_text} at its top level; the workspace: one is used. Keep one "
+        f"of them."
+    )
+    extra = {"event": "workspace_ref_root_conflict", "workspace": str(source)}
+    if note_quiet_ref_warning("workspace_ref_root_conflict", str(source), text, extra):
+        return  # another product's workspace, read for a few values: a DEBUG line
+    key = ("conflict", used_text, ignored_text)
+    if _first_time(_NOTED_WORKSPACE_REF_ROOT_IGNORED, key, _WORKSPACE_REF_ROOT):
+        LOG.warning("%s", text, extra=extra)
 
 
 #: FLUID_REF_ROOT values already reported by :func:`_note_ref_root_env_ignored`
@@ -1100,13 +1162,41 @@ _NOTED_REF_ROOT_ENV_IGNORED: Set[str] = set()
 _NOTED_REF_ROOT_ENV_IGNORED_LOCK = threading.Lock()
 
 
-def _first_time(noted: Set[str], key: str) -> bool:
-    """Record ``key`` in a ref-root warn-once registry; ``True`` the first time."""
+#: How many keys one ref-root warn-once registry records. Its keys name no
+#: directory, but a value can still differ per load (each upload declares its
+#: own), so past this a new key is neither recorded nor warned about.
+_MAX_NOTED_REF_ROOT_KEYS = 32
+
+#: Recorded in a registry that is full, so that it says so once.
+_REGISTRY_FULL = object()
+
+
+def _first_time(noted: Set[Any], key: Any, what: str = REF_ROOT_ENV) -> bool:
+    """Record ``key`` in a ref-root warn-once registry; ``True`` the first time.
+
+    ``False`` for a new key once the registry holds
+    :data:`_MAX_NOTED_REF_ROOT_KEYS`: the first such key logs one WARNING,
+    naming ``what`` the registry reports, that later ones go unlogged. Their
+    escape errors still say why their root was not widened, on every load.
+    """
     with _NOTED_REF_ROOT_ENV_IGNORED_LOCK:
         if key in noted:
             return False
-        noted.add(key)
-        return True
+        if len(noted) < _MAX_NOTED_REF_ROOT_KEYS:
+            noted.add(key)
+            return True
+        if _REGISTRY_FULL in noted:
+            return False
+        noted.add(_REGISTRY_FULL)
+    LOG.warning(
+        "ref_root_warnings_capped: %d different %s problems were logged in this process, "
+        "the most it records; later ones are not, but the escape errors of the contracts "
+        "they affect still say why.",
+        _MAX_NOTED_REF_ROOT_KEYS,
+        what,
+        extra={"event": "ref_root_warnings_capped", "registry": what},
+    )
+    return False
 
 
 def _note_ref_root_env_ignored(contract_dir: Path, value: str, problem: str) -> None:

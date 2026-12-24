@@ -104,7 +104,9 @@ process can read into itself, and `fluid bundle` would print it back.
 ## Widening the root (monorepos)
 
 A workspace can widen it once for every product under it: `ref_root: .` in
-`fluid.workspace.yaml`, relative to that file. The root must stay inside the
+`fluid.workspace.yaml`, relative to that file. It is read at the top level of
+the file or in its `workspace:` mapping, which wins, with a warning, when the
+two differ. The root must stay inside the
 workspace file's own directory, contain the contract, and not be a home, a
 temporary directory, `/` or above the contract's repository; otherwise the
 setting is ignored with a warning, as it is when the file writes a key twice.
