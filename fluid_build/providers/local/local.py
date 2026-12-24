@@ -663,6 +663,9 @@ class LocalProvider(BaseProvider):
                 extras={"errors": list(problems)},
             )
 
+        # ---- create-only: refuse an existing target before anything is written ----
+        self._refuse_existing_files(norm_actions)
+
         # ---- Ask each Iceberg catalogue before anything is written ----
         self._preflight_publishes(norm_actions)
 
@@ -1190,6 +1193,48 @@ class LocalProvider(BaseProvider):
         # Unknown op => treat as NOOP; don't fail the run.
         self._log_warn("local_unknown_action", {"i": idx, "op": op or "<missing>"})
         return {"op": op or "<missing>", "skipped": True}
+
+    def _refuse_existing_files(self, actions: List[Dict[str, Any]]) -> None:
+        """Refuse a ``create-only`` run that would overwrite a file, before any action runs.
+
+        All of them are asked first, so a run with one new and one existing target writes
+        neither. A link counts as there, also when what it names is gone.
+
+        Raises:
+            LocalPlanError: ``local_target_exists``; nothing was written.
+        """
+        existing: List[Tuple[str, str]] = []
+        for action in actions:
+            payload = action.get("payload") if isinstance(action, dict) else None
+            if not isinstance(payload, dict) or not payload.get("create_only"):
+                continue
+            path = payload.get("path")
+            if self._op_name(action) != "materialize" or not path or payload.get("landed_by"):
+                continue
+            # Confined as the write is, so a path outside is refused, not looked up.
+            self._allowlist([], outputs=[path])
+            if os.path.lexists(str(path)):
+                existing.append(
+                    (str(payload.get("expose_id") or action.get("resource_id")), str(path))
+                )
+        if not existing:
+            return
+        from fluid_build._errors import doc_url
+
+        from .planner import LocalPlanError
+
+        named = ", ".join(f"{path} (expose {expose!r})" for expose, path in existing)
+        raise LocalPlanError(
+            code="local_target_exists",
+            what=f"already there: {named}; nothing was written",
+            why="The apply mode is create-only, which never writes over a target that exists.",
+            fix=(
+                "Apply with --mode amend to write the files again, or move the existing ones "
+                "away first."
+            ),
+            doc=doc_url(),
+            extras={"exposeIds": [expose for expose, _path in existing]},
+        )
 
     # --------------------------- Iceberg publish ------------------------ #
 

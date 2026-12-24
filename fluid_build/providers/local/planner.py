@@ -87,7 +87,8 @@ class LocalPlanError(FluidUserError):
     ``local_iceberg_unsupported`` is an expose bound to platform local with an
     Iceberg format that cannot be published: the engine would write a plain file
     and no table. ``local_object_store_unsupported`` is a file this provider would
-    write to a location that is a URL (:func:`url_file_writes`).
+    write to a location that is a URL (:func:`url_file_writes`), and
+    ``local_target_exists`` a file that ``--mode create-only`` would overwrite.
 
     The stages of a ``pattern: multi-stage`` build add ``build_stage_cycle``,
     ``build_stage_unknown_dependency``, ``build_stage_has_no_sql``,
@@ -415,6 +416,7 @@ def plan_actions(
     """
     log = logger or logging.getLogger(__name__)
     is_destructive = (mode or "").lower() in ("replace", "replace-and-build")
+    is_create_only = (mode or "").lower() == "create-only"
 
     actions = []
     dependencies: Dict[str, Set[str]] = {}  # resource_id -> {dependency_ids}
@@ -836,6 +838,13 @@ def plan_actions(
                     # No table backs it, as its builds' runners land it: validate_plan
                     # asks for none. Never set beside a source_table.
                     **({"landed_by": landed_by} if landed_by else {}),
+                    # Refused before the first action when the file exists. The file an
+                    # Iceberg expose passes through is no target: its publish asks the table.
+                    **(
+                        {"create_only": True}
+                        if is_create_only and str(expose_id) not in publishable
+                        else {}
+                    ),
                 },
             }
         )
@@ -889,7 +898,7 @@ def plan_actions(
                     landed_files[expose_id],
                     contract=identity_contract if identity_contract is not None else contract,
                     build=build,
-                    create_only=(mode or "").lower() == "create-only",
+                    create_only=is_create_only,
                     after=landed_by_action[expose_id],
                 )
             )
