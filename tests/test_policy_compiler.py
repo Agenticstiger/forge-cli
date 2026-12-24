@@ -6,13 +6,11 @@
 import pytest
 
 from fluid_build.policy.compiler import (
-    SAFE_BQ_PERMS,
     SAFE_GLUE_PERMS,
     SAFE_S3_PERMS,
     SAFE_SNOWFLAKE_PERMS,
     SnowflakePermissionError,
     _compile_aws_bindings,
-    _compile_gcp_bindings,
     _compile_snowflake_bindings,
     compile_policy,
     snowflake_table_privileges,
@@ -66,17 +64,17 @@ class TestCompilePolicy:
         assert b["resource_type"] == "bigquery.dataset"
         assert b["dataset"] == "my_ds"
         assert b["project"] == "proj1"
-        assert b["roles"] == SAFE_BQ_PERMS["readData"]
+        assert b["roles"] == ["roles/bigquery.dataViewer"]
 
     def test_gcp_bigquery_write(self):
         c = _contract(
             "gcp",
             "bigquery_table",
             {"dataset": "ds", "project": "p"},
-            grants=[{"principal": "sa@gcp", "permissions": ["write"]}],
+            grants=[{"principal": "group:writers@example.com", "permissions": ["write"]}],
         )
         bindings, _ = compile_policy(c)
-        assert bindings[0]["roles"] == SAFE_BQ_PERMS["manage"]
+        assert bindings[0]["roles"] == ["roles/bigquery.dataEditor"]
 
     def test_gcp_gcs(self):
         c = _contract("gcp", "gcs_parquet_files", {"bucket": "my-bucket"})
@@ -161,7 +159,7 @@ class TestCompilePolicy:
         bindings, _ = compile_policy(contract)
         assert len(bindings) == 2
         principals = {b["principal"] for b in bindings}
-        assert principals == {"a@b.com", "c@d.com"}
+        assert principals == {"user:a@b.com", "user:c@d.com"}  # as Google Cloud's IAM names them
 
     def test_no_bindings_warning(self):
         contract = {
@@ -344,18 +342,6 @@ class TestSnowflakeIcebergGrants:
         (warning,) = [w for w in warnings if "managed by Snowflake" in w]
         assert f"bound to platform '{platform}'" in warning
         assert "no Snowflake grant was compiled for user@example.com ['read']" in warning
-
-
-class TestGcpBindingsInternal:
-    def test_bigquery_no_dataset(self):
-        bindings = []
-        _compile_gcp_bindings(bindings, "bigquery_table", {}, "user@a.com", ["read"])
-        assert bindings == []  # no dataset → no binding
-
-    def test_gcs_no_bucket(self):
-        bindings = []
-        _compile_gcp_bindings(bindings, "gcs_file", {}, "user@a.com", ["read"])
-        assert bindings == []
 
 
 class TestAwsBindingsInternal:

@@ -170,9 +170,10 @@ class TestPolicyCompile:
         other = "group:desk@library.example.com"
         contract = _contract(_grant(conditions=OFFICE), {**_grant(), "principal": other})
         bindings, warnings = compile_policy(contract)
-        assert {b["principal"] for b in bindings} == {other}
-        (warning,) = [w for w in warnings if "has conditions" in w]
-        assert READERS in warning and "203.0.113.0" not in json.dumps(warnings)
+        assert bindings == []  # apply refuses the contract, so the other grant is not deployed
+        assert [w for w in warnings if "has conditions" in w and READERS in w]
+        assert [w for w in warnings if "none of its access is deployed" in w]
+        assert "203.0.113.0" not in json.dumps(warnings)
 
     def _shelf(self, name: str) -> Dict[str, Any]:
         location = {
