@@ -42,6 +42,10 @@
 - **An output named like a secret keeps its profiles.** For a second output called, say,
   `user_credentials`, the export dropped the whole data access profile. Its profiles are now
   named by position (`port2`), and their text names the output.
+- **An API output keeps its data access profile.** `binding.format` `http_api` is the port
+  type `API` and `grpc_api` is `gRPC`, whatever the location says; `redshift_serverless` and
+  `redshift_external_schema` are `SQL`. `binding.location.baseUrl` is written as the
+  `accessURL`. ODPS 4.2 dropped such an output before.
 - **An availability is no longer rounded up.** `99.99999999999999999%` was written as 100.
 - **ODCS `latency` and `frequency` are no longer read as FLUID promises.** `latency` is the
   delay until data is available, not the response time `qos.latencyP95` states, and

@@ -552,6 +552,31 @@ def _bound(fmt: str, location: Dict[str, Any], platform: str = "other") -> Dict[
     return contract
 
 
+@pytest.mark.parametrize(
+    ("fmt", "location", "port", "url"),
+    [
+        (
+            "http_api",
+            {"baseUrl": "https://api.example.org/v1"},
+            "API",
+            "https://api.example.org/v1",
+        ),
+        ("http_api", {}, "API", None),
+        ("grpc_api", {"endpoint": "api.example.org:443"}, "gRPC", None),
+        ("grpc_api", {"baseUrl": "https://api.example.org"}, "gRPC", "https://api.example.org"),
+        ("redshift_serverless", {"workgroup": "w", "database": "d"}, "SQL", None),
+        ("redshift_external_schema", {"schema": "s"}, "SQL", None),
+    ],
+)
+@pytest.mark.parametrize("version", ["4.1", "4.2"])
+def test_the_format_names_the_port_type(
+    fmt: str, location: Dict[str, Any], port: str, url: Any, version: str
+) -> None:
+    item = _product(_bound(fmt, location), version)["dataAccess"]["default"]
+    assert item["outputPortType"] == port
+    assert item.get("accessURL") == url
+
+
 # ── an output without a data access profile is named ──────────────────────
 
 

@@ -211,6 +211,14 @@ _TYPE_BY_KIND = {
 }
 _DEFAULT_TYPE = "dataset"
 
+# A ``binding.format`` that says how the output is read, whatever its location says.
+_PORT_TYPE_BY_FORMAT = {
+    "http_api": "API",
+    "grpc_api": "gRPC",
+    "redshift_serverless": "SQL",
+    "redshift_external_schema": "SQL",
+}
+
 _NO_BINDING = "It states no binding, so it has no data access profile."
 _NO_PORT_TYPE = "Its binding says none of file, SQL or API, so it has no data access profile."
 
@@ -1823,12 +1831,15 @@ class OdpsProvider(BaseProvider):
         return dict(location) if isinstance(location, Mapping) else {}
 
     def _output_port_type(self, binding: Mapping[str, Any], location: Any) -> Optional[str]:
-        """``outputPortType`` from the kind of location: file, SQL or API.
+        """``outputPortType``: what the format says (:data:`_PORT_TYPE_BY_FORMAT`), else the
+        kind of location: file, SQL or API.
 
-        ``None`` when the location says none of the three.
+        ``None`` when neither says one.
         """
         platform = str(binding.get("platform") or "").lower()
         fmt = str(binding.get("format") or "").lower()
+        if fmt in _PORT_TYPE_BY_FORMAT:
+            return _PORT_TYPE_BY_FORMAT[fmt]
         fields = self._location_fields(location)
         text = location.strip().lower() if isinstance(location, str) else ""
         text = text or str(fields.get("url") or "").lower()
@@ -1863,7 +1874,7 @@ class OdpsProvider(BaseProvider):
             candidates.append(location.strip())
         else:
             fields = self._location_fields(location)
-            for name in ("url", "path"):
+            for name in ("baseUrl", "url", "path"):
                 if isinstance(fields.get(name), str):
                     candidates.append(fields[name].strip())
             bucket = fields.get("bucket")
