@@ -273,6 +273,13 @@ def test_the_policy_is_asked_before_the_state_is_moved(shell, monkeypatch):
 
 
 class TestThePolicyAlone:
+    @pytest.fixture(autouse=True)
+    def _no_region_of_this_machine(self, monkeypatch):
+        """Neither its variables nor its AWS profile."""
+        monkeypatch.setattr(target_identity, "aws_profile_region", lambda env: "")
+        for name in ("AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
+            monkeypatch.delenv(name, raising=False)
+
     @pytest.mark.parametrize("key", ["deniedRegions", "allowedRegions", "jurisdiction"])
     def test_a_policy_with_a_variable_nobody_filled_in_is_refused(self, key):
         """A name that looks like a credential never is, and then meets no region."""
