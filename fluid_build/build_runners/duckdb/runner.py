@@ -12,7 +12,7 @@ Reader dispatch by ``source.kind``:
   - ``filesystem``  -> ``read_csv`` / ``read_parquet`` / ``read_json``
   - ``postgres``    -> ``ATTACH ... (TYPE postgres, READ_ONLY)``, then ``<alias>.<schema>.<table>``
   - ``mysql``       -> ``ATTACH ... (TYPE mysql, READ_ONLY)``, then ``<alias>.<database>.<table>``
-  - ``sqlite``      -> ``ATTACH ... (TYPE sqlite)``, then ``<alias>.<table>``
+  - ``sqlite``      -> ``ATTACH ... (TYPE sqlite, READ_ONLY)``, then ``<alias>.<table>``
   - ``http``        -> ``read_csv_auto('https://...')``
 
 Loads required extensions on demand (``httpfs``, ``postgres``, ``mysql``,
@@ -56,13 +56,17 @@ from fluid_build.credentials.host_db_env import ATTACH_HOST_ENV, host_credential
 from fluid_build.providers._duckdb_compat import first_row, pin_session_zone_to_utc
 from fluid_build.providers._duckdb_sandbox import (
     DuckDBAllowlist,
+    DuckDBSandboxError,
     confine_declared,
     copy_tmp_path,
     refuse_broad_root,
     secure_duckdb_connect,
     workspace_grant,
 )
-from fluid_build.providers._object_store_policy import check_object_store_location
+from fluid_build.providers._object_store_policy import (
+    ObjectStoreNotAllowedError,
+    check_object_store_location,
+)
 from fluid_build.providers._sql_safety import (
     build_libpq_dsn,
     build_mysql_dsn,
@@ -166,8 +170,6 @@ _AZURE_ACCOUNT = re.compile(r"[a-z0-9]{3,24}")
 
 def refuse_unsafe_s3_region(region: Any) -> None:
     """Refuse a region that is not a plain region name, before it reaches a secret."""
-    from fluid_build.providers._object_store_policy import ObjectStoreNotAllowedError
-
     if region is None or region == "":
         return  # none given: the secret names no region
     if isinstance(region, str) and _S3_REGION.fullmatch(region):
@@ -188,8 +190,6 @@ def _is_aws_host(host: str) -> bool:
 
 
 def _unsafe_endpoint_error(what: str, why: str, fix: str) -> Exception:
-    from fluid_build.providers._object_store_policy import ObjectStoreNotAllowedError
-
     return ObjectStoreNotAllowedError(what=what, why=why, fix=fix, doc=doc_url())
 
 
@@ -755,7 +755,7 @@ def _build_select_for_sqlite(connection: Dict[str, Any], stream: str, *, alias: 
     """Read from SQLite via the duckdb ``sqlite`` extension.
 
     Mirrors the mysql attach-then-reference pattern.
-    ``ATTACH '<path>' AS <alias> (TYPE sqlite)`` exposes the database;
+    ``ATTACH '<path>' AS <alias> (TYPE sqlite, READ_ONLY)`` exposes the database;
     we then SELECT against ``<alias>.<table>``. SQLite has no schema
     layer, so the stream is just ``<table>`` (or ``main.<table>``).
     """
@@ -1791,6 +1791,8 @@ class DuckdbRunner:
             for stream in ctx.source.streams or []:
                 check_object_store_location(stream)
         dest_uri = _binding_destination_uri(ctx)
+        if dest_uri:
+            check_object_store_location(dest_uri)
         exts = _required_extensions(ctx.source.kind, ctx.source.connection.uri)
         if dest_uri:
             # Writing to an object store needs the same extensions reading from
@@ -1805,10 +1807,15 @@ class DuckdbRunner:
                 # Don't include `exc` directly — DuckDB error messages can
                 # echo statement text containing DSN-embedded credentials.
                 LOG.warning("DuckDB extension load failed (%s): %s", ext, type(exc).__name__)
-        _apply_object_store_secret(con, ctx)
-        if dest_uri:
-            _apply_destination_secret(con, ctx, dest_uri)
-        _apply_source_secrets(con, ctx, dest_uri)
+        try:
+            _apply_object_store_secret(con, ctx)
+            if dest_uri:
+                _apply_destination_secret(con, ctx, dest_uri)
+            _apply_source_secrets(con, ctx, dest_uri)
+        except (ObjectStoreEndpointError, ObjectStoreNotAllowedError) as exc:
+            # The operator's bucket list was asked above and stops the apply. What is left is
+            # this build's own connection block, or an endpoint its secret cannot be made for.
+            raise _ObjectStoreSetupError(_refusal_text(exc)) from exc
         self._attach_external_databases(con, ctx)
 
     def _attach_external_databases(self, con: Any, ctx: RunContext) -> None:
@@ -1832,9 +1839,9 @@ class DuckdbRunner:
         grammar or the operator's policy refuses is raised as its typed error.
 
         A sqlite file is confined to :func:`_declared_roots` plus the
-        operator's ``FLUID_DUCKDB_ALLOWED_DIRS`` first, and refused with
-        ``DuckDBSandboxError`` outside them: nothing else bounds an ATTACH
-        made before the lock.
+        operator's ``FLUID_DUCKDB_ALLOWED_DIRS`` first, and refused with a
+        :class:`_SourceSetupError` outside them: nothing else bounds an ATTACH
+        made before the lock. It is attached ``READ_ONLY``, as the servers are.
         """
         kind = ctx.source.kind
         if kind in ("postgres", "mysql", "mariadb"):
@@ -1885,16 +1892,26 @@ class DuckdbRunner:
             # depending on contract author preference; we accept all three.
             path = conn.get("uri") or conn.get("path") or conn.get("database") or ""
             if not path:
-                raise ValueError("sqlite source requires connection.uri, .path, or .database")
+                raise _SourceSetupError(
+                    "sqlite source requires connection.uri, .path, or .database"
+                )
             # The attach runs before the sandbox's lock, when nothing bounds the
             # open (and through DuckDB 1.5 the sqlite scanner's own client
             # library is never bounded): this confinement is the only check on
             # it. Without it a contract could land any SQLite file on the host
             # (a browser's cookie store, another app's data). The checked
             # realpath is what is attached.
-            real = confine_declared(str(path), within=_declared_roots(ctx))
+            try:
+                real = confine_declared(str(path), within=_declared_roots(ctx))
+            except DuckDBSandboxError as exc:
+                raise _SourceSetupError(_refusal_text(exc)) from exc
             alias = _sqlite_alias_for_build(ctx.build_id)
-            con.execute(f"ATTACH {quote_ansi_string_literal(real)} AS {alias} (TYPE sqlite)")
+            # Read-write, SQLite would create a file that is not there, empty.
+            _attach_with_password_masked(
+                con,
+                f"ATTACH {quote_ansi_string_literal(real)} AS {alias} (TYPE sqlite, READ_ONLY)",
+                None,
+            )
 
 
 class _SourceAttachError(RuntimeError):
@@ -1903,6 +1920,15 @@ class _SourceAttachError(RuntimeError):
 
 class _SourceSetupError(_SourceAttachError, ValueError):
     """The source's connection block was refused before any attach was tried."""
+
+
+class _ObjectStoreSetupError(_SourceSetupError):
+    """The secret of an object store the build reads or writes was refused or not made."""
+
+
+def _refusal_text(exc: FluidUserError) -> str:
+    """A typed refusal as the one line a run record holds; its ``str`` is the ``what`` alone."""
+    return f"{exc.what.rstrip('.')}. {exc.why} Fix: {exc.fix}"
 
 
 def _attach_with_password_masked(con: Any, statement: str, password: Any) -> None:
@@ -2772,11 +2798,15 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
             allow=_run_allowlist(ctx, streams_to_run, sink_format),
             before_lock=lambda c: _prepare_landing(c, runner, ctx),
         )
+    except DuckDBSandboxError as exc:
+        # A location the build may not read or write, asked as the connection opens.
+        return _refused_run(ctx, streams_to_run, started_at, t_start, _refusal_text(exc))
     except _SourceAttachError as exc:
         # The source database is attached as the connection opens. Its connect
         # error fails the run as a stream's error does, so the run record and
         # the build's summary carry it (without the password).
-        return _refused_run(ctx, streams_to_run, started_at, t_start, f"source: {exc}")
+        where = "object store" if isinstance(exc, _ObjectStoreSetupError) else "source"
+        return _refused_run(ctx, streams_to_run, started_at, t_start, f"{where}: {exc}")
     try:
         if masker is not None:
             masker.install(con)
