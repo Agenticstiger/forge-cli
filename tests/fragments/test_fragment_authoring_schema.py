@@ -61,6 +61,11 @@ _EDITED_SINCE_V0_24_0: Dict[str, List[Tuple[str, str]]] = {
     # #752 promoted 0.7.6 to stable: its title, its description and the fluidVersion
     # description stopped calling it the preview. No validation keyword changed.
     "0.7.6": [
+        # The root example declares its file's version, so the schema accepts it.
+        (
+            '"examples": [\n    {\n      "fluidVersion": "0.7.6",',
+            '"examples": [\n    {\n      "fluidVersion": "0.5.7",',
+        ),
         (
             '"FLUID 0.7.6 — Declarative Packaging Modes"',
             '"FLUID 0.7.6 — Declarative Packaging Modes (preview)"',
@@ -75,6 +80,41 @@ _EDITED_SINCE_V0_24_0: Dict[str, List[Tuple[str, str]]] = {
             'every 0.7.3 contract validates as 0.7.4 unchanged."',
             "every 0.7.3 contract validates as 0.7.4 unchanged. '0.7.6' is the current"
             ' preview."',
+        ),
+    ],
+    "0.7.1": [
+        # The root example declares its file's version, so the schema accepts it.
+        (
+            '"examples": [\n    {\n      "fluidVersion": "0.7.1",',
+            '"examples": [\n    {\n      "fluidVersion": "0.5.7",',
+        ),
+    ],
+    "0.7.2": [
+        # The root example declares its file's version, so the schema accepts it.
+        (
+            '"examples": [\n    {\n      "fluidVersion": "0.7.2",',
+            '"examples": [\n    {\n      "fluidVersion": "0.5.7",',
+        ),
+    ],
+    "0.7.3": [
+        # The root example declares its file's version, so the schema accepts it.
+        (
+            '"examples": [\n    {\n      "fluidVersion": "0.7.3",',
+            '"examples": [\n    {\n      "fluidVersion": "0.5.7",',
+        ),
+    ],
+    "0.7.4": [
+        # The root example declares its file's version, so the schema accepts it.
+        (
+            '"examples": [\n    {\n      "fluidVersion": "0.7.4",',
+            '"examples": [\n    {\n      "fluidVersion": "0.5.7",',
+        ),
+    ],
+    "0.7.5": [
+        # The root example declares its file's version, so the schema accepts it.
+        (
+            '"examples": [\n    {\n      "fluidVersion": "0.7.5",',
+            '"examples": [\n    {\n      "fluidVersion": "0.5.7",',
         ),
     ],
 }
