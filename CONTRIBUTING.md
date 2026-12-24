@@ -47,7 +47,7 @@ All PRs to `main` must pass these checks before merge:
 | Check | What it does |
 |-------|-------------|
 | **Lint & Format** | `ruff check` + `black --check` (Python 3.12) |
-| **Test Matrix** | `pytest` on Python 3.10, 3.11, 3.12, 3.13, 3.14 (randomized order) |
+| **Test Matrix** | `pytest` on Python 3.11, 3.12, 3.13, 3.14 (randomized order) |
 | **DuckDB Integration** | Full `fluid init → validate → plan` end-to-end against the local DuckDB provider — runs on every PR including from forks (free, no secrets). See [`docs/INTEGRATION_TESTING.md`](docs/INTEGRATION_TESTING.md). |
 | **Coverage Gates** | Core 80%, staged forge modules 80%, local providers 50%, cloud providers 20% (Python 3.14) |
 | **Security Scan** | `bandit` with medium severity threshold |
@@ -222,7 +222,7 @@ The documentation site lives in a separate repo. To create a companion docs PR:
 
 ## Coding Standards
 
-- **Python 3.10+** — no walrus operators in hot paths, use `from __future__ import annotations` sparingly.
+- **Python 3.11+** — no walrus operators in hot paths, use `from __future__ import annotations` sparingly.
 - **Type hints** on all public function signatures.
 - **Logging** — use `logging.getLogger(__name__)` in production code, never bare `print()`.
 - **No bare `except:`** — always catch specific exceptions.

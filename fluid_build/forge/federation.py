@@ -1019,8 +1019,8 @@ def _allowlist_suggested_host(host: str) -> str:
     writes in brackets (RFC 3986, section 3.2.2). Anything else, such as
     userinfo inside hand-written brackets (``[user:password@host]:port``,
     which ``urlparse`` rejects), or a bracketed name that is no IPv6 address
-    (which Python 3.10's ``urlparse`` returns as the hostname and 3.11+
-    rejects), gives ``<host>``.
+    (which ``urlparse`` returns as the hostname before Python 3.11.4 and
+    rejects from then on), gives ``<host>``.
     """
     bare = host.rpartition("@")[2]
     try:

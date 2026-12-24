@@ -10,7 +10,7 @@ infrastructure, and refuses to deploy anything the contract forbids.**
 
 [![PyPI](https://img.shields.io/pypi/v/data-product-forge.svg)](https://pypi.org/project/data-product-forge/)
 [![Downloads](https://img.shields.io/pypi/dm/data-product-forge.svg)](https://pypi.org/project/data-product-forge/)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://github.com/Agenticstiger/forge-cli/blob/main/LICENSE)
 [![CI](https://github.com/Agenticstiger/forge-cli/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/Agenticstiger/forge-cli/actions/workflows/ci.yml)
 [![GitHub stars](https://img.shields.io/github/stars/Agenticstiger/forge-cli?style=social)](https://github.com/Agenticstiger/forge-cli)
@@ -33,7 +33,7 @@ different cloud, agentPolicy enforcement, the AI copilot — in the
 
 ## Install and run it
 
-Requires Python 3.10 or newer. The `[local]` extra adds the DuckDB provider, so the first run needs
+Requires Python 3.11 or newer. The `[local]` extra adds the DuckDB provider, so the first run needs
 no cloud account and no credentials.
 
 ```bash

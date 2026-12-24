@@ -48,7 +48,7 @@ LOG = logging.getLogger(__name__)
 #: Storage version 64, the one DuckDB 1.5 writes by default (its own setting
 #: reads ``v0.10.2``, which writes the same version), and which DuckDB 1.0 and
 #: later open. Database files forge-cli creates on DuckDB 2.x are written in
-#: it, so a 1.5 install (Python 3.10, or a tool pinned below 2) opens them, and
+#: it, so a 1.5 install (a tool or an environment pinned below 2) opens them, and
 #: a 2.x connection accepts the same SQL on them as 1.5 does (a VARIANT column,
 #: which needs storage v1.5.0, is refused on both).
 STORAGE_COMPATIBILITY_VERSION = "v1.0.0"

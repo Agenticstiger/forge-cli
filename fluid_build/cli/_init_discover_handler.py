@@ -10,7 +10,6 @@ stream into the current directory.
 
 from __future__ import annotations
 
-import builtins
 import json
 import logging
 import re
@@ -405,10 +404,7 @@ def _masked(text: str, uri: str, view: _UriView) -> str:
 _MAX_GROUP_WIDTH = 15
 _MAX_GROUP_DEPTH = 10
 
-# BaseExceptionGroup (PEP 654) is a builtin from Python 3.11.
-_EXCEPTION_GROUPS: Tuple[type, ...] = tuple(
-    kind for kind in (getattr(builtins, "BaseExceptionGroup", None),) if isinstance(kind, type)
-)
+_EXCEPTION_GROUPS: Tuple[type, ...] = (BaseExceptionGroup,)
 
 
 def _reason(exc: BaseException, mask: Callable[[str], str]) -> str:
@@ -1014,7 +1010,7 @@ def _value_spans(text: str, lo: int, hi: int) -> List[Tuple[int, int]]:
 
     Parameters are separated by "&". A value is everything after its parameter's
     first "=", or the whole parameter when it has none. A ";" is not a separator
-    (``urllib.parse`` has not split on it since Python 3.10): whatever follows one
+    (``urllib.parse`` does not split on it): whatever follows one
     stays inside the value it ends up in.
     """
     spans: List[Tuple[int, int]] = []

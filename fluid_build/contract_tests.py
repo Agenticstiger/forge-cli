@@ -93,7 +93,7 @@ def _require_duckdb():
     except Exception as e:
         raise LocalProviderError(
             "duckdb not installed. Install it with: pip install 'duckdb>=1.5,<3'\n"
-            "Alternatively pin a compatible Python (3.10+) and DuckDB version."
+            "Alternatively pin a compatible Python (3.11+) and DuckDB version."
         ) from e
 
 

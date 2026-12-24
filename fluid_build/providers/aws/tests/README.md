@@ -105,7 +105,7 @@ mock_glue.create_database.assert_called_once()
 
 ## Test Requirements
 
-- Python 3.7+
+- Python 3.11+
 - unittest (standard library)
 - unittest.mock (standard library)
 

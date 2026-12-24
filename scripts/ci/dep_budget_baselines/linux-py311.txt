@@ -6,7 +6,6 @@ certifi
 cffi
 click
 cryptography
-exceptiongroup
 h11
 httpcore
 httpx
@@ -20,6 +19,7 @@ jinja2
 jsonschema
 jsonschema-specifications
 keyring
+lazy-importer
 markdown-it-py
 markupsafe
 mdurl

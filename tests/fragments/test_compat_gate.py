@@ -2046,12 +2046,10 @@ class Spies(NamedTuple):
     opened: List[str]
     parsed: List[str]
     finder_calls: List[Any]
-    #: Whether patching ``io.open`` sees ``Path.read_text`` on this Python (3.10 binds it early).
-    opens_visible: bool
 
 
 @pytest.fixture
-def spies(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Spies:
+def spies(monkeypatch: pytest.MonkeyPatch) -> Spies:
     import fluid_build.util.workspace_root as workspace_root
 
     opened: List[str] = []
@@ -2079,12 +2077,7 @@ def spies(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Spies:
     monkeypatch.setattr(builtins, "open", open_spy)
     monkeypatch.setattr(loader, "_parse_file", parse_spy)
     monkeypatch.setattr(workspace_root, "find_workspace_root", find_spy)
-    canary = tmp_path / "io-spy-canary.txt"
-    canary.write_text("x", encoding="utf-8")
-    canary.read_text(encoding="utf-8")
-    visible = any(Path(p).name == canary.name for p in opened)
-    opened.clear()
-    return Spies(opened, parsed, finder_calls, visible)
+    return Spies(opened, parsed, finder_calls)
 
 
 def _no_ref_project(tmp_path: Path) -> Path:
@@ -2126,10 +2119,9 @@ def test_m16_a_contract_without_refs_reads_and_parses_only_its_own_files_once(
         expected
     ), "each file is parsed once, and none is the workspace's"
     assert spies.finder_calls == [], "the workspace file was looked for"
-    if spies.opens_visible:
-        read = [Path(p).name for p in spies.opened if str(p).startswith(str(path.parent.parent))]
-        assert sorted(read) == sorted(expected), "only the contract (and its overlay) is read"
-        assert "fluid.workspace.yaml" not in read
+    read = [Path(p).name for p in spies.opened if str(p).startswith(str(path.parent.parent))]
+    assert sorted(read) == sorted(expected), "only the contract (and its overlay) is read"
+    assert "fluid.workspace.yaml" not in read
 
 
 def test_m16_compile_contract_parses_a_contract_without_refs_once(

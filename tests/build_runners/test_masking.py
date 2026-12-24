@@ -15,13 +15,9 @@ import base64
 import hashlib
 import re
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any, Dict, List
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
-    import tomli as tomllib
 
 import pytest
 from packaging.requirements import Requirement

@@ -2439,9 +2439,8 @@ def _apply_incremental_filter(
 
 #: A trailing UTC offset on a timestamp DuckDB rendered as text: ``Z``, or a
 #: sign and 2-4 digits with an optional colon (``+00``, ``-0400``, ``-04:00``).
-#: Matched explicitly rather than left to :meth:`datetime.fromisoformat`, whose
-#: tolerance for ``Z`` and a two-digit offset depends on the Python version and
-#: this package supports 3.10 upward.
+#: Matched explicitly rather than left to :meth:`datetime.fromisoformat`, so that
+#: the split does not depend on which spellings it accepts.
 _CURSOR_OFFSET_RE = re.compile(r"(?P<head>.*?)(?P<off>Z|[+-]\d{2}:?(?:\d{2})?)$")
 
 

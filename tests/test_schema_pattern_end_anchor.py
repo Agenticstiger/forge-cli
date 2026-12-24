@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from re import _parser as sre_parse
 from re import sub
 from typing import Any, Dict, Iterator, List
 
@@ -23,11 +24,6 @@ import yaml
 
 import fluid_build
 from fluid_build.schema_manager import FluidSchemaManager, _end_anchored, schema_validator
-
-try:  # Python 3.11+
-    from re import _parser as sre_parse
-except ImportError:  # Python 3.10
-    import sre_parse  # type: ignore[no-redef]
 
 pytestmark = [pytest.mark.unit]
 

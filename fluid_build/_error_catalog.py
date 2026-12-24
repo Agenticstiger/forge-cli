@@ -635,7 +635,7 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         [
             "Unpacking a release needs the extraction filter of PEP 706 in the standard "
             + "library's tarfile, and there is no fallback",
-            "Run fluid on Python 3.10.12, 3.11.4, 3.12 or later",
+            "Run fluid on Python 3.11.4, 3.12 or later",
         ],
         None,
     ),

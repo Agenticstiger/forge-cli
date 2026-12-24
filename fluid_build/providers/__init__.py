@@ -982,11 +982,11 @@ def _is_first_party(ep: Any) -> bool:
 
 
 def _entry_points_for_group(group: str) -> List[Any]:
-    # Python >=3.12 returns SelectableGroups; 3.10-3.11 returns dict
+    # Python 3.11 returns SelectableGroups, a dict; 3.12 and later return EntryPoints
     all_eps = importlib.metadata.entry_points()
     if isinstance(all_eps, dict):
         return list(all_eps.get(group, []))
-    # SelectableGroups (3.12+) or importlib_metadata backport
+    # EntryPoints (3.12+), or the importlib_metadata backport
     return list(
         all_eps.select(group=group) if hasattr(all_eps, "select") else all_eps.get(group, [])
     )

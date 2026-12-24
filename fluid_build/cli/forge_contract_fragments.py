@@ -323,8 +323,7 @@ def _dot_steps(path: str) -> int:
     nothing once it is rebased.
 
     Scanned, not matched: the pattern ``(?:\\./+)+`` is linear in time but
-    keeps state for every step it takes (2.5 million steps held 330 MB), and
-    Python 3.10 has no possessive quantifier to drop it. The run of ``.`` and
+    keeps state for every step it takes (2.5 million steps held 330 MB). The run of ``.`` and
     ``/`` the path starts with ends, as the steps do, before a ``..`` (a climb,
     kept) or before a last ``.`` (a name that starts with one, or ``.``).
     """

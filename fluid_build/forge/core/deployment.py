@@ -299,16 +299,16 @@ class ProjectDeployer:
         has_dbt = (self.project_path / "dbt_project.yml").exists()
 
         if has_dbt:
-            base_image = "python:3.10-slim"
+            base_image = "python:3.12-slim"
             install_cmd = "pip install 'dbt-core<2' 'dbt-bigquery<2'"
         elif has_requirements:
-            base_image = "python:3.10-slim"
+            base_image = "python:3.12-slim"
             install_cmd = "pip install -r requirements.txt"
         elif has_package_json:
             base_image = "node:16-alpine"
             install_cmd = "npm install"
         else:
-            base_image = "python:3.10-slim"
+            base_image = "python:3.12-slim"
             install_cmd = "# No dependencies found"
 
         return f"""
@@ -510,7 +510,7 @@ jobs:
     - name: Set up Python
       uses: actions/setup-python@v4
       with:
-        python-version: '3.10'
+        python-version: '3.12'
     
     - name: Install dependencies
       run: |
@@ -583,7 +583,7 @@ before_script:
 
 test:
   stage: test
-  image: python:3.10
+  image: python:3.12
   script:
     - pip install -r requirements.txt
     - python -m pytest tests/
@@ -637,7 +637,7 @@ stages:
     steps:
     - task: UsePythonVersion@0
       inputs:
-        versionSpec: '3.10'
+        versionSpec: '3.12'
     
     - script: |
         python -m pip install --upgrade pip

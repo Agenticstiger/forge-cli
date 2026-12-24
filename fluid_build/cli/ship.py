@@ -1715,9 +1715,8 @@ def _stage_bootstrap(module: str) -> str:
     first, so a module in the checkout (a ``yaml.py``, a ``fluid_build/``)
     would run inside every stage, before ``main()``, with the operator's
     environment. ``-c`` puts it first too, as ``''``, so the entry goes before
-    any import: ``sys`` is built in, and ``runpy`` (a file on 3.10) and what it
-    loads (``types``, ``warnings``, ``importlib`` on 3.11 and later) come after.
-    ``-P`` would do the same, but only from Python 3.11.
+    any import: ``sys`` is built in, and ``runpy`` and what it loads (``types``,
+    ``warnings``, ``importlib``) come after. ``-P`` would do the same.
     """
     return (
         "import sys; sys.path[:1] == [''] and sys.path.pop(0); "

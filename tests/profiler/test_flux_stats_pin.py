@@ -39,7 +39,7 @@ def test_the_constant_matches_the_profile_extra():
 def test_the_requirement_is_a_range_of_released_versions():
     requirement = Requirement(_stats.FLUX_STATS_REQUIREMENT)
     assert requirement.url is None  # PyPI refuses a URL in Requires-Dist
-    assert requirement.marker is None  # flux-stats supports Python 3.10, the floor here
+    assert requirement.marker is None  # flux-stats supports every Python this package does
     assert requirement.specifier.contains("0.16.0")
     assert not requirement.specifier.contains("0.15.0")  # no format 1-7-0 or request 1-5-0
     assert not requirement.specifier.contains("0.14.0")  # no format 1-6-0 or request 1-4-0

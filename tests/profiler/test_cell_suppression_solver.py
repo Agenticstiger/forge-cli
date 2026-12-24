@@ -105,8 +105,7 @@ def _milp(
     """``milp``'s answer as the audit reads one: a status scipy reports as 4 ("unbounded or
     infeasible") is told apart by a program with no objective.
 
-    An answer of no table is asked again without presolve: the HiGHS that SciPy 1.15 ships (the
-    last SciPy for Python 3.10) reads some programs that hold a table as holding none when it
+    An answer of no table is asked again without presolve: the HiGHS that SciPy 1.15 ships reads some programs that hold a table as holding none when it
     presolves them, and a table found the second time settles it."""
     result = scipy_optimize.milp(
         np.array(weights),

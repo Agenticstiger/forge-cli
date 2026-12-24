@@ -31,7 +31,7 @@ if %ERRORLEVEL% neq 0 (
 REM Check if Python is available
 python --version >nul 2>&1
 if %ERRORLEVEL% neq 0 (
-    echo ❌ Error: Python not found. Please install Python 3.8+ from https://python.org
+    echo ❌ Error: Python not found. Please install Python 3.11+ from https://python.org
     pause
     exit /b 1
 )

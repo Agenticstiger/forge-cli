@@ -47,7 +47,7 @@ _REQUIRES = [
     "botocore>=1.34; extra == 'aws'",
     "google-cloud-bigquery>=3.20; extra == 'gcp'",
     "google-auth>=2.29; extra == 'gcp'",
-    "dbt-bigquery<2,>=1.7; python_version >= '3.10' and extra == 'gcp'",
+    "dbt-bigquery<2,>=1.7; extra == 'gcp'",
     "duckdb>=1.5.0; extra == 'local'",
 ]
 

@@ -76,8 +76,7 @@ def require_data_filter() -> None:
     if not hasattr(tarfile, "data_filter"):
         raise PythonTooOld(
             "this Python's tarfile has no extraction filter (PEP 706), and fluid apply of a "
-            "release unpacks nothing without it. Run it on Python 3.10.12, 3.11.4, 3.12 or "
-            "later"
+            "release unpacks nothing without it. Run it on Python 3.11.4, 3.12 or later"
         )
 
 

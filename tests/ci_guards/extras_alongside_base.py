@@ -13,13 +13,9 @@ This module only parses; ``tests/test_ci_extras_alongside_base.py`` asserts.
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 from typing import Dict, List, Set
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
-    import tomli as tomllib  # type: ignore[no-redef]
 
 PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
 

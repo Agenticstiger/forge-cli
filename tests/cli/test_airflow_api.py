@@ -374,7 +374,7 @@ def test_no_bundles_endpoint_is_none(major: int, endpoint: bool):
         ("2026-11-21T22:20:59.123456789+01:00", datetime(2026, 11, 21, 21, 20, 59, 123456)),
     ],
 )
-def test_airflow_timestamps_parse_on_python_3_10(text: str, expected: datetime):
+def test_airflow_timestamps_parse(text: str, expected: datetime):
     assert af.parse_timestamp(text) == expected.replace(tzinfo=timezone.utc)
 
 

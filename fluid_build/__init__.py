@@ -45,31 +45,22 @@ except PackageNotFoundError:
         if git_version:
             return git_version
 
-        # Imported here, not at module scope: on Python 3.10 the TOML reader is the tomli
-        # backport, a third party, and ``import fluid_build.fluid_sql`` loads the standard
-        # library only.
-        try:
-            import tomllib
-        except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
-            try:
-                import tomli as tomllib  # type: ignore[no-redef]
-            except ModuleNotFoundError:  # pragma: no cover - optional fallback
-                tomllib = None  # type: ignore[assignment]
+        # Imported here, not at module scope: only this fallback reads TOML.
+        import tomllib
 
-        if tomllib is not None:
-            pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
-            try:
-                data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-                fallback = (
-                    ((data.get("tool") or {}).get("setuptools_scm") or {}).get("fallback_version")
-                ) or "0.0.0+source"
-                if fallback != "0.0.0+unknown":
-                    return str(fallback)
-            except Exception:  # noqa: BLE001 — pyproject.toml is optional in
-                # editable / wheel-stripped checkouts; any read or parse error
-                # here just means we fall back to the conservative
-                # ``0.0.0+source`` version sentinel below.  Nothing to log.
-                pass
+        pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
+        try:
+            data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+            fallback = (
+                ((data.get("tool") or {}).get("setuptools_scm") or {}).get("fallback_version")
+            ) or "0.0.0+source"
+            if fallback != "0.0.0+unknown":
+                return str(fallback)
+        except Exception:  # noqa: BLE001 — pyproject.toml is optional in
+            # editable / wheel-stripped checkouts; any read or parse error
+            # here just means we fall back to the conservative
+            # ``0.0.0+source`` version sentinel below.  Nothing to log.
+            pass
         return "0.0.0+source"
 
     # Editable / source checkout before the package is installed.

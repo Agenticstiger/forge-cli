@@ -16,7 +16,7 @@ name-shape rule.
 Vendored because importing litellm takes seconds and dotenv hydration runs on
 every command. Generated from the litellm 1.83.14, 1.97.0, 1.105.0, 1.106.0,
 1.108.0, 1.109.0, 1.110.0, 1.112.0, 1.113.0, 1.114.0 and 1.115.0 wheels (FLUID's floor,
-the last release Python 3.10 can import, and the newest), as the union of:
+the newest, and releases between them), as the union of:
 
 * ``<PROVIDER>_API_BASE`` for every ``litellm.provider_list`` entry (``-``
   read as ``_``);

@@ -731,8 +731,8 @@ class TestAllowlistEntryWithAPort:
             (f"REGISTRY_TOKEN@[u:{_MARK}@fd00::5]:8443", None),
             (f"REGISTRY_TOKEN@[{_MARK}@fd00::5]:8443", None),
             (f"REGISTRY_TOKEN@[{_MARK}@registry.example]:8443", None),
-            # brackets around no IPv6 address (Python 3.10's urlparse returns
-            # their content as the hostname; 3.11+ raises ValueError)
+            # brackets around no IPv6 address (urlparse returns their content as
+            # the hostname before Python 3.11.4 and raises ValueError from then on)
             (f"REGISTRY_TOKEN@[u:{_MARK}]:8443", None),
             (f"REGISTRY_TOKEN@deploy:{_MARK}@[nothex]:8443", None),
         ],

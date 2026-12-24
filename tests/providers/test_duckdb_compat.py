@@ -4,8 +4,8 @@
 """One engine on DuckDB 1.5.x and 2.x: ``providers/_duckdb_compat.py``.
 
 Each test runs on whichever DuckDB is installed and states what must hold on
-both. CI runs the suite on 1.5.x (Python 3.10, which DuckDB 2.0 does not
-support) and on 2.x (every newer Python). What 2.0 changed is in the module's
+both. CI runs these on 1.5.x in the ``duckdb-floor`` job and on 2.x in every
+test job. What 2.0 changed is in the module's
 docstring; the cases here are the ones that broke forge-cli's own code.
 """
 
@@ -485,7 +485,7 @@ def test_storage_compat_config_pins_only_from_duckdb_2():
 
 
 def test_a_database_file_the_engine_creates_is_readable_by_duckdb_1_5(tmp_path):
-    """A 2.x install must not write files a 1.5 one (Python 3.10, or a tool still
+    """A 2.x install must not write files a 1.5 one (a tool or an environment still
     pinned below 2) cannot open: 1.5.6 reads storage versions 64 to 68 only."""
     db = tmp_path / "new.duckdb"
     con = secure_duckdb_connect(db, allow=DuckDBAllowlist.none())

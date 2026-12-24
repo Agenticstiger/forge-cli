@@ -216,13 +216,12 @@ def refuse_s3_glob(location: Optional[str]) -> None:
     raise ObjectStoreNotAllowedError(
         what=f"the location {shown_location(location)!r} names objects with a glob",
         why=(
-            "S3 globs need DuckDB 2.x (Python 3.11 or newer) with this forge version. "
+            "S3 globs need DuckDB 2.x with this forge version. "
             "This DuckDB reads * as part of a key."
         ),
         fix=(
-            "On Python 3.11 or newer, upgrade DuckDB to 2.x. On Python 3.10, which stays on "
-            "DuckDB 1.5.x, name each object, or bind an upstream prefix in consumes[] or a "
-            "partitioned table: forge lists those itself."
+            "Upgrade DuckDB to 2.x. To stay on DuckDB 1.5.x, name each object, or bind an "
+            "upstream prefix in consumes[] or a partitioned table: forge lists those itself."
         ),
         doc=doc_url(),
     )

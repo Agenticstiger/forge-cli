@@ -122,8 +122,7 @@ def _keyring_holds(monkeypatch: pytest.MonkeyPatch, provider: Optional[str]) -> 
 def _litellm_reply_model_error() -> Optional[str]:
     """Why this litellm cannot build its reply model, or None when it can.
 
-    litellm builds a ``Message`` for every completion. The last litellm that
-    installs on Python 3.10 (1.97) leaves that pydantic model not fully
+    litellm builds a ``Message`` for every completion. litellm 1.97 leaves that pydantic model not fully
     defined under pydantic 2.14, so every ``litellm.completion`` raises
     APIConnectionError before it sends a request. Probed once per process.
     """

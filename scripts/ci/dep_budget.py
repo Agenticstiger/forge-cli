@@ -35,10 +35,10 @@ ROOT = Path(__file__).resolve().parents[2]
 BASELINES = Path(__file__).resolve().parent / "dep_budget_baselines"
 
 # name -> (uv --python-platform, --python-version, ceiling). Measured with
-# uv 0.11.23 on 2026-11-04.
+# uv 0.11.23 on 2026-11-04; linux-py311 with the same version on 2026-12-24.
 TARGETS: dict[str, tuple[str, str, int]] = {
     "linux-py312": ("linux", "3.12", 41),
-    "linux-py310": ("linux", "3.10", 45),
+    "linux-py311": ("linux", "3.11", 45),
     "windows-py312": ("windows", "3.12", 40),
 }
 
