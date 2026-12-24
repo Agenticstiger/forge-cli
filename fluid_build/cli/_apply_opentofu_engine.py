@@ -88,7 +88,9 @@ from fluid_build.iac.unfilled_names import refuse_unfilled_names
 from fluid_build.observability.secret_redactor import redact_secret_text
 
 from . import _apply_column_comments as _column_comments
+from . import _apply_dropped_projection as _dropped_projection
 from . import _apply_kept_parameters as _kept_parameters
+from . import _apply_maintained_tables as _maintained
 from . import _apply_policy_removal as policy_removal
 from . import _apply_same_objects as _same_objects
 from . import _apply_state_owner as _state_owner
@@ -283,6 +285,16 @@ def _apply_via_opentofu(
             eng, logger, held, adoption, plan, changes, shown
         )
         _same_objects.say_moves(runner.planned_moves(plan))
+        _maintained.say_forgotten(
+            eng.plugin, eng.contract, eng.actions, runner.planned_forgets(plan)
+        )
+        _maintained.check_owner(
+            eng.plugin,
+            eng.contract,
+            _plan_reader(eng, shown),
+            _table_adoption.asked(args),
+            logger,
+        )
         _record_planned(eng, changes, dry_run)
         destroyed, updated = _review_plan(
             eng,
@@ -367,15 +379,20 @@ def _plan_holding_tables(
     in that table's ``ignore_changes``: checked to leave the first with no change at all
     (``_apply_table_hold``), and to remove none of the second (``_apply_kept_parameters``).
     A live object the plan destroys at one address and declares at another is moved or
-    forgotten in the same second plan (``_apply_same_objects``).
+    forgotten in the same second plan (``_apply_same_objects``), and a projection forge
+    wrote for dropped partition keys is removed by it (``_apply_dropped_projection``).
     ``shown`` is the plan the run goes on with as ``tofu show -json`` prints it
     (:func:`_shown_for_review`)."""
     kept = _kept_parameters.kept(eng.plugin, _read(shown))
     if _same_objects.may_find(eng.plugin, runner.planned_removals(plan)):
         _same_objects.readable(_read(shown))
     pairs = _same_objects.found(eng.plugin, _read(shown))
+    _dropped_projection.readable(eng.plugin, runner.planned_removals(plan), _read(shown))
+    dropped = _dropped_projection.found(eng.plugin, eng.module_path, _read(shown))
     ignores = _table_hold.hold_still(eng.module_path, {**kept, **held})
-    if not _same_objects.follow(eng.module_path, pairs) and not ignores:
+    removing = _dropped_projection.follow(eng.module_path, dropped)
+    if not _same_objects.follow(eng.module_path, pairs) and not ignores and not removing:
+        _dropped_projection.say(logger, dropped)
         return plan, changes, shown
     again = runner.tofu_plan(eng.workdir, out_file=_WORKDIR_PLAN, env=eng.env)
     if not again.ok:
@@ -384,6 +401,7 @@ def _plan_holding_tables(
     left = ["live Iceberg tables left as they are"] if held else []
     left += ["table parameters the contract does not write kept"] if kept else []
     left += ["live objects with a new address kept"] if pairs else []
+    left += ["the projection of dropped partition keys removed"] if removing else []
     cprint(
         f"  tofu plan: +{changes['add']} ~{changes['change']} -{changes['remove']} "
         f"(again: {' and '.join(left)})"
@@ -394,7 +412,9 @@ def _plan_holding_tables(
         _kept_parameters.check_kept(eng.plugin, shown)
     if pairs:
         _same_objects.check(eng.plugin, shown)
+    _dropped_projection.check(shown, dropped)
     _table_hold.say_held(logger, held)
+    _dropped_projection.say(logger, dropped)
     _kept_parameters.say_kept(logger, kept)
     _same_objects.say(logger, pairs)
     return again, changes, shown
@@ -402,6 +422,17 @@ def _plan_holding_tables(
 
 #: A plan no review has read back yet (``None`` is one ``tofu show -json`` could not read).
 _UNREAD: Any = object()
+
+
+def _plan_reader(eng: _Engine, shown: Any) -> Callable[[], Any]:
+    """The saved plan as ``tofu show -json`` prints it, read when first asked for."""
+
+    def read() -> Any:
+        if shown is not _UNREAD:
+            return shown
+        return runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
+
+    return read
 
 
 def _shown_for_review(
@@ -415,13 +446,15 @@ def _shown_for_review(
     """The saved plan as ``tofu show -json`` prints it, read once for the reviews that need
     it: the tables to adopt, an in-place update the plugin may hold
     (``_apply_table_hold.may_hold``), a removal whose live object another address may declare
-    (``_apply_same_objects.may_find``), and removals from a state two contracts can share.
+    (``_apply_same_objects.may_find``), removals from a state two contracts can share, and one
+    that may drop a table's partition keys (``_apply_dropped_projection.may_find``).
     ``shown`` as it is when a review read it already, and :data:`_UNREAD` when none needs it."""
     needed = (
         tables
         or _table_hold.may_hold(eng.plugin, changes)
         or _same_objects.may_find(eng.plugin, removals)
         or _state_owner.may_remove(eng.target, changes)
+        or _dropped_projection.may_find(eng.plugin, removals)
     )
     if shown is not _UNREAD or not needed:
         return shown
@@ -1122,6 +1155,10 @@ def _plan_with_opentofu(
     )
     plan, changes, shown = _plan_holding_tables(eng, logger, held, adoption, plan, changes, shown)
     _same_objects.say_moves(runner.planned_moves(plan))
+    _maintained.say_forgotten(eng.plugin, eng.contract, eng.actions, runner.planned_forgets(plan))
+    governed = _maintained.check_owner(
+        eng.plugin, eng.contract, _plan_reader(eng, shown), _table_adoption.asked(args), logger
+    )
     _, updated = _review_plan(
         eng, args, logger, changes, runner.planned_removals(plan), enforce=False, shown=shown
     )
@@ -1170,6 +1207,8 @@ def _plan_with_opentofu(
             if adoption.reviews
             else {}
         ),
+        # And the tables of another owner it governs.
+        **({"governedTables": sorted(governed)} if governed else {}),
         # Under planDigest too: the live Iceberg tables it updates in place, as asked.
         **_table_hold.record_field(updated),
         "target": target,
@@ -1580,6 +1619,23 @@ def _apply_bound_plan(
     if _same_objects.may_find(eng.plugin, removals):
         _same_objects.check(eng.plugin, shown)
     _same_objects.say_moves(_same_objects.moves_in(shown))
+    _maintained.say_forgotten(
+        eng.plugin, eng.contract, eng.actions, runner.saved_plan_forgets(shown)
+    )
+    bound_tables = record.get("governedTables")
+    _maintained.check_owner(
+        eng.plugin,
+        eng.contract,
+        lambda: shown,
+        _table_adoption.asked(args),
+        logger,
+        # Unbound under --no-verify-plan-binding: the apply's own flag decides then.
+        recorded=(
+            None
+            if getattr(args, "no_verify_plan_binding", False)
+            else (bound_tables if isinstance(bound_tables, list) else [])
+        ),
+    )
     destroyed, updated = _review_plan(
         eng, args, logger, changes, removals, shown=shown, recorded=recorded
     )
@@ -4106,6 +4162,11 @@ def _guard_packaging_transitions(
             ]
         except Exception as exc:  # pragma: no cover - defensive; guard must not crash apply
             logger.debug("opentofu: import-candidate probe failed: %s", exc)
+    # A lookup the plugin makes for a table it only maintains is no sign of ownership.
+    known: Tuple[str, ...] = ()
+    without_lookups = getattr(plugin, "without_lookups", None)
+    if callable(without_lookups):
+        state, known = without_lookups(contract, state, import_candidates)
     try:
         adoptions = guard_ownership_transitions(
             contract,
@@ -4113,6 +4174,7 @@ def _guard_packaging_transitions(
             workdir=workdir,
             adopt_shared_container=bool(getattr(args, "adopt_shared_container", False)),
             import_candidates=import_candidates,
+            known_container_types=known,
             logger=logger,
         )
     except PackagingTransitionError as exc:

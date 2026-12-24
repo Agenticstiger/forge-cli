@@ -795,6 +795,20 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "maintained_table_not_owned": (
+        [
+            "Nothing was applied: the table and its access are as they were",
+            "To govern a table of another owner, re-run with --adopt-tables",
+        ],
+        None,
+    ),
+    "table_projection_not_removed": (
+        [
+            "Nothing was applied: the table and its parameters are as they were",
+            "Re-run the command: its plan is made again from the table as it is then",
+        ],
+        None,
+    ),
     "same_object_destroyed": (
         [
             "Nothing was applied: the live access grants, tags and filters are as they were",

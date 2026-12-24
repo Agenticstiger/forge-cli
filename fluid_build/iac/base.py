@@ -97,6 +97,23 @@ class IacProviderPlugin(Protocol):
       keep them, ``drift`` their names. Every command that plans makes the plan again with
       those entries (``cli/_apply_kept_parameters.py``), and refuses one that still
       removes any.
+    * ``dropped_projections(plan, declared)``: ``{address: TableHold}`` for each table
+      whose partition keys the saved plan drops while a live partition projection stays;
+      ``attributes`` are the ``ignore_changes`` entries that replace ``parameters`` so that
+      the plan made again removes only the projection (``drift`` names it), empty where the
+      projection is someone else's and stays (``cli/_apply_dropped_projection.py``).
+    * ``unowned_table_writes(contract, read_plan)``: for each table the module only looks up
+      that is not this product's and that the saved plan would start or change to govern, its
+      name (``table``), the product its marker names (``owner``) and the addresses written
+      (``writes``). Any stops a run without ``--adopt-tables``
+      (``cli/_apply_maintained_tables.py``). ``read_plan()`` returns ``tofu show -json`` of
+      the plan, ``None`` when it cannot be read, which the hook refuses.
+    * ``without_lookups(contract, state, candidates)``: the addresses of ``state`` without the
+      ``data.`` ones that exist only to look up what the module does not manage, and the
+      container types such a state says nothing of, for the packaging ownership guard.
+      ``candidates`` are the addresses :meth:`discover_imports` offers.
+    * ``says_forgotten``: ``True`` to have every run that plans name the addresses its plan
+      takes out of the state for the plugin's ``emit_removed``.
     * ``same_objects(plan)`` and ``same_object_types``: what must become of each resource of
       those types that the state holds at an address the module does not declare
       (:class:`~fluid_build.iac.same_objects.SameObjects`), so that none is destroyed while

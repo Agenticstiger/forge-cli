@@ -39,7 +39,7 @@ ROLE = "arn:aws:iam::123456789012:role/orders-maint"
 APP = "app0000000001"
 PRODUCT = "commerce.orders-stream"
 BUCKET = "commerce-lake"
-BUCKET_REF = "${aws_s3_bucket.commerce_orders_stream_commerce_lake.id}"
+BUCKET_REF = "${data.aws_s3_bucket.commerce_orders_stream_commerce_lake.id}"
 RUNNER_KEY = "commerce_orders_stream_maintain_order_lines_spark_runner"
 CONFIG_KEY = "commerce_orders_stream_maintain_order_lines_spark_maintain_order_lines"
 CALLER = "commerce_orders_stream_spark_caller"
@@ -204,13 +204,8 @@ def test_no_log_group_role_or_application_is_emitted(unwritten) -> None:
     assert "aws_iam_role" not in resources
     assert "aws_iam_role_policy" not in resources
     assert not any("emrserverless" in k or "emr" in k.split("_")[1:2] for k in resources)
-    assert set(resources) == {
-        "aws_glue_catalog_database",
-        "aws_glue_catalog_table",
-        "aws_iam_policy",
-        "aws_s3_bucket",
-        "aws_s3_object",
-    }
+    # nor the table, its database and its bucket: its team's, looked up
+    assert set(resources) == {"aws_iam_policy", "aws_s3_object"}
     assert "aws_iam_role" not in data
 
 

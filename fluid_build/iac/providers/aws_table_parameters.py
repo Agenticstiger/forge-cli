@@ -68,22 +68,25 @@ _PLAIN_KEY_CHARACTER_RE = re.compile(r"[A-Za-z0-9_.:/-]", re.ASCII)
 _VALUES_SHOWN = 10
 
 
-def parameter_reference(key: str) -> str:
-    r"""``parameters["<key>"]`` for ``ignore_changes``, whatever ``key`` holds.
+def quoted(text: str) -> str:
+    r"""``text`` as the inside of a quoted string of an OpenTofu expression.
 
-    The key is contract text (a column name in ``forge.pii.<column>``) or is read from the
-    live table, and OpenTofu parses each ``ignore_changes`` entry as an expression. Every
-    character outside a plain set is written as its ``\u`` escape, which OpenTofu decodes
-    once it has read the string, so none can end the string or open a template."""
-    spelled = "".join(
+    Every character outside a plain set is written as its ``\u`` escape, which OpenTofu
+    decodes once it has read the string, so none can end the string or open a template."""
+    return "".join(
         (
             char
             if _PLAIN_KEY_CHARACTER_RE.fullmatch(char)
             else (f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}")
         )
-        for char in key
+        for char in text
     )
-    return f'parameters["{spelled}"]'
+
+
+def parameter_reference(key: str) -> str:
+    """``parameters["<key>"]`` for ``ignore_changes``, whatever ``key`` holds: contract text
+    (a column name in ``forge.pii.<column>``) or a key read from the live table."""
+    return f'parameters["{quoted(key)}"]'
 
 
 def ignored_parameters(written: Iterable[str]) -> List[str]:
@@ -91,14 +94,6 @@ def ignored_parameters(written: Iterable[str]) -> List[str]:
     writes (``written``) and each one AWS sets, by key, but never the projection's."""
     keys = {key for key in written if not key.startswith(PROJECTION_PREFIX)}
     return [parameter_reference(key) for key in sorted(keys.union(AWS_SET_PARAMETERS))]
-
-
-def _updates(plan: Mapping[str, Any]) -> Iterable[Tuple[str, str, Dict[str, Any], Dict[str, Any]]]:
-    """``(address, database.table, parameters before, after)`` for each Glue table the plan
-    updates in place."""
-    for address, table, before, after in glue_table_updates(plan):
-        if isinstance(before, Mapping) and isinstance(after, Mapping):
-            yield address, table, before.get("parameters") or {}, after.get("parameters") or {}
 
 
 def unwritten_parameters(plan: Mapping[str, Any]) -> Dict[str, TableHold]:
@@ -172,6 +167,45 @@ def _recorded_projection(plan: Mapping[str, Any], address: str) -> Mapping[str, 
     return {}
 
 
+# ── dropped partition keys ───────────────────────────────────────────────
+
+
+def dropped_projections(
+    plan: Mapping[str, Any], declared: Mapping[str, Mapping[str, Any]]
+) -> Dict[str, TableHold]:
+    """``{address: hold}`` for each Glue table whose partition keys the plan drops in place and
+    that still has a live projection. The unpartitioned module ignores the whole ``parameters``
+    map, which would keep it.
+
+    Where the layout trigger in the plan's state shows that forge wrote the projection
+    (:func:`_someone_elses_projection`), the hold's ``attributes`` are the ``ignore_changes``
+    entries of every live and every ``declared`` parameter but the projection's, so a plan made
+    with them removes only those, and ``drift`` names them. Where no trigger shows it,
+    ``attributes`` is empty and it stays: without partition keys Athena ignores it."""
+    found: Dict[str, TableHold] = {}
+    for address, table, before, after in glue_table_updates(plan):
+        if not isinstance(before, Mapping) or not _keys_dropped(before, after):
+            continue
+        parameters = before.get("parameters") or {}
+        names = sorted(key for key in parameters if key.startswith(PROJECTION_PREFIX))
+        if not names:
+            continue
+        attributes: Tuple[str, ...] = ()
+        if not _someone_elses_projection(plan, address, before, {}):
+            written = (declared.get(address) or {}).get("parameters") or {}
+            # The module's text escapes the two template openers of OpenTofu.
+            kept = {key.replace("$" * 2 + "{", "${").replace("%%{", "%{") for key in written}
+            kept.update(parameters)
+            attributes = tuple(parameter_reference(key) for key in sorted(kept.difference(names)))
+        found[address] = TableHold(table=table, attributes=attributes, drift=tuple(names))
+    return found
+
+
+def _keys_dropped(before: Mapping[str, Any], after: Any) -> bool:
+    """Does the table have partition keys, and the planned one none?"""
+    return bool(plan_partition_keys(before)) and not plan_partition_keys(after)
+
+
 # ── the data-loss gate ───────────────────────────────────────────────────
 
 
@@ -182,9 +216,13 @@ def projection_changes(plan: Mapping[str, Any]) -> List[str]:
     change passes only when every partition projected before is projected after: more
     ``enum`` values, or an ``integer`` range that holds the old one. Any other difference
     is a line, an order of the ``enum`` values aside. Turning projection on is one too:
-    Athena then ignores the partitions registered in Glue."""
+    Athena then ignores the partitions registered in Glue. A table that loses every partition
+    key has no projection to speak of: the key change is the gate's line."""
     lines: List[str] = []
-    for _address, table, before, after in _updates(plan):
+    for _address, table, was, now in glue_table_updates(plan):
+        if not (isinstance(was, Mapping) and isinstance(now, Mapping)) or _keys_dropped(was, now):
+            continue
+        before, after = was.get("parameters") or {}, now.get("parameters") or {}
         lines.extend(f"Glue table {excerpt(table)}: {what}" for what in _narrowed(before, after))
     return lines
 

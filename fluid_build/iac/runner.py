@@ -905,6 +905,25 @@ def planned_removals(result: TofuResult) -> List[Tuple[str, str]]:
     ]
 
 
+def planned_forgets(result: TofuResult) -> List[str]:
+    """The addresses a ``tofu plan -json`` run takes out of the state without destroying
+    anything, from its ``planned_change`` events."""
+    return [
+        str(resource.get("addr") or "")
+        for action, resource in _resource_events(result, "planned_change", "change")
+        if action in ("remove", "forget")
+    ]
+
+
+def saved_plan_forgets(shown: Mapping[str, Any]) -> List[str]:
+    """:func:`planned_forgets` for a plan read back with ``tofu show -json``."""
+    return [
+        str(change.get("address") or "")
+        for change, actions in _managed_changes(shown)
+        if "forget" in actions
+    ]
+
+
 def planned_moves(result: TofuResult) -> List[Tuple[str, str]]:
     """The ``(old, new)`` addresses of what a ``tofu plan -json`` run moves in the state, from
     the ``previous_resource`` of its ``planned_change`` events. The ``change_summary`` event
