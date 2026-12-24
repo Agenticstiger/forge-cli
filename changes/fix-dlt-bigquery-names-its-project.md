@@ -10,8 +10,9 @@
   variables that OpenTofu reads, in its order (`GOOGLE_PROJECT`, `GOOGLE_CLOUD_PROJECT`,
   `GCLOUD_PROJECT`, `CLOUDSDK_CORE_PROJECT`), then `GCP_PROJECT`, `BIGQUERY_PROJECT` and `PROJECT_ID`.
   When none names one, the build stops before it opens its source and says what to set.
-- A dlt or Meltano build whose BigQuery outputs are in different projects or regions is refused: all
-  its rows went where the first one is.
+- A dlt or Meltano build whose BigQuery outputs are in different projects or regions is refused:
+  all its rows went where the first one is. A project or a region that the build's own settings name
+  is not compared.
 - What forge sets for dlt is taken back when the build ends, so a script of a later build does not
   find it.
 
@@ -43,8 +44,21 @@
   `GOOGLE_PROJECT` or `GOOGLE_CLOUD_PROJECT` where `GCP_PROJECT` names another. To stay with the old
   one, set `DESTINATION__BIGQUERY__PROJECT_ID`, or `project_id` under `[destination.bigquery]` in dlt's
   own files. The `project_id` of dlt's credentials does not choose the place any more.
-- In a new project, region or dataset, a dlt build that loads incrementally begins again and loads
-  all rows. Its working folder is now `.fluid/dlt/<product>/<build>/bigquery-<id>`, one for each place.
-  In a place it wrote to before, dlt goes on from the state it stored there. If you set
-  `DLT_DATA_DIR` yourself, or switched off `restore_from_destination`, set a new
-  `properties.dlt.pipeline_name` when the place changes.
+- An Airflow DAG from `fluid generate schedule` does not hand the `DESTINATION__...` variables to the
+  build. Name them in `FLUID_DAG_ENV_PASSTHROUGH` on the worker, or use dlt's own files.
+- dlt's working folder for BigQuery is now `.fluid/dlt/<product>/<build>/bigquery-<id>`, one for each
+  project, region and dataset. **An incremental load goes on where it was** when these three stay the
+  same: dlt fetches its position from its tables `_dlt_pipeline_state` and `_dlt_loads` in the
+  dataset. If somebody has deleted these tables before the upgrade, the first run loads all rows. So
+  does a run in another place, or after the dataset itself was deleted.
+- When a run before the upgrade left rows that it did not load, the build stops and says which folder
+  to move or to delete.
+- With dlt's `restore_from_destination` switched off, a build stays in the folder it had and loads
+  what is left there, because its position is nowhere else. Without a folder of its own it stops when
+  another dlt build of the product has one: the later builds of one `fluid apply` worked in the folder
+  of the first. It says what to copy, or what to create when the build never ran.
+- If a build still works in its old folder and you switch `restore_from_destination` on, run it once
+  alone with `DLT_DATA_DIR` set to that folder, so that dlt stores the position in the dataset:
+  `fluid apply contract.fluid.yaml --mode amend-and-build --build-id <build>`.
+- In an old folder, or with a `DLT_DATA_DIR` of your own, set a new `properties.dlt.pipeline_name` when
+  the project, region or dataset changes, or only newer rows arrive there.

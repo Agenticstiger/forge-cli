@@ -28,7 +28,9 @@ Forge-cli-owned surface: the per-platform field-name aliases below
 
 from __future__ import annotations
 
+import glob
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -79,29 +81,43 @@ def set_until_the_next_build(name: str, value: str) -> None:
         os.environ[name] = value
 
 
-def operator_set(section: str, pipeline_name: str, field: str) -> bool:
-    """Whether dlt already finds ``field`` of the destination ``section``, in a variable of its own
-    or in its files. Asked before forge writes any. dlt reads it under the destination, under
-    ``destination`` and by itself, each behind the pipeline's name first. The bare variable
-    (``PROJECT_ID``, ``LOCATION``) does not count: other programs set it too."""
-    pipe = f"{pipeline_name.upper()}__"
-    heads = (f"DESTINATION__{section.upper()}__", "DESTINATION__")
-    names = [f"{prefix}{head}{field.upper()}" for prefix in (pipe, "") for head in heads]
-    if any(os.environ.get(name, "").strip() for name in (*names, f"{pipe}{field.upper()}")):
-        return True
+def operator_value(section: str, pipeline_name: str, field: str) -> Optional[str]:
+    """What dlt already finds for ``field`` of the destination ``section``, in a variable of its own
+    or in its files. Asked before forge writes any. In dlt's order: behind the pipeline's name
+    first, the variables before the files, and there under the destination, under ``destination``
+    and by itself. The bare variable (``PROJECT_ID``, ``LOCATION``) does not count: other programs
+    set it too."""
+    places = (("destination", section), ("destination",), ())
     try:
         import dlt
 
         files = [p for p in dlt.config.config_providers if p.name != "Environment Variables"]
-        return any(
-            provider.get_value(field, str, prefix, *sections)[0]
-            for provider in files
-            for prefix in (pipeline_name, None)
-            for sections in (("destination", section), ("destination",), ())
-        )
     except Exception as exc:  # noqa: BLE001 - dlt reports its own files when it reads them
         LOG.debug("dlt files not read for %r: %s", section, type(exc).__name__)
-        return False
+        files = []
+    for prefix in (pipeline_name, None):
+        for place in places if prefix else places[:2]:
+            name = "__".join([*([prefix] if prefix else []), *place, field]).upper()
+            value = os.environ.get(name, "").strip()
+            if value:
+                return value
+        for provider, place in itertools.product(files, places):
+            found = provider.get_value(field, str, prefix, *place)[0]
+            if found:
+                return str(found)
+    return None
+
+
+def use_for_dlt(section: str, pipeline_name: str, field: str, value: str) -> None:
+    """Set ``field`` of the destination ``section`` to ``value`` for this build, also when it is
+    from a file of dlt: dlt reads the bare variable before its files. It takes a blank variable for
+    a value, so one behind the pipeline's name gets ``value`` too."""
+    head, key = f"DESTINATION__{section.upper()}__", field.upper()
+    for place in (head, "DESTINATION__", ""):
+        name = f"{pipeline_name.upper()}__{place}{key}"
+        if name in os.environ:
+            set_until_the_next_build(name, value)
+    set_until_the_next_build(f"{head}{key}", value)
 
 
 #: Read after OpenTofu's variables, as before for a ``bigquery`` platform.
@@ -120,14 +136,70 @@ def bigquery_project(binding: Mapping[str, Any]) -> Optional[str]:
     return next((value.strip() for value in values if value.strip()), None)
 
 
-def place_folder(section: str, dataset: str) -> str:
-    """The name of the working folder for the BigQuery place this build writes to. dlt keeps the
-    position of an incremental load there, and rows a failed run did not load. Another project,
-    region or dataset gets another folder, where dlt begins with what the destination knows."""
-    head = f"DESTINATION__{section.upper()}__"
-    place = [os.environ.get(f"{head}{field}", "") for field in ("PROJECT_ID", "LOCATION")]
-    digest = hashlib.sha256(json.dumps([*place, dataset]).encode("utf-8")).hexdigest()
-    return f"bigquery-{digest[:10]}"
+def place_folder(project: Optional[str], region: Optional[str], dataset: str) -> str:
+    """The name of the working folder for one BigQuery place. dlt keeps the position of an
+    incremental load there, and rows a failed run did not load: with the folder of another place,
+    only newer rows would arrive, or rows of the other one."""
+    place = [project or "", (region or "US").lower(), dataset]
+    return f"bigquery-{hashlib.sha256(json.dumps(place).encode('utf-8')).hexdigest()[:10]}"
+
+
+def working_folder(root: Path, place: str, pipeline_name: str) -> Tuple[Path, str]:
+    """``(folder, "")`` for dlt's data of this build, or ``(folder, why)`` when it cannot go on.
+
+    Before there was one folder for each place, a build worked in ``root``, or in the folder of
+    the first dlt build of its run. dlt fetches its position from the destination into the new
+    one. It does not when the operator switched that off: then the position is only in the old
+    folder. The build stays in its own, and does not take over one of another build: two in one
+    folder load each other's rows. Not to be called before the project's own dlt settings are
+    refused: dlt reads them here."""
+    folder, own = root / place, root / "pipelines" / pipeline_name
+    here = folder / "pipelines" / pipeline_name
+    if here.exists():
+        return folder, ""
+    others = root.parent.glob(f"*/pipelines/{glob.escape(pipeline_name)}")
+    shared = []
+    for earlier in [own] if own.exists() else sorted(others):
+        try:
+            restores, pending = _left_in(earlier)
+        except Exception as exc:  # noqa: BLE001 - whatever dlt finds wrong with it
+            return folder, f"dlt cannot read {earlier}, where this build worked before: {exc}"
+        if pending and (restores or earlier != own):
+            here.parent.mkdir(parents=True, exist_ok=True)
+            return folder, (
+                f"an earlier run left rows in {earlier} that it did not load. If they are of this "
+                f"build and it still writes to the same project, region and dataset, move that "
+                f"folder to {here}, and the next run loads them. If they are of another build, run "
+                f"that one first. If you do not need them, delete the folder"
+            )
+        if not restores and earlier == own:
+            return root, ""
+        if not restores:
+            shared.append(str(earlier))
+    if shared:
+        own.parent.mkdir(parents=True, exist_ok=True)
+        return folder, (
+            f"dlt's restore_from_destination is off, so the position of this build is only in a "
+            f"working folder, and it has none of its own. The dlt builds of one run shared a "
+            f"folder before: {', '.join(shared)}. If this build has run before, copy the one it "
+            f"worked in last to {own}. If it never ran, create that folder empty"
+        )
+    return folder, ""
+
+
+def _left_in(earlier: Path) -> Tuple[bool, bool]:
+    """Whether dlt fetches the position of the pipeline in ``earlier`` from its destination, and
+    whether rows are left there that it did not load."""
+    import dlt
+
+    # Looked at only: with dlt's dev_mode the pipeline would empty the folder.
+    before = dlt.pipeline(
+        pipeline_name=earlier.name, pipelines_dir=str(earlier.parent), dev_mode=False
+    )
+    try:
+        return bool(before.config.restore_from_destination), bool(before.has_pending_data)
+    finally:
+        before.deactivate()
 
 
 def no_bigquery_project(name: str) -> str:

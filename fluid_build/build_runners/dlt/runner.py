@@ -56,6 +56,7 @@ from fluid_build.api.runner import (
     StreamResult,
 )
 from fluid_build.api.schema import SchemaFingerprint
+from fluid_build.iac.provider_match import is_cloud
 
 from .._acquisition_common import (
     landed_exposes,
@@ -378,10 +379,12 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     from .destinations import (
         bigquery_project,
         no_bigquery_project,
-        operator_set,
+        operator_value,
         place_folder,
         set_until_the_next_build,
         undo_bridge_writes,
+        use_for_dlt,
+        working_folder,
     )
 
     started_at, t_start = begin_acquisition_run(ctx, runner)
@@ -452,24 +455,30 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     # from the environment as the operator left it.
     undo_bridge_writes()
     environ_before_bridge = dict(os.environ)
-    section, kind = _dlt_destination(str(dest_name))
-    if kind == "bigquery":
+    section, destination_kind = _dlt_destination(str(dest_name))
+    dlt_root = Path(ctx.workdir) / ".fluid" / "dlt" / ctx.product_id / ctx.build_id
+    place = None
+    if destination_kind == "bigquery":
         # What the operator gave dlt itself stays. dlt's project of the destination wins over the
         # one of the credentials, which only says who signs in.
-        name_project = not operator_set(section, pipeline_name, "project_id")
-        name_region = not operator_set(section, pipeline_name, "location")
-        project, region = bigquery_project(binding), google_region(binding)
+        google = next((e["binding"] for e in exposes if is_cloud(e.get("binding"), "gcp")), {})
+        own_project = operator_value(section, pipeline_name, "project_id")
+        own_region = operator_value(section, pipeline_name, "location")
+        project = own_project or bigquery_project(google)
+        # Without one dlt reads the bare variable, and makes a dataset in the US without that.
+        region = own_region or google_region(google) or os.environ.get("LOCATION", "").strip()
         refused = in_two_google_places(
-            exposes, engine="dlt", project=name_project, region=name_region
+            exposes, engine="dlt", project=not own_project, region=not own_region
         )
-        if name_project and project is None:
+        if project is None:
             refused = no_bigquery_project(str(dest_name))
+        else:
+            use_for_dlt(section, pipeline_name, "project_id", project)
+            place = place_folder(project, region, dataset_name)
+        if region:
+            use_for_dlt(section, pipeline_name, "location", region)
         if refused:
             return _failed_result(ctx, started_at, refused, t_start)
-        if name_project and project:
-            set_until_the_next_build(f"DESTINATION__{section.upper()}__PROJECT_ID", project)
-        if name_region and region:
-            set_until_the_next_build(f"DESTINATION__{section.upper()}__LOCATION", region)
     if dest_platform:
         make_destination(
             "dlt",
@@ -512,15 +521,6 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
         LOG.error("dlt.source.build.failed err=%s", exc, exc_info=True)
         return _failed_result(ctx, started_at, str(exc), t_start)
 
-    # Pipeline working dir under .fluid/dlt/<product>/<build>/.
-    dlt_root = contract_dir / ".fluid" / "dlt" / ctx.product_id / ctx.build_id
-    dlt_root.mkdir(parents=True, exist_ok=True)
-    # Its own, put back before the next build: dlt loads what a failed run left in the folder
-    # into the destination of the run after it, and leaves that run's own data out.
-    data_dir = dlt_root / place_folder(section, dataset_name) if kind == "bigquery" else dlt_root
-    data_dir.mkdir(exist_ok=True)
-    set_until_the_next_build("DLT_DATA_DIR", str(data_dir))
-
     # Defensive env-namespace cleanup: dlt's Snowflake destination has a
     # ``stage_name`` config field which dlt's configspec resolves from
     # env in this priority: explicit DESTINATION__SNOWFLAKE__STAGE_NAME
@@ -560,6 +560,18 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
     )
     if failed is not None:
         return failed
+
+    # Pipeline working dir under .fluid/dlt/<product>/<build>/. Its own, put back before the next
+    # build: dlt loads what a failed run left in the folder into the destination of the run after
+    # it, and leaves that run's own data out.
+    data_dir = dlt_root
+    if place and not os.environ.get("DLT_DATA_DIR", "").strip():
+        data_dir, refused = working_folder(dlt_root, place, pipeline_name)
+        if refused:
+            return _failed_result(ctx, started_at, refused, t_start)
+    dlt_root.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(exist_ok=True)
+    set_until_the_next_build("DLT_DATA_DIR", str(data_dir))
 
     file_path = local_path(binding_path)
     if dest_name == "duckdb":
