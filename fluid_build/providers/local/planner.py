@@ -60,6 +60,7 @@ from fluid_build.util.contract import (
     BuildOutputsError,
     build_output_exposes,
     builds_writing_expose,
+    code_language_refusal,
     declares_external_producer,
     get_build_engine,
     get_builds,
@@ -87,7 +88,10 @@ class LocalPlanError(FluidUserError):
     ``local_iceberg_unsupported`` is an expose bound to platform local with an
     Iceberg format that cannot be published: the engine would write a plain file
     and no table. ``local_object_store_unsupported`` is a file this provider would
-    write to a location that is a URL (:func:`url_file_writes`).
+    write to a location that is a URL (:func:`url_file_writes`), and
+    ``local_target_exists`` a file that ``--mode create-only`` would overwrite.
+    ``build_language_unsupported`` is a build whose ``properties.language`` says that its
+    ``properties.sql`` is code (:func:`code_language_refusal`).
 
     The stages of a ``pattern: multi-stage`` build add ``build_stage_cycle``,
     ``build_stage_unknown_dependency``, ``build_stage_has_no_sql``,
@@ -415,6 +419,7 @@ def plan_actions(
     """
     log = logger or logging.getLogger(__name__)
     is_destructive = (mode or "").lower() in ("replace", "replace-and-build")
+    is_create_only = (mode or "").lower() == "create-only"
 
     actions = []
     dependencies: Dict[str, Set[str]] = {}  # resource_id -> {dependency_ids}
@@ -562,6 +567,10 @@ def plan_actions(
         if is_spark_job_build(build):  # its SQL is Spark's, run by forge's Spark runner
             log.debug("local planner: build '%s' runs on forge's Spark runner", build_id)
             continue
+
+        refused = _code_language_error(build)
+        if refused is not None:
+            raise refused
 
         # A multi-stage build keeps its SQL in its stages (ordered, or refused, here:
         # before any action of this build is planned).
@@ -836,6 +845,13 @@ def plan_actions(
                     # No table backs it, as its builds' runners land it: validate_plan
                     # asks for none. Never set beside a source_table.
                     **({"landed_by": landed_by} if landed_by else {}),
+                    # Refused before the first action when the file exists. The file an
+                    # Iceberg expose passes through is no target: its publish asks the table.
+                    **(
+                        {"create_only": True}
+                        if is_create_only and str(expose_id) not in publishable
+                        else {}
+                    ),
                 },
             }
         )
@@ -889,7 +905,7 @@ def plan_actions(
                     landed_files[expose_id],
                     contract=identity_contract if identity_contract is not None else contract,
                     build=build,
-                    create_only=(mode or "").lower() == "create-only",
+                    create_only=is_create_only,
                     after=landed_by_action[expose_id],
                 )
             )
@@ -1305,6 +1321,35 @@ def local_iceberg_exposes(contract: Mapping[str, Any]) -> List[Tuple[int, Mappin
     """
     writes = _local_iceberg_writes(contract) + _runner_landed_writes(contract)
     return [(position, expose) for position, expose, _build in sorted(writes, key=lambda w: w[0])]
+
+
+def _code_language_error(build: Mapping[str, Any]) -> Optional[LocalPlanError]:
+    """The refusal of a build whose ``properties.sql`` is code (:func:`code_language_refusal`)."""
+    refusal = code_language_refusal(build)
+    if refusal is None:
+        return None
+    what, why, fix = refusal
+    return LocalPlanError(
+        code="build_language_unsupported",
+        what=what,
+        why=why,
+        fix=fix,
+        doc=doc_url(),
+        extras={"buildId": str(build.get("id", "unknown"))},
+    )
+
+
+def local_code_language_error(contract: Mapping[str, Any]) -> Optional[LocalPlanError]:
+    """:func:`_code_language_error` of the first such build that writes a local expose, which
+    every mode of the apply refuses. Another platform's expose is refused by the build modes."""
+    builds = [b for b in get_builds(contract) if isinstance(b, Mapping)]
+    for expose in get_exposes(contract):
+        if isinstance(expose, Mapping) and _binding_is_local(expose):
+            for build in builds_writing_expose(get_expose_id(expose), builds):
+                refused = _code_language_error(build)
+                if refused is not None:
+                    return refused
+    return None
 
 
 def local_iceberg_refused(contract: Mapping[str, Any]) -> List[Tuple[int, Mapping[str, Any]]]:

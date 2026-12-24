@@ -798,3 +798,38 @@ def test_only_this_targets_old_temps_are_removed(tmp_path):
         con.close()
     assert not old_mine.exists()
     assert fresh_mine.exists() and old_other.exists() and old_odd.exists()
+
+
+# ── two streams of one build ─────────────────────────────────────────────────
+
+
+def _two_streams(tmp_path: Path, mode: str) -> Dict[str, Any]:
+    """A build of two CSV files: without a ``uri`` each stream names its file."""
+    contract = _contract(tmp_path, "parquet", lateness=True, mode=mode)
+    source = contract["builds"][0]["properties"]["source"]
+    source["connection"] = {}
+    source["streams"] = ["loans.csv", "returns.csv"]
+    return contract
+
+
+@pytest.mark.parametrize("mode", ["full_refresh", "incremental_append"])
+@pytest.mark.parametrize("same_columns", [True, False], ids=["same-columns", "other-columns"])
+def test_each_stream_keeps_its_own_late_rows(tmp_path, monkeypatch, mode, same_columns):
+    """The streams shared one side table: the second stream's side file held the first
+    stream's late rows too, and with other columns its split failed, so its late rows
+    stayed in the landed file."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "loans.csv").write_text(
+        "seq,event_time\n1,2024-01-01 12:00:00\n2,2024-01-01 11:00:00\n", encoding="utf-8"
+    )
+    extra, value = ("", "") if same_columns else (",shelf", ",a")
+    (tmp_path / "returns.csv").write_text(
+        f"seq,event_time{extra}\n11,2024-01-01 12:00:00{value}\n12,2024-01-01 10:00:00{value}\n",
+        encoding="utf-8",
+    )
+    assert _run(tmp_path, _two_streams(tmp_path, mode)) == 0
+    landed = {p.name: _seqs(p, "parquet") for p in (tmp_path / "out").rglob("*.parquet")}
+    assert sorted(landed.values()) == [[1], [2], [11], [12]], landed
+    for name, seqs in landed.items():
+        assert name.startswith("loans" if seqs[0] < 10 else "returns"), landed
+        assert ("late_events" in name) == (seqs[0] in (2, 12)), landed
