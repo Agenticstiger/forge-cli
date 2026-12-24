@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Tuple
 
-from . import data_dir
+from . import data_dir, data_dir_cleanup
 from .credentials import TOFU_WRAPPER_ENV_NAMES
 from .s3_endpoint import (
     DEFAULT_REGION,
@@ -466,7 +466,21 @@ def _run_init(args: List[str], workdir: str, env: Mapping[str, str]) -> TofuResu
 
 def _after_good_init(workdir: str, env: Mapping[str, str], s3: _S3Init) -> None:
     """What follows an ``init`` that worked: the older release's ``.terraform`` is removed from
-    forge's own workdir, and an S3 workdir records where its state was initialised."""
+    forge's own workdir, so are the data directories of workdirs deleted from a temporary folder, and an S3 workdir
+    records where its state was initialised."""
+    removed = data_dir_cleanup.remove_unused(workdir, env)
+    if removed:
+        logger.info(
+            json.dumps(
+                {
+                    "event": "tofu_data_dirs_removed",
+                    "message": "Removed OpenTofu data directories (providers and the recorded "
+                    "backend) of workspaces deleted from a temporary folder, unused for "
+                    f"{data_dir_cleanup.keep_days()} days.",
+                    "directories": removed,
+                }
+            )
+        )
     if data_dir.remove_old_data_dir(workdir, env):
         logger.info(
             json.dumps(
