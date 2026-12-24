@@ -15,9 +15,7 @@ TEMPLATE = (
 class TestSqlStagesTemplate:
     def test_no_sql_file_ships_that_the_contract_does_not_read(self) -> None:
         contract = (TEMPLATE / "contract.fluid.yaml").read_text(encoding="utf-8")
-        unread = [
-            path.name for path in TEMPLATE.rglob("*.sql") if path.name not in contract
-        ]
+        unread = [path.name for path in TEMPLATE.rglob("*.sql") if path.name not in contract]
         assert not unread
 
     def test_the_readme_teaches_no_key_the_schema_lacks(self) -> None:

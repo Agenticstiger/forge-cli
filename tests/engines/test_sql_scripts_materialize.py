@@ -290,6 +290,7 @@ class TestOrdering:
                 _stage("a", outputs=["oa"]),
             )
         assert "sql_stage_order_not_topological" in caplog.text
+        assert "A later release numbers the files in dependency order" in caplog.text
 
     def test_in_order_declaration_is_silent(self, caplog):
         with caplog.at_level("WARNING"):

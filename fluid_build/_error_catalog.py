@@ -1824,6 +1824,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_sql_stage_order": (
+        [
+            "Declare each stage after the stages its dependsOn names, so the numbered SQL "
+            + "files run in order",
+        ],
+        "validate",
+    ),
     "contract_duplicate_build_id": (
         [
             "Give each build its own id: rename the later build the message names (the id "
@@ -2305,6 +2312,7 @@ _EXAMPLES: Dict[str, str] = {
         "exposes:\n- exposeId: orders_raw\n  contract:\n    id: sales.orders_raw.orders_raw\n"
     ),
     "contract_duplicate_build_id": _BUILD,
+    "contract_sql_stage_order": _BUILD,
     "contract_duplicate_expose_id": _EXPOSE,
     "contract_producer_invalid": _VERBOSE,
     "contract_producer_unclear_writer": _BUILD,
