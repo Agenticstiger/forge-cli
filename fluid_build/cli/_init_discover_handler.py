@@ -40,6 +40,7 @@ from fluid_build.cli.discover import DISCOVERERS, get_discoverer
 from fluid_build.cli.discover._jdbc_base import JdbcDiscoverer
 from fluid_build.cli.discover.emitter import emit_contract
 from fluid_build.cli.discover.registry import DiscoveredStream
+from fluid_build.cli.discover.sqlite import sqlite_path
 from fluid_build.observability import secret_redactor
 from fluid_build.observability.secret_redactor import redact_secret_text, register_secret
 
@@ -193,11 +194,22 @@ def run_discover(args, logger: logging.Logger, *, uri: str) -> int:
     target_dir = Path(getattr(args, "target_dir", None) or ".").resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    project = getattr(args, "name", None) or _slug(located.path.strip("/")) or scheme_base
+    named_after = located.path.strip("/")
+    outside = False
+    if scheme_base == "sqlite":
+        connection, outside = _sqlite_connection(uri, target_dir)
+        named_after = Path(connection["path"]).stem
+    project = getattr(args, "name", None) or _slug(named_after) or scheme_base
     written: List[Path] = []
 
     for stream in streams:
-        contract_id = f"bronze.{project}.{_slug(stream.name)}"
+        slug = base = _slug(stream.name)
+        # Two names can read the same once they are a file name: ``orders`` and ``orders_``.
+        for number in range(2, len(streams) + 2):
+            if target_dir / f"contract.{slug}.fluid.yaml" not in written:
+                break
+            slug = f"{base}_{number}"
+        contract_id = f"bronze.{project}.{slug}"
         contract = emit_contract(
             product_id=contract_id,
             name=f"{project} / {stream.name}",
@@ -209,7 +221,7 @@ def run_discover(args, logger: logging.Logger, *, uri: str) -> int:
             connection=connection,
             streams=[stream],
         )
-        out_path = target_dir / f"contract.{_slug(stream.name)}.fluid.yaml"
+        out_path = target_dir / f"contract.{slug}.fluid.yaml"
         out_path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
         written.append(out_path)
         cprint(f"  ✓ {out_path.relative_to(target_dir)}  ({len(stream.columns)} cols)")
@@ -219,6 +231,12 @@ def run_discover(args, logger: logging.Logger, *, uri: str) -> int:
     hint = _credential_hint(located, written_as, dropped_params, dropped_fragment, view.rendered)
     if hint:
         cprint(hint)
+    if outside:
+        cprint(
+            f"The database is not under {target_dir}. `fluid apply` reads a SQLite file only in "
+            "the contract's own folders: name the file's folder in FLUID_DUCKDB_ALLOWED_DIRS, or "
+            "keep the contract beside the file."
+        )
     return 0
 
 
@@ -1078,6 +1096,20 @@ def _located(uri: str, parsed: ParseResult) -> ParseResult:
     return located._replace(scheme=uri.partition("://")[0])
 
 
+def _sqlite_connection(uri: str, folder: Path) -> Tuple[Dict[str, Any], bool]:
+    """The connection block for the file ``uri`` names, and whether it is outside ``folder``.
+
+    A file under the contracts' ``folder`` is named so that the contracts can be committed:
+    from where ``fluid apply`` reads it, the working directory, or ``folder`` when that is not
+    below it (``util/project_location.py``). Any other file is named by its whole path.
+    """
+    file, here = Path(sqlite_path(uri)).resolve(), Path.cwd().resolve()
+    if file.is_relative_to(folder):
+        root = here if folder.is_relative_to(here) else folder
+        return {"path": file.relative_to(root).as_posix()}, False
+    return {"path": str(file)}, True
+
+
 def _connection_from_uri(
     parsed: ParseResult,
 ) -> Tuple[Dict[str, Any], Tuple[str, ...], bool]:
@@ -1104,8 +1136,6 @@ def _connection_from_uri(
         if parsed.password:
             connection["secretRef"] = f"env://{_PASSWORD_ENV[scheme_base]}"
         return connection, (), False
-    if parsed.scheme == "sqlite":
-        return {"path": parsed.path}, (), False
     # Drop the userinfo the way pip's ``remove_auth_from_url`` does: keep only
     # what follows the last "@" of the authority.
     netloc = parsed.netloc.rpartition("@")[2]

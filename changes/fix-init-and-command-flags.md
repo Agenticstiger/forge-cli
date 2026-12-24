@@ -8,6 +8,8 @@
   `fluid auth login gcp` no longer says that it needs `--project`.
 - **`fluid init --discover` connects to Postgres and MySQL again.** It stopped before it connected,
   with "Unknown secret storage found: 'local_file'".
+- **`fluid init --discover sqlite:///library.db` works.** The error listed sqlite as supported and
+  refused it. The file is opened read-only and never created.
 
 ### Upgrade notes
 

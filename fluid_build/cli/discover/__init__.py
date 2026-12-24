@@ -26,6 +26,7 @@ from .filesystem import FilesystemDiscoverer
 from .mysql import MySqlDiscoverer
 from .postgres import PostgresDiscoverer
 from .registry import DISCOVERERS, DiscoveredStream, get_discoverer, register_discoverer
+from .sqlite import SqliteDiscoverer
 
 __all__ = [
     "DISCOVERERS",
@@ -33,6 +34,7 @@ __all__ = [
     "FilesystemDiscoverer",
     "MySqlDiscoverer",
     "PostgresDiscoverer",
+    "SqliteDiscoverer",
     "get_discoverer",
     "register_discoverer",
 ]
@@ -42,4 +44,5 @@ __all__ = [
 # imported above, breaking the circular import).
 register_discoverer("postgres", PostgresDiscoverer())
 register_discoverer("mysql", MySqlDiscoverer())
+register_discoverer("sqlite", SqliteDiscoverer())
 register_discoverer("file", FilesystemDiscoverer())
