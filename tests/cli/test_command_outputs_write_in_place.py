@@ -146,8 +146,8 @@ def test_a_report_is_written_in_place_over_an_existing_one(garden, writer: str) 
 
 
 def test_a_junit_report_reads_as_it_did_when_it_was_written_by_name(garden) -> None:
-    """The XML declaration and a character UTF-8 cannot hold read as ``ElementTree.write`` gave
-    them when it opened the file itself."""
+    """The XML declaration reads as ``ElementTree.write`` gave it when it opened the file itself,
+    and a character UTF-8 cannot hold is spelled, so that a parser takes the file."""
     import xml.etree.ElementTree as ET
 
     from fluid_build.cli.test import _output_junit
@@ -162,7 +162,8 @@ def test_a_junit_report_reads_as_it_did_when_it_was_written_by_name(garden) -> N
     by_name = (root / "by-name.xml").read_bytes()
     written = (root / "results.xml").read_bytes()
     assert written.split(b"\n", 1)[0] == by_name.split(b"\n", 1)[0]
-    assert b'name="fluid-test:garden.beds_v1&#55296;"' in written
+    assert b'name="fluid-test:garden.beds_v1U+D800"' in written
+    assert ET.fromstring(written).tag == "testsuite"
 
 
 # ── the --report of validate, validate-artifacts and schedule-sync ─────────
