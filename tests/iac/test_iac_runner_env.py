@@ -201,6 +201,7 @@ _EXTRA: Dict[str, Dict[str, Any]] = {
     "tofu_prior_state_resources": {"plan_file": "tfplan"},
     "tofu_import": {"address": "aws_s3_bucket.b", "resource_id": "bucket"},
     "tofu_state_rm": {"addresses": ["aws_s3_bucket.b"]},
+    "tofu_refresh": {"targets": ["aws_s3_bucket.b"]},
 }
 
 

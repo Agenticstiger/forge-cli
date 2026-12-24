@@ -87,6 +87,7 @@ from fluid_build.iac.state_owner import StatePlace, place_of
 from fluid_build.iac.unfilled_names import refuse_unfilled_names
 from fluid_build.observability.secret_redactor import redact_secret_text
 
+from . import _apply_column_comments as _column_comments
 from . import _apply_kept_parameters as _kept_parameters
 from . import _apply_policy_removal as policy_removal
 from . import _apply_same_objects as _same_objects
@@ -939,6 +940,7 @@ def _preview_outside_opentofu(
     changes: Mapping[str, int],
 ) -> None:
     """A dry run: print what the apply would do outside OpenTofu, and stop."""
+    _column_comments.preview(eng, logger)
     _enforce_access(eng.plugin, "pre_apply", eng.contract, dry_run=True)
     _prepare_destroys(eng.plugin, eng.contract, destroyed, dry_run=True)
     _converge_output_ports(eng.plugin, eng.contract, dry_run=True)
@@ -995,6 +997,9 @@ def _finish_apply(
     # build fills a table first. A table that cannot be bound is closed to the principals it
     # restricts (a deny-all row filter, else revoked), and the run fails.
     _enforce_access(plugin, "post_apply", contract)
+    # Descriptions of columns of tables that already existed (the module writes them only
+    # when it creates a table).
+    _column_comments.sync(eng, logger)
     # Output ports the cloud keeps outside OpenTofu (a Databricks Genie space) come last, on
     # tables that exist and are protected.
     _converge_output_ports(plugin, contract)
@@ -1120,6 +1125,7 @@ def _plan_with_opentofu(
     _, updated = _review_plan(
         eng, args, logger, changes, runner.planned_removals(plan), enforce=False, shown=shown
     )
+    _column_comments.preview(eng, logger)
 
     saved = (Path(eng.workdir) / _WORKDIR_PLAN).read_bytes()
     os.chmod(Path(eng.workdir) / _WORKDIR_PLAN, 0o600)
