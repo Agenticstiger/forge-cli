@@ -71,7 +71,7 @@ from ..packaging import (
     resolve_packaging,
 )
 from ..principals import gcp_grants, grant_key, maps_to_nobody, principal_map
-from ..provider_match import is_cloud
+from ..provider_match import is_cloud, names_another_platform
 from ..published_texts import published_texts, refuse_labels
 from ..row_access import row_filters_for
 from ..same_objects import SameObjects
@@ -795,14 +795,15 @@ def _fold(container: _Container, cid: str) -> _Container:
     return (kind, safe_ident(f"{cid}_{name}"))
 
 
-def _target_of(binding: Mapping[str, Any]) -> Optional[str]:
+def _target_of(binding: Mapping[str, Any], *, on_any_platform: bool = False) -> Optional[str]:
     """:func:`resolve_gcp_target` for the walks below, which look at every expose of a
-    contract, whatever its platform. A ``location`` that is not a mapping names no target
+    contract, or with ``on_any_platform`` what the binding names wherever it is
+    (:func:`_named_target`). A ``location`` that is not a mapping names no target
     there: the schema reports it, and a walk over an expose it does not write must not
     raise on it."""
     if not isinstance(binding.get("location") or {}, Mapping):
         return None
-    return resolve_gcp_target(binding)
+    return _named_target(binding) if on_any_platform else resolve_gcp_target(binding)
 
 
 def _expose_label(expose_id: str) -> str:
@@ -838,7 +839,8 @@ def _exposes_by_container(
     (``""`` for an expose without one: no resource names it).
 
     An Iceberg expose is listed in every dataset as well: its table is built into a BigQuery
-    dataset of the contract, so a dataset member would reach it.
+    dataset of the contract, so a dataset member would reach it. An expose on another platform
+    counts too: a Snowflake Iceberg table under ``gs://lake/`` is read by a member on ``lake``.
     """
     found: Dict[_Container, List[str]] = {}
     iceberg: List[str] = []
@@ -846,7 +848,7 @@ def _exposes_by_container(
         binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
         if not isinstance(binding, Mapping):
             continue
-        target = _target_of(binding)
+        target = _target_of(binding, on_any_platform=True)
         container = _container_of(binding, target, cid)
         if container is not None:
             found.setdefault(_fold(container, cid), []).append(expose_id_of(exposure))
@@ -906,8 +908,7 @@ def _granted_exposes(
     contract: Mapping[str, Any],
 ) -> List[Tuple[Mapping[str, Any], Mapping[str, Any], str]]:
     """``(expose, binding, target)`` for each expose of ``contract`` whose grants this emitter
-    writes: a BigQuery table or view, a bucket, an Iceberg warehouse. :meth:`GcpIacPlugin.emit`
-    writes an expose whatever its binding's platform."""
+    writes: a BigQuery table or view, a bucket, an Iceberg warehouse."""
     found = []
     for exposure in contract.get("exposes") or []:
         binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
@@ -917,6 +918,44 @@ def _granted_exposes(
         if target in _GRANTED_TARGETS:
             found.append((exposure, binding, target))
     return found
+
+
+def _exposes_elsewhere(
+    contract: Mapping[str, Any],
+) -> List[Tuple[Mapping[str, Any], Mapping[str, Any], str]]:
+    """``(expose, binding, target)`` for each expose on another platform whose binding names a
+    bucket or a BigQuery table all the same: this emitter writes nothing for it, and a member it
+    writes for an expose of its own can reach the data."""
+    found = []
+    for exposure in contract.get("exposes") or []:
+        binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
+        if not isinstance(binding, Mapping) or not names_another_platform(binding, "gcp"):
+            continue
+        target = _target_of(binding, on_any_platform=True)
+        if target in _GRANTED_TARGETS:
+            found.append((exposure, binding, target))
+    return found
+
+
+def _below_bucket(location: Any) -> str:
+    """The object prefix of a path in a bucket, or of a whole ``gs://<bucket>/<path>`` URI."""
+    text = str(location or "").strip()
+    if text.lower().startswith("gs://"):
+        text = text[len("gs://") :].partition("/")[2]
+    return _path_prefix(text)
+
+
+def _paths_elsewhere(binding: Mapping[str, Any], target: str) -> Tuple[str, ...]:
+    """The object prefixes the files of an expose on another platform can lie under in its
+    bucket: ``location.path``, and what its Iceberg ``warehouse`` names below the bucket."""
+    paths = [_below_bucket((binding.get("location") or {}).get("path"))]
+    if target == ICEBERG_STORAGE:
+        from ...providers._iceberg_catalog import iceberg_storage_uri
+
+        below = _below_bucket(_below_bucket(iceberg_storage_uri(binding)))
+        if below.rstrip("/") != paths[0].rstrip("/"):
+            paths.append(below)
+    return tuple(path for path in paths if path)
 
 
 def _emits_here(contract: Mapping[str, Any]) -> bool:
@@ -1107,13 +1146,24 @@ def _pool_prefix_problems(contract: Mapping[str, Any], validating: bool) -> List
         if container is not None and _placement(packaging, exposure).bucket_referenced:
             path = _path_prefix((binding.get("location") or {}).get("path"))
             pools.setdefault(container, []).append((expose_id_of(exposure), path))
+    # No member is written for an expose on another platform, so a grant that names one names
+    # nothing here. A member written for a path of ours can still reach its files.
+    elsewhere: Dict[_Container, List[Tuple[str, str]]] = {}
+    for exposure, binding, target in _exposes_elsewhere(contract):
+        container = _container_of(binding, target, cid)
+        if container in pools and not _is_in_s3(binding, target):
+            elsewhere.setdefault(container, []).extend(
+                (expose_id_of(exposure), path) for path in _paths_elsewhere(binding, target)
+            )
     problems: List[str] = []
     for grant in normalize_access_grants(contract):
         if grant.scope.all_exposes or not role_grants([grant], _GCS_PERMISSION_ROLES):
             continue
-        for (_, bucket), exposes in pools.items():
+        for container, ours in pools.items():
+            bucket = container[1]
+            exposes = ours + elsewhere.get(container, [])
             missed = uncovered_exposes(grant.scope, [i for i, _ in exposes])
-            named = [(i, p) for i, p in exposes if i not in missed and p]
+            named = [(i, p) for i, p in ours if i not in missed and p]
             reached = [
                 (i, p)
                 for i, p in exposes
@@ -1291,6 +1341,36 @@ def _tablemates(
     }
 
 
+def _is_same_table(
+    first: Tuple[Mapping[str, Any], Mapping[str, Any], str],
+    second: Tuple[Mapping[str, Any], Mapping[str, Any], str],
+    cid: str,
+) -> bool:
+    """Whether two exposes whose datasets have one name have one table, by the id BigQuery
+    knows: ``loans-x`` and ``loans_x`` are two (``gcp_addresses``), and so is one name in two
+    projects."""
+    ids = [_table_resource(exposure, binding, cid)[1] for exposure, binding, _ in (first, second)]
+    return ids[0] == ids[1] and not _in_other_projects(first[1], second[1])
+
+
+def _same_tables_elsewhere(
+    contract: Mapping[str, Any],
+    exposes: Sequence[Tuple[Mapping[str, Any], Mapping[str, Any], str]],
+    cid: str,
+) -> List[Tuple[Mapping[str, Any], Mapping[str, Any], str]]:
+    """The exposes on another platform that name the table of one of ``exposes``."""
+    found = []
+    for other in _exposes_elsewhere(contract):
+        place = None if other[2] in _BUCKET_TARGETS else _container_of(other[1], other[2], cid)
+        if place is not None and any(
+            _fold(_container_of(ours[1], ours[2], cid) or place, cid) == _fold(place, cid)
+            and _is_same_table(ours, other, cid)
+            for ours in exposes
+        ):
+            found.append(other)
+    return found
+
+
 def _takes_table_member(grant: AccessGrant, placement: _Placement, siblings: Sequence[str]) -> bool:
     """Whether a scoped grant is written as a member of a table: it names some exposes (an
     unscoped grant is meant for every expose), it has a BigQuery role, and its dataset takes
@@ -1314,7 +1394,8 @@ def _shared_table_problems(contract: Mapping[str, Any], validating: bool) -> Lis
     cid = safe_ident(contract.get("id") or contract.get("name") or "product")
     exposes = _bq_exposes(contract, validating)
     folded = _folded_tables(exposes, cid)
-    mates = _tablemates(exposes, cid)
+    # A table that an expose on another platform names is reached by a member on it too.
+    mates = _tablemates([*exposes, *_same_tables_elsewhere(contract, exposes, cid)], cid)
     twins = _tablemates(exposes, cid, folded=True)
     if not folded and not mates:
         return []
@@ -1372,6 +1453,146 @@ def refuse_shared_table_grants(contract: Mapping[str, Any], *, validating: bool 
     )
 
 
+def _access_limits(exposure: Mapping[str, Any]) -> List[str]:
+    """The column and row limits ``exposure`` declares, by field. Whether there are any, and not
+    what they say: a filter for another platform is not written in BigQuery's SQL."""
+    policy = exposure.get("policy")
+    authz = policy.get("authz") if isinstance(policy, Mapping) else None
+    if not isinstance(authz, Mapping):
+        return []
+    return [f"policy.authz.{key}" for key in ("columnRestrictions", "rowFilters") if authz.get(key)]
+
+
+def _is_in_s3(binding: Mapping[str, Any], target: str) -> bool:
+    """Whether the files of an Iceberg expose on ``aws`` are in S3: they are, unless a URI says
+    otherwise. Any other binding with a target here has a format that names Google's service."""
+    if target != ICEBERG_STORAGE:
+        return False
+    loc = binding.get("location") or {}
+    named = [str(loc.get(key) or "").strip().lower() for key in ("warehouse", "path")]
+    return is_cloud(binding, "aws") and not any(n.startswith("gs://") for n in named)
+
+
+def _containers_elsewhere(
+    binding: Mapping[str, Any], target: str, cid: str
+) -> Tuple[_Container, ...]:
+    """The bucket and the datasets in which a member of ours reads an expose on another platform.
+
+    An Iceberg table that names a BigQuery catalog or a dataset is a table of that dataset too. One
+    that names neither is in its bucket alone, as a Snowflake table is."""
+    found = []
+    container = _container_of(binding, target, cid)
+    if container is not None and not _is_in_s3(binding, target):
+        found.append(container)
+    loc = binding.get("location") or {}
+    catalog = str(loc.get("catalog") or "").strip().lower()
+    dataset = loc.get("dataset") or (loc.get("database") if catalog == "bigquery" else None)
+    if target == ICEBERG_STORAGE and dataset:
+        found.append(("dataset", str(dataset)))
+    return tuple(found)
+
+
+def _in_other_projects(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
+    """Whether two bindings name two projects, so that one dataset name is two datasets. A
+    project that is left out or still a template could be the same one."""
+    named = [
+        str((binding.get("location") or {}).get("project") or "").strip().lower()
+        for binding in (first, second)
+    ]
+    return all(named) and not any("{{" in project for project in named) and named[0] != named[1]
+
+
+def _member_reaches(
+    ours: Tuple[Mapping[str, Any], Mapping[str, Any], str],
+    other: Tuple[Mapping[str, Any], Mapping[str, Any], str],
+    grants: Sequence[AccessGrant],
+    placement: _Placement,
+    siblings: Sequence[str],
+    cid: str,
+) -> bool:
+    """Whether a member written for ``ours`` from ``grants`` reads the data of ``other``, an
+    expose in the same bucket or dataset."""
+    exposure, binding, target = ours
+    if target in _BUCKET_TARGETS:
+        if not role_grants(grants, _GCS_PERMISSION_ROLES):
+            return False
+        if not placement.bucket_referenced:
+            return True
+        path = _path_prefix((binding.get("location") or {}).get("path"))
+        theirs = _paths_elsewhere(other[1], other[2])
+        return not path or not theirs or any(_paths_overlap(path, p) for p in theirs)
+    placed = _place_grants(grants, placement, siblings)
+    if role_grants(placed.dataset, _BQ_PERMISSION_ROLES):
+        return True
+    return _is_same_table(ours, other, cid) and bool(role_grants(placed.table, _BQ_TABLE_IAM_ROLES))
+
+
+def _bypassed_limit_problems(contract: Mapping[str, Any], validating: bool) -> List[str]:
+    """One sentence per expose on another platform that limits columns or rows and whose data a
+    member written for an expose of this module reads."""
+    limited = [e for e in _exposes_elsewhere(contract) if _access_limits(e[0])]
+    if not limited or (validating and not _emits_here(contract)):
+        return []
+    try:
+        packaging = resolve_packaging(contract)
+    except PackagingError:
+        return []  # ``emit`` raises it before this runs, and ``fluid validate`` reports it
+    cid = safe_ident(contract.get("id") or contract.get("name") or "product")
+    sharing = _exposes_by_container(contract, cid)
+    grants = normalize_access_grants(contract)
+    problems: List[str] = []
+    for other in limited:
+        places = {_fold(place, cid) for place in _containers_elsewhere(other[1], other[2], cid)}
+        for ours in _granted_exposes(contract):
+            exposure, binding, target = ours
+            own = _container_of(binding, target, cid)
+            if own is None or _fold(own, cid) not in places:
+                continue
+            if own[0] == "dataset" and _in_other_projects(binding, other[1]):
+                continue
+            mapping = principal_map(binding)
+            written = [
+                grant
+                for grant in grants_covering(grants, exposure)
+                if not maps_to_nobody(grant_key(grant), mapping, fallback=grant.principal)
+            ]
+            siblings = _siblings_of(sharing, own, cid)
+            if _member_reaches(
+                ours, other, written, _placement(packaging, exposure), siblings, cid
+            ):
+                problems.append(
+                    f"{_expose_label(expose_id_of(other[0]))} declares "
+                    f"{', '.join(_access_limits(other[0]))}, and the grants on "
+                    f"{_expose_label(expose_id_of(exposure))} are written on the {own[0]} "
+                    f"{own[1]!r}, which holds it too."
+                )
+                break
+    return problems
+
+
+def refuse_bypassed_limits(contract: Mapping[str, Any], *, validating: bool = False) -> None:
+    """Refuse a member that reads past the column or row limits of an expose on another platform.
+
+    This emitter writes nothing for such an expose, so nothing here holds its limits, while a
+    member on the bucket or the dataset it lies in reads all of it. For an expose of this
+    emitter's own, :func:`gcp_governance.refuse_unsupported_target` refuses the limits where no
+    policy tag or row policy can hold them.
+    """
+    _refuse_grants(
+        "gcp-grant-bypasses-limits",
+        _bypassed_limit_problems(contract, validating),
+        "The member would read every column and row, and the module writes no limit for an expose "
+        "on another platform.",
+        (
+            "Give the expose with the limits its own bucket or dataset.",
+            "Or, in a dataset, name the other exposes one by one in the grant's resources: the grant "
+            "is then written on their tables.",
+            "If its bucket is not in Google Cloud, name it with its scheme "
+            "(location.warehouse: s3://<bucket>/<path>).",
+        ),
+    )
+
+
 def view_grant_warnings(contract: Mapping[str, Any]) -> List[str]:
     """A grant written on a BigQuery view alone, in an owned dataset.
 
@@ -1413,6 +1634,7 @@ def _placeable_containers(
     refuse_conditional_grants(contract)
     refuse_shared_bucket_grants(contract)
     refuse_shared_table_grants(contract)
+    refuse_bypassed_limits(contract)
     return _exposes_by_container(contract, cid)
 
 
@@ -1533,9 +1755,8 @@ class GcpIacPlugin:
                 )
                 continue
             if target is not None:
-                # Whatever the binding's platform: this emitter is about to write
-                # the resource, so a policy it would drop is refused here.
-                # (``fluid validate`` dispatches an aws binding to the AWS checks.)
+                # This emitter is about to write the resource, so a policy it would
+                # drop is refused here.
                 _gov.refuse_unsupported_target(exposure, index, target)
             if target == GCS_BUCKET:
                 # An expose that NAMES the bucket as its port (``format:
@@ -2613,10 +2834,9 @@ GCS_BUCKET = "gcs_bucket"
 ICEBERG_STORAGE = "iceberg"
 PUBSUB_TOPIC = "pubsub_topic"
 
-#: ``binding.format`` spellings that name a GCP target outright, whatever the
-#: binding's platform. These are the five this emitter has always dispatched
-#: on; keeping them platform-agnostic preserves the emit of a contract that
-#: declares a format but no platform.
+#: ``binding.format`` spellings that name a GCP target outright, on GCP or where
+#: no platform is named (:func:`resolve_gcp_target`). These are the five this
+#: emitter has always dispatched on.
 _FORMAT_TARGETS: Dict[str, str] = {
     "bigquery_table": BIGQUERY_TABLE,
     "bigquery_view": BIGQUERY_VIEW,
@@ -2683,9 +2903,22 @@ def _normalized_format(binding: Mapping[str, Any]) -> str:
 def resolve_gcp_target(binding: Mapping[str, Any]) -> Optional[str]:
     """The GCP resource kind ``binding`` resolves to, or ``None``.
 
-    Resolution order, mirroring what the AWS and Snowflake emitters already do
-    (both dispatch on the shape of ``binding.location`` and let ``format``
-    merely refine the result):
+    The platform decides first, as in the AWS and Snowflake emitters: a binding on
+    another one is nothing here, whatever its ``format``. A local Iceberg table with
+    a ``location.bucket`` got a Cloud Storage bucket of that name. Then
+    :func:`_named_target` reads the format and the location.
+    """
+    if not isinstance(binding, Mapping) or names_another_platform(binding, "gcp"):
+        return None
+    return _named_target(binding)
+
+
+def _named_target(binding: Mapping[str, Any]) -> Optional[str]:
+    """What the format and the location of ``binding`` name on GCP, on any platform.
+
+    For the question who shares a bucket (:func:`_exposes_by_container`): another engine's
+    table can lie in a bucket this module grants on. What this module writes is
+    :func:`resolve_gcp_target`'s.
 
     1. An explicit GCP ``binding.format`` (:data:`_FORMAT_TARGETS`) wins —
        except an Iceberg expose with no derivable bucket, which resolves to
@@ -2700,8 +2933,6 @@ def resolve_gcp_target(binding: Mapping[str, Any]) -> Optional[str]:
     absent, or is the schema-valid ``gcs_file`` (which is *not* one of the
     five spellings this emitter grew), from silently emitting nothing.
     """
-    if not isinstance(binding, Mapping):
-        return None
     target = _FORMAT_TARGETS.get(_normalized_format(binding))
     if target is ICEBERG_STORAGE:
         from ...providers._iceberg_catalog import iceberg_bucket_name

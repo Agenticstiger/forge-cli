@@ -882,17 +882,40 @@ class TestBuckets:
         text = str(refusal)
         assert "'library-shared'" in text and "'exports'" in text and AUDITORS in text
 
-    def test_a_grant_scoped_to_an_expose_of_another_platform_is_checked_too(self):
-        """The emitter writes an expose whatever its binding's platform."""
+    @pytest.mark.parametrize(
+        "elsewhere",
+        [
+            {"platform": "aws", "format": "gcs_bucket", "location": {"bucket": "library-shared"}},
+            {
+                "platform": "snowflake",
+                "format": "iceberg",
+                "location": {
+                    "warehouse": "gs://library-shared/sf",
+                    "database": "LIBRARY",
+                    "schema": "LENDING",
+                    "table": "EXPORTS",
+                },
+            },
+        ],
+        ids=["a-bucket", "an-iceberg-table"],
+    )
+    def test_an_expose_of_another_platform_in_the_bucket_counts(self, elsewhere):
+        """This module writes nothing for it, and a member on the bucket reads its files."""
+        exposes = [
+            _bucket("scans", "library-shared", path="scans"),
+            {"exposeId": "exports", "binding": elsewhere},
+        ]
+        refusal = _refusal(_contract(exposes, [_grant(AUDITORS, SCANS)]))
+        assert refusal.kind == "gcp-grant-scope-shared-bucket"
+        assert "'exports'" in str(refusal)
+
+    def test_a_grant_scoped_to_an_expose_of_another_platform_writes_no_member(self):
         elsewhere = _bucket("exports", "library-shared", path="exports")
         elsewhere["binding"]["platform"] = "aws"
         exposes = [_bucket("scans", "library-shared", path="scans"), elsewhere]
         contract = _contract(exposes, [_grant(AUDITORS, "$.exposes[?(@.exposeId=='exports')]")])
-        refusal = _refusal(contract)
-        assert refusal.kind == "gcp-grant-scope-shared-bucket"
-        assert "'scans'" in str(refusal)
-        errors, _ = validate_governance(contract)
-        assert any("library-shared" in e and "'scans'" in e for e in errors)
+        assert _bucket_members(_resources(contract)) == {}
+        assert validate_governance(contract)[0] == []
 
     def test_a_grant_that_writes_no_bucket_member_is_not_refused(self):
         """``select`` and ``query`` have no Cloud Storage role: nothing is written, nothing reached."""
@@ -1036,7 +1059,7 @@ class TestScopeRefusals:
         archive = {
             "exposeId": "archive",
             "binding": {
-                "platform": "aws",
+                "platform": "gcp",
                 "format": "iceberg",
                 "location": {"bucket": "library-archive", "database": "archive", "table": "loans"},
             },

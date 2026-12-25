@@ -157,8 +157,8 @@ class TestWhatStaysAsItWas:
         assert code == 0, shown
 
     def test_a_contract_the_local_provider_applies(self, tmp_path, capsys):
-        assert _engine(_on("aws", "local")) == "native"
-        code, shown = _run(tmp_path, capsys, _on("aws", "local"), "plan", "--out", "p.json")
+        assert _engine(_on("local")) == "native"
+        code, shown = _run(tmp_path, capsys, _on("local"), "plan", "--out", "p.json")
         assert code == 0, shown
 
     def test_kafka_beside_one_cloud_is_no_question(self):
