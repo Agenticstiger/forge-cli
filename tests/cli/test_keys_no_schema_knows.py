@@ -13,7 +13,6 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -22,6 +21,7 @@ import pytest
 import yaml
 
 from fluid_build.cli import main
+from fluid_build.forge.core.plan_digest import compute_plan_digest
 from fluid_build.iac import get_iac_plugin
 from fluid_build.iac.providers.aws import CONTRACT_RECORD_PARAMETER
 from fluid_build.providers.aws.plan.planner import plan_actions as plan_for_aws
@@ -209,29 +209,59 @@ def test_a_glue_job_comes_from_a_task_not_from_the_build(tmp_path, monkeypatch, 
     assert made["command"]["script_location"] == "s3://library/etl.py"
 
 
+def _refused(capsys: Any, key: str, *command: str) -> None:
+    code = main(["--no-color", *command])
+    shown = capsys.readouterr()
+    said = " ".join((shown.out + shown.err).split())
+    assert code != 0, said
+    assert f"'{key}'" in said, said
+
+
+def _written(contract: Dict[str, Any]) -> str:
+    text = yaml.safe_dump(contract, sort_keys=False)
+    Path("contract.fluid.yaml").write_text(text, encoding="utf-8")
+    return "contract.fluid.yaml"
+
+
+@pytest.fixture
+def _here(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "library-main")
+    monkeypatch.setenv("AWS_ACCOUNT_ID", "123456789012")
+
+
+@pytest.mark.usefixtures("_here")
+@pytest.mark.parametrize("packed", [False, True], ids=["contract", "bundle"])
 @pytest.mark.parametrize(
-    "command",
+    "command, options",
     [
-        ("validate",),
-        ("plan", "--out", "plan.json"),
-        ("apply", "--yes", "--dry-run"),
-        ("generate", "iac", "--out", "module"),
+        (("validate",), ()),
+        (("plan",), ("--out", "plan.json")),
+        (("apply",), ("--yes", "--dry-run")),
+        (("generate", "iac"), ("--out", "module")),
     ],
     ids=["validate", "plan", "apply", "generate iac"],
 )
 @EACH_KEY
-def test_each_command_refuses_it(
-    tmp_path, monkeypatch, capsys, command, where, holds, bound, build
-):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "library-main")
-    contract = _with(_contract("0.7.7", bound, build), where, holds)
-    Path("contract.fluid.yaml").write_text(
-        yaml.safe_dump(contract, sort_keys=False), encoding="utf-8"
-    )
-    verb = 2 if command[0] == "generate" else 1
-    code = main(["--no-color", *command[:verb], "contract.fluid.yaml", *command[verb:]])
-    shown = capsys.readouterr()
-    assert code != 0
-    assert re.search(rf"'{where[-1]}'", " ".join((shown.out + shown.err).split()))
+def test_each_command_refuses_it(capsys, command, options, packed, where, holds, bound, build):
+    source = _written(_with(_contract("0.7.7", bound, build), where, holds))
+    if packed:
+        assert main(["bundle", source, "--out", "loans.tgz"]) == 0  # it packs what it is given
+        source = "loans.tgz"
+        capsys.readouterr()
+    _refused(capsys, where[-1], *command, source, *options)
     assert not Path("plan.json").exists() and not Path("module").exists()
+
+
+@pytest.mark.usefixtures("_here")
+@EACH_KEY
+def test_apply_refuses_it_in_a_saved_plan(capsys, where, holds, bound, build):
+    """In the contract that the plan holds, with a digest that is right."""
+    source = _written(_contract("0.7.7", bound, build))
+    assert main(["plan", source, "--out", "plan.json"]) == 0
+    saved = json.loads(Path("plan.json").read_text(encoding="utf-8"))
+    _with(saved["contract"], where, holds)
+    saved["planDigest"] = compute_plan_digest(saved)
+    Path("plan.json").write_text(json.dumps(saved), encoding="utf-8")
+    capsys.readouterr()
+    _refused(capsys, where[-1], "apply", "plan.json", "--yes", "--dry-run")
