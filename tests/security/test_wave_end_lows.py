@@ -155,6 +155,21 @@ def test_a_short_credential_that_is_a_key_word_is_still_refused(clean_registry) 
         "passwordhash",
         "apikeyvalue",
         "secretkeyid",
+        "db_pass",
+        "pw",
+        "salt",
+        "github_pat",
+        "githubPat",
+        "db_pass2",
+        "db_pwd",
+        "smtpPwd",
+        "DBPass",
+        "SMTPPassword",
+        "APIKeys",
+        "TOKENvalue",
+        "PASSWORDhash",
+        "JWTValue",
+        "HTTPAuthMode",
     ],
 )
 def test_an_option_key_that_names_a_credential_is_refused(key: str) -> None:
@@ -174,6 +189,11 @@ def test_an_option_key_that_names_a_credential_is_refused(key: str) -> None:
         "dedup_key",
         "monkey",
         "secretary",
+        "pass_rate",
+        "compass",
+        "bypass",
+        "path",
+        "patch",
     ],
 )
 def test_an_option_key_that_only_holds_a_part_is_not(key: str) -> None:
@@ -187,6 +207,8 @@ def test_an_alert_route_refuses_the_credential_option_and_keeps_the_harmless_one
 
     problems = _option_problems({"signingKey": "x", "max_tokens": 5, "author": "me"}, "options")
     assert len(problems) == 1 and "signingKey" in problems[0]
+    assert _option_problems({"on_pass": True, "notify_on_pass": False}, "options") == []
+    assert len(_option_problems({"db_pass": "x", "pw": 4471}, "options")) == 2
 
 
 # ── a catalog uri's user and password ───────────────────────────────────
