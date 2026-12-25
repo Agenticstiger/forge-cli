@@ -322,7 +322,7 @@ transformations, access grants, and orchestration tasks.
     p.add_argument(
         "--odps-contract",
         dest="odps_contract",
-        default="default",
+        default=None,
         metavar="NAME",
         help="with --odps: the contract profile that names the bundle (default: default)",
     )
@@ -406,7 +406,7 @@ def _verify_odps_contract(args: argparse.Namespace, logger: logging.Logger) -> N
         odps_contract.verify_archive(
             odps_contract.load_document(Path(document)),
             Path(args.contract),
-            args.odps_contract,
+            "default" if args.odps_contract is None else args.odps_contract,
         )
     except odps_contract.OdpsContractError as exc:
         raise CLIError(
@@ -437,6 +437,13 @@ def run(args, logger: logging.Logger) -> int:
         # ``is not None``: ``--odps ""`` (an unset variable) must not skip the check.
         if isinstance(getattr(args, "odps_path", None), str):
             _verify_odps_contract(args, logger)  # before anything is loaded or written
+        elif isinstance(getattr(args, "odps_contract", None), str):
+            # A named profile with no document would be a check that does not run.
+            raise CLIError(
+                1,
+                "plan_odps_contract_needs_odps",
+                {"error": "--odps-contract names a profile of a document: give it with --odps."},
+            )
 
         # UX hardening — accept bare ``fluid plan`` when CWD has a contract.
         from fluid_build.cli._common import auto_find_contract

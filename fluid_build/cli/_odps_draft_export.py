@@ -87,6 +87,15 @@ def _odcs_urls(pairs: List[str]) -> Dict[str, str]:
     return urls
 
 
+def _refuse_empty(args: argparse.Namespace) -> None:
+    """An empty value is an unset variable: the export would leave out what it was meant to
+    carry, such as the checksum of an archive whose address it still writes."""
+    for dest in ("contract_url", "build", "build_url", "report"):
+        value = getattr(args, dest)
+        if value is not None and not value.strip():
+            raise ValueError(f"{_FLAGS[dest]} is empty.")
+
+
 def _refuse_overwrite(args: argparse.Namespace) -> None:
     """Neither ``--out`` nor ``--report`` may name the contract, the archive, the other one or
     a folder: writing there would destroy what the document is about."""
@@ -117,6 +126,7 @@ def export(args: argparse.Namespace, contract: Dict[str, Any], logger: logging.L
     from fluid_build.providers.opds.versions import DRAFT_VERSION
 
     try:
+        _refuse_empty(args)
         _refuse_overwrite(args)
         build = None
         if args.build:

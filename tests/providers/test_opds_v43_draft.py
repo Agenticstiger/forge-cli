@@ -480,6 +480,37 @@ def test_an_empty_odps_path_does_not_skip_the_check(
     assert not (tmp_path / "plan.json").exists()
 
 
+@pytest.mark.parametrize("name", ["default", "trips"])
+def test_a_profile_named_without_a_document_is_refused(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    argv = ["plan", "bike-trips.tgz", "--odps-contract", name, "--out", "plan.json"]
+    assert _cli(tmp_path, monkeypatch, *argv) == 1
+    seen = capsys.readouterr()
+    assert "plan_odps_contract_needs_odps" in seen.out + seen.err
+    assert not (tmp_path / "plan.json").exists()
+
+
+@pytest.mark.parametrize("value", ["", "  "])
+@pytest.mark.parametrize("flag", ["--build", "--build-url", "--contract-url", "--report"])
+def test_an_empty_value_of_a_flag_is_refused(
+    flag: str,
+    value: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    flags = list(_DRAFT_FLAGS)
+    if flag in flags:
+        flags[flags.index(flag) + 1] = value
+    else:
+        flags += [flag, value]
+    assert _cli(tmp_path, monkeypatch, *_export("odps-4.3-draft", *flags)) == 2
+    seen = capsys.readouterr()
+    assert f"{flag} is empty" in seen.out + seen.err
+    assert not (tmp_path / "product.json").exists()
+
+
 # ── what nobody states is marked as a default ─────────────────────────────
 
 
