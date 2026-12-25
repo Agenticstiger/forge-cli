@@ -246,6 +246,7 @@ def _export_odps_v4_1(
     # Direct class import — ODPS is a spec-EXPORT format, not a registry/cloud
     # provider, so we no longer resolve it via build_provider()/the PROVIDERS
     # registry (OdpsProvider was de-registered; see providers/opds/__init__.py).
+    from fluid_build.cli.generate_standard import print_left_out
     from fluid_build.providers.opds.opds import OdpsProvider
 
     try:
@@ -272,6 +273,7 @@ def _export_odps_v4_1(
         # unwrapped; two commands advertising the same standard must not emit
         # structurally different documents.
         result = _unwrap_odps_v4_1(rendered)
+        print_left_out(rendered, "Open Data Product Specification v4.1")
         if out_path == "-":
             if getattr(args, "pretty", True):
                 cprint_json(json.dumps(result, indent=2, ensure_ascii=False))

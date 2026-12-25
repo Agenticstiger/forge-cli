@@ -1,0 +1,126 @@
+# Example only: an invented product, no real system, data or credentials.
+fluidVersion: "0.7.6"
+kind: DataProduct
+id: mobility.bike_trips
+name: City bike trips
+description: Trips of a city bike scheme, and how often each station is used per day.
+domain: mobility
+metadata:
+  productType: ADP
+  owner:
+    team: bike-data
+
+builds:
+  - id: load_trips
+    pattern: acquisition
+    engine: duckdb
+    outputs:
+      - trips
+    properties:
+      source:
+        kind: postgres
+        mode: full_refresh
+        streams:
+          - public.trips
+      sink:
+        format: parquet
+    execution:
+      trigger:
+        type: schedule
+        schedule: "0 4 * * *"
+
+  - id: count_station_use
+    pattern: embedded-logic
+    engine: sql
+    outputs:
+      - station_use
+    properties:
+      sql: |
+        SELECT start_station_id AS station_id,
+               CAST(started_at AS DATE) AS usage_date,
+               COUNT(*) AS trips_started
+        FROM trips
+        GROUP BY 1, 2
+    execution:
+      trigger:
+        type: schedule
+        schedule: "30 4 * * *"
+
+exposes:
+  # No contract id is given here, so it is "<product id>.<exposeId>": mobility.bike_trips.trips
+  - exposeId: trips
+    version: "1.0.0"
+    title: Trips
+    kind: table
+    description: One row per finished trip.
+    binding:
+      platform: other
+      format: parquet
+      location:
+        path: ./out/trips.parquet
+    qos:
+      availability: "99.5%"
+      freshnessSLO: PT24H
+    contract:
+      schema:
+        - name: trip_id
+          type: string
+          required: true
+          description: Identifier of the trip.
+        - name: started_at
+          type: timestamp
+          required: true
+        - name: ended_at
+          type: timestamp
+          required: true
+        - name: start_station_id
+          type: string
+          required: true
+        - name: end_station_id
+          type: string
+          description: Empty when a bike was left outside a station.
+      dq:
+        rules:
+          - id: trip_id_complete
+            type: completeness
+            selector: trip_id
+            operator: ">="
+            threshold: 1.0
+            severity: error
+          - id: trip_id_unique
+            type: uniqueness
+            selector: trip_id
+            operator: ">="
+            threshold: 1.0
+            severity: error
+          - id: end_station_mostly_known
+            type: completeness
+            selector: end_station_id
+            operator: ">="
+            threshold: 0.995
+            severity: warn
+
+  # This one names its contract id itself.
+  - exposeId: station_use
+    title: Station use
+    kind: table
+    description: Trips started per station and day.
+    binding:
+      platform: postgres
+      format: postgres_table
+      location:
+        database: mobility
+        schema: public
+        table: station_use
+    contract:
+      id: bike-station-use
+      schema:
+        - name: station_id
+          type: string
+          required: true
+        - name: usage_date
+          type: date
+          required: true
+        - name: trips_started
+          type: integer
+          required: true

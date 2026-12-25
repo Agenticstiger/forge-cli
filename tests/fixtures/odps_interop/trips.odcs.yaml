@@ -1,0 +1,62 @@
+# Written by interop/odps/generate.py. Do not edit; change the source and run the script.
+apiVersion: v3.1.0
+kind: DataContract
+id: mobility.bike_trips.trips
+version: 1.0.0
+status: draft
+name: trips
+domain: mobility
+team:
+  name: bike-data
+schema:
+- name: trips
+  businessName: Trips
+  logicalType: object
+  physicalType: table
+  description: One row per finished trip.
+  properties:
+  - name: trip_id
+    logicalType: string
+    physicalType: string
+    required: true
+    description: Identifier of the trip.
+    quality:
+    - id: trip_id_complete
+      metric: nullValues
+      mustBe: 0
+      dimension: completeness
+      severity: error
+    - id: trip_id_unique
+      metric: duplicateValues
+      mustBe: 0
+      dimension: uniqueness
+      severity: error
+  - name: started_at
+    logicalType: timestamp
+    physicalType: timestamp
+    required: true
+  - name: ended_at
+    logicalType: timestamp
+    physicalType: timestamp
+    required: true
+  - name: start_station_id
+    logicalType: string
+    physicalType: string
+    required: true
+  - name: end_station_id
+    logicalType: string
+    physicalType: string
+    description: Empty when a bike was left outside a station.
+    quality:
+    - id: end_station_mostly_known
+      metric: nullValues
+      mustBeLessOrEqualTo: 0.5
+      unit: percent
+      dimension: completeness
+      severity: warning
+slaProperties:
+- property: availability
+  value: 99.5
+  unit: percent
+  element: trips
+  description: The contract states no measurement period.

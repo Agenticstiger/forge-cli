@@ -55,6 +55,7 @@ def run(args, logger: logging.Logger) -> int:
         )
 
         from fluid_build.cli._export_env import resolve_for_export
+        from fluid_build.cli.generate_standard import print_left_out
         from fluid_build.providers.opds.opds import OdpsProvider
 
         c = resolve_for_export(
@@ -68,6 +69,7 @@ def run(args, logger: logging.Logger) -> int:
         os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
         write_json(args.out, payload)
         info(logger, "export_opds_ok", out=args.out)
+        print_left_out(rendered, "Open Data Product Specification v4.1")
         return 0
     except CLIError:
         raise

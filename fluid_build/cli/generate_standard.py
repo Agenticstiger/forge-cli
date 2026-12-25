@@ -234,6 +234,7 @@ def _write_odps_document(
 
     write_json(out, payload)
     info(logger, "generate_standard_odps_v4_1_ok", out=out)
+    print_left_out(rendered, spec_name)
     # Every format confirms what it wrote and where. Three of the five used to
     # write the file and print nothing at all, which is indistinguishable from
     # a no-op — including on the documented default (`--format odps`).
@@ -246,6 +247,36 @@ def _write_odps_document(
         return 1
     cprint(f"✓ Wrote 1 {spec_name} doc to {out}")
     return 0
+
+
+def print_left_out(rendered, spec_name: str) -> None:
+    """Name on stderr what the export of ``rendered`` did not write, and why, and each required
+    value it wrote as a default."""
+    if not isinstance(rendered, dict):
+        return
+    left_out = rendered.get("left_out")
+    if left_out:
+        _print_stderr(f"⚠ Left out of the {spec_name} document ({len(left_out)}):")
+        for entry in left_out:
+            _print_entry(entry, f"{entry['from']}: {entry['why']}")
+    defaulted = rendered.get("defaulted")
+    if defaulted:
+        _print_stderr(f"⚠ Written as a default in the {spec_name} document ({len(defaulted)}):")
+        for entry in defaulted:
+            _print_entry(entry, f"{entry['field']}: {entry['value']}. {entry['why']}")
+
+
+def _print_entry(entry: dict, text: str) -> None:
+    where = f"{entry['contract']}: " if "contract" in entry else ""
+    _print_stderr(_on_one_line(f"  - {where}{text}"))
+
+
+def _on_one_line(line: str) -> str:
+    """``line``, redacted, with every character that could start a new line or reorder the
+    text spelled out: it quotes the contract."""
+    from fluid_build._console import _redact_error_str
+
+    return "".join(c if c.isprintable() else f"\\u{ord(c):04x}" for c in _redact_error_str(line))
 
 
 _ODPS_SPEC_NAME = "Open Data Product Specification v4.1"

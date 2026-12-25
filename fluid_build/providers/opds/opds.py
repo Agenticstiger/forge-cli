@@ -39,7 +39,7 @@ import logging
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import quote, unquote, unquote_plus
@@ -58,10 +58,6 @@ from fluid_build.providers._export_safety import (
     pair_parts,
 )
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
-
-# The FLUID rule type -> ODPS data-quality dimension table lives with the ODCS
-# quality mapper: both standards name the same dimensions, so one table serves.
-from fluid_build.providers.odcs.mappers.quality import _DQ_LIBRARY_METRICS
 from fluid_build.util.contract import (
     expose_contract_id,
     get_contract_version,
@@ -71,6 +67,14 @@ from fluid_build.util.contract import (
     get_expose_versions,
 )
 
+from .statements import (
+    SCHEDULE_IS_NO_SERVICE_LEVEL,
+    Output,
+    leave_out,
+    product_service_level,
+    quality_targets,
+    service_levels,
+)
 from .versions import OpdsVersionError, at_least, normalize_version, schema_url
 
 #: Where the ODPS v4.1 specification publishes its JSON Schema. It serves the vendored
@@ -98,21 +102,17 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _now_date() -> str:
-    """Generate date string (YYYY-MM-DD) in UTC for ODPS v4.1 compliance."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
-
-
-def _to_date(value: Any) -> str:
+def _to_date(value: Any) -> Optional[str]:
     """Truncate an ISO datetime or date string to date-only (YYYY-MM-DD). A YAML
-    date or datetime (``created_at: 2024-01-01`` loads as one) is read as it is."""
+    date or datetime (``created_at: 2024-01-01`` loads as one) is read as it is. ``None``
+    for anything else: no date is made up."""
     if isinstance(value, datetime):
         return value.date().isoformat()
     if isinstance(value, date):
         return value.isoformat()
-    if isinstance(value, str) and len(value) >= 10:
+    if isinstance(value, str):
         return value[:10]
-    return value if isinstance(value, str) and value else _now_date()
+    return None
 
 
 def _safe_get(obj: Any, *keys: str, default: Any = None) -> Any:
@@ -149,10 +149,8 @@ _LF_FORMAT_ENUM_4_2 = (
 #: The compression values ODPS 4.2 names for a data access item.
 _LF_COMPRESSIONS = ("none", "gzip", "zstd")
 
-# FLUID status vocabulary → LF status enum. Anything unmapped lands on
-# ``_LF_DEFAULT_STATUS`` (``production`` — the LF v4.1 default for shipped
-# products) rather than carrying an out-of-enum value through to the
-# emitted doc.
+# ``metadata.status`` words → LF status enum. A word that is not here is not carried
+# through to the document, which takes the enum only (:func:`_stated_status`).
 _LF_STATUS_MAP = {
     "draft": "draft",
     "active": "production",
@@ -184,7 +182,45 @@ _LF_STATUS_MAP = {
     "retired": "retired",
     "dead": "retired",
 }
-_LF_DEFAULT_STATUS = "production"
+
+# ``lifecycle.state``, FLUID's field for the status → LF status. ``preview`` has no counterpart.
+_LIFECYCLE_STATUS = {"active": "production", "deprecated": "sunset", "retired": "retired"}
+
+#: Written for a required status the contract does not state.
+_DEFAULT_STATUS = "draft"
+_DEFAULT_VISIBILITY = "private"
+_UNSTATED = "The specification requires it and the contract does not state it."
+_NO_STATUS_WORD = "The specification requires it and has no word for what the contract's {} says."
+
+# ``kind`` → LF product type, for a kind that says what the product is. ``DataProduct`` and
+# ``MLPipeline``, the kinds of the FLUID schema, do not: they get the default.
+_TYPE_BY_KIND = {
+    "dataset": "dataset",
+    "table": "dataset",
+    "view": "analytic view",
+    "analytics": "analytic view",
+    "dashboard": "reports",
+    "report": "reports",
+    "ml": "algorithm",
+    "model": "algorithm",
+    "pipeline": "derived data",
+    "etl": "derived data",
+    "raw": "raw data",
+    "api": "data-driven service",
+    "service": "data-driven service",
+}
+_DEFAULT_TYPE = "dataset"
+
+# A ``binding.format`` that says how the output is read, whatever its location says.
+_PORT_TYPE_BY_FORMAT = {
+    "http_api": "API",
+    "grpc_api": "gRPC",
+    "redshift_serverless": "SQL",
+    "redshift_external_schema": "SQL",
+}
+
+_NO_BINDING = "It states no binding, so it has no data access profile."
+_NO_PORT_TYPE = "Its binding says none of file, SQL or API, so it has no data access profile."
 
 # FLUID binding.format (and platform-derived formats) → LF format enum.
 # SQL is mapped to JSON since LF's format enum is about *data representation*
@@ -212,11 +248,57 @@ _LF_FORMAT_MAP = {
 _LF_FORMAT_MAP_4_2 = {**_LF_FORMAT_MAP, "jsonl": "JSONL", "ndjson": "JSONL", "parquet": "Parquet"}
 
 
-def _map_lf_status(value: Optional[str]) -> str:
-    """Map a free-form FLUID status to the LF v4.1 status enum."""
-    if not value:
-        return _LF_DEFAULT_STATUS
-    return _LF_STATUS_MAP.get(str(value).strip().lower(), _LF_DEFAULT_STATUS)
+def _stated_status(
+    contract: Mapping[str, Any], metadata: Mapping[str, Any]
+) -> Tuple[Optional[str], str, str]:
+    """The LF status the contract states, or ``None``; the field it is read from; and, when it
+    is ``None``, why. ``lifecycle.state`` decides when it is there, and ``metadata.status`` is
+    read only without it: a contract in ``preview`` is not ``production``."""
+    lifecycle = contract.get("lifecycle")
+    state = lifecycle.get("state") if isinstance(lifecycle, Mapping) else None
+    if state:
+        status = _LIFECYCLE_STATUS.get(str(state).strip().lower())
+        why = "" if status else _NO_STATUS_WORD.format("lifecycle.state")
+        return status, "/lifecycle/state", why
+    word = str(metadata.get("status") or "").strip().lower()
+    status = _LF_STATUS_MAP.get(word)
+    why = "" if status else _NO_STATUS_WORD.format("metadata.status") if word else _UNSTATED
+    return status, "/metadata/status", why
+
+
+def _required_details(
+    contract: Mapping[str, Any],
+    metadata: Mapping[str, Any],
+    defaulted: List[Dict[str, str]],
+) -> Dict[str, str]:
+    """``visibility``, ``status`` and ``type``, which the specification requires. Each one the
+    contract does not state takes a default, and ``defaulted`` takes it too."""
+    status, _source, why = _stated_status(contract, metadata)
+    kind = str(contract.get("kind") or "").lower()
+    required = (
+        ("visibility", metadata.get("visibility"), _DEFAULT_VISIBILITY, _UNSTATED),
+        ("status", status, _DEFAULT_STATUS, why),
+        ("type", _TYPE_BY_KIND.get(kind), _DEFAULT_TYPE, _UNSTATED),
+    )
+    details = {}
+    for field, stated, default, reason in required:
+        if not stated:
+            defaulted.append({"field": field, "value": default, "why": reason})
+        details[field] = stated or default
+    return details
+
+
+def _leave_out_outputs(
+    exposes: List[Any],
+    profiles: List[Tuple[str, Mapping[str, Any], Dict[str, Any]]],
+    left_out: List[Dict[str, str]],
+) -> None:
+    """Name each output that has no data access profile."""
+    accessed = {id(expose) for _key, expose, _item in profiles}
+    for index, expose in enumerate(exposes):
+        if isinstance(expose, Mapping) and id(expose) not in accessed:
+            why = _NO_PORT_TYPE if get_expose_binding(expose) else _NO_BINDING
+            leave_out(left_out, f"/exposes/{index}", why)
 
 
 def _map_lf_format(value: Optional[str], v4_2: bool = False) -> Optional[str]:
@@ -259,18 +341,6 @@ def _json_pointer_part(key: str) -> str:
     """``key`` as one part of a JSON pointer inside a URI reference."""
     return quote(key.replace("~", "~0").replace("/", "~1"), safe="-._~")
 
-
-# ODPS v4.1 data-quality dimensions (``$defs.DQDimension.dimension``).
-_ODPS_DQ_DIMENSIONS = (
-    "accuracy",
-    "completeness",
-    "conformity",
-    "consistency",
-    "coverage",
-    "timeliness",
-    "validity",
-    "uniqueness",
-)
 
 # ``outputPortType`` guidance from the location kind.
 _SQL_PLATFORMS = frozenset(
@@ -796,6 +866,24 @@ def sanitize(value: Any, path: str = "") -> Any:
     return value
 
 
+def _is_written(text: str) -> bool:
+    """Whether :func:`sanitize` writes ``text``, whole or with a URL reduced, and does not drop it."""
+    scrubbed = _scrub_text(text)
+    return scrubbed is not _DROP and not _text_is_a_secret(scrubbed)
+
+
+def _names_a_profile(key: str) -> bool:
+    """Whether :func:`sanitize` keeps a profile under ``key``. An output can be named like a
+    secret (``user_credentials``), and such a key goes with everything below it."""
+    forms = name_forms(key)
+    return (
+        _scrub_text(key) == key
+        and not _text_is_a_secret(key)
+        and not _key_is_a_secret(forms, {"description": key})
+        and not any(is_secret_reference_key(form) for form in forms)
+    )
+
+
 def _date_or_none(value: Any) -> Optional[str]:
     """``value`` when it is a date the schema's ``format: date`` accepts, else
     ``None``: a value taken from a contract that fails its format is left out."""
@@ -849,10 +937,6 @@ def _x_fluid_builds(contract: Mapping[str, Any], dropped: List[int]) -> Dict[str
     return {}
 
 
-#: What an ISO 8601 duration looks like (upper case): ``P`` and a number or ``T`` and a number.
-_ISO_DURATION_SHAPE = re.compile(r"P(?=\d|T\d)[0-9YMWDTHS.,]*")
-
-
 def _cron_of_trigger(trigger: Any) -> Optional[str]:
     """The cron a schedule trigger runs on: ``cron``, or ``schedule`` as FLUID writes it."""
     if not isinstance(trigger, Mapping) or trigger.get("type") not in (
@@ -867,92 +951,96 @@ def _cron_of_trigger(trigger: Any) -> Optional[str]:
     return None
 
 
+#: What an ISO 8601 duration looks like (upper case): ``P`` and a number or ``T`` and a number.
+_ISO_DURATION_SHAPE = re.compile(r"P(?=\d|T\d)[0-9YMWDTHS.,]*")
+
+_NO_OUTPUT_NAMED = (
+    "It limits the time since the last write. The contract has several outputs, and "
+    "SLA.freshness names none; updateFrequency states a rhythm, which it does not."
+)
+
+
 def _declared_freshness(qos: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """The ``freshness`` block of the ``freshnessSLO`` a ``qos`` declares, as written, or ``None``."""
+    """The ``freshness`` block of the ``freshnessSLO`` a ``qos`` declares, as written, or
+    ``None`` without one."""
     if "freshnessSLO" not in qos:
         return None
+    from fluid_build.build_runners._late_arrival import parse_iso_duration
+
     slo = qos["freshnessSLO"]
     freshness: Dict[str, Any] = {"slo": slo}
+    age = parse_iso_duration(slo) if isinstance(slo, str) else None
     if isinstance(slo, str) and _ISO_DURATION_SHAPE.fullmatch(slo.upper()):
         # Only what is written as an ISO 8601 duration is said to be one.
         freshness["format"] = "ISO8601"
+    if age is not None and age.total_seconds() % 3600 == 0:
+        freshness["maxAgeHours"] = int(age.total_seconds() // 3600)
     return freshness
 
 
-def _freshness_objective(qos: Mapping[str, Any], schedule: Optional[str]) -> Optional[timedelta]:
-    """The freshness objective: the declared ``freshnessSLO`` when there is one, else the longest
-    wait between two runs of ``schedule``; ``None`` when neither states one."""
-    if "freshnessSLO" in qos:
-        from fluid_build.build_runners._late_arrival import parse_iso_duration
-
-        slo = qos["freshnessSLO"]
-        return parse_iso_duration(slo) if isinstance(slo, str) else None
-    return _schedule_max_wait(schedule)
-
-
-def _schedule_max_wait(expression: Optional[str]) -> Optional[timedelta]:
-    """The longest wait between two runs of a five-field cron schedule, where the schedule
-    states one: it runs every day (day of month, month and day of week all ``*``), or on
-    some days of every week (day of week restricted). A schedule restricted to days of the
-    month or to months waits 28 to 31 days, by the calendar, and states no single wait;
-    neither does an expression that is not cron. ``None`` for those.
-
-    Each field is read by ``util/cron.py``'s parser, the one Databricks job schedules use.
-    """
-    from fluid_build.util.cron import _DAY_NAMES, _MACROS, _values
-
-    text = " ".join(str(expression or "").split())
-    fields = _MACROS.get(text.lower(), text).split(" ")
-    if len(fields) != 5:
-        return None
-    minute, hour, day, month, weekday = fields
-    if day != "*" or month != "*":
-        return None
-    try:
-        minutes = _values(minute, 0, 59, "minute")
-        hours = _values(hour, 0, 23, "hour")
-        days = {v % 7 for v in _values(weekday, 0, 7, "day of week", _DAY_NAMES)}
-    except ValueError:
-        return None
-    in_a_day = sorted(h * 60 + m for h in hours for m in minutes)
-    period, run_days = (1440, [0]) if weekday == "*" else (7 * 1440, sorted(days))
-    runs = sorted(d * 1440 + t for d in run_days for t in in_a_day)
-    if not runs:
-        return None
-    gaps = [later - earlier for earlier, later in zip(runs, runs[1:], strict=False)]
-    gaps.append(runs[0] + period - runs[-1])
-    return timedelta(minutes=max(gaps))
+def _levels_of_the_only_output(output: Output, left_out: List[Dict[str, str]]) -> Dict[str, Any]:
+    """``SLA.availability`` and ``SLA.freshness`` name no output, so they are written only for
+    a contract with one: then they say what that output's ``qos`` says."""
+    qos = output.expose.get("qos")
+    qos = qos if isinstance(qos, Mapping) else {}
+    sla: Dict[str, Any] = {}
+    if "availability" in qos:
+        sla["availability"] = {"target": qos["availability"]}
+    freshness = _declared_freshness(qos)
+    if freshness:
+        sla["freshness"] = freshness
+    # What is written here is not left out.
+    source = f"/exposes/{output.index}/qos"
+    written = {f"{source}/availability", f"{source}/freshnessSLO"}
+    left_out[:] = [entry for entry in left_out if entry["from"] not in written]
+    return sla
 
 
-def _objective_of(final: Any, ours: Any, ours_age: Optional[timedelta]) -> Optional[timedelta]:
-    """The freshness objective the ``freshness`` block ``final`` states: ``ours_age`` while it is
-    the block this export built, else the whole hours a replacing ``maxAgeHours`` names."""
-    if final is ours:
-        return ours_age
-    hours = final.get("maxAgeHours") if isinstance(final, Mapping) else None
-    if not isinstance(hours, int) or isinstance(hours, bool):
-        return None
-    try:
-        return timedelta(hours=hours)
-    except OverflowError:  # a value no ``timedelta`` holds states no objective
-        return None
+def _leave_out_builds(contract: Mapping[str, Any], left_out: List[Dict[str, str]]) -> None:
+    """What a build says about its runs is no service level of the product."""
+    builds = contract.get("builds")
+    if isinstance(builds, list):
+        found = [(f"/builds/{n}", build) for n, build in enumerate(builds)]
+    else:
+        found = [("/build", contract.get("build"))]
+    for where, build in found:
+        execution = build.get("execution") if isinstance(build, Mapping) else None
+        if not isinstance(execution, Mapping):
+            continue
+        if _cron_of_trigger(execution.get("trigger")):
+            leave_out(left_out, f"{where}/execution/trigger", SCHEDULE_IS_NO_SERVICE_LEVEL)
+        if "sla" in execution:
+            leave_out(
+                left_out,
+                f"{where}/execution/sla",
+                "It is not a field of the contract, and it names no output.",
+            )
 
 
-def _in_largest_whole_unit(age: timedelta) -> Optional[Tuple[int, str]]:
-    """``age`` as ``(amount, unit)`` in the largest ODPS unit that states it exactly."""
-    seconds = age.total_seconds()
-    for unit, size in (("hours", 3600), ("minutes", 60), ("seconds", 1)):
-        if seconds > 0 and seconds % size == 0:
-            return int(seconds // size), unit
-    return None
+def _named_after(
+    entries: List[Dict[str, str]], contract: Mapping[str, Any], contracts: int
+) -> List[Dict[str, str]]:
+    """``entries``, each naming its contract when the export holds more than one."""
+    if contracts < 2:
+        return entries
+    return [{**entry, "contract": str(contract.get("id"))} for entry in entries]
 
 
-def _is_whole(text: str) -> bool:
-    """True when ``text`` reads as a whole number (``"100"``, ``"99.0"``)."""
-    try:
-        return float(text) == int(float(text))
-    except (ValueError, OverflowError):
-        return False
+def _add_declared_definitions(
+    declared: Mapping[str, Any],
+    declarative: Dict[str, Any],
+    left_out: List[Dict[str, str]],
+) -> None:
+    """Add what ``metadata.sla`` states to the definitions of the outputs. A definition of it
+    named like an output's keeps its content under another name."""
+    theirs = declared.get("declarative")
+    if isinstance(theirs, Mapping):
+        taken = set(declarative)
+        for name, definition in theirs.items():
+            declarative[_unique_key(str(name), taken)] = definition
+    elif theirs is not None:
+        leave_out(left_out, "/metadata/sla/declarative", "It is not a map of named definitions.")
+    product_service_level(declared, declarative)
 
 
 def _description_text(description: Any) -> str:
@@ -1231,12 +1319,18 @@ class OdpsProvider(BaseProvider):
         # Process each contract
         opds_artifacts: List[Dict[str, Any]] = []
         processing_errors: List[Dict[str, Any]] = []
+        left_out: List[Dict[str, str]] = []
+        defaulted: List[Dict[str, str]] = []
         validation_errors: List[str] = []
         validated = False
 
         for i, contract in enumerate(contracts):
             try:
-                opds_artifact = self._contract_to_opds(contract)
+                noted: List[Dict[str, str]] = []
+                assumed: List[Dict[str, str]] = []
+                opds_artifact = self._contract_to_opds(contract, noted, assumed)
+                left_out.extend(_named_after(noted, contract, len(contracts)))
+                defaulted.extend(_named_after(assumed, contract, len(contracts)))
 
                 # Validate if enabled
                 if self.validate_output:
@@ -1294,6 +1388,11 @@ class OdpsProvider(BaseProvider):
             ),
         )
 
+        if left_out:
+            payload["left_out"] = left_out
+        if defaulted:
+            payload["defaulted"] = defaulted
+
         # Handle output
         if out and out != "-":
             return self._write_opds_file(payload, Path(out))
@@ -1302,7 +1401,12 @@ class OdpsProvider(BaseProvider):
 
     # ---------------- FLUID → OPDS Conversion ----------------
 
-    def _contract_to_opds(self, contract: Mapping[str, Any]) -> Dict[str, Any]:
+    def _contract_to_opds(
+        self,
+        contract: Mapping[str, Any],
+        left_out: Optional[List[Dict[str, str]]] = None,
+        defaulted: Optional[List[Dict[str, str]]] = None,
+    ) -> Dict[str, Any]:
         """Convert a single FLUID contract to OPDS format.
 
         Generates OPDS v4.1-compliant structure with nested
@@ -1317,6 +1421,8 @@ class OdpsProvider(BaseProvider):
         Returns:
             OPDS-compliant artifact dictionary
         """
+        left_out = [] if left_out is None else left_out
+        defaulted = [] if defaulted is None else defaulted
         contract_id = contract.get("id")
         if not contract_id:
             raise ProviderError("Contract missing required 'id' field")
@@ -1340,19 +1446,9 @@ class OdpsProvider(BaseProvider):
                     lang_code: {
                         "name": contract.get("name", contract_id),
                         "productID": contract_id,
-                        "visibility": metadata.get("visibility", "private"),
-                        # Map FLUID status to the LF v4.1 enum so the
-                        # emitted doc validates against odps-schema-v4.1.json.
-                        "status": _map_lf_status(metadata.get("status", "draft")),
-                        "type": self._map_fluid_kind_to_opds_type(
-                            contract.get("kind", "DataProduct")
-                        ),
-                        "created": _date_or_none(
-                            _to_date(_safe_get(metadata, "created_at", default=_now_date()))
-                        ),
-                        "updated": _date_or_none(
-                            _to_date(_safe_get(metadata, "updated_at", default=_now_date()))
-                        ),
+                        **_required_details(contract, metadata, defaulted),
+                        "created": _date_or_none(_to_date(_safe_get(metadata, "created_at"))),
+                        "updated": _date_or_none(_to_date(_safe_get(metadata, "updated_at"))),
                         "description": _description_text(contract.get("description", "")),
                         "valueProposition": metadata.get("value_proposition", ""),
                         "productVersion": self._extract_version_info(contract),
@@ -1370,14 +1466,14 @@ class OdpsProvider(BaseProvider):
                 if details.get(field) in (None, []):
                     details.pop(field, None)
 
-        self._add_data_access(contract, opds_artifact["product"])
+        self._add_data_access(contract, opds_artifact["product"], left_out)
 
         # Add optional OPDS sections
-        sla_info = self._extract_sla_info(contract)
+        sla_info = self._extract_sla_info(contract, left_out)
         if sla_info:
             opds_artifact["product"]["SLA"] = sla_info
 
-        dq_info = self._extract_data_quality_info(contract)
+        dq_info = self._extract_data_quality_info(contract, left_out)
         if dq_info:
             opds_artifact["product"]["dataQuality"] = dq_info
 
@@ -1493,121 +1589,54 @@ class OdpsProvider(BaseProvider):
 
         return policy
 
-    def _extract_sla_info(self, contract: Mapping[str, Any]) -> Dict[str, Any]:
-        """The SLA the contract declares, and nothing it does not.
-
-        * ``availability.target``: the first expose's ``qos.availability``. No measurement
-          window is written: the contract states none.
-        * ``freshness.slo``: its ``qos.freshnessSLO`` as written; ``freshness.schedule``: the
-          cron of the build that produces that expose.
-        * ``freshness.maxAgeHours`` and the ``updateFrequency`` dimension state one freshness
-          objective. It is the declared ``freshnessSLO`` (an ISO 8601 duration) when there is
-          one, and only when none is declared the longest wait between two runs of the
-          build's schedule (:func:`_schedule_max_wait`). ``maxAgeHours`` is written for a
-          whole number of hours; the dimension takes the largest unit that states the
-          objective exactly. An objective that does not parse is kept as written, and no
-          guess replaces it.
-        """
-        sla: Dict[str, Any] = {}
+    def _outputs(self, contract: Mapping[str, Any]) -> List[Output]:
+        """Each output with the name of its profiles: the name of its data access profile,
+        else its own, made unique."""
         exposes = contract.get("exposes") or []
-        first: Mapping[str, Any] = exposes[0] if exposes and isinstance(exposes[0], Mapping) else {}
-        raw_qos = first.get("qos")
-        qos: Mapping[str, Any] = raw_qos if isinstance(raw_qos, Mapping) else {}
-        if "availability" in qos:
-            sla["availability"] = {"target": qos["availability"]}
-        ours, execution, max_age = self._freshness_of(contract, first, qos)
-        if ours is not None:
-            sla["freshness"] = ours
+        keys = {id(expose): key for key, expose, _item in self._data_access_profiles(exposes)}
+        taken = set(keys.values())
+        outputs: List[Output] = []
+        for index, expose in enumerate(exposes):
+            if not isinstance(expose, Mapping):
+                continue
+            name = _expose_key(expose) or f"port{index + 1}"
+            named = name if _names_a_profile(name) else f"port{index + 1}"
+            key = keys.get(id(expose)) or _unique_key(named if taken else "default", taken)
+            outputs.append(Output(index, key, name, expose))
+        return outputs
 
-        if "sla" in execution:
-            sla.update(execution["sla"])
+    def _extract_sla_info(
+        self, contract: Mapping[str, Any], left_out: List[Dict[str, str]]
+    ) -> Dict[str, Any]:
+        """The service levels the contract declares, and nothing it does not: for each output
+        the ``uptime`` of its ``qos.availability`` (:func:`~.statements.service_levels`); for a
+        contract with one output also ``availability`` and ``freshness``
+        (:func:`_levels_of_the_only_output`); and what ``metadata.sla`` holds, as written.
 
-        # Extract from metadata
-        metadata = contract.get("metadata", {})
-        if "sla" in metadata:
-            sla.update(metadata["sla"])
-
-        # Only what the contract declares is written. No availability is
-        # invented; with nothing declared the caller leaves ``SLA`` out.
-        if not sla:
-            return {}
-
-        # ODPS v4.1: ``declarative`` is an object of named SlaDefinition, each
-        # with a ``dimensions`` array. The freshness dimension states the objective the
-        # ``freshness`` block ends up with: ours, or the one ``execution.sla`` or
-        # ``metadata.sla`` replaced it with.
-        dimensions = self._sla_dimensions(sla, _objective_of(sla.get("freshness"), ours, max_age))
-        if dimensions:
-            sla["declarative"] = {"default": {"dimensions": dimensions}}
-
-        return sla
-
-    def _freshness_of(
-        self, contract: Mapping[str, Any], first: Mapping[str, Any], qos: Mapping[str, Any]
-    ) -> Tuple[Optional[Dict[str, Any]], Mapping[str, Any], Optional[timedelta]]:
-        """The ``freshness`` block this export builds (or ``None``), the ``execution`` of the
-        build that writes the first expose, and the freshness objective the block states.
-
-        ``execution.sla`` or ``metadata.sla`` may replace the block afterwards, which is why the
-        block as built here is returned on its own.
+        No ``updateFrequency``: neither a build schedule nor ``qos.freshnessSLO`` states how
+        often the data is updated. A schedule is reported in ``left_out``.
         """
-        freshness = _declared_freshness(qos)
-        build = self._producing_build(contract, first)
-        execution = build.get("execution") if isinstance(build, Mapping) else None
-        execution = execution if isinstance(execution, Mapping) else {}
-        schedule = _cron_of_trigger(execution.get("trigger"))
-        if schedule:
-            freshness = {**(freshness or {}), "schedule": schedule}
+        outputs = self._outputs(contract)
+        declarative: Dict[str, Any] = service_levels(outputs, left_out, _is_written)
+        _leave_out_builds(contract, left_out)
 
-        max_age = _freshness_objective(qos, schedule)
-        if freshness is not None and max_age is not None and max_age.total_seconds() % 3600 == 0:
-            freshness["maxAgeHours"] = int(max_age.total_seconds() // 3600)
-        return freshness, execution, max_age
-
-    @staticmethod
-    def _producing_build(contract: Mapping[str, Any], expose: Mapping[str, Any]) -> Any:
-        """The build that writes ``expose`` (its ``outputs`` name it), else the contract's only
-        build when that names no outputs at all (the legacy ``build`` object counts as one);
-        never another port's build, and none whose ``outputs`` is not a list of ids."""
-        builds = [b for b in contract.get("builds") or [] if isinstance(b, Mapping)]
-        expose_id = expose.get("exposeId") or expose.get("id")
-        for build in builds:
-            outputs = build.get("outputs")
-            if expose_id and isinstance(outputs, list) and expose_id in outputs:
-                return build
-        only = builds[0] if len(builds) == 1 else (contract.get("build") if not builds else None)
-        if not isinstance(only, Mapping):
-            return {}
-        outputs = only.get("outputs")
-        if outputs is None or outputs == []:
-            return only
-        # ``outputs`` that is not a list of ids does not say which port the build writes.
-        return only if isinstance(outputs, list) and expose_id and expose_id in outputs else {}
-
-    @staticmethod
-    def _sla_dimensions(
-        sla: Mapping[str, Any], max_age: Optional[timedelta] = None
-    ) -> List[Dict[str, Any]]:
-        """``SLADimension`` entries for the availability and the freshness objective."""
-        dimensions: List[Dict[str, Any]] = []
-        availability = sla.get("availability")
-        target = availability.get("target") if isinstance(availability, Mapping) else None
-        if isinstance(target, (int, float)) and not isinstance(target, bool):
-            target = str(target)
-        if isinstance(target, str) and target.strip():
-            objective = target.strip().rstrip("%").strip()
-            dimensions.append(
-                {
-                    "dimension": "uptime",
-                    "objective": int(float(objective)) if _is_whole(objective) else objective,
-                    "unit": "percent",
-                }
-            )
-        stated = _in_largest_whole_unit(max_age) if max_age is not None else None
-        if stated is not None:
-            amount, unit = stated
-            dimensions.append({"dimension": "updateFrequency", "objective": amount, "unit": unit})
-        return dimensions
+        sla: Dict[str, Any] = {}
+        if len(outputs) == 1:
+            sla = _levels_of_the_only_output(outputs[0], left_out)
+        else:
+            for entry in left_out:
+                if entry["from"].endswith("/qos/freshnessSLO"):
+                    entry["why"] = _NO_OUTPUT_NAMED
+        metadata = contract.get("metadata")
+        declared = metadata.get("sla") if isinstance(metadata, Mapping) else None
+        if declared is not None and not isinstance(declared, Mapping):
+            leave_out(left_out, "/metadata/sla", "It is not a map of service levels.")
+        elif declared is not None:
+            sla.update((k, v) for k, v in declared.items() if k != "declarative")
+            _add_declared_definitions(declared, declarative, left_out)
+        if declarative:
+            sla["declarative"] = declarative
+        return sla
 
     def _extract_lineage_info(self, contract: Mapping[str, Any]) -> Dict[str, Any]:
         """Extract data lineage information."""
@@ -1738,26 +1767,7 @@ class OdpsProvider(BaseProvider):
         3D visualisation, algorithm, decision support, automated decision-making,
         data-enhanced product, data-driven service, data-enabled performance, bi-directional
         """
-        kind_lower = kind.lower()
-
-        type_mapping = {
-            "dataproduct": "dataset",
-            "dataset": "dataset",
-            "table": "dataset",
-            "view": "analytic view",
-            "analytics": "analytic view",
-            "dashboard": "reports",
-            "report": "reports",
-            "ml": "algorithm",
-            "model": "algorithm",
-            "pipeline": "derived data",
-            "etl": "derived data",
-            "raw": "raw data",
-            "api": "data-driven service",
-            "service": "data-driven service",
-        }
-
-        return type_mapping.get(kind_lower, "dataset")
+        return _TYPE_BY_KIND.get(kind.lower(), _DEFAULT_TYPE)
 
     def _writes(self, minimum: str) -> bool:
         """Whether this exporter writes ODPS ``minimum`` or a newer version."""
@@ -1766,10 +1776,17 @@ class OdpsProvider(BaseProvider):
         except OpdsVersionError:
             return False
 
-    def _add_data_access(self, contract: Mapping[str, Any], product: Dict[str, Any]) -> None:
+    def _add_data_access(
+        self,
+        contract: Mapping[str, Any],
+        product: Dict[str, Any],
+        left_out: List[Dict[str, str]],
+    ) -> None:
         """Write ``dataAccess`` (an object keyed by profile name, ``default`` first) and, from
         ODPS 4.2, ``contract``, which names the data contract of each profile."""
-        profiles = self._data_access_profiles(contract.get("exposes", []))
+        exposes = contract.get("exposes") or []
+        profiles = self._data_access_profiles(exposes)
+        _leave_out_outputs(exposes, profiles, left_out)
         data_access = {key: item for key, _expose, item in profiles}
         if data_access:
             product["dataAccess"] = data_access
@@ -1798,7 +1815,8 @@ class OdpsProvider(BaseProvider):
             if built is None:
                 continue
             expose_id, item = built
-            key = "default" if not profiles else (expose_id or f"port{index + 1}")
+            named = expose_id if expose_id and _names_a_profile(expose_id) else None
+            key = "default" if not profiles else (named or f"port{index + 1}")
             profiles.append((_unique_key(key, taken), expose, item))
         return profiles
 
@@ -1821,18 +1839,19 @@ class OdpsProvider(BaseProvider):
         port_type = self._output_port_type(binding, location)
         if v4_2 and port_type is None:
             return None
+        # ODPS requires neither a name nor a description, so none is made up.
+        described = _description_text(expose.get("description"))
         item: Dict[str, Any] = {
-            "name": {"en": expose_id or "data_access"},
-            "description": {
-                "en": _description_text(expose.get("description")) or "Data access endpoint"
-            },
+            "name": {"en": expose_id} if expose_id else None,
+            "description": {"en": described} if described else None,
             "outputPortType": port_type,
             "format": _map_lf_format(binding.get("format") or expose.get("format"), v4_2),
             "accessURL": self._access_url(binding, location),
         }
         if v4_2:
             item["compression"] = _compression_of(binding)
-        return expose_id, {k: v for k, v in item.items() if _present(v)}
+        written = {k: v for k, v in item.items() if _present(v)}
+        return (expose_id, written) if written else None
 
     def _contract_profiles(
         self,
@@ -1866,12 +1885,15 @@ class OdpsProvider(BaseProvider):
         return dict(location) if isinstance(location, Mapping) else {}
 
     def _output_port_type(self, binding: Mapping[str, Any], location: Any) -> Optional[str]:
-        """``outputPortType`` from the kind of location: file, SQL or API.
+        """``outputPortType``: what the format says (:data:`_PORT_TYPE_BY_FORMAT`), else the
+        kind of location: file, SQL or API.
 
-        ``None`` when the location says none of the three.
+        ``None`` when neither says one.
         """
         platform = str(binding.get("platform") or "").lower()
         fmt = str(binding.get("format") or "").lower()
+        if fmt in _PORT_TYPE_BY_FORMAT:
+            return _PORT_TYPE_BY_FORMAT[fmt]
         fields = self._location_fields(location)
         text = location.strip().lower() if isinstance(location, str) else ""
         text = text or str(fields.get("url") or "").lower()
@@ -1906,7 +1928,7 @@ class OdpsProvider(BaseProvider):
             candidates.append(location.strip())
         else:
             fields = self._location_fields(location)
-            for name in ("url", "path"):
+            for name in ("baseUrl", "url", "path"):
                 if isinstance(fields.get(name), str):
                     candidates.append(fields[name].strip())
             bucket = fields.get("bucket")
@@ -1965,70 +1987,13 @@ class OdpsProvider(BaseProvider):
             holder["email"] = None
         return {lang: {k: v for k, v in holder.items() if _present(v)}}
 
-    def _extract_data_quality_info(self, contract: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-        """Data quality for ODPS v4.1: ``declarative`` is an object of named
-        ``DQDefinition``, each with a ``dimensions`` array.
-
-        The dimension comes from the FLUID rule type through the table the ODCS
-        mapper uses (completeness, uniqueness, valid_values -> conformity); a
-        type that already is an ODPS dimension maps to itself. Any other type
-        has no ODPS dimension and is left out: none is invented.
-        """
-        exposes = contract.get("exposes", [])
-        if not exposes:
-            return None
-
-        dq_dimensions = []
-        left_out = 0
-
-        for expose in exposes:
-            if not isinstance(expose, dict):
-                continue
-            contract_section = get_expose_contract(expose)
-            if contract_section:
-                dq_rules = _safe_get(contract_section, "dq", "rules", default=[])
-                if not dq_rules:
-                    dq_rules = _safe_get(contract_section, "quality", "rules", default=[])
-
-                for rule in dq_rules:
-                    if not isinstance(rule, Mapping):
-                        continue
-                    rule_type = str(rule.get("type", "validity")).lower()
-                    if rule_type in _DQ_LIBRARY_METRICS:
-                        dimension = _DQ_LIBRARY_METRICS[rule_type][1]
-                    elif rule_type in _ODPS_DQ_DIMENSIONS:
-                        dimension = rule_type
-                    else:
-                        left_out += 1
-                        continue
-                    dq_dimensions.append(
-                        {
-                            "dimension": dimension,
-                            "objective": self._dq_objective(rule.get("threshold")),
-                            "unit": "percentage",
-                            "description": rule.get("description") or f"{rule_type} check",
-                        }
-                    )
-
-        if left_out:
-            self.logger.debug(
-                "%d dq rule(s) have no ODPS v4.1 dimension and are left out", left_out
-            )
-        if dq_dimensions:
-            return {"declarative": {"default": {"dimensions": dq_dimensions}}}
-
-        return None
-
-    @staticmethod
-    def _dq_objective(threshold: Any) -> int:
-        """``objective`` is an integer percentage; a share from 0 to 1 is scaled."""
-        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
-            return 100
-        if 0 <= threshold <= 1:
-            return round(threshold * 100)
-        if 1 < threshold <= 100:
-            return round(threshold)
-        return 100
+    def _extract_data_quality_info(
+        self, contract: Mapping[str, Any], left_out: List[Dict[str, str]]
+    ) -> Optional[Dict[str, Any]]:
+        """Data quality: ``declarative`` is an object of named ``DQDefinition``, one for each
+        output with a rule that states a target (:func:`~.statements.quality_targets`)."""
+        declarative = quality_targets(self._outputs(contract), left_out, _is_written)
+        return {"declarative": declarative} if declarative else None
 
     # ---------------- Utility Methods ----------------
 
