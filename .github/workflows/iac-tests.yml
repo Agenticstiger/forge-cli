@@ -406,6 +406,7 @@ jobs:
               tests/iac/test_iac_gcp_nested_columns_plan.py
               tests/iac/test_iac_gcp_decimal_parameters_plan.py
               tests/iac/test_iac_gcp_table_keys_plan.py
+              tests/iac/test_iac_gcp_layout_after_lost_state.py
               tests/iac/test_iac_gcp_dropped_columns.py
             pytest-args: "-p no:randomly"
             junit: bigquery-table-shapes.xml
@@ -414,6 +415,7 @@ jobs:
               GCP nested columns plan=tests/iac/test_iac_gcp_nested_columns_plan.py
               GCP decimal parameters plan=tests/iac/test_iac_gcp_decimal_parameters_plan.py
               GCP table keys plan=tests/iac/test_iac_gcp_table_keys_plan.py
+              GCP layout after a lost state=tests/iac/test_iac_gcp_layout_after_lost_state.py
               GCP dropped columns=tests/iac/test_iac_gcp_dropped_columns.py
           # Databricks: the real `fluid` CLI, `tofu` and the databricks/databricks
           # provider against an in-process Unity Catalog stand-in. What the

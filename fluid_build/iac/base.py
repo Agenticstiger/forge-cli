@@ -102,7 +102,7 @@ class IacProviderPlugin(Protocol):
       ``attributes`` are the ``ignore_changes`` entries that replace ``parameters`` so that
       the plan made again removes only the projection (``drift`` names it), empty where the
       projection is someone else's and stays (``cli/_apply_dropped_projection.py``).
-    * ``replaced_layouts(plan)``: a ``table_layout.ReplacedLayout`` for each live table the
+    * ``replaced_layouts(plan, contract)``: a ``table_layout.ReplacedLayout`` for each live table the
       saved plan deletes and makes again for its layout. The data-loss gate says of each why,
       what goes with it and how to keep it (``cli/_apply_table_layout.py``).
     * ``known_layouts(plan, contract)``: ``{address: table_layout.KnownLayout}`` of the live

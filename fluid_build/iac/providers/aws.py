@@ -1316,7 +1316,9 @@ class AwsIacPlugin:
             *aws_table_parameters.projection_changes(plan),
         ]
 
-    def replaced_layouts(self, plan: Mapping[str, Any]) -> List[ReplacedLayout]:
+    def replaced_layouts(
+        self, plan: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None
+    ) -> List[ReplacedLayout]:
         """The live Glue tables the saved plan replaces for their partition keys
         (``aws_layout_trigger.replaced_layouts``)."""
         return aws_layout_trigger.replaced_layouts(plan)

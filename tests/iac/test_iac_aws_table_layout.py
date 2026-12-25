@@ -333,7 +333,7 @@ def test_a_table_the_state_has_no_record_of_is_kept(held, tmp_path, capfd):
     assert again["resource"][kind][name]["lifecycle"] == {"ignore_changes": ignored}
     assert held["apply"] == 1
     out = " ".join(capfd.readouterr().out.split())
-    assert "(again: partitioned tables the state had no record of kept)" in out
+    assert "(again: tables whose layout the state had no record of kept)" in out
     assert "sales.orders is kept, not replaced: its partition keys are the contract's" in out
 
 

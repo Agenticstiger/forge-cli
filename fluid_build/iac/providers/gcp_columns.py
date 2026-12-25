@@ -23,7 +23,7 @@ TABLE = "google_bigquery_table"
 #: ``schema`` of a table that has no column yet.
 _NO_COLUMNS = (None, "", "null", "[]")
 #: What a ``google_bigquery_table`` that keeps no rows of its own has set.
-_WITHOUT_ROWS = ("view", "materialized_view", "external_data_configuration")
+WITHOUT_ROWS = ("view", "materialized_view", "external_data_configuration")
 
 
 def columns_of(table: Any) -> Optional[Dict[str, Mapping[str, Any]]]:
@@ -79,7 +79,7 @@ def dropped_columns(
         if not isinstance(detail, Mapping) or list(detail.get("actions") or []) != ["update"]:
             continue
         before, after = detail.get("before") or {}, detail.get("after") or {}
-        if any(before.get(kind) for kind in _WITHOUT_ROWS):
+        if any(before.get(kind) for kind in WITHOUT_ROWS):
             continue
         name = excerpt(
             ".".join(str(before.get(key) or "") for key in ("project", "dataset_id", "table_id"))

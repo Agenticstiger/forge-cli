@@ -385,7 +385,7 @@ def _plan_keeping_layouts(
     changes = runner.change_summary(again)
     cprint(
         f"  tofu plan: +{changes['add']} ~{changes['change']} -{changes['remove']} "
-        "(again: partitioned tables the state had no record of kept)"
+        "(again: tables whose layout the state had no record of kept)"
     )
     shown = runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
     _table_layout.check(eng.plugin, shown, known)
@@ -911,7 +911,7 @@ def _review_plan(
         after_build=after_build,
     )
     removed_policies = policy_removal.policy_removals(eng, changes, shown)
-    layouts = _table_layout.replaced(eng.plugin, _read(shown))
+    layouts = _table_layout.replaced(eng.plugin, _read(shown), eng.contract)
     replaced = (
         _table_layout.explain(layouts, data_dir.hand_command(eng.workdir, eng.env))
         if layouts
