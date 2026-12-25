@@ -8,13 +8,14 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Generator, Optional
 
 import pytest
 
 from fluid_build.cli import main
 from fluid_build.copilot.agents.base import StageSession
 from fluid_build.copilot.catalog.models import CatalogColumn, CatalogScope, CatalogTable
+from fluid_build.copilot.checkpoint import reset_default_saver
 from fluid_build.copilot.store.backends.null import NullBackend
 from fluid_build.engines.dbt._relations import (
     Relation,
@@ -36,8 +37,15 @@ library:
 
 
 @pytest.fixture(autouse=True)
-def _in_a_folder_of_its_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _in_a_folder_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Generator[None, None, None]:
+    """A forge writes its run into the process-wide store, which stays with its first folder: put
+    back, so that no later test reads the runs of these."""
     monkeypatch.chdir(tmp_path)
+    reset_default_saver()
+    yield
+    reset_default_saver()
 
 
 def _files(**more: str) -> Dict[str, str]:
