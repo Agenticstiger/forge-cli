@@ -36,7 +36,7 @@ from fluid_build.providers.snowflake.util.typefamily import (
     normalize_snowflake_type,
 )
 from fluid_build.util.contract import REFERENCE_PATTERNS, build_pattern, builds_writing_expose
-from fluid_build.util.masked_values import mask_emitted
+from fluid_build.util.masked_values import REDACTED, mask_emitted
 
 from ._common import CLIError, load_contract_with_overlay, write_report
 
@@ -1186,13 +1186,15 @@ def _connect_object(uri: str, region: Any) -> Any:
     )
 
 
-def _object_error_text(exc: BaseException) -> str:
-    """What a failed object read says, without a credential or the store's endpoint."""
+def _object_error_text(exc: BaseException, declared: str = "") -> str:
+    """What a failed read of the object ``declared`` says, without a credential or the store's
+    endpoint."""
     import os
 
     from fluid_build.observability.secret_redactor import redact_secret_text
 
-    text = " ".join(str(exc).split())
+    # Before the text is cut below: a password that is cut in two is found by no rule.
+    text = " ".join(_without_login(str(exc), declared).split())
     for var in ("AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"):
         endpoint = os.environ.get(var, "").strip()
         if endpoint:
@@ -1202,15 +1204,37 @@ def _object_error_text(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {text[:300]}"
 
 
+def _without_login(text: str, declared: str) -> str:
+    """``text`` with the password of the path ``declared`` masked, when that is a URL with one,
+    wherever the text holds its ``user:password@``.
+
+    The segment goes whole, never the bare password, so a short one cannot blank other words of
+    the text. It is looked for as declared and as ``Path`` folds it.
+    """
+    from fluid_build.providers._export_safety import declared_login
+
+    login = declared_login(declared)
+    if login is None:
+        return text
+    masked = f"{login.split(':', 1)[0]}:{REDACTED}@"
+    for written in dict.fromkeys((login, str(Path(login)))):
+        text = text.replace(f"{written}@", masked)
+    return text
+
+
+def _shown_location(declared: str) -> str:
+    """A declared location that is a URL, as a message names it: with no credential in it."""
+    return mask_emitted(_without_login(declared, declared))
+
+
 def _read_error_text(shown: str, text: str, file_path: Path, declared: str) -> str:
     """The message for a failed read of a local file, with a URL password in the path masked.
 
     A path declared as a URL is read by ``Path`` folded (``scheme:/user:password@host``), which no
     mask reads as a URL, and the reader quotes it so: the declared spelling takes its place, and
     wherever the text holds it, it reads as the masked path does. The declared ``user:password@``
-    segment is masked wherever else the text holds it. The segment goes whole, never the bare
-    password, so a short one cannot blank other words of the text. The rest of the reader's text,
-    and any path that is not a URL, is left as it is.
+    segment is masked wherever else the text holds it (:func:`_without_login`). The rest of the
+    reader's text, and any path that is not a URL, is left as it is.
     """
     if "://" not in declared:
         return f"DuckDB could not read {shown}: {text}"
@@ -1220,13 +1244,7 @@ def _read_error_text(shown: str, text: str, file_path: Path, declared: str) -> s
     folded = str(file_path)
     if folded != declared:
         text = text.replace(folded, declared)
-    text = text.replace(declared, masked)
-    authority = declared.split("://", 1)[1]
-    for end in "/?#":
-        authority = authority.split(end, 1)[0]
-    userinfo, at, _ = authority.rpartition("@")
-    if at and ":" in userinfo:
-        text = text.replace(f"{userinfo}@", f"{userinfo.split(':', 1)[0]}:***REDACTED***@")
+    text = _without_login(text.replace(declared, masked), declared)
     return f"DuckDB could not read {masked}: {text}"
 
 
@@ -1250,7 +1268,8 @@ def _unpublished_table(
 
     file, refused = declared_output(source, within=_declaration_roots(anchor_dir))
     if file is None:
-        return {"status": "error", "error": refused, "path": source}
+        shown = _shown_location(source) if "://" in source else source
+        return {"status": "error", "error": _without_login(refused or "", source), "path": shown}
     if not Path(file).is_file():
         return None  # the file check says it is missing
     state = publish_state(expose_config, anchor_dir or Path.cwd(), file)
@@ -1396,14 +1415,16 @@ def _verify_local_file(
     file_path = Path(file_path_str)
     # As declared, for an object and for any other URL: ``Path`` folds ``://`` into ``:/``,
     # which no mask reads as a URL, so a password in it would print.
-    shown = file_path_str if remote or "://" in file_path_str else str(file_path)
+    is_url = remote or "://" in file_path_str
+    shown = _shown_location(file_path_str) if is_url else str(file_path)
     within = [] if remote else _declaration_roots(anchor_dir)
     # The path the roots were asked about, and the only one that is opened.
     opened, problem = file_path, None
     if not remote:
         opened, problem = _checked_output(file_path_str, shown, within)
     if problem is not None:
-        return {**problem, "path": shown}
+        error = _without_login(problem["error"], file_path_str)
+        return {**problem, "error": error, "path": shown}
 
     # Determine actual format from the file extension when the declared
     # format_type is ambiguous ("local" or "").
@@ -1427,7 +1448,7 @@ def _verify_local_file(
         return {
             "status": "error",
             "error": (
-                f"DuckDB could not read {shown}: " + _object_error_text(exc)
+                f"DuckDB could not read {shown}: " + _object_error_text(exc, file_path_str)
                 if remote
                 else _read_error_text(
                     shown, str(exc).replace(str(opened), str(file_path)), file_path, file_path_str
@@ -2842,6 +2863,10 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             # expose would have started failing `fluid verify` for a check that
             # was never attempted.
             results[expose_name] = _no_verifier(contract, expose_config, expose_name, format_type)
+
+    # A result quotes what a client library or the contract says. Masked here, once for every
+    # verifier, before anything prints, counts or writes it.
+    results = {name: mask_emitted(result) for name, result in results.items()}
 
     # Display results with dimensional analysis
     match_count = 0
