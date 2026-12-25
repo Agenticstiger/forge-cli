@@ -20,7 +20,7 @@ import re
 import threading
 from collections.abc import Container, Mapping, Set
 from contextvars import ContextVar
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Tuple, Union
 
 from fluid_build._gcp_project import DBT_PROJECT_ENV, PROJECT_ENV
@@ -404,6 +404,7 @@ def say_tables(
     build: Mapping[str, Any],
     adapter: Optional[str],
     left: Set[str],
+    output_dir: Optional[Path],
 ) -> None:
     """Log :func:`table_lines`, and a line for each model in ``left``, which did not get the name
     of another build's table. It never stops a generation."""
@@ -413,6 +414,8 @@ def say_tables(
         said = table_lines(files, contract, build, adapter)
         for sentence in said.values():
             logger.warning("dbt_table_replaced: %s", sentence)
+        for sentence in _unbuilt(files, contract, build, adapter, output_dir).values():
+            logger.warning("dbt_bigquery_table_not_built: %s", sentence)
         _say_what_was_left(contract, build, left, said)
     except Exception as exc:  # noqa: BLE001 - said, and the project is right without it
         logger.warning("dbt_tables_not_compared: %s: %s", type(exc).__name__, exc)
@@ -489,4 +492,21 @@ def contract_lines(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Dic
         finally:
             _SAID_LATER.reset(later)
             quiet.setLevel(level)
-    return table_lines(files, contract, build, adapter_for_build(build, contract))
+    adapter = adapter_for_build(build, contract)
+    unbuilt = _unbuilt(files, contract, build, adapter, None)
+    return {
+        **table_lines(files, contract, build, adapter),
+        **{f"{table} is not built": sentence for table, sentence in unbuilt.items()},
+    }
+
+
+def _unbuilt(
+    files: Mapping[str, str],
+    contract: Mapping[str, Any],
+    build: Mapping[str, Any],
+    adapter: Optional[str],
+    output_dir: Optional[Path],
+) -> Dict[str, str]:
+    from ._unbuilt_tables import unbuilt_lines
+
+    return unbuilt_lines(files, contract, build, output_dir) if adapter == "bigquery" else {}

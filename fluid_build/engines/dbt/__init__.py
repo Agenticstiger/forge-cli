@@ -306,7 +306,7 @@ class DbtEngine(TransformationEngine):
 
         inject_package_pins(files, output_dir=output_dir)
 
-        say_tables(files, contract, build, adapter, left)
+        say_tables(files, contract, build, adapter, left, output_dir)
         return files
 
     def validate(
