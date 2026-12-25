@@ -36,7 +36,9 @@ from typing import Any, Callable, List, Mapping, NamedTuple, Optional, Tuple
 
 from fluid_build.cli import _apply_column_comments as _column_comments
 from fluid_build.iac import drift as state_drift
+from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.drift import StateDriftReport
+from fluid_build.iac.providers.snowflake_account import NOT_APPLIED
 
 from ._common import CLIError, resolve_env_templates_in_contract
 from ._logging import info, warn
@@ -112,6 +114,12 @@ def _owner_refusal(exc: CLIError, state: Optional[str] = None) -> Optional[State
     if exc.event not in EVENTS:
         return None
     return _error(" ".join([_cli_error_text(exc), *exc.suggestions]), state, limit=4000)
+
+
+def _nothing_compared(why: str, state: Optional[str]) -> StateDriftReport:
+    """A refusal of ``fluid apply``'s, said as this pass's: nothing was compared. All of it, as
+    the field it names stands at the front."""
+    return _error(why.replace(NOT_APPLIED, "The state was not compared."), state, limit=4000)
 
 
 def _local_state_present(workdir: Path) -> bool:
@@ -277,17 +285,26 @@ def _check(contract: Mapping[str, Any], args: Any, logger: logging.Logger) -> St
 
     # The contract's file, for a plugin that ships a build's local files.
     with contract_source(source_contract_file(getattr(args, "contract", None))):
-        return _plan_and_classify(plugin, resolved, target, logger)
+        notes: List[str] = []
+        report = _plan_and_classify(plugin, resolved, target, logger, notes)
+    if notes:
+        report.note = notes[0]
+    return report
 
 
 def _plan_and_classify(
-    plugin: Any, contract: Mapping[str, Any], target: Any, logger: logging.Logger
+    plugin: Any,
+    contract: Mapping[str, Any],
+    target: Any,
+    logger: logging.Logger,
+    notes: Optional[List[str]] = None,
 ) -> StateDriftReport:
     from fluid_build.iac import runner
     from fluid_build.iac.module import MODULE_FILE_NAME, write_dependency_lock, write_module
     from fluid_build.util.own_files import OwnFileRefused
 
     from ._apply_opentofu_engine import (
+        _compare_declared_account,
         _guard_region_move,
         _reconcile_with_state,
         _tail,
@@ -330,6 +347,14 @@ def _plan_and_classify(
             env = _tofu_env(plugin, target)
         except CLIError as exc:
             return _error(_cli_error_text(exc), location)
+        # As `fluid plan --tofu` and `fluid apply` compare it, before `tofu init`: on another
+        # account the contract's objects would be looked for where they never were.
+        try:
+            note = _compare_declared_account(plugin, contract, env, logger)
+        except UnsupportedBindingError as exc:
+            return _nothing_compared(" ".join([str(exc), *exc.remediation]), location)
+        if note and notes is not None:
+            notes.append(note)
         init = runner.tofu_init(
             str(workdir),
             backend=target.backend is not None,
@@ -376,7 +401,13 @@ def _plan_and_classify(
             _reconcile_with_state(plugin, module_path, str(workdir), env, logger, announce=False)
             plan, doc = _plan_as_the_apply(plugin, contract, module_path, env)
         except CLIError as exc:
-            return _owner_refusal(exc, location) or _error(_cli_error_text(exc), location)
+            stopped = _owner_refusal(exc, location)
+            if stopped is not None:
+                return stopped
+            why = _cli_error_text(exc)
+            if NOT_APPLIED in why:  # a refusal the plan makes: account locator, region, columns
+                return _nothing_compared(why, location)
+            return _error(why, location)
         report = state_drift.report_from_plan(doc, state=location, plan_exit_code=plan.returncode)
         if plugin.name == "snowflake":
             module_text = module_path.read_text(encoding="utf-8")
@@ -522,6 +553,8 @@ def is_clean(report: Optional[StateDriftReport]) -> bool:
 
 def render(report: StateDriftReport, say: Callable[[str], None]) -> None:
     """Print the state pass; ``say`` prints one line as plain text."""
+    if report.note:
+        say(f"  Note: {report.note}")
     if report.status == state_drift.NOT_CHECKED:
         say(
             f"State drift check: not run ({report.detail}). Drift comes from the live checks alone."

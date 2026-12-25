@@ -141,6 +141,8 @@ class StateDriftReport:
     #: ``tofu plan -detailed-exitcode``: 0 no changes, 2 changes. Recorded,
     #: never gated on (see the module docstring).
     plan_exit_code: Optional[int] = None
+    #: What the pass could not compare, said beside its result.
+    note: Optional[str] = None
 
     def with_status(self, status: str) -> List[ResourceState]:
         return [r for r in self.resources if r.status == status]
@@ -161,7 +163,7 @@ class StateDriftReport:
         return {status: len(self.with_status(status)) for status in RESOURCE_STATUSES}
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "status": self.status,
             "state": self.state,
             "detail": self.detail,
@@ -171,6 +173,9 @@ class StateDriftReport:
             "resources": [r.to_dict() for r in self.resources],
             "referenced": list(self.referenced),
         }
+        if self.note:
+            out["note"] = self.note
+        return out
 
 
 def _action_label(actions: List[str]) -> str:

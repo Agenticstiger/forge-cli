@@ -690,25 +690,35 @@ def _refuse_other_account(eng: _Engine, logger: logging.Logger, *, say: bool) ->
     build, which said it already) and in the ``opentofu_account_not_compared`` event. Both name
     the fields and the reason, never an account.
     """
-    check = getattr(eng.plugin, "check_session", None)
-    if not callable(check):
-        return
     try:
-        skipped = list(check(eng.contract, eng.env) or [])
+        note = _compare_declared_account(eng.plugin, eng.contract, eng.env, logger)
     except UnsupportedBindingError as exc:
         raise _binding_error(exc)
+    if note and say:
+        cprint_literal(f"\n  Note: {note}")
+
+
+def _compare_declared_account(
+    plugin: Any, contract: Mapping[str, Any], env: Mapping[str, str], logger: logging.Logger
+) -> Optional[str]:
+    """The comparison of :func:`_refuse_other_account`, shared with the state pass of
+    ``fluid diff`` (``_diff_state``): raises the plugin's refusal, logs what could not be
+    compared and returns the line that says it, else ``None``."""
+    check = getattr(plugin, "check_session", None)
+    if not callable(check):
+        return None
+    skipped = list(check(contract, env) or [])
     if not skipped:
-        return
+        return None
     labels = [str(item.label) for item in skipped]
     info(logger, "opentofu_account_not_compared", fields=labels, reason=str(skipped[0].reason))
-    if say:
-        from fluid_build._errors import spell
+    from fluid_build._errors import spell
 
-        fields = ", ".join(spell(label, "  ") for label in labels)
-        cprint_literal(
-            f"\n  Note: {fields} names an account that was not checked "
-            f"against the account the provider is given: {spell(skipped[0].reason)}."
-        )
+    fields = ", ".join(spell(label, "  ") for label in labels)
+    return (
+        f"{fields} names an account that was not checked "
+        f"against the account the provider is given: {spell(skipped[0].reason)}."
+    )
 
 
 def _guard_before_plan(eng: _Engine, args, logger: logging.Logger) -> None:
