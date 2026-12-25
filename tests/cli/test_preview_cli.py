@@ -12,7 +12,9 @@ import dataclasses
 import json
 import re
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List
 
 import pytest
@@ -21,6 +23,8 @@ import yaml
 from fluid_build import preview_env as pe
 from fluid_build.cli import preview as cli
 from fluid_build.cli._common import CLIError
+from fluid_build.providers.snowflake import preview as sp
+from fluid_build.providers.snowflake.connection import SnowflakeConnection
 from tests.providers.test_snowflake_preview import (
     GOOD,
     FakeSession,
@@ -544,34 +548,114 @@ class TestSweepAndList:
         assert caught.value.context["error"] == "no active warehouse"
 
 
-class _Connection:
-    def __init__(self, scans: List[Any]):
-        self.scans = scans
-        self.statements: List[str] = []
+class _Cursor:
+    """A connector cursor over one scripted result: column names, then rows of its own types."""
 
-    def execute(self, sql: str) -> Any:
-        self.statements.append(sql)
-        if sql.startswith("SELECT OBJECT_CONSTRUCT"):
-            return self.scans.pop(0)
+    def __init__(self, columns: Any, rows: Any, statements: List[str]):
+        self.description = None if columns is None else [(name,) for name in columns]
+        self._rows = rows
+        self._statements = statements
+
+    def __enter__(self) -> "_Cursor":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
         return None
 
+    def execute(self, sql: str) -> None:
+        self._statements.append(sql)
 
-def test_the_session_reads_rows_back_by_lower_case_column_name() -> None:
-    connection = _Connection(
-        [[('{"name": "LOANS", "TABLE_SCHEMA": "LENDING"}',), ({"Owner": "DEPLOY"},)]]
-    )
-    rows = cli._SnowflakeSession(connection).query("SHOW TABLES IN SCHEMA X")
-    assert rows == [{"name": "LOANS", "table_schema": "LENDING"}, {"owner": "DEPLOY"}]
-    assert connection.statements == [
-        "SHOW TABLES IN SCHEMA X",
-        "SELECT OBJECT_CONSTRUCT(*) FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))",
-    ]
+    def fetchall(self) -> Any:
+        if isinstance(self._rows, Exception):
+            raise self._rows
+        return self._rows
+
+
+def _session(columns: Any, rows: Any) -> Any:
+    """The CLI's session over forge's own connection, the connector's cursor scripted."""
+    statements: List[str] = []
+    connection = SnowflakeConnection(account="a", user="u")
+    connection._conn = SimpleNamespace(cursor=lambda: _Cursor(columns, rows, statements))
+    session = cli._SnowflakeSession(connection)
+    session.statements = statements
+    return session
+
+
+def test_a_query_is_one_statement_and_its_rows_are_keyed_by_lower_case_column_name() -> None:
+    session = _session(["name", "TABLE_SCHEMA"], [("LOANS", "LENDING")])
+    rows = session.query("SHOW TABLES IN SCHEMA X")
+    assert rows == [{"name": "LOANS", "table_schema": "LENDING"}]
+    assert session.statements == ["SHOW TABLES IN SCHEMA X"]
 
 
 def test_a_query_whose_rows_cannot_be_fetched_raises_instead_of_reading_as_empty() -> None:
-    with pytest.raises(RuntimeError, match="no result"):
-        cli._SnowflakeSession(_Connection([None])).query("SHOW GRANTS ON DATABASE X")
-    assert cli._SnowflakeSession(_Connection([[]])).query("SHOW GRANTS ON DATABASE X") == []
+    with pytest.raises(RuntimeError, match="no chunk"):
+        _session(["name"], RuntimeError("no chunk")).query("SHOW GRANTS ON DATABASE X")
+    with pytest.raises(RuntimeError, match="no columns"):
+        _session(None, []).query("SHOW GRANTS ON DATABASE X")
+    assert _session(["name"], []).query("SHOW GRANTS ON DATABASE X") == []
+
+
+#: Every column the preview reads of a row, all of them text in Snowflake.
+_COLUMNS = """arguments body database_name ddl external_access_integrations grantee grantee_name
+granted_on granted_to is_dynamic is_external_function level name options owner policy_db
+policy_kind policy_name policy_schema policy_status privilege property property_value
+ref_arg_column_names ref_column_name return_type role schema_name signature table_name
+table_schema table_type tag_database tag_name tag_schema tag_value text value""".split()
+
+
+@pytest.mark.parametrize("column", _COLUMNS)
+def test_a_column_reads_as_its_text_and_a_null_is_left_out(column: str) -> None:
+    assert _session([column], [("Y",)]).query("SELECT 1") == [{column: "Y"}]
+    assert _session([column], [(None,)]).query("SELECT 1") == [{}]
+
+
+@pytest.mark.parametrize(
+    "value, read",
+    [
+        (True, True),
+        (False, False),
+        (0, 0),
+        (Decimal("7"), 7),
+        (Decimal("0.5"), 0.5),
+        (datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc), "2026-01-02 03:04:05+00:00"),
+        (b"\x0f", "0F"),
+    ],
+)
+def test_the_connector_types_become_text_truth_values_or_numbers(value: Any, read: Any) -> None:
+    ((got,),) = [row.values() for row in _session(["value"], [(value,)]).query("SELECT 1")]
+    assert got == read and type(got) is type(read)
+
+
+def test_two_columns_of_one_name_raise_instead_of_one_hiding_the_other() -> None:
+    with pytest.raises(RuntimeError, match="two columns"):
+        _session(["name", "NAME"], [("A", "B")]).query("SELECT 1")
+
+
+def test_the_comparisons_that_open_or_close_a_preview_hold_over_the_cursor_rows() -> None:
+    grants = _session(
+        ["privilege", "granted_to", "grantee_name"],
+        [("OWNERSHIP", "ROLE", "DEPLOY"), ("SELECT", "DATABASE_ROLE", "LIBRARY.READERS")],
+    )
+    shown, hidden = sp._shown_grants(grants, "TABLE", "LIBRARY.LENDING.LOANS")
+    assert [(g.privilege, g.holder) for g in shown] == [("SELECT", "LIBRARY.READERS")]
+    assert hidden == []
+    tables = _session(
+        ["TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE", "IS_DYNAMIC"],
+        [("LENDING", "NEWEST", "BASE TABLE", "YES"), ("LENDING", "SEEN", "VIEW", None)],
+    )
+    assert sp._objects(tables, "LIBRARY", ["LENDING"]) == [
+        ("LENDING", "NEWEST", "DYNAMIC TABLE"),
+        ("LENDING", "SEEN", "VIEW"),
+    ]
+    held = _session(
+        ["privilege", "granted_on", "name"],
+        [("APPLY MASKING POLICY", "ACCOUNT", "X"), ("USAGE", "ROLE", "PUBLIC")],
+    )
+    closure = sp.role_closure(held, "DEPLOY")
+    assert closure.roles == ("DEPLOY", "PUBLIC")
+    with pytest.raises(sp.PreviewRefusal, match="APPLY MASKING POLICY"):
+        sp.check_running_role(closure, allow_governance_role=False)
 
 
 def test_the_parser_has_the_four_actions() -> None:

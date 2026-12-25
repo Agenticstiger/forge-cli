@@ -116,6 +116,25 @@ class TestTarget:
             sp.target_of(contract)
         assert f"exposes[0] is bound to LIBRARY.{schema}." in caught.value.message
 
+    def test_the_snowflake_database_is_no_source(self) -> None:
+        contract = _contract()
+        contract["exposes"][0]["binding"]["location"]["database"] = "SNOWFLAKE"
+        with pytest.raises(sp.PreviewRefusal, match="keeps for itself"):
+            sp.target_of(contract)
+
+    def test_a_session_without_a_warehouse_is_refused_before_any_change(self) -> None:
+        account = Snowflake()
+        account.extra.append(
+            (r"INFORMATION_SCHEMA\.SCHEMATA", RuntimeError("000606 No active warehouse"))
+        )
+        session = account.session()
+        options = sp.CreateOptions(pr=7, ttl=timedelta(hours=72), from_env="prod")
+        with pytest.raises(sp.PreviewRefusal, match="needs a warehouse"):
+            sp.create(
+                session, _contract(), _target(), options, now=NOW, on_record=lambda _record: None
+            )
+        assert not [s for s in session.executed if s.startswith("CREATE")]
+
     def test_a_lower_case_name_is_refused(self) -> None:
         contract = _contract()
         contract["exposes"][0]["binding"]["location"]["schema"] = "lending"
@@ -137,6 +156,43 @@ def _role(name: str) -> Dict[str, Any]:
 
 
 class TestRoles:
+    def test_a_database_role_of_snowflake_still_counts_to_the_hierarchy_limit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sp, "_MAX_ROLES", 3)
+        rows = [
+            {"privilege": "USAGE", "granted_on": "DATABASE_ROLE", "name": f"SNOWFLAKE.R{i}"}
+            for i in range(3)
+        ]
+        session = FakeSession([(r"SHOW GRANTS TO", _closure_rows({"DEPLOY": rows}))])
+        with pytest.raises(sp.PreviewRefusal, match="more than 3 roles"):
+            sp.role_closure(session, "DEPLOY")
+
+    def test_a_database_role_of_snowflake_is_held_but_its_grants_are_not_read(self) -> None:
+        def held(name: str) -> Dict[str, Any]:
+            return {"privilege": "USAGE", "granted_on": "DATABASE_ROLE", "name": name}
+
+        names = [
+            "SNOWFLAKE.CORTEX_USER",
+            '"SNOWFLAKE".ML_USER',
+            '"SNOWFLAKE.X".ROLE',
+            "SNOWFLAKE_X.ROLE",
+            '"snowflake".ROLE',
+            "LIBRARY.READERS",
+        ]
+        session = FakeSession(
+            [(r"SHOW GRANTS TO", _closure_rows({"DEPLOY": [held(n) for n in names]}))]
+        )
+        closure = sp.role_closure(session, "DEPLOY")
+        assert set(closure.database_roles) == {n.replace('"', "") for n in names}
+        read = {q.rsplit(" ", 1)[1] for q in session.queries if "DATABASE ROLE" in q}
+        assert read == {
+            '"SNOWFLAKE"."X.ROLE"',
+            '"SNOWFLAKE_X"."ROLE"',
+            '"snowflake"."ROLE"',
+            '"LIBRARY"."READERS"',
+        }
+
     def test_the_walk_follows_roles_database_roles_and_public(self) -> None:
         session = FakeSession(
             [
@@ -382,6 +438,7 @@ class Snowflake:
         return self.extra + [
             (r"SELECT CURRENT_ROLE", [{"role": "DEPLOY"}]),
             (r"SHOW GRANTS TO", lambda sql: _closure_rows(self.closures)(sql)),
+            (r"INFORMATION_SCHEMA\.SCHEMATA LIMIT 1", [{"schema_name": "LENDING"}]),
             (r"SHOW DATABASES LIKE", databases),
             (r"SHOW SCHEMAS LIKE 'LENDING' IN DATABASE", [{"name": "LENDING"}]),
             (r"SHOW SCHEMAS IN DATABASE", [{"name": "LENDING"}, {"name": "PUBLIC"}]),
