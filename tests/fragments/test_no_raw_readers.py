@@ -413,6 +413,7 @@ REGISTRY: Dict[Site, Tuple[str, str]] = {
         *_site("cli/_apply_same_objects.py", "follow"),
         *_site("cli/_apply_table_adoption.py", "write_import_blocks"),
         *_site("cli/_apply_table_hold.py", "hold_still"),
+        *_site("cli/_apply_table_layout.py", "follow"),
     ),
     **_register(
         NOT_A_CONTRACT,

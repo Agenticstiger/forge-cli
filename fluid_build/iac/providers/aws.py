@@ -100,11 +100,13 @@ from ..published_texts import published_texts, refuse_labels
 from ..row_access import RowFilter, row_filters_for
 from ..same_objects import SameObjects
 from ..table_hold import TableHold
+from ..table_layout import KnownLayout, ReplacedLayout
 from ..versions import required_providers
 from . import (
     aws_glue_jars,
     aws_ingest,
     aws_layout,
+    aws_layout_trigger,
     aws_lf_addresses,
     aws_maintained,
     aws_storage,
@@ -1313,6 +1315,27 @@ class AwsIacPlugin:
             *aws_layout.glue_partition_key_changes(plan),
             *aws_table_parameters.projection_changes(plan),
         ]
+
+    def replaced_layouts(self, plan: Mapping[str, Any]) -> List[ReplacedLayout]:
+        """The live Glue tables the saved plan replaces for their partition keys
+        (``aws_layout_trigger.replaced_layouts``)."""
+        return aws_layout_trigger.replaced_layouts(plan)
+
+    def known_layouts(
+        self, plan: Mapping[str, Any], contract: Mapping[str, Any]
+    ) -> Dict[str, KnownLayout]:
+        """The Glue tables of this product that the saved plan replaces only because the state
+        holds no record of their partition keys (``aws_layout_trigger.known_layouts``), by the
+        marker :meth:`table_made_by_forge` reads."""
+        return aws_layout_trigger.known_layouts(
+            plan, lambda values: self.table_made_by_forge(values, contract)
+        )
+
+    def unkept_layouts(
+        self, plan: Mapping[str, Any], known: Mapping[str, KnownLayout]
+    ) -> List[str]:
+        """Which of those tables a plan does not keep (``aws_layout_trigger.unkept_layouts``)."""
+        return aws_layout_trigger.unkept_layouts(plan, known)
 
     def unwritten_parameters(self, plan: Mapping[str, Any]) -> Dict[str, TableHold]:
         """The live parameters of a partitioned Glue table that the saved plan would remove
