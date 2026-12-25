@@ -119,13 +119,29 @@ def test_the_watcher_turns_the_test_red_that_reaches_the_folder(
 
 def test_a_file_that_reads_it_at_its_import_is_red(tmp_path: Path) -> None:
     done = _watched_run(tmp_path, at_import="open(home / '.aws' / 'config').close()")
-    assert done.returncode == 1 and "while it was imported" in done.stdout
+    assert done.returncode == 1
+    assert "test_it.py, while it was imported, reached the real AWS folder" in done.stdout
 
 
 def test_a_file_that_reads_it_at_its_import_is_red_after_an_iac_test_too(tmp_path: Path) -> None:
     read = "open(home / '.aws' / 'config').close()"
     done = _watched_run(tmp_path, "tests/iac/test_a.py", "tests/test_b.py", at_import=read)
-    assert done.returncode == 1 and "while it was imported" in done.stdout
+    assert done.returncode == 1 and "tests/test_b.py, while it was imported" in done.stdout
+
+
+def test_the_file_is_named_and_not_the_test_that_happens_to_run_next(tmp_path: Path) -> None:
+    """An IaC test may use a real login, but its file must not ask for one at its import."""
+    home = _home(tmp_path)
+    (home / "tests/iac").mkdir(parents=True)
+    asks = "from pathlib import Path\nopen(Path.home() / '.aws/config').close()\n"
+    (home / "tests/iac/test_asks.py").write_text(asks + "def test_a(): pass\n", encoding="utf-8")
+    (home / "tests/test_innocent.py").write_text("def test_b(): pass\n", encoding="utf-8")
+    command = ("-m", "pytest", "-p", PLUGIN, "-p", "no:cacheprovider", "-p", "no:randomly", "-q")
+    done = _child(home, *command, "--import-mode=importlib", "tests")
+
+    assert done.returncode == 1
+    assert "tests/iac/test_asks.py, while it was imported" in done.stdout
+    assert "test_innocent.py::test_b reached" not in done.stdout
 
 
 def test_the_iac_tests_are_left_out(tmp_path: Path) -> None:

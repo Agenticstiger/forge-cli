@@ -39,7 +39,11 @@ _NEEDED = ("config", "credentials", "sso/cache", "cli/cache")
 #: tests/iac has tests that use a real identity on purpose, and its own fixtures.
 _NOT_WATCHED = "tests/iac/"
 
-#: What was reached, by the test that was running (``None``: while a file was imported).
+#: Before the name of a file, in the keys below: it was being imported.
+_IMPORT = "import of "
+
+#: What was reached, by the test that was running or the file that was being imported (``None``:
+#: neither, such as a ``conftest.py``).
 _seen: Dict[Optional[str], List[str]] = {}
 _running: Optional[str] = None
 
@@ -82,6 +86,23 @@ def pytest_configure(config: pytest.Config) -> None:
     sys.addaudithook(_audit)  # it cannot be taken away again: one for the process
 
 
+def _listed(events: List[str]) -> str:
+    return f"the real AWS folder: {', '.join(sorted(set(events)))}"
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_make_collect_report(collector: pytest.Collector) -> Any:
+    """A test file is imported while it is collected: what it reaches then is the file's."""
+    global _running
+    before = _running
+    if isinstance(collector, pytest.File):
+        _running = _IMPORT + collector.nodeid
+    try:
+        return (yield)
+    finally:
+        _running = before
+
+
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_protocol(item: pytest.Item) -> Any:
     global _running
@@ -100,16 +121,19 @@ def pytest_runtest_makereport(item: pytest.Item, call: "pytest.CallInfo[None]") 
     if call.when != "teardown":
         return report
     reached = _seen.pop(item.nodeid, [])
+    said = [f"{item.nodeid} reached {_listed(reached)}"] if reached else []
     if item.nodeid.startswith(_NOT_WATCHED):
         return report  # what a file touched at its import waits for the next test
-    imported = _seen.pop(None, [])
-    if not reached and not imported:
+    for key in [k for k in _seen if k is None or k.startswith(_IMPORT)]:
+        who = key[len(_IMPORT) :] if key else "A conftest.py or a plugin"
+        said.append(f"{who}, while it was imported, reached {_listed(_seen.pop(key))}")
+    if not said:
         return report
-    who = item.nodeid if reached else "A test file, while it was imported,"
     text = (
-        f"{who} reached the real AWS folder: {', '.join(sorted({*reached, *imported}))}. "
+        f"{'; '.join(said)}. "
         "tests/conftest.py points the AWS files and the token folders to a place that does not "
-        "exist; set your own under tmp_path."
+        "exist, for the time of a test; set your own under tmp_path. What a file asks AWS at its "
+        "import goes into a fixture."
     )
     report.outcome = "failed"
     if hasattr(report, "wasxfail"):
