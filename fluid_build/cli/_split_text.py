@@ -88,11 +88,16 @@ def split_yaml_text(
 
     Raises:
         SpliceRefused: the text holds YAML aliases (moving an anchor or an
-            alias would change what the other one means), a site is not
+            alias would change what the other one means), YAML cannot read it
+            (JSON indented with tabs, which the loader reads), a site is not
             where the parsed contract says it is, or a ``$ref`` to rebase is
             a block scalar.
     """
-    if _has_aliases(text):
+    try:
+        aliases = _has_aliases(text)
+    except yaml.YAMLError as exc:
+        raise SpliceRefused("the contract is not written as YAML reads it") from exc
+    if aliases:
         raise SpliceRefused("the contract uses YAML aliases")
     if "\r" in text.replace("\r\n", "") or any(c in text for c in "\x85\u2028\u2029"):
         # A bare CR, NEL, LS or PS ends a line for YAML but not for the line
@@ -202,9 +207,17 @@ def _content_end(text: str, node: Any) -> int:
                 # in its value and in its span; the line break that ends the
                 # last of them ends the line of whatever replaces the scalar.
                 return _before_line_break(text, end)
-            # A block scalar's end mark runs over the blank lines after it.
+            # A block scalar's end mark runs over the blank lines after it. Its own last
+            # line can end in blanks, or hold nothing else: those are in its value.
             start = node.start_mark.index
-            end = start + len(text[start:end].rstrip())
+            last = node.value.rstrip("\n").rsplit("\n", 1)[-1]
+            lines = text[start:end].split("\n")
+            while len(lines) > 1 and not lines[-1].strip():
+                if last and not last.strip() and lines[-1].rstrip("\r").endswith(last):
+                    break
+                lines.pop()
+            end = start + len("\n".join(lines))
+            end -= text.endswith("\r", start, end)
         return end
     if node.flow_style:
         return node.end_mark.index
