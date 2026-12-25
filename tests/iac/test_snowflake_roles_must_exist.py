@@ -33,7 +33,6 @@ def _contract(
     *,
     grants: Optional[List[Dict[str, Any]]] = None,
     authz: Optional[Dict[str, Any]] = None,
-    legacy: Optional[List[Dict[str, Any]]] = None,
     platform: str = "snowflake",
 ) -> Dict[str, Any]:
     expose: Dict[str, Any] = {
@@ -56,8 +55,6 @@ def _contract(
     contract: Dict[str, Any] = {"id": "garden.plots", "exposes": [expose]}
     if grants:
         contract["accessPolicy"] = {"grants": grants}
-    if legacy:
-        contract["security"] = {"access_control": {"grants": legacy}}
     return contract
 
 
@@ -361,19 +358,6 @@ def test_each_check_looks_for_the_name_the_grant_and_the_policies_use() -> None:
     (row,) = resources["snowflake_row_access_policy"].values()
     assert "IS_ROLE_IN_SESSION('\"Seed_Bank\"')" in mask["body"]
     assert "IS_ROLE_IN_SESSION('\"KEEPER\"')" in row["body"]
-
-
-@pytest.mark.parametrize(
-    ("written", "granted"),
-    [('"Mixed"', "Mixed"), ("SHED_LOADER", "SHED_LOADER"), ('"Seed ""Bank"""', 'Seed "Bank"')],
-)
-def test_a_legacy_grant_role_is_looked_up_as_the_provider_reads_it(
-    written: str, granted: str
-) -> None:
-    """``security.access_control.grants[].role`` is written as given to ``account_role_name``,
-    which the provider reads with its quotes off and its case kept: the check looks for that."""
-    contract = _contract(legacy=[{"role": written, "privilege": "USAGE"}])
-    assert _looked_up(contract) == [granted]
 
 
 @pytest.mark.parametrize("role", ["x²", "Résumé", "١٢", "A B", "A_B"])

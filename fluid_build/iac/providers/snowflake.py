@@ -355,13 +355,6 @@ class _Emitted:
     sc_key: Optional[str]
 
 
-#: What the contract's access declarations (``accessPolicy.grants``, ``policy.authz.readers``
-#: and ``writers``) grant, by the object it is on: ``("RELATION", db, schema, name)``,
-#: ``("DATABASE", db)`` or ``("SCHEMA", db, schema)``, to the expose that first declares it and
-#: the privileges each role holds there.
-_Declared = Dict[Tuple[str, ...], Tuple[str, Dict[str, set]]]
-
-
 def _relation_identity(loc: Any) -> Optional[str]:
     """What names the relation an expose writes (its database, schema and table or view), or
     ``None`` when it writes none. Two exposes with one identity share one resource."""
@@ -538,9 +531,7 @@ class SnowflakeIacPlugin:
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
         packaging = resolve_packaging(contract)
 
-        first_loc: Mapping[str, Any] = {}
         claimed: Dict[str, Tuple[str, bool]] = {}
-        granted: _Declared = {}
         refusals = snowflake_governance.contract_refusals(contract)
         if refusals:
             raise refusals[0]
@@ -554,8 +545,6 @@ class SnowflakeIacPlugin:
             if collision is not None:
                 raise collision
             loc = binding.get("location") or {}
-            if not first_loc:
-                first_loc = loc
             fmt = binding.get("format")
             schema_cols = (exposure.get("contract") or {}).get("schema") or []
             placement = _placement(packaging, exposure)
@@ -572,26 +561,18 @@ class SnowflakeIacPlugin:
                 binding=binding,
                 comment=comment,
             )
-            _emit_governance(
-                resources, contract, exposure, index, cid, emitted, fmt, claimed, granted
-            )
+            _emit_governance(resources, contract, exposure, index, cid, emitted, fmt, claimed)
             _emit_warehouse(resources, loc, cid, placement=placement)
             _emit_iceberg_prereqs(resources, contract, binding, loc, fmt, cid)
         # Quality rules a Snowflake data metric function measures, on each plain table.
         snowflake_quality.emit_quality(resources, contract, cid)
         # ``lifecycle.expire``: a storage lifecycle policy on each plain table that expires rows.
         snowflake_lifecycle.emit_expiry(resources, contract, cid)
-        _emit_grants(resources, contract, cid, granted)
         # The semantic view of each expose that declares semantics, beside its table; after the
         # grants, since SELECT on the view waits for the masks and table grants it rests on.
         snowflake_semantics.emit_semantic_views(resources, contract, cid)
-        # Streams / tasks / views / procedures / functions — the planner
-        # already interpreted the `streams[]`, `views[]`, `build` and
-        # `orchestration.tasks[]` sections into structured `sf.*.ensure` ops.
+        # Tasks: the planner already turned `orchestration.tasks[]` into structured ops.
         _emit_from_actions(resources, actions, cid)
-        # Masking / row-access policies live in `security.policies`; they
-        # are schema-scoped, so they home in the first exposure's schema.
-        _emit_policies(resources, contract, cid, first_loc)
         # Each task and row access policy carries the product's marker, so a run that finds
         # one again knows whose it is (snowflake_ownership).
         snowflake_adoption.mark_adopted(resources, contract.get("id"))
@@ -1264,22 +1245,18 @@ def _container_deps(
     cid: str,
     database: Any,
     schema: Any = None,
-    *,
-    table: Any = None,
 ) -> List[str]:
-    """``depends_on`` addresses for the container an orchestration / governance
-    resource sits in — its database, schema, and (optionally) table.
+    """``depends_on`` addresses for the container a planned task sits in: its
+    database and schema.
 
-    Planned streams / tasks / views / procedures / functions, masking and
-    row-access policies, and grants all name their database + schema as plain
-    literal strings — which carry no OpenTofu dependency edge. When the *same*
-    module also emits those container resources (from the contract's
-    ``exposes``), this returns their addresses so the caller can attach an
-    explicit ``depends_on``: without it a cold ``tofu apply`` can race a
-    stream ahead of the schema that holds it. Returns ``[]`` when the
-    container is external (pre-existing) — the resource then applies against
-    infrastructure that already exists, exactly as before. Order is stable
-    (database, schema, table) so the emitted module stays byte-deterministic.
+    A planned task names them as plain literal strings, which carry no
+    OpenTofu dependency edge. When the *same* module also emits those
+    container resources (from the contract's ``exposes``), this returns their
+    addresses so the caller can attach an explicit ``depends_on``: without it
+    a cold ``tofu apply`` can race a task ahead of the schema that holds it.
+    Returns ``[]`` when the container is external: the task then applies
+    against infrastructure that already exists. Order is stable (database,
+    schema) so the emitted module stays byte-deterministic.
     """
     deps: List[str] = []
     if not database:
@@ -1291,11 +1268,6 @@ def _container_deps(
         sc_key = _schema_key(cid, str(database), str(schema))
         if sc_key in resources.get("snowflake_schema", {}):
             deps.append(f"snowflake_schema.{sc_key}")
-        if table:
-            tbl_key = safe_ident(f"{cid}_{database}_{schema}_{table}")
-            for resource_type in ("snowflake_table", "snowflake_iceberg_table", "snowflake_view"):
-                if tbl_key in resources.get(resource_type, {}):
-                    deps.append(f"{resource_type}.{tbl_key}")
     return deps
 
 
@@ -1444,9 +1416,7 @@ def _emit_snowflake(
             # being defined") and which only appeared to work when an
             # identifier-casing bug made the quoted target and the unquoted
             # reference resolve to two different objects. The build engine
-            # (dbt for a view-materialized model) owns view bodies; the same
-            # rule already governs the ``views[]`` path — see
-            # ``_emit_planned_view``, which skips a view with no ``query``.
+            # (dbt for a view-materialized model) owns view bodies.
             _emit_warning(
                 "snowflake: expose view %s.%s.%s declares no view body — "
                 "not provisioned. Its definition belongs to the build engine "
@@ -2045,7 +2015,7 @@ def _build_horizon_table_comment(
     meta_lines: List[str] = []
     if meta.get("layer"):
         meta_lines.append(f"- fluid_layer: {meta['layer']}")
-    product_type = meta.get("productType") or meta.get("product_type")
+    product_type = meta.get("productType")
     if product_type:
         meta_lines.append(f"- fluid_product_type: {product_type}")
     if contract.get("domain"):
@@ -2078,11 +2048,6 @@ def _build_horizon_table_comment(
     return whole.redacted("\n\n".join(sections))
 
 
-# Snowflake object types granted via ``on_account_object``; every other
-# object type is schema-scoped (``on_schema_object``).
-_ACCOUNT_LEVEL_OBJECTS = {"DATABASE", "WAREHOUSE", "INTEGRATION"}
-
-
 def _object_parts(object_name: Any) -> Tuple[str, ...]:
     """The parts of a dotted object name as the provider reads them: split on the dots outside
     double quotes, each part without its quotes (``""`` inside one is a quote) and otherwise
@@ -2110,164 +2075,6 @@ def _object_parts(object_name: Any) -> Tuple[str, ...]:
     return tuple(parts)
 
 
-#: Object types a legacy grant names that are one relation to the contract's declarations.
-_RELATION_TYPES = ("TABLE", "VIEW", "ICEBERG TABLE")
-
-
-def _declared_key(object_type: str, parts: Tuple[str, ...]) -> Optional[Tuple[str, ...]]:
-    """The key :data:`_Declared` holds an object by, for a legacy grant on it."""
-    if object_type in _RELATION_TYPES and len(parts) == 3:
-        return ("RELATION",) + parts
-    if object_type == "DATABASE" and len(parts) == 1:
-        return ("DATABASE",) + parts
-    if object_type == "SCHEMA" and len(parts) == 2:
-        return ("SCHEMA",) + parts
-    return None
-
-
-def _refuse_incomplete_object(at: str, grant: Mapping[str, Any], object_type: str) -> None:
-    """A legacy grant that names an object type without the object, or the object without its
-    type, fell through to a grant on the whole account. ``ACCOUNT`` with no object says that
-    on purpose."""
-    has_name = bool(grant.get("object_name"))
-    if object_type == "ACCOUNT":
-        if not has_name:
-            return
-        problem = "names object_type ACCOUNT and an object_name, and an account has no name"
-        fixes: Tuple[str, ...] = (
-            "For an account privilege, drop object_name; otherwise name the object's type.",
-        )
-    elif bool(object_type) == has_name:
-        return
-    else:
-        named, missing = (
-            ("object_type", "object_name") if object_type else ("object_name", "object_type")
-        )
-        problem = f"names its {named} but no {missing}, so it would be granted on the whole account"
-        fixes = (
-            f"Name the {missing} the privilege is for.",
-            "For an account privilege, write object_type: ACCOUNT with no object_name.",
-        )
-    raise UnsupportedBindingError(
-        "snowflake-grant-object-incomplete",
-        f"{at} grants {grant.get('privilege')} to {grant.get('role')} and {problem}.",
-        fixes,
-    )
-
-
-def _legacy_role(role: Any) -> str:
-    """The role a ``security.access_control.grants[]`` entry grants to, as the provider reads
-    its ``account_role_name``: its quotes off, its case kept."""
-    parts = _object_parts(role)
-    return parts[0] if len(parts) == 1 else str(role)
-
-
-def _refuse_grant_twice(
-    at: str,
-    grant: Mapping[str, Any],
-    object_type: str,
-    parts: Tuple[str, ...],
-    declared: "_Declared",
-) -> None:
-    """A privilege the contract's declarations already grant the role on the same object: two
-    resources would hold it, and removing either would revoke it. The role is compared as the
-    provider reads it (its quotes off, its case kept)."""
-    key = _declared_key(object_type, parts)
-    held = declared.get(key) if key else None
-    role = _legacy_role(grant.get("role"))
-    privilege = str(grant.get("privilege")).strip().upper()
-    if held is None or privilege not in held[1].get(role, ()):
-        return
-    raise UnsupportedBindingError(
-        "snowflake-grant-twice",
-        f"{at} grants {grant.get('privilege')} on {grant.get('object_name')} to "
-        f"{grant.get('role')}, which {held[0]} also grants it (accessPolicy.grants or "
-        "policy.authz). Two resources would hold one privilege, and removing either would "
-        "revoke it.",
-        (f"Declare it once: remove it from {at}, or from the contract's access declarations.",),
-    )
-
-
-def _legacy_grant_deps(
-    resources: Dict[str, Any], cid: str, object_type: str, parts: Tuple[str, ...]
-) -> List[str]:
-    """The resources a legacy grant must wait for, when this module also emits its target."""
-    parts = tuple(p for p in parts if p)
-    if object_type in _ACCOUNT_LEVEL_OBJECTS:
-        return _container_deps(resources, cid, parts[0]) if parts else []
-    if len(parts) == 3:
-        return _container_deps(resources, cid, parts[0], parts[1], table=parts[2])
-    return []
-
-
-def _emit_grants(
-    resources: Dict[str, Any],
-    contract: Mapping[str, Any],
-    cid: str,
-    declared: "_Declared" = MappingProxyType({}),  # type: ignore[assignment]
-) -> None:
-    """``security.access_control.grants[]`` → ``snowflake_grant_privileges_to_account_role``.
-
-    Mirrors the retired native ``sf.grant.privilege`` op: each grant names an account role, a
-    privilege, and the target object. Refused: a grant that names an object type without the
-    object, or the object without its type (:func:`_refuse_incomplete_object`), and a privilege
-    the contract's access declarations already grant the role on the same object
-    (:func:`_refuse_grant_twice`).
-    """
-    access = (contract.get("security") or {}).get("access_control") or {}
-    for index, grant in enumerate(access.get("grants") or []):
-        if not isinstance(grant, Mapping):
-            continue
-        role = grant.get("role")
-        privilege = grant.get("privilege")
-        if not (role and privilege):
-            continue
-        object_type = str(grant.get("object_type") or "").strip().upper()
-        object_name = grant.get("object_name")
-        at = f"security.access_control.grants[{index}]"
-        _refuse_incomplete_object(at, grant, object_type)
-        body: Dict[str, Any] = {"account_role_name": role, "privileges": [privilege]}
-        if object_type and object_name:
-            block = (
-                "on_account_object" if object_type in _ACCOUNT_LEVEL_OBJECTS else "on_schema_object"
-            )
-            body[block] = {"object_type": object_type, "object_name": object_name}
-            parts = _object_parts(object_name)
-            _refuse_grant_twice(at, grant, object_type, parts, declared)
-            # Order the grant after the object it targets when this module
-            # also emits it — a schema-qualified name is ``db.schema.object``.
-            deps = _legacy_grant_deps(resources, cid, object_type, parts)
-            if deps:
-                body["depends_on"] = deps
-        else:
-            body["on_account"] = True
-        name = safe_ident(
-            f"{cid}_grant_{role}_{privilege}_{object_name or object_type or 'account'}"
-        )
-        _claim_unless_governed(
-            resources.setdefault("snowflake_grant_privileges_to_account_role", {}), name, body
-        )
-
-
-def _record_declared(
-    declared: "_Declared", where: str, loc: Mapping[str, Any], emitted: "_Emitted", spec: Any
-) -> None:
-    """Add what ``spec`` grants on ``emitted`` (and the ``USAGE`` on the containers this module
-    owns, which ``emit_governance`` grants with it) to ``declared``."""
-    database, schema = loc.get("database"), loc.get("schema")
-    if not (database and schema):
-        return
-    for grant in spec.grants:
-        held = [(("RELATION", str(database), str(schema), str(emitted.name)), grant.privileges)]
-        if emitted.db_key is not None:
-            held.append((("DATABASE", str(database)), ("USAGE",)))
-        if emitted.sc_key is not None:
-            held.append((("SCHEMA", str(database), str(schema)), ("USAGE",)))
-        for key, privileges in held:
-            roles = declared.setdefault(key, (where, {}))[1]
-            roles.setdefault(grant.role, set()).update(privileges)
-
-
 def _emit_governance(
     resources: Dict[str, Any],
     contract: Mapping[str, Any],
@@ -2277,7 +2084,6 @@ def _emit_governance(
     emitted: Optional[_Emitted],
     fmt: Any,
     claimed: Dict[str, Tuple[str, bool]],
-    granted: Optional["_Declared"] = None,
 ) -> None:
     """The expose's grants, column masks and row filter (:mod:`snowflake_governance`).
 
@@ -2308,8 +2114,6 @@ def _emit_governance(
     _claim_relation(claimed, binding.get("location"), where, spec.empty)
     if spec.empty:
         return
-    if granted is not None:
-        _record_declared(granted, where, binding.get("location") or {}, emitted, spec)
     snowflake_governance.emit_governance(
         resources,
         spec,
@@ -2341,8 +2145,7 @@ def _role_checks(contract: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _named_roles(contract: Mapping[str, Any]) -> set[str]:
     """Every role the module grants to, or whose reads a mask or row filter covers: the roles
-    of what :func:`_emit_governance` compiles for each Snowflake expose, and of each
-    ``security.access_control.grants[]`` entry :func:`_emit_grants` writes. A contract the
+    of what :func:`_emit_governance` compiles for each Snowflake expose. A contract the
     emitter refuses is refused by :meth:`SnowflakeIacPlugin.emit` first."""
     roles: set[str] = set()
     for index, exposure in enumerate(contract.get("exposes") or []):
@@ -2357,10 +2160,6 @@ def _named_roles(contract: Mapping[str, Any]) -> set[str]:
             table=str((binding.get("location") or {}).get("table") or ""),
         )
         roles.update(spec.roles)
-    access = (contract.get("security") or {}).get("access_control") or {}
-    for grant in access.get("grants") or []:
-        if isinstance(grant, Mapping) and grant.get("role") and grant.get("privilege"):
-            roles.add(_legacy_role(grant["role"]))
     return roles
 
 
@@ -2385,11 +2184,10 @@ def _emit_from_actions(
 ) -> None:
     """Translate the planner's structured ``sf.*.ensure`` ops into resources.
 
-    The planner has already resolved each contract section (``streams[]`` /
-    ``views[]`` / ``orchestration.tasks[]``) into a flat action carrying
-    explicit ``database`` / ``schema`` names. Raw-SQL ops (``sf.sql.execute``
-    — masking / row-access policy DDL, embedded SQL) have no declarative
-    form and are intentionally skipped (the R8 boundary).
+    The planner has already resolved ``orchestration.tasks[]`` into flat actions
+    carrying explicit ``database`` / ``schema`` names. Raw-SQL ops
+    (``sf.sql.execute`` — a build's SQL) have no declarative form and are
+    intentionally skipped (the R8 boundary).
     """
     # `sf.task.resume` flips an already-created task's `started` state;
     # collect the resumed names so the task body can carry it directly.
@@ -2401,17 +2199,8 @@ def _emit_from_actions(
     for action in actions or []:
         if not isinstance(action, Mapping):
             continue
-        op = action.get("op")
-        if op == "sf.stream.ensure":
-            _emit_planned_stream(resources, action, cid)
-        elif op == "sf.task.ensure":
+        if action.get("op") == "sf.task.ensure":
             _emit_planned_task(resources, action, cid, started=action.get("name") in resumed)
-        elif op in ("sf.view.ensure", "sf.view.materialized.ensure"):
-            _emit_planned_view(resources, action, cid)
-        elif op == "sf.procedure.ensure":
-            _emit_planned_procedure(resources, action, cid)
-        elif op == "sf.udf.ensure":
-            _emit_planned_function(resources, action, cid)
     _order_task_graphs(resources)
 
 
@@ -2443,30 +2232,6 @@ def _order_task_graphs(resources: Dict[str, Any]) -> None:
     for earlier, key in pairwise(order):
         waits = tasks[key].setdefault("depends_on", [])
         waits.append(f"snowflake_task.{earlier}")
-
-
-def _emit_planned_stream(resources: Dict[str, Any], action: Mapping[str, Any], cid: str) -> None:
-    """``sf.stream.ensure`` → ``snowflake_stream_on_table`` (a CDC stream)."""
-    name = action.get("name")
-    database = action.get("database")
-    schema = action.get("schema")
-    source = action.get("source_table")
-    if not (name and database and schema and source):
-        return
-    body: Dict[str, Any] = {
-        "name": name,
-        "database": database,
-        "schema": schema,
-        "table": f'"{database}"."{schema}"."{source}"',
-    }
-    if action.get("append_only"):
-        # The v2 provider models tri-state booleans as strings.
-        body["append_only"] = "true"
-    deps = _container_deps(resources, cid, database, schema, table=source)
-    if deps:
-        body["depends_on"] = deps
-    res = safe_ident(f"{cid}_stream_{database}_{schema}_{name}")
-    resources.setdefault("snowflake_stream_on_table", {})[res] = body
 
 
 def _emit_planned_task(
@@ -2507,132 +2272,8 @@ def _emit_planned_task(
     resources.setdefault("snowflake_task", {})[res] = body
 
 
-def _emit_planned_view(resources: Dict[str, Any], action: Mapping[str, Any], cid: str) -> None:
-    """``sf.view.ensure`` / ``sf.view.materialized.ensure`` → ``snowflake_view``.
-
-    A ``views[]`` view is distinct from an ``exposes[]`` view (emitted by
-    the binding walk above). Materialized views fall back to a plain view —
-    ``snowflake_materialized_view`` needs a warehouse the action does not
-    carry; the ``secure`` flag is preserved.
-    """
-    name = action.get("name")
-    database = action.get("database")
-    schema = action.get("schema")
-    query = action.get("query")
-    if not (name and database and schema and query):
-        return
-    body: Dict[str, Any] = {
-        "name": name,
-        "database": database,
-        "schema": schema,
-        "statement": query,
-    }
-    if action.get("secure"):
-        body["is_secure"] = "true"
-    deps = _container_deps(resources, cid, database, schema)
-    if deps:
-        body["depends_on"] = deps
-    res = safe_ident(f"{cid}_view_{database}_{schema}_{name}")
-    resources.setdefault("snowflake_view", {})[res] = body
-
-
-def _sf_arguments(parameters: Iterable[Any]) -> List[Dict[str, str]]:
-    """Map a planner ``parameters`` list to v2 ``arguments`` blocks.
-
-    Defensive — the ``build.procedures`` / ``udfs`` contract section is
-    informal; a parameter that does not yield both a name and a type is
-    skipped rather than emitted malformed.
-    """
-    args: List[Dict[str, str]] = []
-    for param in parameters or []:
-        if not isinstance(param, Mapping):
-            continue
-        name = param.get("name") or param.get("arg_name")
-        dtype = param.get("type") or param.get("data_type") or param.get("arg_data_type")
-        if name and dtype:
-            args.append({"arg_name": str(name), "arg_data_type": str(dtype)})
-    return args
-
-
-def _emit_planned_procedure(resources: Dict[str, Any], action: Mapping[str, Any], cid: str) -> None:
-    """``sf.procedure.ensure`` → ``snowflake_procedure_sql`` (SQL procedures only).
-
-    Non-SQL procedures (Python / Java / Scala) need runtime / handler /
-    package config the contract does not carry — they are skipped.
-    """
-    if str(action.get("language", "SQL")).strip().upper() != "SQL":
-        return
-    name = action.get("name")
-    database = action.get("database")
-    schema = action.get("schema")
-    body = action.get("body")
-    if not (name and database and schema and body):
-        return
-    res = safe_ident(f"{cid}_proc_{database}_{schema}_{name}")
-    proc: Dict[str, Any] = {
-        "name": name,
-        "database": database,
-        "schema": schema,
-        "arguments": _sf_arguments(action.get("parameters")),
-        # FLUID `build.procedures` carries no return type; a SQL procedure
-        # conventionally returns a status string.
-        "return_type": "VARCHAR",
-        "procedure_definition": body,
-    }
-    deps = _container_deps(resources, cid, database, schema)
-    if deps:
-        proc["depends_on"] = deps
-    resources.setdefault("snowflake_procedure_sql", {})[res] = proc
-
-
-def _emit_planned_function(resources: Dict[str, Any], action: Mapping[str, Any], cid: str) -> None:
-    """``sf.udf.ensure`` → ``snowflake_function_sql`` (SQL UDFs only)."""
-    if str(action.get("language", "SQL")).strip().upper() != "SQL":
-        return
-    name = action.get("name")
-    database = action.get("database")
-    schema = action.get("schema")
-    body = action.get("body")
-    if not (name and database and schema and body):
-        return
-    res = safe_ident(f"{cid}_udf_{database}_{schema}_{name}")
-    function: Dict[str, Any] = {
-        "name": name,
-        "database": database,
-        "schema": schema,
-        "arguments": _sf_arguments(action.get("parameters")),
-        "return_type": str(action.get("return_type") or "VARCHAR"),
-        "function_definition": body,
-    }
-    deps = _container_deps(resources, cid, database, schema)
-    if deps:
-        function["depends_on"] = deps
-    resources.setdefault("snowflake_function_sql", {})[res] = function
-
-
-_SIGNATURE_RE = re.compile(r"^\s*\((.*?)\)\s*RETURNS\s+(.+?)\s*$", re.IGNORECASE | re.DOTALL)
-
-
-def _parse_policy_signature(
-    signature: Any, default_return: str
-) -> Tuple[List[Dict[str, str]], str]:
-    """Parse ``(name TYPE, ...) RETURNS TYPE`` into ``(arguments, return_type)``."""
-    arguments: List[Dict[str, str]] = []
-    return_type = default_return
-    match = _SIGNATURE_RE.match(str(signature or ""))
-    if match:
-        return_type = match.group(2).strip() or default_return
-        for part in match.group(1).split(","):
-            tokens = part.split()
-            if len(tokens) >= 2:
-                arguments.append({"name": tokens[0], "type": " ".join(tokens[1:])})
-    if not arguments:
-        arguments = [{"name": "val", "type": "VARCHAR"}]
-    return arguments, return_type
-
-
 #: Snowflake object type of each emitted resource that can carry a tag. A resource type
-#: missing here is not tagged: a masking policy, a grant or a function has no tag to carry, and
+#: missing here is not tagged: a masking policy or a grant has no tag to carry, and
 #: a database or schema is shared between products, so a tag on it would name whichever product
 #: applied last (the tables, views and tasks inside it carry the keys).
 _TAGGABLE_OBJECT_TYPES = (
@@ -2664,80 +2305,6 @@ def _emit_attribution(resources: Dict[str, Any], contract: Mapping[str, Any], ci
     """The object tags (``snowflake_tags``): the cost-attribution keys, and the contract's
     labels, classification and lineage, on every taggable object emitted above."""
     snowflake_tags.emit_tags(resources, contract, cid, _tag_home(resources), _TAGGABLE_OBJECT_TYPES)
-
-
-def _emit_policies(
-    resources: Dict[str, Any], contract: Mapping[str, Any], cid: str, loc: Mapping[str, Any]
-) -> None:
-    """``security.policies.{masking,row_access}[]`` → ``snowflake_*_policy``."""
-    database = loc.get("database")
-    schema = loc.get("schema")
-    if not (database and schema):
-        # Policies are schema-scoped — with no home schema, skip them.
-        return
-    policies = (contract.get("security") or {}).get("policies") or {}
-    for policy in policies.get("masking") or []:
-        if isinstance(policy, Mapping):
-            _emit_masking_policy(resources, policy, cid, database, schema)
-    for policy in policies.get("row_access") or []:
-        if isinstance(policy, Mapping):
-            _emit_row_access_policy(resources, policy, cid, database, schema)
-
-
-def _claim_unless_governed(section: Dict[str, Any], key: str, body: Dict[str, Any]) -> None:
-    """``section[key] = body``, refused when the key holds what the contract's access
-    declarations derived: two names of the contract author's making must not leave a declared
-    mask, filter or grant unapplied."""
-    if snowflake_governance.is_governed(section.get(key)):
-        raise snowflake_governance.governed_clash(key)
-    section[key] = body
-
-
-def _emit_masking_policy(
-    resources: Dict[str, Any], policy: Mapping[str, Any], cid: str, database: str, schema: str
-) -> None:
-    """A named masking policy → ``snowflake_masking_policy``."""
-    name = policy.get("name")
-    body = policy.get("body")
-    if not (name and body):
-        return
-    arguments, return_type = _parse_policy_signature(policy.get("signature"), "VARCHAR")
-    res = safe_ident(f"{cid}_masking_{database}_{schema}_{name}")
-    masking: Dict[str, Any] = {
-        "name": name,
-        "database": database,
-        "schema": schema,
-        "argument": arguments,
-        "body": body,
-        "return_data_type": return_type,
-    }
-    deps = _container_deps(resources, cid, database, schema)
-    if deps:
-        masking["depends_on"] = deps
-    _claim_unless_governed(resources.setdefault("snowflake_masking_policy", {}), res, masking)
-
-
-def _emit_row_access_policy(
-    resources: Dict[str, Any], policy: Mapping[str, Any], cid: str, database: str, schema: str
-) -> None:
-    """A named row-access policy → ``snowflake_row_access_policy``."""
-    name = policy.get("name")
-    body = policy.get("condition")
-    if not (name and body):
-        return
-    arguments, _ = _parse_policy_signature(policy.get("signature"), "BOOLEAN")
-    res = safe_ident(f"{cid}_rowaccess_{database}_{schema}_{name}")
-    row_access: Dict[str, Any] = {
-        "name": name,
-        "database": database,
-        "schema": schema,
-        "argument": arguments,
-        "body": body,
-    }
-    deps = _container_deps(resources, cid, database, schema)
-    if deps:
-        row_access["depends_on"] = deps
-    _claim_unless_governed(resources.setdefault("snowflake_row_access_policy", {}), res, row_access)
 
 
 def _expose_view_statement(loc: Mapping[str, Any]) -> Optional[str]:

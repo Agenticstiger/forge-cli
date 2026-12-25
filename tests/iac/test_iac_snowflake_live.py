@@ -32,18 +32,14 @@ from fluid_build.iac import runner
 from .conftest import (
     LIVE_NAMES,
     create_container,
-    function_action,
     grant_contract,
-    masking_policy_contract,
-    planned_view_action,
-    procedure_action,
+    policy_contract,
+    policy_name,
     requires_governance_policies,
-    row_access_policy_contract,
     sf_exists,
     sf_rows,
     sf_table_columns,
     snowflake_plugin,
-    stream_action,
     table_contract,
     task_action,
     view_contract,
@@ -146,22 +142,8 @@ def test_live_full_contract_single_apply(tofu_project, live_db, sf_connection):
 
 
 # ---------------------------------------------------------------------------
-# Orchestration — streams / tasks / planned views / procedures / functions
-# (emitted resources reference their container by literal name)
+# Orchestration: tasks (they reference their container by literal name)
 # ---------------------------------------------------------------------------
-
-
-def test_live_stream(tofu_project, live_db, sf_connection):
-    """``snowflake_stream_on_table`` — a CDC stream on a base table."""
-    create_container(sf_connection, live_db, _SCHEMA, base_table="ORDERS")
-    action = stream_action(live_db, _SCHEMA, "ORDERS", name="ORDERS_STREAM")
-    tofu_project.apply_ok(_NO_EXPOSES, actions=[action])
-    assert sf_exists(
-        sf_connection,
-        "STREAMS",
-        "ORDERS_STREAM",
-        in_clause=f'IN SCHEMA "{live_db}"."{_SCHEMA}"',
-    )
 
 
 def test_live_task(tofu_project, live_db, sf_connection):
@@ -174,98 +156,27 @@ def test_live_task(tofu_project, live_db, sf_connection):
     )
 
 
-def test_live_planned_view(tofu_project, live_db, sf_connection):
-    """``snowflake_view`` from a planner ``sf.view.ensure`` op."""
-    create_container(sf_connection, live_db, _SCHEMA)
-    action = planned_view_action(live_db, _SCHEMA, "RECENT_V")
-    tofu_project.apply_ok(_NO_EXPOSES, actions=[action])
-    assert sf_exists(
-        sf_connection, "VIEWS", "RECENT_V", in_clause=f'IN SCHEMA "{live_db}"."{_SCHEMA}"'
-    )
-
-
-def test_live_procedure(tofu_project, live_db, sf_connection):
-    """``snowflake_procedure_sql`` (v2 preview) — a SQL stored procedure."""
-    create_container(sf_connection, live_db, _SCHEMA)
-    action = procedure_action(live_db, _SCHEMA, "PING_PROC")
-    tofu_project.apply_ok(_NO_EXPOSES, actions=[action])
-    assert sf_exists(
-        sf_connection, "PROCEDURES", "PING_PROC", in_clause=f'IN SCHEMA "{live_db}"."{_SCHEMA}"'
-    )
-
-
-def test_live_function(tofu_project, live_db, sf_connection):
-    """``snowflake_function_sql`` (v2 preview) — a SQL UDF."""
-    create_container(sf_connection, live_db, _SCHEMA)
-    action = function_action(live_db, _SCHEMA, "DOUBLE_FN")
-    tofu_project.apply_ok(_NO_EXPOSES, actions=[action])
-    assert sf_exists(
-        sf_connection,
-        "USER FUNCTIONS",
-        "DOUBLE_FN",
-        in_clause=f'IN SCHEMA "{live_db}"."{_SCHEMA}"',
-    )
-
-
 # ---------------------------------------------------------------------------
 # Access control + governance
 # ---------------------------------------------------------------------------
 
 
-def test_live_grant(tofu_project, live_db, sf_connection):
-    """``snowflake_grant_privileges_to_account_role`` — a table-scoped grant
-    really shows up in ``SHOW GRANTS``."""
-    role = _setting("SNOWFLAKE_ROLE")
-    create_container(sf_connection, live_db, _SCHEMA, base_table="EVENTS")
-    contract = grant_contract(live_db, _SCHEMA, "EVENTS", role=role, privilege="SELECT")
-    resources = snowflake_plugin().emit(contract)
-    grant_only = {
-        "snowflake_grant_privileges_to_account_role": resources[
-            "snowflake_grant_privileges_to_account_role"
-        ]
-    }
-    tofu_project.apply_resources_ok(grant_only)
-
-    rows = sf_rows(sf_connection, f'SHOW GRANTS ON TABLE "{live_db}"."{_SCHEMA}"."EVENTS"')
-    # SHOW GRANTS columns: created_on, privilege, granted_on, name,
-    # granted_to, grantee_name, grant_option, granted_by.
-    assert any(
-        row[1] == "SELECT" and str(row[5]).upper() == role.upper() for row in rows
-    ), f"SELECT grant to {role} not found in {rows}"
-
-
-def test_live_masking_policy(tofu_project, live_db, sf_connection):
-    """``snowflake_masking_policy`` — created in its home schema."""
+def test_live_mask_and_row_filter(tofu_project, live_db, sf_connection):
+    """``snowflake_masking_policy`` and ``snowflake_row_access_policy`` are created in the schema
+    the same apply makes."""
     requires_governance_policies(sf_connection)
-    create_container(sf_connection, live_db, _SCHEMA)
-    contract = masking_policy_contract(live_db, _SCHEMA, "EVENTS", name="MASK_PII")
-    resources = snowflake_plugin().emit(contract)
-    tofu_project.apply_resources_ok(
-        {"snowflake_masking_policy": resources["snowflake_masking_policy"]}
-    )
-    assert sf_exists(
-        sf_connection,
-        "MASKING POLICIES",
-        "MASK_PII",
-        in_clause=f'IN SCHEMA "{live_db}"."{_SCHEMA}"',
-    )
-
-
-def test_live_row_access_policy(tofu_project, live_db, sf_connection):
-    """``snowflake_row_access_policy`` — created in its home schema."""
-    requires_governance_policies(sf_connection)
-    create_container(sf_connection, live_db, _SCHEMA)
-    contract = row_access_policy_contract(live_db, _SCHEMA, "EVENTS", name="TENANT_RAP")
-    resources = snowflake_plugin().emit(contract)
-    tofu_project.apply_resources_ok(
-        {"snowflake_row_access_policy": resources["snowflake_row_access_policy"]}
-    )
-    assert sf_exists(
-        sf_connection,
-        "ROW ACCESS POLICIES",
-        "TENANT_RAP",
-        in_clause=f'IN SCHEMA "{live_db}"."{_SCHEMA}"',
-    )
+    contract = policy_contract(live_db, _SCHEMA, "EVENTS")
+    tofu_project.apply_ok(contract)
+    for kind, shown in (
+        ("snowflake_masking_policy", "MASKING POLICIES"),
+        ("snowflake_row_access_policy", "ROW ACCESS POLICIES"),
+    ):
+        assert sf_exists(
+            sf_connection,
+            shown,
+            policy_name(contract, kind),
+            in_clause=f'IN SCHEMA "{live_db}"."{_SCHEMA}"',
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -325,62 +236,17 @@ def test_live_destroy_removes_objects(tofu_project, live_db, sf_connection):
 
 # ---------------------------------------------------------------------------
 # Single-apply container ordering — the emitter's ``depends_on`` wiring lets
-# orchestration + governance resources live in the same module as their
+# a task and the grants live in the same module as their
 # container (database / schema / table) without a cold-apply race.
 # ---------------------------------------------------------------------------
 
 
-def test_live_stream_with_emitted_container_single_apply(tofu_project, live_db, sf_connection):
-    """A contract with a table exposure AND a stream on that table applies in
-    one shot — the stream's ``depends_on`` orders it after the table.
-
-    Without the wiring, ``tofu`` would create the stream and the table in
-    parallel and the stream's ``CREATE STREAM`` would race the table.
-    """
-    contract = table_contract(live_db, _SCHEMA, "EVENTS")
-    action = stream_action(live_db, _SCHEMA, "EVENTS", name="EVENTS_STREAM")
-
-    tofu_project.apply_ok(contract, actions=[action])
-
-    assert sf_exists(
-        sf_connection, "TABLES", "EVENTS", in_clause=f'IN SCHEMA "{live_db}"."{_SCHEMA}"'
-    )
-    assert sf_exists(
-        sf_connection,
-        "STREAMS",
-        "EVENTS_STREAM",
-        in_clause=f'IN SCHEMA "{live_db}"."{_SCHEMA}"',
-    )
-
-
-def test_live_masking_policy_with_emitted_container_single_apply(
-    tofu_project, live_db, sf_connection
-):
-    """A contract that emits both a schema/table AND a masking policy on the
-    same schema applies in one shot — the policy's ``depends_on`` orders it
-    after the schema."""
-    requires_governance_policies(sf_connection)
-    contract = masking_policy_contract(live_db, _SCHEMA, "EVENTS", name="MASK_PII")
-
-    tofu_project.apply_ok(contract)
-
-    assert sf_exists(
-        sf_connection, "TABLES", "EVENTS", in_clause=f'IN SCHEMA "{live_db}"."{_SCHEMA}"'
-    )
-    assert sf_exists(
-        sf_connection,
-        "MASKING POLICIES",
-        "MASK_PII",
-        in_clause=f'IN SCHEMA "{live_db}"."{_SCHEMA}"',
-    )
-
-
 def test_live_grant_with_emitted_target_single_apply(tofu_project, live_db, sf_connection):
     """A contract with both a table exposure AND a grant on that table
-    applies in one shot — the grant's ``depends_on`` orders it after the
-    table, so ``GRANT SELECT ON TABLE`` does not race ``CREATE TABLE``."""
+    applies in one shot: the grant refers to the table, so ``GRANT SELECT ON TABLE`` does not race ``CREATE TABLE``.
+    """
     role = _setting("SNOWFLAKE_ROLE")
-    contract = grant_contract(live_db, _SCHEMA, "EVENTS", role=role, privilege="SELECT")
+    contract = grant_contract(live_db, _SCHEMA, "EVENTS", role=role)
 
     tofu_project.apply_ok(contract)
 

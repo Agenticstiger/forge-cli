@@ -59,12 +59,7 @@ _REMEDIATION = (
 
 #: The ops :func:`snowflake._emit_from_actions` writes, and the fields of each that name an object.
 _ACTION_NAMES = {
-    "sf.stream.ensure": ("name", "database", "schema", "source_table"),
     "sf.task.ensure": ("name", "database", "schema", "warehouse"),
-    "sf.view.ensure": ("name", "database", "schema"),
-    "sf.view.materialized.ensure": ("name", "database", "schema"),
-    "sf.procedure.ensure": ("name", "database", "schema"),
-    "sf.udf.ensure": ("name", "database", "schema"),
 }
 
 
@@ -180,22 +175,6 @@ def _expose_names(
         yield f"{base}.icebergConfig.properties.{volume_key}", volume
 
 
-def _policy_names(contract: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
-    """``(where, name)`` of each masking and row access policy the contract names
-    (``security.policies``): the name is the contract author's text, written into a resource body
-    and, for a row access policy, into an import id. A policy the access declarations derive gets
-    a name of the module's making."""
-    security = contract.get("security") if isinstance(contract, Mapping) else None
-    policies = security.get("policies") if isinstance(security, Mapping) else None
-    if not isinstance(policies, Mapping):
-        return
-    for kind in ("masking", "row_access"):
-        entries = policies.get(kind)
-        for index, policy in enumerate(entries if isinstance(entries, (list, tuple)) else []):
-            if isinstance(policy, Mapping):
-                yield f"security.policies.{kind}[{index}].name", policy.get("name")
-
-
 def _action_names(actions: List[Any]) -> Iterator[Tuple[str, Any]]:
     for index, action in enumerate(actions):
         fields = _ACTION_NAMES.get(action.get("op")) if isinstance(action, Mapping) else None
@@ -225,13 +204,11 @@ def identifier_findings(
 ) -> List[UnsupportedBindingError]:
     """A refusal for each name the module writes that cannot be quoted: the database, schema,
     table or view of every Snowflake expose, the warehouse the module creates, an external
-    volume the binding names, the masking and row access policies the contract names, and the
-    names a planned stream, task, view, procedure or function carries. A name that is not set
+    volume the binding names, and the names a planned task carries. A name that is not set
     is left to the binding-shape checks."""
     found: List[UnsupportedBindingError] = []
     for index, exposure in _snowflake_exposes(contract):
         found.extend(_refusals(_expose_names(contract, index, exposure)))
-    found.extend(_refusals(_policy_names(contract)))
     found.extend(_refusals(_action_names(list(actions or ()))))
     return found
 

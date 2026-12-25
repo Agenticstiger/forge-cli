@@ -27,7 +27,6 @@ from .conftest import (
     LIVE_NAMES,
     sf_rows,
     snowflake_plugin,
-    stream_action,
     task_action,
 )
 from .test_snowflake_tags import _applied, _of_type
@@ -95,7 +94,6 @@ def _contract(database: str, warehouse: str, **extra: Any) -> Dict[str, Any]:
 
 def _actions(database: str) -> List[Dict[str, Any]]:
     return [
-        stream_action(database, _SCHEMA, "LOANS", name="LOANS_STREAM"),
         task_action(database, _SCHEMA, os.environ["SNOWFLAKE_WAREHOUSE"], name="ROLLUP_TASK"),
     ]
 
@@ -127,7 +125,6 @@ def _objects(database: str, warehouse: str) -> Dict[str, Any]:
         "snowflake_table": (f'{q}."LOANS"', "table"),
         # TAG_REFERENCES takes the type "table" for every table-like object, a view included.
         "snowflake_view": (f'{q}."LOANS_OPEN"', "table"),
-        "snowflake_stream_on_table": (f'{q}."LOANS_STREAM"', "stream"),
         "snowflake_task": (f'{q}."ROLLUP_TASK"', "task"),
         "snowflake_warehouse": (f'"{warehouse}"', "warehouse"),
     }

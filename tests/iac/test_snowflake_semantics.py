@@ -191,6 +191,15 @@ def _contract(**changes: Any) -> Dict[str, Any]:
     return contract
 
 
+def _audited() -> Dict[str, Any]:
+    """``_contract`` with AUDIT as a reader of both tables."""
+    contract = _contract()
+    for expose in contract["exposes"]:
+        expose["binding"]["principals"]["role:AUDIT"] = "AUDIT"
+        expose["policy"] = {"authz": {"readers": ["role:AUDIT"]}}
+    return contract
+
+
 def _view(contract: Dict[str, Any], expose_id: str = "sites") -> sem.SemanticView:
     plan = sem.plan_semantic_views(contract)
     assert not plan.refusals, [str(r) for r in plan.refusals]
@@ -360,62 +369,23 @@ class TestReaders:
         # VISITOR reads SITES but not COUNTRIES, which the sites view joins.
         assert readers == {"sites": ("GARDENER",), "countries": ("GARDENER",)}
 
-    def test_a_legacy_select_grant_on_every_table_reads(self) -> None:
-        contract = _contract()
-        contract["security"] = {
-            "access_control": {
-                "grants": [
-                    {"role": "AUDIT", "privilege": "SELECT", "object_type": "TABLE", "object_name": f"{DB}.{SC}.SITES"},
-                    {"role": "AUDIT", "privilege": "SELECT", "object_type": "TABLE", "object_name": f'"{DB}"."{SC}"."COUNTRIES"'},
-                    {"role": "LOADER", "privilege": "INSERT", "object_type": "TABLE", "object_name": f"{DB}.{SC}.SITES"},
-                ]
-            }
-        }  # fmt: skip
+    def test_a_reader_of_every_table_reads_and_a_role_that_only_inserts_does_not(self) -> None:
+        contract = _audited()
+        for expose in contract["exposes"]:
+            expose["binding"]["principals"]["role:LOADER"] = "LOADER"
+        contract["accessPolicy"]["grants"].append(
+            {"principal": "role:LOADER", "permissions": ["insert"]}
+        )
         assert _view(contract).readers == ("AUDIT", "GARDENER")
 
-    @pytest.mark.parametrize(
-        "object_name, counts",
-        [
-            ('"GARDEN"."CORE"."COUNTRIES"', True),
-            ("GARDEN.CORE.COUNTRIES", True),
-            ('"garden"."CORE"."countries"', False),
-            ("garden.core.countries", False),
-            ("GARDEN.CORE", False),
-            ("GARDEN.CORE.COUNTRIES.EXTRA", False),
-            ('"GARDEN"."CORE"."COUNTRIES', False),
-            ("", False),
-        ],
-    )
-    def test_a_legacy_grant_counts_only_on_the_object_it_lands_on(
-        self, object_name: str, counts: bool
-    ) -> None:
-        # The provider quotes every part it is given: lib.s1.loans is granted on "lib"."s1"."loans".
-        contract = _contract()
-        contract["security"] = {
-            "access_control": {
-                "grants": [
-                    {"role": "AUDIT", "privilege": "SELECT", "object_type": "TABLE", "object_name": f"{DB}.{SC}.SITES"},
-                    {"role": "AUDIT", "privilege": "SELECT", "object_type": "TABLE", "object_name": object_name},
-                ]
-            }
-        }  # fmt: skip
-        assert ("AUDIT" in _view(contract).readers) is counts
-
-    def test_a_legacy_grant_of_all_is_not_read_as_select_and_the_plan_says_so(self) -> None:
-        contract = _contract()
-        contract["security"] = {
-            "access_control": {
-                "grants": [
-                    {"role": "AUDIT", "privilege": "SELECT", "object_type": "TABLE", "object_name": f"{DB}.{SC}.SITES"},
-                    {"role": "AUDIT", "privilege": "ALL", "object_type": "TABLE", "object_name": f"{DB}.{SC}.COUNTRIES"},
-                ]
-            }
-        }  # fmt: skip
-        assert _view(contract).readers == ("GARDENER",)
-        assert any(
-            n.startswith("exposes[sites]: AUDIT holds COUNTRIES through ALL in security.access_control.grants")
-            for n in sem.notices(contract)
-        )  # fmt: skip
+    def test_a_role_in_mixed_case_reads_too(self) -> None:
+        contract = _audited()
+        for expose in contract["exposes"]:
+            expose["binding"]["principals"]["role:AUDIT"] = '"Audit"'
+        assert _view(contract).readers == ("Audit", "GARDENER")
+        grants = _module(contract)["snowflake_grant_privileges_to_account_role"].values()
+        views = [g for g in grants if "SEMANTIC" in str(g.get("on_schema_object"))]
+        assert "Audit" in {g["account_role_name"] for g in views}
 
     def test_a_role_that_reads_one_table_only_is_named_in_the_plan(self) -> None:
         assert any(
@@ -957,28 +927,16 @@ class TestEmit:
         assert body["lifecycle"] == {"replace_triggered_by": [f"terraform_data.{key}_definition"]}
 
     def test_select_on_the_view_waits_for_the_table_grants(self) -> None:
-        contract = _contract()
-        contract["security"] = {
-            "access_control": {
-                "grants": [
-                    {"role": "AUDIT", "privilege": "SELECT", "object_type": "TABLE", "object_name": f"{DB}.{SC}.SITES"},
-                    {"role": "AUDIT", "privilege": "SELECT", "object_type": "TABLE", "object_name": f"{DB}.{SC}.COUNTRIES"},
-                ]
-            }
-        }  # fmt: skip
-        grants = _module(contract)["snowflake_grant_privileges_to_account_role"]
+        grants = _module(_audited())["snowflake_grant_privileges_to_account_role"]
         key = "garden_visits_GARDEN_CORE_SITES__semantic_view"
         view_grants = {b["account_role_name"]: b for n, b in grants.items() if n.startswith(key)}
-        assert view_grants["GARDENER"]["depends_on"] == [
-            "snowflake_grant_privileges_to_account_role."
-            "garden_visits_garden_visits_GARDEN_CORE_COUNTRIES_access_GARDENER",
-            "snowflake_grant_privileges_to_account_role."
-            "garden_visits_garden_visits_GARDEN_CORE_SITES_access_GARDENER",
-        ]
-        assert view_grants["AUDIT"]["depends_on"] == [
-            "snowflake_grant_privileges_to_account_role.garden_visits_grant_AUDIT_SELECT_GARDEN_CORE_COUNTRIES",
-            "snowflake_grant_privileges_to_account_role.garden_visits_grant_AUDIT_SELECT_GARDEN_CORE_SITES",
-        ]
+        for role in ("AUDIT", "GARDENER"):
+            assert view_grants[role]["depends_on"] == [
+                "snowflake_grant_privileges_to_account_role."
+                f"garden_visits_garden_visits_GARDEN_CORE_COUNTRIES_access_{role}",
+                "snowflake_grant_privileges_to_account_role."
+                f"garden_visits_garden_visits_GARDEN_CORE_SITES_access_{role}",
+            ]
 
     def test_a_reader_without_a_table_grant_in_the_module_gets_no_view(self) -> None:
         resources = _module(_contract())
@@ -1035,36 +993,6 @@ class TestScanFixes:
         assert "snowflake_semantic_view" in resources
         assert resources.get("snowflake_grant_privileges_to_account_role", {"x": 1}) != {}
 
-    @pytest.mark.parametrize("privilege", ["select", " SELECT ", "Select"])
-    def test_a_legacy_select_in_any_case_reads_and_is_granted(self, privilege: str) -> None:
-        contract = _contract()
-        contract["security"] = {
-            "access_control": {
-                "grants": [
-                    {"role": "AUDIT", "privilege": privilege, "object_type": "TABLE", "object_name": f"{DB}.{SC}.{t}"}
-                    for t in ("SITES", "COUNTRIES")
-                ]
-            }
-        }  # fmt: skip
-        assert "AUDIT" in _view(contract).readers
-        grants = _module(contract)["snowflake_grant_privileges_to_account_role"]
-        key = "garden_visits_GARDEN_CORE_SITES__semantic_view"
-        assert any(
-            n.startswith(key) and b["account_role_name"] == "AUDIT" for n, b in grants.items()
-        )
-
-    def test_a_quoted_and_an_unquoted_legacy_role_are_one_role(self) -> None:
-        contract = _contract()
-        contract["security"] = {
-            "access_control": {
-                "grants": [
-                    {"role": '"Analyst"', "privilege": "SELECT", "object_type": "TABLE", "object_name": f"{DB}.{SC}.SITES"},
-                    {"role": "Analyst", "privilege": "SELECT", "object_type": "TABLE", "object_name": f"{DB}.{SC}.COUNTRIES"},
-                ]
-            }
-        }  # fmt: skip
-        assert "Analyst" in _view(contract).readers
-
     def test_reordered_relationships_keep_the_digest(self) -> None:
         def with_regions() -> Dict[str, Any]:
             contract = _contract()
@@ -1120,11 +1048,6 @@ class TestKeyCollision:
         other.pop("semantics")
         other["binding"]["location"]["table"] = "SITES_EU"
         contract["exposes"].append(other)
-        contract["security"] = {
-            "access_control": {
-                "grants": [{"role": "LEG", "privilege": "SELECT", "object_type": "TABLE", "object_name": f"{DB}.{SC}.SITES-EU"}]
-            }
-        }  # fmt: skip
         refusals = _refusals(contract)
         assert any(
             r.startswith("exposes[sites] semantics would build a semantic view over GARDEN.CORE.SITES-EU")
@@ -1132,22 +1055,15 @@ class TestKeyCollision:
             for r in refusals
         ), refusals  # fmt: skip
 
-    def test_a_legacy_grant_on_another_object_never_grants_the_view(self) -> None:
-        contract = _contract()
-        contract["security"] = {
-            "access_control": {
-                "grants": [
-                    {"role": "AUDIT", "privilege": "SELECT", "object_type": "TABLE", "object_name": f"{DB}.{SC}.SITES"},
-                    {"role": "AUDIT", "privilege": "SELECT", "object_type": "TABLE", "object_name": f"{DB}.{SC}.COUNTRIES"},
-                ]
-            }
-        }  # fmt: skip
+    def test_a_grant_on_another_object_never_grants_the_view(self) -> None:
+        contract = _audited()
         resources = _module(contract)
         view = _view(contract)
+        assert sem._table_grants_of(resources, view, "AUDIT") is not None
         grants = resources["snowflake_grant_privileges_to_account_role"]
-        legacy = "garden_visits_grant_AUDIT_SELECT_GARDEN_CORE_COUNTRIES"
-        # The same grant pointed at another object (its depends_on still names the table):
-        grants[legacy]["on_schema_object"]["object_name"] = f"{DB}.{SC}.OTHER"
+        moved = "garden_visits_garden_visits_GARDEN_CORE_COUNTRIES_access_AUDIT"
+        # The same grant pointed at another object:
+        grants[moved]["on_schema_object"]["object_name"] = f"{DB}.{SC}.OTHER"
         assert sem._table_grants_of(resources, view, "AUDIT") is None
 
 

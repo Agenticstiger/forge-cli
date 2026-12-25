@@ -121,10 +121,10 @@ def _exists_hint(address: str, detail: str) -> List[str]:
 
 
 def _attached_policy_hint(address: str, detail: str) -> List[str]:
-    """The hint for ``003531`` on a policy, else ``[]``: the plan replaces a policy when the
-    contract declares it with another signature than the one that exists, and the provider
-    refuses while a table or a view uses it. Nothing is dropped; the way on changes the contract,
-    never the policy.
+    """The hint for ``003531`` on a policy, else ``[]``: the plan drops or replaces a policy, and
+    the provider refuses while a table or a view uses it, for example one that somebody put it on
+    by hand. Nothing is dropped, and the hint never says to take the policy off: until then the
+    table would be readable without it.
 
     The refusal comes with the drop that starts a replace, and a delete's diagnostic carries no
     address: the kind of policy is then not known, and the hint says "policy". An address of
@@ -139,10 +139,8 @@ def _attached_policy_hint(address: str, detail: str) -> List[str]:
     word = "row access policy" if kind else "policy"
     return [
         f"The {word} {name} cannot be dropped or replaced: a table or a view uses it, "
-        "and forge changes nothing itself. If the contract declares it with another signature "
-        "than the one that exists, declare the existing signature in the contract. An apply "
-        "makes each table match the contract, so check first that the contract declares what "
-        "uses the policy."
+        "and forge changes nothing itself. An apply makes each table match the contract, so "
+        "check first that the contract declares what uses the policy."
     ]
 
 

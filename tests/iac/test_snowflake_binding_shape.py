@@ -169,21 +169,6 @@ def test_the_iceberg_keys_a_streaming_sink_reads_are_allowed(location: Dict[str,
     _emit(contract)
 
 
-def test_the_older_nested_location_shape_is_named() -> None:
-    expose = _expose()
-    expose["binding"]["location"] = {
-        "format": "TABLE",
-        "properties": {"database": "SHELF_DB", "schema": "LENDING", "table": "LOANS"},
-    }
-    contract = _contract(expose)
-    refusals = [e for e in _errors(contract) if "exposes[loans]" in e]
-    assert len(refusals) == 1, refusals
-    assert "binding.location.properties" in refusals[0]
-    assert "Move database, schema and table up into binding.location" in refusals[0]
-    with pytest.raises(UnsupportedBindingError):
-        _emit(contract)
-
-
 @pytest.mark.parametrize("key", ["table_type", "change_tracking", "transient", "cluter_by"])
 def test_a_property_forge_does_not_map_is_refused(key: str) -> None:
     expose = _expose(properties={key: True})

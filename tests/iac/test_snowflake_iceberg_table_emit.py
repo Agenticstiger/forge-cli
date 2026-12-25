@@ -18,7 +18,6 @@ from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.governance_validation import validate_governance
 from fluid_build.iac.iceberg_validation import validate_iceberg_bindings
 from fluid_build.iac.naming import safe_ident
-from fluid_build.iac.providers.snowflake import _container_deps
 from fluid_build.iac.providers.snowflake_bindings import binding_shape_findings
 from fluid_build.iac.shadow import _TF_TYPE_TO_KIND
 
@@ -164,12 +163,6 @@ def test_the_import_address_is_the_iceberg_table() -> None:
 def test_a_glue_expose_imports_no_table() -> None:
     blocks = get_iac_plugin("snowflake").discover_imports(_contract(catalog="glue"))
     assert not [b for b in blocks if "table" in b.to]
-
-
-def test_container_deps_name_the_iceberg_table() -> None:
-    res = _emit(_contract(config=_managed()))
-    deps = _container_deps(res, "gym_bookings", "GYM_DB", "CLASSES", table="BOOKINGS")
-    assert f"snowflake_iceberg_table.{KEY}" in deps
 
 
 def test_suppressed_drift_reads_an_iceberg_table() -> None:

@@ -10,7 +10,7 @@ first apply of a contract with a table and an expose view over it failed half wa
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 import pytest
 
@@ -45,9 +45,9 @@ def _view(query: str, name: str = "SITES_V", *, schema: str = "S") -> Dict[str, 
     }
 
 
-def _depends(*exposes: Dict[str, Any], actions: Optional[List[Any]] = None) -> Dict[str, Any]:
+def _depends(*exposes: Dict[str, Any]) -> Dict[str, Any]:
     """Each view of the module, by its relation name, to what it depends on."""
-    module = PLUGIN.emit({"id": "garden.sites", "exposes": list(exposes)}, actions or [])
+    module = PLUGIN.emit({"id": "garden.sites", "exposes": list(exposes)})
     return {
         body["name"]: list(body.get("depends_on") or [])
         for body in module["snowflake_view"].values()
@@ -116,19 +116,6 @@ def test_a_view_waits_for_a_view_it_reads_and_an_unread_body_waits_for_tables_on
     )
     assert depends["OPEN_SITES"] == ["snowflake_view.garden_sites_GARDEN_S_SITES_V"]
     assert depends["ODD"] == [SITES]
-
-
-def test_a_planned_view_waits_too_and_keeps_its_own_dependencies() -> None:
-    action = {
-        "op": "sf.view.ensure",
-        "name": "OPEN_SITES",
-        "database": "GARDEN",
-        "schema": "S",
-        "query": "SELECT * FROM sites",
-    }
-    module = PLUGIN.emit({"id": "garden.sites", "exposes": [_table()]}, [action])
-    (body,) = module["snowflake_view"].values()
-    assert SITES in body["depends_on"]
 
 
 def test_read_names_reads_each_relation_once() -> None:
@@ -223,29 +210,23 @@ def test_a_view_over_a_view_that_flattens_waits_for_that_view() -> None:
 
 
 def test_a_name_two_resources_share_waits_for_both() -> None:
-    action = {
-        "op": "sf.view.ensure",
-        "name": "SITES_V",
-        "database": "GARDEN",
-        "schema": "S",
-        "query": "SELECT * FROM sites",
+    from fluid_build.iac.providers import snowflake_view_reads
+
+    def view(name: str, query: str) -> Dict[str, Any]:
+        return {"database": "DB", "schema": "S", "name": name, "statement": query}
+
+    resources: Dict[str, Any] = {
+        "snowflake_view": {
+            "one": view("SITES_V", "SELECT 1 AS x"),
+            "other": view("SITES_V", "SELECT 2 AS x"),
+            "top": view("TOP", "SELECT * FROM sites_v"),
+        }
     }
-    module = PLUGIN.emit(
-        {
-            "id": "garden.sites",
-            "exposes": [
-                _table(),
-                _view("SELECT * FROM sites"),
-                _view("SELECT * FROM sites_v", "TOP"),
-            ],
-        },
-        [action],
-    )
-    (top,) = [b for b in module["snowflake_view"].values() if b["name"] == "TOP"]
-    assert {
-        "snowflake_view.garden_sites_GARDEN_S_SITES_V",
-        "snowflake_view.garden_sites_view_GARDEN_S_SITES_V",
-    } <= set(top["depends_on"])
+    snowflake_view_reads.depend_on_read_relations(resources)
+    assert set(resources["snowflake_view"]["top"]["depends_on"]) == {
+        "snowflake_view.one",
+        "snowflake_view.other",
+    }
 
 
 def test_a_large_module_and_a_deep_chain_of_views_are_ordered_quickly() -> None:

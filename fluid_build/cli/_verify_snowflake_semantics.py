@@ -59,7 +59,7 @@ def _rendered(
 ) -> Dict[str, Any]:
     """``contract`` as ``fluid apply`` compiles it, the expose under check at the names verify
     was given: every ``{{ env.NAME }}`` placeholder filled, as apply fills them before it emits
-    (roles, legacy grants and locations alike), and each location at least, when a placeholder
+    (roles and locations alike), and each location at least, when a placeholder
     cannot be filled here."""
     from fluid_build.cli._common import resolve_env_templates_in_contract
     from fluid_build.providers.snowflake.util.config import resolve_env_templates

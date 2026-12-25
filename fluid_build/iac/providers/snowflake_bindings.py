@@ -52,8 +52,6 @@ _VIEW_BODY_KEYS = ("query", "statement", "sql", "viewDefinition")
 _ICEBERG_LOCATION_KEYS = frozenset(
     {"catalog", "bucket", "path", "iam_role_arn", "glue_database", "uri", "partitionBy", "project"}
 )
-#: The names an older contract shape nests under ``location.properties``.
-_NESTED_NAME_KEYS = ("database", "schema", "table")
 #: ``binding.properties`` keys the module maps (``data_retention_time_in_days``:
 #: ``snowflake_retention.py``).
 _TABLE_PROPERTY_KEYS = ("cluster_by", "comment", "data_retention_time_in_days")
@@ -164,24 +162,7 @@ def _location_findings(
     location = binding.get("location")
     if not isinstance(location, Mapping):
         location = {}
-    has_names = _is_set(location.get("database")) and _is_set(location.get("schema"))
     has_object = _is_set(location.get("table")) or _is_set(location.get("view"))
-    nested = location.get("properties")
-    if (
-        not (has_names and has_object)
-        and isinstance(nested, Mapping)
-        and any(_is_set(nested.get(k)) for k in _NESTED_NAME_KEYS)
-    ):
-        # The older shape: ``location.format`` and ``location.properties.{database,...}``.
-        return [
-            _refusal(
-                f"{label} names its object under binding.location.properties. The module "
-                "reads binding.location.database, schema and table, so it would write "
-                "nothing for this expose.",
-                "Move database, schema and table up into binding.location, and "
-                "location.format to binding.format.",
-            )
-        ]
     refusals: List[UnsupportedBindingError] = []
     # The emitter names the object ``table``, else ``view``.
     missing = [k for k in ("database", "schema") if not _is_set(location.get(k))]

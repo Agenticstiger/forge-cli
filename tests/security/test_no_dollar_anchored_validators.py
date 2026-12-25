@@ -1318,12 +1318,6 @@ _ACCEPTED: Dict[Tuple[str, str, str], str] = {
         r"^P(\d+)W$",
     ): "the text is stripped; the seconds come from the captured number",
     (
-        "fluid_build/providers/snowflake/plan/planner.py",
-        "_validate_policy_signature",
-        r"^\(\s*[A-Za-z_][A-Za-z0-9_]*\s+[A-Za-z_][A-Za-z0-9_(),\s]*\)"
-        r"(\s+RETURNS\s+[A-Za-z_][A-Za-z0-9_]*)?$",
-    ): "matches the stripped signature and returns that",
-    (
         "fluid_build/schema_manager.py",
         "SchemaVersion.parse",
         r"^(\d+)\.(\d+)(?:\.(\d+))?(?:-(.+))?$",

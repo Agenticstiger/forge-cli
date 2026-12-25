@@ -4,8 +4,8 @@
 """Keys that no version of the contract schema knows, although a planner or an emitter read them.
 
 ``validate``, ``plan``, ``apply`` and ``generate iac`` refuse a contract with one of them, so such a
-reader has nothing to read. The planners of Google Cloud and AWS and the module of AWS read none of
-them any more. A key that a later schema takes leaves the table together with a reader for it.
+reader has nothing to read. The planners of Google Cloud, AWS and Snowflake and the modules of AWS
+and Snowflake read none of them any more. A key that a later schema takes leaves the table together with a reader for it.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -22,10 +21,13 @@ import pytest
 import yaml
 
 from fluid_build.cli import main
+from fluid_build.forge.core.plan_digest import compute_content_digest, compute_plan_digest
 from fluid_build.iac import get_iac_plugin
+from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.providers.aws import CONTRACT_RECORD_PARAMETER
 from fluid_build.providers.aws.plan.planner import plan_actions as plan_for_aws
 from fluid_build.providers.gcp.plan.planner import plan_actions
+from fluid_build.providers.snowflake.plan.planner import plan_actions as plan_for_snowflake
 from fluid_build.schema_manager import FluidSchemaManager
 
 pytestmark = [pytest.mark.unit]
@@ -51,23 +53,48 @@ EXPOSE: Tuple[Any, ...] = ("exposes", 0)
 LOCATION = (*EXPOSE, "binding", "location")
 JOB = ("builds", 0, "properties")
 
+GRANT = {
+    "role": "DESK",
+    "privilege": "SELECT",
+    "object_type": "TABLE",
+    "object_name": "SHELF.LENDING.LOANS",
+}
+ROWS = {"table": "LOANS", "role": "DESK", "condition": "TRUE", "apply_on": "ID"}
+POLICIES = {
+    "row_access": [{"name": "OPEN_ROWS", "condition": "TRUE"}],
+    "masking": [{"name": "HIDDEN", "body": "NULL"}],
+}
+APPLIED = {
+    "row_access": [{"table": "LOANS", "policy": "OPEN_ROWS", "on": ["ID"]}],
+    "masking": [{"table": "LOANS", "column": "ID", "policy": "HIDDEN"}],
+}
+ROUTINE = {"name": "COUNT_LOANS", "body": "SELECT 1"}
+
 #: ``(where it stands, what it holds, the binding, the build)``
 KEYS: List[Tuple[Tuple[Any, ...], Any, Tuple[str, str], Dict[str, Any]]] = [
-    (("security",), {"access_control": {"grants": []}}, SNOWFLAKE, SQL_BUILD),
-    (("security",), {"row_level_security": []}, SNOWFLAKE, SQL_BUILD),
-    (("security",), {"policies": {"row_access": [], "masking": []}}, SNOWFLAKE, SQL_BUILD),
-    (("security",), {"policy_applications": {}}, SNOWFLAKE, SQL_BUILD),
+    (("security",), {"access_control": {"grants": [GRANT]}}, SNOWFLAKE, SQL_BUILD),
+    (("security",), {"row_level_security": [ROWS]}, SNOWFLAKE, SQL_BUILD),
+    (("security",), {"policies": POLICIES}, SNOWFLAKE, SQL_BUILD),
+    (("security",), {"policy_applications": APPLIED}, SNOWFLAKE, SQL_BUILD),
     (("views",), [{"name": "LATE", "query": "SELECT 1"}], SNOWFLAKE, SQL_BUILD),
     (("streams",), [{"name": "CHANGES", "source_table": "LOANS"}], SNOWFLAKE, SQL_BUILD),
-    (("builds", 0, "procedures"), [], SNOWFLAKE, SQL_BUILD),
-    (("builds", 0, "udfs"), [], SNOWFLAKE, SQL_BUILD),
+    (("builds", 0, "procedures"), [ROUTINE], SNOWFLAKE, SQL_BUILD),
+    (("builds", 0, "udfs"), [ROUTINE], SNOWFLAKE, SQL_BUILD),
     (("builds", 0, "sql"), "SELECT 1", SNOWFLAKE, SQL_BUILD),
     (("builds", 0, "transformation"), {"engine": "dbt-bigquery"}, GOOGLE, SQL_BUILD),
     ((*EXPOSE, "location"), {"format": "bigquery_table", "properties": {}}, GOOGLE, SQL_BUILD),
     ((*EXPOSE, "schema"), [], GOOGLE, SQL_BUILD),
     ((*EXPOSE, "id"), "loans", GOOGLE, SQL_BUILD),
     ((*EXPOSE, "properties"), {"cluster_by": ["id"]}, SNOWFLAKE, SQL_BUILD),
+    (
+        ("binding",),
+        {"platform": "snowflake", "location": {"schema": "ATTIC"}},
+        SNOWFLAKE,
+        SQL_BUILD,
+    ),
     ((*EXPOSE, "cluster_by"), ["id"], SNOWFLAKE, SQL_BUILD),
+    ((*EXPOSE, "contract", "cluster_by"), ["id"], SNOWFLAKE, SQL_BUILD),
+    ((*LOCATION, "properties"), {"cluster_by": ["id"]}, SNOWFLAKE, SQL_BUILD),
     ((*JOB, "job_name"), "loans-etl", AWS, GLUE_BUILD),
     ((*JOB, "role"), JOB_ROLE, AWS, GLUE_BUILD),
     ((*JOB, "script_location"), "s3://library/etl.py", AWS, GLUE_BUILD),
@@ -209,29 +236,97 @@ def test_a_glue_job_comes_from_a_task_not_from_the_build(tmp_path, monkeypatch, 
     assert made["command"]["script_location"] == "s3://library/etl.py"
 
 
+@pytest.mark.parametrize("mode", [None, "replace-and-build"])
+def test_neither_the_planner_nor_the_module_of_snowflake_reads_one(monkeypatch, mode):
+    monkeypatch.setattr(time, "time", lambda: 1.0)  # it stands in a backup's name
+
+    def planned(contract: Dict[str, Any]) -> List[Dict[str, Any]]:
+        place = ("library-main", "DESK_WH", "SHELF", "LENDING")
+        actions = plan_for_snowflake(contract, *place, logging.getLogger("test"), mode=mode)
+        # A table's action carries the contract itself, and so does a table's comment.
+        return [{k: v for k, v in action.items() if k != "contract"} for action in actions]
+
+    def emitted(contract: Dict[str, Any], actions: List[Dict[str, Any]]) -> Dict[str, Any]:
+        module = get_iac_plugin("snowflake").emit(contract, actions)
+        for table in module["snowflake_table"].values():
+            table["comment"] = table["comment"].split("FLUID contract:")[0]
+        return module
+
+    def with_all(*, location: bool) -> Dict[str, Any]:
+        contract = _contract("0.7.7", SNOWFLAKE, SQL_BUILD)
+        security: Dict[str, Any] = {}
+        for where, holds, _bound, _build in KEYS:
+            if where == ("security",):
+                security.update(holds)
+            elif location or where[:-1] != LOCATION:
+                _with(contract, where, holds)
+        # Where the planner looked for these: a root build, before it becomes one of the builds.
+        build = {"procedures": [ROUTINE], "udfs": [ROUTINE], "sql": ["SELECT 1"]}
+        return {**contract, "security": security, "build": build}
+
+    contract = _contract("0.7.7", SNOWFLAKE, SQL_BUILD)
+    actions = planned(contract)
+    assert actions and planned(with_all(location=True)) == actions
+    assert emitted(with_all(location=False), actions) == emitted(contract, actions)
+    # The module names what it does not know in a location, and refuses it.
+    with pytest.raises(UnsupportedBindingError, match=r"binding\.location\.base_capacity"):
+        emitted(with_all(location=True), actions)
+
+
+def _refused(capsys: Any, key: str, *command: str) -> None:
+    code = main(["--no-color", *command])
+    shown = capsys.readouterr()
+    said = " ".join((shown.out + shown.err).split())
+    assert code != 0, said
+    assert f"'{key}'" in said, said
+
+
+def _written(contract: Dict[str, Any]) -> str:
+    text = yaml.safe_dump(contract, sort_keys=False)
+    Path("contract.fluid.yaml").write_text(text, encoding="utf-8")
+    return "contract.fluid.yaml"
+
+
+@pytest.fixture
+def _here(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "library-main")
+    monkeypatch.setenv("AWS_ACCOUNT_ID", "123456789012")
+
+
+@pytest.mark.usefixtures("_here")
+@pytest.mark.parametrize("packed", [False, True], ids=["contract", "bundle"])
 @pytest.mark.parametrize(
-    "command",
+    "command, options",
     [
-        ("validate",),
-        ("plan", "--out", "plan.json"),
-        ("apply", "--yes", "--dry-run"),
-        ("generate", "iac", "--out", "module"),
+        (("validate",), ()),
+        (("plan",), ("--out", "plan.json")),
+        (("apply",), ("--yes", "--dry-run")),
+        (("generate", "iac"), ("--out", "module")),
     ],
     ids=["validate", "plan", "apply", "generate iac"],
 )
 @EACH_KEY
-def test_each_command_refuses_it(
-    tmp_path, monkeypatch, capsys, command, where, holds, bound, build
-):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "library-main")
-    contract = _with(_contract("0.7.7", bound, build), where, holds)
-    Path("contract.fluid.yaml").write_text(
-        yaml.safe_dump(contract, sort_keys=False), encoding="utf-8"
-    )
-    verb = 2 if command[0] == "generate" else 1
-    code = main(["--no-color", *command[:verb], "contract.fluid.yaml", *command[verb:]])
-    shown = capsys.readouterr()
-    assert code != 0
-    assert re.search(rf"'{where[-1]}'", " ".join((shown.out + shown.err).split()))
+def test_each_command_refuses_it(capsys, command, options, packed, where, holds, bound, build):
+    source = _written(_with(_contract("0.7.7", bound, build), where, holds))
+    if packed:
+        assert main(["bundle", source, "--out", "loans.tgz"]) == 0  # it packs what it is given
+        source = "loans.tgz"
+        capsys.readouterr()
+    _refused(capsys, where[-1], *command, source, *options)
     assert not Path("plan.json").exists() and not Path("module").exists()
+
+
+@pytest.mark.usefixtures("_here")
+@EACH_KEY
+def test_apply_refuses_it_in_a_saved_plan(capsys, where, holds, bound, build):
+    """In the contract that the plan holds, with digests that are right."""
+    source = _written(_contract("0.7.7", bound, build))
+    assert main(["plan", source, "--out", "plan.json"]) == 0
+    saved = json.loads(Path("plan.json").read_text(encoding="utf-8"))
+    _with(saved["contract"], where, holds)
+    saved["contentDigest"] = compute_content_digest(saved)
+    saved["planDigest"] = compute_plan_digest(saved)
+    Path("plan.json").write_text(json.dumps(saved), encoding="utf-8")
+    capsys.readouterr()
+    _refused(capsys, where[-1], "apply", "plan.json", "--yes", "--dry-run")
