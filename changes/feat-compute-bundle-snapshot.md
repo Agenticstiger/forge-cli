@@ -10,8 +10,7 @@
 - `fluid plan` records, under `planDigest`, the compute class, warehouse, statement timeout and
   source of each Snowflake build (`attribution.compute` in `plan.json`). A build with no class is
   left out when the contract names a warehouse of its own, and when the policy has no default
-  class. The run does not choose its warehouse from the
-  class yet.
+  class.
 
 ### Changed
 
