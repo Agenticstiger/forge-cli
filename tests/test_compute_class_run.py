@@ -1,0 +1,577 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""A build runs on the warehouse its compute class names. The order, first that applies:
+``fluid apply --warehouse``, the build's ``computeClass``, the warehouse the contract names (the
+build's ``resources.warehouse``, then ``binding.location.warehouse``, then
+``binding.properties.warehouse``), the policy's default class, and ``COMPUTE_WH``.
+``SNOWFLAKE_WAREHOUSE`` counts only where there is no policy file, and without one nothing about a
+run changes."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import subprocess
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import pytest
+import yaml
+
+import fluid_build.cli as cli_mod
+from fluid_build import compute_policy as cp
+from fluid_build import compute_snapshot
+from fluid_build.build_runners import base
+from fluid_build.build_runners.dbt import runner as dbt_runner
+from fluid_build.cli.bundle import run as bundle_run
+from fluid_build.cli.plan import run as plan_run
+from fluid_build.providers.snowflake import connection as sf_connection
+from fluid_build.providers.snowflake.util import config as sf_config
+
+pytestmark = pytest.mark.unit
+
+LOG = logging.getLogger("test.compute_class_run")
+
+_POLICY = """\
+fluidComputePolicy: 1
+environments: [dev, prod]
+defaultEnvironment: dev
+snowflake:
+  defaultClass: transform-small
+  classes:
+    transform-small:
+      statementTimeoutSeconds: 3600
+      statementQueuedTimeoutSeconds: 120
+      warehouses: {dev: DEV_XS, prod: PRD_S}
+    transform-large:
+      statementTimeoutSeconds: 7200
+      warehouses: {dev: DEV_L, prod: PRD_L}
+    named:
+      warehouses: {dev: RES_WH, prod: RES_WH}
+    listed:
+      warehouses: {dev: PROP_WH, prod: PROP_WH}
+"""
+_NO_DEFAULT = _POLICY.replace("  defaultClass: transform-small\n", "")
+
+
+@pytest.fixture(autouse=True)
+def _environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    monkeypatch.chdir(tmp_path)
+    real = subprocess.run
+
+    def _no_container(command: Any, *args: Any, **kwargs: Any) -> Any:
+        assert Path(str(command[0])).name not in ("docker", "dbt"), "a test starts no real dbt"
+        return real(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", _no_container)
+    for name in list(os.environ):
+        if name.startswith(("SNOWFLAKE_", "SF_", "DBT_")) or name == "FLUID_ENV":
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "xy12345")
+    monkeypatch.setenv("SNOWFLAKE_USER", "LOADER")
+    monkeypatch.setenv("SNOWFLAKE_PASSWORD", "not-a-real-password")
+    # No keyring and no secret store of the machine the tests run on.
+    monkeypatch.setattr(sf_config, "_resolve_with_adapter", lambda *a, **k: (None, None))
+
+
+@pytest.fixture()
+def sessions(monkeypatch: pytest.MonkeyPatch) -> List[Dict[str, Any]]:
+    """The connection parameters of each Snowflake session a run opens."""
+    opened: List[Dict[str, Any]] = []
+
+    class _Connection:
+        def __init__(self, **params: Any) -> None:
+            opened.append(params)
+
+        def __enter__(self) -> "_Connection":
+            return self
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+        def executescript(self, sql: str) -> None:
+            return None
+
+    monkeypatch.setattr(sf_connection, "SnowflakeConnection", _Connection)
+    return opened
+
+
+def _build(build_id: str = "transform", **resources: Any) -> Dict[str, Any]:
+    return {
+        "id": build_id,
+        "pattern": "embedded-logic",
+        "engine": "sql",
+        "properties": {"sql": "select 1 as LOAN_ID"},
+        "execution": {
+            "trigger": {"type": "manual"},
+            "runtime": {"platform": "snowflake", "resources": resources},
+        },
+    }
+
+
+def _contract(
+    *builds: Dict[str, Any],
+    location: Optional[Dict[str, Any]] = None,
+    properties: Optional[Dict[str, Any]] = None,
+    table_format: str = "snowflake_table",
+) -> Dict[str, Any]:
+    binding: Dict[str, Any] = {
+        "platform": "snowflake",
+        "format": table_format,
+        "location": {"database": "SHELF_DB", "schema": "LENDING", "table": "LOANS"},
+    }
+    binding["location"].update(location or {})
+    if properties:
+        binding["properties"] = properties
+    return {
+        "fluidVersion": "0.7.7",
+        "kind": "DataProduct",
+        "id": "silver.shelf.loans",
+        "name": "Loans",
+        "metadata": {"layer": "Silver", "owner": {"team": "library-data"}},
+        "builds": list(builds) or [_build()],
+        "exposes": [
+            {
+                "exposeId": "loans",
+                "kind": "table",
+                "binding": binding,
+                "contract": {"schema": [{"name": "LOAN_ID", "type": "integer"}]},
+            }
+        ],
+    }
+
+
+def _write(contract: Dict[str, Any], policy: Optional[str] = _POLICY) -> None:
+    Path("contract.fluid.yaml").write_text(yaml.safe_dump(contract, sort_keys=False))
+    if policy is not None:
+        Path(cp.POLICY_FILENAME).write_text(policy)
+
+
+def _run(source: str = "contract.fluid.yaml", **options: Any) -> int:
+    args = argparse.Namespace(
+        contract=source,
+        env=None,
+        build_id=None,
+        dry_run=False,
+        fail_fast=True,
+        no_output=False,
+        delay=0,
+        warehouse=None,
+    )
+    for name, value in options.items():
+        setattr(args, name, value)
+    return base.run_builds_from_args(args, LOG, force_run=True)
+
+
+def _warehouses(sessions: List[Dict[str, Any]]) -> List[str]:
+    return [params["warehouse"] for params in sessions]
+
+
+def _said(caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]) -> str:
+    """What the run warned and printed, on one line (the console wraps)."""
+    out = capsys.readouterr()
+    warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    return " ".join(" ".join(warned + [out.out, out.err]).split())
+
+
+# ------------------------------------------------------------------ the order, one test per row
+
+
+def test_the_flag_beats_the_class_and_says_so(sessions, caplog, capsys) -> None:
+    _write(_contract(_build(computeClass="transform-small")))
+    assert _run(warehouse="BREAK_GLASS_WH") == 0
+    assert _warehouses(sessions) == ["BREAK_GLASS_WH"]
+    assert "--warehouse" in _said(caplog, capsys)
+
+
+def test_apply_takes_a_warehouse_flag() -> None:
+    args = cli_mod.build_parser().parse_args(["apply", "c.yaml", "--warehouse", "BREAK_GLASS_WH"])
+    assert args.warehouse == "BREAK_GLASS_WH"
+
+
+@pytest.mark.parametrize(("env", "warehouse"), [(None, "DEV_L"), ("prod", "PRD_L")])
+def test_the_class_names_the_warehouse_of_the_environment(sessions, env, warehouse) -> None:
+    _write(_contract(_build(computeClass="transform-large")))
+    assert _run(env=env) == 0
+    assert _warehouses(sessions) == [warehouse]
+
+
+def test_the_class_beats_the_bindings_warehouse(sessions) -> None:
+    _write(_contract(_build(computeClass="transform-large"), location={"warehouse": "LOCATION_WH"}))
+    assert _run() == 0
+    assert _warehouses(sessions) == ["DEV_L"]
+
+
+@pytest.mark.parametrize(
+    ("resources", "location", "properties", "warehouse"),
+    [
+        (
+            {"warehouse": "RES_WH"},
+            {"warehouse": "LOCATION_WH"},
+            {"warehouse": "PROP_WH"},
+            "RES_WH",
+        ),
+        ({}, {"warehouse": "LOCATION_WH"}, {"warehouse": "PROP_WH"}, "LOCATION_WH"),
+        ({}, {}, {"warehouse": "PROP_WH"}, "PROP_WH"),
+    ],
+    ids=["build-resources", "binding-location", "binding-properties"],
+)
+def test_the_contracts_warehouse_beats_the_default_class(
+    sessions, resources, location, properties, warehouse
+) -> None:
+    _write(_contract(_build(**resources), location=location, properties=properties))
+    assert _run() == 0
+    assert _warehouses(sessions) == [warehouse]
+
+
+@pytest.mark.parametrize("field", ["resources", "properties"])
+def test_a_deprecated_warehouse_the_policy_does_not_list_is_refused(sessions, field) -> None:
+    contract = (
+        _contract(_build(warehouse="UNLISTED_WH"))
+        if field == "resources"
+        else _contract(properties={"warehouse": "UNLISTED_WH"})
+    )
+    _write(contract)
+    assert _run() != 0
+    assert sessions == []
+
+
+def test_another_builds_warehouse_does_not_reach_a_build(sessions) -> None:
+    _write(_contract(_build("first", warehouse="RES_WH"), _build("second")))
+    assert _run() == 0
+    assert _warehouses(sessions) == ["RES_WH", "DEV_XS"]
+
+
+def test_a_build_that_names_nothing_gets_the_default_class(sessions) -> None:
+    _write(_contract())
+    assert _run(env="prod") == 0
+    assert _warehouses(sessions) == ["PRD_S"]
+
+
+def test_the_environment_variable_is_ignored_where_a_policy_is(
+    sessions, monkeypatch, caplog, capsys
+) -> None:
+    monkeypatch.setenv("SNOWFLAKE_WAREHOUSE", "SHELL_WH")
+    _write(_contract())
+    assert _run() == 0
+    assert _warehouses(sessions) == ["DEV_XS"]
+    said = _said(caplog, capsys)
+    assert "SNOWFLAKE_WAREHOUSE" in said and "transform-small" in said and "DEV_XS" in said
+
+
+def test_with_no_class_and_no_default_the_build_runs_on_compute_wh(
+    sessions, monkeypatch, caplog, capsys
+) -> None:
+    monkeypatch.setenv("SNOWFLAKE_WAREHOUSE", "SHELL_WH")
+    _write(_contract(), _NO_DEFAULT)
+    assert _run() == 0
+    assert _warehouses(sessions) == ["COMPUTE_WH"]
+    said = _said(caplog, capsys)
+    assert "SNOWFLAKE_WAREHOUSE" in said and "defaultClass" in said
+
+
+def test_an_iceberg_bindings_location_warehouse_is_not_compute(sessions) -> None:
+    _write(_contract(location={"warehouse": "shelf_catalog"}, table_format="iceberg"))
+    assert _run() == 0
+    assert _warehouses(sessions) == ["DEV_XS"]
+
+
+def test_the_session_takes_the_classs_timeouts_and_tag(sessions) -> None:
+    _write(_contract(_build(computeClass="transform-small")))
+    assert _run(env="prod") == 0
+    assert sessions[0]["session_params"] == {
+        "QUERY_TAG": "forge:silver.shelf.loans:prod",
+        "STATEMENT_TIMEOUT_IN_SECONDS": 3600,
+        "STATEMENT_QUEUED_TIMEOUT_IN_SECONDS": 120,
+    }
+
+
+@pytest.mark.parametrize("policy", [_POLICY, None], ids=["policy", "no-policy"])
+def test_the_deprecated_fields_are_warned_about_once_a_run(sessions, policy, caplog) -> None:
+    _write(
+        _contract(
+            _build("first", warehouse="RES_WH"),
+            _build("second"),
+            properties={"warehouse": "PROP_WH"},
+        ),
+        policy,
+    )
+    assert _run() == 0
+    assert len([r for r in caplog.records if "deprecated" in r.getMessage().lower()]) == 1
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [None, "fluidComputePolicy: 1\nenvironments: [dev\n", _POLICY.replace("dev: DEV_L, ", "")],
+    ids=["no-file", "unreadable", "no-warehouse-for-env"],
+)
+def test_a_class_the_policy_cannot_answer_opens_no_session(sessions, policy) -> None:
+    _write(_contract(_build(computeClass="transform-large")), policy)
+    assert _run() != 0
+    assert sessions == []
+
+
+# ------------------------------------------------------------------ a release and a saved plan
+
+
+def _make_bundle() -> None:
+    args = cli_mod.build_parser().parse_args(
+        ["bundle", "contract.fluid.yaml", "--format", "tgz", "--out", "out.tgz"]
+    )
+    assert bundle_run(args, LOG) == 0
+
+
+def _make_plan() -> Dict[str, Any]:
+    args = cli_mod.build_parser().parse_args(["plan", "contract.fluid.yaml", "--out", "plan.json"])
+    assert plan_run(args, LOG) == 0
+    return json.loads(Path("plan.json").read_text())
+
+
+def test_a_run_from_a_bundle_reads_the_bundles_policy(sessions) -> None:
+    _write(_contract(_build(computeClass="transform-large")))
+    _make_bundle()
+    Path(cp.POLICY_FILENAME).write_text(_POLICY.replace("DEV_L", "LATER_WH"))
+    assert _run("out.tgz") == 0
+    assert _warehouses(sessions) == ["DEV_L"]
+
+
+def test_a_bundle_without_a_policy_runs_as_it_did(sessions, monkeypatch) -> None:
+    monkeypatch.setenv("SNOWFLAKE_WAREHOUSE", "SHELL_WH")
+    _write(_contract(), None)
+    _make_bundle()
+    Path(cp.POLICY_FILENAME).write_text(_POLICY)
+    assert _run("out.tgz") == 0
+    assert _warehouses(sessions) == ["SHELL_WH"]
+
+
+def test_a_run_from_a_plan_uses_what_the_plan_records(sessions) -> None:
+    _write(_contract(_build(computeClass="transform-large")))
+    plan = _make_plan()
+    Path(cp.POLICY_FILENAME).write_text(_POLICY.replace("DEV_L", "LATER_WH").replace("7200", "60"))
+    assert _run("plan.json", plan_data=None) == 0
+    assert _warehouses(sessions) == ["DEV_L"]
+    assert sessions[0]["session_params"]["STATEMENT_TIMEOUT_IN_SECONDS"] == 7200
+    assert plan["attribution"]["compute"][0]["warehouse"] == "DEV_L"
+
+
+def test_a_plan_with_no_record_for_a_class_is_refused(sessions) -> None:
+    _write(_contract(_build(computeClass="transform-large")))
+    plan = _make_plan()
+    del plan["attribution"]["compute"]
+    Path("plan.json").write_text(json.dumps(plan))
+    assert _run("plan.json") != 0
+    assert sessions == []
+
+
+# ------------------------------------------------------------------ what the plan records
+
+
+def _policy() -> cp.ComputePolicy:
+    return cp.parse_policy(_POLICY.encode())
+
+
+def _recorded(contract: Dict[str, Any]) -> Dict[str, str]:
+    rows = compute_snapshot.plan_record(contract, _policy(), None)
+    return {row["build"]: row["warehouse"] for row in rows}
+
+
+def test_another_builds_warehouse_does_not_drop_a_build_from_the_record() -> None:
+    contract = _contract(_build("first", warehouse="RES_WH"), _build("second"))
+    assert _recorded(contract) == {"second": "DEV_XS"}
+
+
+def test_an_iceberg_location_warehouse_does_not_drop_a_build_from_the_record() -> None:
+    contract = _contract(location={"warehouse": "shelf_catalog"}, table_format="iceberg")
+    assert _recorded(contract) == {"transform": "DEV_XS"}
+
+
+def _acquisition() -> Dict[str, Any]:
+    build = _build("ingest", computeClass="transform-small")
+    build.update(pattern="acquisition", engine="dlt")
+    del build["properties"]
+    return build
+
+
+def test_an_acquisition_build_is_not_in_the_record() -> None:
+    assert _recorded(_contract(_acquisition())) == {}
+
+
+@pytest.mark.parametrize(
+    ("build", "noted"),
+    [
+        (_build(computeClass="transform-small"), False),
+        (_acquisition(), True),
+    ],
+    ids=["sql-build", "acquisition-build"],
+)
+def test_only_a_runner_that_applies_no_class_is_noted(build, noted) -> None:
+    assert bool(cp.unapplied_class_notes(_contract(build))) is noted
+
+
+# ------------------------------------------------------------------ dbt
+
+
+@pytest.fixture()
+def dbt(monkeypatch: pytest.MonkeyPatch) -> List[Dict[str, Any]]:
+    """Each dbt command a run starts: its environment and the profile it was given."""
+    started: List[Dict[str, Any]] = []
+    monkeypatch.setattr(
+        dbt_runner,
+        "_dbt_launch",
+        lambda build: dbt_runner._DbtLaunch("host", executable="dbt-stub", adapter="snowflake"),
+    )
+    real = subprocess.run
+
+    def _fake(command: Any, *args: Any, **kwargs: Any) -> Any:
+        if command[0] != "dbt-stub" or "--profiles-dir" not in command:
+            return real(command, *args, **kwargs)
+        profiles = Path(command[command.index("--profiles-dir") + 1]) / "profiles.yml"
+        document = yaml.safe_load(profiles.read_text())
+        (profile,) = document.values()
+        started.append(
+            {"env": dict(kwargs["env"]), "output": profile["outputs"][profile["target"]]}
+        )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(dbt_runner.subprocess, "run", _fake)
+    return started
+
+
+def _dbt_contract(**resources: Any) -> Dict[str, Any]:
+    build = _build(**resources)
+    build.update(
+        pattern="hybrid-reference",
+        engine="dbt-snowflake",
+        repository="./dbt",
+        properties={"model": "loans"},
+    )
+    Path("dbt").mkdir()
+    Path("dbt/dbt_project.yml").write_text("name: shelf\nprofile: shelf\nversion: '1'\n")
+    return _contract(build)
+
+
+def _own_profile(warehouse: str) -> None:
+    Path("dbt/profiles.yml").write_text(
+        "shelf:\n  target: dev\n  outputs:\n    dev:\n      type: snowflake\n"
+        f"      account: xy12345\n      warehouse: {warehouse}\n"
+    )
+
+
+def test_dbt_gets_the_classs_warehouse_in_its_profile_and_environment(dbt) -> None:
+    _write(_dbt_contract(computeClass="transform-large"))
+    assert _run(env="prod") == 0
+    assert dbt[0]["output"]["warehouse"] == "PRD_L"
+    assert dbt[0]["output"]["query_tag"] == "forge:silver.shelf.loans:prod"
+    assert dbt[0]["env"]["SNOWFLAKE_WAREHOUSE"] == "PRD_L"
+
+
+def test_dbt_keeps_its_environment_where_no_policy_is(dbt) -> None:
+    _write(_dbt_contract(), None)
+    assert _run() == 0
+    assert "SNOWFLAKE_WAREHOUSE" not in dbt[0]["env"]
+    assert dbt[0]["output"]["warehouse"] == ""
+
+
+def test_a_profile_that_names_another_warehouse_is_warned_about(dbt, caplog, capsys) -> None:
+    _write(_dbt_contract(computeClass="transform-large"))
+    _own_profile("PROFILE_WH")
+    assert _run() == 0
+    said = _said(caplog, capsys)
+    assert "PROFILE_WH" in said and "DEV_L" in said
+
+
+def test_dbt_in_a_container_is_handed_the_classs_warehouse(monkeypatch) -> None:
+    _write(_dbt_contract(computeClass="transform-large"))
+    commands: List[List[str]] = []
+    monkeypatch.setattr(
+        dbt_runner,
+        "_dbt_launch",
+        lambda build: dbt_runner._DbtLaunch("container", adapter="snowflake"),
+    )
+
+    def _fake(command: Any, *args: Any, **kwargs: Any) -> Any:
+        commands.append(list(command))
+        assert kwargs["env"]["SNOWFLAKE_WAREHOUSE"] == "DEV_L"
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(dbt_runner.subprocess, "run", _fake)
+    assert _run() == 0
+    (run_command,) = [c for c in commands if c[:2] == ["docker", "run"]]
+    assert "SNOWFLAKE_WAREHOUSE" in run_command
+
+
+# ------------------------------------------------------------------ no policy file, no change
+
+_NO_CHANGE = {
+    "shell-variable": ({}, {}, {}, "SHELL_WH", "SHELL_WH"),
+    "nothing": ({}, {}, {}, None, "COMPUTE_WH"),
+    "location": ({}, {"warehouse": "LOCATION_WH"}, {}, "SHELL_WH", "LOCATION_WH"),
+    "location-and-properties": (
+        {},
+        {"warehouse": "LOCATION_WH"},
+        {"warehouse": "PROP_WH"},
+        None,
+        "LOCATION_WH",
+    ),
+    "resources-and-location": (
+        {"warehouse": "RES_WH"},
+        {"warehouse": "LOCATION_WH"},
+        {},
+        None,
+        "RES_WH",
+    ),
+    "properties": ({}, {}, {"warehouse": "PROP_WH"}, "SHELL_WH", "PROP_WH"),
+}
+
+
+@pytest.mark.parametrize("case", list(_NO_CHANGE))
+def test_without_a_policy_a_sql_build_runs_as_it_did(sessions, monkeypatch, case) -> None:
+    resources, location, properties, shell, warehouse = _NO_CHANGE[case]
+    if shell:
+        monkeypatch.setenv("SNOWFLAKE_WAREHOUSE", shell)
+    _write(_contract(_build(**resources), location=location, properties=properties), None)
+    assert _run(env="prod") == 0
+    assert sessions == [
+        {
+            "account": "xy12345",
+            "user": "LOADER",
+            "password": "not-a-real-password",
+            "warehouse": warehouse,
+            "database": "SHELF_DB",
+            "schema": "LENDING",
+            "session_params": {"QUERY_TAG": "forge:silver.shelf.loans"},
+        }
+    ]
+
+
+def test_without_a_policy_another_builds_warehouse_still_reaches_a_build(sessions) -> None:
+    _write(_contract(_build("first"), _build("second", warehouse="RES_WH")), None)
+    assert _run() == 0
+    assert _warehouses(sessions) == ["RES_WH", "RES_WH"]
+
+
+@pytest.mark.parametrize(
+    ("resources", "location", "shell", "warehouse"),
+    [
+        ({}, {}, "SHELL_WH", "SHELL_WH"),
+        ({"warehouse": "RES_WH"}, {}, "SHELL_WH", "RES_WH"),
+        ({}, {"warehouse": "LOCATION_WH"}, None, ""),
+    ],
+    ids=["shell-variable", "resources", "location-not-read"],
+)
+def test_without_a_policy_dbts_profile_is_what_it_was(
+    dbt, monkeypatch, resources, location, shell, warehouse
+) -> None:
+    if shell:
+        monkeypatch.setenv("SNOWFLAKE_WAREHOUSE", shell)
+    contract = _dbt_contract(**resources)
+    contract["exposes"][0]["binding"]["location"].update(location)
+    _write(contract, None)
+    assert _run() == 0
+    assert dbt[0]["output"]["warehouse"] == warehouse
+    assert "query_tag" not in dbt[0]["output"]
+    assert dbt[0]["env"].get("SNOWFLAKE_WAREHOUSE") == shell
