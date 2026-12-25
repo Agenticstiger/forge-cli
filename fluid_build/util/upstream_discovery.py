@@ -236,9 +236,10 @@ def index_contract_paths(
 ) -> Tuple[Dict[str, List[Path]], List[Tuple[Path, str]]]:
     """Every contract file under *roots*, keyed by the ``id`` it declares.
 
-    The same walk and the same guarded read as :func:`discover_upstream_products`,
-    for a caller that must not guess: a build resolving ``consumes[].productId``
-    to the contract that owns it. Two differences follow from that:
+    The same walk and size cap as :func:`discover_upstream_products`, for a
+    caller that must not guess: a build resolving ``consumes[].productId`` to the
+    contract that owns it. An ``id`` that comes from a ``$ref`` is composed
+    (:func:`fluid_build.loader.load_contract_fields`). Two differences follow:
 
     * an id maps to EVERY file declaring it (a file reached from two roots is
       listed once), so the caller can refuse an id found twice instead of
@@ -248,6 +249,9 @@ def index_contract_paths(
 
     ``ignored`` defaults to :data:`IGNORED_DIRS` plus :data:`BUILD_OUTPUT_DIRS`.
     """
+    from fluid_build.contract_refs import quiet_ref_warnings
+    from fluid_build.loader import load_contract_fields
+
     index: Dict[str, List[Path]] = {}
     skipped: List[Tuple[Path, str]] = []
     seen: set = set()
@@ -260,9 +264,15 @@ def index_contract_paths(
             if key in seen:
                 continue
             seen.add(key)
-            data, reason = _read_discovered_contract(contract_path)
-            if data is None:
-                skipped.append((contract_path, reason))
+            try:
+                size = contract_path.stat().st_size
+                if size > MAX_YAML_BYTES:
+                    skipped.append((contract_path, f"{size} bytes > {MAX_YAML_BYTES} cap"))
+                    continue
+                with quiet_ref_warnings("the upstream index read this contract only for its id"):
+                    data = load_contract_fields(contract_path, "id")
+            except Exception as exc:  # noqa: BLE001 - one bad neighbour never stops a command
+                skipped.append((contract_path, str(exc)))
                 continue
             contract_id = data.get("id")
             if not contract_id or not isinstance(contract_id, str):

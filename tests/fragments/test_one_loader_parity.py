@@ -1677,22 +1677,12 @@ _MATRIX: Dict[str, Command] = {
     ),
 }
 
-#: Commands that read the contract and swallow what they cannot read. See the findings.
-_SWALLOWS = {
-    "generate-ci": pytest.mark.xfail(
-        strict=True,
-        reason="BUG G19-generate-ci-swallows-ref-errors: `generate ci` falls back to its "
-        "defaults when the contract does not compose, exits 0 and writes a pipeline without the "
-        "contract's package extras, saying nothing of the unresolved ref",
-    )
-}
-
 
 def _matrix_params() -> List[Any]:
     """Each command against each broken fragment it reads: a command that composes no overlay
     (no ``--env``) cannot meet the fragment of one."""
     return [
-        pytest.param(name, variant, id=f"{name}-{variant}", marks=_SWALLOWS.get(name, ()))
+        pytest.param(name, variant, id=f"{name}-{variant}")
         for name in sorted(_MATRIX)
         for variant in sorted(_BROKEN)
         if variant == "base_fragment" or _MATRIX[name].reads_overlay
@@ -1898,13 +1888,13 @@ def test_g25_the_library_digest_is_the_composed_contracts_and_does_change(fx: Pa
 # ── G-26 · commands that write a contract back (SG-41) ─────────────────────
 
 
-def test_g26_product_add_exposure_does_not_see_an_expose_that_lives_in_a_fragment(
+def test_g26_product_add_exposure_sees_an_expose_that_lives_in_a_fragment(
     fx: Path, flat: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """SG-41, characterization. ``product-add`` edits the raw root. Adding the exposure the
-    contract already has: on the flat twin it is 'already present'; on the fragment contract
-    it is added a second time (two exposes named ``out``), which ``validate`` now refuses as a
-    repeated exposeId. Reported as a finding."""
+    """SG-41: adding the exposure the contract already has is 'already present', on the flat
+    twin and on the fragment contract, whose root is left as it was."""
+    before = fx.read_bytes()
+
     flat_rc, flat_text = run_in(
         flat.parent,
         ["product-add", "contract.fluid.yaml", "exposure", "--id", "out"],
@@ -1919,11 +1909,10 @@ def test_g26_product_add_exposure_does_not_see_an_expose_that_lives_in_a_fragmen
     )
 
     assert flat_rc == 0 and "already present" in flat_text
-    assert fx_rc == 0 and "Added exposure 'out'" in fx_text
+    assert fx_rc == 0 and "already present" in fx_text
+    assert fx.read_bytes() == before
     composed = loader.load_contract(fx)
-    assert [e["exposeId"] for e in composed["exposes"]] == ["out", "out"]
-    rc, text = run_in(fx.parent, ["validate", "contract.fluid.yaml"], capsys, monkeypatch)
-    assert rc == 1 and "exposes[1].exposeId" in text and "'out'" in text
+    assert [e["exposeId"] for e in composed["exposes"]] == ["out"]
 
 
 def test_g26_product_add_dq_lands_beside_the_ref_and_merges_into_the_fragments_expose(

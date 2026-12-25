@@ -34,7 +34,7 @@ except Exception:  # pragma: no cover
 from fluid_build.attribution.keys import environment_from_args
 
 from .._console import shown_error
-from ..loader import RefResolutionError, collect_overlay_warnings
+from ..loader import RefResolutionError, collect_overlay_warnings, contract_has_refs
 from ..observability.secret_redactor import SecretRedactingFilter
 from ..observability.tracing import traced_stage
 
@@ -261,20 +261,6 @@ def _json_name_clash_message(pointer: str, keys: List[Any], name: str) -> str:
     )
 
 
-def _has_refs(obj: Any) -> bool:
-    """Check if a parsed contract tree contains any $ref pointers.
-
-    Exact key ``$ref``: a ``$$ref`` key is a payload's literal ``$ref``, no reference.
-    """
-    if isinstance(obj, dict):
-        if "$ref" in obj:
-            return True
-        return any(_has_refs(v) for v in obj.values())
-    if isinstance(obj, list):
-        return any(_has_refs(item) for item in obj)
-    return False
-
-
 def materialize_contract(
     contract_path: str | Path,
     env: Optional[str],
@@ -477,12 +463,6 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         _compile_logger.setLevel(logging.WARNING)
 
     try:
-        # Load the raw contract first to check for $ref presence
-        from ..loader import _parse_file
-
-        raw_contract = _parse_file(Path(contract_path).resolve())
-        has_refs = _has_refs(raw_contract)
-
         # Compile (resolve all $ref pointers), then apply the environment
         # overlay on top when requested, with the same loud notice as every
         # other stage when ``--env`` names an overlay that does not exist: a
@@ -534,7 +514,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
 
     # Feedback: tell the user if the contract had nothing to bundle
     # (suppressed for --format tgz — the tgz has fragments regardless of refs)
-    if not has_refs and not env and fmt != "tgz":
+    if not env and fmt != "tgz" and not contract_has_refs(contract_path):
         sys.stderr.write(
             "ℹ️  Contract has no $ref pointers — already a single file.\n"
             "   Use 'fluid split' first to break it into fragments,\n"

@@ -1310,30 +1310,50 @@ def _resolve_product_id_from_dir(contract_dir: Path, build: Dict[str, Any]) -> O
     reads: ``<contract_dir>/.fluid/runs/<contract.id>/<build.id>/runs/``.
 
     When a directory holds several contracts we disambiguate by matching the
-    build id; otherwise we fall back to the first contract that declares an
+    build id: the builds written in the contracts first, then those kept in
+    fragments. Otherwise we fall back to the first contract that declares an
     ``id``. Returns ``None`` when nothing resolves — the caller then skips
     the write rather than mis-keying the record.
     """
+    from fluid_build.contract_refs import find_ref_node, quiet_ref_warnings
+    from fluid_build.loader import load_contract_fields
+
     build_id = build.get("id")
     candidates = sorted(contract_dir.glob("*.fluid.yaml")) + sorted(
         contract_dir.glob("*.fluid.yml")
     )
-    fallback: Optional[str] = None
-    for path in candidates:
+
+    def read(path: Path, *fields: str) -> Tuple[Optional[str], Any]:
+        """The contract's id and its builds; an unreadable file declares neither."""
         try:
-            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, yaml.YAMLError):
-            continue
-        if not isinstance(doc, dict):
-            continue
+            with quiet_ref_warnings("the dbt runner read this contract for its id and builds"):
+                doc = load_contract_fields(path, *fields)
+        except Exception as exc:  # noqa: BLE001 - one bad neighbour never stops a build
+            LOG.debug("dbt_run_record_skip: path=%s error=%s", path.name, type(exc).__name__)
+            return None, []
         cid = doc.get("id")
-        if not cid:
+        return (str(cid) if cid else None), doc.get("builds") or []
+
+    def holds(builds: Any) -> bool:
+        return bool(build_id) and any(
+            isinstance(b, dict) and b.get("id") == build_id for b in builds
+        )
+
+    fallback: Optional[str] = None
+    in_fragments: List[Path] = []
+    for path in candidates:
+        cid, builds = read(path, "id")
+        if cid is None:
             continue
-        if fallback is None:
-            fallback = str(cid)
-        builds = doc.get("builds") or []
-        if build_id and any(isinstance(b, dict) and b.get("id") == build_id for b in builds):
-            return str(cid)
+        if holds(builds):
+            return cid
+        fallback = fallback or cid
+        if find_ref_node(builds) is not None:
+            in_fragments.append(path)
+    for path in in_fragments:
+        cid, builds = read(path, "id", "builds")
+        if cid is not None and holds(builds):
+            return cid
     return fallback
 
 

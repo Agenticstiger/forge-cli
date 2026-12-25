@@ -1777,7 +1777,7 @@ def _run_contract_rules(
         # drift from what those stages will decide.
         #
         # The overlay check needs the base and the override SEPARATELY, so it
-        # re-reads the overlay document rather than the (already deep-merged)
+        # composes each on its own rather than taking the (already deep-merged)
         # contract: an overlay that flips `mode` while inheriting the base's
         # `containers` map changes nothing for those kinds, because the
         # per-kind entries beat `mode`.
@@ -1791,13 +1791,13 @@ def _run_contract_rules(
             contract_path = getattr(args, "contract", None)
             env = getattr(args, "env", None)
             if contract_path and env:
-                from fluid_build.loader import load_contract, load_overlay_document
+                from fluid_build.loader import load_contract_fields, load_overlay_fields
 
-                found = load_overlay_document(contract_path, env)
+                found = load_overlay_fields(contract_path, env, "packaging")
                 if found is not None:
                     _overlay_path, overlay_doc = found
                     ov_errors, ov_warnings = validate_overlay_packaging(
-                        load_contract(contract_path, resolve_refs=False), overlay_doc
+                        load_contract_fields(contract_path, "packaging"), overlay_doc
                     )
                     pkg_errors.extend(ov_errors)
                     pkg_warnings.extend(ov_warnings)
