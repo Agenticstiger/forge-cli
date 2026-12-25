@@ -753,11 +753,11 @@ def collect_runs(root: Path, *, cutoff: Optional[datetime] = None) -> Iterable[D
     try:
         # The peer-agent checkpoint module is optional — falls back to
         # filesystem scan when not importable (bootstrap, tests).
-        from fluid_build.copilot.checkpoint import (  # type: ignore[import-not-found]
-            get_default_saver,
-        )
+        from fluid_build.copilot.checkpoint import open_saver
 
-        saver = get_default_saver(workspace_root=root)
+        # The store of ``root``, not the default one: that stays with the first folder the
+        # process used.
+        saver = open_saver(workspace_root=root)
         for summary in saver.list_runs():
             run_id = _summary_field(summary, "run_id")
             if not run_id or run_id in seen_ids:

@@ -9,7 +9,7 @@ and an author may add models: those are on disk then, and stay in the project.
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Container, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 from fluid_build.util.contract import (
@@ -19,6 +19,8 @@ from fluid_build.util.contract import (
     get_exposes,
 )
 from fluid_build.util.dbt_engine import is_dbt_engine
+
+from .._stages import stage_model_names
 
 
 def not_of(contract: Mapping[str, Any], build: Mapping[str, Any]) -> FrozenSet[str]:
@@ -50,6 +52,29 @@ def _dbt_writers(
         for other in others
         if build_models_expose(contract, other, expose_id)
     }
+
+
+def _stage_writers(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Dict[str, str]:
+    """The id of another dbt build for each model that is named after one of its stages, or after
+    itself where its SQL stands in the contract."""
+    writers = {}
+    for other in contract.get("builds") or []:
+        if (
+            not isinstance(other, Mapping)
+            or other is build
+            or other.get("id") == build.get("id")
+            or not is_dbt_engine(get_build_engine(other) or "dbt")
+        ):
+            continue
+        properties = other.get("properties") or {}
+        stages = [stage for stage in properties.get("stages") or [] if isinstance(stage, dict)]
+        models = stage_model_names(stages)
+        for name in [
+            str(other.get("id")),
+            *(models.get(s.get("name"), s.get("name")) for s in stages),
+        ]:
+            writers[str(name)] = str(other.get("id") or "without an id")
+    return writers
 
 
 def models_beside(
@@ -89,8 +114,8 @@ def left_over_files(
     *,
     own_folder: bool = False,
 ) -> List[Tuple[str, Optional[str]]]:
-    """The generated files in ``project`` for exposes that ``build`` does not write, by their
-    path below the project, each with the other dbt build that writes the expose, if one does.
+    """The generated models in ``project`` that this run did not write, by their path below the
+    project, each with the other dbt build of the contract that writes it, if one does.
     ``files`` are those this run wrote.
 
     Generation replaces files and deletes none, so dbt still reads these. A file without the
@@ -108,6 +133,17 @@ def left_over_files(
         for name in sorted(not_of(contract, build))
         # An id that is no file name was never written.
         if Path(name).name == name and left(f"models/marts/{name}.sql", sql_header)
+    ]
+    # A model of an expose the contract has no more, or of a layout forged under other names.
+    named = {path for path, _ in found}
+    writers.update({} if own_folder else _stage_writers(contract, build))
+    on_disk = sorted(
+        path.relative_to(project).as_posix() for path in (project / "models").rglob("*.sql")
+    )
+    found += [
+        (path, writers.get(PurePosixPath(path).stem))
+        for path in on_disk
+        if path not in named and left(path, sql_header)
     ]
     semantic = "models/semantic_models.yml"
     if any(writer is None for _, writer in found) and left(semantic, yaml_header):

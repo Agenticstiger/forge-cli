@@ -17,6 +17,7 @@ from ..base import GenerationResult, TransformationIntent
 
 # Module attribute access (``_types.adapter_for_build``, ``type_table.sql_type``) so
 # test patches on either module flow through to every call site.
+from . import _placeholder
 from . import _types as _types
 from .catalogs_yml import catalog_names
 
@@ -110,15 +111,15 @@ def _generate_hybrid(
     1. ``transformation_intent.stages`` non-empty -> render directly from
        the forged logical sidecar's transform plan.
     2. Any missing/legacy transform plan -> classic ``stg_`` + mart skeletons with
-       NULL-cast column projections so dbt compiles. No mart for an expose in
-       ``elsewhere``: dbt would build its skeleton as a table of one NULL row
-       under that expose's name.
+       NULL-cast column projections so dbt compiles (:mod:`._placeholder`). No mart
+       for an expose in ``elsewhere``: dbt would build an empty table under that
+       expose's name.
     """
     files: GenerationResult = {}
     catalogs = _snowflake_catalogs(contract, build)
 
     if transformation_intent and transformation_intent.stages:
-        return _generate_from_intent(contract, transformation_intent, build=build)
+        return _generate_from_intent(contract, transformation_intent, build=build, adapter=adapter)
 
     # Untyped path — classic staging + mart skeletons.
     consumes = contract.get("consumes", [])
@@ -148,11 +149,12 @@ def _generate_hybrid(
 
 
 def _staging_skeleton(source_id: str) -> str:
-    """Generate a staging model skeleton."""
+    """Generate a staging model skeleton: a view that works, under a name forge made up."""
     dbt_name(source_id, "consumes[].id")  # dbt renders the file as Jinja; checked, kept as typed
     return (
         f"{_HEADER}"
         f"{{{{ config(materialized='view') }}}}\n\n"
+        f"{_placeholder.STAGING_CHECK}\n"
         f"select\n"
         f"    *\n"
         f"    -- TODO: Add column cleaning and standardization\n\n"
@@ -174,31 +176,20 @@ def _mart_skeleton(
     for ref_name in staging_refs:
         dbt_name(ref_name, "consumes[].id")
     _types.refuse_type_arguments(expose_id, schema_cols, adapter)
-    lines = [_HEADER, f"{{{{ config(materialized='table'{_catalog_arg(catalog)}) }}}}\n\n"]
-
-    if schema_cols:
-        lines.append("select\n")
-        col_lines = []
-        for col in schema_cols:
-            col_sql = _column_sql(col["name"], f"exposes[{expose_id}] column name")
-            col_lines.append(
-                f"    cast(null as {_sql_type(col.get('type', 'string'), adapter)})"
-                f" as {col_sql}"
-            )
-        lines.append(",\n".join(col_lines))
-        lines.append("\n\n")
-    else:
-        lines.append("select\n    *\n    -- TODO: Define output columns\n\n")
-
-    if staging_refs:
-        lines.append(f"from {{{{ ref('{staging_refs[0]}') }}}}\n")
-        for ref_name in staging_refs[1:]:
-            lines.append(f"-- TODO: join {{ ref('{ref_name}') }}\n")
-    else:
-        lines.append("-- TODO: Add source references\nfrom dual\n")
-
-    lines.append("\n-- TODO: Add transformation logic (joins, aggregations, filters)\n")
-    return "".join(lines)
+    columns = [
+        f"cast(null as {_sql_type(col.get('type', 'string'), adapter)})"
+        f" as {_column_sql(col['name'], f'exposes[{expose_id}] column name')}"
+        for col in schema_cols
+    ]
+    return (
+        f"{_HEADER}{{{{ config(materialized='table'{_catalog_arg(catalog)}) }}}}\n\n"
+        + _placeholder.body(
+            columns,
+            "Write the transformation (joins, aggregations, filters)",
+            source=f"{{{{ ref('{staging_refs[0]}') }}}}" if staging_refs else None,
+            notes=[f"join {{ ref('{ref_name}') }}" for ref_name in staging_refs[1:]],
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -320,17 +311,11 @@ def _generate_multi_stage(
                 f"{_HEADER}"
                 f"{{{{ config(materialized='{materialization}'{_catalog_arg(catalog)}) }}}}\n\n"  # nosec B608
                 f"{ref_lines}"
-                f"select\n"
-                f"    *\n"
-                f"    -- TODO: Add transformation logic for stage '{name}'\n\n"
-                f"from {{{{ ref('{depends_on[0]}') }}}}\n"
-                if depends_on
-                else f"{_HEADER}"
-                f"{{{{ config(materialized='{materialization}'{_catalog_arg(catalog)}) }}}}\n\n"
-                f"select\n"
-                f"    *\n"
-                f"    -- TODO: Add transformation logic for stage '{name}'\n\n"
-                f"-- TODO: Add source references\n"
+                + _placeholder.body(
+                    ["*"] if depends_on else [],
+                    f"Write the transformation of stage '{name}'",
+                    source=f"{{{{ ref('{depends_on[0]}') }}}}" if depends_on else None,
+                )
             )
 
         files[f"models/{layer}/{model_name}.sql"] = content
@@ -348,6 +333,7 @@ def _generate_from_intent(
     intent: TransformationIntent,
     *,
     build: Optional[Dict[str, Any]] = None,
+    adapter: Optional[str] = None,
 ) -> GenerationResult:
     """Generate full models from AI-produced TransformationIntent."""
     files: GenerationResult = {}
@@ -364,6 +350,7 @@ def _generate_from_intent(
         materialization = _pinned_materialization(layer, model_name, declared_tables)
         catalog = _stage_catalog(contract, catalogs, model_name, materialization, build)
 
+        sql = _with_placeholder(sql, stage.get("placeholder"), adapter)
         # Rewrite FLUID env placeholders to dbt env_var() in AI-generated SQL.
         sql_rewritten = (model_sql(sql, f"stage {name!r}: its sql") or sql) if sql else ""
         if not sql_rewritten:
@@ -373,8 +360,7 @@ def _generate_from_intent(
             if sql_rewritten
             else f"{_HEADER}"
             f"{{{{ config(materialized='{materialization}'{_catalog_arg(catalog)}) }}}}\n\n"
-            f"-- TODO: AI could not generate SQL for stage '{name}'\n"
-            f"select 1\n"
+            + _placeholder.body([], f"Write the transformation of stage '{name}'")
         )
         files[f"models/{layer}/{model_name}.sql"] = content
 
@@ -384,6 +370,23 @@ def _generate_from_intent(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _with_placeholder(sql: str, given: Optional[Dict[str, Any]], adapter: Optional[str]) -> str:
+    """``sql`` with the zero-row select a modelling layout put there (``given``: its ``sql`` and its
+    ``columns``) written as the placeholder dbt gets: the check, and the adapter's quoting and
+    types."""
+    if not sql or not given or given["sql"] not in sql:
+        return sql
+    try:
+        todo = dbt_name(given["todo"], "source table")
+    except UnsafeDbtName:  # a comment dbt would run, or that ends early
+        todo = "Write the transformation"
+    columns = [
+        f"cast(null as {_sql_type(sql_type, adapter)}) as {_any_column(name, adapter)}"
+        for name, sql_type in given["columns"]
+    ]
+    return sql.replace(given["sql"], _placeholder.body(columns, todo).rstrip("\n"))
 
 
 def _snowflake_catalogs(contract: Dict[str, Any], build: Dict[str, Any]) -> Dict[str, str]:
@@ -430,8 +433,21 @@ def _column_sql(value: Any, what: str) -> str:
     """A column for the SELECT list: as written when it is one plain identifier, else through the
     adapter's own quoting, so a ``;`` or a ``)`` in a name cannot end the select."""
     text = dbt_name(value, what)
-    if _PLAIN_COLUMN.fullmatch(text):
-        return text
+    return text if _PLAIN_COLUMN.fullmatch(text) else _quoted_column(text, what)
+
+
+def _any_column(name: str, adapter: Optional[str]) -> str:
+    """A column a catalog reported, whatever its name holds: ``adapter.quote`` where that is safe,
+    else quoted here, with the quote inside the name doubled. A literal, so dbt runs no Jinja."""
+    try:
+        return _quoted_column(name)
+    except UnsafeDbtName:
+        mark = "`" if adapter in ("bigquery", "databricks", "spark") else '"'
+        return "{{ " + jinja_literal(mark + name.replace(mark, mark * 2) + mark) + " }}"
+
+
+def _quoted_column(text: str, what: str = "column name") -> str:
+    """``text`` between the adapter's own quotes."""
     if _QUOTE_CLOSERS.search(text):
         raise UnsafeDbtName(
             f"{what} {text!r} cannot be quoted for every dbt adapter: it holds a double quote, "
