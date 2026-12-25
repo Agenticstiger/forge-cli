@@ -912,3 +912,69 @@ def test_a_bundle_without_a_policy_says_the_class_is_not_applied(sessions, caplo
         assert _run("out.tgz") == 0
     said = [r.getMessage() for r in caplog.records if "not applied" in r.getMessage()]
     assert len(said) == 1 and "transform-small" in said[0] and "fluid bundle" in said[0]
+
+
+# ------------------------------------------------------ refused before anything is applied
+
+
+@pytest.fixture
+def tofu(monkeypatch) -> List[str]:
+    """Each call of the OpenTofu engine, which applies nothing here."""
+    from fluid_build.iac import runner
+
+    calls: List[str] = []
+    monkeypatch.setattr(runner, "tofu_path", lambda: "/usr/bin/tofu")
+    monkeypatch.setattr(runner, "require_tofu_version", lambda: None)
+
+    def _applied(args: Any, logger: Any, **kwargs: Any) -> int:
+        calls.append(str(args.contract))
+        return 0
+
+    monkeypatch.setattr("fluid_build.cli._apply_opentofu_engine.apply_via_opentofu", _applied)
+    return calls
+
+
+def _apply(source: str, *extra: str, mode: str = "amend-and-build") -> int:
+    return cli_mod.main(["apply", source, "--mode", mode, "--yes", *extra])
+
+
+def _applied_input(source: str, env: Any) -> None:
+    if source == "out.tgz":
+        _make_bundle()
+    elif source == "plan.json":
+        argv = ["plan", "contract.fluid.yaml", "--out", "plan.json", "--env", env]
+        args = cli_mod.build_parser().parse_args(argv + ["--mode", "amend-and-build"])
+        assert plan_run(args, LOG) == 0
+
+
+@pytest.mark.parametrize(
+    ("source", "resources", "env"),
+    [
+        ("contract.fluid.yaml", {"warehouse": "ROGUE_WH"}, None),
+        ("out.tgz", {"warehouse": "ROGUE_WH"}, None),
+        ("plan.json", {"computeClass": "transform-small"}, "staging"),
+    ],
+    ids=["contract", "bundle", "plan"],
+)
+def test_an_apply_is_refused_before_anything_is_applied(
+    sessions, tofu, capsys, source, resources, env
+) -> None:
+    _write(_contract(_build(**resources)))
+    _applied_input(source, env)
+    assert _apply(source, *(["--env", env] if env else [])) != 0
+    said = " ".join("".join(capsys.readouterr()).split())
+    assert "nothing was applied" in said
+    assert tofu == [] and sessions == []
+
+
+def test_a_mode_that_runs_no_build_is_not_refused(sessions, tofu) -> None:
+    _write(_contract(_build(warehouse="ROGUE_WH")))
+    assert _apply("contract.fluid.yaml", mode="amend") == 0
+    assert tofu and sessions == []
+
+
+def test_the_gate_says_nothing_the_run_says(sessions, tofu, capsys) -> None:
+    _write(_contract(_build(warehouse="DEV_XS")))
+    assert _apply("contract.fluid.yaml") == 0
+    assert tofu and len(sessions) == 1
+    assert "".join(capsys.readouterr()).count("are deprecated") == 1

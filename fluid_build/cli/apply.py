@@ -472,6 +472,46 @@ def _spark_workspace(args: Any, plan_data: Optional[Dict[str, Any]]) -> Path:
     return source.parent if source is not None else applied_input_folder(args.contract)
 
 
+def _gate_compute_for_apply(
+    args, contract: Dict[str, Any], plan_data: Optional[Dict[str, Any]], build_id: Optional[str]
+) -> None:
+    """Refuse, before anything is applied, a warehouse the build phase could not tell.
+
+    This is the runner's own decision (``compute_run.prepare_run``), which on the OpenTofu
+    engine would come after ``tofu apply``. It says nothing: the run prints the warnings.
+
+    Raises:
+        CLIError: ``apply_compute_refused``.
+    """
+    from fluid_build.build_runners.base import _run_env
+    from fluid_build.compute_policy import ComputePolicyError
+    from fluid_build.compute_run import prepare_run
+
+    builds = contract.get("builds") or []
+    if build_id:
+        builds = [b for b in builds if isinstance(b, dict) and b.get("id") == build_id]
+    quiet = logging.getLogger("fluid.compute.gate")
+    quiet.disabled = True
+    flag = getattr(args, "warehouse", None)
+    try:
+        prepare_run(
+            contract=contract,
+            builds=builds,
+            source=args.contract,
+            plan_data=plan_data,
+            environment=_run_env(args, plan_data),
+            flag=flag if isinstance(flag, str) else None,
+            log=quiet,
+        )
+    except (ComputePolicyError, ValueError) as exc:
+        detail = {
+            "kind": getattr(exc, "kind", type(exc).__name__),
+            "error": f"{exc} {getattr(exc, 'remediation', '')}".rstrip(),
+            "applied": "nothing was applied",
+        }
+        raise CLIError(1, "apply_compute_refused", detail) from exc
+
+
 def _gate_selected_build_for_apply(contract: Dict[str, Any], build_id: Optional[str]) -> None:
     """Refuse, before anything is applied, a ``--build-id`` that names no build.
 
@@ -3588,6 +3628,7 @@ def _run_in_project(args, logger: logging.Logger) -> int:
                 bool(getattr(args, "dry_run", False)),
                 apply_engine,
             )
+            _gate_compute_for_apply(args, source_contract, verified_plan_data, resolved_build_id)
         on_aws = apply_engine != "opentofu" or not _leaves_aws_alone(args)
         every_table = on_aws or mixed or needs_build(resolved_mode)
         _ask_whose_default_bucket(

@@ -46,8 +46,6 @@
   so they may run on another warehouse than the build.
 - `--warehouse` is recorded in dbt's run record only; a SQL build writes none.
 - `fluid preview` does not choose a warehouse from the policy yet.
-- An apply that changes infrastructure and runs builds refuses a warehouse it cannot tell only
-  when the builds start, after the infrastructure was applied.
 - An apply of a saved plan does not check again that a deprecated warehouse field is one the
   policy lists.
 - `--warehouse` is not reported as unused when the apply mode runs no build.
