@@ -33,7 +33,7 @@ ORDER = (*PROJECT_ENV, "GCP_PROJECT")
 
 @pytest.fixture(autouse=True)
 def _no_project(monkeypatch: pytest.MonkeyPatch) -> None:
-    runner._RUN_PROJECT.set(None)
+    runner._RUN_PLACE.set({})
     for name in (DBT_PROJECT_ENV, *ORDER):
         monkeypatch.delenv(name, raising=False)
 

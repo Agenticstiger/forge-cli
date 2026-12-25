@@ -29,7 +29,17 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, 
 import yaml
 
 from fluid_build._errors import FluidUserError, doc_url
-from fluid_build._gcp_project import PROJECT_ENV, TOFU_PROJECT_ENV, project_from_env
+from fluid_build._gcp_project import (
+    DEFAULT_LOCATION,
+    GCP_REGION_ENV,
+    PROJECT_ENV,
+    TOFU_PROJECT_ENV,
+    SeveralLocations,
+    datasets_of_the_build,
+    location_of,
+    project_from_env,
+    tables_of_the_build,
+)
 from fluid_build.observability.secret_redactor import is_credential_variable_name
 from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE
 from fluid_build.util.contract import get_expose_id
@@ -967,25 +977,15 @@ def _build_generated_dbt_profile(
 
 
 def _projects_of_the_tables(build: Mapping[str, Any], contract: Mapping[str, Any]) -> List[str]:
-    """The projects OpenTofu creates this build's BigQuery tables and views in: of the exposes
-    its ``outputs`` name, else of every one. A binding without a project takes the
-    environment's."""
-    from fluid_build.iac.providers.gcp import BIGQUERY_TABLE, BIGQUERY_VIEW, resolve_gcp_target
-
-    exposes = [
-        e
-        for e in contract.get("exposes") or []
-        if isinstance(e, Mapping) and isinstance(e.get("binding"), Mapping)
-    ]
-    outputs = build.get("outputs") or []
+    """The projects OpenTofu creates this build's BigQuery tables and views in. A binding without
+    a project takes the environment's."""
     from_env = next((os.environ[name] for name in TOFU_PROJECT_ENV if os.environ.get(name)), None)
     projects = set()
-    for expose in [e for e in exposes if get_expose_id(e) in outputs] or exposes:
-        if resolve_gcp_target(expose["binding"]) in (BIGQUERY_TABLE, BIGQUERY_VIEW):
-            written = (expose["binding"].get("location") or {}).get("project")
-            project = render_contract(written) if written else from_env
-            if project:
-                projects.add(str(project))
+    for table in tables_of_the_build(contract, build):
+        written = table.get("project")
+        project = render_contract(written) if written else from_env
+        if project:
+            projects.add(str(project))
     return sorted(projects)
 
 
@@ -1022,26 +1022,68 @@ def _bigquery_project(
     )
 
 
-def bigquery_project_of_the_run(build: Dict[str, Any], contract: Mapping[str, Any]) -> str:
-    """:func:`_bigquery_project` for a run whose profiles.yml forge does not write. The contract
-    may write a variable as ``${NAME}`` or as dbt's ``env_var`` too: ``fluid generate`` turns both
-    into a call in that file, so both are read here."""
+def _bigquery_location(
+    build: Dict[str, Any], resources: "_ProfileFields", contract: Mapping[str, Any]
+) -> str:
+    """The location dbt runs its jobs in, and creates a dataset in: the build's own, else the one
+    the module of ``fluid apply`` gives the datasets of its tables, else ``GCP_REGION``."""
+    named = resources.get("location")
+    if named:
+        return str(named)
+    datasets = datasets_of_the_build(contract, build, lambda written: str(render_contract(written)))
+    try:
+        found = location_of(datasets)
+    except SeveralLocations as several:
+        raise DbtProfileError(
+            what=f"build '{build.get('id', 'unknown')}': {several.what}",
+            why="dbt runs in one location, and BigQuery reads a dataset from its own only.",
+            fix=f"{several.fix} Or set execution.runtime.resources.location on the build.",
+            doc=doc_url(),
+        ) from None
+    location = found or os.getenv(GCP_REGION_ENV) or DEFAULT_LOCATION
+    unsure = [each.name for each in datasets if not (each.created or each.region)]
+    if unsure:
+        LOG.warning(
+            "dbt_bigquery_location: build=%s: no binding names the region of dataset %s, which "
+            "is shared and not created here. dbt runs in %s. Set binding.location.region.",
+            build.get("id", "unknown"),
+            ", ".join(unsure),
+            location,
+        )
+    elif datasets and not found and location.lower() != DEFAULT_LOCATION.lower():
+        LOG.warning(
+            "dbt_bigquery_location: build=%s: no binding of its tables names a region, so forge "
+            "creates their dataset in %s, and dbt runs in %s, which %s names. Set "
+            "binding.location.region.",
+            build.get("id", "unknown"),
+            DEFAULT_LOCATION,
+            location,
+            GCP_REGION_ENV,
+        )
+    return location
+
+
+def bigquery_of_the_run(build: Dict[str, Any], contract: Mapping[str, Any], field: str) -> str:
+    """The ``project`` or the ``location`` for a run whose profiles.yml forge does not write. The
+    contract may write a variable as ``${NAME}`` or as dbt's ``env_var`` too: ``fluid generate``
+    turns both into a call in that file, so both are read here."""
     from fluid_build.engines.dbt.profiles import filled_in
 
     runtime = (build.get("execution") or {}).get("runtime") or {}
-    written = {"project": (runtime.get("resources") or {}).get("project")}
+    written = {field: (runtime.get("resources") or {}).get(field)}
     resources = _ProfileFields(build, "execution.runtime.resources", written, ())
-    project = _bigquery_project(build, resources, contract)
-    read = filled_in(project)
+    choose = {"project": _bigquery_project, "location": _bigquery_location}[field]
+    value = choose(build, resources, contract)
+    read = filled_in(value)
     if read:
         return read
     raise DbtProfileError(
         what=(
-            f"build '{build.get('id', 'unknown')}': the BigQuery project {project!r} reads an "
+            f"build '{build.get('id', 'unknown')}': the BigQuery {field} {value!r} reads an "
             "environment variable that is not set"
         ),
-        why="dbt would build in the project that the profiles.yml was generated with.",
-        fix="Set the variable, or name the project in execution.runtime.resources.project.",
+        why=f"dbt would build in the {field} that the profiles.yml was generated with.",
+        fix=f"Set the variable, or name the {field} in execution.runtime.resources.{field}.",
         doc=doc_url(),
     )
 
@@ -1098,7 +1140,7 @@ def _profile_for_runtime(
             "project": _bigquery_project(build, resources, contract or {}),
             "dataset": resources.get("dataset") or "analytics",
             "threads": int(resources.get("threads") or props.get("threads") or 4),
-            "location": resources.get("location") or os.getenv("GCP_REGION", "US"),
+            "location": _bigquery_location(build, resources, contract or {}),
         }
 
         # Auth method precedence: inline JSON > keyfile path > oauth (ADC).
