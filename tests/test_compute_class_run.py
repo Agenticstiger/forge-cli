@@ -517,8 +517,8 @@ def test_dbt_gets_the_runs_project_and_the_classs_warehouse(monkeypatch, launch)
     )
     monkeypatch.setattr(
         dbt_runner,
-        "_hand_over_project",
-        lambda *args: dbt_runner._RUN_PROJECT.set("shelf-project"),
+        "_hand_over_place",
+        lambda *args: dbt_runner._RUN_PLACE.set({DBT_PROJECT_ENV: "shelf-project"}),
     )
 
     def _fake(command: Any, *args: Any, **kwargs: Any) -> Any:
@@ -529,7 +529,7 @@ def test_dbt_gets_the_runs_project_and_the_classs_warehouse(monkeypatch, launch)
     try:
         assert _run() == 0
     finally:
-        dbt_runner._RUN_PROJECT.set(None)
+        dbt_runner._RUN_PLACE.set({})
     command, env = seen[-1]
     assert env["SNOWFLAKE_WAREHOUSE"] == "DEV_L"
     assert env[DBT_PROJECT_ENV] == "shelf-project"
