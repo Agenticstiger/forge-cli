@@ -133,8 +133,11 @@ def tag_key(cid: str, name: str) -> str:
     return unique_ident(f"{cid}_tag_{name.lower()}")
 
 
-def _module_tag_names() -> frozenset[str]:
-    """Every tag name the module writes, whether or not this contract sets it."""
+def attribution_tag_names() -> frozenset[str]:
+    """The tag names that only say which product an object belongs to: the cost-attribution keys
+    and the product's own tags. Not among them: a tag whose value says how sensitive or regulated
+    the data is, or that repeats a label or a tag of the contract (``fluid_tags``,
+    ``fluid_certification``), since a masking policy is meant to hang on such a tag."""
     keys = [
         *attribution_keys.CANONICAL_KEYS,
         *(
@@ -145,12 +148,14 @@ def _module_tag_names() -> frozenset[str]:
         *(key for key, _path in _PRODUCT_FIELDS),
         _KEY_MANAGED_BY,
         _KEY_EXPOSE_VERSION,
-        _KEY_TAGS,
-        _KEY_SENSITIVITY,
-        _KEY_CERTIFICATION,
-        *_GOVERNANCE_KEYS,
     ]
     return frozenset(_name(key) for key in keys)
+
+
+def _module_tag_names() -> frozenset[str]:
+    """Every tag name the module writes, whether or not this contract sets it."""
+    others = (_KEY_TAGS, _KEY_SENSITIVITY, _KEY_CERTIFICATION, *_GOVERNANCE_KEYS)
+    return attribution_tag_names() | {_name(key) for key in others}
 
 
 # ---------------------------------------------------------------------------- refusals

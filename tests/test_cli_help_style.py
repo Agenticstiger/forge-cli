@@ -42,6 +42,7 @@ _VERBS = (
     "validate",
     "plan",
     "apply",
+    "preview",
     "bundle",
     "ship",
     "status",

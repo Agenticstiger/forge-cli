@@ -150,6 +150,10 @@ Environment Variables:
 For more information, visit: https://github.com/Agenticstiger/forge-cli
         """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
+        # Before Python 3.12 argparse checks every option on the line against this parser first,
+        # a command's own too: with abbreviations, ``fluid preview create --pr 7`` was "ambiguous"
+        # here (--provider, --project, --profile) and never reached the command.
+        allow_abbrev=False,
     )
 
     # Global options with enhanced help

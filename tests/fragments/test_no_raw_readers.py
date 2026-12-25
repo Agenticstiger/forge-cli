@@ -425,6 +425,12 @@ REGISTRY: Dict[Site, Tuple[str, str]] = {
     ),
     **_register(
         NOT_A_CONTRACT,
+        "the record `fluid preview create` writes under .fluid/previews: names of databases, "
+        "schemas and roles, in JSON",
+        *_site("preview_env.py", "load_record", "list_records"),
+    ),
+    **_register(
+        NOT_A_CONTRACT,
         "reads the source tool's own project files (dbt, dlt, meltano, singer) to write a contract",
         *_site("cli/import_workflow/dbt.py", "import_to_contracts"),
         *_site("cli/import_workflow/dlt.py", "import_to_contract"),

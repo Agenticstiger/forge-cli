@@ -1961,6 +1961,7 @@ def load_overlay_document(
     if not env:
         return None
     _refuse_env_path(env, contract_path)
+    _refuse_reserved_env(env, contract_path)
     contract = Path(contract_path).resolve()
     for cand in _overlay_candidates(contract, env):
         if cand.exists():
@@ -2026,6 +2027,28 @@ def _is_env_component(env: Any) -> bool:
     if "\x00" in env or "/" in env or "\\" in env:
         return False
     return not ntpath.splitdrive(env)[0]
+
+
+def _refuse_reserved_env(env: str, contract_path: Union[str, Path]) -> None:
+    """Refuse ``pr-<number>`` in any spelling: ``contract_env_reserved``.
+
+    Those names belong to preview databases (:mod:`fluid_build.preview_env`), so an overlay of
+    that name is never read, and an environment meant for a preview never falls back to the
+    base contract and the databases the base binds.
+    """
+    from .preview_env import is_reserved_env, reserved_env_refusal
+
+    if not is_reserved_env(env):
+        return
+    from ._contract_loader import CLIError
+
+    refusal = CLIError(
+        1,
+        "contract_env_reserved",
+        {"env": env, "contract": str(contract_path), "error": reserved_env_refusal(env, "--env")},
+    )
+    refusal.args = (refusal.context["error"],)
+    raise refusal
 
 
 def _refuse_env_path(env: Any, contract_path: Union[str, Path]) -> None:
