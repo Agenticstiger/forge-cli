@@ -20,6 +20,7 @@
   the environment.
 - A build that names a `computeClass` with no policy file, and a plan that records no warehouse
   for a class, are refused.
+- A plan made where the policy cannot answer says so, and an apply of it is refused.
 - A plan records the class's queued statement timeout too (`statementQueuedTimeoutSeconds`).
 - A plan records no statement timeout for a dbt build (`statementTimeoutSeconds: null`), since
   no run of one sets it, and `fluid compute resolve` says so. It records a row per build: a
@@ -44,3 +45,9 @@
 - `fluid verify`, `fluid test` and the MCP server do not choose a warehouse from the policy yet,
   so they may run on another warehouse than the build.
 - `--warehouse` is recorded in dbt's run record only; a SQL build writes none.
+- `fluid preview` does not choose a warehouse from the policy yet.
+- An apply that changes infrastructure and runs builds refuses a warehouse it cannot tell only
+  when the builds start, after the infrastructure was applied.
+- An apply of a saved plan does not check again that a deprecated warehouse field is one the
+  policy lists.
+- `--warehouse` is not reported as unused when the apply mode runs no build.

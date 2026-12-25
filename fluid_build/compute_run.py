@@ -249,6 +249,18 @@ def _plan_rows(plan_data: Mapping[str, Any]) -> Optional[Dict[str, Mapping[str, 
     return {str(row.get("build")): row for row in rows if isinstance(row, Mapping)}
 
 
+def _refuse_unresolved(plan_data: Mapping[str, Any]) -> None:
+    attribution = plan_data.get("attribution")
+    kind = attribution.get("computeUnresolved") if isinstance(attribution, Mapping) else None
+    if kind is not None:
+        raise cp.ComputePolicyError(
+            "compute-plan-unrecorded",
+            "The plan records no warehouse, because the compute policy could not answer when it "
+            f"was made ({spell(str(kind))}).",
+            "Plan again where the compute policy answers for this environment.",
+        )
+
+
 def _by_plan(
     rows: Optional[Dict[str, Mapping[str, Any]]],
     contract: Mapping[str, Any],
@@ -378,6 +390,7 @@ def prepare_run(
     is_plan = plan_data is not None
     is_bundle = not is_plan and str(source).lower().endswith((".tgz", ".tar.gz"))
     if is_plan:
+        _refuse_unresolved(plan_data)
         rows = _plan_rows(plan_data)
     elif is_bundle:
         from fluid_build.compute_snapshot import read_bundle_policy
@@ -406,6 +419,13 @@ def prepare_run(
                 f"Build {spell(made.build)}: computeClass needs {cp.POLICY_FILENAME} at the "
                 "workspace root, and none was found.",
                 "Add one, or remove computeClass.",
+            )
+        elif is_bundle and policy is None and _class_of(build, made.build) is not None:
+            log.warning(
+                "compute: Build %s: compute class %s is not applied, because the bundle "
+                "carries no compute policy. Build it again with fluid bundle.",
+                spell(made.build),
+                spell(str(_class_of(build, made.build))),
             )
         if chosen is not None:
             chosen = replace(chosen, session=True)

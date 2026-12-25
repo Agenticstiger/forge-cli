@@ -16,6 +16,7 @@ import logging
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from unittest import mock
 
 import pytest
 import yaml
@@ -876,3 +877,38 @@ def test_resolve_json_says_when_a_class_is_not_applied(capsys, applied) -> None:
     (decision,) = json.loads(capsys.readouterr().out)["decisions"]
     assert decision.get("applied", True) is applied
     assert ("applied" in decision) is not applied
+
+
+# ------------------------------------------------------- a policy that cannot answer at plan time
+
+
+@pytest.mark.parametrize(
+    ("env", "policy"),
+    [
+        ("staging", _POLICY),
+        (None, "apiVersion: nonsense\n"),
+    ],
+    ids=["environment-not-listed", "policy-unreadable"],
+)
+def test_a_plan_made_where_the_policy_cannot_answer_is_refused(
+    sessions, monkeypatch, env, policy
+) -> None:
+    monkeypatch.setenv("SNOWFLAKE_WAREHOUSE", "SHELL_WH")
+    _write(_contract(_build()), policy)
+    assert _run(env=env) != 0
+    argv = ["plan", "contract.fluid.yaml", "--out", "plan.json"]
+    args = cli_mod.build_parser().parse_args(argv + (["--env", env] if env else []))
+    assert plan_run(args, LOG) == 0
+    plan = json.loads(Path("plan.json").read_text())
+    assert plan["attribution"]["computeUnresolved"]
+    assert _run("plan.json", env=env) != 0
+    assert sessions == []
+
+
+def test_a_bundle_without_a_policy_says_the_class_is_not_applied(sessions, caplog) -> None:
+    _write(_contract(_build(computeClass="transform-small")))
+    _make_bundle()
+    with mock.patch.object(compute_snapshot, "read_bundle_policy", return_value=None):
+        assert _run("out.tgz") == 0
+    said = [r.getMessage() for r in caplog.records if "not applied" in r.getMessage()]
+    assert len(said) == 1 and "transform-small" in said[0] and "fluid bundle" in said[0]

@@ -183,6 +183,9 @@ def record_on_plan(
             policy = cp.load_policy(path) if path is not None else None
         except cp.ComputePolicyError as exc:
             _warn_no_record(logger, exc)
+            # A file above the trusted root is not this workspace's, as in a run of the contract.
+            if exc.kind != "compute-policy-outside-repository" or cp.declared_classes(contract):
+                _record_unresolved(plan, exc)
             return
     if policy is None:
         return
@@ -190,10 +193,17 @@ def record_on_plan(
         rows = plan_record(contract, policy, env)
     except cp.ComputePolicyError as exc:
         _warn_no_record(logger, exc)
+        _record_unresolved(plan, exc)
         return
     # An empty list too: it says a policy answered, so an apply of the plan runs as one of the
     # contract does.
     plan["attribution"]["compute"] = rows
+
+
+def _record_unresolved(plan: Dict[str, Any], exc: cp.ComputePolicyError) -> None:
+    """Say in the plan, under its digest, that a policy was there and could not answer: an
+    apply of the plan is then refused, as an apply of the contract is."""
+    plan["attribution"]["computeUnresolved"] = exc.kind
 
 
 def _warn_no_record(logger: Any, exc: cp.ComputePolicyError) -> None:

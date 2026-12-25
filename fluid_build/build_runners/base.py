@@ -2056,7 +2056,7 @@ def run_builds_from_args(
     cprint(f"{'=' * 80}")
 
     # The warehouse of each Snowflake build, told before any build runs: a warehouse that
-    # cannot be told stops the run with nothing done.
+    # cannot be told stops the run before the first build.
     from fluid_build.compute_policy import ComputePolicyError
     from fluid_build.compute_run import prepare_run
 
