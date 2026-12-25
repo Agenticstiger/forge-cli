@@ -120,7 +120,72 @@ def test_format_for_user_clean_text_is_unchanged():
     assert "  • try again" in text
 
 
+HOSTILE = "a\x1b[2Jb [/] :warning: c\x9b2Jd\x07"
+SPELLED = "a\\x1b[2Jb [/] :warning: c\\x9b2Jd\\x07"
+
+
+def _hostile_error() -> FluidCLIError:
+    return FluidCLIError(
+        1,
+        "demo_failure",
+        f"message {HOSTILE}",
+        context={"target": f"context {HOSTILE}"},
+        suggestions=[f"suggestion {HOSTILE}"],
+        docs_url=f"https://example.net/{HOSTILE}",
+    )
+
+
+def _assert_spelled(text: str) -> None:
+    assert not [c for c in text if c != "\n" and not c.isprintable()], repr(text)
+    for part in ("message ", "context ", "suggestion ", "https://example.net/"):
+        assert part + SPELLED in text, text
+
+
+def test_format_for_user_spells_control_characters():
+    console, buffer = _capture()
+    _hostile_error().format_for_user(console)
+    _assert_spelled(buffer.getvalue())
+
+
+def test_format_for_user_without_rich_spells_them_too(monkeypatch):
+    from fluid_build.cli import core
+
+    monkeypatch.setattr(core, "RICH_AVAILABLE", False)
+    lines: list[str] = []
+
+    class Plain:
+        def print(self, *args, **kwargs):
+            lines.append(" ".join(str(a) for a in args))
+
+    _hostile_error().format_for_user(Plain())
+    _assert_spelled("\n".join(lines))
+
+
+def test_a_control_character_before_a_secret_does_not_keep_it_readable():
+    console, buffer = _capture()
+    FluidCLIError(1, "demo_failure", f"refused\x1b{KEYED}").format_for_user(console)
+    _assert_masked(buffer.getvalue())
+
+
+def test_format_for_user_keeps_the_lines_of_a_message():
+    console, buffer = _capture()
+    FluidCLIError(1, "demo_failure", "first\n\tsecond\r\nthird").format_for_user(console)
+    assert [line.strip() for line in buffer.getvalue().splitlines()][:2] == ["❌ first", "second"]
+
+
 # -- ActionableError --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("with_console", [True, False])
+def test_an_actionable_error_spells_control_characters(with_console, capsys):
+    console, buffer = _capture()
+    error = ActionableError(
+        f"message {HOSTILE}", fix=f"fix {HOSTILE}", docs_url="https://a.example"
+    )
+    print_actionable_error(error, console=console if with_console else None)
+    text = buffer.getvalue() if with_console else capsys.readouterr().err
+    assert "message " + SPELLED in text and "fix " + SPELLED in text
+    assert "\x1b" not in text and "\x9b" not in text and "\x07" not in text
 
 
 def _actionable() -> ActionableError:

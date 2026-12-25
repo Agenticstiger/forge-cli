@@ -262,7 +262,7 @@ def validate_manifest_dir(
                     file=path,
                     validator="manifest",
                     severity="error",
-                    message=(f"SHA-256 mismatch: expected {expected}, got {actual_hash}"),
+                    message=(f"SHA-256 mismatch: expected {expected!r}, got {actual_hash!r}"),
                     code="MANIFEST-SHA-MISMATCH",
                 )
             )
@@ -280,7 +280,9 @@ def validate_manifest_dir(
                 file=str(manifest_path),
                 validator="manifest",
                 severity="error",
-                message=(f"merkle root mismatch: expected {expected_merkle}, got {actual_merkle}"),
+                message=(
+                    f"merkle root mismatch: expected {expected_merkle!r}, got {actual_merkle!r}"
+                ),
                 code="MANIFEST-MERKLE-MISMATCH",
             )
         )

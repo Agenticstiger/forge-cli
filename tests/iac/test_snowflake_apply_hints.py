@@ -21,6 +21,7 @@ from fluid_build.iac import get_iac_plugin, runner
 from fluid_build.iac.providers import snowflake as snowflake_module
 from fluid_build.iac.providers import (
     snowflake_apply_hints,
+    snowflake_lifecycle,
     snowflake_quality,
     snowflake_retention,
 )
@@ -76,6 +77,13 @@ ATTACHED = {
     "dropped/replaced as it is associated with one or more entities.",
     "detail": "",
 }
+#: A second storage lifecycle policy on a table that has one, as Snowflake reports it (measured).
+LIFECYCLE = {
+    "address": "snowflake_table_storage_lifecycle_policy_attachment.library_loans_expiry",
+    "summary": "003549 (23505): Object LOANS already has a STORAGE_LIFECYCLE_POLICY. Only one "
+    "STORAGE_LIFECYCLE_POLICY is allowed at a time.",
+    "detail": "",
+}
 #: An error no entry knows.
 OTHER = {
     "address": "snowflake_table.library_loans",
@@ -88,14 +96,22 @@ ENTRIES = {
     "retention": snowflake_retention.failure_hint,
     "ownership": snowflake_retention.ownership_hint,
     "quality": snowflake_quality.apply_failure_hint,
+    "lifecycle": snowflake_lifecycle.failure_hint,
 }
-OWN = {"brownfield": BROWNFIELD, "retention": RETENTION, "ownership": UNSEEN, "quality": QUALITY}
+OWN = {
+    "brownfield": BROWNFIELD,
+    "retention": RETENTION,
+    "ownership": UNSEEN,
+    "quality": QUALITY,
+    "lifecycle": LIFECYCLE,
+}
 #: What each entry's hint names its object by.
 NAMED = {
     "brownfield": "LIBRARY_DB.CIRC.LOANS_STREAM",
     "retention": "snowflake_table.library_loans",
     "ownership": "The table LOANS",
     "quality": QUALITY["address"],
+    "lifecycle": "ALTER TABLE LOANS DROP STORAGE LIFECYCLE POLICY",
 }
 
 
@@ -177,12 +193,13 @@ def test_an_iceberg_table_is_told_only_the_edition() -> None:
     assert "transient" not in hint
 
 
-def test_the_plugin_chain_holds_the_four_entries() -> None:
+def test_the_plugin_chain_holds_the_five_entries() -> None:
     assert snowflake_module._APPLY_FAILURE_HINTS == (
         snowflake_apply_hints.brownfield_hint,
         snowflake_retention.failure_hint,
         snowflake_retention.ownership_hint,
         snowflake_quality.apply_failure_hint,
+        snowflake_lifecycle.failure_hint,
     )
 
 

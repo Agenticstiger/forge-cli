@@ -1023,8 +1023,7 @@ class TestPersistToRunDir:
         # After a successful write the temp file is gone and only the
         # canonical name is left.
         assert path.is_file()
-        leftovers = list(run_dir.glob("cost*.tmp"))
-        assert leftovers == []
+        assert [p.name for p in run_dir.iterdir()] == ["cost.json"]
 
 
 # ---------------------------------------------------------------------

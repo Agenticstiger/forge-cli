@@ -828,6 +828,7 @@ def _review_plan(
     shown: Any = _UNREAD,
     recorded: Optional[List[str]] = None,
     after_build: bool = False,
+    saved: bool = False,
 ) -> Tuple[List[Dict[str, Any]], List[Any]]:
     """What the saved plan in the workdir does beyond its counts, then the data-loss gate.
 
@@ -836,6 +837,7 @@ def _review_plan(
     ``recorded``: those a saved plan's record names). With ``enforce=False`` (``fluid plan
     --tofu``) the gates only say what the apply will refuse: the flags belong to the apply.
     ``after_build``: the apply that follows a build (:func:`apply_again_after_build`).
+    ``saved``: the plan is one ``fluid plan --tofu`` saves, applied later than it is made.
     """
     # Revoking a grant destroys a member resource and loses no data: only the
     # removals of data-bearing resources reach the data-loss gate.
@@ -866,8 +868,11 @@ def _review_plan(
         eng.target, args, logger, changes, _read(shown), eng.env, enforce=enforce
     )
     # In-place updates that delete data — a dropped column — which the destroy
-    # count above never sees (``~`` in the summary, not ``-``).
-    lost_in_place = _in_place_changes(eng.plugin, changes, eng.workdir, eng.env, shown)
+    # count above never sees (``~`` in the summary, not ``-``), and, for a plugin that asks,
+    # a new resource that deletes rows (``+``).
+    lost_in_place = _in_place_changes(
+        eng.plugin, changes, eng.workdir, eng.env, shown, contract=eng.contract, saved=saved
+    )
     removed_policies = policy_removal.policy_removals(eng, changes, shown)
     # Report what the plan's ``lifecycle.ignore_changes`` deliberately hides.
     # Without this, a contract whose column types no longer match the live
@@ -900,12 +905,13 @@ def _review_new_columns(
     eng: _Engine, changes: Mapping[str, int], shown: Any, *, enforce: bool, after_build: bool
 ) -> str:
     """Stop for a declared column its table does not have yet and something the plan creates
-    reads (``_apply_new_columns``), from the plugin's optional ``plan_unbuilt_columns``. Returns
-    what to print when the apply goes on, ``""`` when there is nothing to say. A check that
-    cannot be made never holds an apply back, which may be the one that protects a table a build
-    made again: it is said, and what the apply meets is the cloud's own error."""
+    or attaches reads (``_apply_new_columns``), from the plugin's optional
+    ``plan_unbuilt_columns``. Returns what to print when the apply goes on, ``""`` when there is
+    nothing to say. A check that cannot be made never holds an apply back, which may be the one
+    that protects a table a build made again: it is said, and what the apply meets is the
+    cloud's own error."""
     find = getattr(eng.plugin, "plan_unbuilt_columns", None)
-    if not callable(find) or not int(changes.get("add", 0)):
+    if not callable(find) or not any(int(changes.get(kind, 0)) for kind in ("add", "change")):
         return ""
     if shown is _UNREAD:
         shown = runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
@@ -1160,7 +1166,14 @@ def _plan_with_opentofu(
         eng.plugin, eng.contract, _plan_reader(eng, shown), _table_adoption.asked(args), logger
     )
     _, updated = _review_plan(
-        eng, args, logger, changes, runner.planned_removals(plan), enforce=False, shown=shown
+        eng,
+        args,
+        logger,
+        changes,
+        runner.planned_removals(plan),
+        enforce=False,
+        shown=shown,
+        saved=True,
     )
     _column_comments.preview(eng, logger)
 
@@ -1637,7 +1650,7 @@ def _apply_bound_plan(
         ),
     )
     destroyed, updated = _review_plan(
-        eng, args, logger, changes, removals, shown=shown, recorded=recorded
+        eng, args, logger, changes, removals, shown=shown, recorded=recorded, saved=True
     )
     if dry_run:
         _preview_outside_opentofu(eng, logger, destroyed, changes)
@@ -3907,12 +3920,30 @@ def _refuse_unadopted(
     )
 
 
+def _reviewed(plugin: Any, contract: Any) -> Tuple[bool, bool]:
+    """``(changes, adds)``: whether ``plan_data_changes`` reads a plan's in-place updates, and
+    its new resources. ``plan_data_changes_on_add`` is ``True`` for both, or a callable of the
+    contract that says whether this contract's plans are read at all (a Snowflake contract that
+    expires no table has nothing to read). A callable that raises leaves both read, which fails
+    closed. Without it, updates only, as every plugin had it."""
+    flag = getattr(plugin, "plan_data_changes_on_add", False)
+    if callable(flag):
+        try:
+            wanted = bool(flag(contract))
+        except Exception:  # noqa: BLE001 - read the plan: the review then decides
+            wanted = True
+        return wanted, wanted
+    return True, bool(flag)
+
+
 def _in_place_changes(
     plugin: Any,
     changes: Mapping[str, int],
     workdir: str,
     env: Mapping[str, str],
     shown: Any = _UNREAD,
+    contract: Any = None,
+    saved: bool = False,
 ) -> List[str]:
     """What the plan's in-place updates do to existing data, one line per change.
 
@@ -3924,16 +3955,32 @@ def _in_place_changes(
     with updates that cannot be read back counts. A plan the provider cannot
     apply at all (a Databricks column reorder) the plugin refuses, and no
     ``--allow-data-loss`` lets it through.
+
+    A resource the plan only adds can delete data too: a Snowflake storage lifecycle
+    policy attachment deletes the rows its policy matches on its first run, minutes
+    after the apply. A plugin that sets ``plan_data_changes_on_add`` is called for a
+    plan that only adds, as well, and with a callable only for a ``contract`` it answers
+    yes for (:func:`_reviewed`).
+
+    What the cloud refuses as it is now deletes nothing, and a plugin leaves it out. For a
+    ``saved`` plan, applied when the cloud may have changed, its ``plan_changes_refused_now``
+    adds it.
     """
     review = getattr(plugin, "plan_data_changes", None)
-    if not callable(review) or not int(changes.get("change", 0)):
+    if not callable(review):
+        return []
+    on_change, on_add = _reviewed(plugin, contract)
+    if not (
+        (on_change and int(changes.get("change", 0))) or (on_add and int(changes.get("add", 0)))
+    ):
         return []
     if shown is _UNREAD:
         shown = runner.tofu_show_plan(workdir, plan_file="tfplan", env=env)
     if shown is None:
         return ["the saved plan could not be read back, so a dropped column cannot be ruled out"]
     try:
-        return list(review(shown))
+        later = getattr(plugin, "plan_changes_refused_now", None) if saved else None
+        return [*review(shown), *(later(shown) if callable(later) else ())]
     except UnsupportedBindingError as exc:
         raise CLIError(
             1,

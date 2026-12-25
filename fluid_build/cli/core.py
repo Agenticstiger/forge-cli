@@ -152,16 +152,16 @@ class FluidCLIError(_BaseCLIError):
         # ``exposes[orders]`` as a style tag and dropped it, and ``pip install
         # 'pkg[gcp]'`` lost its extra. ``Text`` keeps them literal (``escape``
         # would double a trailing backslash, as in a Windows path).
-        # The text that reaches the reader is masked as the console masks a printed line; the
-        # error keeps its raw fields.
-        from fluid_build._console import _redact_error_str
+        # The text that reaches the reader is masked as the console masks a printed line, and
+        # then its control characters are spelled; the error keeps its raw fields.
+        from fluid_build._console import _show_controls, shown_error
         from fluid_build.util.masked_values import mask_printed
 
         slug = getattr(self, "error_slug", None)
-        message = _redact_error_str(self.message)
-        context = mask_printed(self.context) if self.context else self.context
-        suggestions = [_redact_error_str(item) for item in self.suggestions or ()]
-        docs_url = _redact_error_str(self.docs_url) if self.docs_url else self.docs_url
+        message = shown_error(self.message)
+        context = _show_controls(str(mask_printed(self.context))) if self.context else ""
+        suggestions = [shown_error(item) for item in self.suggestions or ()]
+        docs_url = shown_error(self.docs_url) if self.docs_url else self.docs_url
         if not RICH_AVAILABLE:  # the fallback Console has no markup to escape
             console.print(f"❌ {message}" + (f"  [{slug}]" if slug else ""))
             if context:

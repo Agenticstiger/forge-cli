@@ -28,6 +28,11 @@ An expose that declares ``binding.properties.data_retention_time_in_days`` gets 
 ``time_travel`` dimension: the ``retention_time`` ``SHOW TABLES`` gives the table against the
 declared days (``iac/providers/snowflake_retention.py``). A build that recreated the table
 resets it, and a transient table keeps one day at most, so both are reported.
+
+An expose that says ``lifecycle.expire: true`` gets a ``storage_lifecycle`` dimension: the storage
+lifecycle policy ``POLICY_REFERENCES`` lists on the table (its name and column) and its body from
+``DESCRIBE``, against the policy the module derives (``iac/providers/snowflake_lifecycle.py``). A
+build that creates the table again drops it until the apply after the build attaches it.
 """
 
 from __future__ import annotations
@@ -44,6 +49,7 @@ ICEBERG_DIMENSION = "iceberg"
 REGION_DIMENSION = "region"
 QUALITY_DIMENSION = "data_metric_functions"
 TIME_TRAVEL_DIMENSION = "time_travel"
+STORAGE_LIFECYCLE_DIMENSION = "storage_lifecycle"
 
 
 def _like_pattern(table: str) -> str:
@@ -545,15 +551,17 @@ _RENDER_PURPOSE = (
 
 
 def _rendered(
-    expose: Mapping[str, Any], contract: Optional[Mapping[str, Any]]
+    expose: Mapping[str, Any], contract: Optional[Mapping[str, Any]], *, always: bool = False
 ) -> Tuple[Mapping[str, Any], Optional[Mapping[str, Any]]]:
     """``expose`` and ``contract`` with ``{{ env.NAME }}`` filled in as ``fluid apply`` fills
     them in before it writes the module, so verify expects what apply attached: a variable that
-    is not set stays as written, and a name that reads as a credential's is not filled in."""
+    is not set stays as written, and a name that reads as a credential's is not filled in. An
+    expose without quality rules is read as written unless ``always`` (the storage lifecycle
+    policy is named from its table and period, which a placeholder can hold)."""
     from fluid_build.cli._common import resolve_env_templates_in_contract
 
     section = expose.get("contract")
-    if not (isinstance(section, Mapping) and section.get("dq")):
+    if not always and not (isinstance(section, Mapping) and section.get("dq")):
         return expose, contract  # no rules: nothing to fill in
     exposes = contract.get("exposes") if isinstance(contract, Mapping) else None
     try:
@@ -570,6 +578,151 @@ def _rendered(
     return rendered["expose"], {**dict(contract), "exposes": rendered["exposes"]}
 
 
+def _policy_identifier(row: Mapping[str, Any]) -> str:
+    return ".".join(
+        '"' + str(row[key]).replace('"', '""') + '"'
+        for key in ("POLICY_DB", "POLICY_SCHEMA", "POLICY_NAME")
+    )
+
+
+def _blanks(text: Any) -> str:
+    """A body with its runs of blanks as one space, as the provider writes it."""
+    return " ".join(str(text or "").split())
+
+
+_REFERENCE_COLUMNS = (
+    "POLICY_DB",
+    "POLICY_SCHEMA",
+    "POLICY_NAME",
+    "POLICY_KIND",
+    "REF_ARG_COLUMN_NAMES",
+    "POLICY_STATUS",
+)
+
+
+def _attached_lifecycle_policy(
+    query: Query, database: str, schema: str, table: str
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """The storage lifecycle policy ``POLICY_REFERENCES`` lists on the table, as a dict of
+    :data:`_REFERENCE_COLUMNS`, and its body from ``DESCRIBE`` (``""`` when none is attached)."""
+    relation = ".".join('"' + part.replace('"', '""') + '"' for part in (database, schema, table))
+    scope = '"' + database.replace('"', '""') + '"'
+    references = query(
+        f"SELECT {', '.join(_REFERENCE_COLUMNS)} FROM TABLE({scope}.INFORMATION_SCHEMA."
+        "POLICY_REFERENCES(REF_ENTITY_NAME => %s, REF_ENTITY_DOMAIN => 'TABLE'))",
+        [relation],
+    )
+    for row in references or []:
+        found = dict(zip(_REFERENCE_COLUMNS, tuple(row), strict=False))
+        if str(found["POLICY_KIND"]) == "STORAGE_LIFECYCLE_POLICY":
+            # By name through RESULT_SCAN, as a position in a DESCRIBE result is not a contract.
+            query(f"DESCRIBE STORAGE LIFECYCLE POLICY {_policy_identifier(found)}")
+            described = query('SELECT "body" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))')
+            return found, _blanks(described[0][0]) if described else ""
+    return None, ""
+
+
+def _lifecycle_differences(expiry: Any, found: Mapping[str, Any], body: str) -> List[str]:
+    """How the attached policy differs from the one the contract derives, in words."""
+    from fluid_build.util.excerpt import printable
+
+    problems: List[str] = []
+    if str(found["POLICY_NAME"]) != expiry.policy_name:
+        problems.append(
+            f"the policy {printable(str(found['POLICY_NAME']))} is attached, not "
+            f"{expiry.policy_name}"
+        )
+    columns = _json_columns(found.get("REF_ARG_COLUMN_NAMES"))
+    if columns != [expiry.column]:
+        read = ", ".join(printable(c) for c in columns) or "no column"
+        problems.append(f"it reads {read}, not {expiry.column}")
+    if body != expiry.body:
+        shown = printable(body) if body else "unreadable"
+        problems.append(f"its body is {shown}, not {expiry.body}")
+    if str(found.get("POLICY_STATUS") or "ACTIVE") != "ACTIVE":
+        problems.append(f"its status is {printable(str(found['POLICY_STATUS']))}")
+    return problems
+
+
+def storage_lifecycle_dimension(
+    query: Query,
+    expose: Mapping[str, Any],
+    database: str,
+    schema: str,
+    table: str,
+    contract: Optional[Mapping[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """The ``storage_lifecycle`` dimension of a Snowflake expose that says
+    ``lifecycle.expire: true``, else ``None``: the policy ``POLICY_REFERENCES`` lists on the
+    table against the one the contract derives (its name, its column and, from ``DESCRIBE``,
+    its body). An expiry ``fluid validate`` refuses is an ``error`` dimension that names it."""
+    from fluid_build.iac.providers import snowflake_lifecycle
+    from fluid_build.util.excerpt import printable
+
+    if not snowflake_lifecycle.expires(expose):
+        return None
+    expose, contract = _rendered(expose, contract, always=True)
+    alone = {"exposes": [expose]}
+    refused = snowflake_lifecycle.refusals(alone)
+    expected = snowflake_lifecycle.expiries(alone)
+    if refused or not expected:
+        message = refused[0][0] if refused else "the expiry could not be read"
+        return {"status": "error", "message": message}
+    expiry = expected[0]
+    shown = printable(table)
+    try:
+        found, body = _attached_lifecycle_policy(query, database, schema, table)
+    except Exception as exc:  # noqa: BLE001 - the refusal is the result, its text is not shown
+        return {
+            "status": "error",
+            "message": f"could not read the storage lifecycle policy of {shown}"
+            f"{_error_number(exc)}",
+        }
+    dimension: Dict[str, Any] = {
+        "expected": {"policy": expiry.policy_name, "column": expiry.column, "body": expiry.body}
+    }
+    if found is None:
+        dimension.update(
+            status="fail",
+            message=f"no storage lifecycle policy is attached to {shown}, so no row older than "
+            f"{_days(expiry.days)} is deleted (a build that creates the table again drops it)",
+            fix=(
+                "Run fluid apply, which attaches it again (with --allow-data-loss, unless the plan "
+                "shows that the table was made again); POLICY_REFERENCES lists only the tables the "
+                "role owns, so run fluid verify as the role that owns the table"
+            ),
+        )
+        return dimension
+    columns = _json_columns(found.get("REF_ARG_COLUMN_NAMES"))
+    dimension["actual"] = {"policy": str(found["POLICY_NAME"]), "column": columns, "body": body}
+    problems = _lifecycle_differences(expiry, found, body)
+    if problems:
+        dimension.update(
+            status="fail",
+            message=f"{shown}: " + "; ".join(problems),
+            fix="Run fluid apply, which writes the policy the contract declares",
+        )
+    else:
+        dimension.update(
+            status="pass",
+            message=f"{shown} deletes the rows whose {expiry.column} is older than "
+            f"{_days(expiry.days)}",
+        )
+    return dimension
+
+
+def _json_columns(value: Any) -> List[str]:
+    """Column names Snowflake gives as a JSON list in text (``[ "DUE" ]``), as the
+    ``REF_ARG_COLUMN_NAMES`` of a policy reference; none when there is no value."""
+    import json
+
+    try:
+        parsed = json.loads(str(value)) if value is not None else []
+    except ValueError:
+        return [str(value)]
+    return [str(c) for c in parsed] if isinstance(parsed, list) else [str(parsed)]
+
+
 def for_expose(
     query: Query,
     expose: Optional[Mapping[str, Any]],
@@ -580,10 +733,11 @@ def for_expose(
 ) -> Dict[str, Dict[str, Any]]:
     """``{"iceberg": ...}`` for a Snowflake Iceberg expose, ``{"region": ...}`` for one that
     declares a region, ``{"data_metric_functions": ...}`` for a table that gets them,
-    ``{"time_travel": ...}`` for one that declares a Time Travel retention and
+    ``{"time_travel": ...}`` for one that declares a Time Travel retention,
     ``{"semantic_view": ...}`` for one whose semantics get a semantic view
-    (``_verify_snowflake_semantics``); ``{}`` for any other expose, or when the caller gave none
-    (it verifies the table's shape only)."""
+    (``_verify_snowflake_semantics``) and ``{"storage_lifecycle": ...}`` for one that expires its
+    rows; ``{}`` for any other expose, or when the caller gave none (it verifies the table's
+    shape only)."""
     if not expose:
         return {}
     from fluid_build.cli._verify_snowflake_semantics import (
@@ -600,6 +754,9 @@ def for_expose(
         TIME_TRAVEL_DIMENSION: time_travel_dimension(query, expose, database, schema, table),
         SEMANTIC_VIEW_DIMENSION: semantic_view_dimension(
             query, expose, contract or {}, database, schema, table
+        ),
+        STORAGE_LIFECYCLE_DIMENSION: storage_lifecycle_dimension(
+            query, expose, database, schema, table, contract
         ),
     }
     out: Dict[str, Dict[str, Any]] = {}
@@ -637,11 +794,13 @@ __all__ = [
     "ICEBERG_DIMENSION",
     "QUALITY_DIMENSION",
     "REGION_DIMENSION",
+    "STORAGE_LIFECYCLE_DIMENSION",
     "TIME_TRAVEL_DIMENSION",
     "for_expose",
     "iceberg_dimension",
     "merge_into",
     "quality_dimension",
     "region_dimension",
+    "storage_lifecycle_dimension",
     "time_travel_dimension",
 ]

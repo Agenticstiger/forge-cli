@@ -156,8 +156,11 @@ def _login_findings(
 
 
 def _location_findings(
-    label: str, binding: Mapping[str, Any], fmt: Any
+    label: str, binding: Mapping[str, Any], fmt: Any, *, expires: bool = False
 ) -> List[UnsupportedBindingError]:
+    """The refusals of the binding's location. ``expires`` says the expose sets
+    ``lifecycle.expire: true``, which reads its age column from ``partitionBy``
+    (``snowflake_lifecycle``)."""
     location = binding.get("location")
     if not isinstance(location, Mapping):
         location = {}
@@ -200,16 +203,28 @@ def _location_findings(
         allowed |= _ICEBERG_LOCATION_KEYS
     if fmt == "snowflake_view":
         allowed |= set(_VIEW_BODY_KEYS)
+    if expires:
+        # The age column of the storage lifecycle policy; refused there on a view or Iceberg.
+        allowed.add("partitionBy")
     unread = [
         k for k, v in location.items() if k not in allowed and k not in _LOGIN_KEYS and _is_set(v)
     ]
     if unread:
         names, joined = _joined("binding.location", unread)
+        removed_expiry = (
+            " If you just removed lifecycle.expire, remove partitionBy as well: a policy "
+            "already on the table goes on deleting rows until an apply succeeds."
+            if "partitionBy" in unread
+            else ""
+        )
         refusals.append(
             _refusal(
                 f"{label} sets {joined}. Snowflake does not read {_them(names)}, so the "
                 f"module would be written without {_them(names)}.",
-                "Remove the key. A Snowflake binding reads: " + ", ".join(sorted(allowed)) + ".",
+                "Remove the key. A Snowflake binding reads: "
+                + ", ".join(sorted(allowed))
+                + "."
+                + removed_expiry,
             )
         )
     return refusals
@@ -513,6 +528,8 @@ def binding_shape_findings(
     """``(refusals, warnings)`` for every expose bound to Snowflake. ``rendered=True`` is the
     emitter's reading of the contract, filled in from the environment: a refusal then shows a
     region only when the region tables know it (``snowflake_region.region_findings``)."""
+    from . import snowflake_lifecycle
+
     refusals: List[UnsupportedBindingError] = []
     warnings: List[str] = []
     seen: Dict[Tuple[str, ...], Tuple[str, Tuple[str, ...], str]] = {}
@@ -522,7 +539,9 @@ def binding_shape_findings(
         # The emitter lower-cases an Iceberg format and compares a table or view exactly.
         fmt = raw.lower() if isinstance(raw, str) and raw.lower() in _ICEBERG_FORMATS else raw
         refusals.extend(_format_findings(label, raw))
-        refusals.extend(_location_findings(label, binding, fmt))
+        refusals.extend(
+            _location_findings(label, binding, fmt, expires=snowflake_lifecycle.expires(exposure))
+        )
         refusals.extend(_property_findings(label, binding, fmt))
         if fmt in _ICEBERG_FORMATS:
             refusals.extend(_iceberg_findings(label, contract, exposure))
@@ -533,6 +552,8 @@ def binding_shape_findings(
             warning = _view_warning(label, contract, exposure)
             if warning:
                 warnings.append(warning)
+    # ``lifecycle.expire``: the storage lifecycle policy, and two exposes of one table alike.
+    refusals.extend(_refusal(*found) for found in snowflake_lifecycle.refusals(contract))
     refusals.extend(
         refusal
         for refusal in (shared_model_refusal(contract, b) for b in contract.get("builds") or [])

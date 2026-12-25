@@ -36,7 +36,19 @@ import tempfile
 from dataclasses import dataclass
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from ...observability.secret_redactor import collect_secret_values
 from ...providers._iceberg_catalog import (
@@ -63,6 +75,7 @@ from . import (
     snowflake_columns,
     snowflake_governance,
     snowflake_identifiers,
+    snowflake_lifecycle,
     snowflake_ownership,
     snowflake_quality,
     snowflake_retention,
@@ -420,19 +433,31 @@ def _placed_and_provisioned(binding: Mapping[str, Any]) -> Tuple[bool, bool]:
 
 
 #: The removals that hold no data, one entry per module (``retired_definitions``): the data
-#: metric function steps a table created again replaces (``snowflake_quality``), and the
+#: metric function steps a table created again replaces (``snowflake_quality``), the
 #: semantic views and their definition digests a changed definition replaces
-#: (``snowflake_semantics``). The plugin's ``retired_definitions_label`` names the kinds present.
+#: (``snowflake_semantics``), and a storage lifecycle policy and its attachment, whose removal
+#: stops deleting rows (``snowflake_lifecycle``). The plugin's ``retired_definitions_label`` names
+#: the kinds present.
 _RETIRED_DEFINITIONS: Tuple[Callable[[List[Tuple[str, str]]], List[str]], ...] = (
     snowflake_quality.quality_definitions,
     snowflake_semantics.semantic_view_definitions,
+    snowflake_lifecycle.expiry_definitions,
 )
 
 #: What each entry of :data:`_RETIRED_DEFINITIONS` spares, in the gate's line.
 _RETIRED_LABELS = (
     "data metric function steps that a rebuilt table replaces",
     "semantic views and their definitions, which the contract creates again",
+    "storage lifecycle policies (removing one deletes no row)",
 )
+
+#: What reads a table's columns, and the planned actions with which it reads them anew
+#: (:meth:`SnowflakeIacPlugin.plan_unbuilt_columns`).
+_COLUMN_READERS: Mapping[str, FrozenSet[str]] = {
+    "snowflake_semantic_view": frozenset({"create"}),
+    "snowflake_execute": frozenset({"create"}),
+    snowflake_lifecycle.ATTACHMENT_TYPE: frozenset({"create", "update"}),
+}
 
 #: The notice functions of :meth:`SnowflakeIacPlugin.refreshed_notices`, one per module, each
 #: ``(contract, read_prior) -> lines``: a table that keeps more than a day of Time Travel and that
@@ -442,14 +467,16 @@ _REFRESHED_NOTICES = (snowflake_retention.transient_notices,)
 #: The entries of :meth:`SnowflakeIacPlugin.apply_failure_hints`, one per module, each
 #: ``(diagnostic) -> hint or None`` for one diagnostic of a failed ``tofu apply``
 #: (``snowflake_apply_hints``): an object of a type forge does not adopt that already exists, a
-#: Time Travel retention Snowflake refused, an object the applying role cannot see, and a data
-#: metric function step that failed (``snowflake_quality``). Each matches only its own resource
-#: types and errors. A module that adds a hint adds its entry here.
+#: Time Travel retention Snowflake refused, an object the applying role cannot see, a data
+#: metric function step that failed (``snowflake_quality``), and a storage lifecycle policy or its
+#: attachment that Snowflake refused (``snowflake_lifecycle``). Each matches only its own
+#: resource types and errors. A module that adds a hint adds its entry here.
 _APPLY_FAILURE_HINTS: Tuple[snowflake_apply_hints.Entry, ...] = (
     snowflake_apply_hints.brownfield_hint,
     snowflake_retention.failure_hint,
     snowflake_retention.ownership_hint,
     snowflake_quality.apply_failure_hint,
+    snowflake_lifecycle.failure_hint,
 )
 
 
@@ -552,6 +579,8 @@ class SnowflakeIacPlugin:
             _emit_iceberg_prereqs(resources, contract, binding, loc, fmt, cid)
         # Quality rules a Snowflake data metric function measures, on each plain table.
         snowflake_quality.emit_quality(resources, contract, cid)
+        # ``lifecycle.expire``: a storage lifecycle policy on each plain table that expires rows.
+        snowflake_lifecycle.emit_expiry(resources, contract, cid)
         _emit_grants(resources, contract, cid, granted)
         # The semantic view of each expose that declares semantics, beside its table; after the
         # grants, since SELECT on the view waits for the masks and table grants it rests on.
@@ -906,13 +935,13 @@ class SnowflakeIacPlugin:
         self, plan: Mapping[str, Any], contract: Mapping[str, Any]
     ) -> Tuple[List[str], List[str]]:
         """The declared columns a table does not have yet and a semantic view or a data metric
-        function the saved plan creates reads, and the tables the plan puts a mask or a row
-        filter back on (``snowflake_new_columns``). Its module is read only for a plan that creates
-        such a reader."""
+        function the saved plan creates reads, or a storage lifecycle policy it attaches, and the
+        tables the plan puts a mask or a row filter back on (``snowflake_new_columns``). Its module
+        is read only for a plan with such a reader."""
         if not any(
             isinstance(entry, Mapping)
-            and entry.get("type") in ("snowflake_semantic_view", "snowflake_execute")
-            and "create" in ((entry.get("change") or {}).get("actions") or [])
+            and _COLUMN_READERS.get(str(entry.get("type")), frozenset())
+            & set((entry.get("change") or {}).get("actions") or [])
             for entry in plan.get("resource_changes") or []
         ):
             return [], []
@@ -927,8 +956,10 @@ class SnowflakeIacPlugin:
         differs quoted and unquoted (``snowflake_identifiers.lower_case_name_notices``); the
         quality rules attached as data metric functions or left to dbt and ``fluid test``
         (``snowflake_quality.notices``); what a table that keeps more than a day of Time Travel
-        and that a dbt project rebuilds costs (``snowflake_retention.retention_notices``); and
-        each semantic view, its readers and what it does not carry (``snowflake_semantics``)."""
+        and that a dbt project rebuilds costs (``snowflake_retention.retention_notices``);
+        each semantic view, its readers and what it does not carry (``snowflake_semantics``); and
+        what a storage lifecycle policy deletes, when and at what cost
+        (``snowflake_lifecycle.notices``)."""
         from .snowflake_region import region_notices
 
         return (
@@ -938,6 +969,7 @@ class SnowflakeIacPlugin:
             + snowflake_quality.notices(contract)
             + snowflake_retention.retention_notices(contract)
             + snowflake_semantics.notices(contract)
+            + snowflake_lifecycle.notices(contract)
         )
 
     def removal_refusal(
@@ -959,6 +991,28 @@ class SnowflakeIacPlugin:
             if entry(removals)
         ]
         return f"Snowflake {', and '.join(kinds)}" if kinds else ""
+
+    def plan_data_changes_on_add(self, contract: Any) -> bool:
+        """Whether the engine reads this contract's plans for :meth:`plan_data_changes`, a plan
+        that only adds included (a first attachment is a ``+``): only a contract that expires a
+        table's rows, so no other plan pays for ``tofu show``. A plan read without its contract
+        is read."""
+        if not isinstance(contract, Mapping):
+            return True
+        return snowflake_lifecycle.declares_expiry(contract)
+
+    def plan_data_changes(self, plan: Mapping[str, Any]) -> List[str]:
+        """What the saved plan's storage lifecycle policies start deleting, one line each
+        (``snowflake_lifecycle.data_changes``): a first attachment, another column or policy, or
+        fewer days. An attachment the plan puts back after a rebuild, more days and a removal
+        give none. :meth:`plan_data_changes_on_add` says which contracts' plans it reads."""
+        return snowflake_lifecycle.data_changes(plan)
+
+    def plan_changes_refused_now(self, plan: Mapping[str, Any]) -> List[str]:
+        """The attachments :meth:`plan_data_changes` leaves out as their table lacks the column,
+        which it may have when a saved plan is applied
+        (``snowflake_lifecycle.changes_refused_now``)."""
+        return snowflake_lifecycle.changes_refused_now(plan)
 
     def retired_definitions(self, removals: Iterable[Tuple[str, str]]) -> List[str]:
         """The removals that hold no data, which the data-loss gate does not count: each entry

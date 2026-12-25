@@ -117,6 +117,33 @@ def test_bundle_compile_error_lines_are_masked(tmp_path, monkeypatch, capsys, ex
     _assert_masked(err)
 
 
+def test_bundle_spells_a_control_character_of_the_contract(tmp_path, capsys):
+    from fluid_build.cli import main
+
+    contract = tmp_path / "contract.fluid.yaml"
+    contract.write_text(
+        'fluidVersion: "0.7.7"\nid: garden.beds\nbuilds:\n  $ref: "./a\\e[2J[/].yaml"\n'
+    )
+    assert main(["bundle", str(contract), "--out", str(tmp_path / "out")]) == 2
+    shown = capsys.readouterr()
+    assert "\\x1b[2J[/].yaml" in shown.err
+    assert "\x1b[2J" not in shown.out + shown.err
+
+
+@pytest.mark.parametrize("raised", [FileNotFoundError, ValueError])
+def test_split_spells_a_control_character_of_an_error(tmp_path, monkeypatch, capsys, raised):
+    from fluid_build.cli import main, split
+
+    def boom(_path):
+        raise raised("beds \x1b[2J[/]")
+
+    monkeypatch.setattr(split, "_load_contract", boom)
+    assert main(["split", str(tmp_path / "contract.fluid.yaml")]) != 0
+    shown = capsys.readouterr()
+    assert "beds \\x1b[2J[/]" in shown.err
+    assert "\x1b[2J" not in shown.out + shown.err
+
+
 def test_bundle_tgz_failure_line_is_masked(tmp_path, monkeypatch, capsys):
     import fluid_build.forge.core.bundle as core_bundle
 

@@ -6,9 +6,6 @@
 import pytest
 
 from fluid_build.providers.gcp.codegen.dagster import (
-    _convert_schedule as dagster_schedule,
-)
-from fluid_build.providers.gcp.codegen.dagster import (
     _generate_header as dagster_header,
 )
 from fluid_build.providers.gcp.codegen.dagster import (
@@ -45,26 +42,6 @@ class TestDagsterSanitizeName:
 
     def test_spaces(self):
         assert dagster_sanitize("my pipe") == "my_pipe"
-
-
-class TestDagsterConvertSchedule:
-    def test_hourly(self):
-        assert dagster_schedule("@hourly") == "0 * * * *"
-
-    def test_daily(self):
-        assert dagster_schedule("@daily") == "0 0 * * *"
-
-    def test_weekly(self):
-        assert dagster_schedule("@weekly") == "0 0 * * 0"
-
-    def test_monthly(self):
-        assert dagster_schedule("@monthly") == "0 0 1 * *"
-
-    def test_cron_passthrough(self):
-        assert dagster_schedule("0 3 * * *") == "0 3 * * *"
-
-    def test_unknown_defaults_daily(self):
-        assert dagster_schedule("every_5_min") == "0 2 * * *"
 
 
 class TestDagsterHeader:
@@ -142,7 +119,7 @@ class TestGenerateSingleOp:
 class TestDagsterJob:
     def test_basic_job(self):
         tasks = [{"taskId": "t1"}, {"taskId": "t2", "dependsOn": ["t1"]}]
-        result = dagster_job("my-pipeline", tasks, "@daily", "UTC")
+        result = dagster_job("my-pipeline", tasks, {"schedule": "@daily"})
         assert "my_pipeline" in result  # sanitized name
         assert "ScheduleDefinition" in result
 

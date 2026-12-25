@@ -55,6 +55,8 @@ from .._acquisition_common import (
 )
 from .._landing_place import (
     first_elsewhere,
+    google_region,
+    in_two_google_places,
     in_two_places,
     is_on_this_machine,
     lands_elsewhere,
@@ -642,6 +644,15 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
     apart = in_two_places(exposes, engine="Meltano", place=_place_of)
     if apart:
         return _failed(ctx, started_at, t_start, apart)
+    if _place_of(expose.get("binding") or {}) == "bigquery":
+        # For the platform gcp the build itself gives the target its project.
+        named = str((expose.get("binding") or {}).get("platform")).lower() == "bigquery"
+        given = meltano_props.get("target_config") or {}
+        apart = in_two_google_places(
+            exposes, engine="Meltano", project=named, region=not given.get("location")
+        )
+        if apart:
+            return _failed(ctx, started_at, t_start, apart)
     elsewhere = first_elsewhere(exposes)
     if elsewhere is not None and not _has_a_target(expose.get("binding") or {}):
         reason = lands_elsewhere(
@@ -825,7 +836,12 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
         # Merge any contract-author-specified extra config (rare; lets a
         # contract pin ``add_record_metadata: true`` etc. without forcing
         # an env var).
-        for k, v in (meltano_props.get("target_config") or {}).items():
+        given = meltano_props.get("target_config") or {}
+        if _place_of(binding) == "bigquery":
+            region = given.get("location") or google_region(binding)
+            if region:
+                target_config["location"] = region
+        for k, v in given.items():
             target_config.setdefault(k, v)
 
         try:

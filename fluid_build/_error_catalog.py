@@ -1238,6 +1238,13 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "bucket_is_an_address": (
+        [
+            "Write the name of the bucket alone in binding.location.bucket (lake, not s3://lake "
+            + "and not lake/), and a folder in binding.location.path",
+        ],
+        "validate",
+    ),
     "data_profile_binding_refused": (
         [
             "A kind data_profile expose stores JSON profile states, never rows: bind it to "
@@ -1945,6 +1952,12 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_image_signature_not_checked": (
+        [
+            "Do what the message says, then remove image_signature from the build",
+        ],
+        "validate",
+    ),
     "contract_dq_rule_not_executed": (
         [
             "Fix what the message names so the rule runs: list each key column once and only "
@@ -2088,6 +2101,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         [
             "Set builds[].execution.runtime.platform on the dbt build the message names: "
             + "databricks to run it as a Databricks job, or local to run it on this machine",
+        ],
+        "validate",
+    ),
+    "contract_bucket_is_an_address": (
+        [
+            "Write the name of the bucket alone in binding.location.bucket (lake, not s3://lake "
+            + "and not lake/), and a folder in binding.location.path",
         ],
         "validate",
     ),
@@ -2445,6 +2465,14 @@ _EXAMPLES: Dict[str, str] = {
         "    sink:\n      format: parquet\n    preLand:\n    - dlp_scan\n"
         "  outputs:\n  - orders_raw\n"
     ),
+    "contract_image_signature_not_checked": (
+        "# builds[]\n- id: ingest_orders\n  pattern: acquisition\n  engine: airbyte\n"
+        "  properties:\n    source:\n      kind: postgres\n      mode: full_refresh\n"
+        "      connection:\n        secretRef: env://ORDERS_DATABASE\n      streams:\n      - orders\n"
+        "    sink:\n      format: parquet\n    airbyte:\n      deployment:\n"
+        "        mode: bring-your-own\n        server_url: https://airbyte.example.com\n"
+        "  outputs:\n  - orders_raw\n"
+    ),
     "contract_dq_rule_not_executed": (
         "# exposes[].contract.dq\nrules:\n- id: loan_key_unique\n  type: uniqueness\n"
         "  selector: branch_id,loaned_at\n  severity: error\n"
@@ -2483,6 +2511,10 @@ _EXAMPLES: Dict[str, str] = {
     "contract_dbt_runtime_platform": (
         "# builds[]\n- id: orders_model\n  pattern: hybrid-reference\n  engine: dbt\n"
         "  outputs: [orders]\n  execution:\n    runtime:\n      platform: databricks\n"
+    ),
+    "contract_bucket_is_an_address": (
+        "# exposes[].binding\nplatform: aws\nformat: parquet\nlocation:\n"
+        "  bucket: lake  # not s3://lake/orders\n  path: orders/\n"
     ),
     "contract_iceberg_binding": _VERBOSE,
     "contract_gcp_binding": (

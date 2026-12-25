@@ -13,7 +13,6 @@ from __future__ import annotations
 import importlib
 import json
 import sys
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -309,6 +308,23 @@ async def test_a_served_read_heals_one_failure(server, monkeypatch):
     assert not server.state._circuit._failures
 
 
+async def test_a_busy_engine_opens_no_breaker_and_tells_the_caller_to_try_again(
+    server, monkeypatch
+):
+    from fluid_build.output_ports.mcp._circuit import EngineBusy
+
+    busy = EngineBusy("The database is busy. Try again in a moment.")
+    _failing(server, monkeypatch, busy)
+    assert await _errors(server, *["sample"] * (THRESHOLD + 1)) == ["EngineBusy"] * (THRESHOLD + 1)
+    assert not server.state._circuit._failures
+    _failing(server, monkeypatch, busy)  # the first session closed its driver
+    async with open_inmemory_session(
+        server.server, **self_attesting_client_kwargs("circuit", "1.0.0", model="circuit-driver")
+    ) as client:
+        result = await client.call_tool("sample", {})
+    assert "Try again in a moment" in result.content[0].text
+
+
 async def test_the_trip_is_logged(server, monkeypatch, caplog):
     _failing(server, monkeypatch, DatabaseError("denied"))
     await _errors(server, "sample", "sample")
@@ -348,7 +364,8 @@ async def test_every_driver_marks_the_opening_of_its_connection(monkeypatch, eng
     module = importlib.import_module(f"fluid_build.output_ports.mcp.drivers.{engine}")
     cls = getattr(module, driver)
     unopened = cls.__new__(cls)
-    unopened._request = threading.Lock()  # PostgreSQL opens its connection under it
+    if engine == "postgres":
+        unopened._connections = module.Connections(lambda: unopened._get_connection())
     monkeypatch.setattr(unopened, opens, refused, raising=False)
     with pytest.raises(OperationalError) as failed:
         unopened.execute(sql="SELECT 1")
@@ -371,25 +388,30 @@ async def test_duckdb_marks_the_connection_an_as_of_query_opens(monkeypatch):
     assert is_engine_failure(failed.value)
 
 
-async def test_postgres_runs_one_request_at_a_time_on_its_connection():
+async def test_postgres_runs_one_request_at_a_time_on_each_connection():
     """psycopg fails two transactions that overlap on one connection, and ``sample``'s errors
     count, so overlapping calls opened the breaker with the engine healthy."""
     from fluid_build.output_ports.mcp.drivers.postgres import PostgresDriver
 
-    open_now: List[int] = []
     overlapped: List[int] = []
 
     class Connection:
         closed = False
 
+        def __init__(self) -> None:
+            self.open_now: List[int] = []
+
+        def close(self) -> None:
+            self.closed = True
+
         @contextmanager
         def transaction(self, *, force_rollback: bool) -> Any:
-            open_now.append(1)
-            overlapped.append(len(open_now))
+            self.open_now.append(1)
+            overlapped.append(len(self.open_now))
             try:
                 yield
             finally:
-                open_now.pop()
+                self.open_now.pop()
 
         @contextmanager
         def cursor(self) -> Any:
@@ -398,7 +420,7 @@ async def test_postgres_runs_one_request_at_a_time_on_its_connection():
             )
 
     driver = PostgresDriver(expose=make_expose(binding=POSTGRES), contract={})
-    driver._connection = Connection()
+    driver._get_connection = Connection
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda _n: driver.execute(sql="SELECT 1"), range(24)))
     assert len(overlapped) == 24 and max(overlapped) == 1
@@ -417,6 +439,9 @@ async def test_postgres_opens_a_new_connection_after_it_lost_one(monkeypatch):
         def __init__(self) -> None:
             self.closed, self.role_checks, self.loses = False, 0, not opened
             opened.append(self)
+
+        def close(self) -> None:
+            self.closed = True
 
         @contextmanager
         def transaction(self, *, force_rollback: bool) -> Any:
@@ -446,4 +471,4 @@ async def test_postgres_opens_a_new_connection_after_it_lost_one(monkeypatch):
     with ThreadPoolExecutor(8) as pool:
         served = list(pool.map(lambda _n: driver.execute(sql="SELECT 1"), range(8)))
     assert all(result.columns == ("n",) for result in served)
-    assert [connection.role_checks for connection in opened] == [1, 1]
+    assert len(opened) > 1 and {connection.role_checks for connection in opened} == {1}

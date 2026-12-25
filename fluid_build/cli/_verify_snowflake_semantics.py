@@ -24,11 +24,14 @@ number.
 from __future__ import annotations
 
 import copy
-import json
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from fluid_build._errors import spell
-from fluid_build.cli._verify_snowflake_platform import _error_number, _like_pattern
+from fluid_build.cli._verify_snowflake_platform import (
+    _error_number,
+    _json_columns,
+    _like_pattern,
+)
 from fluid_build.providers._sql_safety import quote_string_literal
 from fluid_build.util.excerpt import printable
 
@@ -95,13 +98,7 @@ def _scan(query: Query, statement: str, columns: Tuple[str, ...]) -> List[Dict[s
 
 def _key_list(value: Any) -> List[str]:
     """A ``PRIMARY_KEY`` row's value (``["SITE_ID"]``) as its columns; none when it is absent."""
-    if not value:
-        return []
-    try:
-        parsed = json.loads(str(value))
-    except ValueError:
-        return [str(value)]
-    return [str(c) for c in parsed] if isinstance(parsed, list) else [str(parsed)]
+    return _json_columns(value) if value else []
 
 
 def _differences(view: Any, described: List[Dict[str, Any]]) -> List[str]:

@@ -11,11 +11,13 @@ entry point against a realistic contract + working directory.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict
 
 import pytest
 
+from fluid_build.cli import build_parser
 from fluid_build.cli._acquisition_stage_ext import (
     PublishResult,
     ScheduleArtifact,
@@ -339,6 +341,21 @@ class TestScheduleSyncAcquisition:
         body = Path(artifacts[0].artifact_path).read_text()
         # The dag_id has no dots or dashes.
         assert 'dag_id="fluid_bronze_crm_salesforce_accounts_ingest"' in body
+
+    @pytest.mark.parametrize("orchestrator", ["airflow", "dagster", "prefect", "cron"])
+    def test_every_file_runs_a_command_that_fluid_takes(self, tmp_path: Path, orchestrator: str):
+        """The Dagster and the Prefect file passed ``--build``, which ``fluid apply`` refuses."""
+        (artifact,) = schedule_sync_acquisition(
+            _base_contract(), tmp_path, orchestrators=[orchestrator]
+        )
+        source = Path(artifact.artifact_path).read_text(encoding="utf-8")
+        words = re.search(r"fluid\W+apply.*?--build-id[\s\",]+[\w.-]+", source, re.S)
+        assert words, source
+        argv = re.findall(r"[\w./-]+", words.group(0))
+
+        args = build_parser().parse_args(argv[1:])
+
+        assert (args.mode, args.build_id) == ("amend-and-build", artifact.build_id)
 
     def test_retry_count_propagates(self, tmp_path: Path):
         artifacts = schedule_sync_acquisition(_base_contract(), tmp_path, orchestrators=["airflow"])

@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import re
+import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -51,7 +52,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 # enforces ``policy.authz.rowFilters`` on EVERY read path: ``sample`` here, plus
 # ``query`` / ``query_sql`` at compile time. The refusals are re-exported from this
 # module so ``from ...drivers.base import RowFilterIdentityMissing`` keeps working.
-from .._circuit import engine_work
+from .._circuit import EngineBusy, engine_work
 from ..query_compiler import (
     ROW_FILTER_ALIAS,
     ColumnType,
@@ -210,14 +211,19 @@ class EngineDriver(ABC):
 
     Drivers are stateless from the server's perspective: the server
     creates one instance per stdio process and re-uses it for every
-    tools/call. Concrete drivers are free to maintain a pool / cached
-    client internally; the only invariant the server relies on is
+    tools/call, from several threads at once. Concrete drivers are free
+    to maintain a pool / cached client internally (``self._opening`` is
+    there to make it once); the only invariant the server relies on is
     that the methods below can be called repeatedly without producing
     side-effects beyond the audited query.
     """
 
     #: Driver registry key — set on the subclass.
     name: str = "base"
+
+    #: How long a statement may run that no caller gives a timeout: ``sample`` and the read
+    #: of the column types. The server sets it to the timeout of its queries.
+    statement_timeout_seconds: Optional[float] = None
 
     def __init__(
         self,
@@ -253,6 +259,10 @@ class EngineDriver(ABC):
         # and again once PHYSICAL_TYPES_TTL_SECONDS have passed.
         self._physical_types: Optional[Dict[str, Optional[ColumnType]]] = None
         self._physical_types_read_at = 0.0
+        # Held while the connection or client is made on first use: the gateway runs its
+        # calls in threads, and the first ones can arrive together. Reentrant, since opening
+        # a connection can prepare what another method of the driver prepares too.
+        self._opening = threading.RLock()
 
     # ------------------------------------------------------------------
     # Abstract surface — concrete drivers must override these.
@@ -278,8 +288,9 @@ class EngineDriver(ABC):
 
         ``timeout_seconds`` is advisory — drivers that can enforce a
         statement timeout should do so; ones that can't can ignore the
-        argument. The server still wraps the call in its own deadline
-        guard so a misbehaving driver can't hang the stdio loop.
+        argument. The server has no deadline of its own: a statement
+        without a timeout holds one of its slots until the engine
+        answers.
         """
 
     @abstractmethod
@@ -471,7 +482,11 @@ class EngineDriver(ABC):
         # Without a row filter nothing in the statement is the caller's but a checked limit. A
         # filter is its principal's: one the engine refuses fails that caller's reads alone.
         with engine_work() if predicate is None else contextlib.nullcontext():
-            result = self.execute(sql=f"SELECT * FROM {source} LIMIT {limit}", params=())
+            result = self.execute(
+                sql=f"SELECT * FROM {source} LIMIT {limit}",
+                params=(),
+                timeout_seconds=self.statement_timeout_seconds,
+            )
         kept = declared_result_columns(self.expose, result.columns, descriptor.dialect)
         declared_rows = [{column: row[column] for column in kept} for row in result.rows]
         visible_columns, rows = self.project(declared_rows, columns=kept)
@@ -489,12 +504,17 @@ class EngineDriver(ABC):
         a cheaper or more exact source."""
         now = time.monotonic()
         fresh = now - self._physical_types_read_at < PHYSICAL_TYPES_TTL_SECONDS
-        if self._physical_types is None or not fresh:
+        held = self._physical_types  # calls run side by side: another may forget it meanwhile
+        if held is None or not fresh:
             self._physical_types = None
             descriptor = self.descriptor()
             try:
                 sql = catalog_columns_sql(descriptor.table_reference, descriptor.dialect)
-                rows = self.execute(sql=sql, params=()).rows
+                rows = self.execute(
+                    sql=sql, params=(), timeout_seconds=self.statement_timeout_seconds
+                ).rows
+            except EngineBusy:  # refused as well, and the caller is told to try again
+                raise
             except Exception as exc:  # noqa: BLE001 - any engine failure fails closed
                 raise RowFilterUnavailable(
                     "the gateway could not read the exposed table's column types from the "
@@ -514,8 +534,9 @@ class EngineDriver(ABC):
                     folded = name.casefold()
                     # Two catalog rows for one name with different types: not known.
                     types[folded] = found if types.get(folded, found) == found else None
-            self._physical_types, self._physical_types_read_at = types, now
-        return dict(self._physical_types)
+            held = self._physical_types = types
+            self._physical_types_read_at = now
+        return dict(held)
 
     def query(
         self,

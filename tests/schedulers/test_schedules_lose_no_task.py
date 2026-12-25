@@ -22,6 +22,8 @@ import yaml
 
 from fluid_build.cli import generate_schedule
 from fluid_build.cli.validate import _check_orchestration_tasks
+from fluid_build.providers.aws.provider import AwsProvider
+from fluid_build.providers.base import ProviderError
 from fluid_build.schedulers import get_scheduler
 from fluid_build.schedulers.base import ScheduleIntent
 from fluid_build.schedulers.synthesis import synthesize_orchestration_from_builds
@@ -480,3 +482,58 @@ def test_a_build_that_nothing_schedules_is_not_left_out(engine: str) -> None:
     builds = [_build("by_hand", {"type": "manual"}), _build("always_on", {"type": "continuous"})]
 
     assert _warnings(_contract(orchestration={"engine": engine}, builds=builds)) == []
+
+
+AWKWARD_IDS = ["a\u202eb", "a\nError: b", "a\x1b[31mb", "a\rb", "a\r\nb"]
+
+
+@ALL_ENGINES
+@pytest.mark.parametrize("name", AWKWARD_IDS)
+def test_a_task_id_is_shown_on_one_line_with_nothing_hidden(engine: str, name: str) -> None:
+    """An id is contract text: a line break or a direction mark in it changed what was read."""
+    tasks = [
+        {"taskId": name, "type": "provider_action", "action": "x", "dependsOn": [f"no {name}"]},
+        {"taskId": f"{name}2", "type": "bash", "action": "x"},
+    ]
+    issues = get_scheduler(engine).validate({"orchestration": {"tasks": tasks}})
+
+    assert any("depends on non-existent task" in issue.message for issue in issues)
+    assert any(issue.field.endswith("].type") for issue in issues)
+    for issue in issues:
+        assert issue.message.isprintable() and issue.field.isprintable(), issue
+
+
+@ENGINES
+def test_a_refusal_shows_a_task_id_the_same_way(engine: str) -> None:
+    twice = {
+        "taskId": "a\nb",
+        "type": "provider_action",
+        "action": "aws.s3.ensure_bucket",
+        "params": {"bucket": "beds"},
+    }
+    contract = {"id": "garden.beds", "orchestration": {"tasks": [twice, twice]}}
+    with pytest.raises(ValueError, match="share an id") as refused:
+        get_scheduler(engine).generate(
+            contract, provider="aws", provider_config={"region": "eu-west-1"}
+        )
+    assert str(refused.value).isprintable()
+
+
+@ALL_ENGINES
+@pytest.mark.parametrize("name", AWKWARD_IDS)
+def test_what_export_refuses_shows_it_the_same_way(tmp_path: Path, engine: str, name: str) -> None:
+    def refused(*tasks: Dict[str, Any]) -> str:
+        contract = {"id": "garden.beds", "name": "Beds", "orchestration": {"tasks": list(tasks)}}
+        provider = AwsProvider(account_id="123456789012", region="eu-west-1")
+        with pytest.raises(ProviderError) as error:
+            provider.export(contract, engine=engine, output_dir=str(tmp_path))
+        return str(error.value)
+
+    one = {"type": "provider_action", "action": "aws.x.y", "params": {}}
+    first, second = {**one, "taskId": name}, {**one, "taskId": f"{name}2"}
+    for message in (
+        refused(first),
+        refused({**first, "dependsOn": ["none"]}),
+        refused({**first, "dependsOn": [f"{name}2"]}, {**second, "dependsOn": [name]}),
+    ):
+        assert message.isprintable(), message

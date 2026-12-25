@@ -126,7 +126,7 @@ def _contract(**over):
         "description": POC_TRIPLE,
         "orchestration": {
             "schedule": "0 2 * * *",
-            "timezone": POC_SQUOTE,
+            "timezone": "UTC",  # one that is no zone is refused: test_schedule_rule.py
             "tasks": [
                 {
                     "taskId": POC_IDENT,

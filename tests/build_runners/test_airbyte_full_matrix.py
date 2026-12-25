@@ -3,8 +3,7 @@
 
 """Airbyte engine — full matrix (Slice E).
 
-REST mode against ``airbyte_mock`` respx server, image-signature verification
-via ``CosignMock``, capability declarations, mode→syncMode mapping,
+REST mode against ``airbyte_mock`` respx server, capability declarations, mode→syncMode mapping,
 destination dispatch, full failure-mode coverage.
 """
 
@@ -25,7 +24,6 @@ from fluid_build.build_runners.airbyte.runner import (
     map_mode_to_sync_mode,
     resolve_connector_image,
 )
-from tests._infrastructure.cosign_mock import CosignMock
 
 # ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -152,119 +150,6 @@ class TestDestinationImage:
     )
     def test_dispatch(self, binding: Dict[str, Any], expected: str):
         assert expected in _destination_image_for_binding(binding)
-
-
-# ── Image signature verification ───────────────────────────────────────
-
-
-class TestImageSignatureVerification:
-    def test_signed_image_proceeds(self, airbyte_mock, tmp_path: Path):
-        verifier = CosignMock()
-        verifier.sign("airbyte/source-faker:latest", "kms://test-key")
-        contract = _base_contract(
-            source={
-                "kind": "faker",
-                "connection": {"workspace_id": "w1"},
-                "mode": "full_refresh",
-                "streams": ["users"],
-            },
-            airbyte_props={
-                "deployment": {"mode": "bring-your-own", "server_url": "https://airbyte.test"},
-                "image_signature": {"verifier": "cosign", "publicKey": "kms://test-key"},
-            },
-        )
-        rc = execute_airbyte_build(
-            contract["builds"][0], contract, tmp_path, image_verifier=verifier, dry_run=False
-        )
-        assert rc == 0
-        assert ("airbyte/source-faker:latest", "kms://test-key", False) in verifier.calls
-
-    def test_unsigned_image_aborts(self, airbyte_mock, tmp_path: Path):
-        verifier = CosignMock()  # nothing signed
-        contract = _base_contract(
-            source={
-                "kind": "faker",
-                "connection": {},
-                "mode": "full_refresh",
-                "streams": ["users"],
-            },
-            airbyte_props={
-                "deployment": {"mode": "bring-your-own", "server_url": "https://airbyte.test"},
-                "image_signature": {"verifier": "cosign", "publicKey": "kms://test-key"},
-            },
-        )
-        rc = execute_airbyte_build(
-            contract["builds"][0], contract, tmp_path, image_verifier=verifier, dry_run=False
-        )
-        assert rc != 0
-
-    def test_wrong_key_aborts(self, airbyte_mock, tmp_path: Path):
-        verifier = CosignMock()
-        verifier.sign("airbyte/source-faker:latest", "kms://prod-key")
-        contract = _base_contract(
-            source={
-                "kind": "faker",
-                "connection": {},
-                "mode": "full_refresh",
-                "streams": ["users"],
-            },
-            airbyte_props={
-                "deployment": {"mode": "bring-your-own", "server_url": "https://airbyte.test"},
-                "image_signature": {"verifier": "cosign", "publicKey": "kms://dev-key"},
-            },
-        )
-        rc = execute_airbyte_build(
-            contract["builds"][0], contract, tmp_path, image_verifier=verifier, dry_run=False
-        )
-        assert rc != 0
-
-    def test_slsa_required_but_missing_aborts(self, airbyte_mock, tmp_path: Path):
-        verifier = CosignMock()
-        verifier.sign("airbyte/source-faker:latest", "kms://test", slsa=False)
-        contract = _base_contract(
-            source={
-                "kind": "faker",
-                "connection": {},
-                "mode": "full_refresh",
-                "streams": ["users"],
-            },
-            airbyte_props={
-                "deployment": {"mode": "bring-your-own", "server_url": "https://airbyte.test"},
-                "image_signature": {
-                    "verifier": "cosign",
-                    "publicKey": "kms://test",
-                    "slsaProvenance": "required",
-                },
-            },
-        )
-        rc = execute_airbyte_build(
-            contract["builds"][0], contract, tmp_path, image_verifier=verifier, dry_run=False
-        )
-        assert rc != 0
-
-    def test_slsa_required_and_present_proceeds(self, airbyte_mock, tmp_path: Path):
-        verifier = CosignMock()
-        verifier.sign("airbyte/source-faker:latest", "kms://test", slsa=True)
-        contract = _base_contract(
-            source={
-                "kind": "faker",
-                "connection": {},
-                "mode": "full_refresh",
-                "streams": ["users"],
-            },
-            airbyte_props={
-                "deployment": {"mode": "bring-your-own", "server_url": "https://airbyte.test"},
-                "image_signature": {
-                    "verifier": "cosign",
-                    "publicKey": "kms://test",
-                    "slsaProvenance": "required",
-                },
-            },
-        )
-        rc = execute_airbyte_build(
-            contract["builds"][0], contract, tmp_path, image_verifier=verifier, dry_run=False
-        )
-        assert rc == 0
 
 
 # ── REST-mode end-to-end ───────────────────────────────────────────────

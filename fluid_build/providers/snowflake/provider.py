@@ -368,6 +368,7 @@ class SnowflakeProviderEnhanced(BaseProvider):
 
         from fluid_build.providers.common.codegen_utils import (
             detect_circular_dependencies,
+            shown,
             validate_contract_for_export,
         )
 
@@ -381,7 +382,9 @@ class SnowflakeProviderEnhanced(BaseProvider):
         tasks = contract["orchestration"]["tasks"]
         cycles = detect_circular_dependencies(tasks)
         if cycles:
-            raise ProviderError(f"Circular dependencies detected in tasks: {', '.join(cycles)}")
+            raise ProviderError(
+                f"Circular dependencies detected in tasks: {', '.join(map(shown, cycles))}"
+            )
 
         orchestration = contract.get("orchestration")
         if not orchestration:
@@ -395,6 +398,8 @@ class SnowflakeProviderEnhanced(BaseProvider):
 
         # Sanitize contract_id for safe use in filenames (prevent path traversal)
         import re
+
+        from fluid_build.schedulers._whose_file import refuse_the_place_of_another
 
         safe_id = re.sub(r"[^a-zA-Z0-9_\-.]", "_", contract_id)
 
@@ -443,6 +448,7 @@ class SnowflakeProviderEnhanced(BaseProvider):
                         "account": self.account,
                         "database": self.database,
                         "warehouse": self.warehouse,
+                        "env": kwargs.get("env"),
                     },
                 )
                 filename = f"{safe_id}_flow.py"
@@ -457,6 +463,7 @@ class SnowflakeProviderEnhanced(BaseProvider):
             os.makedirs(output_dir, exist_ok=True)
 
             # Write generated code to file
+            refuse_the_place_of_another(output_dir, {filename: code}, unknown_too=True)
             output_path = os.path.join(output_dir, filename)
             with open(output_path, "w", encoding="utf-8") as f:
                 f.write(code)

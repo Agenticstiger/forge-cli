@@ -169,7 +169,13 @@ class IacProviderPlugin(Protocol):
       existing data (``tofu show -json``), one line each; any line needs
       ``--allow-data-loss``, as a destroy does. It raises
       :class:`UnsupportedBindingError` for an update the provider cannot apply,
-      which stops the apply whatever the flags.
+      which stops the apply whatever the flags. A plugin whose new resources can
+      delete data sets ``plan_data_changes_on_add``: ``True`` to be called for a plan
+      that only adds too, or a callable of the contract that says whether that
+      contract's plans are read at all (a raise reads them).
+    * ``plan_changes_refused_now(plan)``: the changes ``plan_data_changes`` leaves out because
+      the cloud refuses them as it is now, one line each. They count for a saved plan, which is
+      applied later. Optional.
     * ``plan_policy_removals(plan, contract)``: the row access and masking policies the
       saved plan (``tofu show -json``) takes off a table that stays, which ``contract``
       does not declare, one line each naming the table and the policy as printed text;
@@ -177,9 +183,9 @@ class IacProviderPlugin(Protocol):
       (``cli/_apply_policy_removal.py``). A plugin without it plans as before.
     * ``plan_unbuilt_columns(plan, contract)``: ``(lines, protected)``, the columns
       ``contract`` declares that a table does not have and something the saved plan creates
-      reads, one line each naming the table, the column and what reads it, and the tables
-      that exist and that the plan puts a mask or a row filter back on. A line stops the apply,
-      whatever its flags, unless a table is protected by it or a build ran just before
+      or attaches reads, one line each naming the table, the column and what reads it, and the
+      tables that exist and that the plan puts a mask or a row filter back on. A line stops the
+      apply, whatever its flags, unless a table is protected by it or a build ran just before
       (``cli/_apply_new_columns.py``). A plugin without it plans as before.
     * ``explain_plan_failure(output, contract, state)``: an
       :class:`UnsupportedBindingError` naming the fix for a failed ``tofu``

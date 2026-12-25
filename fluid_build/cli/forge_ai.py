@@ -748,14 +748,17 @@ def _tidy(request: AuthoringRequest) -> None:
 def _save_draft(request: AuthoringRequest, contract_text: str) -> Path:
     """Keep a rejected answer next to the run's receipts, out of the workspace's way."""
     from fluid_build.cli._preview_panel import run_dir_for
+    from fluid_build.util import run_files
+    from fluid_build.util.own_files import OwnFileRefused
 
     root = _records_root(request, kept=False)
     draft = run_dir_for(root, request.run_id) / "contract.draft.yaml"
-    named = paths.workspace_override()
-    if named is not None:
-        named.mkdir(parents=True, exist_ok=True)
-    # The folders below the root are made as the write reaches them.
-    write_text(draft, contract_text, root=named)
+    try:
+        run_files.write(root, draft, contract_text)
+    except OwnFileRefused:  # a link at .fluid leads outside: the answer was paid for, so keep it
+        draft = request.contract_path.with_name(f"contract.draft-{request.run_id}.yaml")
+        draft.parent.mkdir(parents=True, exist_ok=True)
+        write_text(draft, contract_text)
     return draft
 
 
@@ -805,7 +808,9 @@ def _write_receipt(
 
     Written for a declined run too: its tokens were spent all the same.
     """
+    from fluid_build.cli._common import say_not_recorded
     from fluid_build.cli._preview_panel import PreviewPanel, capture_cost_snapshot
+    from fluid_build.util.own_files import OwnFileRefused
 
     try:
         cost = capture_cost_snapshot(
@@ -826,6 +831,13 @@ def _write_receipt(
                 request.contract_path.name, request.contract_path.read_text(encoding="utf-8")
             )
         panel.persist_artifacts()
+    except OwnFileRefused as refused:
+        say_not_recorded(
+            "The cost of this run, which fluid stats counts,",
+            refused,
+            "Remove the link, or set FLUID_WORKSPACE_ROOT to the folder whose .fluid should "
+            "hold the records.",
+        )
     except Exception:  # noqa: BLE001 - a receipt must never fail the run
         LOG.debug("forge_ai_receipt_failed", exc_info=True)
 
@@ -1028,12 +1040,14 @@ def _abandon(request: AuthoringRequest, original: Optional[bytes]) -> Optional[P
     """
     path = request.contract_path
     draft = None
-    if path.is_file():
-        current = path.read_bytes()
-        if original is None or current != original:
-            draft = _save_draft(request, current.decode("utf-8", errors="replace"))
-    _restore(path, original)
-    _tidy(request)
+    try:
+        if path.is_file():
+            current = path.read_bytes()
+            if original is None or current != original:
+                draft = _save_draft(request, current.decode("utf-8", errors="replace"))
+    finally:  # also when the draft cannot be kept: the original is only in memory
+        _restore(path, original)
+        _tidy(request)
     return draft
 
 

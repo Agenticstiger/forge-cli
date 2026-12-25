@@ -1413,6 +1413,20 @@ def _run_contract_rules(
         # --- dbt builds: column types the build's adapter has no mapping for ---
         _dbt_column_type_check(validation_result, contract)
 
+        # --- A bucket written as an address (s3://lake, lake/) ---------------
+        # plan, apply and generate iac refuse it too, a variable's value included.
+        from fluid_build.iac.bucket_names import bucket_addresses
+
+        for address in bucket_addresses(contract, fill_in=False):
+            _add_findings(
+                validation_result,
+                contract,
+                "contract_bucket_is_an_address",
+                [f"{address.problem}. {address.fix}."],
+                anchor="exposes",
+                fix=address.fix,
+            )
+
         # --- Iceberg prerequisite checks (anti-no-op gate) ------------------
         # The Snowflake and GCP IaC emitters are emit-when-derivable: an
         # Iceberg expose missing a required input yields no EXTERNAL VOLUME /

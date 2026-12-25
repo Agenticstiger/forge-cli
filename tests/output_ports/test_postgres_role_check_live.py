@@ -138,14 +138,14 @@ def test_the_driver_refuses_row_filters_as_a_privileged_login(server):
     middle = create("login_mid", grants=("pg_read_all_data",))
     driver = _driver(create("login_reader", grants=(middle,), login=True))
     with pytest.raises(RowFilterUnavailable, match="pg_read_all_data"):
-        driver._get_connection()
-    assert driver._connection is None
+        driver.execute(sql="SELECT 1")
+    assert driver._connections.open == 0
 
 
 def test_the_driver_serves_row_filters_as_a_plain_login(server):
     _, create = server
     driver = _driver(create("login_plain", login=True))
     try:
-        assert driver._get_connection() is not None
+        assert driver.execute(sql="SELECT 1").rows
     finally:
         driver.close()

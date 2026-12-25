@@ -98,6 +98,11 @@ def _redact_error_str(value: Any) -> str:
     return redact_secret_text(_redact_str(str(value)), short_values=False)
 
 
+def shown_error(value: Any) -> str:
+    """``value`` as the text of an error line: masked, and then its control characters spelled."""
+    return _show_controls(_redact_error_str(value))
+
+
 def literal_error_text(text: Any, style: str = "") -> RichText:
     """:func:`literal_text` for an exception message, suggestion or hint.
 

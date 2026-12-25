@@ -533,7 +533,11 @@ def _render_show(detail: Dict[str, Any], *, run_dir: Path) -> None:
 
 
 def _run_prune(args: argparse.Namespace, logger: logging.Logger) -> int:
+    from fluid_build.cli._common import check_run_records
+
     root = Path(getattr(args, "root", None) or paths.workspace_root()).resolve()
+    archived = "" if getattr(args, "delete", False) else ".archived"
+    check_run_records(root, folder=archived)  # before a run is moved or deleted
     older_than = getattr(args, "older_than", f"{DEFAULT_PRUNE_CUTOFF_DAYS}d")
     dry_run = bool(getattr(args, "dry_run", False))
     yes = bool(getattr(args, "yes", False))
@@ -592,12 +596,15 @@ def _run_prune(args: argparse.Namespace, logger: logging.Logger) -> int:
         if not _confirm_prune_prompt(len(candidates), archive=archive_mode):
             print("Aborted.")
             return 1
+        check_run_records(root, folder=archived)  # the question can stand for hours
 
     reclaimed = 0
     archived_root: Optional[Path] = None
     if archive_mode:
         archived_root = root / ".fluid" / "agents" / ".archived"
-        archived_root.mkdir(parents=True, exist_ok=True)
+        from fluid_build.util import run_files
+
+        run_files.make_folder(root, archived_root)
 
     # Try to delegate to the peer's CheckpointStore.discard for runs
     # written via the canonical layout — it already does the
@@ -655,10 +662,14 @@ def _archive_one(
     ``shutil.move`` when the saver isn't available — the result on
     disk is identical.
     """
+    from fluid_build.util.own_files import OwnFileRefused
+
     if saver is not None:
         try:
             saver.discard(run_dir.name)
             return
+        except OwnFileRefused:  # a link put there meanwhile: the plain move would follow it
+            raise
         except Exception as exc:  # noqa: BLE001
             LOG.debug("checkpoint_store_discard_failed_falling_back: %s", exc)
 
