@@ -170,8 +170,10 @@ def run(args, logger: logging.Logger) -> int:
         if args.verbose:
             info(logger, f"Exporting {args.engine} code...")
 
+        # The environment is part of a Prefect deployment's name.
+        made_for = {"env": args.env} if args.env and args.engine == "prefect" else {}
         output_path = provider.export(
-            contract=contract, engine=args.engine, output_dir=str(output_dir)
+            contract=contract, engine=args.engine, output_dir=str(output_dir), **made_for
         )
 
         # Success

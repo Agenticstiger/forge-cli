@@ -54,6 +54,10 @@ ignore_imports =
     # ImportError), only when a Spark run, a release publish or a release verify reads S3.
     fluid_build.util.s3 -> boto3
     fluid_build.build_runners.spark._desired -> boto3
+    # Glue partitions after a duckdb build (build_runners/duckdb/_glue_partitions.py): boto3 is
+    # imported inside a function (try/except ImportError), only when a build wrote partition
+    # folders of a Glue table to S3.
+    fluid_build.build_runners.duckdb._glue_partitions -> boto3
     # The question whose the default table bucket is (cli/_default_bucket.py, with its client in
     # cli/_live_client.py): boto3 is imported inside functions (try/except ImportError), only
     # when a contract has an AWS table that names no bucket.

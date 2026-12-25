@@ -258,6 +258,23 @@
         "additionalProperties": true
       }
     },
+    "compute": {
+      "description": "Present when a compute policy (fluid.compute.yaml) answers for a Snowflake build: the class, warehouse and statement timeout of each one in the environment.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["build", "class", "source", "environment", "warehouse"],
+        "properties": {
+          "build": { "type": "string" },
+          "class": { "type": "string" },
+          "source": { "enum": ["contract", "policy default"] },
+          "environment": { "type": "string" },
+          "warehouse": { "type": "string" },
+          "statementTimeoutSeconds": { "type": ["integer", "null"] }
+        },
+        "additionalProperties": true
+      }
+    },
     "unattributed": {
       "description": "Present only when the contract has no id: no resource carries a key, and each billable line says why.",
       "type": "string"

@@ -22,7 +22,7 @@ actually goes rather than to what the binding says:
   provider can be built), and every action the native planner produced
   (``GcpProvider.plan``). That is where a region the provider filled in by
   default (the planner's ``US`` dataset default, the provider region a
-  Cloud Scheduler job or a staging bucket inherits, ``--region``'s
+  Cloud Scheduler job inherits, ``--region``'s
   ``europe-west3`` or the SDK's ``us-central1``) meets ``allowedRegions``.
 
 Error-severity findings raise :class:`~fluid_build._errors.SovereigntyViolationError`

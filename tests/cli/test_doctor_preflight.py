@@ -945,8 +945,8 @@ def test_a_secret_reference_warning_needs_live_proof(monkeypatch):
 
     real = v._run_contract_rules
 
-    def rules(contract, version, result, args, logger, locate=None):
-        real(contract, version, result, args, logger, locate=locate)
+    def rules(contract, version, result, args, logger, **kwargs):
+        real(contract, version, result, args, logger, **kwargs)
         result.add_warning(
             "exposes[orders]: no resolver for azure-kv:// is installed",
             event="contract_secret_ref",

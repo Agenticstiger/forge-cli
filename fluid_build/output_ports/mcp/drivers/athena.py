@@ -272,8 +272,12 @@ class AthenaDriver(EngineDriver):
         )
 
     def _get_client(self):
-        if self._client is not None:
+        with self._opening:
+            if self._client is None:
+                self._client = self._connect()
             return self._client
+
+    def _connect(self):
         try:
             import boto3  # type: ignore[import-not-found]
         except ImportError as exc:  # pragma: no cover - optional dep
@@ -283,5 +287,4 @@ class AthenaDriver(EngineDriver):
             ) from exc
         client_kwargs: Dict[str, Any] = {"region_name": self._region}
         client_kwargs.update(dict(self.connection_options or {}))
-        self._client = boto3.client("athena", **client_kwargs)
-        return self._client
+        return boto3.client("athena", **client_kwargs)

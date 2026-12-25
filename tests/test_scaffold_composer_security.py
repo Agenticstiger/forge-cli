@@ -31,10 +31,10 @@ from fluid_build.cli.scaffold_composer import (
     DAG_TMPL,
     _build_pipeline_bash_commands,
     _validate_contract_path,
-    _validate_cron,
     run,
 )
 from fluid_build.providers.common.codegen_utils import py_str_literal
+from fluid_build.schedulers._schedule_rule import readable_cron
 
 LOG = logging.getLogger("test.scaffold_composer")
 
@@ -63,15 +63,9 @@ def _run(tmp_path, contract_path, out_dir):
 
 
 class TestCronValidation:
-    @pytest.mark.parametrize(
-        "good",
-        ["0 2 * * *", "*/5 * * * *", "0 0 1,15 * 1-5", "0 0 1 1 0 *"],  # 5- and 6-field
-    )
+    @pytest.mark.parametrize("good", ["0 2 * * *", "*/5 * * * *", "0 0 1,15 * 1-5"])
     def test_valid_cron_passthrough(self, good):
-        assert _validate_cron(good) == good
-
-    def test_default_when_none(self):
-        assert _validate_cron(None) == "0 2 * * *"
+        assert readable_cron(good, "schedule") == good
 
     @pytest.mark.parametrize(
         "evil",
@@ -87,7 +81,7 @@ class TestCronValidation:
     )
     def test_malicious_cron_rejected(self, evil):
         with pytest.raises(ValueError):
-            _validate_cron(evil)
+            readable_cron(evil, "schedule")
 
 
 # ─────────────────────── end-to-end run() guards ───────────────────────

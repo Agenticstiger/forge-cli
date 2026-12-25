@@ -148,7 +148,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from fluid_build.cli._verify_freshness import (
     SnapshotReading,
@@ -162,6 +162,7 @@ from fluid_build.cli._verify_freshness import (
     snapshot_sql,
 )
 from fluid_build.cli._verify_freshness import severity_problem as freshness_problem
+from fluid_build.util.excerpt import excerpt
 
 LOG = logging.getLogger("fluid.cli.verify.athena")
 
@@ -1130,7 +1131,9 @@ def _registration_hint(table_id: str) -> str:
     """Why a partitioned table Athena does not project counts nothing yet."""
     return (
         "; the table is partitioned without Athena partition projection, so Athena reads "
-        f"only registered partitions: run MSCK REPAIR TABLE {table_id}"
+        "only registered partitions, which a duckdb build registers (see "
+        "facets.partition_registration in its run record): run the build again, or run "
+        f"MSCK REPAIR TABLE {table_id}"
     )
 
 
@@ -1531,11 +1534,8 @@ def _error(message: str, *, target: str, exists: Optional[bool], **extra: Any) -
     return result
 
 
-def _partition_layout(
-    expose_id: str, expose: Mapping[str, Any], contract: Mapping[str, Any]
-) -> Tuple[bool, bool]:
-    """``(partitioned, unregistered)`` for the expose's Glue table: whether it has
-    partition keys, and whether Athena then reads only registered partitions."""
+def _layout_of(expose_id: str, expose: Mapping[str, Any], contract: Mapping[str, Any]) -> Any:
+    """The expose's ``GlueLayout``, or None where ``fluid validate`` refuses it."""
     from fluid_build.iac.base import UnsupportedBindingError
     from fluid_build.iac.providers.aws_layout import glue_layout
 
@@ -1543,10 +1543,200 @@ def _partition_layout(
     index = next((i for i, e in enumerate(exposes) if e.get("exposeId") == expose_id), 0)
     binding = expose.get("binding")
     try:
-        layout = glue_layout(expose, index, binding if isinstance(binding, Mapping) else {})
+        return glue_layout(expose, index, binding if isinstance(binding, Mapping) else {})
     except UnsupportedBindingError:
+        return None
+
+
+def _partition_layout(
+    expose_id: str, expose: Mapping[str, Any], contract: Mapping[str, Any]
+) -> Tuple[bool, bool]:
+    """``(partitioned, unregistered)`` for the expose's Glue table: whether it has
+    partition keys, and whether Athena then reads only registered partitions."""
+    layout = _layout_of(expose_id, expose, contract)
+    if layout is None:
         return False, False
     return bool(layout.keys), bool(layout.keys) and not layout.projection
+
+
+def _masked_names(
+    expose: Mapping[str, Any], contract: Mapping[str, Any], names: Tuple[str, ...]
+) -> Set[str]:
+    """The keys of ``names`` whose values are not shown: masked ones. All of them where the
+    contract distorts any column (a distortion can change columns no rule names) or its
+    rules cannot be read."""
+    from fluid_build.build_runners._masking import masking_rules
+
+    try:
+        for other in contract.get("exposes") or []:
+            if any(r.distorting for r in masking_rules(other, allow_unsupported=True)):
+                return set(names)
+        ruled = {r.column.lower() for r in masking_rules(expose, allow_unsupported=True)}
+    except Exception:  # noqa: BLE001 - unreadable rules hide every value
+        return set(names)
+    return {name for name in names if name.lower() in ruled}
+
+
+def _partition_folder_dimensions(*args: Any) -> Dict[str, Any]:
+    """:func:`_partition_folders` as the dimensions to add: none where it does not apply."""
+    found = _partition_folders(*args)
+    return {} if found is None else {"partition_folders": found}
+
+
+def _listed_folders(
+    layout: Any,
+    location: str,
+    expected_location: str,
+    factory: ClientFactory,
+    region: str,
+) -> Tuple[str, List[str], int]:
+    """``(why not listed, skipped folders, ignored count)`` of a projected table's location.
+
+    Only the binding's own location is listed, and only where the operator's allow list
+    lets it be."""
+    from fluid_build.build_runners.duckdb import _glue_partitions
+    from fluid_build.providers._object_store_policy import (
+        ALLOWLIST_ENV,
+        check_object_store_location,
+    )
+    from fluid_build.providers._s3_credentials import _botocore_quiet
+
+    if location != _normalize_s3(expected_location):
+        return "the table reads another location than the binding writes", [], 0
+    try:
+        check_object_store_location(location)
+    except Exception as exc:  # noqa: BLE001 - a refusal, whatever its class
+        return f"{ALLOWLIST_ENV} does not allow the location ({type(exc).__name__})", [], 0
+    try:
+        with _botocore_quiet():
+            _found, skipped, ignored = _glue_partitions.list_partition_folders(
+                factory("s3", region),
+                location,
+                layout.names,
+                _glue_partitions.projected_accepts(layout.projection),
+            )
+    except _glue_partitions.TooManyFolders:
+        return f"more than {_glue_partitions.MAX_LIST_CALLS:,} list calls are needed", [], 0
+    except Exception as exc:  # noqa: BLE001 - the code only: the message names accounts
+        code = _glue_partitions.error_code(exc)
+        return f"listing them failed (AWS error code {code}; it needs s3:ListBucket)", [], 0
+    return "", skipped, ignored
+
+
+def _skipped_problems(
+    expose_id: str,
+    expose: Mapping[str, Any],
+    contract: Mapping[str, Any],
+    layout: Any,
+    location: str,
+    skipped: List[str],
+    applied: bool,
+) -> Tuple[List[str], List[str]]:
+    """``(problems, fixes)`` for the folders Athena does not read."""
+    from fluid_build.build_runners.duckdb import _glue_partitions
+
+    problems: List[str] = []
+    fixes: List[str] = []
+    kinds: Dict[str, List[Tuple[str, str]]] = {"value": [], "empty": [], "spelling": []}
+    for folder in skipped:
+        key, why, _value = _glue_partitions.skipped_folder(folder, layout.names)
+        kinds[why].append((key, folder))
+    outside = [folder for _key, folder in kinds["value"]]
+    if outside:
+        masked = _masked_names(expose, contract, layout.names)
+        shown = [
+            excerpt(folder)
+            for folder in outside
+            if not any(part.partition("=")[0] in masked for part in folder.split("/"))
+        ][:5]
+        names = f": {', '.join(shown)}" if shown else " (names not shown: a masked column)"
+        what = (
+            "the declared projection, so Athena never reads their rows"
+            if applied
+            else "the projection the contract declares"
+        )
+        problems.append(
+            f"{len(outside)} partition folder(s) under {location}/ hold a key outside "
+            f"{what}{names}"
+        )
+        fixes.extend(
+            _glue_partitions.way_out(expose_id, key, layout.projection)
+            for key in sorted({key for key, _folder in kinds["value"]})
+        )
+    unreadable = [
+        f"{len(kinds[why])} {words}"
+        for why, words in (
+            ("empty", "with an empty value"),
+            ("spelling", "in another spelling of the key name"),
+        )
+        if kinds[why]
+    ]
+    if unreadable:
+        problems.append(f"Athena cannot read folder(s) under {location}/: {', '.join(unreadable)}")
+        fixes.append("Remove those folders, or rewrite their rows under <key>=<value>/.")
+    return problems, fixes
+
+
+def _partition_folders(
+    expose_id: str,
+    expose: Mapping[str, Any],
+    contract: Mapping[str, Any],
+    glue_table: Mapping[str, Any],
+    factory: ClientFactory,
+    region: str,
+    expected_location: str,
+) -> Optional[Dict[str, Any]]:
+    """What Athena's projection does not read of a Hive table: folders under its location
+    outside the contract's projection, a projection the live table does not have yet, and
+    projection parameters on a table with no partition keys. ``warn`` at most, never a
+    failure; None where none of it applies."""
+    parameters = glue_table.get("Parameters") or {}
+    named = sorted(str(n) for n in parameters if str(n).startswith("projection."))
+    problems: List[str] = []
+    fixes: List[str] = []
+    if named and not glue_table.get("PartitionKeys"):
+        problems.append(
+            "the table has no partition keys, so Athena cannot use its projection parameters "
+            f"{excerpt(', '.join(named))}"
+        )
+        fixes.append(
+            "Apply the contract so the table gets its partition keys, or remove those "
+            "table parameters."
+        )
+    layout = _layout_of(expose_id, expose, contract)
+    if layout is None or not layout.projection:
+        if not problems:
+            return None
+        return {"status": "warn", "message": "; ".join(problems), "warnings": fixes}
+    applied = str(parameters.get("projection.enabled") or "").strip().lower() == "true"
+    location = _normalize_s3((glue_table.get("StorageDescriptor") or {}).get("Location"))
+    unlisted, skipped, ignored = _listed_folders(
+        layout, location, expected_location, factory, region
+    )
+    found, found_fixes = _skipped_problems(
+        expose_id, expose, contract, layout, location, skipped, applied
+    )
+    problems += found
+    fixes += found_fixes
+    if not applied:
+        problems.append(
+            "the live table has no partition projection (projection.enabled is not true): "
+            "fluid apply has not brought it there yet"
+        )
+        fixes.append("Run fluid apply.")
+    notes = [f"the partition folders were not checked: {unlisted}"] if unlisted else []
+    if ignored:
+        notes.append(f"{ignored} folder(s) are not <key>=<value>/ and were not checked")
+    if problems:
+        return {"status": "warn", "message": "; ".join(problems + notes), "warnings": fixes}
+    if unlisted:
+        return {"status": "skip", "message": notes[0]}
+    message = "every partition folder is inside the declared projection"
+    if ignored:
+        message = "; ".join(
+            ["the partition folders recognised are inside the declared projection", *notes]
+        )
+    return {"status": "pass", "message": message}
 
 
 def _freshness(
@@ -1771,6 +1961,12 @@ def verify_athena_expose(
         count, landed, info, table_id, reference_only=reference_only, unregistered=unregistered
     )
     dimensions["row_count"] = row_count
+    if not iceberg:  # an Iceberg table's partitions are its own metadata's
+        dimensions.update(
+            _partition_folder_dimensions(
+                expose_id, expose, contract, glue_table, factory, region, expected_location
+            )
+        )
     masking = finish_masking(masking_values)
     if masking is not None:
         dimensions["masking"] = masking

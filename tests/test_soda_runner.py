@@ -145,6 +145,28 @@ def test_soda_emit_junit_xml(tmp_path):
     assert failed_tc.find("failure") is not None
 
 
+def test_soda_emit_junit_is_xml_whatever_soda_says(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    from fluid_build.build_runners.soda.runner import SodaResult
+    from fluid_build.cli.test import _emit_soda_junit
+
+    result = SodaResult(
+        return_code=1,
+        raw_stdout="",
+        raw_stderr="\x1b[31mno such table\x1b[0m",
+        checks_passed=0,
+        checks_failed=1,
+        checks_warned=0,
+        failed_check_names=["beds \x00"],
+    )
+    out_path = tmp_path / "soda.xml"
+    _emit_soda_junit(result, "garden", str(out_path))
+    [case] = ET.parse(str(out_path)).getroot().findall("testcase")
+    assert case.get("name") == "beds \\x00"
+    assert case.find("failure").text == "\\x1b[31mno such table\\x1b[0m"
+
+
 def test_soda_emit_junit_redacts_stderr(tmp_path):
     """Stderr embedded in failure body must go through the secret redactor."""
     from xml.etree import ElementTree as ET

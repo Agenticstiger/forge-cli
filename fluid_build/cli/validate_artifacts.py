@@ -164,7 +164,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     elif not quiet:
         icon = "✅" if report.status == "pass" else "❌"
         cprint(f"{icon} Artifacts {report.status}: {artifacts_dir}")
-        cprint(f"   digest: {report.bundle_digest}")
+        cprint_literal(f"   digest: {report.bundle_digest}")
         s = report.summary
         cprint(
             f"   issues: {s['total']} total "

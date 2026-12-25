@@ -205,7 +205,7 @@ def _option_problems(value: Any, where: str, depth: int = 0) -> List[str]:
             if not isinstance(key, str) or not _OPTION_KEY.match(key):
                 out.append(f"{where} has a key that is not a plain name {NOT_SHOWN}")
                 continue
-            if secret_option_key(key):
+            if secret_option_key(key) and not isinstance(item, bool):  # ``on_pass: true``
                 out.append(
                     f"{where}.{key} is named like a secret; a kind's secret belongs in the "
                     f"Airflow connection the route names, never in the DAG {NOT_SHOWN}"
@@ -219,6 +219,8 @@ def _option_problems(value: Any, where: str, depth: int = 0) -> List[str]:
 #: A key is read as words: a ``_``, ``-``, ``.``, a change of case (``signingKey``) or a digit
 #: after a letter (``password2``) ends one.
 _KEY_WORDS = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Za-z])(?=[0-9])")
+#: Where a name goes on after an abbreviation: ``DBPass``.
+_AFTER_CAPITALS = re.compile(r"(?<=[A-Z])(?=[A-Z][a-z])")
 #: Names of a credential that the redactor's parts do not spell as one word.
 _SECRET_WORDS = frozenset(
     {"credentials", "secrets", "passwords", "passphrases", "oauth", "secretkey", "accesskey"}
@@ -236,18 +238,29 @@ def secret_option_key(key: str) -> bool:
     words: its parts (``api_key``, ``password``, ``routing_key``, ``token``, ``signingKey``, ...)
     in any case and spelling (``apiKey``, ``routing-key``), and the names that are a credential's
     only as the whole key (``key``, ``pwd``, ``sig``), and a word that starts with one
-    (``tokenvalue``, ``password2``). A word that only holds a part is not one (``author``,
-    ``tokenizer``, ``max_tokens``), so a harmless option is not refused."""
+    (``tokenvalue``, ``password2``), and one whose last word is ``pass``, ``pat``, ``pw``,
+    ``pwd`` or ``salt`` (``db_pass``, ``githubPat``). A word that only holds a part is not one
+    (``author``, ``tokenizer``, ``max_tokens``, ``pass_rate``), so a harmless option is not refused.
+    """
     from fluid_build.observability.secret_redactor import (
         _SENSITIVE_KEY_NAMES,
         _SENSITIVE_KEY_PARTS,
-        ORDINARY_WORDS,
     )
 
     if re.sub(r"[^a-z0-9]", "", key.lower()) in _SENSITIVE_KEY_NAMES:
         return True
     known = {re.sub(r"[^a-z0-9]", "", part) for part in _SENSITIVE_KEY_PARTS} | _SECRET_WORDS
+    # Both readings of ``DBPass``, and either may tell: ``APIKeys`` is one word in the first.
+    return any(_words_tell(name, known) for name in (key, _AFTER_CAPITALS.sub("_", key)))
+
+
+def _words_tell(key: str, known: Set[str]) -> bool:
+    from fluid_build.observability.secret_redactor import _SENSITIVE_KEY_WORDS, ORDINARY_WORDS
+
     words = [word.lower() for word in _KEY_WORDS.split(key) if word]
+    named = [word for word in words if not word.isdigit()]
+    if named and named[-1] in _SENSITIVE_KEY_WORDS | {"pwd"}:
+        return True
     for start in range(len(words)):
         joined = ""
         for word in words[

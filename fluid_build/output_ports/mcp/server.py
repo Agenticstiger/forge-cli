@@ -34,6 +34,7 @@ import functools
 import json
 import logging
 import os
+import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -157,6 +158,7 @@ from ._circuit import (  # noqa: E402,F401
     DEFAULT_CIRCUIT_COOLDOWN_SECONDS,
     DEFAULT_CIRCUIT_THRESHOLD,
     DEFAULT_CIRCUIT_WINDOW_SECONDS,
+    EngineBusy,
     _CircuitBreaker,
     is_engine_failure,
 )
@@ -264,25 +266,30 @@ class SessionState:
     # calendar-day, so the gate doesn't reset at midnight in a
     # different timezone than the operator expected).
     _DAILY_WINDOW_SECONDS: int = 86400
+    # Held while the driver is built: the first calls run in threads of their
+    # own, and each would build one.
+    _building_driver: Any = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def get_driver(self) -> EngineDriver:
         """Lazy driver build — defers cloud SDK loads until the first
         actual data tool fires, so ``describe`` / ``get_policy``
         keep working when credentials are missing."""
-        if self.driver is None:
-            self.driver = build_driver(
-                expose=self.expose,
-                contract=self.contract,
-                logger=self.logger,
-                # The ``--readable-paths`` allowlist lives on the policy and
-                # MUST reach the driver: the file-backed drivers gate
-                # ``binding.location.path`` / ``attach`` / ``dbFile`` against
-                # it. Omitting it here left the sandbox unarmed — a served
-                # contract could point ``path`` at any host file and the
-                # ``sample`` / ``query`` tools returned its contents.
-                readable_paths=self.policy.readable_paths,
-            )
-        return self.driver
+        with self._building_driver:
+            if self.driver is None:
+                self.driver = build_driver(
+                    expose=self.expose,
+                    contract=self.contract,
+                    logger=self.logger,
+                    # The ``--readable-paths`` allowlist lives on the policy and
+                    # MUST reach the driver: the file-backed drivers gate
+                    # ``binding.location.path`` / ``attach`` / ``dbFile`` against
+                    # it. Omitting it here left the sandbox unarmed — a served
+                    # contract could point ``path`` at any host file and the
+                    # ``sample`` / ``query`` tools returned its contents.
+                    readable_paths=self.policy.readable_paths,
+                )
+                self.driver.statement_timeout_seconds = self.query_timeout_seconds
+            return self.driver
 
     def close_driver(self) -> None:
         """Call the driver's close() method (now a first-class part
@@ -1198,7 +1205,9 @@ class OutputPortMcpServer:
                     "output_port_circuit_tripped: cooling down for %.1fs",
                     self.state._circuit.cooldown_seconds,
                 )
-            is_validation_error = isinstance(exc, QueryValidationError)
+            # The same for a busy engine: the message names nothing, and
+            # says to try again.
+            message_is_the_callers = isinstance(exc, (QueryValidationError, EngineBusy))
             full_message = _annotate_engine_error(exc, expose=self.state.expose)
             self.state.logger.warning(
                 "output_port_tool_error",
@@ -1238,7 +1247,7 @@ class OutputPortMcpServer:
                     "tool": name,
                     "message": (
                         str(exc)
-                        if is_validation_error
+                        if message_is_the_callers
                         else (
                             f"Tool {name!r} failed; see server audit trail for the "
                             "full annotated error."

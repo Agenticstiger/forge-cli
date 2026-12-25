@@ -115,6 +115,31 @@ def test_junit_golden_testcase_names_order_and_failure_counts(tmp_path):
     assert rule_fail.get("type") == "DataQualityFailure[error]"
 
 
+HOSTILE = "a\x1b[2Jb\x00 [/] :warning: \ud800 \ufffe"
+SPELLED = "a\\x1b[2Jb\\x00 [/] :warning: U+D800 U+FFFE"
+
+
+@pytest.mark.parametrize("to_file", [True, False])
+def test_junit_is_xml_whatever_a_contract_says(tmp_path, capsys, to_file):
+    report = make_report()
+    report.contract_id = HOSTILE
+    check = rule_check("e1.u1", False, rule_type="uniqueness")
+    check.name, check.message = HOSTILE, f"first {HOSTILE}\nsecond"
+    report.record_check(check)
+    report.add_issue("error", "missing_field", HOSTILE, "fields.b", expected=HOSTILE)
+    report.add_issue("warning", "overlay", HOSTILE, "x")
+    out = tmp_path / "j.xml"
+    fluid_test._output_junit(report, str(out) if to_file else None)
+    written = out.read_text(encoding="utf-8") if to_file else capsys.readouterr().out
+    assert not [c for c in written if c not in "\n\t" and not c.isprintable()]
+    suite = ET.fromstring(written.encode())
+    assert suite.get("name") == f"fluid-test:{SPELLED}"
+    case = suite.find("testcase")
+    assert case.get("name") == SPELLED
+    assert case.find("failure").get("message") == f"first {SPELLED}\nsecond"
+    assert case.find("failure").text.startswith(f"[ERROR] first {SPELLED}\nsecond")
+
+
 def test_junit_without_rule_checks_keeps_quality_rollup_case(tmp_path):
     report = make_report()
     out = tmp_path / "j.xml"

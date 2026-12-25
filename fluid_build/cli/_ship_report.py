@@ -18,6 +18,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Collection, Dict, List, Optional
 
+from fluid_build.util.xml_text import xml_text
+
 from ._ci_output import oneline
 from ._logging import warn
 
@@ -140,19 +142,12 @@ def build_report(
     }
 
 
-def _xml_char(char: str) -> str:
-    code = ord(char)
-    if 0xD800 <= code <= 0xDFFF or code in (0xFFFE, 0xFFFF):
-        return "U+%04X" % code
-    return char
-
-
 def _xml_safe(text: str) -> str:
     """``text`` as XML 1.0 takes it. Control characters are spelled as escapes,
     as ship's log lines spell them (:func:`oneline`); what XML refuses even as a
     character reference, a lone surrogate (what a non-UTF-8 byte of an argument
     decodes to) or U+FFFE / U+FFFF, is spelled as its code point."""
-    return "".join(_xml_char(c) for c in oneline(text))
+    return xml_text(oneline(text))
 
 
 def junit_xml(records: List[StageRecord]) -> bytes:

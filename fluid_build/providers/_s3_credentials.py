@@ -119,22 +119,26 @@ def _warn_botocore_missing() -> None:
 
 _quiet_lock = threading.Lock()
 _quiet_depth = 0
-_quiet_saved = logging.NOTSET
+_quiet_saved: Dict[str, int] = {}
+#: The libraries whose debug lines carry an AWS answer or a request's path.
+_QUIET_LOGGERS = ("botocore", "urllib3")
 
 
 @contextlib.contextmanager
 def _botocore_quiet() -> Iterator[None]:
-    """Hold botocore's own log lines back: its debug output carries STS and SSO answers.
+    """Hold botocore's and urllib3's own log lines back: their debug output carries STS and
+    SSO answers, and the paths of requests.
 
-    Threads may resolve at once: the level is saved by the first to enter and restored by the
+    Threads may resolve at once: the levels are saved by the first to enter and restored by the
     last to leave.
     """
-    global _quiet_depth, _quiet_saved
-    logger = logging.getLogger("botocore")
+    global _quiet_depth
+    loggers = [logging.getLogger(name) for name in _QUIET_LOGGERS]
     with _quiet_lock:
         if _quiet_depth == 0:
-            _quiet_saved = logger.level
-            logger.setLevel(logging.WARNING)
+            for logger in loggers:
+                _quiet_saved[logger.name] = logger.level
+                logger.setLevel(logging.WARNING)
         _quiet_depth += 1
     try:
         yield
@@ -142,7 +146,8 @@ def _botocore_quiet() -> Iterator[None]:
         with _quiet_lock:
             _quiet_depth -= 1
             if _quiet_depth == 0:
-                logger.setLevel(_quiet_saved)
+                for logger in loggers:
+                    logger.setLevel(_quiet_saved[logger.name])
 
 
 def _from_botocore() -> Tuple[Optional[Tuple[str, str, Optional[str]]], Optional[str]]:

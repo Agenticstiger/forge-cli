@@ -44,9 +44,9 @@ def main(path: str) -> None:
 
     found = list(vars(module).values())
     (job,) = [v for v in found if isinstance(v, dagster.JobDefinition)]
-    (schedule,) = [v for v in found if isinstance(v, dagster.ScheduleDefinition)]
+    schedules = [v for v in found if isinstance(v, dagster.ScheduleDefinition)]
     # What `dagster dev` does with the file: every resource key an op asks for has to be there.
-    dagster.Definitions.validate_loadable(dagster.Definitions(jobs=[job], schedules=[schedule]))
+    dagster.Definitions.validate_loadable(dagster.Definitions(jobs=[job], schedules=schedules))
     structure = job.graph.dependency_structure
     edges = {
         node.name: sorted(
@@ -62,11 +62,10 @@ def main(path: str) -> None:
         "dagster": dagster.__version__,
         "job": job.name,
         "edges": edges,
-        "schedule": {
-            "job": schedule.job.name,
-            "cron": schedule.cron_schedule,
-            "timezone": schedule.execution_timezone,
-        },
+        "schedules": [
+            {"job": s.job.name, "cron": s.cron_schedule, "timezone": s.execution_timezone}
+            for s in schedules
+        ],
     }
     print(json.dumps(built))
 

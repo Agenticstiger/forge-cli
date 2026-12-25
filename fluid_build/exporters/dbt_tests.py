@@ -119,6 +119,9 @@ class DbtTests:
     #: Whether it calls ``fluid_unique_combination`` (a uniqueness rule over several columns),
     #: the forge-owned test whose macro the project must carry.
     uses_unique_combination: bool = False
+    #: The primary keys of several columns that have no test here, as ``<model>: a, b``:
+    #: written with ``key_combinations=False``.
+    untested_keys: List[str] = field(default_factory=list)
 
 
 def render_dbt_tests(
@@ -127,7 +130,8 @@ def render_dbt_tests(
     tests_key: str | None = None,
     capabilities: DbtCapabilities | None = None,
 ) -> str:
-    """:func:`render_project_tests`'s schema.yml text."""
+    """:func:`render_project_tests`'s schema.yml text alone. The macros its tests need are not in
+    it: ask :func:`render_project_tests` which ones the project must carry."""
     return render_project_tests(contract, tests_key=tests_key, capabilities=capabilities).yaml
 
 
@@ -136,6 +140,7 @@ def render_project_tests(
     *,
     tests_key: str | None = None,
     capabilities: DbtCapabilities | None = None,
+    key_combinations: bool = True,
 ) -> DbtTests:
     """Render a parsed FLUID contract as a dbt schema.yml string.
 
@@ -155,11 +160,14 @@ def render_project_tests(
         What the dbt engine that reads the file understands, resolved by the
         caller (``engines/dbt/_capabilities.py``). ``None`` writes a test's
         inputs flat, the one form dbt-core below 1.10.8 reads.
+    key_combinations:
+        Whether a primary key of several columns gets its test, that no combination repeats. It
+        needs a macro in the project. ``False`` leaves the test out and names the key.
 
     Returns
     -------
-    str
-        UTF-8 YAML text ready to write to disk.
+    DbtTests
+        UTF-8 YAML text ready to write to disk, and what the project must carry for it.
     """
     resolved_tests_key = normalize_tests_key(tests_key)
     try:
@@ -177,10 +185,15 @@ def render_project_tests(
     refuse_builds_text(contract)
 
     models: list[dict[str, Any]] = []
+    untested_keys: list[str] = []
     for expose in contract.get("exposes") or []:
         if not isinstance(expose, Mapping):
             continue
-        model_block = _expose_to_model(expose, tests_key=resolved_tests_key)
+        model_block = _expose_to_model(
+            expose,
+            tests_key=resolved_tests_key,
+            untested_keys=None if key_combinations else untested_keys,
+        )
         if model_block is not None:
             models.append(model_block)
 
@@ -210,7 +223,7 @@ def render_project_tests(
         for test in model.get(resolved_tests_key) or []
         if isinstance(test, Mapping)
     )
-    return DbtTests(text, any(rule_tests.values()), skipped, combo)
+    return DbtTests(text, any(rule_tests.values()), skipped, combo, untested_keys)
 
 
 def _nest_arguments(
@@ -244,15 +257,26 @@ def _rule_tests(contract: Mapping[str, Any]) -> tuple[dict[str, list[Any]], list
 
 
 def _expose_to_model(
-    expose: Mapping[str, Any], *, tests_key: str = TESTS_KEY_LEGACY
+    expose: Mapping[str, Any],
+    *,
+    tests_key: str = TESTS_KEY_LEGACY,
+    untested_keys: list[str] | None = None,
 ) -> dict[str, Any] | None:
-    """Convert one ``exposes[i]`` entry to a dbt model dict."""
+    """Convert one ``exposes[i]`` entry to a dbt model dict. The test of a primary key of several
+    columns is written, or with ``untested_keys`` added to that list instead."""
     name = _model_name(expose)
     if not name:
         return None
 
     rules = _dq_rules(expose)
     tests_by_column, model_tests = _group_rules(rules, _schema_cols(expose))
+
+    key = _tm.primary_key_columns(_schema_cols(expose))
+    key_tests = _tm.primary_key_tests(key, model_tests)
+    if untested_keys is None:
+        model_tests = [*model_tests, *key_tests]
+    elif key_tests:
+        untested_keys.append(f"{name}: {', '.join(key)}")
 
     columns = _columns_with_tests(expose, tests_by_column, tests_key=tests_key)
     description = expose.get("description") or expose.get("title") or ""
@@ -364,7 +388,8 @@ def _columns_with_tests(
        a declared key (``unique`` / ``primaryKey`` / ``pk`` / ``identifier``) →
        ``unique``, ``enum`` / ``acceptedValues`` → ``accepted_values``, and
        ``minimum`` / ``maximum`` →
-       ``dbt_expectations.expect_column_values_to_be_between``.
+       ``dbt_expectations.expect_column_values_to_be_between``. A column of a primary key of
+       several columns gets no ``unique`` for it: its values may repeat.
 
     Without (2) a contract that expressed its quality intent inline on the
     schema (the common case) produced a dbt model with column names but **zero
@@ -379,6 +404,7 @@ def _columns_with_tests(
         if isinstance(schema, Sequence) and not isinstance(schema, (str, bytes)):
             cols_in = schema
 
+    key = _tm.primary_key_columns(cols_in)
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for col in cols_in:
@@ -394,7 +420,10 @@ def _columns_with_tests(
             col_block["description"] = desc
         col_tests = _exempt_placeholders(
             col,
-            _tm.merge_tests(list(tests_by_column.get(name) or []), _tm.constraint_tests(col)),
+            _tm.merge_tests(
+                list(tests_by_column.get(name) or []),
+                _tm.constraint_tests(col, key_part=len(key) > 1 and name in key),
+            ),
         )
         if col_tests:
             col_block[tests_key] = col_tests

@@ -13,17 +13,17 @@ and ``escape_for_docstring`` from ``fluid_build.providers.common.codegen_utils``
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from fluid_build.providers.common.codegen_utils import (
     detect_circular_dependencies,
+    shown,
     task_identifier,
     task_upstream_ids,
     unique_task_identifiers,
 )
-
-if TYPE_CHECKING:
-    from fluid_build.schedulers.base import ProviderActionsOnly, ScheduleIntent
+from fluid_build.schedulers._schedule_rule import read_schedule, say_when_nobody_wrote_it
+from fluid_build.schedulers.base import ProviderActionsOnly, ScheduleIntent
 
 logger = logging.getLogger(__name__)
 
@@ -43,22 +43,13 @@ def need(rule: ProviderActionsOnly, config: Dict[str, Any], key: str, where: str
     return str(value)
 
 
-def written_schedule(section: Dict[str, Any]) -> Any:
-    """``orchestration.schedule``, or the one of its ``dagConfig``."""
-    config = section.get("dagConfig")
-    nested = config.get("schedule") if isinstance(config, dict) else None
-    return section.get("schedule") or nested
-
-
 def intended_section(contract: Dict[str, Any], intent: Optional[ScheduleIntent]) -> Dict[str, Any]:
-    """The orchestration section with what ``intent`` names put over it, and a schedule: null and
-    empty are "not set", as the other engines read them."""
+    """The orchestration section with what ``intent`` names put over it."""
     section = dict(contract.get("orchestration") or {})
     if intent:
         section["schedule"] = intent.schedule or section.get("schedule")
         section["timezone"] = intent.timezone or section.get("timezone")
         section["tasks"] = intent.tasks or section.get("tasks")
-    section["schedule"] = str(written_schedule(section) or "0 2 * * *")
     return section
 
 
@@ -70,9 +61,6 @@ def checked_contract(
     code (unless ``allow``), and tasks that wait for each other. Raises ``ValueError``."""
     cloud = str(provider or contract.get("provider") or "").lower()
     section = contract.get("orchestration") or {}
-    if not section.get("schedule") and written_schedule(section):
-        section = {**section, "schedule": written_schedule(section)}
-        contract = {**contract, "orchestration": section}
     tasks = section.get("tasks") or []
     if not tasks:
         raise ValueError(
@@ -84,7 +72,7 @@ def checked_contract(
     twice = sorted({name for name in ids if ids.count(name) > 1})
     if twice:
         raise ValueError(
-            f"Two tasks share an id: {', '.join(twice)}. One would replace the other in the "
+            f"Two tasks share an id: {', '.join(map(shown, twice))}. One would replace the other in the "
             f"{rule.artifact}. Give each task its own."
         )
     rule.refuse_without_code(tasks, cloud, allow=allow)
@@ -92,8 +80,9 @@ def checked_contract(
     if cycle:
         raise ValueError(
             "These tasks wait for each other, so none of them could start: "
-            f"{', '.join(sorted({str(name) for name in cycle}))}."
+            f"{', '.join(sorted({shown(name) for name in cycle}))}."
         )
+    say_when_nobody_wrote_it(read_schedule(section, rule.engine), rule.artifact)
     return cloud, contract
 
 

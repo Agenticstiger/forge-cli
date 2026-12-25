@@ -729,6 +729,10 @@ class TestOptionProblems:
         assert option_problems([[[[1]]]], "o") == []
         assert "nested deeper" in option_problems([[[[[1]]]]], "o")[0]
 
+    def test_a_flag_is_no_credential(self):
+        assert option_problems({"on_pass": True, "notify_on_pass": False}, "o") == []
+        assert len(option_problems({"db_pass": "x", "pw": 4471}, "o")) == 2
+
     def test_item_and_key_count_limits(self):
         assert option_problems(list(range(50)), "o") == []
         assert "more than 50 items" in option_problems(list(range(51)), "o")[0]

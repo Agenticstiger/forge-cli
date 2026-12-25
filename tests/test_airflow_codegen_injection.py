@@ -103,7 +103,7 @@ def _malicious_contract(action_prefix: str, params_key: str) -> dict:
         "name": POC_SQL,
         "orchestration": {
             "schedule": "0 2 * * *",
-            "timezone": POC_SQUOTE,
+            "timezone": "UTC",
             "tasks": [
                 {
                     "taskId": POC_IDENT,
@@ -189,7 +189,7 @@ def test_gcp_codegen_is_injection_safe():
         "id": POC_SQUOTE,
         "name": POC_SQL,
         "orchestration": {
-            "timezone": POC_SQUOTE,
+            "timezone": "UTC",
             "tasks": [
                 {
                     "taskId": POC_IDENT,
@@ -228,7 +228,7 @@ def test_snowflake_codegen_is_injection_safe():
         "id": POC_SQUOTE,
         "name": POC_SQL,
         "orchestration": {
-            "timezone": POC_SQUOTE,
+            "timezone": "UTC",
             "tasks": [
                 {
                     "taskId": POC_IDENT,
@@ -372,8 +372,8 @@ def assert_no_undefined_names(code: str) -> None:
 
 def _aws_contract(**orchestration):
     base = {
-        "timezone": POC_SQUOTE,
-        "schedule": POC_SQUOTE,
+        "timezone": "UTC",
+        "schedule": "0 2 * * *",
         "tasks": [
             {
                 "taskId": POC_IDENT,

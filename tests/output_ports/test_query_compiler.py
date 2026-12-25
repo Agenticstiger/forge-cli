@@ -1579,7 +1579,7 @@ def _governed_sql(dialect):
     ).sql
 
 
-@pytest.mark.parametrize("dialect", ["postgres", "bigquery", "snowflake", "athena"])
+@pytest.mark.parametrize("dialect", ["duckdb", "postgres", "bigquery", "snowflake", "athena"])
 def test_a_governed_query_over_a_column_named_show_passes_the_driver_guard(dialect):
     from fluid_build.output_ports.mcp.drivers.base import guard_against_injection_markers
 
@@ -1592,4 +1592,6 @@ def test_the_duckdb_driver_guard_refuses_the_word_in_a_projection_and_a_show_que
     from fluid_build.output_ports.mcp.drivers.base import guard_against_injection_markers
 
     with pytest.raises(ValueError, match="settings of the connection"):
-        guard_against_injection_markers(_governed_sql("duckdb"), dialect="duckdb")
+        guard_against_injection_markers(
+            _governed_sql("duckdb").replace('"show"', "show"), dialect="duckdb"
+        )

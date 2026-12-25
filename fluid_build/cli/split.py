@@ -14,7 +14,9 @@ are cut out of its text. The result is checked before the command ends: the
 split contract composes to the same document as the original, or nothing is
 left changed, no file and no directory. No file is written over but the
 contract split in place, or a byte-for-byte copy of it in ``--out`` that is
-the only name of its file: not by a fragment, and not by the root.
+the only name of its file: not by a fragment, and not by the root. The same holds
+for every environment with an overlay beside the contract that is written: one that
+composed before the split composes to the same document after it.
 
 Usage:
     fluid split contract.fluid.yaml
@@ -30,11 +32,24 @@ import functools
 import json
 import logging
 import os
+import stat
 import sys
 from pathlib import Path
-from typing import Any, Callable, Collection, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
-from fluid_build._console import _redact_error_str
+from fluid_build._console import shown_error
 
 COMMAND = "split"
 
@@ -69,6 +84,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "the same file from the part's new one. With --out, the files relative\n"
             "$refs name must be under the output directory too, where they are\n"
             "beside the contract.\n\n"
+            "An environment with an overlay beside the contract that is written, if it\n"
+            "composed before, composes to the same document after, or the split is\n"
+            "taken back. --dry-run writes nothing, so it does not check that.\n\n"
             "Examples:\n"
             "  fluid split contract.fluid.yaml                       # split in place\n"
             "  fluid split contract.fluid.yaml --parts builds,sql    # choose the parts\n"
@@ -125,26 +143,30 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     try:
         parts = parse_parts(getattr(args, "parts", None) or "")
     except ValueError as e:
-        sys.stderr.write(f"❌ {_redact_error_str(e)}\n")
+        sys.stderr.write(f"❌ {shown_error(e)}\n")
         return 1
     try:
         contract = _load_contract(str(contract_path))
     except FileNotFoundError as e:
-        sys.stderr.write(f"❌ {_redact_error_str(e)}\n")
+        sys.stderr.write(f"❌ {shown_error(e)}\n")
         return 2
     except Exception as e:
-        sys.stderr.write(f"❌ Failed to load contract: {_redact_error_str(e)}\n")
+        sys.stderr.write(f"❌ Failed to load contract: {shown_error(e)}\n")
         return 1
 
     # A file that exists is never written over: a part bound for one gets the
     # next free name.
     taken: set = set()
-    while True:
-        sites = fragment_sites(contract, parts, taken)
-        clash = {s.target for s in sites if (out_dir / s.target).exists()} - taken
-        if not clash:
-            break
-        taken |= clash
+    try:
+        while True:
+            sites = fragment_sites(contract, parts, taken)
+            clash = {s.target for s in sites if _is_there(out_dir / s.target)} - taken
+            if not clash:
+                break
+            taken |= clash
+    except OSError as e:
+        sys.stderr.write(f"❌ Split not written: {shown_error(e)}\n")
+        return 1
 
     if not sites:
         sys.stderr.write(
@@ -154,24 +176,36 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
 
     before, problem = _composed(contract_path)
     root_out = out_dir / contract_path.name
+    in_envs: Dict[str, Dict[str, Any]] = {}
+    broken: Dict[str, str] = {}
     # What the real run would refuse before writing, the dry run refuses too.
-    problem = (
-        problem
-        or _unsafe_target(out_dir, root_out, [site.target for site in sites])
-        or _root_in_the_way(contract_path, root_out, before)
-    )
+    try:
+        problem = (
+            problem
+            or _unsafe_target(out_dir, root_out, [site.target for site in sites])
+            or _root_in_the_way(contract_path, root_out, before)
+        )
+        if not problem:
+            in_envs, broken = _composed_in_envs(root_out)
+    except OSError as e:
+        problem = str(e)
     if problem:
-        sys.stderr.write(f"❌ Split not written: {_redact_error_str(problem)}\n")
+        sys.stderr.write(f"❌ Split not written: {shown_error(problem)}\n")
         return 1
 
+    for env, why in broken.items():
+        sys.stderr.write(
+            f"ℹ Not checked for env {env}: the contract does not compose with its overlay as "
+            f"it is: {shown_error(why)}\n"
+        )
     if dry_run:
         _print_dry_run(contract, parts, taken)
         return 0
 
     root_text, fragments, lost_comments = _split(contract_path, contract, sites, parts, taken)
-    problem = _write_checked(before, root_out, root_text, fragments, out_dir)
+    problem = _write_checked(before, root_out, root_text, fragments, out_dir, in_envs)
     if problem:
-        sys.stderr.write(f"❌ Split not written: {_redact_error_str(problem)}\n")
+        sys.stderr.write(f"❌ Split not written: {shown_error(problem)}\n")
         return 1
 
     # Tell the user what happened.
@@ -202,6 +236,77 @@ def _composed(contract_path: Path) -> Tuple[Dict[str, Any], Optional[str]]:
         return {}, f"the contract does not compose here, so its split could not be checked: {exc}"
 
 
+def _composed_in_envs(root: Path) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, str]]:
+    """``(documents, broken)``: what the contract at ``root``, where the split writes,
+    composes to for each environment with an overlay beside it; and why, for each that
+    does not compose already, which a split can neither break nor be checked against.
+    No contract is at ``root`` yet when it is split into another directory, and then no
+    environment there is one that works."""
+    from fluid_build.loader import available_overlay_envs, compose_contract
+
+    documents: Dict[str, Dict[str, Any]] = {}
+    broken: Dict[str, str] = {}
+    if not root.exists():
+        return documents, broken
+    named = available_overlay_envs(root)
+    for env in (*named, *_files_that_name(root, named)):
+        try:
+            documents[env] = compose_contract(root, env).document
+        except Exception as exc:  # noqa: BLE001 - named; the split goes on
+            if env in named:
+                broken[env] = str(exc)
+    return documents, broken
+
+
+def _files_that_name(root: Path, named: Collection[str]) -> List[str]:
+    """The environments, not in ``named``, whose overlay may be a file beside ``root`` that names
+    it: ``--env dev`` reads a ``dev.yaml`` too. Most files there are no overlay, and one that does
+    not name the root cannot refer to a part that moves, so only those that do are looked at."""
+    from fluid_build.loader import _OVERLAY_SUFFIXES
+
+    found: List[str] = []
+    for file in sorted(root.parent.iterdir()):
+        if file.name == root.name or file.suffix.lower() not in _OVERLAY_SUFFIXES:
+            continue
+        env = file.stem
+        if env.startswith(f"{root.stem}."):
+            env = env[len(root.stem) + 1 :]
+        if env in named or env in found or not file.is_file():
+            continue
+        try:
+            names_it = root.name.encode("utf-8") in file.read_bytes()
+        except OSError:
+            continue  # --env could not read it either
+        if names_it:
+            found.append(env)
+    return found
+
+
+def _is_there(path: Path) -> bool:
+    """``path.exists()``, but raising the ``OSError`` of one that cannot be looked at, on
+    every Python: some call it missing, and it would be written over or fail halfway."""
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def _no_directory(out_dir: Path, rel_paths: Iterable[str]) -> Optional[str]:
+    """Which file is where the split needs a directory, the output directory or one below
+    or above it, if one is: no file can be written under it."""
+    for folder in dict.fromkeys((out_dir, *((out_dir / rel).parent for rel in rel_paths))):
+        for path in (folder, *folder.parents):
+            try:
+                mode = path.stat().st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            if not stat.S_ISDIR(mode):
+                return f"{path} is not a directory"
+            break
+    return None
+
+
 def _print_dry_run(contract: Dict[str, Any], parts: Sequence[str], taken: Collection[str]) -> None:
     from fluid_build.cli.forge_contract_fragments import describe_fragment_layout
 
@@ -211,13 +316,13 @@ def _print_dry_run(contract: Dict[str, Any], parts: Sequence[str], taken: Collec
         sys.stderr.write(f"   {target}\n")
 
 
-def _unsafe_target(out_dir: Path, root_out: Path, rel_paths: Iterable[str]) -> Optional[str]:
+def _unsafe_target(out_dir: Path, root_out: Path, rel_paths: Collection[str]) -> Optional[str]:
     """Why the split cannot be written where it goes, if it cannot: a symlink at
     the root's name, a directory on the way to the output directory, below the
     folder split runs in, that is a symlink leading outside it (the rule of
     ``util/own_files``, which writes the root), or a symlinked directory on the
     way to a fragment, where a file written would land outside the output
-    directory. Checked before the dry run lists anything, and again before the
+    directory; or a file where a directory has to be. Checked before the dry run lists anything, and again before the
     first write."""
     from fluid_build.util.own_files import OwnFileRefused, check_folder
 
@@ -233,7 +338,7 @@ def _unsafe_target(out_dir: Path, root_out: Path, rel_paths: Iterable[str]) -> O
         link = _symlink_on_the_way(out_dir, rel_path)
         if link is not None:
             return f"{link} is a symlink; split writes no file through one"
-    return None
+    return _no_directory(out_dir, rel_paths)
 
 
 def _root_in_the_way(contract_path: Path, root_out: Path, before: Dict[str, Any]) -> Optional[str]:
@@ -329,6 +434,8 @@ def _split(
             return root_text, fragments, None
         except SpliceRefused as exc:
             why = str(exc)
+        # Under a suffix that is not JSON's, the loader reads JSON too, tabs included.
+        is_json = _is_json(contract_path, text)
     root, fragments = split_contract_to_fragments(contract, parts, taken=taken)
     if is_json:
         return json.dumps(root, indent=2, ensure_ascii=False) + "\n", fragments, None
@@ -342,15 +449,27 @@ def _split(
     return dumped, fragments, why
 
 
+def _is_json(contract_path: Path, text: str) -> bool:
+    """Whether the loader reads ``text`` as JSON, though its file is not named ``.json``."""
+    if contract_path.suffix.lower() in (".yaml", ".yml"):
+        return False
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
 def _write_checked(
     before: Dict[str, Any],
     root_out: Path,
     root_text: str,
     fragments: Dict[str, str],
     out_dir: Path,
+    in_envs: Optional[Mapping[str, Dict[str, Any]]] = None,
 ) -> Optional[str]:
     """Write the split layout, then check it composes to ``before``, what the
-    original composed to.
+    original composed to, and for each environment of ``in_envs`` to its document there.
 
     Fragments first and the root last, so the contract stays whole until the
     root changes. When a write fails, or the split contract does not compose
@@ -389,11 +508,29 @@ def _write_checked(
         write_bytes(root_out, root_data)
         if compose_contract(root_out).document != before:
             raise ValueError("the split contract does not compose to the original one")
+        for env, document in (in_envs or {}).items():
+            _check_env(root_out, env, document)
     except Exception as exc:  # every failure is taken back
         return _taken_back(exc, written, root_out if root_reached else None, original_root, made)
     except (KeyboardInterrupt, SystemExit) as exc:  # an interrupt too, then raised again
         return _taken_back(exc, written, root_out if root_reached else None, original_root, made)
     return None
+
+
+def _check_env(root: Path, env: str, before: Dict[str, Any]) -> None:
+    """Raise ``ValueError`` when the split contract does not compose to ``before`` for ``env``:
+    its overlay names a value inside a part that moved, by a ``$ref`` to the root say."""
+    from fluid_build.loader import compose_contract
+
+    try:
+        why = "" if compose_contract(root, env).document == before else "it composes to another one"
+    except Exception as exc:  # noqa: BLE001 - said, and the split is taken back
+        why = str(exc)
+    if why:
+        raise ValueError(
+            f"for env {env} the split contract does not compose to the original one ({why}). "
+            "Keep the part its overlay refers to in the root: name the other parts with --parts"
+        )
 
 
 def _encoded(

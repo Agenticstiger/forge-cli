@@ -210,8 +210,8 @@ class GcpProvider(BaseProvider):
         Checks each gcp expose's binding region (none is a finding under
         strict) and every ``location`` / ``region`` a planned action carries:
         where the planner fell back to a default (``US`` for a dataset, this
-        provider's region for a scheduler job or a staging bucket), that
-        default is what gets checked. See ``util/sovereignty.py``.
+        provider's region for a scheduler job), that default is what gets
+        checked. See ``util/sovereignty.py``.
         """
         if not contract.get("sovereignty"):
             return
@@ -396,6 +396,7 @@ class GcpProvider(BaseProvider):
 
         from fluid_build.providers.common.codegen_utils import (
             detect_circular_dependencies,
+            shown,
             validate_contract_for_export,
         )
 
@@ -409,7 +410,9 @@ class GcpProvider(BaseProvider):
         tasks = contract["orchestration"]["tasks"]
         cycles = detect_circular_dependencies(tasks)
         if cycles:
-            raise ProviderError(f"Circular dependencies detected in tasks: {', '.join(cycles)}")
+            raise ProviderError(
+                f"Circular dependencies detected in tasks: {', '.join(map(shown, cycles))}"
+            )
 
         orchestration = contract.get("orchestration")
         if not orchestration:
@@ -424,6 +427,8 @@ class GcpProvider(BaseProvider):
 
         # Sanitize contract_id for safe use in filenames (prevent path traversal)
         import re
+
+        from fluid_build.schedulers._whose_file import refuse_the_place_of_another
 
         safe_id = re.sub(r"[^a-zA-Z0-9_\-.]", "_", contract_id)
 
@@ -455,7 +460,11 @@ class GcpProvider(BaseProvider):
                 code = render_flow(
                     contract,
                     provider="gcp",
-                    provider_config={"project": project, "region": self.region},
+                    provider_config={
+                        "project": project,
+                        "region": self.region,
+                        "env": kwargs.get("env"),
+                    },
                 )
                 filename = f"{safe_id}_flow.py"
 
@@ -469,6 +478,7 @@ class GcpProvider(BaseProvider):
             os.makedirs(output_dir, exist_ok=True)
 
             # Write generated code to file
+            refuse_the_place_of_another(output_dir, {filename: code}, unknown_too=True)
             output_path = os.path.join(output_dir, filename)
             with open(output_path, "w", encoding="utf-8") as f:
                 f.write(code)

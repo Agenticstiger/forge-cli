@@ -83,6 +83,7 @@ def _run_from_jdbc_source(
     carries everything. A thin synthesise-then-write pass is enough
     to plug the JDBC source into the world-class plan v1.5.
     """
+    from fluid_build.cli._common import check_output_folders, write_report
     from fluid_build.cli.discover._jdbc_introspect import _error_text, introspect_jdbc
 
     if not getattr(args, "uri", None):
@@ -94,6 +95,7 @@ def _run_from_jdbc_source(
             )
         )
         return 2
+    check_output_folders(str(args.output))  # before the database is asked
 
     try:
         db = introspect_jdbc(
@@ -329,13 +331,12 @@ def _run_from_jdbc_source(
 
     # Write the contract.
     output_path = Path(args.output)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
 
     import yaml as _yaml
 
-    output_path.write_text(
+    write_report(
+        str(output_path),
         _yaml.safe_dump(as_plain_text(contract, meant=frozenset()), sort_keys=False),
-        encoding="utf-8",
     )
 
     # Validate the emitted contract in-process before reporting success.

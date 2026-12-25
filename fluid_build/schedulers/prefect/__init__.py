@@ -16,6 +16,7 @@ Every contract value is written as data: text through :func:`py_str_literal` or
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime
 from datetime import timezone as dt_timezone
 from graphlib import TopologicalSorter
@@ -24,11 +25,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from fluid_build.engines.base import Severity, ValidationIssue
 from fluid_build.providers.common.codegen_utils import (
     BUILTINS_READ,
-    convert_schedule_to_cron,
+    contract_identifier,
     escape_for_docstring,
     json_literal,
     py_str_literal,
-    sanitize_identifier,
     task_edges,
 )
 from fluid_build.providers.common.operation_code import (
@@ -52,11 +52,13 @@ from fluid_build.schedulers._codegen import (
     task_id,
     task_names,
 )
+from fluid_build.schedulers._schedule_rule import When, read_schedule, schedule_refusals
 from fluid_build.schedulers.base import (
     ProviderActionsOnly,
     ScheduleEngine,
     ScheduleGenerationResult,
     ScheduleIntent,
+    missing_upstreams,
 )
 from fluid_build.schedulers.registry import register_scheduler
 
@@ -110,8 +112,10 @@ def render_flow(
 ) -> str:
     """The Prefect source for ``contract``'s ``orchestration`` section.
 
-    Takes and refuses what :func:`fluid_build.schedulers.dagster.render_job` does."""
+    Takes and refuses what :func:`fluid_build.schedulers.dagster.render_job` does. The environment
+    the flow is made for comes as ``provider_config["env"]``: it is in the deployment's name."""
     config = dict(provider_config or {})
+    env = config.pop("env", None)
     allow = bool(config.pop("allow_unmapped", False))
     cloud, contract = checked_contract(_TASK_RULE, contract, provider, allow=allow)
     if cloud not in _SETUP:
@@ -126,20 +130,19 @@ def render_flow(
     tasks = [by_id[name] for name in TopologicalSorter(edges).static_order()]
     contract_id = str(contract.get("id") or "unknown")
     title = str(contract.get("name") or contract_id)
-    cron = convert_schedule_to_cron(str(section.get("schedule") or "0 2 * * *"))
-    timezone = str(section.get("timezone") or "UTC")
+    when = read_schedule(section, "Prefect")
 
     # Only ``<flow_name>_flow`` is bound as a name, so the flow's own name keeps its plain form.
     flow_name = own_name(contract_id, (), "_flow", "prefect")
     names = task_names(tasks, (*_MODULE_NAMES, f"{flow_name}_flow"), "prefect")
     imports, setup = _SETUP[cloud](config, {_operation(task)[0] for task in tasks})
     parts = [
-        _header(contract_id, title, cloud, cron, timezone),
+        _header(contract_id, title, cloud, when),
         f"{_IMPORTS}\n{imports}",
         setup,
         *(_task(task, cloud, names[task_id(task)]) for task in tasks),
         _flow(flow_name, title, edges, names),
-        _serve(flow_name, contract_id, cloud, cron, timezone),
+        _serve(flow_name, _deployment_name(contract_id, flow_name, env), contract_id, cloud, when),
     ]
     return "\n\n\n".join(parts) + "\n"
 
@@ -164,7 +167,7 @@ class PrefectScheduler(ScheduleEngine):
             provider=provider,
             provider_config=provider_config,
         )
-        return {f"{sanitize_identifier(str(contract.get('id') or 'unknown'))}_flow.py": code}
+        return {f"{contract_identifier(contract.get('id') or 'unknown')}_flow.py": code}
 
     def validate(
         self,
@@ -207,23 +210,13 @@ class PrefectScheduler(ScheduleEngine):
                 )
             )
 
-        task_id_set = set(task_ids)
-        for task in tasks:
-            for dep, key in task_edges(task):
-                if dep not in task_id_set:
-                    issues.append(
-                        ValidationIssue(
-                            message=f"Task '{task.get('taskId')}' depends on non-existent task '{dep}'",
-                            severity=Severity.ERROR,
-                            field=f"orchestration.tasks[{task.get('taskId')}].{key}",
-                        )
-                    )
-
+        issues.extend(missing_upstreams(tasks))
         return issues
 
     def render_refusals(self, contract: Dict[str, Any]) -> List[str]:
-        """A message for each ``orchestration.tasks`` entry this engine refuses to render."""
-        return _TASK_RULE.refusals(contract)
+        """A message for each ``orchestration.tasks`` entry this engine refuses to render, and for
+        a schedule it cannot read."""
+        return [*_TASK_RULE.refusals(contract), *schedule_refusals(contract, _TASK_RULE.engine)]
 
 
 # ---------------------------------------------------------------------------
@@ -257,13 +250,13 @@ def _edges(tasks: List[Dict[str, Any]]) -> Dict[str, List[str]]:
     return edges
 
 
-def _header(contract_id: str, title: str, cloud: str, cron: str, timezone: str) -> str:
+def _header(contract_id: str, title: str, cloud: str, when: When) -> str:
     return f'''"""
 FLUID Generated Prefect Flow: {escape_for_docstring(title)}
 
 Contract ID: {escape_for_docstring(contract_id)}
-Schedule: {escape_for_docstring(cron)}
-Timezone: {escape_for_docstring(timezone)}
+Schedule: {escape_for_docstring(when.cron or "manual")}
+Timezone: {escape_for_docstring(when.timezone)}
 Provider: {cloud.upper()}
 
 Auto-generated by FLUID Forge - DO NOT EDIT MANUALLY
@@ -403,13 +396,33 @@ def {flow_name}_flow():
         future.result()'''
 
 
-def _serve(flow_name: str, contract_id: str, cloud: str, cron: str, timezone: str) -> str:
+def _deployment_name(contract_id: str, flow_name: str, env: Optional[str]) -> str:
+    """``<contract id>``, or ``<contract id>__<env>`` for an environment's flow.
+
+    Prefect stores a deployment by its flow and its name, and a second one of both replaces the
+    schedule of the first. So the id stands here as it is written: the flow's own name is an
+    identifier, in which ``gold.garden`` and ``gold-garden`` are one. An id that no contract may
+    have is cleaned as well, since Prefect refuses some characters in a name."""
+    name = contract_id if re.fullmatch(r"[A-Za-z0-9_.-]+", contract_id) else flow_name
+    if not env:
+        return name
+    from fluid_build.schedulers.airflow.fluid_apply import validate_env_name
+
+    return f"{name}__{validate_env_name(env)}"
+
+
+def _serve(flow_name: str, deployment: str, contract_id: str, cloud: str, when: When) -> str:
     tags = ["fluid", "auto-generated", cloud, contract_id]
+    starts = "waits for a run started by hand"
+    schedule = ""
+    if when.cron is not None:
+        starts = "starts the flow on its schedule"
+        cron, timezone = py_str_literal(when.cron), py_str_literal(when.timezone)
+        schedule = f"        schedule=Cron({cron}, timezone={timezone}),\n"
     return f"""if __name__ == "__main__":
-    # Keeps running, and starts the flow on its schedule. With a work pool, call .deploy() here
+    # Keeps running, and {starts}. With a work pool, call .deploy() here
     # instead: https://docs.prefect.io/v3/how-to-guides/deployments/create-deployments
     {flow_name}_flow.serve(
-        name={py_str_literal(f"{flow_name}-deployment")},
-        schedule=Cron({py_str_literal(cron)}, timezone={py_str_literal(timezone)}),
-        tags={tags!r},
+        name={py_str_literal(deployment)},
+{schedule}        tags={tags!r},
     )"""

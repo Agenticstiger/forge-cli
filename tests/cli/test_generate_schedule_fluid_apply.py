@@ -447,6 +447,10 @@ NOT_PASSED = {
     "KAFKA_SASL_PASSWORD": _PROFILES_A_TOPIC,
     "KAFKA_SASL_USERNAME": _PROFILES_A_TOPIC,
     "ProgramData": "the Windows system config directory; the DAG task runs under bash",
+    "LOCATION": (
+        "dlt's bare name for the region, which other programs set too: a scheduled run takes the "
+        "region of the binding, or of dlt's own files. FLUID_DAG_ENV_PASSTHROUGH can name it"
+    ),
     "PRODUCTION": "only chooses a --safe-mode tip in the CLI banner",
     "SOURCE_DATE_EPOCH": "tar mtimes for `fluid bundle`, which a scheduled apply never runs",
     "USERPROFILE": "the Windows home directory; the DAG task runs under bash",

@@ -743,9 +743,11 @@ def _execute_acquisition_build(
     # A hook the contract names must run: only the DuckDB runner starts any, so a build on another
     # engine that names one is refused here too, for a contract that did not pass the contract
     # checks (a plan that was written before they existed), and before its runner is loaded.
+    from fluid_build.util.image_signatures import image_signature_problem
     from fluid_build.util.pre_land_hooks import pre_land_problem
 
-    problem = pre_land_problem(build)
+    # A signature the contract asks for must be checked, and forge checks none.
+    problem = pre_land_problem(build) or image_signature_problem(build)
     if problem is not None:
         cprint_literal(f"   ❌ {problem}")  # names the contract wrote: no markup, controls spelled
         return 1

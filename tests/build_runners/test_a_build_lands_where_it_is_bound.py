@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -19,6 +20,7 @@ from fluid_build.build_runners._landing_place import is_on_this_machine, local_p
 from fluid_build.build_runners.airbyte import runner as airbyte
 from fluid_build.build_runners.dlt import runner as dlt
 from fluid_build.build_runners.meltano import runner as meltano
+from tests._dlt_stand_in import stand_in_for_dlt
 
 pytestmark = [pytest.mark.unit]
 
@@ -90,7 +92,7 @@ def opened(monkeypatch: pytest.MonkeyPatch) -> List[str]:
 
         return source
 
-    monkeypatch.setitem(sys.modules, "dlt", ModuleType("dlt"))
+    stand_in_for_dlt(monkeypatch)
     monkeypatch.setattr(
         "fluid_build.build_runners._acquisition_common.resolve_connection_secrets", stop("source")
     )
@@ -245,14 +247,14 @@ def test_each_dlt_build_has_a_working_folder_of_its_own(tmp_path, monkeypatch, g
     if given:
         monkeypatch.setenv("DLT_DATA_DIR", given)
     folders: List[Any] = []
-    monkeypatch.setitem(sys.modules, "dlt", ModuleType("dlt"))
+    stand_in_for_dlt(monkeypatch)
     monkeypatch.setattr(dlt, "_make_custom_source", lambda *_a: object())
 
     def stop(*_args: Any, **_kwargs: Any) -> Any:
         folders.append(os.environ.get("DLT_DATA_DIR"))
         raise RuntimeError("stopped")
 
-    monkeypatch.setattr(dlt, "_refuse_project_dlt_settings", stop)
+    monkeypatch.setattr(dlt, "local_path", stop)
     builds = [_build("dlt", name, source_module="loans.py") for name in ("first", "second")]
     contract = _contract(_binding("local", path="out/loans.duckdb"), *builds)
     for build in builds:
@@ -284,6 +286,24 @@ def test_the_real_dlt_works_in_that_folder(tmp_path, monkeypatch):
         assert (root / name / "pipelines" / "fluid_library_loans").is_dir()
 
 
+def test_a_stand_in_leaves_the_real_dlt_usable():
+    """In a process where a test with a stand-in is the first to use dlt."""
+    pytest.importorskip("dlt")
+    program = """
+import dlt
+import pytest
+from fluid_build.build_runners.dlt.runner import _dlt_destination
+from tests._dlt_stand_in import stand_in_for_dlt
+
+with pytest.MonkeyPatch.context() as patch:
+    stand_in_for_dlt(patch)
+    _dlt_destination("duckdb")
+assert dlt.config.config_providers
+"""
+    here = Path(__file__).resolve().parents[2]
+    subprocess.run([sys.executable, "-c", program], cwd=here, check=True, timeout=120)
+
+
 class TestDltWithADestination:
     def test_duckdb_on_purpose_runs_and_says_it(self, tmp_path, caplog, opened):
         with caplog.at_level(logging.WARNING):
@@ -297,7 +317,8 @@ class TestDltWithADestination:
         said = capsys.readouterr().out + caplog.text
         assert opened == [] and "a folder on this machine instead" in said
 
-    def test_any_other_runs(self, tmp_path, opened):
+    def test_any_other_runs(self, tmp_path, monkeypatch, opened):
+        monkeypatch.setenv("GOOGLE_PROJECT", "library-prod")
         _run("dlt", _binding("gcp", "bigquery_table"), tmp_path, destination="bigquery")
         assert len(opened) == 1
 

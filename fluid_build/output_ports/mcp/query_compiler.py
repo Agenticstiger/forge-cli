@@ -72,6 +72,7 @@ from pathlib import Path
 from typing import (
     Any,
     Callable,
+    Container,
     Dict,
     FrozenSet,
     Iterable,
@@ -203,6 +204,49 @@ _SQLGLOT_DIALECTS = {
     "spark": "spark",
     "trino": "trino",
 }
+
+# Words an engine does not read as a column when they stand bare, where sqlglot has no list
+# for it (:func:`_reserved_words`). PostgreSQL 17, appendix C.1: "reserved", and "reserved
+# (can be function or type)", less an option of VACUUM and COPY; its CI job compares them with
+# the server's own list.
+_POSTGRES_RESERVED = frozenset(
+    "all analyse analyze and any array as asc asymmetric authorization binary both case cast "
+    "check collate collation column concurrently constraint create cross current_catalog "
+    "current_date current_role current_schema current_time current_timestamp current_user "
+    "default deferrable desc distinct do else end except false fetch for foreign from full "
+    "grant group having ilike in initially inner intersect into is isnull join lateral leading "
+    "left like limit localtime localtimestamp natural not notnull null offset on only or order "
+    "outer overlaps placing primary references returning right select session_user similar some "
+    "symmetric system_user table tablesample then to trailing true union unique user using "
+    "variadic verbose when where window with".split()
+)
+# What sqlglot's own lists for DuckDB and Trino lack in the oldest release forge takes, so that
+# the same names are quoted with every release (less the same one word on DuckDB).
+_ALSO_RESERVED = {
+    "duckdb": frozenset(
+        "anti asc asof at authorization binary by check collation columns concurrently create "
+        "cross desc describe end false full generated glob group ilike in inner is isnull "
+        "join lambda lateral left like map natural notnull null outer overlaps pivot "
+        "pivot_longer pivot_wider positional qualify right semi show similar struct summarize "
+        "tablesample true try_cast tuple unpack unpivot verbose".split()
+    ),
+    "trino": frozenset(
+        "auto cube current_catalog current_date current_path current_role current_schema "
+        "current_user grouping json_array json_exists json_object json_query json_serialize "
+        "json_table json_value listagg localtime localtimestamp normalize overlaps recursive "
+        "rollup skip trim uescape unnest".split()
+    ),
+}
+# Snowflake, "Reserved & limited keywords", less the words it only refuses in SHOW.
+_SNOWFLAKE_RESERVED = frozenset(
+    "all alter and any as between by case cast check column connect constraint create cross "
+    "current current_date current_time current_timestamp current_user delete distinct drop else "
+    "exists false following for from full grant group having ilike in increment inner insert "
+    "intersect into is join lateral left like localtime localtimestamp minus natural not null "
+    "of on or order qualify regexp revoke right rlike row rows sample select set some start "
+    "table tablesample then to trigger true try_cast union unique update using values when "
+    "whenever where window with".split()
+)
 
 
 def _strip_string_literals(sql: str, dialect: Optional[str] = None) -> str:
@@ -1278,8 +1322,11 @@ def _truncate_to_grain(
     grain: str,
     index: _SemanticIndex,
     dialect: Optional[str],
+    *,
+    written: str,
 ) -> str:
-    """Wrap a time dimension's expression in the declared grain's truncation.
+    """Wrap a time dimension's expression in the declared grain's truncation. ``written`` is
+    ``expr`` as the statement writes it.
 
     ``dimensions[].typeParams.timeGranularity`` was read by the dbt export
     (``engines/dbt/semantic_models.py`` emits ``type_params.time_granularity``)
@@ -1306,8 +1353,8 @@ def _truncate_to_grain(
                 "column. Declare the column in contract.schema with a temporal type, "
                 "or drop typeParams.timeGranularity."
             )
-        return f"{function}({expr}, {grain.upper()})"
-    return f"DATE_TRUNC('{grain}', {expr})"
+        return f"{function}({written}, {grain.upper()})"
+    return f"DATE_TRUNC('{grain}', {written})"
 
 
 def _resolve_dimension(
@@ -1315,6 +1362,7 @@ def _resolve_dimension(
     index: _SemanticIndex,
     *,
     dialect: Optional[str] = None,
+    quoted: bool = False,
 ) -> Tuple[str, str]:
     """Return (alias, sql_expression) for a dimension reference.
 
@@ -1325,6 +1373,10 @@ def _resolve_dimension(
     A ``time`` dimension carrying ``typeParams.timeGranularity`` is truncated
     to that grain, so the governed query path answers the same number as the
     MetricFlow project exported from the same contract.
+
+    With ``quoted`` a declared column the engine reserves is quoted in the
+    expression (:func:`_column`), as the statement needs it; the checks read
+    the expression without.
     """
     dimension = index.dimensions.get(dimension_name)
     if dimension is not None:
@@ -1334,14 +1386,15 @@ def _resolve_dimension(
         validate_sql_expression_allowlist(expr)
         grain = _declared_grain(dimension)
         if grain is not None:
-            expr = _truncate_to_grain(dimension_name, expr, grain, index, dialect)
+            written = _bare_column(expr, index.columns, dialect) if quoted else expr
+            expr = _truncate_to_grain(dimension_name, expr, grain, index, dialect, written=written)
+        elif quoted:
+            expr = _bare_column(expr, index.columns, dialect)
         return validate_ident(dimension_name), expr
     column = index.columns.get(dimension_name)
     if column is not None:
-        return (
-            validate_ident(dimension_name),
-            validate_ident(dimension_name),
-        )
+        name = validate_ident(dimension_name)
+        return name, _column(name, dialect) if quoted else name
     raise QueryValidationError(
         f"Unknown dimension {dimension_name!r}; "
         f"must be defined in expose.semantics.dimensions or contract.schema"
@@ -1399,8 +1452,10 @@ def _render_measure_expression(
     *,
     dialect: Optional[str] = None,
     alias: Optional[str] = None,
+    columns: Container[str] = (),
 ) -> str:
-    """Render a measure into ``AGG(expr) AS <alias>``.
+    """Render a measure into ``AGG(expr) AS <alias>``. ``columns`` are the declared columns:
+    one the engine reserves is quoted where it is the whole expression.
 
     ``alias`` defaults to the measure name but the caller passes the
     METRIC name when the request named a metric, so two metrics over one
@@ -1441,7 +1496,9 @@ def _render_measure_expression(
             )
         # Validated here so the error is a QueryValidationError, as it always was.
         _resolve_percentile_params(measure_name, measure)
-    return f"{_semantics_builder.aggregate_call(measure_name, measure, expr_raw)} AS {projection_alias}"
+    expr = _bare_column(expr_raw, columns, dialect)
+    call = _semantics_builder.aggregate_call(measure_name, measure, expr)
+    return f"{call} AS {_column(projection_alias, dialect)}"
 
 
 @dataclass(frozen=True)
@@ -1798,30 +1855,37 @@ class _AsOfJoins:
         :func:`fluid_build.data_rules._compile._as_of_join`)."""
         from fluid_build.fluid_sql import as_of_columns, as_of_condition, as_of_nonempty
 
+        def column(name: str) -> str:
+            return _column(name, self._dialect)
+
         names = reach.names
-        following, matches = as_of_columns(reach.start, reach.key)
+        key, start, end = column(reach.key), column(reach.start), column(reach.end)
+        following, matches = as_of_columns(start, key)
         projected = [
-            f"{reach.key} AS {names['k']}",
-            f"{reach.start} AS {names['s']}",
-            f"{reach.end} AS {names['e']}",
-            *(f"{column} AS {fresh}" for column, fresh in reach.columns.items()),
+            f"{key} AS {names['k']}",
+            f"{start} AS {names['s']}",
+            f"{end} AS {names['e']}",
+            *(f"{column(name)} AS {fresh}" for name, fresh in reach.columns.items()),
             f"{following} AS {names['n']}",
             f"{matches} AS {names['m']}",
         ]
-        governed = f"SELECT {', '.join(reach.readable)} FROM {reach.table_reference}"
+        governed = (
+            f"SELECT {', '.join(column(name) for name in reach.readable)} "
+            f"FROM {reach.table_reference}"
+        )
         if reach.row_predicate is not None:
             governed += (
                 f" AS {ROW_FILTER_ALIAS} WHERE {reach.row_predicate}"
                 f"{_postgres_fence(self._dialect)}"
             )
-        versions = as_of_nonempty(reach.start, reach.end, reach.open_end, reach.closed)
+        versions = as_of_nonempty(start, end, reach.open_end, reach.closed)
         window = (
             f"SELECT {', '.join(projected)} FROM ({governed}) AS _fluid_target_{reach.number} "
             f"WHERE {versions}"
         )
         a = reach.alias
         valid = as_of_condition(
-            date=reach.as_of,
+            date=column(reach.as_of),
             start=f"{a}.{names['s']}",
             end=f"{a}.{names['e']}",
             following=f"{a}.{names['n']}",
@@ -1830,7 +1894,8 @@ class _AsOfJoins:
             closed=reach.closed,
         )
         return (
-            f"{reach.join} ({window}) AS {a} ON {reach.from_column} = {a}.{names['k']} AND {valid}"
+            f"{reach.join} ({window}) AS {a} "
+            f"ON {column(reach.from_column)} = {a}.{names['k']} AND {valid}"
         )
 
 
@@ -2053,7 +2118,8 @@ def compile_semantic_query(
         else:
             alias, expr = _resolve_dimension(dimension_name, index, dialect=dialect)
             _check_expression(expr, f"Dimension {dimension_name!r}")
-            reached_redacted = False
+            reached_redacted = _first_referenced_column(expr, redacted, dialect) is not None
+            _, expr = _resolve_dimension(dimension_name, index, dialect=dialect, quoted=True)
         already = dimension_aliases.get(alias.casefold())
         if already is not None:
             if already == expr:
@@ -2070,14 +2136,12 @@ def compile_semantic_query(
                 f"dimensions in expose.semantics.dimensions."
             )
         dimension_aliases[alias.casefold()] = expr
-        select_parts.append(f"{expr} AS {alias}")
+        select_parts.append(f"{expr} AS {_column(alias, dialect)}")
         group_columns.append(expr)
         projection_aliases.append(alias)
         # A dimension projects raw column values, so a PII source column
         # must be redacted under WHATEVER alias it is projected as.
-        if reached_redacted or (
-            reached is None and _first_referenced_column(expr, redacted, dialect) is not None
-        ):
+        if reached_redacted:
             redacted_aliases.append(alias)
 
     # The projection is aliased to the METRIC name when the caller asked
@@ -2091,7 +2155,11 @@ def compile_semantic_query(
     )
 
     measure_sql = _render_measure_expression(
-        measure_name, measure_definition, dialect=dialect, alias=measure_alias
+        measure_name,
+        measure_definition,
+        dialect=dialect,
+        alias=measure_alias,
+        columns=index.columns,
     )
     select_parts.append(measure_sql)
     projection_aliases.append(measure_alias)
@@ -2154,6 +2222,13 @@ def compile_semantic_query(
             # The dimension's expression is free SQL, so it is parenthesised: an ``OR`` in
             # it must not become the top-level operator of the WHERE it is ANDed into.
             _require_balanced_parentheses(dimension_expr, subject=f"Filter key {filter_key!r}")
+            # Quoted, where the engine needs it, only once the checks have read the name.
+            if filter_key in index.dimensions:
+                _, dimension_expr = _resolve_dimension(
+                    filter_key, index, dialect=dialect, quoted=True
+                )
+            else:
+                dimension_expr = _column(filter_key, dialect)
         placeholder_index = len(params)
         where_clauses.append(f"(({dimension_expr}) = :p_{placeholder_index})")
         params.append(filter_value)
@@ -2172,7 +2247,9 @@ def compile_semantic_query(
     source = table_reference
     if restricted or row_predicate is not None:
         allowed = _allowed_columns(index, restricted)
-        inner = f"SELECT {', '.join(allowed)} FROM {table_reference}"
+        inner = (
+            f"SELECT {', '.join(_column(name, dialect) for name in allowed)} FROM {table_reference}"
+        )
         if row_predicate is not None:
             inner += f" AS {ROW_FILTER_ALIAS} WHERE {row_predicate}{_postgres_fence(dialect)}"
         source = f"({inner}) AS {_PROJECTION_ALIAS}"
@@ -2194,8 +2271,8 @@ def compile_semantic_query(
         # each grouping key gives a total order (the group keys are
         # unique per row of a GROUP BY result), so the answer is both
         # reproducible and the slice an analyst actually wants.
-        order_terms = [f"{measure_alias} DESC"] + [
-            f"{alias} ASC" for alias in projection_aliases[:-1]
+        order_terms = [f"{_column(measure_alias, dialect)} DESC"] + [
+            f"{_column(alias, dialect)} ASC" for alias in projection_aliases[:-1]
         ]
         sql_lines.append("ORDER BY " + ", ".join(order_terms))
     sql_lines.append(f"LIMIT {limit}")
@@ -2379,6 +2456,37 @@ def _projected_name(name: str, read: Optional[str]) -> str:
         name = name.upper()
     rendered: str = exp.to_identifier(name, quoted=True).sql(dialect=dialect)
     return rendered
+
+
+@functools.lru_cache(maxsize=None)
+def _reserved_words(read: str) -> FrozenSet[str]:
+    """The words the sqlglot dialect ``read`` reserves, in lower case."""
+    own = {"postgres": _POSTGRES_RESERVED, "snowflake": _SNOWFLAKE_RESERVED}.get(read)
+    if own is not None:
+        return own
+    from sqlglot.dialects.dialect import Dialect
+
+    words = Dialect.get_or_raise(read).generator_class.RESERVED_KEYWORDS
+    return frozenset(word.lower() for word in words) | _ALSO_RESERVED.get(read, frozenset())
+
+
+def _column(name: str, dialect: Optional[str]) -> str:
+    """``name``, a declared column or an alias, as a statement for the driver dialect
+    ``dialect`` writes it: bare, and quoted where the engine reserves the word (``order``;
+    ``user``, which Postgres reads as the current role). The checks read a name before
+    it is written this way."""
+    read = _SQLGLOT_DIALECTS.get((dialect or "").strip().lower())
+    if read is None or name.lower() not in _reserved_words(read):
+        return name
+    return _projected_name(name, read)
+
+
+def _bare_column(expr: str, columns: Container[str], dialect: Optional[str]) -> str:
+    """``expr``, by :func:`_column` when it is one of the declared ``columns`` and nothing
+    else. Any other expression is the contract's own SQL and stays as written, such as
+    ``current_date`` where no column is called that."""
+    name = expr.strip()
+    return _column(name, dialect) if name in columns else expr
 
 
 def _refuse_table_keyword(sql: str, read: Optional[str]) -> None:

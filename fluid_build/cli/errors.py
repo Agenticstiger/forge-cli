@@ -154,10 +154,11 @@ class RefResolutionActionableError(ActionableError):
 
 
 def _masked(text: Any) -> str:
-    """``text`` as the console masks a printed line; the exception keeps its raw fields."""
-    from fluid_build._console import _redact_error_str
+    """``text`` as the console masks a printed line, its control characters spelled; the
+    exception keeps its raw fields."""
+    from fluid_build._console import shown_error
 
-    return _redact_error_str(text)
+    return shown_error(text)
 
 
 def format_actionable_error(exc: ActionableError) -> str:

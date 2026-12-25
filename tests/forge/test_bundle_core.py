@@ -321,6 +321,27 @@ class TestValidateManifest:
         with pytest.raises(ValueError, match="SHA-256 mismatch"):
             validate_manifest(tgz)
 
+    @pytest.mark.parametrize("recorded", ["the file's", "the root"])
+    def test_a_recorded_digest_is_quoted_not_printed(self, tmp_path, recorded):
+        """Whoever wrote the bundle wrote it, and it may hold an escape sequence."""
+        tgz, hostile = self._build_bundle(tmp_path), "\x1b[2J[/] :warning:"
+        with tarfile.open(tgz, "r:gz") as tar:
+            members = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
+        manifest = json.loads(members["MANIFEST.json"])
+        if recorded == "the root":
+            manifest["digest"] = hostile
+        else:
+            manifest["files"] = {name: hostile for name in manifest["files"]}
+        members["MANIFEST.json"] = json.dumps(manifest).encode()
+        with tarfile.open(tgz, "w:gz") as tar:
+            for name, data in members.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        with pytest.raises(ValueError, match="mismatch") as refused:
+            validate_manifest(tgz)
+        assert "expected '\\x1b[2J[/] :warning:', got 'sha256:" in str(refused.value)
+
     def test_missing_manifest_raises(self, tmp_path):
         # Build a tgz WITHOUT a MANIFEST.json
         import tempfile

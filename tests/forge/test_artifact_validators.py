@@ -141,6 +141,28 @@ class TestValidateManifestDir:
         (tmp_path / "scaffold" / ".DS_Store").write_text("apple-metadata")
         assert validate_manifest_dir(tmp_path) == []
 
+    @pytest.mark.parametrize("recorded", ["the file's", "the root"])
+    def test_a_recorded_digest_is_quoted_not_printed(self, tmp_path, recorded):
+        _write_manifest(tmp_path, {"odcs/a.yaml": b"original"})
+        written = tmp_path / "MANIFEST.json"
+        manifest = json.loads(written.read_text())
+        if recorded == "the root":
+            manifest["digest"] = "\x1b[2J"
+        else:
+            manifest["files"]["odcs/a.yaml"] = "\x1b[2J"
+        written.write_text(json.dumps(manifest))
+        messages = [i.message for i in validate_manifest_dir(tmp_path)]
+        assert any("expected '\\x1b[2J', got 'sha256:" in m for m in messages), messages
+
+    def test_the_command_prints_no_recorded_digest_as_it_is(self, tmp_path, capsys):
+        from fluid_build.cli import main
+
+        _write_manifest(tmp_path, {"odcs/a.yaml": b"original"}, digest="\x1b[2J[/] :warning:")
+        assert main(["validate-artifacts", str(tmp_path)]) == 1
+        shown = capsys.readouterr()
+        assert "digest: \\x1b[2J[/] :warning:" in shown.out
+        assert "\x1b[2J" not in shown.out + shown.err
+
     def test_a_declared_dotfile_that_is_gone_is_missing(self, tmp_path):
         _write_manifest(tmp_path, {"scaffold/.gitlab-ci.yml": b"stages: []\n"})
         (tmp_path / "scaffold" / ".gitlab-ci.yml").unlink()

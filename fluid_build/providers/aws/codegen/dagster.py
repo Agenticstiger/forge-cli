@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
 from fluid_build.providers.common.codegen_utils import (
     BUILTINS_READ,
-    convert_schedule_to_cron,
+    dagster_schedule,
     escape_for_docstring,
     json_literal,
     py_str_literal,
@@ -70,8 +70,6 @@ _EMITTED_MODULE_NAMES = (
 # Services with a dedicated ``@resource`` in the generated file.
 _RESOURCE_SERVICES = ("s3", "glue", "athena", "lambda")
 
-_DEFAULT_CRON = "0 2 * * *"
-
 
 def generate_dagster_pipeline(contract: Dict[str, Any], account_id: str, region: str) -> str:
     """
@@ -96,8 +94,6 @@ def generate_dagster_pipeline(contract: Dict[str, Any], account_id: str, region:
     # Extract configuration
     contract_id = contract.get("id", "unknown")
     contract_name = contract.get("name", contract_id)
-    schedule = orchestration.get("schedule", _DEFAULT_CRON)
-    timezone = str(orchestration.get("timezone") or "UTC")
 
     # Filter provider action tasks
     provider_tasks = [t for t in tasks if t.get("type") == "provider_action"]
@@ -127,9 +123,9 @@ def generate_dagster_pipeline(contract: Dict[str, Any], account_id: str, region:
     code += "\n\n"
     code += _generate_job(contract_id, contract_name, provider_tasks, op_names, wiring, order)
     code += "\n\n"
-    code += _generate_schedule(contract_id, schedule, timezone)
-    code += "\n\n"
-    code += _generate_repository(contract_id)
+    schedule = dagster_schedule(f"{job_base}_job", f"{job_base}_schedule", orchestration)
+    code += schedule and f"{schedule}\n\n"
+    code += _generate_repository(contract_id, scheduled=bool(schedule))
 
     return code
 
@@ -531,32 +527,17 @@ def {_sanitize_job_name(contract_id)}_job():
 {graph_body}'''
 
 
-def _generate_schedule(contract_id: str, schedule: Any, timezone: str = "UTC") -> str:
-    """Generate schedule definition."""
-    # _convert_to_cron is a *converter*, not a sanitizer — it returns any string
-    # with >= 4 spaces verbatim — so the value still has to be emitted as a
-    # literal rather than wrapped in hand-written quotes it could close.
-    cron_schedule = _convert_to_cron(schedule)
-
-    return f"""# Schedule
-{_sanitize_job_name(contract_id)}_schedule = ScheduleDefinition(
-    job={_sanitize_job_name(contract_id)}_job,
-    cron_schedule={py_str_literal(cron_schedule)},
-    execution_timezone={py_str_literal(timezone)},
-)"""
-
-
-def _generate_repository(contract_id: str) -> str:
+def _generate_repository(contract_id: str, *, scheduled: bool = True) -> str:
     """Generate Dagster repository."""
     job_name = _sanitize_job_name(contract_id)
+    schedule = f"\n        {job_name}_schedule," if scheduled else ""
 
     return f'''# Repository
 @repository
 def {job_name}_repository():
     """Dagster repository for {escape_for_docstring(contract_id)}."""
     return [
-        {job_name}_job,
-        {job_name}_schedule,
+        {job_name}_job,{schedule}
     ]'''
 
 
@@ -580,29 +561,3 @@ def _sanitize_op_name(name: Any) -> str:
 def _sanitize_job_name(name: Any) -> str:
     """Sanitize job name for Dagster."""
     return _sanitize_op_name(name)
-
-
-def _convert_to_cron(schedule: Any) -> str:
-    """Convert a contract schedule to a cron expression.
-
-    Delegates to ``codegen_utils.convert_schedule_to_cron`` — the local fork
-    this replaced knew four bare presets, did not strip whitespace, did not know
-    ``@hourly``/``@weekly``/``@yearly`` at all, and turned everything it failed
-    to recognise into "daily at 02:00" *silently*. An unrecognised schedule is a
-    contract mistake the user needs to hear about, so it warns before falling
-    back.
-    """
-    raw = str(schedule or "").strip()
-    if not raw:
-        # A null/absent schedule is the documented default, not a mistake.
-        return _DEFAULT_CRON
-
-    cron = convert_schedule_to_cron(raw)
-    if cron == _DEFAULT_CRON and raw != _DEFAULT_CRON:
-        logger.warning(
-            "aws dagster: unrecognised schedule %r — falling back to %r; use a 5-field cron "
-            "expression or one of @hourly/@daily/@weekly/@monthly/@yearly",
-            raw,
-            _DEFAULT_CRON,
-        )
-    return cron
