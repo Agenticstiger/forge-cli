@@ -86,7 +86,7 @@ from fluid_build.forge.core.bundle import _slug, build_manifest, validate_manife
 from fluid_build.forge.core.standards_versions import StandardsVersions
 from fluid_build.util.contract import REFERENCE_PATTERNS, build_pattern
 from fluid_build.util.own_files import write_bytes, write_text
-from fluid_build.util.safe_yaml import UnsafeYamlError, load_yaml_safe
+from fluid_build.util.safe_yaml import DuplicateKeyError, load_yaml_safe
 
 if TYPE_CHECKING:
     from fluid_build.spark.compiler import SparkJob
@@ -310,13 +310,10 @@ def _load_schedule_contract(
     from fluid_build._contract_loader import load_contract_with_overlay
 
     try:
-        with open(contract_path, "r", encoding="utf-8") as fh:
-            load_yaml_safe(fh)
-    except (OSError, UnicodeDecodeError, yaml.YAMLError, UnsafeYamlError):
-        return None
-    try:
         contract = load_contract_with_overlay(str(contract_path), overlay_env, logger)
     except Exception as exc:  # noqa: BLE001 - any loader failure fails the schedule emit
+        if _file_fault(_root_error(contract_path)) in (_UNREADABLE, _UNPARSED):
+            return None
         with_env = f" with --env {overlay_env}" if overlay_env else ""
         raise FanoutError(
             f"cannot load the contract for schedule artifacts{with_env}: {exc}",
@@ -493,46 +490,64 @@ def _bundle_env(bundle: Path) -> Optional[str]:
     return str(source["env"]) if source.get("env") else None
 
 
+_UNREADABLE, _UNPARSED, _DUPLICATE_KEY, _NOT_A_MAPPING = range(1, 5)
+
+
+def _root_error(contract_path: Path) -> Optional[Exception]:
+    """Why the contract file itself does not load, its refs aside; ``None`` when it does."""
+    from fluid_build.loader import load_contract_fields
+
+    try:
+        load_contract_fields(contract_path)  # no fields: the file alone, nothing composed
+    except Exception as exc:  # noqa: BLE001 - classified by the caller
+        return exc
+    return None
+
+
+def _file_fault(exc: Optional[Exception]) -> Optional[int]:
+    """What kind of :func:`_root_error` ``exc`` is, by the error the loader wraps."""
+    if exc is None:
+        return None
+    cause = exc.__cause__ or exc
+    if isinstance(cause, OSError):
+        return _UNREADABLE
+    if isinstance(cause, DuplicateKeyError):
+        return _DUPLICATE_KEY
+    if "root must be an object" in str(cause):  # the loader's own refusal
+        return _NOT_A_MAPPING
+    return _UNPARSED
+
+
 def _load_contract(contract_path: Path) -> Dict[str, Any]:
     """The contract every emitter exports, read as the composition reads it.
 
-    A key written twice is refused (``unique_keys``), as ``validate``, ``plan``
-    and ``bundle`` refuse it: read with PyYAML's last-wins, a second
-    ``accessPolicy`` would be the one exported while every other command
-    refused the file. The error is a :class:`FanoutError` naming the line.
+    A key written twice is refused, as ``validate``, ``plan`` and ``bundle``
+    refuse it: read with PyYAML's last-wins, a second ``accessPolicy`` would be
+    the one exported while every other command refused the file. The error is a
+    :class:`FanoutError` naming the line.
     """
-    try:
-        with open(contract_path, "r", encoding="utf-8") as fh:
-            doc = load_yaml_safe(fh, unique_keys=True, name=str(contract_path))
-    except OSError as exc:
-        # FanoutError is what `fluid generate artifacts` reports; anything else
-        # ends as an unhandled exception.
-        raise FanoutError(
-            f"contract at {contract_path} could not be read: {exc}", key=None
-        ) from exc
-    except (UnicodeDecodeError, yaml.YAMLError, UnsafeYamlError) as exc:
-        raise FanoutError(f"contract at {contract_path} did not parse: {exc}", key=None) from exc
-    if not isinstance(doc, dict):
-        raise FanoutError(
-            f"contract at {contract_path} did not parse as a mapping",
-            key=None,
-        )
-    from fluid_build.contract_refs import find_ref_node, unescape_ref_keys
-
-    if find_ref_node(doc) is None:
-        # What composing it gives: a ``$$ref`` key (a payload's literal ``$ref``,
-        # as ``fluid bundle`` writes one too) reads as ``$ref``.
-        return unescape_ref_keys(doc)
-    # A contract split into fragments is read whole, as every other command
-    # reads it, so its artifacts are those of the same contract written flat.
     from fluid_build.loader import compose_contract
 
     try:
-        return compose_contract(contract_path).document
+        document = compose_contract(contract_path).document
     except Exception as exc:  # noqa: BLE001 - every emitter reports a FanoutError
+        # FanoutError is what `fluid generate artifacts` reports; anything else
+        # ends as an unhandled exception.
+        fault = _file_fault(_root_error(contract_path))
+        if fault == _NOT_A_MAPPING:
+            said = "did not parse as a mapping"
+        elif fault == _UNREADABLE:
+            said = f"could not be read: {exc}"
+        elif fault is not None:
+            said = f"did not parse: {exc}"
+        else:
+            said = f"could not be composed: {exc}"
+        raise FanoutError(f"contract at {contract_path} {said}", key=None) from exc
+    if not document:  # an empty file is an empty mapping to the loader
         raise FanoutError(
-            f"contract at {contract_path} could not be composed: {exc}", key=None
-        ) from exc
+            f"contract at {contract_path} did not parse as a mapping: it is empty", key=None
+        )
+    return document
 
 
 def _emit_opds(

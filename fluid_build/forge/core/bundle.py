@@ -910,15 +910,17 @@ def _bundled_contract_id(tgz_path: Path) -> Optional[str]:
 
 
 def _declared_contract_id(path: Path) -> Optional[str]:
-    """Top-level string ``id`` a contract file declares, or ``None``."""
-    from fluid_build.util.safe_yaml import load_yaml_safe
-
+    """Top-level string ``id`` a contract file declares, a ``$ref`` followed, or ``None``."""
+    # Resolved by name, never a literal import: ``fluid_build.loader`` reaches
+    # ``cli`` lazily, and ``_contract_loader`` (a leaf ``build_runners``
+    # imports) imports this module, so a static edge would land
+    # ``build_runners -> ... -> cli`` in the import-linter graph.
+    loader = import_module("fluid_build.loader")
     try:
-        text = path.read_text(encoding="utf-8")
-        doc = json.loads(text) if path.suffix.lower() == ".json" else load_yaml_safe(text)
-    except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError):
+        doc = loader.load_contract_fields(path, "id")
+    except Exception:  # noqa: BLE001 - a contract that cannot be read declares no id
         return None
-    ident = doc.get("id") if isinstance(doc, dict) else None
+    ident = doc.get("id")
     return ident if isinstance(ident, str) and ident else None
 
 
@@ -926,21 +928,19 @@ def _effective_contract_id(path: Path, env: Optional[str]) -> Optional[str]:
     """The ``id`` ``fluid bundle <path> --env <env>`` bundles.
 
     The file's own ``id``, unless the overlay for ``env`` (found by the same
-    search ``fluid bundle`` uses, :func:`fluid_build.loader.load_overlay_document`)
+    search ``fluid bundle`` uses, :func:`fluid_build.loader.load_overlay_fields`)
     sets one: the overlay deep-merges over the base, so its scalar ``id``
     wins. ``None`` when either file cannot be read.
     """
     ident = _declared_contract_id(path)
     if not env:
         return ident
-    # Resolved by name, never a literal import: ``fluid_build.loader`` reaches
-    # ``cli`` lazily, and ``_contract_loader`` (a leaf ``build_runners``
-    # imports) imports this module, so a static edge would land
-    # ``build_runners -> ... -> cli`` in the import-linter graph.
-    load_overlay_document = import_module("fluid_build.loader").load_overlay_document
+    loader = import_module("fluid_build.loader")  # by name: see _declared_contract_id
     try:
-        found = load_overlay_document(path, env)
-    except (OSError, UnicodeDecodeError, ValueError, RuntimeError, yaml.YAMLError):
+        found = loader.load_overlay_fields(path, env, "id")
+    except import_module("fluid_build._contract_loader").CLIError:
+        raise  # an environment no overlay may have: that is the answer, not a missing id
+    except Exception:  # noqa: BLE001 - an overlay that cannot be read gives no id
         return None
     if found is not None:
         overlay_id = found[1].get("id")

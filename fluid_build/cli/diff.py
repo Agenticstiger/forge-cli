@@ -668,6 +668,9 @@ def _load_last_applied(
 ) -> Optional[Dict[str, Any]]:
     """The contract ``--last-applied`` names, or ``None`` when there is none.
 
+    A plan.json is read as written; a contract given instead is composed, so
+    what it keeps in fragments is compared too.
+
     A path that does not exist is the first run, before any apply: logged
     and ignored. A file that exists but holds no contract is an error, never
     a silent two-way comparison, because the gate would then read a pending
@@ -679,6 +682,8 @@ def _load_last_applied(
     if not Path(path).exists():
         info(logger, "diff_last_applied_not_found", last_applied=path, baseline="contract")
         return None
+    from fluid_build.loader import RefResolutionError, load_contract
+
     from ._diff_live import last_applied_contract
 
     try:
@@ -690,6 +695,14 @@ def _load_last_applied(
         reason = f"{type(exc).__name__}: not JSON or YAML"
     else:
         reason = "no 'contract' with 'exposes' in it"
+        # No ``contract`` key: not a plan.json, so a contract.
+        if isinstance(document, dict) and not isinstance(document.get("contract"), dict):
+            try:
+                document = load_contract(path)
+            except RefResolutionError as exc:
+                document, reason = None, str(exc)
+            except Exception as exc:  # noqa: BLE001 - reported as the typed error below
+                document, reason = None, f"{type(exc).__name__}: {exc}"
     applied = last_applied_contract(document)
     if applied is None:
         raise CLIError(

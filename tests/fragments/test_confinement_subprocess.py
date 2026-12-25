@@ -465,9 +465,8 @@ def test_dx08_validate_fragment_fails_fast_on_a_fragment_that_contains_itself(
 def test_dx08_bundle_stops_early_on_a_contract_without_refs_that_contains_itself(
     tmp_path: Path,
 ) -> None:
-    """Characterization: bundle's own recursive ``_has_refs`` walk of the raw
-    contract hits the recursion limit first, so without a ``$ref`` (none to stop
-    that walk early) it fails fast instead of reaching the composition that hangs."""
+    """Characterization: without a ``$ref`` the composition refuses the document
+    as one that contains itself, and bundle reports it as a failed compilation."""
     path = _self_containing(tmp_path, with_ref=False)
 
     result = _fluid(["bundle", path, "--out", tmp_path / "b.yaml"], cwd=tmp_path, timeout=60)
