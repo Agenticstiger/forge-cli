@@ -86,6 +86,12 @@ KEYS: List[Tuple[Tuple[Any, ...], Any, Tuple[str, str], Dict[str, Any]]] = [
     ((*EXPOSE, "schema"), [], GOOGLE, SQL_BUILD),
     ((*EXPOSE, "id"), "loans", GOOGLE, SQL_BUILD),
     ((*EXPOSE, "properties"), {"cluster_by": ["id"]}, SNOWFLAKE, SQL_BUILD),
+    (
+        ("binding",),
+        {"platform": "snowflake", "location": {"schema": "ATTIC"}},
+        SNOWFLAKE,
+        SQL_BUILD,
+    ),
     ((*EXPOSE, "cluster_by"), ["id"], SNOWFLAKE, SQL_BUILD),
     ((*EXPOSE, "contract", "cluster_by"), ["id"], SNOWFLAKE, SQL_BUILD),
     ((*LOCATION, "properties"), {"cluster_by": ["id"]}, SNOWFLAKE, SQL_BUILD),
@@ -243,7 +249,7 @@ def test_neither_the_planner_nor_the_module_of_snowflake_reads_one(monkeypatch, 
     def emitted(contract: Dict[str, Any], actions: List[Dict[str, Any]]) -> Dict[str, Any]:
         module = get_iac_plugin("snowflake").emit(contract, actions)
         for table in module["snowflake_table"].values():
-            table.pop("comment")
+            table["comment"] = table["comment"].split("FLUID contract:")[0]
         return module
 
     def with_all(*, location: bool) -> Dict[str, Any]:

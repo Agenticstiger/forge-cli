@@ -5,12 +5,13 @@
 """
 Snowflake Planning Engine - Generates execution plan from FLUID contract.
 
-Phases:
+Phases, numbered as in ``BasePlanner``:
 1. Infrastructure: Databases, schemas, warehouses
-2. Replace snapshots: Pre-flight clones (destructive modes only)
-3. Expose: Tables
-4. Build: The SQL of the builds
-5. Schedule: Task orchestration
+2. IAM: none here, the OpenTofu module writes the grants and policies
+3. Replace snapshots: Pre-flight clones (destructive modes only)
+4. Expose: Tables
+5. Build: The SQL of the builds
+6. Schedule: Task orchestration
 
 Enhanced with governance:
 - Tag extraction from contract (mirrors GCP labels)
@@ -38,14 +39,6 @@ from ..util.types import has_an_open_length, map_fluid_type_to_snowflake
 
 
 def _first_contract_value(contract: Mapping[str, Any], key: str) -> Optional[str]:
-    binding = contract.get("binding", {})
-    if isinstance(binding, Mapping) and binding.get("platform") == "snowflake":
-        location = binding.get("location", {})
-        properties = binding.get("properties", {})
-        for source in (location, properties):
-            if isinstance(source, Mapping) and source.get(key):
-                return _resolve_env_templates(source.get(key))
-
     for expose in contract.get("exposes", []) or []:
         if not isinstance(expose, Mapping):
             continue
@@ -452,8 +445,7 @@ def _sql_build_target(
         (
             ex
             for ex in (contract.get("exposes") or [])
-            if isinstance(ex, Mapping)
-            and (ex.get("exposeId") == target_output_id or ex.get("id") == target_output_id)
+            if isinstance(ex, Mapping) and ex.get("exposeId") == target_output_id
         ),
         None,
     )
@@ -676,7 +668,7 @@ def _plan_schedule(
     schema: str,
     logger=None,
 ) -> List[Dict[str, Any]]:
-    """Phase 5: Configure task orchestration."""
+    """Phase 6: Configure task orchestration."""
     actions: List[Dict[str, Any]] = []
 
     # Extract orchestration configuration

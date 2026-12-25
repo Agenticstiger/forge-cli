@@ -783,10 +783,6 @@ class TestSnowflakeDependencyWiring:
         deps = next(iter(res["snowflake_task"].values()))["depends_on"]
         assert f"snowflake_schema.{self._CID}_DB_SC" in deps
 
-    # ----- governance policies --------------------------------------------
-
-    # ----- grants ---------------------------------------------------------
-
     # ----- invariant ------------------------------------------------------
 
     def test_every_depends_on_address_points_at_a_real_resource(self):

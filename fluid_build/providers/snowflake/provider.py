@@ -9,7 +9,7 @@ Implements comprehensive Snowflake integration with:
 - Database, schema, and table management
 - Task orchestration
 - Role-based access control (RBAC)
-- Data sharing and secure views
+- Data sharing
 - Performance monitoring and optimization
 """
 
@@ -35,7 +35,7 @@ class SnowflakeProviderEnhanced(BaseProvider):
     - Complete database/schema/table management
     - Tasks
     - RBAC and data governance
-    - Data sharing and secure views
+    - Data sharing
     - Cost optimization and monitoring
     """
 

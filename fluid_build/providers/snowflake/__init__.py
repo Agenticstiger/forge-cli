@@ -9,7 +9,7 @@ Production-grade Snowflake provider with comprehensive features:
   - Database, schema, and table management
   - Tasks
   - RBAC and data governance
-  - Data sharing and secure views
+  - Data sharing
 
 Discovery compatibility:
   - auto_register(register)

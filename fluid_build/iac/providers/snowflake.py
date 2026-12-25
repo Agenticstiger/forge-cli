@@ -2273,7 +2273,7 @@ def _emit_planned_task(
 
 
 #: Snowflake object type of each emitted resource that can carry a tag. A resource type
-#: missing here is not tagged: a masking policy, a grant or a function has no tag to carry, and
+#: missing here is not tagged: a masking policy or a grant has no tag to carry, and
 #: a database or schema is shared between products, so a tag on it would name whichever product
 #: applied last (the tables, views and tasks inside it carry the keys).
 _TAGGABLE_OBJECT_TYPES = (

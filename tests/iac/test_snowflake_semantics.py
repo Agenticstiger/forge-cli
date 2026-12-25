@@ -378,6 +378,15 @@ class TestReaders:
         )
         assert _view(contract).readers == ("AUDIT", "GARDENER")
 
+    def test_a_role_in_mixed_case_reads_too(self) -> None:
+        contract = _audited()
+        for expose in contract["exposes"]:
+            expose["binding"]["principals"]["role:AUDIT"] = '"Audit"'
+        assert _view(contract).readers == ("Audit", "GARDENER")
+        grants = _module(contract)["snowflake_grant_privileges_to_account_role"].values()
+        views = [g for g in grants if "SEMANTIC" in str(g.get("on_schema_object"))]
+        assert "Audit" in {g["account_role_name"] for g in views}
+
     def test_a_role_that_reads_one_table_only_is_named_in_the_plan(self) -> None:
         assert any(
             n == "exposes[sites]: VISITOR read SITES but not every table the semantic view "

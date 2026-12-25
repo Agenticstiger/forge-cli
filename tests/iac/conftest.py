@@ -413,10 +413,9 @@ def create_container(
 ) -> None:
     """Pre-create a throwaway database + schema (and optional base table).
 
-    Orchestration / governance resources (``snowflake_stream_on_table``,
-    ``snowflake_task``, ``snowflake_masking_policy``, …) reference their
-    database / schema by literal name with no OpenTofu dependency edge, so
-    they must apply into a container that already exists. Data-plane tests
+    A ``snowflake_task`` references its database and schema by literal name
+    with no OpenTofu dependency edge, so it must apply into a container that
+    already exists. Data-plane tests
     (database / schema / table / view) do not call this — ``tofu`` builds
     those itself via the real ``snowflake_database`` → ``snowflake_schema``
     reference chain.

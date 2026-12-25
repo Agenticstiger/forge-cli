@@ -281,7 +281,7 @@ def test_a_policy_the_provider_cannot_replace_gets_a_hint_with_the_way_on(
         f"The {word} BRANCH_ONLY cannot be dropped or replaced",
         "a table or a view uses it",
         "another signature than the one that exists",
-        "declare the existing signature in the contract",
+        "take it off each table and view that uses it",
         "An apply makes each table match the contract",
         "forge changes nothing itself",
     ):
