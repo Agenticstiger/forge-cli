@@ -210,8 +210,8 @@ class GcpProvider(BaseProvider):
         Checks each gcp expose's binding region (none is a finding under
         strict) and every ``location`` / ``region`` a planned action carries:
         where the planner fell back to a default (``US`` for a dataset, this
-        provider's region for a scheduler job or a staging bucket), that
-        default is what gets checked. See ``util/sovereignty.py``.
+        provider's region for a scheduler job), that default is what gets
+        checked. See ``util/sovereignty.py``.
         """
         if not contract.get("sovereignty"):
             return
