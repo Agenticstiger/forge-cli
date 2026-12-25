@@ -2040,18 +2040,22 @@ def _run_post_land_hooks(
     that match PII patterns. Findings are logged and appear in the
     RunResult facets.
 
-    ``tokenize_pii`` scans like ``dlp_scan``: the records a hook returns are
-    dropped. A column lands masked through ``policy.privacy.masking``.
+    ``tokenize_pii`` brings the recognition of ``dlp_scan`` with it
+    (:func:`~fluid_build.build_runners.hooks.start.start_pre_land_hooks`). The records a hook
+    returns are dropped. A column lands masked through ``policy.privacy.masking``.
 
     A stream that is not scanned (its rows cannot be read back, or a hook raises over them) is
     a warning, and when ``failures`` is given the stream is added to it as
     ``{"hook": <hook id or None>, "error": <class of the error>}``, which the run record
-    keeps, and a stream that is scanned is added to ``scanned``: the scan is a check after landing, so it does not fail the run, and its absence must
-    not look like a scan that found nothing. Only the class of an error is ever shown.
+    keeps, and a stream that is scanned is added to ``scanned``: the scan is a check after landing,
+    so it does not fail the run, and its absence must not look like a scan that found nothing. So a
+    stream counts as scanned only when a hook that recognises something looked at it, or a hook
+    named a column of it. Only the class of an error is ever shown.
     """
     import duckdb
 
     findings: Dict[str, List[str]] = {}
+    recognises = any(getattr(hook, "recognises", False) is True for hook in ctx.hook_chain.hooks)
     out_dir = Path(ctx.workdir) / "out"
     fmt = (sink_format or "parquet").lower()
     reader = {
@@ -2086,7 +2090,7 @@ def _run_post_land_hooks(
                     failures[stream_name] = {"hook": None, "error": type(exc).__name__}
                 continue
             if not rows:
-                if scanned is not None:
+                if scanned is not None and recognises:
                     scanned.append(stream_name)
                 continue
             records = [dict(zip(cols, r, strict=False)) for r in rows]
@@ -2105,10 +2109,10 @@ def _run_post_land_hooks(
                 if failures is not None:
                     failures[stream_name] = {"hook": hook_id, "error": type(exc).__name__}
                 continue
-            if scanned is not None:
-                scanned.append(stream_name)
             classifications = result.classifications if hasattr(result, "classifications") else {}
             pii_cols = sorted(col for col, tags in (classifications or {}).items() if tags)
+            if scanned is not None and (recognises or pii_cols):
+                scanned.append(stream_name)
             if pii_cols:
                 findings[stream_name] = pii_cols
                 LOG.info(
@@ -3081,7 +3085,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     # This is a lightweight monitoring pass (not row-by-row mutation):
     # findings are logged and bubbled into the RunResult facets so
     # ``fluid verify`` and the catalog can surface them. ``tokenize_pii``
-    # scans too; a column lands masked through ``policy.privacy.masking``.
+    # brings the scan with it; a column lands masked through ``policy.privacy.masking``.
     pii_findings: Dict[str, List[str]] = {}
     pii_scan_failures: Dict[str, Dict[str, Any]] = {}
     pii_scanned: List[str] = []

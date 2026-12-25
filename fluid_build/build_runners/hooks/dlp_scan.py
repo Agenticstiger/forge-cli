@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Set
+from typing import Any, ClassVar, Dict, List
 
 from fluid_build.api.hooks import HookResult
 
@@ -69,6 +69,9 @@ def _classify_value(v: Any) -> List[str]:
 @dataclass
 class DlpScanHook:
     name: str = "dlp_scan"
+    #: This hook finds columns by itself. A run counts as scanned only when one that does was in its
+    #: chain, or one that named a column.
+    recognises: ClassVar[bool] = True
 
     def apply(self, records: List[Dict[str, Any]], ctx: Dict[str, Any]) -> HookResult:
         # Sample up to 1000 records for classification — covers the majority

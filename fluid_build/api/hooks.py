@@ -36,7 +36,11 @@ class HookResult:
 
 
 class PreLandHook(Protocol):
-    """Pre-land hook contract. Hooks are pure functions of (records, ctx)."""
+    """Pre-land hook contract. Hooks are pure functions of (records, ctx).
+
+    A hook that finds columns by itself says so with a class attribute ``recognises = True``. A
+    run whose hooks have none, and that named no column, is not recorded as a scan.
+    """
 
     name: str
 
