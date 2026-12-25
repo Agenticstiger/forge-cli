@@ -2697,6 +2697,8 @@ def _landing_masker(ctx: RunContext) -> Optional["LandingMasker"]:
 def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     import duckdb
 
+    from .._acquisition_common import landed_exposes
+    from .._acquisition_destination import outputs_another_stage_delivers
     from .._masking import MaskingPolicyError
 
     streams_to_run = list(ctx.source.streams) or runner._infer_streams(ctx)
@@ -2718,6 +2720,12 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     if refused_layout:
         started_at = emit_start_lineage_event(ctx)
         return _refused_run(ctx, streams_to_run, started_at, time.time(), refused_layout)
+    refused = _refused_destination(ctx, streams_to_run)
+    if refused:
+        started_at = emit_start_lineage_event(ctx)
+        return _refused_run(ctx, streams_to_run, started_at, time.time(), refused)
+    for said in outputs_another_stage_delivers(landed_exposes(ctx, "duckdb"), len(streams_to_run)):
+        LOG.warning(said)
     partition_by = _partition_columns(ctx)
     # A json append reads the old rows back by declared type: refuse before any write
     # (and before the run opens) when the expose declares none.
@@ -3398,7 +3406,11 @@ def _object_store_uri(binding: Dict[str, Any], loc: Dict[str, Any], path: str) -
     that never named one would move data off the machine on the strength of a
     default, which is not a decision a default should make.
     """
-    scheme = _OBJECT_STORE_SCHEMES.get(str(binding.get("platform") or "").lower())
+    from ...iac.provider_match import canonical_cloud
+
+    # ``s3``, ``glue`` and ``gcs`` are spellings of a cloud: the IaC reads them as it.
+    platform = str(binding.get("platform") or "").strip().lower()
+    scheme = _OBJECT_STORE_SCHEMES.get(canonical_cloud(platform) or platform)
     if scheme is None:
         return None
     # Reuse the warehouse module's own ``{{ env.VAR }}`` resolution so a bucket
@@ -3740,6 +3752,18 @@ def _binding_and_location(ctx: RunContext) -> Tuple[Dict[str, Any], Dict[str, An
     binding = binding if isinstance(binding, dict) else {}
     loc = binding.get("location")
     return binding, loc if isinstance(loc, dict) else {}
+
+
+def _refused_destination(ctx: RunContext, streams: List[str]) -> str:
+    """Why this build would leave its rows on this machine though its expose is bound to a
+    cloud, else ``""``. BigQuery and Databricks have a load of their own, which refuses what it
+    cannot take."""
+    from .._acquisition_common import landed_exposes
+    from .._acquisition_destination import refused_destination
+
+    if _bigquery_target(ctx) is not None or _is_databricks_binding(ctx):
+        return ""
+    return refused_destination(landed_exposes(ctx, "duckdb"), len(streams))
 
 
 def _refused_partitioned_destination(ctx: RunContext, streams: List[str]) -> str:

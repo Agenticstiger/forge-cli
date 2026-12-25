@@ -623,7 +623,6 @@ class TestApplyRunComplex:
     @patch("fluid_build.cli.apply.load_contract_with_overlay")
     def test_complex_runs_where_no_event_loop_was_set(self, mock_load, mock_plangen, mock_engine):
         """``asyncio.get_event_loop()`` raises there, as it always does on Python 3.14."""
-        import asyncio
         from unittest.mock import AsyncMock
 
         from fluid_build.cli.apply import run
