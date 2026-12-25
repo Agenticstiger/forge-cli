@@ -343,12 +343,15 @@ def test_a_table_at_the_place_of_a_masked_view_is_refused(other, governed, view_
     get_iac_plugin("aws").emit(_contract(_masked(), _expose("sales", "lines")))
 
 
-def test_without_lake_formation_two_such_exposes_are_not_refused_here():
+def test_without_lake_formation_two_such_exposes_are_refused_as_every_pair_is():
     exposes = [_expose("sales-eu"), _expose("sales_eu")]
     for expose in exposes:
         del expose["binding"]["governance"]
 
-    get_iac_plugin("aws").emit(_contract(*exposes))
+    with pytest.raises(UnsupportedBindingError) as raised:
+        get_iac_plugin("aws").emit(_contract(*exposes))
+
+    assert raised.value.kind == "aws-name-collision"
 
 
 # ── the moved blocks ───────────────────────────────────────────────────────
