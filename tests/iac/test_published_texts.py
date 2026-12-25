@@ -580,18 +580,14 @@ def test_what_a_build_runs_with_is_not_changed() -> None:
 
 def test_the_description_of_a_job_is_masked() -> None:
     contract = _contract("aws")
-    contract["builds"] = [
-        {
-            "id": "load",
-            "engine": "glue",
-            "pattern": "hybrid-reference",
-            "properties": {
-                "role": "arn:aws:iam::000000000000:role/garden",
-                "script_location": "s3://garden-readings/load.py",
-                "description": f"Loads from {URL}",
-            },
-        }
-    ]
+    task = {"taskId": "load", "type": "provider_action", "action": "aws.glue.ensure_job"}
+    task["params"] = {
+        "name": "load",
+        "role": "arn:aws:iam::000000000000:role/garden",
+        "script_location": "s3://garden-readings/load.py",
+        "description": f"Loads from {URL}",
+    }
+    contract["orchestration"] = {"engine": "airflow", "tasks": [task]}
     contract = resolve_env_templates_in_contract(contract)
     actions = native_actions(contract, LOG, offline=True, target="aws")
     (job,) = get_iac_plugin("aws").emit(contract, actions)["aws_glue_job"].values()
