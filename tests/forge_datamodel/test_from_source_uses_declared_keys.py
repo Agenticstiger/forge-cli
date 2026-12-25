@@ -34,6 +34,12 @@ from fluid_build.policy.column_selection import tagged_columns
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _in_a_folder_of_its_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A forge writes its checkpoints to ``.fluid`` in the working folder, not in the checkout."""
+    monkeypatch.chdir(tmp_path)
+
+
 def _key(name: Optional[str], columns: List[str], target: str, to: List[str]) -> CatalogForeignKey:
     return CatalogForeignKey(
         constraint_name=name, from_columns=columns, to_table=target, to_columns=to
@@ -456,7 +462,8 @@ class TestClassifications:
             assert tagged_columns(expose, "restricted-to-staff") == ("card",)
             assert tagged_columns(expose, word.lower()) == ()
         for column in self._columns(labelled).values():
-            assert column.pop("labels") == {"catalogClassification": word}
+            labels = column.pop("labels")
+            assert labels == {"catalogClassification": word}
         labelled["labels"].pop("catalogClassifications")
         assert labelled == plain
         assert "agentPolicy" not in str(plain) and "accessPolicy" not in str(labelled)
