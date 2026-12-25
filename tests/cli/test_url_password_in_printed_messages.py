@@ -1,7 +1,7 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""A URL password in a contract key or a declared path is masked in three printed messages.
+"""A URL password in a contract key or a declared path is masked where a message is built.
 
 * the ``--format json`` name-clash refusal of ``fluid bundle`` names a JSON pointer, whose
   ``/`` is written ``~1``;
@@ -102,13 +102,13 @@ def test_openapi_external_ref_issue_masks_a_url_password_in_the_pointer() -> Non
     assert "is a URL" in issues[0].message
 
 
-def test_openapi_external_ref_value_is_masked_when_printed() -> None:
+def test_openapi_external_ref_value_is_masked() -> None:
     from fluid_build.forge.core.validators import _external_openapi_ref_issues
 
     issues = _external_openapi_ref_issues("api.json", _openapi_spec("/a", f"{URL}/x.yaml#/A"))
 
     assert issues
-    assert PASSWORD not in mask_printed(issues[0].message)
+    assert PASSWORD not in issues[0].message
 
 
 def test_openapi_external_ref_issue_keeps_a_plain_pointer_as_written() -> None:
@@ -249,3 +249,173 @@ def test_verify_read_error_masks_the_declared_path_wherever_the_reader_quotes_it
 
     assert result["status"] == "error"
     assert "FakePw123" not in result["error"] and "Pw123" not in result["error"]
+
+
+# ── a password that holds what ends an authority ───────────────────────────
+
+
+#: Passwords with a mark that ends a URL's authority for most readers, as somebody types them.
+MARKED = [
+    "Zq9/Wx7Kp",
+    "Zq9?Wx7Kp",
+    "Zq9#Wx7Kp",
+    "Zq9//Wx7Kp",
+    "Zq9@Wx7Kp",
+    "Zq9/Wx@7Kp",
+    "Zq9 Wx7Kp",
+]
+
+
+@pytest.mark.parametrize("password", MARKED)
+@pytest.mark.parametrize("scheme", ["https", "postgresql", "ftp"])
+@pytest.mark.parametrize("there", ["unreadable", "missing", "a folder"])
+def test_verify_masks_such_a_password_in_every_message_for_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scheme: str, password: str, there: str
+) -> None:
+    pytest.importorskip("duckdb")
+    monkeypatch.chdir(tmp_path)
+    declared = f"{scheme}://app:{password}@localhost/lib.parquet"
+    folded = tmp_path / declared
+    if there == "a folder":
+        folded.mkdir(parents=True)
+    elif there == "unreadable":
+        folded.parent.mkdir(parents=True)
+        folded.write_bytes(b"not a parquet file")
+
+    result = _verify(tmp_path, declared)
+
+    assert result["status"] == "error"
+    said = json.dumps(result)
+    assert "7Kp" not in said and "Zq9" not in said
+    assert f"{scheme}://app:{MARKER}@localhost/lib.parquet" == result["path"]
+
+
+@pytest.mark.parametrize("before", ["", "x" * 268], ids=["short", "cut in the password"])
+def test_verify_masks_the_login_of_an_object_location(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str
+) -> None:
+    from fluid_build.cli import verify
+
+    def _fails(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError(f"no object at {before} s3://app:Zq9?Wx7Kp@shelf/lib.parquet")
+
+    monkeypatch.setattr(verify, "_read_output", _fails)
+
+    result = _verify(tmp_path, "s3://app:Zq9?Wx7Kp@shelf/lib.parquet")
+
+    assert result["status"] == "error"
+    assert "7Kp" not in json.dumps(result) and "Zq9" not in json.dumps(result)
+    assert "no object at" in result["error"]
+
+
+@pytest.mark.parametrize(
+    "url, login",
+    [
+        ("https://app:pw@host/x", "app:pw"),  # pragma: allowlist secret
+        ("https://app:p@w@host/x@y", "app:p@w"),
+        ("https://app:p/w@host/x@y", "app:p/w"),
+        ("https://app:p?w@host", "app:p?w"),
+        ("https://app:p#w@host?to=a@b", "app:p#w"),
+        ("https:///app:pw@host/x", "app:pw"),
+        ("https://app@host/x", None),
+        ("https://host.example.org/x@y", None),
+        ("https://host.example.org:8443/x@y", None),
+        ("https://localhost:8080?to=a@b", None),
+        ("https://host.example.org/?mail=a:b@c", None),
+        ("s3://shelf/loans@2026/x.parquet", None),
+        ("file:///C:/data/a@b.csv", None),
+        ("out/app:pw@host.csv", None),
+        ("https://", None),
+    ],
+)
+def test_the_login_of_a_declared_url(url: str, login: str | None) -> None:
+    from fluid_build.providers._export_safety import declared_login
+
+    assert declared_login(url) == login
+
+
+# ── what a verifier hands back ─────────────────────────────────────────────
+
+
+def test_a_library_error_in_a_result_is_masked_for_every_verifier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Of forty places that quote an error, none has to remember to mask it."""
+    from fluid_build.cli import main, verify
+
+    contract = tmp_path / "contract.fluid.yaml"
+    contract.write_text(
+        "fluidVersion: 0.7.6\nkind: DataProduct\nid: library.loans\nname: Loans\n"
+        "domain: library\n"
+        "metadata: {layer: Silver, owner: {team: library, email: a@library.example.org}}\n"
+        "exposes:\n"
+        "  - exposeId: loans\n    kind: table\n    version: 1.0.0\n"
+        "    binding: {platform: local, format: csv, location: {path: out/loans.csv}}\n"
+        "    contract: {schema: [{name: loan_id, type: integer}]}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        verify,
+        "_verify_local_file",
+        lambda **kwargs: {
+            "status": "error",
+            "error": f"proxy {URL} refused",
+            "dimensions": {"retention": {"status": "error", "message": f"not read: {URL}"}},
+            "exists": None,
+        },
+    )
+    seen: list[Any] = []
+    real = verify.mask_emitted
+
+    def recording(value: Any) -> Any:
+        masked = real(value)
+        seen.append((value, masked))
+        return masked
+
+    monkeypatch.setattr(verify, "mask_emitted", recording)
+    monkeypatch.chdir(tmp_path)
+
+    code = main(["verify", contract.name, "--out", "report.json"])
+
+    assert code != 0
+    first, masked = seen[0]
+    assert PASSWORD in json.dumps(first) and PASSWORD not in json.dumps(masked)
+    report, before = (tmp_path / "report.json").read_text(encoding="utf-8"), seen[-1][0]
+    assert PASSWORD not in json.dumps(before["results"])  # masked before the report is
+    assert PASSWORD not in report and "refused" in report
+    out = capsys.readouterr()
+    assert PASSWORD not in out.out + out.err
+
+
+# ── the OpenAPI checks that quote the document ─────────────────────────────
+
+
+def test_openapi_messages_that_quote_the_document_are_masked() -> None:
+    pytest.importorskip("openapi_spec_validator")
+    from fluid_build.forge.core.validators import validate_openapi
+
+    broken = f'openapi: 3.0.3\ninfo: {{title: t, version: "1"}}\npaths:\n  "{URL}": 7\n'
+    unread = f'openapi: 3.0.3\ninfo: "{URL}\n'
+    for text in (broken, unread):
+        issues = validate_openapi("api.yaml", text.encode("utf-8"), strict=True)
+        assert issues
+        assert PASSWORD not in " ".join(issue.message for issue in issues)
+
+
+# ── the work of a pointer ──────────────────────────────────────────────────
+
+
+def test_a_pointer_is_masked_with_one_look_at_each_key() -> None:
+    from fluid_build.util.masked_values import _mask_pointer
+
+    looked_at: list[str] = []
+
+    def mask(key: str) -> str:
+        looked_at.append(key)
+        return key
+
+    pointer = "/paths/~1orders~1{id}" * 500 + "/" + "a b " * 5_000
+
+    assert _mask_pointer(pointer, mask) == pointer
+    assert len(looked_at) == 502  # the 501 keys, and the empty text before the first "/"
+    assert sum(map(len, looked_at)) <= len(pointer)
