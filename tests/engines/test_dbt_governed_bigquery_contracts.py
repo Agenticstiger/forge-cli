@@ -141,15 +141,9 @@ def test_a_model_that_builds_a_governed_bigquery_table_enforces_its_contract(
     assert all(c.get("data_type") for c in columns.values())
 
 
-@pytest.mark.parametrize(
-    ("governed", "platform", "adapter"),
-    [(None, "gcp", "bigquery"), ("rows", "snowflake", "snowflake")],
-    ids=["ungoverned-bigquery-table", "governed-table-elsewhere"],
-)
-def test_other_models_keep_the_opt_in_default(
-    governed: Optional[str], platform: str, adapter: str
-) -> None:
-    content = generate_schema_yml(_contract(governed=governed, platform=platform), adapter=adapter)
+def test_other_models_keep_the_opt_in_default() -> None:
+    """An ungoverned BigQuery table: ``test_dbt_bigquery_table_layout.py``."""
+    content = generate_schema_yml(_contract(platform="snowflake"), adapter="snowflake")
     assert "contract:" not in content["models/marts/schema.yml"]
 
 
