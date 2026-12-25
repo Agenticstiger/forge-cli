@@ -14,6 +14,7 @@ from __future__ import annotations
 __all__ = [
     "build_minimal_contract",
     "create_and_validate_contract",
+    "contract_text",
     "write_contract",
     "validate_contract_file",
 ]
@@ -112,7 +113,16 @@ def write_contract(
     *,
     command: str = "fluid forge",
 ) -> None:
-    """Serialise *contract* to YAML at *path* using ``yaml.dump``.
+    """Write :func:`contract_text` of *contract* at *path*."""
+    # Where it is named, never through a link to another place (``util/own_files``).
+    from fluid_build.util.own_files import write_text
+
+    write_text(path, contract_text(contract, command=command))
+    LOG.debug("Wrote contract to %s", path)
+
+
+def contract_text(contract: Dict[str, Any], *, command: str = "fluid forge") -> str:
+    """*contract* as YAML (``yaml.dump``), as forge writes it to a file.
 
     Adds a ``metadata.provenance`` block (envelope fields:
     ``schema_version``, ``kind``, ``generated_at``, ``generated_by``) so
@@ -147,11 +157,7 @@ def write_contract(
 
     header = f"# FLUID Data Product Contract\n# Docs: {DOCS_URL}\n"
     body = yaml.dump(doc, default_flow_style=False, sort_keys=False, allow_unicode=True)
-    # Where it is named, never through a link to another place (``util/own_files``).
-    from fluid_build.util.own_files import write_text
-
-    write_text(path, header + body)
-    LOG.debug("Wrote contract to %s", path)
+    return header + body
 
 
 def create_and_validate_contract(

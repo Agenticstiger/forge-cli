@@ -1257,11 +1257,7 @@ def _run_main(args, logger: logging.Logger) -> int:
         # operator-facing output is just the message + actionable
         # next steps.
         from fluid_build._optional import MissingOptionalDependency
-        from fluid_build.cli._forge_mode_errors import (
-            describe_forge_failure,
-            is_typed_forge_error,
-            log_forge_failure,
-        )
+        from fluid_build.cli._forge_mode_errors import is_typed_forge_error, log_forge_failure
 
         if isinstance(exc, MissingOptionalDependency):
             # "Install the extra" is the whole remedy: let the CLI entry point
@@ -1270,24 +1266,7 @@ def _run_main(args, logger: logging.Logger) -> int:
 
         log_forge_failure(logger, "Forge command failed", exc)
         if is_typed_forge_error(exc):
-            # Typed Fluid error — clean message + suggestions, the ones the
-            # ``--agent`` event carries (a FluidUserError's ``fix`` included).
-            failure = describe_forge_failure(exc)
-            message, suggestions = failure["message"], failure["suggestions"]
-            if console:
-                console.print(
-                    literal_text("Forge failed:", "red") + literal_error_text(f" {message}")
-                )
-                if suggestions:
-                    console.print("[bold]Next actions:[/bold]")
-                    for s in suggestions:
-                        console.print(literal_error_text(f"  • {s}"))
-            else:
-                console_error(f"Forge failed: {message}")
-                if suggestions:
-                    cprint("Next actions:")
-                    for s in suggestions:
-                        cprint_literal(f"  - {s}")
+            _print_typed_failure(exc, console)
         else:
             # Unexpected — full message; suggest doctor.
             if console:
@@ -1297,6 +1276,29 @@ def _run_main(args, logger: logging.Logger) -> int:
                 console_error(f"Forge failed: {exc}")
                 cprint(f"Run 'fluid doctor' to diagnose, or see {_DOCS_URL}")
         return 1
+
+
+def _print_typed_failure(exc: Exception, console: Any) -> None:
+    """A typed Fluid error for a person: the message and the suggestions the ``--agent`` event
+    carries (a FluidUserError's ``fix`` included), and the reason, which names what the message
+    only counts (the files, say)."""
+    from fluid_build._errors import spell
+    from fluid_build.cli._forge_mode_errors import describe_forge_failure
+
+    failure = describe_forge_failure(exc)
+    why = spell(getattr(exc, "why", None) or "")
+    if console:
+        headline = literal_error_text(f" {failure['message']}")
+        console.print(literal_text("Forge failed:", "red") + headline)
+    else:
+        console_error(f"Forge failed: {failure['message']}")
+    literal = (lambda text: console.print(literal_error_text(text))) if console else cprint_literal
+    if why:
+        literal(why)
+    if failure["suggestions"]:
+        cprint("Next actions:") if not console else console.print("[bold]Next actions:[/bold]")
+    for suggestion in failure["suggestions"]:
+        literal(f"  {'•' if console else '-'} {suggestion}")
 
 
 # ---------------------------------------------------------------------------

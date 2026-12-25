@@ -11,12 +11,14 @@ import os
 import re
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 import yaml
 
 from fluid_build import paths
+from fluid_build.cli import _existing_files
 from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.copilot.forge_record import FORGE_RECORD
 from fluid_build.copilot.schemas.stage_outputs import LogicalDraft
@@ -40,6 +42,8 @@ from fluid_build.util.own_files import write_text
 from fluid_build.util.safe_yaml import quoting_no_secrets
 from fluid_build.util.source_names import plain_when_from_source
 
+DOC = "https://agenticstiger.github.io/forge_docs/forge-data-model.html"
+
 if TYPE_CHECKING:  # resolve annotation names for ruff/type-checkers only
     from fluid_build.cli.forge_copilot_llm_providers import CopilotGenerationError
     from fluid_build.copilot.agents.base import StageSession
@@ -61,7 +65,6 @@ if TYPE_CHECKING:  # resolve annotation names for ruff/type-checkers only
 
 # attribute name -> (heavy source module, real symbol name)
 _DEFERRED_DATA_MODEL_IMPORTS = {
-    "write_contract": ("fluid_build.cli.forge_contract_factory", "write_contract"),
     "CopilotGenerationError": (
         "fluid_build.cli.forge_copilot_llm_providers",
         "CopilotGenerationError",
@@ -174,6 +177,14 @@ def _add_common_generation_args(
     )
     parser.add_argument(
         "--dry-run", action="store_true", help="Preview the forged artifacts without writing files"
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help=(
+            "Overwrite files that hold something else. Without it the command stops and writes "
+            "nothing; with a model or a metadata catalog it stops before asking it"
+        ),
     )
     parser.add_argument(
         "--no-cache", action="store_true", help="Disable staged LLM cache reads/writes"
@@ -404,6 +415,8 @@ def run_from_ddl_command(args: Any, logger: logging.Logger) -> int:
     output_path = Path(args.output)
     # Before the session writes its state there.
     _check_artifact_folders(args, output_path, records=True)
+    if _asks_a_model(args):
+        _stop_before_asking(args, output_path, "a model")
     try:
         session = _build_session(args, workspace_root=output_path.parent, logger=logger)
     except CopilotGenerationError as exc:
@@ -516,6 +529,8 @@ def run_from_intent_command(args: Any, logger: logging.Logger) -> int:
     output_path = Path(args.output)
     # Before the session writes its state there.
     _check_artifact_folders(args, output_path, records=True)
+    if _asks_a_model(args):
+        _stop_before_asking(args, output_path, "a model")
     try:
         session = _build_session(args, workspace_root=output_path.parent, logger=logger)
     except CopilotGenerationError as exc:
@@ -655,6 +670,7 @@ def run_from_source_command(args: Any, logger: logging.Logger) -> int:
     output_path = Path(args.output)
     # Before the session writes its state there.
     _check_artifact_folders(args, output_path, records=True)
+    _stop_before_asking(args, output_path, f"the catalog ({args.source})")
     try:
         session = _build_session(args, workspace_root=output_path.parent, logger=logger)
     except CopilotGenerationError as exc:
@@ -1279,6 +1295,66 @@ def _finalize_contract(
     return contract
 
 
+class _Draft(NamedTuple):
+    """What a run is about to write, and what is at the path of each file now."""
+
+    logical: LogicalDraft
+    contract: dict
+    files: Dict[Path, Tuple[str, str]]
+    planned: List[_existing_files.Planned]
+
+
+def _reviewed(
+    args: Any,
+    logger: logging.Logger,
+    draft: _Draft,
+    output_path: Path,
+    refuse: Callable[..., None],
+) -> Optional[_Draft]:
+    """``--review``: the draft as the user has edited it in the sidecar, or ``None`` when the
+    contract made from the edit does not validate."""
+    sidecar = _sidecar_path(output_path)
+    write_text(sidecar, draft.files[sidecar][1])
+    logical = review_logical_model(sidecar, logger, contract_path=output_path)
+    if logical is None:
+        # An edit that cannot be read is the user's to mend, and is not written over. A sidecar
+        # that the editor took away is written again.
+        now = _existing_files.file_state(sidecar, draft.files[sidecar][1].encode("utf-8"))
+        state = {"different": "kept", "new": "new"}.get(now)
+        return draft._replace(
+            planned=[
+                file._replace(state=state) if state and file.path == sidecar else file
+                for file in draft.planned
+            ]
+        )
+
+    contract = build_contract_from_logical(logical, build_engine=args.engine)
+    contract.setdefault("labels", {}).update(draft.contract.get("labels", {}))
+    contract = _finalize_contract(
+        logical=logical, output_path=output_path, engine=args.engine, contract=contract
+    )
+    if not getattr(args, "emit_model_doc", True):
+        contract["labels"].pop("modelDoc", None)
+    validation = FluidContractValidator().validate(logical=logical, contract=contract)
+    _print_validation_report(validation)
+    if not validation.passes_schema:
+        return None
+    # The files looked at before the review held nothing but this run's own content, or --force
+    # was given: what the user has just edited may replace them.
+    before = {file.path: file.state for file in draft.planned}
+    files = _artifacts(args, output_path, logical, contract)
+    planned = _look_at(files)
+    refuse(
+        planned,
+        cleared=frozenset(before),
+        so_far=f"Only {sidecar}, which you have just edited, was written.",
+    )
+    # Said is what became of the file that was there before the review.
+    told = {path: state for path, state in before.items() if state != "unchanged"}
+    planned = [file._replace(state=told.get(file.path, file.state)) for file in planned]
+    return _Draft(logical, contract, files, planned)
+
+
 def _write_or_report(
     args: Any,
     logger: logging.Logger,
@@ -1288,10 +1364,6 @@ def _write_or_report(
     validation: Any,
     industry_pack: Any = None,
 ) -> int:
-    # Bind the heavy runtime dep as a local (resolves via the module
-    # ``__getattr__`` lazy-import seam) so this stays off the light cold path.
-    from fluid_build.cli.forge_data_model import write_contract
-
     _print_validation_report(validation)
     if industry_pack is not None:
         _print_canonical_coverage(logical, industry_pack)
@@ -1308,46 +1380,35 @@ def _write_or_report(
         return 1
 
     output_path = Path(args.output)
-    sidecar_path = output_path.with_name(f"{output_path.name}.model.json")
-    model_doc_path = output_path.with_name(f"{output_path.name}.model.md")
+    force = bool(getattr(args, "force", False))
+    if not getattr(args, "emit_model_doc", True):
+        (contract.get("labels") or {}).pop("modelDoc", None)
+    # Every file with its content, looked at before the first one is written.
+    files = _artifacts(args, output_path, logical, contract)
+    draft = _Draft(logical, contract, files, _look_at(files))
     if getattr(args, "dry_run", False):
         _print_intent_acceptance(args, logical=logical)
-        cprint(f"[green]DRY RUN[/green] Would write contract to {output_path}")
-        cprint(f"[green]DRY RUN[/green] Would write logical sidecar to {sidecar_path}")
-        if getattr(args, "emit_model_doc", True):
-            cprint(f"[green]DRY RUN[/green] Would write model document to {model_doc_path}")
+        for file in draft.planned:
+            cprint("[green]DRY RUN[/green]", end=" ")
+            state = _existing_files.label(file.state, force)
+            cprint_literal(f"Would write {files[file.path][0]} to {file.path} [{state}]")
         _print_next_transformation_step(args, output_path=output_path)
         return 0
 
     # Each file is written where it is named (``util/own_files``), and every folder a file
     # goes in is checked before the first one: a refused one leaves none of them behind.
     _check_artifact_folders(args, output_path)
-    write_text(sidecar_path, logical.model_dump_json(indent=2, by_alias=True))
+    refuse = partial(
+        _existing_files.refuse, force=force, out=_output_flags(args), named=output_path, doc=DOC
+    )
+    refuse(draft.planned)
     if getattr(args, "review", False):
-        reviewed = review_logical_model(sidecar_path, logger, contract_path=output_path)
-        if reviewed is not None:
-            logical = reviewed
-            reviewed_contract = build_contract_from_logical(logical, build_engine=args.engine)
-            reviewed_contract.setdefault("labels", {}).update(contract.get("labels", {}))
-            contract = _finalize_contract(
-                logical=logical,
-                output_path=output_path,
-                engine=args.engine,
-                contract=reviewed_contract,
-            )
-            validation = FluidContractValidator().validate(logical=logical, contract=contract)
-            _print_validation_report(validation)
-            if not validation.passes_schema:
-                return 1
-            write_text(sidecar_path, logical.model_dump_json(indent=2, by_alias=True))
-
-    if getattr(args, "emit_model_doc", True):
-        write_text(model_doc_path, emit_model_markdown(logical))
-    else:
-        (contract.get("labels") or {}).pop("modelDoc", None)
-
-    write_contract(contract, output_path, command="fluid forge data-model")
-    _write_auxiliary_artifacts(args, output_path=output_path, logical=logical)
+        reviewed = _reviewed(args, logger, draft, output_path, refuse)
+        if reviewed is None:
+            return 1
+        draft = reviewed
+    logical, contract, files, planned = draft
+    _existing_files.write(planned, lambda file: write_text(file.path, file.text))
     try:
         archive_snapshot(
             contract=contract,
@@ -1373,10 +1434,9 @@ def _write_or_report(
         stages = contract.get("labels", {}).get("agenticFallbackStages", "unknown")
         cprint(f"[yellow]Agentic fallback used[/yellow] (stages={stages})")
     _print_intent_acceptance(args, logical=logical)
-    cprint(f"[green]Wrote contract[/green] {output_path}")
-    cprint(f"[green]Wrote logical sidecar[/green] {sidecar_path}")
-    if getattr(args, "emit_model_doc", True):
-        cprint(f"[green]Wrote model document[/green] {model_doc_path}")
+    for file in planned:
+        cprint(f"[green]{_existing_files.done(file.state)} {files[file.path][0]}[/green]", end=" ")
+        cprint_literal(file.path)
     _print_next_transformation_step(args, output_path=output_path)
     return 0
 
@@ -1457,29 +1517,100 @@ def diff_logical_models(old_path: Path, new_path: Path) -> dict:
     ).diff_logical_models(old_path, new_path)
 
 
-def _write_auxiliary_artifacts(args: Any, *, output_path: Path, logical: LogicalDraft) -> None:
+def _output_flags(args: Any) -> str:
+    """The flags of this run that name a place to write to."""
+    folders = {
+        "--emit-ddl-dir": "emit_ddl_dir",
+        "--emit-dimensional-variants": "emit_dimensional_variants",
+    }
+    return " or ".join(
+        ["--output", *(flag for flag, dest in folders.items() if getattr(args, dest, None))]
+    )
+
+
+def _look_at(files: Dict[Path, Tuple[str, str]]) -> List[_existing_files.Planned]:
+    return _existing_files.look_at((path, text) for path, (_kind, text) in files.items())
+
+
+def _sidecar_path(output_path: Path) -> Path:
+    return output_path.with_name(f"{output_path.name}.model.json")
+
+
+def _named_artifacts(args: Any, output_path: Path) -> List[Tuple[str, Path]]:
+    """The files of a run whose names are known before it starts: the contract, and those beside
+    it. (The DDL and variant files are named after the model.)"""
+    named = [("contract", output_path), ("logical sidecar", _sidecar_path(output_path))]
+    if getattr(args, "emit_model_doc", True):
+        named.append(("model document", output_path.with_name(f"{output_path.name}.model.md")))
     if getattr(args, "emit_osi_sidecar", True):
         osi_format = getattr(args, "osi_sidecar_format", "yaml") or "yaml"
-        osi_path = output_path.with_suffix(output_path.suffix + f".semantics.osi.{osi_format}")
-        emitter = emit_osi_json if osi_format == "json" else emit_osi_yaml
-        write_text(osi_path, emitter(logical))
-        cprint(f"[green]Wrote OSI sidecar[/green] {osi_path}")
+        suffix = output_path.suffix + f".semantics.osi.{osi_format}"
+        named.append(("OSI sidecar", output_path.with_suffix(suffix)))
+    return named
 
-    ddl_dir = getattr(args, "emit_ddl_dir", None)
-    if ddl_dir:
-        ddl_path = Path(ddl_dir)
-        used_names: set[str] = set()
-        for name, content in emit_ddl_files(logical).items():
-            write_text(_safe_child_path(ddl_path, name, used_names=used_names), content)
-        cprint(f"[green]Wrote DDL files[/green] {ddl_path}")
 
-    variants_dir = getattr(args, "emit_dimensional_variants", None)
-    if variants_dir:
-        variant_path = Path(variants_dir)
+def _artifacts(
+    args: Any, output_path: Path, logical: LogicalDraft, contract: dict
+) -> Dict[Path, Tuple[str, str]]:
+    """Every file the run writes: what it is called in what the command prints, and its content."""
+    from fluid_build.cli.forge_contract_factory import contract_text
+
+    content = {
+        "contract": lambda: contract_text(contract, command="fluid forge data-model"),
+        "logical sidecar": lambda: logical.model_dump_json(indent=2, by_alias=True),
+        "model document": lambda: emit_model_markdown(logical),
+    }
+    files = {
+        path: (kind, content[kind]())
+        for kind, path in _named_artifacts(args, output_path)
+        if kind in content
+    }
+    return {**files, **_auxiliary_artifacts(args, output_path, logical)}
+
+
+def _auxiliary_artifacts(
+    args: Any, output_path: Path, logical: LogicalDraft
+) -> Dict[Path, Tuple[str, str]]:
+    """The files beside the model itself: the OSI document, the DDL files and the variants."""
+    osi_json = (getattr(args, "osi_sidecar_format", "yaml") or "yaml") == "json"
+    files = {
+        path: (kind, (emit_osi_json if osi_json else emit_osi_yaml)(logical))
+        for kind, path in _named_artifacts(args, output_path)
+        if kind == "OSI sidecar"
+    }
+    for kind, folder, emit in (
+        ("DDL file", getattr(args, "emit_ddl_dir", None), emit_ddl_files),
+        (
+            "dimensional variant",
+            getattr(args, "emit_dimensional_variants", None),
+            emit_dimensional_variants,
+        ),
+    ):
         used_names: set[str] = set()
-        for name, content in emit_dimensional_variants(logical).items():
-            write_text(_safe_child_path(variant_path, name, used_names=used_names), content)
-        cprint(f"[green]Wrote dimensional variants[/green] {variant_path}")
+        for name, text in emit(logical).items() if folder else ():
+            path = _safe_child_path(Path(folder), name, used_names=used_names)
+            files[path] = (kind, text)
+    return files
+
+
+def _stop_before_asking(args: Any, output_path: Path, asked: str) -> None:
+    """Refuse to ask a model, or a catalog that may charge for a query, for a contract whose
+    file is there already, unless ``--force`` or ``--dry-run`` is given."""
+    if getattr(args, "dry_run", False):
+        return
+    _existing_files.refuse_before_asking(
+        [path for _kind, path in _named_artifacts(args, output_path)],
+        force=bool(getattr(args, "force", False)),
+        asked=asked,
+        doc=DOC,
+    )
+
+
+def _asks_a_model(args: Any) -> bool:
+    if getattr(args, "deterministic", False):
+        return False
+    flags = ("llm_provider", "llm_model", "llm_endpoint", "require_llm")
+    return any(getattr(args, flag, None) for flag in flags)
 
 
 def _check_artifact_folders(args: Any, output_path: Path, *, records: bool = False) -> None:
@@ -1504,8 +1635,6 @@ def _safe_child_path(root: Path, filename: str, *, used_names: set[str]) -> Path
     """Return a sanitized artifact path guaranteed to stay under ``root``, as named under
     ``root``: the writer then reaches it without following a link (``util/own_files``)."""
 
-    named_root = Path(root)
-    root = Path(root).resolve()
     raw_name = str(filename or "").replace("\\", "/")
     leaf = Path(raw_name).name
     safe_name = _SAFE_ARTIFACT_FILENAME_RE.sub("_", leaf).strip("._")
@@ -1522,14 +1651,9 @@ def _safe_child_path(root: Path, filename: str, *, used_names: set[str]) -> Path
         suffix += 1
     used_names.add(candidate_name.lower())
 
-    target = (root / candidate_name).resolve()
-    try:
-        target.relative_to(root)
-    except ValueError as exc:
-        raise ValueError(
-            f"Unsafe auxiliary artifact filename {filename!r}: resolved outside {root}"
-        ) from exc
-    return named_root / candidate_name
+    # One name without a separator, so it cannot leave ``root``; a link at it is refused before
+    # anything is written (``cli/_existing_files``).
+    return Path(root) / candidate_name
 
 
 def _print_validation_report(report: Any) -> None:

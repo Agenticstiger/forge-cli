@@ -30,6 +30,7 @@ from urllib.parse import (
 
 import yaml
 
+from fluid_build.cli import _existing_files
 from fluid_build.cli._errors import (
     ConnectivityProbeError,
     FluidUserError,
@@ -43,6 +44,7 @@ from fluid_build.cli.discover.registry import DiscoveredStream
 from fluid_build.cli.discover.sqlite import sqlite_path
 from fluid_build.observability import secret_redactor
 from fluid_build.observability.secret_redactor import redact_secret_text, register_secret
+from fluid_build.util.own_files import write_text
 from fluid_build.util.project_location import project_directory
 from fluid_build.util.source_names import usable_table
 
@@ -223,7 +225,13 @@ def run_discover(args, logger: logging.Logger, *, uri: str) -> int:
             streams=[stream],
         )
 
-    written = _write_contracts(streams, contract_of, target_dir, dry_run=dry_run)
+    written = _write_contracts(
+        streams,
+        contract_of,
+        target_dir,
+        dry_run=dry_run,
+        force=bool(getattr(args, "force", False)),
+    )
     if dry_run:
         cprint(f"\nDry run - would write {len(written)} contract(s) to {target_dir}.")
     else:
@@ -247,24 +255,36 @@ def _write_contracts(
     folder: Path,
     *,
     dry_run: bool,
+    force: bool = False,
 ) -> List[Path]:
     """One contract per stream in ``folder``, each under a file name of its own; the files. A dry
-    run names them and writes none."""
-    written: List[Path] = []
+    run names them and writes none. No file that holds something else is written over
+    (:mod:`fluid_build.cli._existing_files`)."""
+    files: List[Tuple[Path, str]] = []
+    taken: List[Path] = []
     for stream in streams:
         slug = base = _slug(stream.name)
         # Two names can read the same once they are a file name: ``orders`` and ``orders_``.
         for number in range(2, len(streams) + 2):
-            if folder / f"contract.{slug}.fluid.yaml" not in written:
+            if folder / f"contract.{slug}.fluid.yaml" not in taken:
                 break
             slug = f"{base}_{number}"
         out_path = folder / f"contract.{slug}.fluid.yaml"
-        contract = contract_of(stream, slug)
-        if not dry_run:
-            out_path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
-        written.append(out_path)
-        cprint(f"  ✓ {out_path.name}  ({len(stream.columns)} cols)")
-    return written
+        taken.append(out_path)
+        files.append((out_path, yaml.safe_dump(contract_of(stream, slug), sort_keys=False)))
+    planned = _existing_files.look_at(files)
+    if not dry_run:
+        _existing_files.refuse(
+            planned,
+            force=force,
+            out="--dir",
+            doc="https://agenticstiger.github.io/forge_docs/cli/init.html",
+        )
+        _existing_files.write(planned, lambda f: write_text(f.path, f.text))
+    for file, stream in zip(planned, streams, strict=True):
+        note = "" if file.state == "new" else f"  [{_existing_files.label(file.state, force)}]"
+        cprint_literal(f"  ✓ {file.path.name}  ({len(stream.columns)} cols){note}")
+    return taken
 
 
 def _probe_error(exc: Exception, uri: str, safe_uri: str, view: _UriView) -> FluidUserError:

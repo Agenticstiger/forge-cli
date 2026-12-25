@@ -385,11 +385,21 @@ def cmd_opds_import(args: argparse.Namespace, logger: logging.Logger) -> int:
     if out and out != "-":
         out_path = Path(out)
         if fmt == "json":
-            write_report(out, json.dumps(fluid, indent=2, ensure_ascii=False))
+            text = json.dumps(fluid, indent=2, ensure_ascii=False)
         else:
             import yaml
 
-            write_report(out, yaml.dump(fluid, default_flow_style=False, sort_keys=False))
+            text = yaml.dump(fluid, default_flow_style=False, sort_keys=False)
+        from fluid_build.cli._existing_files import write_one
+
+        write_one(
+            out_path,
+            text,
+            lambda content: write_report(out, content),
+            force=bool(getattr(args, "force", False)),
+            out="--out",
+            doc="https://agenticstiger.github.io/forge_docs/cli/odps.html",
+        )
         cprint(f"✓ Imported {in_path} → {out_path}")
     else:
         if fmt == "json":
@@ -786,6 +796,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     importp.add_argument(
         "-o", "--out", default=None, help="Output FLUID file path (default: stdout)"
+    )
+    importp.add_argument(
+        "--force", action="store_true", help="Overwrite an output file that holds something else"
     )
     importp.add_argument(
         "-f", "--format", default="yaml", choices=["yaml", "json"], help="Output format"

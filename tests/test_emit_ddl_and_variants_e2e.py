@@ -3,7 +3,7 @@
 
 """End-to-end coverage for the shipped-but-underkissed v1.1+ emit flags.
 
-* ``--emit-ddl-dir`` → ``emit_ddl_files`` + CLI ``_write_auxiliary_artifacts``
+* ``--emit-ddl-dir`` → ``emit_ddl_files`` + CLI ``_auxiliary_artifacts``
 * ``--emit-dimensional-variants`` → ``emit_dimensional_variants`` + CLI
 
 These flags were shipped in v1.1+ and listed in the roadmap but had no
@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from fluid_build.cli.forge_data_model import _write_auxiliary_artifacts
+from fluid_build.cli.forge_data_model import _auxiliary_artifacts
 from fluid_build.copilot.schemas.data_model import (
     DimensionalModel,
     DimensionTable,
@@ -171,8 +171,15 @@ class TestEmitDimensionalVariants:
 
 
 # ---------------------------------------------------------------------------
-# CLI adapter (_write_auxiliary_artifacts)
+# CLI adapter (_auxiliary_artifacts)
 # ---------------------------------------------------------------------------
+
+
+def _write_auxiliary_artifacts(args, *, output_path, logical) -> None:
+    """The files beside a model, as ``fluid forge data-model`` lists them, on disk."""
+    for path, (_kind, text) in _auxiliary_artifacts(args, output_path, logical).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
 
 
 class TestWriteAuxiliaryArtifacts:

@@ -24,8 +24,8 @@ have ``can_import(source)``. The report is any object with the four lists
 :class:`ImportReport` has (``mapped_one_to_one``, ``required_defaults``, ``unsupported``,
 ``notes``), or ``None``. ``options`` holds ``split_by`` (``project`` unless the user chose a
 boundary) and ``conventions`` and ``dags`` when the user gave them: strings, never opened for the
-plugin. A plugin whose output a person is meant to complete sets ``guards_overwrite = True``: the
-command then refuses to replace a file that differs from what the plugin writes, unless ``--force``.
+plugin. The command refuses to replace a file that differs from what the plugin writes, unless
+``--force`` is given.
 
 What an importer returns is text of the source: a placeholder (``{{ ... }}``) in it is written
 apart, ``{ { ... }}``, and filled in by nothing. The places where one is meant keep it, among them

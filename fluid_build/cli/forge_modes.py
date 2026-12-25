@@ -82,7 +82,7 @@ def _scaffold_ci_pipeline(
 
 # ``run_template_mode`` lives in the ``_template_mode`` sibling module. Re-imported here so
 # test patches that target ``fluid_build.cli.forge_modes.run_template_mode`` still resolve.
-from fluid_build.cli._template_mode import run_template_mode  # noqa: E402,F401
+from fluid_build.cli._template_mode import run_template_mode, there_already  # noqa: E402,F401
 
 
 def _guided_non_interactive_defaults(args: Any) -> tuple[str, str, str]:
@@ -231,6 +231,8 @@ def run_guided_mode(
         target_dir = get_target_directory_fn(args, safe_id)
 
         dry_run = getattr(args, "dry_run", False)
+        if there_already(target_dir, console, "contract.fluid.yaml"):
+            return 0 if dry_run else 1
         if dry_run:
             if console:
                 console.print(f"[dim]DRY RUN: Would create {safe_id} in {target_dir}[/dim]")
