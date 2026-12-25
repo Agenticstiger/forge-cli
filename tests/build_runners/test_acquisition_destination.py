@@ -83,8 +83,27 @@ REFUSED = [
     pytest.param("glue", {**BUCKET, **TABLE}, 1, "location.path: library/loans/", id="glue-table"),
     pytest.param("aws", TABLE, 1, "Add binding.location.bucket and", id="aws-table-only"),
     pytest.param("gcp", {"bucket": "shelf"}, 1, "names no location.path", id="gcs-bucket"),
-    pytest.param("azure", {"container": "shelf"}, 1, "names no location.path", id="azure"),
+    pytest.param("azure", {"bucket": "shelf"}, 1, "names no location.path", id="azure"),
+    pytest.param("azure", TABLE, 1, "names no location.bucket", id="azure-table"),
+    pytest.param("azure", {"path": "loans/"}, 1, "names no location.bucket", id="azure-path"),
+    pytest.param("gcp", {"topic": "loans"}, 1, "or a BigQuery table", id="pubsub"),
+    pytest.param("gcp", {"path": "loans/"}, 2, "names no location.bucket", id="gcp-path"),
+    pytest.param("aws", {"stream": "loans"}, 1, "(location.stream), which", id="kinesis"),
+    pytest.param("aws", {"workgroup": "shelf"}, 2, "(location.workgroup), which", id="redshift"),
     pytest.param("snowflake", TABLE, 1, "does not write", id="snowflake"),
+    *(
+        pytest.param(platform, location, streams, f"writes to {platform}, or bind", id=name)
+        for name, platform, location, streams in (
+            ("kafka", "kafka", {"topic": "loans"}, 1),
+            ("confluent", "confluent", {"topic": "loans"}, 1),
+            ("postgres", "postgres", TABLE, 1),
+            ("postgres-path", "postgres", {"path": "./lake/loans.parquet"}, 2),
+            ("pgvector", "pgvector", TABLE, 1),
+            ("kubernetes", "kubernetes", {"namespace": "library"}, 1),
+            ("other", "other", {"path": "./lake/loans.parquet"}, 1),
+            ("nobody-knows-it", "shelfstore", {}, 1),
+        )
+    ),
     pytest.param("aws", {**BUCKET, "path": "loans/"}, 2, "reads 2 streams", id="aws-two-streams"),
     pytest.param("aws", {"path": "s3://shelf/loans/"}, 2, "reads 2 streams", id="uri-two-streams"),
     pytest.param(None, {"path": "gs://shelf/loans/"}, 2, "names a URI", id="uri-no-platform"),
@@ -123,7 +142,7 @@ def test_a_build_that_would_land_on_this_machine_is_refused(
         ("aws", {"path": "./lake/loans.parquet"}, 2),
         ("aws", {"path": "./lake/loans.parquet", **TABLE}, 1),
         ("aws", {}, 1),
-        ("kafka", {"topic": "loans"}, 1),
+        ("duckdb", {}, 1),
     ],
 )
 def test_what_lands_on_this_machine_on_purpose_still_does(tmp_path, platform, location, streams):
@@ -153,6 +172,61 @@ def test_every_output_counts_when_a_build_reads_several_streams():
     ]
     assert "expose 'members' is bound to aws" in refused_destination(exposes, 2)
     assert refused_destination(exposes, 1) == ""
+
+
+BIGQUERY = {"project": "shelf-1", "dataset": "library", "table": "members"}
+UNITY = {"catalog": "library", "schema": "public", "table": "members"}
+
+
+@pytest.mark.parametrize(
+    ("platform", "fmt", "location", "names"),
+    [
+        ("gcp", "bigquery_table", BIGQUERY, "a BigQuery table"),
+        ("bigquery", "bigquery_table", BIGQUERY, "a BigQuery table"),
+        ("databricks", "delta_table", UNITY, "a Databricks table"),
+    ],
+)
+def test_a_second_output_with_a_load_of_its_own_is_refused(
+    tmp_path, platform, fmt, location, names
+):
+    """The load looks at the first output, so the rows of this one stayed in ``out/``."""
+    exposes = [_expose("local", {}), _expose(platform, location, "members", fmt)]
+    rc, record = _run(tmp_path, _contract(tmp_path, exposes, ["loans", "members"]))
+    assert rc != 0
+    (error,) = {stream["error"] for stream in record["streams"]}
+    assert error.startswith("destination: expose 'members'")
+    assert f"loads one stream into {names}" in error
+    assert not list(tmp_path.rglob("*.parquet"))
+    assert refused_destination(exposes[1:], 1) == ""  # alone, its own load decides
+
+
+@pytest.mark.parametrize("platform", ["pgvector", "kafka", "confluent"])
+def test_a_further_output_that_another_stage_delivers_is_a_warning(tmp_path, caplog, platform):
+    """As for an inline-SQL build. The same port as the first output is refused (``REFUSED``)."""
+    port = _expose(platform, {"topic": "loans"}, "port")
+    exposes = [_expose("local", {}), _expose("local", {}, "members"), port]
+    with caplog.at_level("WARNING"):
+        rc, record = _run(tmp_path, _contract(tmp_path, exposes, ["loans", "members"]))
+    assert rc == 0, record
+    assert len(list((tmp_path / "out").glob("*.parquet"))) == 2
+    assert f"'port' is named in the build's outputs, but binds {platform}" in caplog.text
+
+    assert f"writes to {platform}, or bind" in refused_destination([port, exposes[0]], 2)
+    port["binding"]["location"] = {"path": "s3://shelf/loans/"}
+    assert "reads 2 streams" in refused_destination(exposes, 2)
+
+
+def test_a_further_output_on_another_platform_is_refused():
+    exposes = [_expose("local", {}), _expose("postgres", TABLE, "members", "postgres_table")]
+    assert "expose 'members' is bound to postgres" in refused_destination(exposes, 2)
+
+
+def test_a_redshift_table_is_not_told_to_name_a_bucket_for_a_glue_table():
+    expose = _expose("redshift", TABLE, fmt="redshift_table")
+    assert "(format redshift_table), which a DuckDB" in refused_destination([expose], 1)
+    # A file in a bucket is what Redshift reads through an external schema.
+    expose["binding"]["location"] = {**TABLE, **BUCKET, "path": "loans/"}
+    assert refused_destination([expose], 1) == ""
 
 
 @pytest.mark.parametrize("location", [None, "s3", ["a"]])

@@ -2697,6 +2697,8 @@ def _landing_masker(ctx: RunContext) -> Optional["LandingMasker"]:
 def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     import duckdb
 
+    from .._acquisition_common import landed_exposes
+    from .._acquisition_destination import outputs_another_stage_delivers
     from .._masking import MaskingPolicyError
 
     streams_to_run = list(ctx.source.streams) or runner._infer_streams(ctx)
@@ -2722,6 +2724,8 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     if refused:
         started_at = emit_start_lineage_event(ctx)
         return _refused_run(ctx, streams_to_run, started_at, time.time(), refused)
+    for said in outputs_another_stage_delivers(landed_exposes(ctx, "duckdb"), len(streams_to_run)):
+        LOG.warning(said)
     partition_by = _partition_columns(ctx)
     # A json append reads the old rows back by declared type: refuse before any write
     # (and before the run opens) when the expose declares none.

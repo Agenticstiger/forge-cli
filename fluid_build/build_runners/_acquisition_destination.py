@@ -10,21 +10,38 @@ anything connects.
 
 Local exposes keep ``out/``: ``fluid discover`` writes one build that reads a stream per table
 into one local expose each. So does an ``aws`` binding with a local path and no bucket, or one
-that names nothing (a contract tried out on a laptop), as for an inline-SQL build.
+that names nothing (a contract tried out on a laptop), as for an inline-SQL build. An expose on
+any other platform lands in its object store or its table, or the build is refused.
 """
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from typing import Any, List, Mapping, Sequence, Tuple
 
 from fluid_build.util.location_scheme import url_scheme
+
+from ._landing_place import is_on_this_machine
 
 #: The clouds whose object store DuckDB writes, with the location keys that name a place there.
 _STORES = {
     "aws": ("bucket", "database", "table"),
     "gcp": ("bucket",),
-    "azure": ("bucket", "container"),
+    "azure": ("bucket",),
 }
+
+#: What a DuckDB build writes on a cloud whose binding names no bucket.
+_WRITES = {
+    "gcp": (
+        "On Google Cloud a DuckDB build writes a file in a bucket (location.bucket and "
+        "location.path) or a BigQuery table (format bigquery_table)."
+    ),
+    "azure": (
+        "On Azure a DuckDB build writes a file in a container (location.bucket and location.path)."
+    ),
+}
+
+#: The location keys of the places on AWS that are no file in a bucket: Kinesis and Redshift.
+_NO_FILE_ON_AWS = ("stream", "namespace", "workgroup", "external_schema")
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -54,6 +71,18 @@ def _path_to_add(platform: str, loc: Mapping[str, Any]) -> str:
     return "binding.location.path, the prefix in the bucket"
 
 
+def _loaded_into(expose: Mapping[str, Any], binding: Mapping[str, Any]) -> str:
+    """The warehouse whose table this expose is, if the runner has a load for it, else ``""``."""
+    from fluid_build.iac.provider_match import is_cloud
+
+    from ._bigquery_load import bigquery_load_target
+
+    if is_cloud(binding, "databricks"):
+        return "Databricks"
+    is_table = isinstance(binding.get("location"), Mapping) and is_cloud(binding, "gcp")
+    return "BigQuery" if is_table and bigquery_load_target(binding, expose) else ""
+
+
 def _refused_expose(expose: Mapping[str, Any], stream_count: int) -> str:
     binding = _mapping(expose.get("binding"))
     loc = _mapping(binding.get("location"))
@@ -62,22 +91,47 @@ def _refused_expose(expose: Mapping[str, Any], stream_count: int) -> str:
     who = f"expose {expose.get('exposeId')!r} is bound to {platform}"
     on_this_machine = "so its rows would be a file on this machine"
 
+    scheme = url_scheme(path)
+    if scheme is None and is_on_this_machine(binding):
+        return ""
+    loaded = _loaded_into(expose, binding)
+    if loaded:
+        if stream_count == 1:
+            return ""  # its load refuses what it cannot take
+        return (
+            f"{who}, and the build reads {stream_count} streams. A build loads one stream into a "
+            f"{loaded} table. Write one build per stream, each with its own output."
+        )
     if platform == "snowflake":
         return (
             f"{who}, which a DuckDB build does not write, {on_this_machine}. Use an engine that "
             "loads Snowflake, such as dlt."
         )
-    scheme = url_scheme(path)
     if platform not in _STORES and scheme is None:
-        return ""
+        return (
+            f"{who}, which a DuckDB build does not write, {on_this_machine}. Use an engine that "
+            f"writes to {platform}, or bind the expose as local to keep a file here."
+        )
 
-    bucket = loc.get("bucket") or loc.get("container")
+    bucket = loc.get("bucket")
     if stream_count > 1 and (scheme is not None or bucket):
         where = who if platform in _STORES else f"expose {expose.get('exposeId')!r} names a URI"
         return (
             f"{where}, and the build reads {stream_count} streams. A build lands one stream in an "
             "object store. Write one build per stream, each with its own output."
         )
+    no_file = [f"location.{key}" for key in _NO_FILE_ON_AWS if loc.get(key)]
+    fmt = str(binding.get("format") or "").strip().lower()
+    if fmt.startswith("redshift"):
+        no_file.append(f"format {fmt}")
+    if platform == "aws" and no_file and not path:
+        return (
+            f"{who} ({', '.join(no_file)}), which a DuckDB build does not write, "
+            f"{on_this_machine}. On AWS it writes a file in a bucket (location.bucket and "
+            "location.path)."
+        )
+    if platform in _WRITES and scheme is None and not bucket:
+        return f"{who} and names no location.bucket, {on_this_machine}. {_WRITES[platform]}"
     named = [f"location.{key}" for key in _STORES.get(platform, ()) if loc.get(key)]
     if named and not path:
         add = _path_to_add(platform, loc)
@@ -94,13 +148,43 @@ def _refused_expose(expose: Mapping[str, Any], stream_count: int) -> str:
     return ""
 
 
+def _split_delivered(
+    exposes: Sequence[Mapping[str, Any]],
+) -> Tuple[List[Mapping[str, Any]], List[Mapping[str, Any]]]:
+    """The outputs this build has to land, and the further ones another stage delivers: a port on
+    pgvector or Kafka that names no URI, read as for an inline-SQL build."""
+    from ._embedded_sql_io import _DELIVERED_PLATFORMS
+
+    landed, delivered = list(exposes[:1]), []
+    for expose in exposes[1:]:
+        binding = _mapping(expose.get("binding"))
+        is_uri = url_scheme(_mapping(binding.get("location")).get("path")) is not None
+        port = _platform(binding) in _DELIVERED_PLATFORMS and not is_uri
+        (delivered if port else landed).append(expose)
+    return landed, delivered
+
+
+def outputs_another_stage_delivers(
+    exposes: Sequence[Mapping[str, Any]], stream_count: int
+) -> List[str]:
+    """What to say about the outputs of a build of several streams that it does not write."""
+    delivered = _split_delivered(exposes)[1] if stream_count > 1 else []
+    return [
+        f"expose {expose.get('exposeId')!r} is named in the build's outputs, but binds "
+        f"{_platform(_mapping(expose.get('binding')))}: another stage delivers it, and this build "
+        "does not write it"
+        for expose in delivered
+    ]
+
+
 def refused_destination(exposes: Sequence[Mapping[str, Any]], stream_count: int) -> str:
     """Why this build cannot land its rows where ``exposes`` say, else ``""``.
 
     ``exposes`` are the build's outputs, the one it lands first. One stream lands in that one;
-    several are meant for all of them.
+    several are meant for all of them but those that another stage delivers
+    (:func:`outputs_another_stage_delivers`).
     """
-    for expose in exposes if stream_count > 1 else exposes[:1]:
+    for expose in _split_delivered(exposes)[0] if stream_count > 1 else exposes[:1]:
         reason = _refused_expose(expose, stream_count)
         if reason:
             return f"destination: {reason}"
