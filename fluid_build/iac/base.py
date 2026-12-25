@@ -181,6 +181,9 @@ class IacProviderPlugin(Protocol):
       delete data sets ``plan_data_changes_on_add``: ``True`` to be called for a plan
       that only adds too, or a callable of the contract that says whether that
       contract's plans are read at all (a raise reads them).
+    * ``contract_data_changes(plan, contract, after_build=...)``: more such lines, for what
+      the plan alone does not show. ``after_build`` is true for the apply that follows a build
+      in the same run. Optional.
     * ``plan_changes_refused_now(plan)``: the changes ``plan_data_changes`` leaves out because
       the cloud refuses them as it is now, one line each. They count for a saved plan, which is
       applied later. Optional.

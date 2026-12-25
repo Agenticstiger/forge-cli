@@ -76,7 +76,7 @@ from ..published_texts import published_texts, refuse_labels
 from ..row_access import row_filters_for
 from ..same_objects import SameObjects
 from ..versions import required_providers
-from . import gcp_addresses
+from . import gcp_addresses, gcp_columns
 from . import gcp_governance as _gov
 from .gcp_addresses import BigQueryNames
 
@@ -1901,6 +1901,15 @@ class GcpIacPlugin:
         environment (and Application Default Credentials) directly — no
         translation."""
         return {}
+
+    def contract_data_changes(
+        self, plan: Mapping[str, Any], contract: Mapping[str, Any], *, after_build: bool = False
+    ) -> List[str]:
+        """The columns that the saved plan's updates drop from live BigQuery tables
+        (``gcp_columns.dropped_columns``), for the data-loss gate."""
+        module = self.emit(contract, enforce_sovereignty=False)
+        tables = module.get(gcp_columns.TABLE) or {}
+        return gcp_columns.dropped_columns(plan, tables, after_build=after_build)
 
     def discover_imports(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
